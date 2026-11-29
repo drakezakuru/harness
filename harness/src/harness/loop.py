@@ -18,6 +18,7 @@ from harness.actions import ACTIONS, Action, ProtocolError, validate
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
+from harness.code_search import ReadTracker
 from harness.config import Config, ModelConfig
 from harness.handoff import (
     HandoffError,
@@ -28,6 +29,7 @@ from harness.handoff import (
     new_receipt,
     status_for_stop,
 )
+from harness.hooks import HookEngine
 from harness.jev import (
     JevBridge,
     JevGate,
@@ -174,6 +176,8 @@ class Shared:
         self.should_stop = should_stop
         self.workspace = Path(cfg.workspace.root)
         self.lock = threading.Lock()
+        self.read_tracker = ReadTracker()
+        self.hooks = HookEngine()
 
 
 class AgentLoop:
@@ -190,8 +194,13 @@ class AgentLoop:
         prompt = system_prompt(role, allowed, shared.approval_mode)
         if depth == 0 and "spawn" in allowed and shared.mini_route is not None:
             prompt += "\nДля короткого поиска по файлам делегируй роли researcher. Она использует отдельную модель и только читает проект."
+        user_content = f"Задача: {goal}"
+        if shared.hooks is not None:
+            ups = shared.hooks.dispatch("UserPromptSubmit", {"prompt": goal, "agent_id": agent_id, "role": role}, cwd=shared.workspace)
+            if ups.additional_context:
+                user_content += f"\n\n{ups.additional_context}"
         self.messages: list[dict[str, str]] = [{"role": "system", "content": prompt},
-                                                {"role": "user", "content": f"Задача: {goal}"}]
+                                                {"role": "user", "content": user_content}]
         self._transport = transport if depth == 0 else None  # серверные дети — только у корня
         self.children: ChildStrategy | None = None
         self.step = 0
@@ -236,7 +245,8 @@ class AgentLoop:
                                     owner=self.agent_id, budget=s.budget)
         self.children = children
         inner = (s.port_factory(children) if s.port_factory is not None else
-                 LocalPort(s.workspace, s.session, browser=s.browser, web=s.web, children=children, protected=(s.session.dir,)))
+                 LocalPort(s.workspace, s.session, browser=s.browser, web=s.web, children=children,
+                           protected=(s.session.dir,), read_tracker=s.read_tracker))
         return JournalingPort(inner, lambda e: s.session.append_step({"agent": self.agent_id, "step": self.step, **e}))
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
@@ -681,6 +691,14 @@ class AgentLoop:
         if action.type in ("finish", "jev_ask"):
             self.gate.note_action(action)
         if action.type == "finish":
+            if not final and s.hooks is not None:
+                stop_res = s.hooks.dispatch(
+                    "Stop",
+                    {"stop_hook_active": True, "last_assistant_message": str(action.params.get("summary", "")), "agent_id": self.agent_id},
+                    cwd=s.workspace,
+                )
+                if not stop_res.allow:
+                    return self._done_step(action, label, "hook continue", stop_res.reason or "Продолжи работу по требованию Stop-хука.")
             p = action.params
             partial = bool(p.get("partial", False)) or final
             self._line(f"шаг {self.step}  finish {'partial' if partial else 'ok'}")
@@ -701,9 +719,27 @@ class AgentLoop:
         if not decision.allowed:
             return self._done_step(action, label, f"JEV: блок ({decision.label})", decision.reason)
         self._set_activity(self._progress_action(action))
+        if s.hooks is not None:
+            pre_res = s.hooks.dispatch(
+                "PreToolUse",
+                {"tool_name": action.type, "tool_input": dict(action.params), "agent_id": self.agent_id},
+                cwd=s.workspace,
+            )
+            if not pre_res.allow:
+                return self._done_step(action, label, f"hook block ({pre_res.decision})", pre_res.reason or "Заблокировано PreToolUse-хуком.")
+            if pre_res.updated_input is not None:
+                action = Action(action.type, pre_res.updated_input)
         try:
             result = call(self.port, action)
             note = "ok" + (f" (JEV: {decision.label})" if decision.label == "почти-нет" else "")
+            if s.hooks is not None:
+                post_res = s.hooks.dispatch(
+                    "PostToolUse",
+                    {"tool_name": action.type, "tool_input": dict(action.params), "tool_response": result, "agent_id": self.agent_id},
+                    cwd=s.workspace,
+                )
+                if post_res.additional_context:
+                    result = f"{result}\n[hook]: {post_res.additional_context}"
         except WaitSuspended:
             self._line(f"шаг {self.step}  {label:<40} ожидание детей")
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "action": action.type, "note": "waiting_children"})

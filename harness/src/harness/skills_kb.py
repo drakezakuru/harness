@@ -522,11 +522,31 @@ class HasSkills(Protocol):
     skills: SkillsSettings
 
 
+@dataclass(frozen=True)
+class PromptTiers:
+    """Byte-stable 3-tier system prompt layout (Hermes pattern):
+    - `stable`: invariant identity, rules, tool contract (KV-prefix cached across turns).
+    - `context`: project/skills context loaded for the task.
+    - `volatile`: per-turn memory, timestamps, runtime hints.
+    """
+
+    stable: str
+    context: str = ""
+    volatile: str = ""
+
+    def render(self) -> str:
+        return "\n\n".join(part.strip() for part in (self.stable, self.context, self.volatile) if part and part.strip())
+
+    def stable_prefix_bytes(self) -> bytes:
+        return self.stable.strip().encode("utf-8")
+
+
 def attach_skills(messages: list[dict[str, str]], cfg: HasSkills, task: str) -> list[dict[str, str]]:
-    """Точка подключения к циклу: добавить system-сообщение с релевантными скиллами.
+    """Точка подключения к циклу: добавить context-сообщение с релевантными скиллами.
 
     При ``skills.enabled = false`` возвращает сообщения без изменений. Не меняет
-    ACTIONS и порт инструментов: скиллы остаются текстом в системном промпте.
+    ACTIONS и порт инструментов. Если в начале ``messages`` уже есть стабильный
+    ``system`` префикс, вставляет скиллы после него, чтобы не сбивать KV/prefix-кэш.
     """
     settings = cfg.skills
     if not settings.enabled:
@@ -541,4 +561,7 @@ def attach_skills(messages: list[dict[str, str]], cfg: HasSkills, task: str) -> 
     bundle = kb.context_for_task(task)
     if not bundle.loaded:
         return messages
-    return [{"role": "system", "content": bundle.text}, *messages]
+    skill_msg = {"role": "system", "content": bundle.text}
+    if messages and messages[0].get("role") == "system":
+        return [messages[0], skill_msg, *messages[1:]]
+    return [skill_msg, *messages]

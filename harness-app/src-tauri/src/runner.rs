@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -24,6 +26,33 @@ fn tail(text: &str, max: usize) -> String {
         .find(|&i| i >= start)
         .unwrap_or(text.len());
     text[boundary..].to_string()
+}
+
+pub fn redact_secrets(text: &str) -> String {
+    static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        vec![
+            (Regex::new(r"gh[opsu]_[A-Za-z0-9_]{8,}").expect("valid regex"), "[REDACTED_GH_TOKEN]"),
+            (Regex::new(r"sk-[A-Za-z0-9_-]{8,}").expect("valid regex"), "sk-[REDACTED]"),
+            (Regex::new(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]{6,}").expect("valid regex"), "Bearer [REDACTED]"),
+            (Regex::new(r"HARNESS_OWNER_PASSWORD\s*=\s*[^\s\x22']+").expect("valid regex"), "HARNESS_OWNER_PASSWORD=[REDACTED]"),
+        ]
+    });
+    let mut out = text.to_string();
+    for (re, replacement) in patterns {
+        out = re.replace_all(&out, *replacement).into_owned();
+    }
+    out
+}
+
+fn redact_with_env(text: &str, env: &HashMap<String, String>) -> String {
+    let mut out = redact_secrets(text);
+    if let Some(secret) = env.get("HARNESS_OWNER_PASSWORD") {
+        if !secret.is_empty() {
+            out = out.replace(secret, "[REDACTED]");
+        }
+    }
+    out
 }
 
 fn is_retryable(op: &str) -> bool {
@@ -84,7 +113,7 @@ where
                 code: None,
                 frames: Vec::new(),
                 text: String::new(),
-                stderr_tail: e.to_string(),
+                stderr_tail: redact_with_env(&e.to_string(), env),
                 timed_out: false,
             };
         }
@@ -181,7 +210,7 @@ where
                 } else {
                     stdout_str
                 },
-                stderr_tail: tail(&stderr_str, 4096),
+                stderr_tail: redact_with_env(&tail(&stderr_str, 4096), env),
                 timed_out: false,
             }
         }
@@ -196,14 +225,18 @@ where
 }
 
 fn as_result(op: &str, run: RawRun, error: Option<BridgeError>) -> InvokeResult {
+    let redacted_err = error.map(|mut err| {
+        err.message = redact_secrets(&err.message);
+        err
+    });
     InvokeResult {
-        ok: error.is_none() && run.code == Some(0),
+        ok: redacted_err.is_none() && run.code == Some(0),
         op: op.to_string(),
         exit_code: run.code,
         frames: run.frames,
         text: run.text,
-        stderr_tail: run.stderr_tail,
-        error,
+        stderr_tail: redact_secrets(&run.stderr_tail),
+        error: redacted_err,
     }
 }
 
@@ -298,4 +331,29 @@ where
         );
     }
     as_result(op, last, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_tokens_and_owner_password_from_stderr_and_errors() {
+        let raw = "auth failed: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def gho_1234567890abcdef sk-proj-abcdef123456 HARNESS_OWNER_PASSWORD=supersecret";
+        let cleaned = redact_secrets(raw);
+        assert!(!cleaned.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!cleaned.contains("gho_1234567890abcdef"));
+        assert!(!cleaned.contains("sk-proj-abcdef123456"));
+        assert!(!cleaned.contains("supersecret"));
+        assert!(cleaned.contains("Bearer [REDACTED]"));
+        assert!(cleaned.contains("[REDACTED_GH_TOKEN]"));
+        assert!(cleaned.contains("sk-[REDACTED]"));
+        assert!(cleaned.contains("HARNESS_OWNER_PASSWORD=[REDACTED]"));
+
+        let mut env = HashMap::new();
+        env.insert("HARNESS_OWNER_PASSWORD".to_string(), "my-raw-pass-99".to_string());
+        let env_cleaned = redact_with_env("cli failed with my-raw-pass-99 in stderr", &env);
+        assert!(!env_cleaned.contains("my-raw-pass-99"));
+        assert!(env_cleaned.contains("[REDACTED]"));
+    }
 }

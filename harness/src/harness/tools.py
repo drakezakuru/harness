@@ -16,9 +16,11 @@ from pathlib import Path
 from typing import Protocol
 
 from harness.children import ChildManager
+from harness.code_search import ReadTracker
 from harness.limits import parse_physical_limits
 from harness.port import ToolError, ToolPort
 from harness.session import Session
+from harness.tool_registry import registry as tool_registry
 
 OUTPUT_LIMIT = 8000       # символов в контекст; больше — в артефакт, в контекст хвост и путь
 TAIL_CHARS = 2000
@@ -142,10 +144,12 @@ class LocalPort(ToolPort):
     def __init__(
         self, workspace: Path, session: Session | None = None, *, browser: BrowserDriver | None = None,
         web: WebClient | None = None, children: ChildManager | None = None, protected: tuple[Path, ...] = (),
+        read_tracker: ReadTracker | None = None,
     ) -> None:
         self._ws = Path(workspace).resolve()
         self._session, self._browser, self._web, self._children = session, browser, web, children
         self._protected = tuple(p.resolve() for p in protected)
+        self._read_tracker = read_tracker
 
     # --- файлы ---
     def _resolve(self, path: str) -> Path:
@@ -198,6 +202,15 @@ class LocalPort(ToolPort):
         except Exception:
             pass
         chunk = text[max(offset, 0): None if limit is None else max(offset, 0) + limit]
+        if self._read_tracker is not None:
+            cached, digest = self._read_tracker.check_or_record_slice(
+                target, text, chunk, offset=offset, limit=limit,
+            )
+            if cached:
+                return (
+                    f"[read cache hit: {path} (offset={max(offset, 0)}, limit={limit}) "
+                    f"не изменился (sha256={digest[:12]}, {len(chunk)} символов), уже в контексте]"
+                )
         return self._budget("read", chunk)
 
     def write(self, path: str, content: str) -> str:
@@ -215,6 +228,8 @@ class LocalPort(ToolPort):
             os.chmod(target, 0o600)
         except OSError as exc:
             raise ToolError(f"не записать {path}: {type(exc).__name__}") from exc
+        if self._read_tracker is not None:
+            self._read_tracker.invalidate(target)
         return f"записано {len(content)} символов в {path}"
 
     def search_files(self, pattern: str, path: str = ".") -> str:

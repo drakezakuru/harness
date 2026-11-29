@@ -4,15 +4,37 @@
     {
       "name": "dopamine",
       "description": "Живой русский стиль для чата, чейнджлогов и README — результат вперёд, без канцелярита и пересказа файлов; проверка фактов, тесты и безопасность не отменяются.",
-      "tags": ["dopamine", "дофамин", "стиль", "чат", "чейнджлог", "changelog", "релиз-ноты", "readme", "ридми", "документация", "краткость"],
+      "tags": [
+        "dopamine",
+        "дофамин",
+        "стиль",
+        "чат",
+        "чейнджлог",
+        "changelog",
+        "релиз-ноты",
+        "readme",
+        "ридми",
+        "документация",
+        "краткость"
+      ],
       "path": "dopamine",
+      "sha256": "0d0d89c37e53265d47a188218ec846dfd6f83b3c08f1eba69f425e5e7dbb3595",
       "visibility": "public"
     },
     {
       "name": "zaebal",
-      "description": "Протокол самоаудита и эскалации (Z.A.E.B.A.L. — audit, errors, break, analyze, leave no assumption) для разбора зацикливаний и спорных допущений (howdeploy/Z.A.E.B.A.L).",
-      "tags": ["zaebal", "audit", "аудит", "самоаудит", "ошибки", "review", "эскалация"],
+      "description": "Install or configure Z.A.E.B.A.L., run incident self-audits, perform enabled Early Review checkpoints, or request an L4 Swarm Review with 5–7 sub-agents after explicit launch consent. Installation, GitHub links, configuration, quoted examples and mentions of the skill name are not incident-audit or swarm-launch requests. Route the request before applying STOP or audit instructions.",
+      "tags": [
+        "zaebal",
+        "audit",
+        "аудит",
+        "самоаудит",
+        "ошибки",
+        "review",
+        "эскалация"
+      ],
       "path": "zaebal",
+      "sha256": "dda128351057698d8697daf084809c57c5929b654811a1c5af025fc65db5cc6a",
       "visibility": "public"
     }
   ]

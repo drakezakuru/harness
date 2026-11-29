@@ -450,6 +450,12 @@ def _build_parser() -> argparse.ArgumentParser:
     sk_install.add_argument("slug", help="Имя скилла из реестра")
     sk_install.add_argument("--registry", help="URL JSON-индекса реестра")
     sk_install.add_argument("--root", metavar="DIR", help="Каталог установки (по умолчанию ~/.cache/harness/skills)")
+    sk_install.add_argument(
+        "--target",
+        choices=("harness", "claude", "codex", "antigravity", "hermes", "all"),
+        default="harness",
+        help="Целевой харнесс для установки скилла",
+    )
     sk_install.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
     sk_list = skills_sub.add_parser("list", help="Показать установленные скиллы")
@@ -1976,7 +1982,12 @@ def main(
                 return EXIT_OK
             if args.skills_cmd == "install":
                 root = Path(args.root) if args.root else None
-                res = install_marketplace_skill(args.slug, registry_url=args.registry, target_root=root)
+                res = install_marketplace_skill(
+                    args.slug,
+                    registry_url=args.registry,
+                    target_root=root,
+                    target=getattr(args, "target", "harness"),
+                )
                 if args.json:
                     _emit(
                         {
@@ -1984,6 +1995,8 @@ def main(
                             "skill_file": str(res.skill_file),
                             "index_file": str(res.index_file),
                             "sha256": res.sha256,
+                            "targets": list(res.targets),
+                            "installed_paths": [str(p) for p in res.installed_paths],
                         },
                         stdout,
                     )

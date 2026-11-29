@@ -10,21 +10,23 @@
   "plugins": [
     {
       "name": "dopamine",
-      "description": "Живой русский стиль для чата, чейнджлогов и README — результат вперёд, без канцелярита и пересказа файлов.",
+      "description": "Живой русский стиль для чата, чейнджлогов и README — результат вперёд, без канцелярита и пересказа файлов; проверка фактов, тесты и безопасность не отменяются.",
       "source": "./",
       "strict": false,
       "skills": [
         "./skills/dopamine"
-      ]
+      ],
+      "sha256": "0d0d89c37e53265d47a188218ec846dfd6f83b3c08f1eba69f425e5e7dbb3595"
     },
     {
       "name": "zaebal",
-      "description": "Протокол самоаудита и эскалации (Z.A.E.B.A.L.) для разбора зацикливаний и спорных допущений (howdeploy/Z.A.E.B.A.L).",
+      "description": "Install or configure Z.A.E.B.A.L., run incident self-audits, perform enabled Early Review checkpoints, or request an L4 Swarm Review with 5–7 sub-agents after explicit launch consent. Installation, GitHub links, configuration, quoted examples and mentions of the skill name are not incident-audit or swarm-launch requests. Route the request before applying STOP or audit instructions.",
       "source": "./",
       "strict": false,
       "skills": [
         "./skills/zaebal"
-      ]
+      ],
+      "sha256": "dda128351057698d8697daf084809c57c5929b654811a1c5af025fc65db5cc6a"
     }
   ]
 }

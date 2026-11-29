@@ -20,6 +20,7 @@ from typing import Any
 DEFAULT_REGISTRY_URL = "https://raw.githubusercontent.com/drakezakuru/harness/main/skills/skills-index.json"
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 MAX_SKILL_BYTES = 512 * 1024
+VALID_TARGETS: tuple[str, ...] = ("harness", "claude", "codex", "antigravity", "hermes", "all")
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _TOKEN_RE = re.compile(r"[a-z0-9а-яё]+")
 
@@ -60,6 +61,29 @@ class InstalledSkill:
     skill_file: Path
     index_file: Path
     sha256: str
+    targets: tuple[str, ...] = ("harness",)
+    installed_paths: tuple[Path, ...] = ()
+
+
+def resolve_target_roots(
+    target: str = "harness",
+    *,
+    target_root: Path | None = None,
+    home: Path | None = None,
+) -> list[tuple[str, Path]]:
+    if target not in VALID_TARGETS:
+        raise MarketplaceError(f"неизвестный target {target!r}; допустимо: {', '.join(VALID_TARGETS)}")
+    base_home = (home or Path.home()).resolve()
+    mapping: dict[str, Path] = {
+        "harness": (target_root or default_cache_root()).resolve(),
+        "claude": (base_home / ".claude" / "skills").resolve(),
+        "codex": (base_home / ".codex" / "skills").resolve(),
+        "antigravity": (base_home / ".gemini" / "antigravity" / "skills").resolve(),
+        "hermes": (base_home / ".hermes" / "skills").resolve(),
+    }
+    if target == "all":
+        return [(k, mapping[k]) for k in ("harness", "claude", "codex", "antigravity", "hermes")]
+    return [(target, mapping[target])]
 
 
 def default_cache_root() -> Path:
@@ -176,9 +200,12 @@ def install_marketplace_skill(
     *,
     registry_url: str | None = None,
     target_root: Path | None = None,
+    target: str = "harness",
+    home: Path | None = None,
     timeout: float = 10.0,
 ) -> InstalledSkill:
     _validate_slug(slug)
+    targets = resolve_target_roots(target, target_root=target_root, home=home)
     reg_url = _validate_url(registry_url or default_registry_url())
     entries = fetch_marketplace_index(reg_url, timeout=timeout)
     match = next((e for e in entries if e.name == slug), None)
@@ -197,39 +224,56 @@ def install_marketplace_skill(
     except UnicodeDecodeError as exc:
         raise MarketplaceError(f"SKILL.md для {slug} не является валидным UTF-8") from exc
 
-    root = (target_root or default_cache_root()).resolve()
-    skill_dir = root / slug
-    skill_dir.mkdir(parents=True, exist_ok=True)
-    skill_file = skill_dir / "SKILL.md"
-    skill_file.write_text(text, encoding="utf-8")
+    installed_paths: list[Path] = []
+    target_names: list[str] = []
+    primary_skill_dir: Path | None = None
+    primary_skill_file: Path | None = None
+    primary_index_file: Path | None = None
 
-    index_file = root / "skills-index.json"
-    existing: list[dict[str, Any]] = []
-    if index_file.exists():
-        try:
-            loaded = json.loads(index_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("skills"), list):
-                existing = [s for s in loaded["skills"] if isinstance(s, dict) and s.get("name") != slug]
-        except (OSError, json.JSONDecodeError):
-            existing = []
+    for tgt_name, root in targets:
+        skill_dir = root / slug
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        skill_file = skill_dir / "SKILL.md"
+        skill_file.write_text(text, encoding="utf-8")
+        installed_paths.append(skill_file)
+        target_names.append(tgt_name)
 
-    existing.append({
-        "name": match.name,
-        "description": match.description,
-        "tags": list(match.tags),
-        "path": slug,
-        "visibility": "public",
-    })
-    index_file.write_text(
-        json.dumps({"version": 1, "skills": existing}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+        index_file = root / "skills-index.json"
+        if tgt_name == "harness" or len(targets) == 1:
+            existing: list[dict[str, Any]] = []
+            if index_file.exists():
+                try:
+                    loaded = json.loads(index_file.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict) and isinstance(loaded.get("skills"), list):
+                        existing = [s for s in loaded["skills"] if isinstance(s, dict) and s.get("name") != slug]
+                except (OSError, json.JSONDecodeError):
+                    existing = []
+            existing.append({
+                "name": match.name,
+                "description": match.description,
+                "tags": list(match.tags),
+                "path": slug,
+                "sha256": digest,
+                "visibility": "public",
+            })
+            index_file.write_text(
+                json.dumps({"version": 1, "skills": existing}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        if primary_skill_dir is None:
+            primary_skill_dir = skill_dir
+            primary_skill_file = skill_file
+            primary_index_file = index_file
+
+    assert primary_skill_dir is not None and primary_skill_file is not None and primary_index_file is not None
     return InstalledSkill(
         name=slug,
-        skill_dir=skill_dir,
-        skill_file=skill_file,
-        index_file=index_file,
+        skill_dir=primary_skill_dir,
+        skill_file=primary_skill_file,
+        index_file=primary_index_file,
         sha256=digest,
+        targets=tuple(target_names),
+        installed_paths=tuple(installed_paths),
     )
 
 

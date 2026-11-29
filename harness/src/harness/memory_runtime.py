@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from harness.config import Config
-from harness.memory import DEFAULT_DB_NAME, MemoryDB, MemorySkill
+from harness.memory import DEFAULT_DB_NAME, Fact, MemoryDB, MemorySkill, redact
 from harness.self_review import ReviewResult, SelfReview
 from harness.skills import SkillBook, install_defaults
 from harness.soul import Persona
@@ -109,6 +109,30 @@ class MemoryRuntime:
             auto_saved=skill.slug if skill is not None else "",
             review=result if result.performed else None,
         )
+
+    def save_verified_fact(
+        self,
+        text: str,
+        *,
+        quote: str,
+        source_ref: str,
+        sources: Sequence[str] | None = None,
+    ) -> Fact:
+        """Quote-verified memory (Flecten): запрещает сохранение фактов без цитаты и source_ref."""
+        clean_text = text.strip()
+        clean_quote = quote.strip()
+        clean_ref = source_ref.strip()
+        if not clean_text:
+            raise ValueError("текст факта не может быть пустым")
+        if not clean_ref:
+            raise ValueError("для сохранения факта обязателен source_ref")
+        if len(clean_quote) < 8:
+            raise ValueError("для сохранения факта обязательна цитата (>= 8 символов)")
+        if redact(clean_text) != clean_text or redact(clean_quote) != clean_quote:
+            raise ValueError("факт или цитата содержат секреты и не могут быть сохранены")
+        if sources is not None and not any(clean_quote in src for src in sources):
+            raise ValueError("цитата не найдена ни в одном реальном источнике разговора")
+        return self.db.add_fact(self.user_id, clean_text, source=f"{clean_ref}: {clean_quote[:120]}")
 
     def close(self) -> None:
         self.db.close()
