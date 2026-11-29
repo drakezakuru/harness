@@ -803,6 +803,39 @@
       ],
       "timeoutMs": 60000,
       "note": "versioned and plain_revision styles (credential.enable, source.model.put, posts.edit/approve/reject): expected_revision from a prior read, no command-id; --yes only after explicit UI confirmation"
+    },
+    "code.search": {
+      "argv": [
+        "code-search",
+        "{text}",
+        "--json",
+        "--workdir",
+        "{workspace}"
+      ],
+      "kind": "json",
+      "params": [
+        "text"
+      ],
+      "workspace": true,
+      "emits": [
+        "code.search"
+      ]
+    },
+    "skills.search": {
+      "argv": [
+        "skills",
+        "search",
+        "{text}",
+        "--json"
+      ],
+      "kind": "json",
+      "params": [
+        "text"
+      ],
+      "workspace": false,
+      "emits": [
+        "skills.list"
+      ]
     }
   },
   "exitCodes": {

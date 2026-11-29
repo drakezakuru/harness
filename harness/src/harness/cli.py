@@ -462,6 +462,12 @@ def _build_parser() -> argparse.ArgumentParser:
     sk_list.add_argument("--root", metavar="DIR", help="Каталог скиллов")
     sk_list.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
+    cs_p = sub.add_parser("code-search", help="AST + BM25 поиск символов и функций в проекте")
+    cs_p.add_argument("query", help="Поисковый запрос")
+    cs_p.add_argument("--workdir", metavar="DIR", default=".", help="Рабочая папка проекта")
+    cs_p.add_argument("--limit", type=int, default=10, help="Максимум результатов")
+    cs_p.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
+
     return parser
 
 
@@ -1962,6 +1968,29 @@ def main(
             return EXIT_INTERRUPTED
         except BrokenPipeError:
             return EXIT_OK
+
+    if args.cmd == "code-search":
+        from harness.code_search import sniper_search
+
+        hits = sniper_search(Path(args.workdir), args.query, limit=args.limit)
+        payload = [
+            {
+                "path": h.path,
+                "line": h.line,
+                "score": h.score,
+                "symbol": h.symbol.name if h.symbol else None,
+                "kind": h.symbol.kind if h.symbol else None,
+                "snippet": h.snippet,
+            }
+            for h in hits
+        ]
+        if args.json:
+            _emit({"hits": payload}, stdout)
+        else:
+            for item in payload:
+                sym = f" [{item['kind']} {item['symbol']}]" if item["symbol"] else ""
+                print(f"{item['path']}:{item['line']}{sym} (score={item['score']})", file=stdout)
+        return EXIT_OK
 
     if args.cmd == "skills":
         from harness.skills_marketplace import (
