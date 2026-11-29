@@ -817,6 +817,48 @@ def disk_admission_slots(requested):
  return available, reason
 
 
+def emit_swarm_overview(base_dir, state, packages):
+ """Пишет атомарный view.json через SwarmNarrator и проверяет зависших воркеров через SwarmMonitor."""
+ from pathlib import Path
+ try:
+  from harness.swarm_monitor import MemberState, SwarmMonitor, SwarmNarrator
+ except ImportError:
+  return
+ rmap = state.get('running') or {}
+ if isinstance(rmap, dict) and 'id' in rmap:
+  rmap = {rmap['id']: rmap}
+ member_list = []
+ now_ts = time.time()
+ for pid_key, entry in (rmap.items() if isinstance(rmap, dict) else []):
+  if not isinstance(entry, dict):
+   continue
+  log_path = Path(entry.get('log', ''))
+  last_ts = log_path.stat().st_mtime if log_path.exists() else now_ts
+  member_list.append(MemberState(
+      name=pid_key,
+      role='worker',
+      state='working',
+      last_activity_ts=last_ts,
+  ))
+ if member_list:
+  monitor = SwarmMonitor(stuck_threshold_s=600.0)
+  alert = monitor.evaluate(member_list, [], now_ts=now_ts)
+  if alert is not None:
+   log(f'swarm_monitor alert: {alert.target} ({alert.kind}) — {alert.reason}')
+ counts = {}
+ for v in (state.get('packages') or {}).values():
+  s = v.get('status', 'pending')
+  counts[s] = counts.get(s, 0) + 1
+ view = SwarmNarrator.build_view(
+     headline=f'autopilot ({len(packages)} packages)',
+     members=member_list,
+     posts=[],
+     goal_title=f'autopilot: {", ".join(f"{k}={v}" for k, v in sorted(counts.items()))}',
+     now_ts=now_ts,
+ )
+ SwarmNarrator.write_view_atomic(base_dir / 'view.json', view)
+
+
 def main():
  BASE.mkdir(parents=True, exist_ok=True)
  LOGS.mkdir(exist_ok=True)
@@ -860,6 +902,7 @@ def main():
   state['running'] = rmap if rmap else None
   state['updated_at'] = now()
   write_json(STATE, state)
+  emit_swarm_overview(BASE, state, packages)
   counts = {}
   for v in state['packages'].values():
    s = v.get('status', 'pending')

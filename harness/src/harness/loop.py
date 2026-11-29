@@ -309,6 +309,16 @@ class AgentLoop:
         for i in obs[: max(len(obs) - self.s.cfg.context.keep_groups, 0)]:
             first = self.messages[i]["content"].split("\n", 1)[0][:300]
             self.messages[i]["content"] = f"{CLEARED} {first} (полный текст — transcript.jsonl)"
+        if sum(len(m["content"]) for m in self.messages) > self.s.cfg.context.max_chars:
+            from harness.compaction import compact_messages
+
+            res = compact_messages(
+                self.messages,
+                max_chars=self.s.cfg.context.max_chars,
+                keep_recent=max(4, self.s.cfg.context.keep_groups),
+            )
+            if res.compacted:
+                self.messages = res.messages
 
     # --- ход ---
     def _line(self, text: str) -> None:
