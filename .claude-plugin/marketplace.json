@@ -1,0 +1,30 @@
+{
+  "name": "harness-skills",
+  "owner": {
+    "name": "drakezakuru"
+  },
+  "metadata": {
+    "description": "Harness curated skills marketplace (compatible with Claude Code, Antigravity, Codex, and Harness CLI)",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "dopamine",
+      "description": "Живой русский стиль для чата, чейнджлогов и README — результат вперёд, без канцелярита и пересказа файлов.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/dopamine"
+      ]
+    },
+    {
+      "name": "zaebal",
+      "description": "Протокол самоаудита и эскалации (Z.A.E.B.A.L.) для разбора зацикливаний и спорных допущений (howdeploy/Z.A.E.B.A.L).",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/zaebal"
+      ]
+    }
+  ]
+}
