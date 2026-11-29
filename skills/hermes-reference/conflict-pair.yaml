@@ -1,0 +1,23 @@
+slug: conflict-left
+version: 1.0.0
+applies:
+  swarms: [roy]
+  models: []
+  tools: []
+disabled: false
+conflicts_with: []
+origin: example
+instructions: |
+  Prefer the deterministic scope resolver.
+---
+slug: conflict-right
+version: 1.0.0
+applies:
+  swarms: [roy]
+  models: []
+  tools: []
+disabled: false
+conflicts_with: []
+origin: example
+instructions: |
+  Prefer the newest reviewed revision regardless of scope.

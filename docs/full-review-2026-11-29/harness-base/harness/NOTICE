@@ -1,0 +1,53 @@
+SwarmDeck harness
+Copyright (c) 2026 SwarmDeck contributors
+
+This package is distributed under the MIT License. The complete license text
+is in the LICENSE file next to this NOTICE.
+
+Third-party references and license verification
+------------------------------------------------
+
+The harness was designed with the following third-party project used as a
+reference. Its license was verified on 2026-11-23 by reading the upstream
+license file in the local reference checkout (not from memory or a summary).
+
+  Hermes (hermes-reverse agent)
+    Upstream copyright: Copyright (c) 2025 Nous Research
+    Upstream license:   MIT License
+    Verification:       /srv/reversea/hermes-reverse/repo/LICENSE
+                        (full MIT text, "MIT License" header,
+                         "Copyright (c) 2025 Nous Research",
+                         permission grant and "AS IS" warranty disclaimer)
+    Use in this package: architectural and behavioural reference only.
+                         No source code was copied into this package.
+
+Project rule (AGENTS.md, harness/docs/ИСТОЧНИКИ-ИДЕЙ.md §"Лицензии"): ideas are
+used as knowledge; third-party code may be copied only with a verified
+license and a source note in the copied file's header. No file under
+harness/src/ carries such a note, so no third-party code is included in this
+distribution and no additional attribution obligation arises.
+
+Hermes MIT permission notice, preserved for attribution:
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+License compatibility
+---------------------
+
+MIT -> MIT is compatible: the upstream MIT license permits copying and
+redistribution provided that the copyright notice and the permission notice
+are included. This harness is distributed under the same MIT terms, and the
+upstream copyright and permission notice are preserved above, so any future
+inclusion of verified MIT-licensed material remains compliant.
+
+Contributors: before copying any code into this package, verify the upstream
+license is MIT-compatible, record the source and verification in this NOTICE,
+and add a source note to the header of the copied file.

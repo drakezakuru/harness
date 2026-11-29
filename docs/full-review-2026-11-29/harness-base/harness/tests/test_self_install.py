@@ -1,0 +1,346 @@
+"""Server self-install with a fake SSH remote: idempotency, rollback, key pinning, no cloud keys."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import posixpath
+import re
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from harness.cli import main
+from harness.self_install import (
+    MODE_SELF_INSTALL,
+    InstallTarget,
+    ManagedFile,
+    SelfInstaller,
+    SelfInstallError,
+    build_plan,
+    contains_cloud_key,
+    default_manifest,
+)
+from harness.sync_transport import TransportError
+
+WS = "/srv/harness-worker"
+
+
+def _known_hosts(host: str, raw_key: bytes) -> tuple[str, str]:
+    b64 = base64.b64encode(raw_key).decode("ascii")
+    fp = "SHA256:" + base64.b64encode(hashlib.sha256(raw_key).digest()).decode("ascii").rstrip("=")
+    return f"{host} ssh-ed25519 {b64}", fp
+
+
+KEY_BLOB = b"self-install-fake-ed25519-public-key-0001"
+KNOWN_LINE, FINGERPRINT = _known_hosts("198.51.100.7", KEY_BLOB)
+OTHER_LINE, OTHER_FP = _known_hosts("198.51.100.7", b"another-fake-host-key-0002")
+
+
+def _env(tmp_path: Path, *, line: str = KNOWN_LINE, fingerprint: str = FINGERPRINT):
+    key = tmp_path / "id_ed25519"
+    key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n", encoding="utf-8")
+    os.chmod(key, 0o600)
+    hosts = tmp_path / "known_hosts"
+    hosts.write_text(line + "\n", encoding="utf-8")
+    target = InstallTarget(host="198.51.100.7", user="worker", workspace=WS, fingerprint=fingerprint, port=2222)
+    return target, key, hosts
+
+
+class FakeRemote:
+    """Minimal shell simulator: enough of the generated scripts to prove real content/hashes."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, str] = {}
+        self.modes: dict[str, int] = {}
+        self.calls: list[tuple[list[str], str | None]] = []
+        self.systemctl: list[str] = []
+
+    def runner(self, argv, *, input=None, stdout=None, stderr=None, text=False, timeout=None, check=False):
+        self.calls.append((list(argv), input))
+        command = argv[-1]
+        if command == "-s":
+            self._script(input)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if command.startswith("for c in"):
+            return subprocess.CompletedProcess(argv, 0, stdout="sha256sum=yes\nmkdir=yes\nbase64=yes\npython3=yes\nsystemctl=yes\nworker_ready=yes\n", stderr="")
+        if command.startswith(('test ! -e ', 'systemctl --user is-active')):
+            return subprocess.CompletedProcess(argv, 0, stdout="yes", stderr="")
+        if "sha256sum --" in command:
+            tail = command.split("sha256sum --", 1)[1].split("2>/dev/null", 1)[0]
+            lines = []
+            for rel in shlex.split(tail):
+                full = posixpath.join(WS, rel)
+                if full in self.files:
+                    digest = hashlib.sha256(self.files[full].encode("utf-8")).hexdigest()
+                    lines.append(f"{digest}  {rel}")
+            return subprocess.CompletedProcess(argv, 0, stdout="\n".join(lines), stderr="")
+        if command.startswith("cat "):
+            path = shlex.split(command)[1]
+            return subprocess.CompletedProcess(argv, 0, stdout=self.files.get(path, ""), stderr="")
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="unknown command")
+
+    def _script(self, script: str) -> None:
+        pending: dict[str, tuple[str, int | None]] = {}
+        for raw in script.splitlines():
+            line = raw.strip()
+            if not line or line in {"set -eu", "set -u", "umask 077", "fi"} or line.startswith('if [ "$(readlink '):
+                continue
+            match = re.match(r"printf '%s' (\S+) \| base64 -d > (.+)$", line)
+            if match:
+                decoded = base64.b64decode(match.group(1)).decode("utf-8")
+                pending[shlex.split(match.group(2))[0]] = (decoded, None)
+                continue
+            match = re.match(r"chmod ([0-7]+) (.+)$", line)
+            if match:
+                dest = shlex.split(match.group(2))[0]
+                content, _ = pending.get(dest, ("", None))
+                pending[dest] = (content, int(match.group(1), 8))
+                continue
+            match = re.match(r"mv -f (.+) (.+)$", line)
+            if match:
+                src, dst = shlex.split(match.group(1))[0], shlex.split(match.group(2))[0]
+                content, mode = pending.pop(src, ("", None))
+                self.files[dst] = content
+                if mode is not None:
+                    self.modes[dst] = mode
+                continue
+            match = re.match(r"if \[ -f (.+) \]; then cp (.+) (.+); fi$", line)
+            if match:
+                backup, _, dst = (shlex.split(match.group(i))[0] for i in (1, 2, 3))
+                if backup in self.files:
+                    self.files[dst] = self.files[backup]
+                continue
+            match = re.match(r"stat -c %a (.+) > (.+)$", line)
+            if match:
+                continue
+            tokens = shlex.split(line)
+            if tokens[0] == "mkdir":
+                continue
+            if tokens[0] == "test":
+                assert tokens[-1] in self.files
+                continue
+            if tokens[0] == "ln":
+                self.files[tokens[-1]] = self.files[tokens[-2]]
+                continue
+            if tokens[0] == "systemctl":
+                self.systemctl.append(" ".join(tokens[1:]))
+                continue
+            if tokens[0] == "cp" and len(tokens) >= 3:
+                src, dst = tokens[-2:]
+                self.files[dst] = self.files[src]
+                if src in self.modes:
+                    self.modes[dst] = self.modes[src]
+                continue
+            if tokens[0] == "rm" and len(tokens) >= 2:
+                self.files.pop(tokens[-1], None)
+                continue
+            if tokens[0].startswith("systemctl"):
+                self.systemctl.append(line)
+                continue
+            raise AssertionError(f"unhandled script line: {line}")
+
+    def mutations(self) -> int:
+        return sum(1 for argv, stdin in self.calls if argv[-1] == "-s" and stdin is not None)
+
+
+def _installer(tmp_path: Path, remote: FakeRemote, **kwargs: object) -> SelfInstaller:
+    env_kwargs = {k: kwargs.pop(k) for k in ("line", "fingerprint") if k in kwargs}
+    target, key, hosts = _env(tmp_path, **env_kwargs)
+    return SelfInstaller(target, runner=remote.runner, key_file=key, known_hosts_file=hosts, **kwargs)
+
+
+def test_install_target_validates_inputs(tmp_path: Path):
+    target, _, _ = _env(tmp_path)
+    assert target.to_dict()["port"] == 2222
+    with pytest.raises(SelfInstallError):
+        InstallTarget(host="bad host!", user="worker", workspace=WS, fingerprint=FINGERPRINT)
+    with pytest.raises(SelfInstallError):
+        InstallTarget(host="198.51.100.7", user="worker", workspace="/etc", fingerprint=FINGERPRINT)
+    with pytest.raises(SelfInstallError):
+        InstallTarget(host="198.51.100.7", user="worker", workspace=WS, fingerprint="MD5:bad")
+
+
+def test_cloud_key_guard_and_pinned_ssh():
+    assert contains_cloud_key("sk-proj-abcdefghijklmnopqrstuvwx")
+    assert not contains_cloud_key("model = local")
+    with pytest.raises(SelfInstallError, match="cloud credential"):
+        ManagedFile("skills/leak.md", "key = sk-abcdefghijklmnopqrstuvwx")
+
+
+def test_ssh_argv_targets_pinned_destination(tmp_path: Path):
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    assert installer.ssh_argv[-1] == "worker@198.51.100.7"
+    installer.preflight()
+    argv = remote.calls[0][0]
+    assert argv[-2] == "worker@198.51.100.7" and argv[-1].startswith("for c in")
+    assert any(part.startswith("UserKnownHostsFile=") for part in argv)
+
+
+def test_ssh_rejects_unpinned_fingerprint(tmp_path: Path):
+    remote = FakeRemote()
+    with pytest.raises(TransportError, match="fingerprint mismatch"):
+        _installer(tmp_path, remote, line=OTHER_LINE, fingerprint=FINGERPRINT)
+    assert not remote.calls
+
+
+def test_preflight_and_plan_are_read_only(tmp_path: Path):
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    assert installer.preflight()["ok"] is True
+    files = default_manifest(installer.target)
+    preview = installer.apply(files, execute=False)
+    assert preview["status"] == "preview" and len(preview["added"]) == len(files)
+    flat = [token for argv, _ in remote.calls for token in argv]
+    assert "StrictHostKeyChecking=yes" in flat and "BatchMode=yes" in flat
+    assert remote.mutations() == 0
+    assert any("-o" in argv and "BatchMode=yes" in argv for argv, _ in remote.calls)
+
+
+def test_apply_is_idempotent_and_installs_real_files(tmp_path: Path):
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    files = default_manifest(installer.target)
+    first = installer.apply(files, execute=True)
+    assert first["status"] == "installed" and first["install_id"].startswith("inst-")
+    for item in files:
+        assert remote.files[posixpath.join(WS, item.relpath)] == item.content
+    assert remote.modes[posixpath.join(WS, "bin/harness-worker")] == 0o755
+    assert any("enable --now" in cmd for cmd in remote.systemctl)
+    assert "[owner]" not in remote.files[posixpath.join(WS, "etc/worker.toml")]
+
+    mutations_before = remote.mutations()
+    second = installer.apply(files, execute=True)
+    assert second["status"] == "unchanged" and second["added"] == [] and second["updated"] == []
+    assert remote.mutations() == mutations_before
+
+    check = installer.verify(first["install_id"])
+    assert check["in_sync"] is True and check["drift"] == [] and check["mode"] == MODE_SELF_INSTALL
+
+
+def test_verify_reports_drift(tmp_path: Path):
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    result = installer.apply(execute=True)
+    remote.files[posixpath.join(WS, "etc/worker.toml")] = "drifted\n"
+    check = installer.verify(result["install_id"])
+    assert check["in_sync"] is False and check["drift"] == ["etc/worker.toml"]
+    with pytest.raises(SelfInstallError, match="file changed after install"):
+        installer.rollback(result["install_id"])
+    assert remote.files[posixpath.join(WS, "etc/worker.toml")] == "drifted\n"
+
+
+def test_rollback_restores_previous_content_and_is_idempotent(tmp_path: Path):
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    runtime_path = posixpath.join(WS, "etc/worker.toml")
+    remote.files[runtime_path] = "# user-owned config\n"
+    remote.modes[runtime_path] = 0o600
+    skill = next(f for f in default_manifest(installer.target) if f.relpath.startswith("skills/"))
+    skill_path = posixpath.join(WS, skill.relpath)
+    remote.files[skill_path] = skill.content
+    result = installer.apply(execute=True)
+    assert remote.files[runtime_path] != "# user-owned config\n"
+
+    rolled = installer.rollback(result["install_id"], execute=False)
+    assert rolled["status"] == "preview" and "etc/worker.toml" in rolled["restored"]
+    assert "bin/harness-worker" in rolled["removed"]
+    assert remote.files[runtime_path] != "# user-owned config\n"
+
+    rolled = installer.rollback(result["install_id"], execute=True)
+    assert rolled["status"] == "rolled_back"
+    assert remote.files[runtime_path] == "# user-owned config\n"
+    assert remote.modes[runtime_path] == 0o600
+    assert remote.files[skill_path] == skill.content
+    assert posixpath.join(WS, "bin/harness-worker") not in remote.files
+    assert posixpath.join(WS, "etc/harness-worker.service") not in remote.files
+    assert any("disable --now" in cmd for cmd in remote.systemctl)
+    assert installer.verify(result["install_id"])["status"] == "rolled_back"
+    assert installer.rollback(result["install_id"], execute=True)["status"] == "already_rolled_back"
+
+
+def test_apply_requires_working_systemd_before_writes(tmp_path: Path):
+    class NoManager(FakeRemote):
+        def runner(self, argv, **kwargs):
+            result = super().runner(argv, **kwargs)
+            result.stdout = result.stdout.replace("worker_ready=yes", "")
+            return result
+
+    remote = NoManager()
+    with pytest.raises(SelfInstallError, match="systemd user manager"):
+        _installer(tmp_path, remote).apply(execute=True)
+    assert remote.mutations() == 0
+
+
+def test_ssh_uses_only_validated_key(tmp_path: Path):
+    class InspectPin(FakeRemote):
+        def runner(self, argv, **kwargs):
+            opt = next(part for part in argv if part.startswith("UserKnownHostsFile="))
+            assert Path(opt.split("=", 1)[1]).read_text() == KNOWN_LINE + "\n"
+            return super().runner(argv, **kwargs)
+
+    _installer(tmp_path, InspectPin(), line=KNOWN_LINE + "\n" + OTHER_LINE).preflight()
+
+
+def test_activation_failure_leaves_recoverable_receipt(tmp_path: Path):
+    class BrokenActivation(FakeRemote):
+        def runner(self, argv, **kwargs):
+            if "systemctl --user enable --now" in (kwargs.get("input") or ""):
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="service start failed")
+            return super().runner(argv, **kwargs)
+
+    remote = BrokenActivation()
+    installer = _installer(tmp_path, remote)
+    planned = installer.apply()
+    install_id = planned["install_id"]
+    with pytest.raises(SelfInstallError, match=f"recovery ID {install_id}"):
+        installer.apply(execute=True)
+    assert installer.verify(install_id)["status"] == "pending"
+    rolled = installer.rollback(install_id)
+    assert rolled["status"] == "rolled_back"
+    assert sorted(rolled["removed"]) == sorted(planned["added"])
+
+
+def test_build_plan_is_pure(tmp_path: Path):
+    target, _, _ = _env(tmp_path)
+    files = default_manifest(target)
+    remote = {item.relpath: item.sha256 for item in files[:-1]}
+    plan = build_plan(target, files, remote)
+    assert plan.added == (files[-1].relpath,) or plan.updated == (files[-1].relpath,)
+    assert plan.install_id.startswith("inst-")
+
+
+def test_self_install_cli_plan_apply_rollback_json(tmp_path: Path, capsys):
+    target, key, hosts = _env(tmp_path)
+    remote = FakeRemote()
+    common = ["--host", target.host, "--user", target.user, "--workspace", WS,
+              "--fingerprint", target.fingerprint, "--port", "2222",
+              "--key-file", str(key), "--known-hosts", str(hosts), "--json"]
+
+    assert main(["self-install", "plan", *common], runner=remote.runner) == 0
+    planned = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert planned["mode"] == MODE_SELF_INSTALL and planned["status"] == "preview"
+
+    assert main(["self-install", "apply", *common], runner=remote.runner) == 0
+    applied = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert applied["status"] == "installed"
+    install_id = applied["install_id"]
+
+    assert main(["self-install", "verify", *common, "--install-id", install_id], runner=remote.runner) == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["in_sync"] is True
+
+    assert main(["self-install", "rollback", *common, "--install-id", install_id], runner=remote.runner) == 0
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["status"] == "rolled_back"
+
+
+def test_self_install_cli_rejects_bad_key_permissions(tmp_path: Path):
+    target, key, hosts = _env(tmp_path)
+    os.chmod(key, 0o644)
+    rc = main(["self-install", "plan", "--host", target.host, "--workspace", WS,
+               "--fingerprint", target.fingerprint, "--key-file", str(key), "--known-hosts", str(hosts)])
+    assert rc == 2

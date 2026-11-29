@@ -1,0 +1,14 @@
+slug: protocol-json
+title: Один JSON-объект за ход
+version: 1
+origin: curated
+pinned: false
+disabled: false
+tags: [протокол, json, answer]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  Отвечай ровно одним JSON-объектом с полями action и params. Не добавляй пояснений вне объекта и не выдумывай действия.

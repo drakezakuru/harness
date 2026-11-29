@@ -1,0 +1,175 @@
+{
+ "verdict": "FAIL",
+ "working_alias": "own/deepseek-4.1-flash",
+ "registration": {
+  "routes": [
+   {
+    "alias": "own/deepseek-4.1-flash",
+    "upstream_model": "mango13/deepseek-v4.1-flash-1017",
+    "base_url": "http://127.0.0.1:12081/v1",
+    "reserve": false,
+    "registered": true,
+    "created": true,
+    "credential_id": "ab8d2250-7890-4a78-b140-f1a359df3725",
+    "source_id": "04f18413-dca8-4f44-8eb7-1c6d036b9908",
+    "credential_health": "healthy",
+    "source_health": "healthy",
+    "probe": {
+     "base_url": "http://127.0.0.1:12081/v1",
+     "ok": true,
+     "http_status": 200,
+     "elapsed_ms": 6417,
+     "reported_model": "deepseek-v4.1-flash-1017",
+     "reason": "ok"
+    }
+   },
+   {
+    "alias": "own/gpt-6.1-sol",
+    "upstream_model": "mango12/gpt-6.1-sol",
+    "base_url": "http://127.0.0.1:12082/v1",
+    "reserve": true,
+    "registered": true,
+    "created": true,
+    "credential_id": "f34b7af2-f9bc-47dc-b67a-4e0c05cdbe14",
+    "source_id": "8aadca51-8658-49c5-a5e2-1f59541638a7",
+    "credential_health": "transient",
+    "source_health": "transient",
+    "probe": {
+     "base_url": "http://127.0.0.1:12082/v1",
+     "ok": false,
+     "http_status": 503,
+     "elapsed_ms": 18571,
+     "reported_model": null,
+     "reason": "http_error"
+    }
+   }
+  ],
+  "env_agent_model": "own/deepseek-4.1-flash",
+  "overrides": {
+   "revision": 2,
+   "roles": [
+    "researcher",
+    "finder"
+   ],
+   "alias": "own/deepseek-4.1-flash"
+  }
+ },
+ "queued_state": "queued",
+ "task_id": "190ee976-74e2-42c4-9029-1ea6b6e7e7e8",
+ "transitions": [
+  {
+   "state": "queued",
+   "at": "2026-11-23T16:36:35Z"
+  },
+  {
+   "state": "running",
+   "at": "2026-11-23T16:36:39Z"
+  },
+  {
+   "state": "done",
+   "at": "2026-11-23T16:39:30Z"
+  }
+ ],
+ "final_state": "done",
+ "result_outcome": "partial",
+ "summary": "Вызов модели недоступен (dependency_unavailable).",
+ "summary_bytes": 70,
+ "artifact_ids": [],
+ "task_artifacts": [],
+ "limitations": [
+  "dependency_unavailable"
+ ],
+ "model_calls": [
+  {
+   "outcome": "error",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": null,
+   "tokens_out": null,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:36:37.772181+00:00"
+  },
+  {
+   "outcome": "error",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": null,
+   "tokens_out": null,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:36:42.892918+00:00"
+  },
+  {
+   "outcome": "error",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": null,
+   "tokens_out": null,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:36:52.977291+00:00"
+  },
+  {
+   "outcome": "error",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": null,
+   "tokens_out": null,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:37:13.048204+00:00"
+  },
+  {
+   "outcome": "error",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": null,
+   "tokens_out": null,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:37:43.144397+00:00"
+  },
+  {
+   "outcome": "error",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": null,
+   "tokens_out": null,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:38:28.216011+00:00"
+  },
+  {
+   "outcome": "error",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": null,
+   "tokens_out": null,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:39:28.318904+00:00"
+  }
+ ],
+ "runs": [
+  {
+   "run_id": "ea9b02a7-b360-429a-b674-171343b53504",
+   "status": "finished",
+   "capabilities": [
+    "artifact.read",
+    "artifact.write",
+    "children.spawn",
+    "feeds.read",
+    "finding.draft",
+    "journal.read",
+    "llm.free",
+    "report.template",
+    "task.control",
+    "tools.call",
+    "tools.fetch",
+    "tools.search"
+   ]
+  }
+ ],
+ "timed_out": false
+}

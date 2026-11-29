@@ -1,0 +1,112 @@
+"""Real CLI and remote shell scripts, with SSH and systemd replaced at the boundary."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from test_self_install import _env
+
+
+class ModelEndpoint(BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path in {"/", "/v1/models"}
+        self.respond({"data": []})
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/classify":
+            self.respond({"results": [{"scores": {"нет": 0}}]})
+        else:
+            assert self.path == "/v1/chat/completions"
+            assert any("smoke test" in row["content"] for row in request["messages"])
+            action = json.dumps({"action": "finish", "params": {"summary": "smoke completed"}})
+            self.respond({"choices": [{"message": {"content": action}}]})
+
+    def respond(self, body):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
+
+def test_both_modes_through_subprocess(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    remote = tmp_path / "remote"
+    target, key, hosts = _env(tmp_path)
+    ssh = tools / "ssh"
+    ssh.write_text("#!/bin/sh\nwhile [ \"$1\" != 'worker@198.51.100.7' ]; do\n"
+                   "  [ \"$#\" -gt 0 ] || exit 99\n  shift\ndone\nshift\nexec sh -c \"$*\"\n")
+    systemctl = tools / "systemctl"
+    systemctl.write_text("#!/bin/sh\nset -eu\n[ \"$1\" = --user ]\n"
+                         "case \"$2\" in\n"
+                         " enable) mkdir -p \"$HOME/.config/systemd/user\"; "
+                         "ln -s \"$4\" \"$HOME/.config/systemd/user/harness-worker.service\"; touch \"$HOME/active\";;\n"
+                         " disable) rm -f \"$HOME/active\";;\n"
+                         " is-active) test -f \"$HOME/active\";;\n"
+                         " show-environment|daemon-reload) exit 0;;\n"
+                         " *) exit 98;;\nesac\n")
+    ssh.chmod(0o700)
+    systemctl.chmod(0o700)
+    env = {**os.environ, "HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin", "PYTHONPATH": str(
+        Path(__file__).resolve().parents[1] / "src")}
+    env.pop("XDG_CONFIG_HOME", None)
+    env.pop("XDG_STATE_HOME", None)
+
+    def cli(*args, rc=0):
+        result = subprocess.run([sys.executable, "-m", "harness.cli", *args], env=env, cwd=tmp_path,
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == rc, (result.stdout, result.stderr)
+        return result.stdout
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), ModelEndpoint) as server:
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            config = str(tmp_path / "local.toml")
+            endpoints = ["--model-url", url + "/v1", "--jev-url", url]
+            assert json.loads(cli("local", "init", "--config", config, "--json", *endpoints))["status"] == "created"
+            assert json.loads(cli("local", "doctor", "--config", config, "--json"))["ok"]
+            assert "smoke completed" in cli("local", "run", "--config", config, "--task", "local smoke test")
+
+            common = ["--host", target.host, "--user", target.user, "--workspace", str(remote),
+                      "--fingerprint", target.fingerprint, "--key-file", str(key), "--known-hosts", str(hosts), "--json"]
+            assert json.loads(cli("self-install", "plan", *common, *endpoints))["status"] == "preview"
+            assert not remote.exists()
+            installed = json.loads(cli("self-install", "apply", *common, *endpoints))
+            assert installed["status"] == "installed"
+            assert (remote / "skills/swarmdeck/SKILL.md").is_file()
+            assert json.loads(cli("self-install", "apply", *common, *endpoints))["status"] == "unchanged"
+            ref = ["--install-id", installed["install_id"]]
+            assert json.loads(cli("self-install", "verify", *common, *ref))["in_sync"]
+            launch = remote / "bin/harness-worker"
+            with subprocess.Popen([str(launch)], env={**env, "PYTHONPATH": ""}, cwd=home) as worker:
+                pending = remote / "queue/pending"
+                output = remote / "queue/finished/smoke.log"
+                deadline = time.monotonic() + 10
+                try:
+                    while not pending.is_dir() and time.monotonic() < deadline and worker.poll() is None:
+                        time.sleep(0.05)
+                    (pending / "smoke.tmp").write_text("remote smoke test")
+                    (pending / "smoke.tmp").rename(pending / "smoke.txt")
+                    while not output.is_file() and time.monotonic() < deadline and worker.poll() is None:
+                        time.sleep(0.05)
+                    assert "smoke completed" in output.read_text()
+                finally:
+                    worker.terminate()
+            assert json.loads(cli("self-install", "rollback", *common, *ref))["status"] == "rolled_back"
+            assert output.is_file() and not launch.exists()
+            assert not json.loads(cli("self-install", "verify", *common, *ref, rc=1))["in_sync"]
+        finally:
+            server.shutdown()
+            server_thread.join()

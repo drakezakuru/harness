@@ -1,0 +1,24 @@
+=== WITH runtime filter ===
+Limit  (cost=293.04..293.17 rows=50 width=730)
+  ->  Sort  (cost=293.04..293.17 rows=50 width=730)
+        Sort Key: (((tasks.priority)::numeric + floor((EXTRACT(epoch FROM (now() - tasks.queued_at)) / '600'::numeric)))) DESC, tasks.queued_at, tasks.id
+        ->  Hash Join  (cost=91.69..291.63 rows=50 width=730)
+              Hash Cond: (roy_job_specs.task_id = tasks.id)
+              ->  Seq Scan on roy_job_specs  (cost=0.00..192.50 rows=2500 width=317)
+                    Filter: ((runtime = 'in-process'::text) AND ((node_pin = '114d28fe-079f-4edb-87c3-f019891ffe43'::uuid) OR ((node_pin IS NULL) AND (zone = 'swarmdeck'::text))))
+              ->  Hash  (cost=90.44..90.44 rows=100 width=381)
+                    ->  Index Scan using ix_tasks_state on tasks  (cost=0.28..90.44 rows=100 width=381)
+                          Index Cond: (state = 'queued'::text)
+                          Filter: (((run_now_at IS NULL) OR (run_now_at <= now())) AND (((jsonb_typeof(params) = 'object'::text) AND (params ? 'harness_v1'::text)) IS NOT TRUE))
+=== BASELINE (no runtime filter, pre-L8 query) ===
+Limit  (cost=289.90..290.15 rows=100 width=730)
+  ->  Sort  (cost=289.90..290.15 rows=100 width=730)
+        Sort Key: (((tasks.priority)::numeric + floor((EXTRACT(epoch FROM (now() - tasks.queued_at)) / '600'::numeric)))) DESC, tasks.queued_at, tasks.id
+        ->  Hash Join  (cost=91.69..286.58 rows=100 width=730)
+              Hash Cond: (roy_job_specs.task_id = tasks.id)
+              ->  Seq Scan on roy_job_specs  (cost=0.00..180.00 rows=5000 width=317)
+                    Filter: ((node_pin = '114d28fe-079f-4edb-87c3-f019891ffe43'::uuid) OR ((node_pin IS NULL) AND (zone = 'swarmdeck'::text)))
+              ->  Hash  (cost=90.44..90.44 rows=100 width=381)
+                    ->  Index Scan using ix_tasks_state on tasks  (cost=0.28..90.44 rows=100 width=381)
+                          Index Cond: (state = 'queued'::text)
+                          Filter: (((run_now_at IS NULL) OR (run_now_at <= now())) AND (((jsonb_typeof(params) = 'object'::text) AND (params ? 'harness_v1'::text)) IS NOT TRUE))

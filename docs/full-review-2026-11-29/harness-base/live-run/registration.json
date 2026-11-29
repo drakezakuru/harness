@@ -1,0 +1,49 @@
+{
+ "routes": [
+  {
+   "alias": "own/deepseek-4.1-flash",
+   "upstream_model": "mango13/deepseek-v4.1-flash-1017",
+   "base_url": "http://127.0.0.1:12081/v1",
+   "reserve": false,
+   "registered": true,
+   "created": true,
+   "credential_id": "d0d9eff6-2ca8-4934-9339-64f25f2032c2",
+   "source_id": "b10f819c-e942-4b24-9ed9-bcf70f37428c",
+   "credential_health": "transient",
+   "source_health": "transient",
+   "probe": {
+    "base_url": "http://127.0.0.1:12081/v1",
+    "ok": false,
+    "http_status": null,
+    "elapsed_ms": null,
+    "reported_model": null,
+    "reason": "unavailable"
+   }
+  },
+  {
+   "alias": "own/gpt-6.1-sol",
+   "upstream_model": "gpt-6.1-sol",
+   "base_url": "http://127.0.0.1:12082/v1",
+   "reserve": true,
+   "registered": true,
+   "created": true,
+   "credential_id": "3a5ab88d-3b29-46a5-a55a-9c84ad864def",
+   "source_id": "362acb18-ab18-4c3d-bca5-6fd155aa2564",
+   "credential_health": "transient",
+   "source_health": "transient",
+   "probe": {
+    "base_url": "http://127.0.0.1:12082/v1",
+    "ok": false,
+    "http_status": null,
+    "elapsed_ms": null,
+    "reported_model": null,
+    "reason": "unavailable"
+   }
+  }
+ ],
+ "env_agent_model": "own/deepseek-4.1-flash",
+ "overrides": {
+  "skipped": true,
+  "reason": "primary_unavailable"
+ }
+}

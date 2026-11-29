@@ -1,0 +1,12 @@
+slug: roy-lessons
+version: 1.2.0
+applies:
+  swarms: [roy, scout]
+  models: []
+  tools: []
+disabled: false
+conflicts_with: []
+origin: roy-lessons
+instructions: |
+  Verify a key with a live probe before reporting it as live.
+  Never place credentials or tokens in the instruction text.

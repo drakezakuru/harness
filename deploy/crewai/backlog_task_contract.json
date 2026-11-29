@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "contract_id": "swarm-backlog-task-v2",
+  "revision": "backlog-v2-2026-11-28",
+  "source_of_truth": "backend/swarmdeck/services/swarm_backlog_schema_v2.json",
+  "description": "Явный контракт задачи для CrewAI. Модель обязана вернуть один объект по схеме v2; свободная форма запрещена. Контроллер проверяет ответ swarm_backlog_lint до dispatch.",
+  "task": {
+    "role": "backlog-coder",
+    "goal": "Вернуть канонический backlog.json по схеме v2 для роя без потери обязательных полей.",
+    "expected_output": "Один JSON-объект: schema_version=2 и packages[] с обязательными id/title/zone/role/acceptance/verification и проставленными phase/priority/autonomy/gate.",
+    "context": "Схемы main/harness/game разошлись. Legacy-поля prompt/tests/repair_context/goal/spec сохраняются, но verification и дефолты обязательны. contains_cycles=false, commands_safe=true.",
+    "instructions": [
+      "Вернуть только валидный JSON без пояснений и markdown-обёрток.",
+      "id: ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$, уникален, без самозависимостей.",
+      "depends_on: только существующие id, без циклов.",
+      "verification: непустой список строк или объектов с полем command; без rm -rf /, mkfs, dd of=/dev, curl|sh.",
+      "phase/priority: P0..P4; autonomy: auto|owner_gate|blocked; gate: none|before|after."
+    ]
+  },
+  "validation": {
+    "assertion": "is-json",
+    "schema_path": "backend/swarmdeck/services/swarm_backlog_schema_v2.json",
+    "lint_module": "swarmdeck.services.swarm_backlog_lint",
+    "on_error": "exit 2, state не трогается, причина указывает поле"
+  }
+}

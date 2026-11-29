@@ -1,0 +1,344 @@
+"""Конфигурация (контракт, раздел 10). Строгая: неизвестный ключ — ошибка запуска, чтобы убранные
+настройки (например `shell`) не жили молча. Ключи не хранятся — только пути к файлам с правами 600."""
+
+from __future__ import annotations
+
+import os
+import stat
+import threading
+import tomllib
+from dataclasses import dataclass, field
+from math import isfinite
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from harness.limits import Limits, finite_limit
+from harness.profile import ProfileError, ServerProfile
+from harness.progress_heartbeat import DEFAULT_INTERVAL_S
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    base_url: str = "http://127.0.0.1:12040/v1"
+    model: str = "deepseek-v4.1-flash-1017"
+    key_file: str | None = None
+    input_usd_per_mtok: float = 0.0
+    output_usd_per_mtok: float = 0.0
+    timeout: float = 120.0
+
+
+MODEL_FIELDS = set(ModelConfig.__dataclass_fields__)
+
+
+@dataclass(frozen=True)
+class JevConfig:
+    url: str = "http://127.0.0.1:12043"
+    timeout: float = 8.0
+    every_n_steps: int = 15
+
+
+@dataclass(frozen=True)
+class WorkspaceConfig:
+    root: str = "./work"
+
+
+@dataclass(frozen=True)
+class SessionConfig:
+    dir: str = "./sessions"
+    checkpoint_every: int = 10
+
+
+@dataclass(frozen=True)
+class ArtifactsConfig:
+    ttl_days: int = 7
+
+
+@dataclass(frozen=True)
+class NotifyConfig:
+    key_file: str
+
+
+@dataclass(frozen=True)
+class HeartbeatConfig:
+    """Периодичность краткого прогресс-отчёта в чат/панель; `None` (`"off"`) выключает."""
+
+    interval_s: float | None = DEFAULT_INTERVAL_S
+
+
+@dataclass(frozen=True)
+class ContextConfig:
+    max_chars: int = 100_000
+    keep_groups: int = 5
+
+
+@dataclass(frozen=True)
+class SkillsConfig:
+    """База знаний скиллов: индекс + подгрузка релевантных по задаче (load-on-demand).
+
+    ``root`` — каталог skilldex; ``manifest_path`` — файл с разрешёнными приватными
+    скиллами (без него доступны только публичные curated-скиллы).
+    """
+
+    enabled: bool = False
+    root: str = "/home/ubuntu/skilldex-all-skills"
+    manifest_path: str | None = None
+    context_budget_tokens: int = 1500
+    max_skills: int = 5
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    search_url: str | None = None
+
+
+@dataclass(frozen=True)
+class OwnerConfig:
+    """Выбор серверного API владельца. Пароль/cookie/CSRF здесь не хранятся: пароль — только из окружения
+    (`HARNESS_OWNER_PASSWORD`) или из файла `password_file` с правами 600 (ключ `OWNER_PASSWORD=`)."""
+
+    api_base: str
+    password_file: str | None = None
+    timeout: float = 15.0
+
+
+@dataclass(frozen=True)
+class MemoryConfig:
+    """Persistent memory: opt-in, чтобы не создавать SQLite в чужих сессиях молча."""
+
+    enabled: bool = False
+    db_path: str = ""
+    user_id: str = "default"
+    context_chars: int = 2000
+    review_interval_hours: float = 24.0
+    review_every_n_tasks: int = 20
+    max_facts: int = 50
+
+
+@dataclass(frozen=True)
+class Config:
+    model: ModelConfig = field(default_factory=ModelConfig)
+    jev: JevConfig = field(default_factory=JevConfig)
+    limits: Limits = field(default_factory=Limits)
+    workspace: WorkspaceConfig = field(default_factory=WorkspaceConfig)
+    session: SessionConfig = field(default_factory=SessionConfig)
+    artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
+    notify: NotifyConfig | None = None
+    heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
+    context: ContextConfig = field(default_factory=ContextConfig)
+    skills: SkillsConfig = field(default_factory=SkillsConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+    server: ServerProfile | None = None
+    owner: OwnerConfig | None = None
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+    fallback_model: ModelConfig | None = None
+    mini_model: ModelConfig | None = None
+
+
+def _section(data: dict[str, Any], name: str, allowed: set[str]) -> dict[str, Any]:
+    raw = data.get(name, {})
+    if not isinstance(raw, dict):
+        raise ConfigError(f"[{name}] должен быть разделом")
+    unknown = set(raw) - allowed
+    if unknown:
+        raise ConfigError(f"[{name}]: неизвестные ключи {', '.join(sorted(unknown))}")
+    return raw
+
+
+def _number(section: str, key: str, value: Any, *, integer: bool, allow_off: bool) -> float | int | None:
+    if allow_off and (value is None or value == "off"):
+        return None
+    ok = isinstance(value, int) if integer else isinstance(value, int | float)
+    if isinstance(value, bool) or not ok or not finite_limit(value) or value <= 0:
+        want = "целое положительное" if integer else "конечное положительное число"
+        suffix = ' или "off"' if allow_off else ""
+        raise ConfigError(f"[{section}].{key}: нужно {want}{suffix}, получено {value!r}")
+    if integer:
+        return value
+    try:
+        return float(value)
+    except OverflowError:
+        raise ConfigError(f"[{section}].{key}: число слишком велико для вещественного лимита, получено {value!r}") from None
+
+
+def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None:
+    if key not in model:
+        return None
+    section = f"model.{key}"
+    fields = dict(_section({section: model[key]}, section, MODEL_FIELDS))
+    url, name = fields.get("base_url"), fields.get("model")
+    try:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        valid_url = (parsed is not None and parsed.scheme in {"http", "https"} and parsed.hostname
+                     and parsed.username is None and parsed.password is None
+                     and parsed.port != 0 and not parsed.query and not parsed.fragment
+                     and not any(char.isspace() for char in url))
+    except ValueError:
+        valid_url = False
+    if not valid_url or not isinstance(name, str) or not name.strip():
+        raise ConfigError(f"[{section}]: нужны base_url (HTTP(S) без учётных данных) и model")
+    key_file = fields.get("key_file")
+    if "key_file" in fields and (not isinstance(key_file, str) or not key_file.strip()):
+        raise ConfigError(f"[{section}].key_file: нужен путь к файлу")
+    for name in ("timeout", "input_usd_per_mtok", "output_usd_per_mtok"):
+        if name in fields:
+            value = fields[name]
+            if not finite_limit(value) or value < 0:
+                raise ConfigError(f"[{section}].{name}: некорректное число")
+            if name == "timeout" or value:
+                fields[name] = _number(section, name, value, integer=False, allow_off=False)
+    return ModelConfig(**fields)
+
+
+def parse(data: dict[str, Any]) -> Config:
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner"}
+    unknown.discard("memory")
+    if unknown:
+        raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
+
+    m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini"})
+    model = ModelConfig(**{key: value for key, value in m.items() if key in MODEL_FIELDS})
+    j = _section(data, "jev", {"url", "timeout", "every_n_steps"})
+    jev = JevConfig(**{k: j[k] for k in j})
+    if jev.every_n_steps < 1:
+        raise ConfigError("[jev].every_n_steps: нужно целое >= 1")
+
+    lim = _section(data, "limits", {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth",
+                                    "tokens", "seconds", "cycles"})
+    limits = Limits(
+        steps=_number("limits", "steps", lim.get("steps"), integer=True, allow_off=True),  # type: ignore[arg-type]
+        minutes=_number("limits", "minutes", lim.get("minutes"), integer=False, allow_off=True),  # type: ignore[arg-type]
+        usd=_number("limits", "usd", lim.get("usd"), integer=False, allow_off=True),  # type: ignore[arg-type]
+        hard_usd=_number("limits", "hard_usd", lim.get("hard_usd"), integer=False, allow_off=True),  # type: ignore[arg-type]
+        max_children=_number("limits", "max_children", lim.get("max_children"), integer=True, allow_off=True),  # type: ignore[arg-type]
+        max_depth=_number("limits", "max_depth", lim.get("max_depth", Limits().max_depth), integer=True, allow_off=False),  # type: ignore[arg-type]
+        tokens=_number("limits", "tokens", lim.get("tokens"), integer=True, allow_off=True),  # type: ignore[arg-type]
+        seconds=_number("limits", "seconds", lim.get("seconds"), integer=False, allow_off=True),  # type: ignore[arg-type]
+        cycles=_number("limits", "cycles", lim.get("cycles"), integer=True, allow_off=True),  # type: ignore[arg-type]
+    )
+
+    w = _section(data, "workspace", {"root"})
+    s = _section(data, "session", {"dir", "checkpoint_every"})
+    a = _section(data, "artifacts", {"ttl_days"})
+    c = _section(data, "context", {"max_chars", "keep_groups"})
+    sk = _section(data, "skills", {"enabled", "root", "manifest_path", "context_budget_tokens", "max_skills"})
+    skills = SkillsConfig(
+        enabled=bool(sk.get("enabled", False)),
+        root=str(sk.get("root", SkillsConfig.root)),
+        manifest_path=sk.get("manifest_path"),
+        context_budget_tokens=_number("skills", "context_budget_tokens", sk.get("context_budget_tokens", SkillsConfig.context_budget_tokens), integer=True, allow_off=False),  # type: ignore[arg-type]
+        max_skills=_number("skills", "max_skills", sk.get("max_skills", SkillsConfig.max_skills), integer=True, allow_off=False),  # type: ignore[arg-type]
+    )
+    web = _section(data, "web", {"search_url"})
+    session = SessionConfig(**{k: s[k] for k in s})
+    if session.checkpoint_every < 1:
+        raise ConfigError("[session].checkpoint_every: нужно целое >= 1")
+    artifacts = ArtifactsConfig(**{k: a[k] for k in a})
+    if artifacts.ttl_days < 1:
+        raise ConfigError("[artifacts].ttl_days: нужно целое >= 1")
+
+    notify = None
+    if "notify" in data:
+        n = _section(data, "notify", {"key_file"})
+        if "key_file" not in n:
+            raise ConfigError("[notify]: нужен key_file")
+        notify = NotifyConfig(key_file=n["key_file"])
+
+    heartbeat = HeartbeatConfig()
+    if "heartbeat" in data:
+        hb = _section(data, "heartbeat", {"interval_s"})
+        if "interval_s" in hb:
+            interval = hb["interval_s"]
+            if interval is None or interval == "off":
+                heartbeat = HeartbeatConfig(interval_s=None)
+            elif type(interval) not in (int, float) or not 0 < interval <= threading.TIMEOUT_MAX:
+                raise ConfigError("[heartbeat].interval_s: нужен положительный конечный интервал в пределах таймера или 'off'")
+            else:
+                heartbeat = HeartbeatConfig(interval_s=float(interval))
+
+    server = None
+    if "server" in data:
+        fields = {"owner_id", "server_id", "host", "port", "user", "workspace", "fingerprint", "key_ref", "node_id"}
+        raw = dict(_section(data, "server", fields))
+        if fields - {"port", "node_id"} - set(raw):
+            raise ConfigError("[server]: missing required profile fields")
+        node_id = raw.pop("node_id", None)
+        try:
+            server = ServerProfile(**raw)
+            if node_id is not None:  # явное соответствие метки серверному UUID узла; метка сама UUID не становится
+                server = server.with_node_id(node_id)
+        except ProfileError as exc:
+            raise ConfigError(f"[server]: {exc}") from exc
+
+    owner = None
+    if "owner" in data:
+        o = _section(data, "owner", {"api_base", "password_file", "timeout"})
+        if not isinstance(o.get("api_base"), str) or not o["api_base"]:
+            raise ConfigError("[owner]: нужен api_base (origin сервера)")
+        timeout = o.get("timeout", 15.0)
+        if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+            raise ConfigError("[owner].timeout: нужно положительное число")
+        owner = OwnerConfig(api_base=o["api_base"], password_file=o.get("password_file"), timeout=float(timeout))
+
+    mem = _section(data, "memory", {"enabled", "db_path", "user_id", "context_chars", "review_interval_hours",
+                                     "review_every_n_tasks", "max_facts"})
+    memory = MemoryConfig(**mem)
+    if not isinstance(memory.enabled, bool):
+        raise ConfigError("[memory].enabled: нужно true или false")
+    if not isinstance(memory.db_path, str):
+        raise ConfigError("[memory].db_path: нужен путь или пустая строка")
+    if not isinstance(memory.user_id, str) or not memory.user_id.strip():
+        raise ConfigError("[memory].user_id: нужна непустая строка")
+    for key in ("context_chars", "review_every_n_tasks", "max_facts"):
+        _number("memory", key, getattr(memory, key), integer=True, allow_off=False)
+    if memory.context_chars < 200:
+        raise ConfigError("[memory].context_chars: нужно не меньше 200")
+    interval = _number("memory", "review_interval_hours", memory.review_interval_hours,
+                       integer=False, allow_off=False)
+    if not isfinite(interval * 3600):
+        raise ConfigError("[memory].review_interval_hours: нужен конечный интервал")
+
+    return Config(
+        memory=memory,
+        server=server, owner=owner,
+        model=model, fallback_model=_optional_model_route(m, "fallback"), mini_model=_optional_model_route(m, "mini"),
+        jev=jev, limits=limits, workspace=WorkspaceConfig(**{k: w[k] for k in w}),
+        session=session, artifacts=artifacts, notify=notify, heartbeat=heartbeat,
+        context=ContextConfig(**{k: c[k] for k in c}), skills=skills, web=WebConfig(**{k: web[k] for k in web}),
+    )
+
+
+def load(path: str | os.PathLike[str] | None) -> Config:
+    if path is None:
+        return Config()
+    try:
+        with open(path, "rb") as fh:
+            data = tomllib.load(fh)
+    except FileNotFoundError as exc:
+        raise ConfigError(f"нет файла конфигурации: {path}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ConfigError(f"конфигурация не разобралась: {exc}") from exc
+    return parse(data)
+
+
+def read_secret_file(path: str | os.PathLike[str]) -> dict[str, str]:
+    """Прочитать файл `KEY=VALUE` с правами 600 (группа и остальные — ничего). Значения не логируются."""
+    p = Path(path)
+    try:
+        mode = stat.S_IMODE(p.stat().st_mode)
+    except FileNotFoundError as exc:
+        raise ConfigError(f"нет файла с ключами: {p}") from exc
+    if mode & 0o077:
+        raise ConfigError(f"у файла с ключами {p} права {oct(mode)}: нужны 600")
+    out: dict[str, str] = {}
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        out[key.strip()] = value.strip().strip("\"'")
+    return out

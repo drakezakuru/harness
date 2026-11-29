@@ -1,0 +1,75 @@
+"""Таблица действий (контракт, раздел 3). Единый источник истины: цикл, порт и тесты читают её.
+
+`shell` в таблице нет и не будет (T-32): неизвестное действие — ошибка протокола."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from harness.limits import parse_physical_limits
+
+
+class ProtocolError(ValueError):
+    """Ответ модели не разобрался как одно допустимое действие."""
+
+
+@dataclass(frozen=True)
+class ActionSpec:
+    name: str
+    required: tuple[str, ...]
+    optional: tuple[str, ...] = ()
+    handler: str = "port"  # port — метод ToolPort с тем же именем; loop — обрабатывает цикл
+
+
+ACTIONS: dict[str, ActionSpec] = {
+    spec.name: spec
+    for spec in (
+        ActionSpec("read", ("path",), ("offset", "limit")),
+        ActionSpec("write", ("path", "content")),
+        ActionSpec("search_files", ("pattern",), ("path",)),
+        ActionSpec("browser_open", ("url",)),
+        ActionSpec("browser_click", ("selector",), ("label",)),
+        ActionSpec("browser_type", ("selector", "text")),
+        ActionSpec("browser_screenshot", ()),
+        ActionSpec("web_search", ("query",), ("limit",)),
+        ActionSpec("web_fetch", ("url",)),
+        ActionSpec("spawn", ("role", "goal"), ("limits",)),
+        ActionSpec("wait_children", ()),
+        ActionSpec("jev_ask", ("question",), handler="loop"),
+        ActionSpec("finish", ("summary",), ("report", "limitations", "partial"), handler="loop"),
+    )
+}
+
+PORT_ACTIONS: tuple[str, ...] = tuple(n for n, s in ACTIONS.items() if s.handler == "port")
+LOOP_ACTIONS: tuple[str, ...] = tuple(n for n, s in ACTIONS.items() if s.handler == "loop")
+
+
+@dataclass(frozen=True)
+class Action:
+    type: str
+    params: dict[str, Any]
+
+    def key(self) -> str:
+        """Ключ «того же действия»: тип и параметры (порядок ключей не важен)."""
+        import json
+
+        return self.type + ":" + json.dumps(self.params, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def validate(action_type: str, params: dict[str, Any]) -> Action:
+    spec = ACTIONS.get(action_type)
+    if spec is None:
+        raise ProtocolError(f"неизвестное действие: {action_type!r}")
+    missing = [p for p in spec.required if p not in params]
+    if missing:
+        raise ProtocolError(f"{action_type}: нет параметров {', '.join(missing)}")
+    extra = [p for p in params if p not in spec.required and p not in spec.optional]
+    if extra:
+        raise ProtocolError(f"{action_type}: лишние параметры {', '.join(sorted(extra))}")
+    if action_type == "spawn" and "limits" in params:
+        try:
+            parse_physical_limits(params["limits"])
+        except ValueError as exc:
+            raise ProtocolError(str(exc)) from None
+    return Action(action_type, dict(params))

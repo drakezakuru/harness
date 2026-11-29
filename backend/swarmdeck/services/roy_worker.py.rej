@@ -1,0 +1,26 @@
+diff a/backend/swarmdeck/services/roy_worker.py b/backend/swarmdeck/services/roy_worker.py	(rejected hunks)
+@@ -51,7 +51,7 @@ from swarmdeck.runtime.dense import (
+     LightResult,
+     LightSpec,
+ )
+-from swarmdeck.services import heartbeat, roy_budget_client
++from swarmdeck.services import heartbeat, roy_budget_client, roy_overlay
+ 
+ log = logging.getLogger("swarmdeck.roy_worker")
+ 
+@@ -2081,6 +2202,7 @@ class Worker:
+         """Отмена зафиксирована мастером: гасим группу процессов, а не только забываем задачу."""
+         await self._stop_process(job)
+         mark_finished(job.agent_dir)
++        await asyncio.to_thread(self._discard_overlay, job)
+         heartbeat.try_beat(
+             f"roy-{job.agent_name}"[:64], "alive", note=f"cancelled: {reason}"[:200]
+         )
+@@ -2265,6 +2390,7 @@ class Worker:
+             except (WorkerError, OSError):
+                 log.warning("не удалось остановить агента %s после потери lease", job.agent_name)
+         mark_finished(job.agent_dir)
++        await asyncio.to_thread(self._discard_overlay, job)
+         self.active.pop(job.job_id, None)
+         log.warning("задача %s потеряла lease (%s) — процесс остановлен", job.job_id, reason)
+ 

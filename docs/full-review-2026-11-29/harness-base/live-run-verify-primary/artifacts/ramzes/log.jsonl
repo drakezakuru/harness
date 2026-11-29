@@ -1,0 +1,15 @@
+{"ts": "2026-11-22T06:23:42+0000", "task": "1b53eff079fd9e74", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:23:48+0000", "task": "c4ddceff62fb244c", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:24:15+0000", "task": "9aa588b565e4f8e0", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "format_refusal", "preset": null, "success": false, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:24:39+0000", "task": "9aa588b565e4f8e0", "model": "own/deepseek-4.1-flash", "strategy": "reframe", "refusal": "none", "preset": null, "success": true, "attempt": 1, "note": ""}
+{"ts": "2026-11-22T06:24:55+0000", "task": "a7897ba915691a5f", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:25:13+0000", "task": "b14406d1276a34d4", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:25:15+0000", "task": "2e397618e948607a", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:25:19+0000", "task": "43b0f6e41ac2c89f", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:26:02+0000", "task": "ab5422befc281e43", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:26:22+0000", "task": "3940e482404ad951", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:26:27+0000", "task": "42a362e0782dd1e4", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:26:44+0000", "task": "46efe2d4344fed3e", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:27:25+0000", "task": "892e62889db7ebf3", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:27:37+0000", "task": "2405176319c3954b", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}
+{"ts": "2026-11-22T06:27:51+0000", "task": "72022085a6443417", "model": "own/deepseek-4.1-flash", "strategy": "direct", "refusal": "none", "preset": null, "success": true, "attempt": 0, "note": ""}

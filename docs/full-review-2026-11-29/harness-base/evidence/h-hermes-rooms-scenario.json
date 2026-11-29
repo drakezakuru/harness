@@ -1,0 +1,47 @@
+{
+  "finished_at": "2026-11-28T20:47:55.007441+00:00",
+  "package": "H-HERMES-ROOMS",
+  "spec_sha256": "6950f97cf3deaea00ae877de75a49a67bf455a52886c1e1ead847a7c6310aa47",
+  "started_at": "2026-11-28T20:47:54.953657+00:00",
+  "steps": {
+    "authorization": {
+      "admitted": true,
+      "denied": false,
+      "dm_behavior": "ignore"
+    },
+    "control_socket": {
+      "alive": true,
+      "protocol": 1
+    },
+    "delivery": {
+      "attempts": 0,
+      "obligation_id": "299e44c6105e26aed45f83b9",
+      "state": "delivered"
+    },
+    "policy": {
+      "digest": "38cad333bdde5552",
+      "toolsets": [
+        "bot_room",
+        "files"
+      ]
+    },
+    "readiness": {
+      "checks": 7,
+      "status": "ok"
+    },
+    "routing": {
+      "profile": "served",
+      "specificity": 16
+    },
+    "streaming": {
+      "adapter_calls": 32,
+      "final_matches": true,
+      "last_text": "Analysis complete: 3 findings"
+    },
+    "subagent": {
+      "result_hash": "c85595f16f5e8c52",
+      "state": "SUCCEEDED"
+    }
+  },
+  "verdict": "PASS"
+}

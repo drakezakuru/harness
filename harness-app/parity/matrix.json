@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "stage": "D-desktop-scaffold",
+  "date": "2026-11-22",
+  "source_of_truth": "backend/swarmdeck (single control plane)",
+  "status_vocabulary": {
+    "contract": "operation is pinned in src/shared/bridge-contract.json and parsed by the production harness CLI",
+    "scaffold": "screen shell + typed IPC call exist; full UI is stage E",
+    "cli-covered": "real CLI command covered by harness tests",
+    "e2e-pending": "cross-UI scenario belongs to stage E"
+  },
+  "invariants": [
+    "bridge-contract.json is the only argv-template source",
+    "renderer may not supply a command, path, executable, environment or argv fragment",
+    "argv is an array, shell:false, every call has a timeout and output cap",
+    "password lives in main-process memory only",
+    "clearing only the task cursor equals sessions events --from-start"
+  ],
+  "rows": [
+    {"id": "chat.plan", "panel": "/chief", "desktop": "Center (scaffold)", "cli": "harness chat|run", "api": ["/api/v1/royal/sessions/*", "/plans/*"], "ops": ["task.run"], "status": "contract+scaffold"},
+    {"id": "agents.tree", "panel": "SubagentDrawer", "desktop": "RightInspector (scaffold)", "cli": "harness sessions show --agent", "api": ["/api/v1/royal/tasks/{id}/tree", "/stream"], "ops": ["task.tree", "task.follow"], "status": "contract+scaffold"},
+    {"id": "agents.control", "panel": "SubagentDrawer", "desktop": "RightInspector", "cli": "harness sessions steer/pause", "api": ["/api/v1/royal/tasks/{id}/steer", "/pause-branch"], "ops": ["task.steer", "task.pause", "task.unpause", "task.cancel", "task.cancelTree"], "status": "contract"},
+    {"id": "workspace.sync", "panel": "workspace_revision viewer", "desktop": "LocalFolderBridge.selectDirectory|previewSync|uploadWorkspace|downloadWorkspace|applyDiff|runCliDoctor", "cli": "harness sync preview/upload/download/diff/apply/rollback", "api": ["harness.sync_transport", "SSH/rsync", "workspace_revisions"], "ops": ["sync.preview", "sync.upload", "sync.download", "sync.diff", "sync.apply", "sync.rollback", "doctor"], "status": "contract"},
+    {"id": "server.control", "panel": "/roy/nodes|/roy/copies|/services", "desktop": "server dock (scaffold)", "cli": "harness server status/worker/clean", "api": ["/api/roy/nodes/*", "/api/roy/copies/*", "/api/host/*"], "ops": ["server.status", "server.worker"], "status": "contract+scaffold"},
+    {"id": "server.presets", "panel": "check buttons", "desktop": "preset bar (scaffold)", "cli": "harness server check <preset>", "api": ["server worker allowlist"], "ops": ["server.check"], "status": "contract"},
+    {"id": "tasks.asks.approvals", "panel": "/tasks|/asks|/approvals|/rollback", "desktop": "left dock sections (scaffold)", "cli": "harness tasks|approvals|parity run", "api": ["/api/tasks/*", "/api/asks/*", "/api/approvals/*"], "ops": ["task.list", "task.status", "task.follow", "task.reopen"], "status": "scaffold"},
+    {"id": "findings.feed", "panel": "/findings|/feed|/feeds", "desktop": "recon section (scaffold)", "cli": "harness parity run findings.*", "api": ["/api/findings/*", "/api/feed/*", "/api/feeds/*"], "ops": [], "status": "scaffold"},
+    {"id": "money.models", "panel": "/budget|/usage|/tokens|/keys|/models", "desktop": "finance section (scaffold)", "cli": "harness status|doctor", "api": ["/api/budget/*", "/api/usage/*", "/api/credentials/*"], "ops": ["doctor", "desktop.resources.get", "desktop.resources.set", "execution.policy.get", "execution.policy.set", "execution.models.get"], "status": "contract+scaffold"}
+  ],
+  "not_covered": [
+    "full three-pane UI (stage E)",
+    "cross-UI end-to-end scenario (stage E)",
+    "Electron package build and packaged GUI tests",
+    "panel/ changes (not in this package)"
+  ]
+}

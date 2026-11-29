@@ -1,0 +1,55 @@
+[project]
+name = "swarmdeck"
+version = "0.0.532"
+description = "Рой агентов на VPS с управлением через Telegram-бота и веб-панель"
+license = { text = "AGPL-3.0-or-later" }
+requires-python = ">=3.12"
+dependencies = [
+  "pydantic>=2.8",
+  "sqlalchemy[asyncio]>=2.0.30",
+  "asyncpg>=0.29",
+  "psycopg[binary]>=3.2",
+  "alembic>=1.13",
+  "fastapi>=0.115",
+  "httpx>=0.27",
+  "Pillow>=11.0",
+  "swarmdeck-dontdo",
+  "harness",
+  "argon2-cffi>=25.1.0",
+  "uvicorn>=0.54.0",
+  "telethon>=1.36",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "ruff>=0.6"]
+
+[tool.uv.sources]
+swarmdeck-dontdo = { path = "../dontdo", editable = true }
+harness = { path = "../harness", editable = true }
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["swarmdeck*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 120
+testpaths = ["tests", "../dontdo/tests"]
+markers = ["pg: нужен PostgreSQL (см. scripts/pg_test_cluster.sh)"]
+addopts = "-ra -p swarmdeck.testing.pg -p swarmdeck.testing.events"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+ignore = ["E501", "B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["swarmdeck", "dontdo"]

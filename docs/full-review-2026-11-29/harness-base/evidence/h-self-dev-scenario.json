@@ -1,0 +1,47 @@
+{
+  "all_checks_passed": true,
+  "bounded_converged": false,
+  "bounded_rounds": 7,
+  "checks": {
+    "both_edits_integrated": true,
+    "bounded_seven": true,
+    "converged": true,
+    "guard_refused": true,
+    "ideas_at_least_five": true,
+    "idempotent": true,
+    "journal_round_entries": true,
+    "queue_trigger_skipped": true,
+    "roles_from_disk": true,
+    "self_review_updated": true,
+    "snapshot_reload": true,
+    "two_independent_clients": true
+  },
+  "converged": true,
+  "cycle_id": "scenario-converge",
+  "facts": 2,
+  "final_code_digest": "40da233b30a96a12bbc3391f6710e16611ec67e0bb3c056a652d93034ccbd1e7",
+  "guard_error": "guard: observation: секрет или путь к секрету",
+  "ideas": 5,
+  "journal_events": [
+    "trigger",
+    "ideas",
+    "selected",
+    "round",
+    "round",
+    "bounds",
+    "self_review",
+    "result"
+  ],
+  "journal_total_events": 8,
+  "queue_status": "skipped",
+  "roles_sha256": {
+    "client-reliability": "01bceee846f9908459547958f08d9516d721e936cc4d4993a56085076d1f0619",
+    "client-ux": "33ddfb3abd80ad366f0bedf04a73e3e34516069f0176e857db5a9404863f64a5",
+    "idea-architect": "a0e4363ae2f652e74776946f831059ed0cc49bd4217fb7021ae3a6c012b7f803",
+    "self-dev-loop": "1ddea381bd1ebbb8e4f05575a70c4522194930fff04b7873a4f4322636bb1a51"
+  },
+  "rounds": 2,
+  "selected": "idea-00",
+  "skill_slug": "self-dev-idea-00",
+  "skill_version": 1
+}

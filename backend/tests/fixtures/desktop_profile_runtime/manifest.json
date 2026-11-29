@@ -1,0 +1,39 @@
+{
+  "source": "read-only CHI1 /srv/work/desktop-profile-runtime-20261024",
+  "captured_at_utc": "2026-10-31T23:14:27.809163+00:00",
+  "execution": "Full historical input bytes retain whole-source static assertions; tests parse selected definitions and never execute source top-level or deploy anything.",
+  "files": {
+    "install.py": {
+      "source_sha256": "7648b56e865dbf2c430f0f8794c4462cb08188513157d3ae8b49f4ae84d21321",
+      "fixture_sha256": "7648b56e865dbf2c430f0f8794c4462cb08188513157d3ae8b49f4ae84d21321",
+      "selected_definitions": [
+        "apply_validated",
+        "planned_config"
+      ],
+      "scope": "Exact full historical source bytes, parsed only; tests execute only selected AST definitions.",
+      "fixture_path": "install.py.txt"
+    },
+    "staged/supervisor.py": {
+      "source_sha256": "7d6b61cffb87906c5f723f138ecd1f74ce834d8429f2fba226f943c0e0dcbcd7",
+      "fixture_sha256": "7d6b61cffb87906c5f723f138ecd1f74ce834d8429f2fba226f943c0e0dcbcd7",
+      "selected_definitions": [
+        "Supervisor",
+        "desktop_test",
+        "sandbox_command",
+        "trusted_config",
+        "validate_config"
+      ],
+      "scope": "Exact full historical source bytes, parsed only; tests execute only selected AST definitions.",
+      "fixture_path": "staged/supervisor.py.txt"
+    },
+    "staged/watchdog.py": {
+      "source_sha256": "f05baf5301ee3fa785b2250cd1494b14ba0618af87479009fdb2cc12e7d9bffa",
+      "fixture_sha256": "f05baf5301ee3fa785b2250cd1494b14ba0618af87479009fdb2cc12e7d9bffa",
+      "selected_definitions": [
+        "Watchdog"
+      ],
+      "scope": "Exact full historical source bytes, parsed only; tests execute only selected AST definitions.",
+      "fixture_path": "staged/watchdog.py.txt"
+    }
+  }
+}

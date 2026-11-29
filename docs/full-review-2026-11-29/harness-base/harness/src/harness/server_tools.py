@@ -1,0 +1,71 @@
+"""Server ToolPort adapter; filesystem policy lives in dontdo.guards.harness_tools.
+
+The runtime owns WorkspaceTools lifetime, independently of session/checkpoint IO.
+This adapter is deliberately separate from the CLI's LocalPort.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from dontdo.guards.harness_tools import HarnessToolDenied, WorkspaceTools, unavailable
+
+from harness.children import ChildStrategy
+from harness.port import ToolError, ToolPort
+
+
+class ServerToolPort(ToolPort):
+    def __init__(self, workspace: WorkspaceTools, children: ChildStrategy | None = None, *, allow_write: bool = True) -> None:
+        self._workspace, self._children = workspace, children
+        self._allow_write = allow_write
+
+    @staticmethod
+    def _call(fn: Callable[..., Any], *args: Any) -> Any:
+        try:
+            return fn(*args)
+        except HarnessToolDenied as exc:
+            raise ToolError(str(exc)) from None
+        except OSError:
+            raise ToolError("server_tool_io_failed") from None
+
+    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
+        return self._call(self._workspace.read, path, offset, limit)
+
+    def write(self, path: str, content: str) -> str:
+        if not self._allow_write:
+            raise ToolError("files.write is not granted")
+        self._call(self._workspace.write, path, content)
+        return f"записано {len(content)} символов в {path}"
+
+    def search_files(self, pattern: str, path: str = ".") -> str:
+        return self._call(self._workspace.search_files, pattern, path)
+
+    def browser_open(self, url: str) -> str:
+        return self._call(unavailable)
+
+    def browser_click(self, selector: str, label: str = "") -> str:
+        return self._call(unavailable)
+
+    def browser_type(self, selector: str, text: str) -> str:
+        return self._call(unavailable)
+
+    def browser_screenshot(self) -> str:
+        return self._call(unavailable)
+
+    def web_search(self, query: str, limit: int = 5) -> str:
+        return self._call(unavailable)
+
+    def web_fetch(self, url: str) -> str:
+        return self._call(unavailable)
+
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None) -> str:
+        if limits is not None:
+            raise ToolError("physical_tree_budget_unavailable")
+        if self._children is None:
+            return self._call(unavailable)
+        return self._children.spawn(role, goal)
+
+    def wait_children(self) -> str:
+        if self._children is None:
+            return self._call(unavailable)
+        return self._children.wait_children()

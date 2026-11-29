@@ -1,0 +1,194 @@
+{
+ "server_roles": {
+  "acceptance": {
+   "file": "roles/acceptance.md",
+   "source": "backend/swarmdeck/agents/prompts/role__acceptance.md",
+   "bytes": 2937
+  },
+  "action-judge": {
+   "file": "roles/action-judge.md",
+   "source": "backend/swarmdeck/agents/prompts/role__action-judge.md",
+   "bytes": 2217
+  },
+  "applier": {
+   "file": "roles/applier.md",
+   "source": "backend/swarmdeck/agents/prompts/role__applier.md",
+   "bytes": 2074
+  },
+  "browser": {
+   "file": "roles/browser.md",
+   "source": "backend/swarmdeck/agents/prompts/role__browser.md",
+   "bytes": 2509
+  },
+  "channel-analyst": {
+   "file": "roles/channel-analyst.md",
+   "source": "backend/swarmdeck/agents/prompts/role__channel-analyst.md",
+   "bytes": 2010
+  },
+  "coder-clean": {
+   "file": "roles/coder-clean.md",
+   "source": "backend/swarmdeck/agents/prompts/role__coder-clean.md",
+   "bytes": 2148
+  },
+  "coder": {
+   "file": "roles/coder.md",
+   "source": "backend/swarmdeck/agents/prompts/role__coder.md",
+   "bytes": 1764
+  },
+  "contenter": {
+   "file": "roles/contenter.md",
+   "source": "backend/swarmdeck/agents/prompts/role__contenter.md",
+   "bytes": 2823
+  },
+  "decision-auditor": {
+   "file": "roles/decision-auditor.md",
+   "source": "backend/swarmdeck/agents/prompts/role__decision-auditor.md",
+   "bytes": 2370
+  },
+  "deployer": {
+   "file": "roles/deployer.md",
+   "source": "backend/swarmdeck/agents/prompts/role__deployer.md",
+   "bytes": 2445
+  },
+  "designer": {
+   "file": "roles/designer.md",
+   "source": "backend/swarmdeck/agents/prompts/role__designer.md",
+   "bytes": 2410
+  },
+  "documentalist": {
+   "file": "roles/documentalist.md",
+   "source": "backend/swarmdeck/agents/prompts/role__documentalist.md",
+   "bytes": 2610
+  },
+  "editor": {
+   "file": "roles/editor.md",
+   "source": "backend/swarmdeck/agents/prompts/role__editor.md",
+   "bytes": 2298
+  },
+  "finder": {
+   "file": "roles/finder.md",
+   "source": "backend/swarmdeck/agents/prompts/role__finder.md",
+   "bytes": 8200
+  },
+  "finding-auditor": {
+   "file": "roles/finding-auditor.md",
+   "source": "backend/swarmdeck/agents/prompts/role__finding-auditor.md",
+   "bytes": 2323
+  },
+  "finding-claimer": {
+   "file": "roles/finding-claimer.md",
+   "source": "backend/swarmdeck/agents/prompts/role__finding-claimer.md",
+   "bytes": 2420
+  },
+  "finding-researcher": {
+   "file": "roles/finding-researcher.md",
+   "source": "backend/swarmdeck/agents/prompts/role__finding-researcher.md",
+   "bytes": 3121
+  },
+  "fixer": {
+   "file": "roles/fixer.md",
+   "source": "backend/swarmdeck/agents/prompts/role__fixer.md",
+   "bytes": 1937
+  },
+  "gd-balancer": {
+   "file": "roles/gd-balancer.md",
+   "source": "backend/swarmdeck/agents/prompts/role__gd-balancer.md",
+   "bytes": 3021
+  },
+  "gd-sound": {
+   "file": "roles/gd-sound.md",
+   "source": "backend/swarmdeck/agents/prompts/role__gd-sound.md",
+   "bytes": 3240
+  },
+  "gd-writer": {
+   "file": "roles/gd-writer.md",
+   "source": "backend/swarmdeck/agents/prompts/role__gd-writer.md",
+   "bytes": 3064
+  },
+  "harness-keeper": {
+   "file": "roles/harness-keeper.md",
+   "source": "backend/swarmdeck/agents/prompts/role__harness-keeper.md",
+   "bytes": 2706
+  },
+  "integrator": {
+   "file": "roles/integrator.md",
+   "source": "backend/swarmdeck/agents/prompts/role__integrator.md",
+   "bytes": 2083
+  },
+  "key-validator": {
+   "file": "roles/key-validator.md",
+   "source": "backend/swarmdeck/agents/prompts/role__key-validator.md",
+   "bytes": 2059
+  },
+  "librarian": {
+   "file": "roles/librarian.md",
+   "source": "backend/swarmdeck/agents/prompts/role__librarian.md",
+   "bytes": 2408
+  },
+  "pool-keeper": {
+   "file": "roles/pool-keeper.md",
+   "source": "backend/swarmdeck/agents/prompts/role__pool-keeper.md",
+   "bytes": 2919
+  },
+  "prompt-improver": {
+   "file": "roles/prompt-improver.md",
+   "source": "backend/swarmdeck/agents/prompts/role__prompt-improver.md",
+   "bytes": 3096
+  },
+  "qa-runner": {
+   "file": "roles/qa-runner.md",
+   "source": "backend/swarmdeck/agents/prompts/role__qa-runner.md",
+   "bytes": 2193
+  },
+  "ramzes-keeper": {
+   "file": "roles/ramzes-keeper.md",
+   "source": "backend/swarmdeck/agents/prompts/role__ramzes-keeper.md",
+   "bytes": 3247
+  },
+  "recruiter": {
+   "file": "roles/recruiter.md",
+   "source": "backend/swarmdeck/agents/prompts/role__recruiter.md",
+   "bytes": 3640
+  },
+  "researcher": {
+   "file": "roles/researcher.md",
+   "source": "backend/swarmdeck/agents/prompts/role__researcher.md",
+   "bytes": 2692
+  },
+  "reviewer": {
+   "file": "roles/reviewer.md",
+   "source": "backend/swarmdeck/agents/prompts/role__reviewer.md",
+   "bytes": 2615
+  },
+  "roy-master": {
+   "file": "roles/roy-master.md",
+   "source": "backend/swarmdeck/agents/prompts/role__roy-master.md",
+   "bytes": 3328
+  },
+  "scout": {
+   "file": "roles/scout.md",
+   "source": "backend/swarmdeck/agents/prompts/role__scout.md",
+   "bytes": 2155
+  },
+  "sentinel": {
+   "file": "roles/sentinel.md",
+   "source": "backend/swarmdeck/agents/prompts/role__sentinel.md",
+   "bytes": 2767
+  },
+  "translator": {
+   "file": "roles/translator.md",
+   "source": "backend/swarmdeck/agents/prompts/role__translator.md",
+   "bytes": 2206
+  },
+  "vault-keeper": {
+   "file": "roles/vault-keeper.md",
+   "source": "backend/swarmdeck/agents/prompts/role__vault-keeper.md",
+   "bytes": 2488
+  },
+  "work-auditor": {
+   "file": "roles/work-auditor.md",
+   "source": "backend/swarmdeck/agents/prompts/role__work-auditor.md",
+   "bytes": 2873
+  }
+ }
+}

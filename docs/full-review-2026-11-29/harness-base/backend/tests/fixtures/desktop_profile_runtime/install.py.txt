@@ -1,0 +1,218 @@
+"""Reviewed scoped runtime amendment; preserve every running operation unchanged.
+
+Requires independently verified staged namespace-proof.json and provisioned owner
+profile. Never provisions/updates the production authority. Stops ONLY coordinator
+under watchdog lock, then takes controller lock and checks exact state/code pins.
+Active test/worker units, frozen /input, helpers and unit properties are untouched.
+"""
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+ROOT = Path('/srv/work/harness-autopilot-20261022')
+STAGE = Path('/srv/work/desktop-profile-runtime-20261024')
+UNIT = 'harness-autopilot-20261022.service'
+NAMES = ('supervisor.py', 'watchdog.py', 'desktop_resources.py', 'desktop_profile_template.py', 'desktop_resource_profile.py')
+
+
+def load(path, name):
+    for part in (path, *path.parents):
+        info = part.lstat()
+        assert info.st_uid == 0 and not info.st_mode & 0o022 and not part.is_symlink(), str(part)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(path.read_bytes(), str(path), 'exec'), module.__dict__)
+    return module
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def show(unit):
+    raw = subprocess.check_output(['systemctl', 'show', unit, '-pId', '-pDescription',
+        '-pUser', '-pMainPID', '-pInvocationID', '-pControlGroup', '-pActiveState', '-pSubState',
+        '-pTasksMax', '-pMemoryMax', '-pCPUQuotaPerSecUSec', '-pLimitFSIZE',
+        '-pSystemCallFilter', '-pCapabilityBoundingSet', '-pNoNewPrivileges'], text=True)
+    return dict(line.split('=', 1) for line in raw.splitlines() if '=' in line)
+
+
+def planned_config(module, config_path, updates):
+    """Run THE staged canonical pin builder against a read-only planned overlay."""
+    previous_file, previous_reader = module.__file__, module.read_regular
+    try:
+        module.__file__ = str(config_path.with_name('supervisor.py'))
+        def planned_read(path, *args, **kwargs):
+            entry = updates.get(Path(path))
+            return entry[0] if entry is not None else previous_reader(path, *args, **kwargs)
+        module.read_regular = planned_read
+        return module.trusted_config(config_path)
+    finally:
+        module.__file__, module.read_regular = previous_file, previous_reader
+
+
+def apply_validated(bundle, updates, *, guard, validate):
+    """Keep post-write validation INSIDE the rollback-capable transaction."""
+    final = next(reversed(updates))
+    def writer(path, raw, mode):
+        bundle.atomic_bytes(path, raw, mode)
+        if path == final:
+            validate()
+    bundle.apply_bundle(updates, guard=guard, writer=writer)
+
+
+def run():
+    assert os.geteuid() == 0
+    old = load(ROOT / 'control/supervisor.py', 'profile_before')
+    bundle = load(STAGE / 'protected_amendment.py', 'profile_bundle')
+    manifest = old.load_json(STAGE / 'manifest.json')
+    def source_guard():
+        for name, expected in manifest['baseline'].items():
+            assert sha((ROOT / 'control' / name).read_bytes()) == expected, name
+        for name, expected in manifest['staged'].items():
+            assert sha((STAGE / 'staged' / name).read_bytes()) == expected, name
+    source_guard()
+    # Exact shared backend source freeze is mandatory, no independent store fork.
+    shared = Path('/srv/swarmdeck/app/backend/swarmdeck/services/desktop_resource_profile.py')
+    assert sha(shared.read_bytes()) == manifest['store_source_sha256']
+    authority = load(STAGE / 'staged/desktop_resource_profile.py', 'profile_authority_install')
+    profile = authority.DesktopResourceProfileStore(owner_uid=pwd.getpwnam('swarmdeck').pw_uid).read()
+    assert profile['schema_version'] == '0.2'
+    proof = old.load_json(STAGE / 'namespace-proof.json')
+    assert proof['ready'] is True
+    assert proof['staged_sha256'] == proof['actual_staged_sha256'] == manifest['staged']
+    assert proof['old_active_unchanged'] is True and proof['legacy_observation_verified'] is True
+    for key in ('first', 'second'):
+        operation = proof[key]
+        assert operation['exit_code'] == 0
+        identity = dict(unit=operation['unit'], token=operation['unit'][:-8], invocation=operation['invocation'])
+        assert old.terminal(identity, old.Systemd().show(identity)) == 0
+        limits = operation['desktop_profile']['limits']
+        assert operation['systemd']['TasksMax'] == str(limits['tasks_max'])
+        assert operation['systemd']['MemoryMax'] == str(limits['memory_max_mib'] * 1024**2)
+        assert operation['cgroup']['pids.max'] == str(limits['tasks_max'])
+        assert operation['cgroup']['memory.max'] == str(limits['memory_max_mib'] * 1024**2)
+    with (ROOT / 'watchdog.lock').open('a') as watchdog:
+        fcntl.flock(watchdog, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        before_controller = show(UNIT)
+        initial = old.load_json(ROOT / 'state.json')
+        initial_active = initial.get('active')
+        if initial_active:
+            assert show(initial_active['unit'])['ControlGroup'] != before_controller['ControlGroup']
+            old.terminal(initial_active, old.Systemd().show(initial_active))
+        assert show(UNIT) == before_controller, 'coordinator identity changed'
+        subprocess.run(['systemctl', 'stop', UNIT], check=True, timeout=30)
+        fingerprint = None
+        try:
+            with (ROOT / 'lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                source_guard()
+                state = old.load_json(ROOT / 'state.json')
+                raw_before = old.encoded(state)
+                config = old.trusted_config(ROOT / 'control/config.json')
+                assert old.digest(old.encoded(config)) == state['config_sha256']
+                assert state['status'] in ('running', 'completed'), 'blocked state requires separate reconciliation'
+                assert len(state['receipts']) >= 10, 'accepted history unexpectedly changed'
+                active = state.get('active')
+                active_before = show(active['unit']) if active else None
+                if active:
+                    old.terminal(active, old.Systemd().show(active))
+                backup = STAGE / ('before-amend-' + str(time.time_ns()))
+                backup.mkdir(mode=0o700)
+                shutil.copyfile(ROOT / 'state.json', backup / 'state.json')
+                for name in (*NAMES, 'config.json'):
+                    source = ROOT / 'control' / name
+                    if source.exists():
+                        shutil.copyfile(source, backup / name)
+                candidate = Path(state['attempt_dir']) / 'candidate'
+                verify_candidate = bool(state.get('after')) and (not active or active.get('kind') != 'builder')
+                if verify_candidate:
+                    assert old.inventory(candidate) == state['after']
+                assert old.inventory(Path(state['accepted'])) == state['manifest']
+                frozen = {}
+                if active:
+                    for parent in (Path(active['helpers']), Path(state['attempt_dir']) / 'input'):
+                        for path in parent.rglob('*'):
+                            if path.is_file():
+                                frozen[path] = sha(path.read_bytes())
+                updates = {ROOT / 'control' / name: ((STAGE / 'staged' / name).read_bytes(), 0o644) for name in NAMES}
+                for path, (raw, _) in updates.items():
+                    compile(raw, str(path), 'exec')
+                new_config = old.load_json(ROOT / 'control/config.json')
+                new_config['desktop_resource_profile_path'] = str(authority.DEFAULT_PROFILE_PATH)
+                for helper in new_config.get('test_helpers', []):
+                    assert Path(helper).name not in ('desktop_resource_profile.py', 'desktop_profile_template.py')
+                config_path = ROOT / 'control/config.json'
+                updates[config_path] = (old.encoded(new_config) + b'\n', 0o644)
+                staged = load(STAGE / 'staged/supervisor.py', 'profile_planned')
+                canonical = planned_config(staged, config_path, updates)
+                fingerprint = sha(old.encoded(canonical))
+                assert str(ROOT / 'control/gate_diagnostics.py') in canonical['input_sha256']
+                assert str(authority.DEFAULT_PROFILE_PATH) not in canonical['input_sha256']
+                state.setdefault('operator_amendments', []).append(dict(
+                    reason='owner requested shared persisted profile for NEW desktop tests only',
+                    evidence=str(STAGE / 'amended.json'), old_config_sha256=state['config_sha256'],
+                    new_config_sha256=fingerprint))
+                state['config_sha256'] = fingerprint
+                allowed = {'operator_amendments', 'config_sha256'}
+                for k, value in json.loads(raw_before).items():
+                    if k not in allowed:
+                        assert state[k] == value, k
+                assert set(state) - set(json.loads(raw_before)) <= allowed
+                updates[ROOT / 'control/config.json'] = (old.encoded(new_config) + b'\n', 0o644)
+                updates[ROOT / 'state.json'] = (old.encoded(state) + b'\n', 0o600)
+                fs = os.statvfs(ROOT)
+                assert fs.f_bavail * fs.f_frsize >= 1024**3 and fs.f_favail >= 1000
+                def guard():
+                    view = show(UNIT)
+                    assert view['MainPID'] == '0' and view['ActiveState'] in ('inactive', 'failed')
+                    if active:
+                        old.terminal(active, old.Systemd().show(active))
+                        view = show(active['unit'])
+                        for key in ('Id', 'Description', 'User', 'InvocationID', 'TasksMax', 'MemoryMax',
+                                    'CPUQuotaPerSecUSec', 'LimitFSIZE', 'SystemCallFilter',
+                                    'CapabilityBoundingSet', 'NoNewPrivileges'):
+                            assert view[key] == active_before[key], key
+                    if verify_candidate:
+                        assert old.inventory(candidate) == state['after']
+                    for path, expected in frozen.items():
+                        assert sha(path.read_bytes()) == expected, str(path)
+                def validate_installed():
+                    new = load(ROOT / 'control/supervisor.py', 'profile_after')
+                    assert new.digest(new.encoded(new.trusted_config(config_path))) == fingerprint
+                    guard()
+                apply_validated(bundle, updates, guard=guard, validate=validate_installed)
+                proof = dict(amended=True, backup=str(backup), before_state_sha256=sha(raw_before),
+                    new_config_sha256=fingerprint, installed=manifest['staged'], preserved_active=active,
+                    active_before=active_before, stage=state['stage'], attempt=state['attempt'],
+                    phase=state['phase'], deadline=state['deadline'], receipts=state['receipts'],
+                    profile_observed=profile, frozen_sha256={str(k):v for k,v in frozen.items()})
+                old.atomic(STAGE / 'amended.json', proof)
+        finally:
+            subprocess.run(['systemctl', 'start', UNIT], check=True, timeout=30)
+        assert fingerprint is not None
+        time.sleep(2)
+        current = old.load_json(ROOT / 'state.json')
+        controller = show(UNIT)
+        assert current['config_sha256'] == fingerprint
+        assert current['status'] in ('running', 'completed')
+        assert controller['ActiveState'] == 'active' and controller['MainPID'] != '0'
+        old.atomic(STAGE / 'post-install.json', dict(controller=controller,
+            config_sha256=current['config_sha256'], stage=current['stage'], attempt=current['attempt'],
+            phase=current['phase'], status=current['status'], deadline=current['deadline'],
+            active={k:(current.get('active') or {}).get(k) for k in ('unit','invocation','kind','desktop_profile')},
+            receipts=len(current['receipts'])))
+    print(json.dumps({k:proof[k] for k in ('amended','stage','attempt','phase','new_config_sha256')}))
+
+
+if __name__ == '__main__':
+    run()

@@ -1,0 +1,515 @@
+diff --git a/harness/README.md b/harness/README.md
+index b6bde1e..39c4b3e 100644
+--- a/harness/README.md
++++ b/harness/README.md
+@@ -88,6 +88,38 @@ harness cancel --workdir ./project --last --reason "остановка влад
+ ошибка аргументов, конфигурации или неизвестная сессия, `4` — ошибка доступа к
+ файлу отчёта, `130` — прерывание. Серверный `run` сохраняет существующие коды API.
+ 
++Для локальной работы с файлами проекта можно явно настроить резервную модель.
++Режим доступен в локальных `run` и `chat`. Агенты в этом режиме используют
++инструменты проекта, а веб-поиск и браузер отключены.
++
++```toml
++[model.fallback]
++base_url = "http://127.0.0.1:12041/v1"
++model = "local-backup"
++timeout = 20
++# key_file = "/path/to/backup-provider.env"
++# input_usd_per_mtok = 0.0
++# output_usd_per_mtok = 0.0
++```
++
++После временного сбоя Harness пробует второй маршрут один раз с текущим
++контекстом. Следующий ход начинает с маршрута, который ответил. При ошибке доступа
++или истёкшем дедлайне переключения нет. Если первый провайдер мог учесть расход без
++возврата статистики, лимит токенов или денег останавливает переключение.
++
++Отдельную модель для коротких поручений на чтение можно включить независимо
++от резервной. Дочерние агенты `researcher` получают эту модель, а корень и
++исполнители `coder` сохраняют свои маршруты. Расход учитывается по тарифу
++каждой модели в общем бюджете сессии. Этот параметр тоже включает режим работы
++с файлами проекта.
++
++```toml
++[model.mini]
++base_url = "http://127.0.0.1:12042/v1"
++model = "local-mini"
++timeout = 15
++```
++
+ `status` показывает незавершённые локальные сессии по журналу, а не по списку PID;
+ `review [SESSION]` читает отчёт выбранной или последней сессии. `cancel SESSION`
+ или `cancel --last` запрашивает кооперативную остановку локального `run`: начатый
+diff --git a/harness/src/harness/children.py b/harness/src/harness/children.py
+index 39e1cf4..3f25197 100644
+--- a/harness/src/harness/children.py
++++ b/harness/src/harness/children.py
+@@ -51,7 +51,7 @@ Runner = Callable[..., ChildReport]  # (child_id, role, goal, depth, rights, *,
+ 
+ 
+ class ChildManager:
+-    """Дети одного родителя. `spawn` ставит в очередь, `wait_children` запускает их параллельно и ждёт."""
++    """`wait_children` выделяет писателям отдельные ходы, остальные дети могут идти одновременно."""
+ 
+     def __init__(self, runner: Runner, limits: Limits, *, depth: int, parent_rights: frozenset[str], owner: str = "root",
+                  budget: Budget | None = None) -> None:
+@@ -94,7 +94,7 @@ class ChildManager:
+         if type(counter) is not int or counter < 0 or not isinstance(queue, list):
+             return
+         items = [tuple(i) for i in queue if isinstance(i, (list, tuple)) and len(i) == 3 and all(isinstance(x, str) for x in i)]
+-        if len(items) != len(queue):
++        if len(items) != len(queue) or any(role == "lead" or role not in ROLES for _, role, _ in items):
+             return
+         child_limits = _parse_child_limits(state.get("child_limits"), {cid for cid, _, _ in items})
+         if child_limits is None:
+@@ -119,15 +119,25 @@ class ChildManager:
+             except Exception as exc:  # noqa: BLE001 — падение ребёнка не валит родителя
+                 results[child_id] = ChildReport(child_id, role, f"ребёнок упал: {type(exc).__name__}", True, "crash")
+ 
+-        started = []
++        started: list[threading.Thread] = []
++
++        def join_readers() -> None:
++            for thread in started:
++                thread.join()
++            started.clear()
++
+         try:
+             for item in batch:
++                if "write" in child_rights(item[1], self._rights):
++                    # A writer's whole read/modify/write sequence owns the shared workspace.
++                    join_readers()
++                    work(*item)
++                    continue
+                 thread = threading.Thread(target=work, args=item, daemon=True)
+                 thread.start()
+                 started.append(thread)
+         finally:
+-            for thread in started:
+-                thread.join()
++            join_readers()
+             if self._budget is not None:
+                 self._budget.settle_cycle()
+         lines = []
+diff --git a/harness/src/harness/cli.py b/harness/src/harness/cli.py
+index 354fe1f..39911f2 100644
+--- a/harness/src/harness/cli.py
++++ b/harness/src/harness/cli.py
+@@ -72,7 +72,7 @@ from harness.local_mode import (
+     mode_of,
+ )
+ from harness.loop import Deps, resume_task, run_task
+-from harness.model import HttpModel
++from harness.model import FallbackModel, HttpModel
+ from harness.notify import TelegramNotifier
+ from harness.observability import agent_events
+ from harness.handoff import HandoffBusy, HandoffError, load_handoff
+@@ -437,13 +437,22 @@ def _build_parser() -> argparse.ArgumentParser:
+     return parser
+ 
+ 
++def _local_model(cfg: Config) -> HttpModel | FallbackModel:
++    if cfg.fallback_model is not None:
++        return FallbackModel(cfg.model, cfg.fallback_model)
++    return HttpModel(cfg.model)
++
++
+ def _default_deps(cfg: Config) -> Deps:
++    project_only = cfg.fallback_model is not None or cfg.mini_model is not None
+     return Deps(
+-        model=HttpModel(cfg.model),
++        model=_local_model(cfg),
+         bridge=HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout),
+         notifier=TelegramNotifier(cfg.notify.key_file) if cfg.notify else None,
+-        web=UrllibWebClient(cfg.web.search_url),
+-        browser=LazyBrowser(),
++        web=None if project_only else UrllibWebClient(cfg.web.search_url),
++        browser=None if project_only else LazyBrowser(),
++        allowed_tools=frozenset({"read", "write", "search_files", "spawn", "wait_children"}) if project_only else None,
++        mini_model=HttpModel(cfg.mini_model) if cfg.mini_model is not None else None,
+     )
+ 
+ 
+@@ -1520,7 +1529,7 @@ def _cmd_doctor(env: _Env) -> int:
+     elif deps is None and not env.server_mode:
+         # The real CLI has no injected deps: doctor still checks the LOCAL model and JEV (the server profile is separate).
+         try:
+-            model_check = HttpModel(cfg.model).check
++            model_check = _local_model(cfg).check
+         except ConfigError as exc:
+             local_model_error = exc
+         jev_check = HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout).reachable
+diff --git a/harness/src/harness/config.py b/harness/src/harness/config.py
+index 0e662ed..c9417e4 100644
+--- a/harness/src/harness/config.py
++++ b/harness/src/harness/config.py
+@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
+ from math import isfinite
+ from pathlib import Path
+ from typing import Any
++from urllib.parse import urlsplit
+ 
+ from harness.limits import Limits, finite_limit
+ from harness.profile import ProfileError, ServerProfile
+@@ -31,6 +32,9 @@ class ModelConfig:
+     timeout: float = 120.0
+ 
+ 
++MODEL_FIELDS = set(ModelConfig.__dataclass_fields__)
++
++
+ @dataclass(frozen=True)
+ class JevConfig:
+     url: str = "http://127.0.0.1:12043"
+@@ -131,6 +135,8 @@ class Config:
+     server: ServerProfile | None = None
+     owner: OwnerConfig | None = None
+     memory: MemoryConfig = field(default_factory=MemoryConfig)
++    fallback_model: ModelConfig | None = None
++    mini_model: ModelConfig | None = None
+ 
+ 
+ def _section(data: dict[str, Any], name: str, allowed: set[str]) -> dict[str, Any]:
+@@ -159,14 +165,43 @@ def _number(section: str, key: str, value: Any, *, integer: bool, allow_off: boo
+         raise ConfigError(f"[{section}].{key}: число слишком велико для вещественного лимита, получено {value!r}") from None
+ 
+ 
++def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None:
++    if key not in model:
++        return None
++    section = f"model.{key}"
++    fields = dict(_section({section: model[key]}, section, MODEL_FIELDS))
++    url, name = fields.get("base_url"), fields.get("model")
++    try:
++        parsed = urlsplit(url) if isinstance(url, str) else None
++        valid_url = (parsed is not None and parsed.scheme in {"http", "https"} and parsed.hostname
++                     and parsed.username is None and parsed.password is None
++                     and parsed.port != 0 and not parsed.query and not parsed.fragment
++                     and not any(char.isspace() for char in url))
++    except ValueError:
++        valid_url = False
++    if not valid_url or not isinstance(name, str) or not name.strip():
++        raise ConfigError(f"[{section}]: нужны base_url (HTTP(S) без учётных данных) и model")
++    key_file = fields.get("key_file")
++    if "key_file" in fields and (not isinstance(key_file, str) or not key_file.strip()):
++        raise ConfigError(f"[{section}].key_file: нужен путь к файлу")
++    for name in ("timeout", "input_usd_per_mtok", "output_usd_per_mtok"):
++        if name in fields:
++            value = fields[name]
++            if not finite_limit(value) or value < 0:
++                raise ConfigError(f"[{section}].{name}: некорректное число")
++            if name == "timeout" or value:
++                fields[name] = _number(section, name, value, integer=False, allow_off=False)
++    return ModelConfig(**fields)
++
++
+ def parse(data: dict[str, Any]) -> Config:
+     unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner"}
+     unknown.discard("memory")
+     if unknown:
+         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
+ 
+-    m = _section(data, "model", {"base_url", "model", "key_file", "input_usd_per_mtok", "output_usd_per_mtok", "timeout"})
+-    model = ModelConfig(**{k: m[k] for k in m})
++    m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini"})
++    model = ModelConfig(**{key: value for key, value in m.items() if key in MODEL_FIELDS})
+     j = _section(data, "jev", {"url", "timeout", "every_n_steps"})
+     jev = JevConfig(**{k: j[k] for k in j})
+     if jev.every_n_steps < 1:
+@@ -270,7 +305,8 @@ def parse(data: dict[str, Any]) -> Config:
+     return Config(
+         memory=memory,
+         server=server, owner=owner,
+-        model=model, jev=jev, limits=limits, workspace=WorkspaceConfig(**{k: w[k] for k in w}),
++        model=model, fallback_model=_optional_model_route(m, "fallback"), mini_model=_optional_model_route(m, "mini"),
++        jev=jev, limits=limits, workspace=WorkspaceConfig(**{k: w[k] for k in w}),
+         session=session, artifacts=artifacts, notify=notify, heartbeat=heartbeat,
+         context=ContextConfig(**{k: c[k] for k in c}), skills=skills, web=WebConfig(**{k: web[k] for k in web}),
+     )
+diff --git a/harness/src/harness/loop.py b/harness/src/harness/loop.py
+index f7dff1f..f412cd7 100644
+--- a/harness/src/harness/loop.py
++++ b/harness/src/harness/loop.py
+@@ -18,7 +18,7 @@ from harness.actions import ACTIONS, Action, ProtocolError, validate
+ from harness.anti_lazy import ANTI_LAZY_TEXT
+ from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
+ from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
+-from harness.config import Config
++from harness.config import Config, ModelConfig
+ from harness.handoff import (
+     HandoffError,
+     HandoffStore,
+@@ -37,7 +37,7 @@ from harness.jev import (
+     write_summary,
+ )
+ from harness.limits import Budget, Limits, check, child_limits, decide, finite_limit
+-from harness.model import Model, ModelDeadline, ModelError, cost_usd
++from harness.model import FallbackModel, Model, ModelDeadline, ModelError, cost_usd
+ from harness.notify import Notifier, NullNotifier, fatal_message
+ from harness.port import JournalingPort, ToolError, ToolPort, call
+ from harness.progress_heartbeat import Heartbeat, ProgressHeartbeat
+@@ -165,6 +165,7 @@ class Shared:
+         self.approval_mode, self.confirm = approval_mode, confirm
+         self.stop_after_model = stop_after_model
+         self.memory: MemoryRuntime | None = None
++        self.mini_route: tuple[Model, ModelConfig] | None = None
+         self.port_factory = port_factory
+         self.steer = steer
+         self.heartbeat = heartbeat
+@@ -181,9 +182,15 @@ class AgentLoop:
+                  limits: Limits | None = None) -> None:
+         self.s, self.agent_id, self.role, self.goal, self.depth, self.allowed = shared, agent_id, role, goal, depth, allowed
+         self.limits = child_limits(shared.cfg.limits, limits)
++        self.model, self.model_config = shared.model, shared.cfg.model
++        if depth > 0 and role == "researcher" and shared.mini_route is not None:
++            self.model, self.model_config = shared.mini_route
+         self.gate = JevGate(shared.bridge, shared.log, shared.metrics, every_n_steps=shared.cfg.jev.every_n_steps,
+                             agent=agent_id, on_failure=self._report_jev_failure)
+-        self.messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt(role, allowed, shared.approval_mode)},
++        prompt = system_prompt(role, allowed, shared.approval_mode)
++        if depth == 0 and "spawn" in allowed and shared.mini_route is not None:
++            prompt += "\nДля короткого поиска по файлам делегируй роли researcher. Она использует отдельную модель и только читает проект."
++        self.messages: list[dict[str, str]] = [{"role": "system", "content": prompt},
+                                                 {"role": "user", "content": f"Задача: {goal}"}]
+         self._transport = transport if depth == 0 else None  # серверные дети — только у корня
+         self.children: ChildStrategy | None = None
+@@ -482,7 +489,7 @@ class AgentLoop:
+         if self._stop_requested():
+             return self._stopped()
+         self._apply_steers()
+-        b = self.s.budget
++        b, model = self.s.budget, self.model
+         with b.model_turn:
+             if self._stop_requested():
+                 return self._stopped()
+@@ -493,15 +500,23 @@ class AgentLoop:
+                                     "модель не вызывалась на этом шаге: бюджет не допускает вызов")
+             self._set_activity("ожидаю ответ модели")
+             try:
+-                bounded = getattr(self.s.model, "complete_with_timeout", None)
++                bounded = getattr(model, "complete_with_timeout", None)
+                 messages = self._model_messages()
+-                if bounded is not None and self.limits.seconds is not None:
++                remaining = None
++                if self.limits.seconds is not None:
+                     remaining = self.limits.seconds - b.elapsed_s()
+                     if remaining <= 0:
+                         return self._finish("seconds_exhausted", "бюджет времени исчерпан до вызова", True)
++                if isinstance(model, FallbackModel):
++                    reply = model.complete_step(
++                        messages, remaining=remaining, cancelled=self._stop_requested,
++                        require_known_usage=any(value is not None for value in
++                                                (self.limits.tokens, self.limits.hard_usd, self.limits.usd)),
++                    )
++                elif remaining is not None and bounded is not None:
+                     reply = bounded(messages, remaining)
+                 else:
+-                    reply = self.s.model.complete(messages)
++                    reply = model.complete(messages)
+             except ModelDeadline:
+                 b.note_unknown()
+                 return self._finish("seconds_exhausted", "истёк бюджет ожидания модели", True,
+@@ -517,8 +532,10 @@ class AgentLoop:
+             b.add_tokens(reply.input_tokens, reply.output_tokens)
+             # Модель с серверным учётом (accounted_by_server) сама платит и сверяет расход на сервере:
+             # локальный Budget не считает деньги, иначе выйдет двойной (и неавторитетный) учёт.
+-            if not getattr(self.s.model, "accounted_by_server", False):
+-                b.add_usd(cost_usd(self.s.cfg.model, reply))
++            if not getattr(model, "accounted_by_server", False):
++                b.add_usd(cost_usd(self.model_config, reply))
++            if reply.used_fallback:
++                self._line("ответила резервная модель")
+             if self.limits.seconds is not None and b.elapsed_s() >= self.limits.seconds:
+                 return self._finish("seconds_exhausted", "ответ получен после истечения бюджета времени", True,
+                                     "действие из ответа не выполнялось")
+@@ -728,6 +745,8 @@ class Deps:
+     session_factory: Callable[[Path, str], Session] | None = None  # SQLite-сессия вместо файловой по умолчанию
+     stop_after_model: bool = False  # локальный CLI не исполняет ответ после запроса отмены
+     memory: MemoryRuntime | None = None  # Переданный runtime закрывает вызывающая сторона.
++    allowed_tools: frozenset[str] | None = None
++    mini_model: Model | None = None
+ 
+ 
+ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
+@@ -758,7 +777,11 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
+                     notifier, deps.out, deps.should_stop, deps.steer, deps.port_factory,
+                     deps.approval_mode, deps.confirm, deps.stop_after_model, heartbeat, breakage)
+     allowed = ROLES[role] | ALWAYS | {"spawn", "wait_children"} if deps.children is not None else ROLES[role]
++    if deps.allowed_tools is not None:
++        allowed &= deps.allowed_tools | ALWAYS
+     shared.memory = deps.memory
++    if deps.children is None and deps.mini_model is not None and cfg.mini_model is not None:
++        shared.mini_route = deps.mini_model, cfg.mini_model
+     return AgentLoop(shared, agent_id="root", role=role, goal="", depth=0, allowed=allowed, transport=deps.children)
+ 
+ 
+diff --git a/harness/src/harness/model.py b/harness/src/harness/model.py
+index 065bb7a..02a370c 100644
+--- a/harness/src/harness/model.py
++++ b/harness/src/harness/model.py
+@@ -3,9 +3,11 @@
+ from __future__ import annotations
+ 
+ import json
++import time
+ import urllib.error
+ import urllib.request
+-from dataclasses import dataclass
++from collections.abc import Callable
++from dataclasses import dataclass, replace
+ from typing import Protocol
+ 
+ from harness.config import ModelConfig, read_secret_file
+@@ -19,6 +21,12 @@ class ModelDeadline(ModelError):
+     """The request did not complete within the job's remaining window."""
+ 
+ 
++class ModelUnavailable(ModelError):
++    def __init__(self, *, usage_uncertain: bool) -> None:
++        super().__init__("модель временно недоступна")
++        self.usage_uncertain = usage_uncertain
++
++
+ @dataclass(frozen=True)
+ class ModelReply:
+     text: str
+@@ -26,6 +34,8 @@ class ModelReply:
+     output_tokens: int = 0
+     # False: сервер не сообщил расход; нули в токенах означают «неизвестно», а не «бесплатно».
+     usage_known: bool = True
++    model_cost_usd: float | None = None
++    used_fallback: bool = False
+ 
+ 
+ class Model(Protocol):
+@@ -37,6 +47,8 @@ class Model(Protocol):
+ 
+ 
+ def cost_usd(cfg: ModelConfig, reply: ModelReply) -> float:
++    if reply.model_cost_usd is not None:
++        return reply.model_cost_usd
+     return (reply.input_tokens * cfg.input_usd_per_mtok + reply.output_tokens * cfg.output_usd_per_mtok) / 1_000_000
+ 
+ 
+@@ -79,10 +91,21 @@ class HttpModel:
+                 data["choices"][0]["message"]["content"] or "",
+                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,
+             )
++        except urllib.error.HTTPError as exc:
++            exc.close()
++            if exc.code in {429, 500, 502, 503, 504}:
++                raise ModelUnavailable(usage_uncertain=exc.code != 429) from None
++            raise ModelError(f"модель не ответила: HTTP {exc.code}") from None
+         except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+-            if budget_limited and (isinstance(exc, TimeoutError)
+-                                   or isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError)):
+-                raise ModelDeadline("HTTP model request timed out") from None
++            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
++            if isinstance(reason, TimeoutError):
++                if budget_limited:
++                    raise ModelDeadline("HTTP model request timed out") from None
++                raise ModelUnavailable(usage_uncertain=True) from None
++            if isinstance(reason, ConnectionRefusedError):
++                raise ModelUnavailable(usage_uncertain=False) from None
++            if isinstance(reason, (ConnectionResetError, BrokenPipeError)):
++                raise ModelUnavailable(usage_uncertain=True) from None
+             raise ModelError(f"модель не ответила: {type(exc).__name__}") from exc
+ 
+     def check(self) -> bool:
+@@ -90,8 +113,49 @@ class HttpModel:
+             with urllib.request.urlopen(self._request("/models"), timeout=min(self._cfg.timeout, 10)):
+                 return True
+         except urllib.error.HTTPError as exc:
++            exc.close()
+             # 5xx и 429 — сервер ответил, но не может обслужить запрос: модель недоступна.
+             # Остальные HTTP-ошибки означают, что конечная точка жива (например, 401/404).
+             return exc.code < 500 and exc.code != 429
+         except (urllib.error.URLError, OSError):
+             return False
++
++
++class FallbackModel:
++    """One retry on an explicitly configured second local CLI route."""
++
++    def __init__(self, primary: ModelConfig, fallback: ModelConfig) -> None:
++        self._routes = ((HttpModel(primary), primary), (HttpModel(fallback), fallback))
++        self._active = 0
++
++    def check(self) -> bool:
++        return any(route.check() for route, _ in self._routes)
++
++    def complete(self, messages: list[dict[str, str]]) -> ModelReply:
++        return self.complete_step(messages, remaining=None, require_known_usage=False)
++
++    def complete_step(self, messages: list[dict[str, str]], *, remaining: float | None,
++                      require_known_usage: bool, cancelled: Callable[[], bool] | None = None) -> ModelReply:
++        deadline = None if remaining is None else time.monotonic() + remaining
++
++        def request(model: HttpModel) -> ModelReply:
++            if deadline is None:
++                return model.complete(messages)
++            left = deadline - time.monotonic()
++            if left <= 0:
++                raise ModelDeadline("нет времени на запрос к модели")
++            return model.complete_with_timeout(messages, left)
++
++        active = self._active
++        usage_uncertain = False
++        try:
++            reply = request(self._routes[active][0])
++        except ModelUnavailable as exc:
++            if (exc.usage_uncertain and require_known_usage) or (cancelled is not None and cancelled()):
++                raise
++            usage_uncertain = exc.usage_uncertain
++            active = 1 - active
++            reply = request(self._routes[active][0])
++            self._active = active
++        return replace(reply, usage_known=reply.usage_known and not usage_uncertain,
++                       model_cost_usd=cost_usd(self._routes[active][1], reply), used_fallback=active == 1)
+diff --git a/harness/tests/test_loop.py b/harness/tests/test_loop.py
+index 38b013f..12e9283 100644
+--- a/harness/tests/test_loop.py
++++ b/harness/tests/test_loop.py
+@@ -9,7 +9,9 @@ import pytest
+ 
+ from conftest import FakeBridge, FakeModel, RecordingNotifier, act, jev_events, make_config, make_deps
+ from harness.actions import ACTIONS, ProtocolError, validate
++from harness.children import ROLES, ChildManager, ChildReport
+ from harness.config import ConfigError, parse
++from harness.limits import Limits
+ from harness.loop import parse_action, run_task
+ 
+ 
+@@ -148,3 +150,31 @@ def test_children_spawn_and_wait_share_budget_and_rights(cfg):
+     report = run_task(make_config(Path(cfg.session.dir).parent, model={"input_usd_per_mtok": 1000.0}), deps, "t", "s1")
+     assert report.stop_reason == "finish" and report.summary == "итог: нашёл Х"
+     assert report.usd == pytest.approx(4.0)  # 4 вызова по 1000 токенов: родитель ×3, ребёнок ×1 — расход ребёнка в общем счёте
++
++
++def test_child_writes_are_barriers_between_parallel_readers(monkeypatch):
++    events: list[str] = []
++
++    class ScheduledThread:
++        def __init__(self, *, target, args, daemon):
++            self.target, self.args = target, args
++
++        def start(self):
++            events.append(f"start {self.args[2]}")
++
++        def join(self):
++            self.target(*self.args)
++
++    def run(child_id, role, goal, depth, rights, *, limits):
++        events.append(f"run {goal}")
++        return ChildReport(child_id, role, goal, False, "finish")
++
++    monkeypatch.setattr("harness.children.threading.Thread", ScheduledThread)
++    manager = ChildManager(run, Limits(), depth=0, parent_rights=ROLES["lead"])
++    for role, goal in [("researcher", "R1"), ("researcher", "R2"), ("coder", "W1"),
++                       ("coder", "W2"), ("researcher", "R3")]:
++        manager.spawn(role, goal)
++
++    report = manager.wait_children()
++    assert events == ["start R1", "start R2", "run R1", "run R2", "run W1", "run W2", "start R3", "run R3"]
++    assert [line.rsplit(": ", 1)[1] for line in report.splitlines()] == ["R1", "R2", "W1", "W2", "R3"]

@@ -1,0 +1,115 @@
+"""Порт инструментов: всё, что агент делает во внешнем мире. Цикл говорит только с портом.
+
+Каждое действие таблицы с `handler == "port"` — метод `ToolPort` с тем же именем и
+ключевыми параметрами из `ActionSpec`. Обёртки (`JournalingPort`, `RolePort`) обязаны
+реализовать каждый метод — это проверяет `tests/test_port_surface.py` (T-15/T-38)."""
+
+from __future__ import annotations
+
+import abc
+from collections.abc import Callable
+from typing import Any
+
+from harness.actions import Action
+
+
+class ToolError(RuntimeError):
+    """Инструмент не смог выполнить действие; цикл превращает это в наблюдение агенту."""
+
+
+class ToolPort(abc.ABC):
+    """Интерфейс инструментов. Все методы возвращают текст наблюдения."""
+
+    @abc.abstractmethod
+    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str: ...
+
+    @abc.abstractmethod
+    def write(self, path: str, content: str) -> str: ...
+
+    @abc.abstractmethod
+    def search_files(self, pattern: str, path: str = ".") -> str: ...
+
+    @abc.abstractmethod
+    def browser_open(self, url: str) -> str: ...
+
+    @abc.abstractmethod
+    def browser_click(self, selector: str, label: str = "") -> str: ...
+
+    @abc.abstractmethod
+    def browser_type(self, selector: str, text: str) -> str: ...
+
+    @abc.abstractmethod
+    def browser_screenshot(self) -> str: ...
+
+    @abc.abstractmethod
+    def web_search(self, query: str, limit: int = 5) -> str: ...
+
+    @abc.abstractmethod
+    def web_fetch(self, url: str) -> str: ...
+
+    @abc.abstractmethod
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None) -> str: ...
+
+    @abc.abstractmethod
+    def wait_children(self) -> str: ...
+
+
+def call(port: ToolPort, action: Action) -> str:
+    """Исполнить действие через одноимённый метод порта."""
+    return getattr(port, action.type)(**action.params)
+
+
+class JournalingPort(ToolPort):
+    """Обёртка: делегирует каждый вызов внутреннему порту и пишет событие в журнал.
+
+    В журнал уходит только тип действия и краткий итог — не тела файлов и страниц."""
+
+    def __init__(self, inner: ToolPort, sink: Callable[[dict[str, Any]], None]) -> None:
+        self._inner, self._sink = inner, sink
+
+    def _run(self, name: str, **kwargs: Any) -> str:
+        try:
+            result = getattr(self._inner, name)(**kwargs)
+        except ToolError as exc:
+            self._sink({"tool": name, "ok": False, "error": str(exc)[:200]})
+            raise
+        self._sink({"tool": name, "ok": True, "chars": len(result)})
+        return result
+
+    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
+        return self._run("read", path=path, offset=offset, limit=limit)
+
+    def write(self, path: str, content: str) -> str:
+        return self._run("write", path=path, content=content)
+
+    def search_files(self, pattern: str, path: str = ".") -> str:
+        return self._run("search_files", pattern=pattern, path=path)
+
+    def browser_open(self, url: str) -> str:
+        return self._run("browser_open", url=url)
+
+    def browser_click(self, selector: str, label: str = "") -> str:
+        return self._run("browser_click", selector=selector, label=label)
+
+    def browser_type(self, selector: str, text: str) -> str:
+        return self._run("browser_type", selector=selector, text=text)
+
+    def browser_screenshot(self) -> str:
+        return self._run("browser_screenshot")
+
+    def web_search(self, query: str, limit: int = 5) -> str:
+        return self._run("web_search", query=query, limit=limit)
+
+    def web_fetch(self, url: str) -> str:
+        return self._run("web_fetch", url=url)
+
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None) -> str:
+        if limits is None:
+            return self._run("spawn", role=role, goal=goal)
+        return self._run("spawn", role=role, goal=goal, limits=limits)
+
+    def wait_children(self) -> str:
+        return self._run("wait_children")
+
+
+__all__ = ["JournalingPort", "ToolError", "ToolPort", "call"]

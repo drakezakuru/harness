@@ -1,0 +1,835 @@
+{
+  "version": 1,
+  "note": "Single source of truth for the desktop bridge: every operation is a fixed argv template of the installed `harness` CLI (stage 08). Placeholders {name} are validated parameters; {config}/{keyFile}/{knownHosts} are filled by the main process only; {files*} expands to several argv items. The renderer never supplies argv, a command or an environment.",
+  "params": {
+    "expectedRevision": "revision",
+    "tasksMax": "integer:32:1024",
+    "memoryMaxMib": "integer:512:6144",
+    "cpuQuotaPercent": "integer:25:400",
+    "settingsJson": "execution-settings",
+    "taskId": "uuid",
+    "commandId": "uuid",
+    "overrideId": "uuid",
+    "runId": "uuid",
+    "agent": "agent",
+    "text": "text:4000",
+    "prompt": "text:20000",
+    "stagingId": "name",
+    "rollbackId": "name",
+    "files": "paths",
+    "action": [
+      "start",
+      "stop",
+      "restart"
+    ],
+    "preset": [
+      "pytest",
+      "typecheck",
+      "test",
+      "build",
+      "git-status",
+      "git-diff"
+    ],
+    "parityAction": "name",
+    "paramsJson": "text:32768",
+    "revision": "revision"
+  },
+  "operations": {
+    "desktop.resources.get": {
+      "argv": [
+        "desktop-resources",
+        "show",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "workspace": false,
+      "emits": [
+        "desktop.resources"
+      ]
+    },
+    "desktop.resources.set": {
+      "argv": [
+        "desktop-resources",
+        "set",
+        "--json",
+        "--config",
+        "{config}",
+        "--expected-revision",
+        "{expectedRevision}",
+        "--command-id",
+        "{commandId}",
+        "--tasks-max",
+        "{tasksMax}",
+        "--memory-max-mib",
+        "{memoryMaxMib}",
+        "--cpu-quota-percent",
+        "{cpuQuotaPercent}"
+      ],
+      "params": [
+        "expectedRevision",
+        "commandId",
+        "tasksMax",
+        "memoryMaxMib",
+        "cpuQuotaPercent"
+      ],
+      "kind": "json",
+      "workspace": false,
+      "emits": [
+        "desktop.resources"
+      ]
+    },
+    "execution.policy.get": {
+      "argv": [
+        "execution-policy",
+        "show",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "workspace": false,
+      "emits": [
+        "execution.policy"
+      ]
+    },
+    "execution.models.get": {
+      "argv": [
+        "execution-policy",
+        "models",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "workspace": false,
+      "emits": [
+        "execution.models"
+      ]
+    },
+    "execution.policy.set": {
+      "argv": [
+        "execution-policy",
+        "set",
+        "--json",
+        "--config",
+        "{config}",
+        "--expected-revision",
+        "{expectedRevision}",
+        "--command-id",
+        "{commandId}",
+        "--settings-json",
+        "{settingsJson}"
+      ],
+      "params": [
+        "expectedRevision",
+        "commandId",
+        "settingsJson"
+      ],
+      "kind": "json",
+      "workspace": false,
+      "emits": [
+        "execution.policy"
+      ]
+    },
+    "doctor": {
+      "argv": [
+        "doctor",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "workspace": false,
+      "timeoutMs": 120000
+    },
+    "task.list": {
+      "argv": [
+        "sessions",
+        "list",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "emits": [
+        "sessions.list"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST /api/auth/login",
+        "GET /api/tasks"
+      ],
+      "timeoutMs": 120000
+    },
+    "task.status": {
+      "argv": [
+        "sessions",
+        "status",
+        "--json",
+        "--config",
+        "{config}",
+        "--",
+        "{taskId}"
+      ],
+      "kind": "json",
+      "emits": [
+        "session.status"
+      ],
+      "params": [
+        "taskId"
+      ],
+      "workspace": false,
+      "routes": [
+        "GET /api/tasks/{task_id}",
+        "GET /api/v1/royal/tasks/{task_id}/control"
+      ],
+      "timeoutMs": 120000
+    },
+    "task.tree": {
+      "argv": [
+        "sessions",
+        "show",
+        "--config",
+        "{config}",
+        "--",
+        "{taskId}"
+      ],
+      "kind": "text",
+      "params": [
+        "taskId"
+      ],
+      "workspace": false,
+      "routes": [
+        "GET /api/v1/royal/tasks/{task_id}/tree"
+      ],
+      "timeoutMs": 120000
+    },
+    "task.run": {
+      "argv": [
+        "run",
+        "--json",
+        "--detach",
+        "--config",
+        "{config}",
+        "--key-file",
+        "{keyFile}",
+        "--known-hosts",
+        "{knownHosts}",
+        "--command-id",
+        "{commandId}",
+        "-"
+      ],
+      "kind": "json",
+      "emits": [
+        "thread.started",
+        "turn.completed"
+      ],
+      "params": [
+        "commandId",
+        "prompt"
+      ],
+      "stdin": "prompt",
+      "workspace": true,
+      "ssh": true,
+      "routes": [
+        "POST /api/tasks",
+        "POST /api/v1/royal/sessions"
+      ],
+      "grant": "preview",
+      "timeoutMs": 600000
+    },
+    "task.steer": {
+      "argv": [
+        "sessions",
+        "steer",
+        "--json",
+        "--config",
+        "{config}",
+        "--agent",
+        "{agent}",
+        "--override-id",
+        "{overrideId}",
+        "--",
+        "{taskId}",
+        "{text}"
+      ],
+      "kind": "json",
+      "emits": [
+        "session.steer"
+      ],
+      "params": [
+        "taskId",
+        "agent",
+        "overrideId",
+        "text"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST /api/v1/royal/tasks/{task_id}/steer"
+      ],
+      "timeoutMs": 120000
+    },
+    "task.pause": {
+      "argv": [
+        "sessions",
+        "pause",
+        "--json",
+        "--config",
+        "{config}",
+        "--",
+        "{taskId}"
+      ],
+      "kind": "json",
+      "emits": [
+        "session.pause"
+      ],
+      "params": [
+        "taskId"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST /api/tasks/{task_id}/pause"
+      ],
+      "timeoutMs": 120000
+    },
+    "task.unpause": {
+      "argv": [
+        "sessions",
+        "unpause",
+        "--json",
+        "--config",
+        "{config}",
+        "--",
+        "{taskId}"
+      ],
+      "kind": "json",
+      "emits": [
+        "session.unpause"
+      ],
+      "params": [
+        "taskId"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST /api/tasks/{task_id}/resume"
+      ],
+      "timeoutMs": 120000
+    },
+    "task.cancel": {
+      "argv": [
+        "sessions",
+        "cancel",
+        "--json",
+        "--config",
+        "{config}",
+        "--",
+        "{taskId}"
+      ],
+      "kind": "json",
+      "emits": [
+        "session.cancel"
+      ],
+      "params": [
+        "taskId"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST /api/tasks/{task_id}/cancel"
+      ],
+      "timeoutMs": 120000
+    },
+    "task.cancelTree": {
+      "argv": [
+        "sessions",
+        "cancel",
+        "--json",
+        "--tree",
+        "--config",
+        "{config}",
+        "--",
+        "{taskId}"
+      ],
+      "kind": "json",
+      "emits": [
+        "session.cancel"
+      ],
+      "params": [
+        "taskId"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST /api/tasks/{task_id}/cancel"
+      ],
+      "timeoutMs": 120000
+    },
+    "sync.preview": {
+      "argv": [
+        "sync",
+        "preview",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "emits": [
+        "sync.preview"
+      ],
+      "workspace": true,
+      "issuesGrant": "preview",
+      "timeoutMs": 120000
+    },
+    "sync.upload": {
+      "argv": [
+        "sync",
+        "upload",
+        "--json",
+        "--config",
+        "{config}",
+        "--key-file",
+        "{keyFile}",
+        "--known-hosts",
+        "{knownHosts}"
+      ],
+      "kind": "json",
+      "emits": [
+        "sync.upload"
+      ],
+      "workspace": true,
+      "ssh": true,
+      "routes": [
+        "POST /api/harness/uploads"
+      ],
+      "grant": "preview",
+      "timeoutMs": 600000
+    },
+    "sync.download": {
+      "argv": [
+        "sync",
+        "download",
+        "--json",
+        "--config",
+        "{config}",
+        "--staging-id",
+        "{stagingId}",
+        "--run",
+        "{runId}",
+        "--key-file",
+        "{keyFile}",
+        "--known-hosts",
+        "{knownHosts}"
+      ],
+      "kind": "json",
+      "emits": [
+        "sync.download"
+      ],
+      "params": [
+        "stagingId",
+        "runId"
+      ],
+      "workspace": true,
+      "ssh": true,
+      "routes": [
+        "GET /api/harness/runs/{run_id}/result"
+      ],
+      "timeoutMs": 600000
+    },
+    "sync.diff": {
+      "argv": [
+        "sync",
+        "diff",
+        "--json",
+        "--config",
+        "{config}",
+        "--staging-id",
+        "{stagingId}"
+      ],
+      "kind": "json",
+      "emits": [
+        "sync.diff"
+      ],
+      "params": [
+        "stagingId"
+      ],
+      "workspace": true,
+      "issuesGrant": "diff",
+      "timeoutMs": 120000
+    },
+    "sync.apply": {
+      "argv": [
+        "sync",
+        "apply",
+        "--json",
+        "--config",
+        "{config}",
+        "--staging-id",
+        "{stagingId}",
+        "--files",
+        "{files*}"
+      ],
+      "kind": "json",
+      "emits": [
+        "sync.apply"
+      ],
+      "params": [
+        "stagingId",
+        "files"
+      ],
+      "workspace": true,
+      "grant": "diff",
+      "issuesGrant": "apply",
+      "timeoutMs": 120000
+    },
+    "sync.rollback": {
+      "argv": [
+        "sync",
+        "rollback",
+        "--json",
+        "--config",
+        "{config}",
+        "--staging-id",
+        "{stagingId}",
+        "--rollback-id",
+        "{rollbackId}"
+      ],
+      "kind": "json",
+      "emits": [
+        "sync.rollback"
+      ],
+      "params": [
+        "stagingId",
+        "rollbackId"
+      ],
+      "workspace": true,
+      "grant": "apply",
+      "timeoutMs": 120000
+    },
+    "server.status": {
+      "argv": [
+        "server",
+        "status",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "emits": [
+        "server.status"
+      ],
+      "workspace": false,
+      "routes": [
+        "GET /api/roy/nodes/{node_id}"
+      ],
+      "timeoutMs": 120000
+    },
+    "server.worker": {
+      "argv": [
+        "server",
+        "worker",
+        "{action}",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "emits": [
+        "server.worker"
+      ],
+      "params": [
+        "action"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST /api/harness/servers/{node_id}/worker"
+      ],
+      "timeoutMs": 120000
+    },
+    "server.check": {
+      "argv": [
+        "server",
+        "check",
+        "{preset}",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "json",
+      "emits": [
+        "server.check"
+      ],
+      "params": [
+        "preset"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST /api/harness/servers/{node_id}/checks"
+      ],
+      "timeoutMs": 120000
+    },
+    "task.follow": {
+      "argv": [
+        "sessions",
+        "resume",
+        "--json",
+        "--poll-interval",
+        "1",
+        "--config",
+        "{config}",
+        "--key-file",
+        "{keyFile}",
+        "--known-hosts",
+        "{knownHosts}",
+        "--",
+        "{taskId}"
+      ],
+      "kind": "stream",
+      "emits": [
+        "thread.started",
+        "server.event",
+        "item.completed",
+        "turn.completed",
+        "turn.failed"
+      ],
+      "params": [
+        "taskId"
+      ],
+      "workspace": true,
+      "ssh": true,
+      "note": "watch until terminal, then verified download of the run result into a NEW staging (file_change item carries staging_id). Interrupting the watcher never cancels the server task.",
+      "routes": [
+        "GET /api/v1/royal/tasks/{task_id}/events",
+        "GET /api/tasks/{task_id}/result",
+        "GET /api/harness/runs/{run_id}/result"
+      ],
+      "timeoutMs": 0,
+      "sshOptional": true
+    },
+    "task.reopen": {
+      "argv": [
+        "sessions",
+        "resume",
+        "--json",
+        "--poll-interval",
+        "1",
+        "--config",
+        "{config}",
+        "--key-file",
+        "{keyFile}",
+        "--known-hosts",
+        "{knownHosts}",
+        "--",
+        "{taskId}"
+      ],
+      "kind": "stream",
+      "emits": [
+        "thread.started",
+        "server.event",
+        "item.completed",
+        "turn.completed",
+        "turn.failed"
+      ],
+      "params": [
+        "taskId"
+      ],
+      "workspace": true,
+      "ssh": true,
+      "note": "reopen: the client cursor of this task is cleared first (what `sessions events --from-start` does), so the whole journal is replayed, then followed live; a terminal task also gets its verified result download (run ids come from the replayed events)",
+      "routes": [
+        "GET /api/v1/royal/tasks/{task_id}/events",
+        "GET /api/tasks/{task_id}/result",
+        "GET /api/harness/runs/{run_id}/result"
+      ],
+      "timeoutMs": 0,
+      "sshOptional": true,
+      "resetCursor": true
+    },
+    "parity.catalog": {
+      "argv": [
+        "parity",
+        "list",
+        "--json"
+      ],
+      "kind": "json",
+      "emits": [
+        "parity.catalog"
+      ],
+      "workspace": false,
+      "timeoutMs": 30000,
+      "note": "typed owner-action catalog (harness.parity_client.CATALOG, no network): the one shared table behind the panel API clients; desktop screens are driven by it, never by raw routes"
+    },
+    "parity.read": {
+      "argv": [
+        "parity",
+        "run",
+        "{parityAction}",
+        "--json",
+        "--config",
+        "{config}",
+        "--params-json",
+        "{paramsJson}"
+      ],
+      "kind": "json",
+      "emits": [
+        "parity.result"
+      ],
+      "params": [
+        "parityAction",
+        "paramsJson"
+      ],
+      "workspace": false,
+      "routes": [
+        "GET <catalog row path>"
+      ],
+      "timeoutMs": 60000,
+      "note": "read/composite catalog actions only (style read|composite): no --yes, no revision, no command-id; the CLI refuses mutations on this template"
+    },
+    "parity.plain": {
+      "argv": [
+        "parity",
+        "run",
+        "{parityAction}",
+        "--json",
+        "--config",
+        "{config}",
+        "--params-json",
+        "{paramsJson}",
+        "--yes"
+      ],
+      "kind": "json",
+      "emits": [
+        "parity.result"
+      ],
+      "params": [
+        "parityAction",
+        "paramsJson"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST|PUT|PATCH|DELETE <catalog row path>"
+      ],
+      "timeoutMs": 60000,
+      "note": "plain/none-style mutations (chat.send, task.steer, plan.launch, posts.create, ...): --yes only after an explicit confirmation dialog in the UI; no revision/command-id exists for these styles"
+    },
+    "parity.command": {
+      "argv": [
+        "parity",
+        "run",
+        "{parityAction}",
+        "--json",
+        "--config",
+        "{config}",
+        "--params-json",
+        "{paramsJson}",
+        "--revision",
+        "{revision}",
+        "--command-id",
+        "{commandId}",
+        "--yes"
+      ],
+      "kind": "json",
+      "emits": [
+        "parity.result"
+      ],
+      "params": [
+        "parityAction",
+        "paramsJson",
+        "revision",
+        "commandId"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST <catalog row path> (Wire command envelope)"
+      ],
+      "timeoutMs": 60000,
+      "note": "command-style mutations of an EXISTING object: Wire envelope with expected_revision from a prior read + idempotent command_id; --yes only after explicit UI confirmation"
+    },
+    "parity.create": {
+      "argv": [
+        "parity",
+        "run",
+        "{parityAction}",
+        "--json",
+        "--config",
+        "{config}",
+        "--params-json",
+        "{paramsJson}",
+        "--command-id",
+        "{commandId}",
+        "--yes"
+      ],
+      "kind": "json",
+      "emits": [
+        "parity.result"
+      ],
+      "params": [
+        "parityAction",
+        "paramsJson",
+        "commandId"
+      ],
+      "workspace": false,
+      "routes": [
+        "POST <catalog row path> (Wire command envelope, expected_revision=null)"
+      ],
+      "timeoutMs": 60000,
+      "note": "command-style mutations with rev=null (create/dispatch: node.worker, node.check, budget.settle, rollback.capture, ...): idempotent command_id, no expected_revision; --yes only after explicit UI confirmation"
+    },
+    "parity.versioned": {
+      "argv": [
+        "parity",
+        "run",
+        "{parityAction}",
+        "--json",
+        "--config",
+        "{config}",
+        "--params-json",
+        "{paramsJson}",
+        "--revision",
+        "{revision}",
+        "--yes"
+      ],
+      "kind": "json",
+      "emits": [
+        "parity.result"
+      ],
+      "params": [
+        "parityAction",
+        "paramsJson",
+        "revision"
+      ],
+      "workspace": false,
+      "routes": [
+        "PATCH|PUT|DELETE|POST <catalog row path> (versioned body)"
+      ],
+      "timeoutMs": 60000,
+      "note": "versioned and plain_revision styles (credential.enable, source.model.put, posts.edit/approve/reject): expected_revision from a prior read, no command-id; --yes only after explicit UI confirmation"
+    }
+  },
+  "exitCodes": {
+    "0": "ok",
+    "1": "partial",
+    "2": "usage",
+    "3": "conflict",
+    "4": "unavailable",
+    "5": "auth",
+    "6": "unknown",
+    "130": "interrupted"
+  },
+  "grants": {
+    "preview": {
+      "ttlMs": 900000,
+      "scope": "folder",
+      "note": "the owner saw the exact file list of this folder; single-use: consumed by one upload/run even if that run then fails (the owner previews again)"
+    },
+    "diff": {
+      "ttlMs": 3600000,
+      "scope": "folder+staging",
+      "note": "apply may only name paths present in the diff of this staging; NOT single-use (a second subset or a retry works), held only while one apply is in flight so two concurrent applies cannot share it"
+    },
+    "apply": {
+      "ttlMs": 86400000,
+      "scope": "folder+staging",
+      "note": "rollback must name a rollback_id returned by an apply of this staging"
+    }
+  }
+}

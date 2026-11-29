@@ -1,0 +1,180 @@
+"""Цикл: разбор действий, роль, ошибки протокола, shell убран (T-32)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from conftest import FakeBridge, FakeModel, RecordingNotifier, act, jev_events, make_config, make_deps
+from harness.actions import ACTIONS, ProtocolError, validate
+from harness.children import ROLES, ChildManager, ChildReport
+from harness.config import ConfigError, parse
+from harness.limits import Limits
+from harness.loop import parse_action, run_task
+
+
+def sdir(cfg, sid="s1") -> Path:
+    return Path(cfg.session.dir) / sid
+
+
+def test_happy_path_finishes_with_exit_zero(cfg):
+    (Path(cfg.workspace.root)).mkdir(parents=True)
+    (Path(cfg.workspace.root) / "a.txt").write_text("привет")
+    model = FakeModel([act("read", path="a.txt"), act("finish", summary="готово")])
+    deps, lines = make_deps(model, FakeBridge())
+    report = run_task(cfg, deps, "прочитать файл", "s1")
+    assert (report.stop_reason, report.partial, report.exit_code, report.steps) == ("finish", False, 0, 2)
+    assert any("read" in l and "ok" in l for l in lines)
+    assert "привет" in model.calls[1][-1]["content"]
+
+
+def test_shell_is_unknown_action_and_counts_as_protocol_error(cfg):
+    assert "shell" not in ACTIONS
+    with pytest.raises(ProtocolError):
+        validate("shell", {"command": "ls"})
+    model = FakeModel([act("shell", command="ls")] * 5)
+    notifier = RecordingNotifier()
+    deps, _ = make_deps(model, FakeBridge(), notifier)
+    report = run_task(cfg, deps, "t", "s1")
+    assert report.stop_reason == "protocol_errors"
+
+
+def test_config_rejects_shell_keys():
+    with pytest.raises(ConfigError, match="shell"):
+        parse({"limits": {"shell": 5}})
+    with pytest.raises(ConfigError, match="shell"):
+        parse({"shell": {}})
+
+
+@pytest.mark.parametrize("text", ["не json", "[1]", '{"params": {}}', '{"action": "read", "params": {"path": "a"}} хвост',
+                                  act("read"), act("read", path="a", extra=1), '{"action":"read","params":{"path":"a"},"x":1}'])
+def test_bad_replies_are_protocol_errors(text):
+    with pytest.raises(ProtocolError):
+        parse_action(text)
+
+
+def test_code_fence_is_tolerated():
+    assert parse_action("```json\n" + act("wait_children") + "\n```").type == "wait_children"
+
+
+def test_five_protocol_errors_in_a_row_stop_and_notify(cfg):
+    model = FakeModel(["мусор"] * 5)
+    notifier = RecordingNotifier()
+    deps, lines = make_deps(model, FakeBridge(), notifier)
+    report = run_task(cfg, deps, "t", "s1")
+    assert (report.stop_reason, report.partial, report.exit_code) == ("protocol_errors", True, 1)
+    assert len(model.calls) == 5
+    assert len(notifier.sent) == 1 and "--resume s1" in notifier.sent[0] and "5 ошибок протокола" in notifier.sent[0]
+
+
+def test_valid_action_resets_protocol_error_counter(cfg):
+    model = FakeModel(["мусор"] * 4 + [act("wait_children")] + ["мусор"] * 4 + [act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge(), RecordingNotifier())
+    assert run_task(cfg, deps, "t", "s1").stop_reason == "finish"
+
+
+def test_action_not_allowed_to_role_is_observation_and_skips_jev(cfg):
+    import dataclasses
+    from harness.loop import _build, Deps
+    from harness.children import ROLES
+    model = FakeModel([act("write", path="x.txt", content="1"), act("finish", summary="ok")])
+    bridge = FakeBridge()
+    deps, _ = make_deps(model, bridge)
+    from harness.session import Session
+    session = Session(Path(cfg.session.dir), "s1").create()
+    loop = _build(cfg, deps, session)
+    loop.allowed = ROLES["researcher"]
+    loop.goal = "g"
+    report = loop.run()
+    assert report.stop_reason == "finish"
+    assert "не разрешено" in model.calls[1][-1]["content"]
+    assert bridge.requests == [] and jev_events(sdir(cfg)) [-1]["kind"] == "summary"
+    assert not (Path(cfg.workspace.root) / "x.txt").exists()
+
+
+def test_tool_error_becomes_observation_and_step_counts(cfg):
+    model = FakeModel([act("read", path="нет-такого.txt"), act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge())
+    report = run_task(cfg, deps, "t", "s1")
+    assert "Ошибка инструмента" in model.calls[1][-1]["content"] and report.steps == 2
+
+
+def test_model_error_stops_with_report_and_notification(cfg):
+    from harness.model import ModelError
+    model = FakeModel([ModelError("boom")])
+    notifier = RecordingNotifier()
+    deps, _ = make_deps(model, FakeBridge(), notifier)
+    report = run_task(cfg, deps, "t", "s1")
+    assert (report.stop_reason, report.partial) == ("model_error", True) and len(notifier.sent) == 1
+
+
+def test_crash_is_reported_and_notified(cfg):
+    class Boom(FakeBridge):
+        def classify(self, request):
+            raise RuntimeError("внутренняя ошибка")
+
+    model = FakeModel([act("write", path="../out.txt", content="x")])
+    notifier = RecordingNotifier()
+    deps, _ = make_deps(model, Boom(), notifier)
+    report = run_task(cfg, deps, "t", "s1")
+    assert report.stop_reason == "crash" and len(notifier.sent) == 1
+    assert sdir(cfg, "s1").joinpath("checkpoint.json").exists()
+
+
+def test_untrusted_content_is_marked_and_session_dir_is_protected(cfg):
+    from conftest import FakeBrowser
+    model = FakeModel([act("browser_open", url="https://x.test"), act("read", path=str(Path(cfg.session.dir) / "s1" / "session.jsonl")),
+                       act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge(), browser=FakeBrowser())
+    run_task(cfg, deps, "t", "s1")
+    assert "<untrusted_content" in model.calls[1][-1]["content"]
+    assert "недоступен" in model.calls[2][-1]["content"]
+
+
+def test_children_spawn_and_wait_share_budget_and_rights(cfg):
+    def script(messages):
+        system = messages[0]["content"]
+        goal = messages[1]["content"]
+        if "ролью researcher" in system:
+            return act("finish", summary="нашёл Х")
+        last = messages[-1]["content"]
+        if "ребёнок" in last and "нашёл Х" not in last:
+            return act("wait_children")
+        if "нашёл Х" in last:
+            return act("finish", summary="итог: нашёл Х")
+        return act("spawn", role="researcher", goal="найти Х")
+
+    deps, _ = make_deps(FakeModel(script, tokens=(1000, 0)), FakeBridge())
+    report = run_task(make_config(Path(cfg.session.dir).parent, model={"input_usd_per_mtok": 1000.0}), deps, "t", "s1")
+    assert report.stop_reason == "finish" and report.summary == "итог: нашёл Х"
+    assert report.usd == pytest.approx(4.0)  # 4 вызова по 1000 токенов: родитель ×3, ребёнок ×1 — расход ребёнка в общем счёте
+
+
+def test_child_writes_are_barriers_between_parallel_readers(monkeypatch):
+    events: list[str] = []
+
+    class ScheduledThread:
+        def __init__(self, *, target, args, daemon):
+            self.target, self.args = target, args
+
+        def start(self):
+            events.append(f"start {self.args[2]}")
+
+        def join(self):
+            self.target(*self.args)
+
+    def run(child_id, role, goal, depth, rights, *, limits):
+        events.append(f"run {goal}")
+        return ChildReport(child_id, role, goal, False, "finish")
+
+    monkeypatch.setattr("harness.children.threading.Thread", ScheduledThread)
+    manager = ChildManager(run, Limits(), depth=0, parent_rights=ROLES["lead"])
+    for role, goal in [("researcher", "R1"), ("researcher", "R2"), ("coder", "W1"),
+                       ("coder", "W2"), ("researcher", "R3")]:
+        manager.spawn(role, goal)
+
+    report = manager.wait_children()
+    assert events == ["start R1", "start R2", "run R1", "run R2", "run W1", "run W2", "start R3", "run R3"]
+    assert [line.rsplit(": ", 1)[1] for line in report.splitlines()] == ["R1", "R2", "W1", "W2", "R3"]

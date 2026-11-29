@@ -1,0 +1,38 @@
+"""Tests for P2-2: universal autonomous task mode across two projects."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+from conftest import FakeBridge, FakeModel, act, make_deps
+from harness.cli import main as cli_main
+
+
+def test_auto_mode_complete_prompt_asks_no_questions_across_two_projects(tmp_path: Path):
+    for proj_name, task_text in (
+        ("game-proj", "Исправь физику прыжка в игре и проверь тестами pytest"),
+        ("cli-proj", "Добавь флаг --summary в CLI и подтверди тестами pytest"),
+    ):
+        ws = tmp_path / proj_name
+        ws.mkdir()
+        deps, _ = make_deps(FakeModel([act("finish", summary=f"done {proj_name}")]), FakeBridge())
+        rc = cli_main(["run", "--offline", "--auto-mode", "--workdir", str(ws), task_text], deps=deps)
+        assert rc == 0
+        # Check task_contract.json was written with 0 questions
+        contracts = list(ws.rglob("task_contract.json"))
+        assert any(json.loads(c.read_text(encoding="utf-8"))["questions_asked"] == 0 and str(ws) in c.read_text(encoding="utf-8") for c in contracts)
+
+
+def test_auto_mode_incomplete_prompt_asks_one_consolidated_set(tmp_path: Path, capsys):
+    ws = tmp_path / "vague-proj"
+    ws.mkdir()
+    deps, _ = make_deps(FakeModel([act("finish", summary="done vague")]), FakeBridge())
+    stdin = io.StringIO("прогнать vitest и build\n")
+    rc = cli_main(["run", "--offline", "--auto-mode", "--workdir", str(ws), "почини"], deps=deps, stdin=stdin)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Уточните перед стартом:" in out
+    contracts = list(ws.rglob("task_contract.json"))
+    assert any(json.loads(c.read_text(encoding="utf-8"))["acceptance"] == "прогнать vitest и build" for c in contracts)

@@ -1,0 +1,6 @@
+operation: d63f503f-6bbc-44a5-a643-07ea669d1c5d
+host: 127.0.0.1
+http_status: 409
+reason: provider_error
+
+{"error": "client_unknown_hold"}

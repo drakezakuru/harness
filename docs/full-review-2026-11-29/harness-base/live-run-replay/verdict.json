@@ -1,0 +1,225 @@
+{
+ "verdict": "PASS",
+ "working_alias": "own/deepseek-4.1-flash",
+ "registration": {
+  "routes": [
+   {
+    "alias": "own/deepseek-4.1-flash",
+    "upstream_model": "mango13/deepseek-v4.1-flash-1017",
+    "base_url": "http://127.0.0.1:12081/v1",
+    "reserve": false,
+    "registered": true,
+    "created": true,
+    "credential_id": "31136e40-cf4e-4732-a574-1aec6cae523c",
+    "source_id": "a91bcfdc-7940-4c1b-b198-a0b668385c46",
+    "credential_health": "healthy",
+    "source_health": "healthy",
+    "probe": {
+     "base_url": "http://127.0.0.1:12081/v1",
+     "ok": true,
+     "http_status": 200,
+     "elapsed_ms": 22362,
+     "reported_model": "deepseek-v4.1-flash-1017",
+     "reason": "ok"
+    }
+   },
+   {
+    "alias": "own/gpt-6.1-sol",
+    "upstream_model": "mango12/gpt-6.1-sol",
+    "base_url": "http://127.0.0.1:12082/v1",
+    "reserve": true,
+    "registered": true,
+    "created": true,
+    "credential_id": "251b2abd-ddde-4011-9983-ce8484b71873",
+    "source_id": "0ec95d7e-8f07-43ed-9fd9-c187a2ba1c8e",
+    "credential_health": "transient",
+    "source_health": "transient",
+    "probe": {
+     "base_url": "http://127.0.0.1:12082/v1",
+     "ok": false,
+     "http_status": 503,
+     "elapsed_ms": 18798,
+     "reported_model": null,
+     "reason": "http_error"
+    }
+   }
+  ],
+  "env_agent_model": "own/deepseek-4.1-flash",
+  "overrides": {
+   "revision": 2,
+   "roles": [
+    "researcher",
+    "finder"
+   ],
+   "alias": "own/deepseek-4.1-flash"
+  }
+ },
+ "queued_state": "queued",
+ "task_id": "51541af9-e46d-473d-8589-2dc799fd45aa",
+ "transitions": [
+  {
+   "state": "queued",
+   "at": "2026-11-23T16:53:09Z"
+  },
+  {
+   "state": "running",
+   "at": "2026-11-23T16:53:11Z"
+  },
+  {
+   "state": "done",
+   "at": "2026-11-23T16:54:25Z"
+  }
+ ],
+ "final_state": "done",
+ "result_outcome": "completed",
+ "summary": "Open-Meteo: бесплатный некоммерческий API без ключа и регистрации, лимиты 600/мин, 5.000/час, 10.000/день, 300.000/мес; карта для free-тарифа не подтверждена\n\nЧто это: Open-Meteo — погодный API (прогноз, air quality, elevation, flood, geocoding, marine), агрегирующий модели национальных метеослужб. Тариф Free / Open-Access — только некоммерческое использование, без API-ключа и регистрации, лимиты 600/мин, 5.000/час, 10.000/день, 300.000/мес, обязательна атрибуция CC BY 4.0. Коммерция требует платной подписки с ключом.\n\nЧто сделать, чтобы получить:\n1. Открыть документацию API: https://open-meteo.com/en/docs\n2. Задать координаты (latitude/longitude) и нужные переменные (hourly/daily/current) в конструкторе запроса\n3. Скопировать готовый URL вида https://api.open-meteo.com/v1/forecast?latitude=…&longitude=…&hourly=… — параметр apikey для бесплатного доступа не нужен\n4. Выполнять запросы в пределах бесплатных лимитов и указывать атрибуцию Open-Meteo / данных (CC BY 4.0) в своём продукте\n\nУсловия:\n- Лимит запросов в минуту (free) — amount: 600; unit: calls; period: minute; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Minutely Limit⚠️ 600 calls / min»\n- Лимит запросов в час (free) — amount: 5.000; unit: calls; period: hour; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Hourly Limit⚠️ 5.000 calls / hour»\n- Лимит запросов в сутки (free) — amount: 10.000; unit: calls; period: day; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Daily Limit⚠️ 10.000 calls / day»\n- Лимит запросов в месяц (free) — amount: 300.000; unit: calls; period: month; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Monthly Limit⚠️ 300.000 calls / month»\n- Разрешённое использование (free — только некоммерческое) — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «The free API is for non-commercial use, rate-limited to 10,000 calls/day, and carries no uptime guarantee.»\n- API-ключ для бесплатного доступа не требуется — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/docs\n  «Only required to commercial use to access reserved API resources for customers. The server URL requires the prefix customer-.»\n- Обязательная атрибуция данных (CC BY 4.0) — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «While you are permitted to utilise and distribute the data, including for commercial purposes, attribution is a requirement under this licence.»\n- Оплата картой (упоминается только для платных подписок) — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Payments via credit card, Apple Pay, Google Pay, SOFORT, or SEPA — processed through Stripe.»\n- Набор API, доступных на free-тарифе (historical/climate/ensemble/satellite — только Professional и выше) — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Historical, climate, ensemble, and satellite radiation APIs require the Professional API Plan or higher.»\n\nЧего не удалось выяснить:\n- Нужна ли банковская карта для бесплатного тарифа (прямое утверждение): На странице тарифов карта упоминается только как способ оплаты платных подписок («Payments via credit card…»); отдельной фразы «карта не требуется» для free-тарифа нет. Косвенно: free-доступ не требует подписки и ключа, но это вывод, а не цитата про карту. (открывал: https://open-meteo.com/en/pricing, https://open-meteo.com/en/docs)\n- Нужна ли регистрация аккаунта для бесплатного тарифа: Прямой фразы «registration not required» не найдено; вывод сделан из того, что apikey/подписка нужны только для коммерческого доступа, а пример URL в документации не содержит ключа (открывал: https://open-meteo.com/en/pricing, https://open-meteo.com/en/docs)\n- Региональные ограничения бесплатного доступа: Ни на странице тарифов, ни в документации региональных ограничений не указано (открывал: https://open-meteo.com/en/pricing, https://open-meteo.com/en/docs)\n- Точные формулировки fair usage guidelines: Мета-описание тарифов ссылается на «fair usage guidelines», но отдельного документа с ними я не открывал и не цитирую (открывал: https://open-meteo.com/en/pricing)\n- Нормализованные числовые значения лимитов (5000/10000/300000): В таблице тарифов значения записаны с точкой-разделителем тысяч, поэтому в conditions они приведены дословно как «5.000», «10.000», «300.000»; в FAQ встречается форма «10,000 calls/day», т.е. 10 000 запросов в сутки (открывал: https://open-meteo.com/en/pricing)\n\nИсточники, официальные: https://open-meteo.com/en/pricing, https://open-meteo.com/en/docs, https://dashboard.open-meteo.com/login, https://status.open-meteo.com/\nИсточники, сторонние: https://creativecommons.org/licenses/by/4.0/",
+ "summary_bytes": 6694,
+ "artifact_ids": [],
+ "task_artifacts": [
+  {
+   "artifact_id": "5386b8a8-2f3e-4e12-86bf-fd6c8d6aeeb3",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 49330,
+   "state": "available"
+  },
+  {
+   "artifact_id": "5ccadb57-472c-4bbc-a230-28c4e50916c8",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 621088,
+   "state": "available"
+  }
+ ],
+ "limitations": [
+  "Требование карты именно для бесплатного тарифа нигде не сформулировано прямым текстом: страница тарифов упоминает карту только в разделе оплаты платных подписок",
+  "Региональных ограничений/гео-блокировок на страницах тарифов и документации не найдено — это не подтверждение их отсутствия",
+  "Отдельный документ «fair usage guidelines», на который ссылается мета-описание тарифов, не открывался — конкретные формулировки fair use не зафиксированы",
+  "Страница licence (https://open-meteo.com/en/licence) не открывалась; требование атрибуции взято из FAQ на странице тарифов",
+  "Сверка документации с кодом не применима: в задаче нет репозитория/кода, только внешний сервис, поэтому расхождений «документация vs код» не выявлялось",
+  "Лимиты в час/сутки/месяц на странице записаны с точкой как разделителем тысяч («5.000», «10.000», «300.000»); значения приведены дословно в этой форме"
+ ],
+ "model_calls": [
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 5024,
+   "tokens_out": 39,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:53:11.225791+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 4670,
+   "tokens_out": 214,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:53:20.529721+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 11337,
+   "tokens_out": 960,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:53:23.667947+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 15717,
+   "tokens_out": 1393,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:53:28.355831+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 8182,
+   "tokens_out": 1450,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:53:33.935468+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 15435,
+   "tokens_out": 1039,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:53:42.001101+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 15320,
+   "tokens_out": 759,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:53:47.617542+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 26778,
+   "tokens_out": 5691,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:53:53.008974+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 27745,
+   "tokens_out": 2887,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:54:08.823387+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 15889,
+   "tokens_out": 2467,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 16:54:17.313026+00:00"
+  }
+ ],
+ "runs": [
+  {
+   "run_id": "4bb46c4c-76de-4124-9a01-68c6c865b473",
+   "status": "finished",
+   "capabilities": [
+    "artifact.read",
+    "artifact.write",
+    "children.spawn",
+    "feeds.read",
+    "finding.draft",
+    "journal.read",
+    "llm.free",
+    "report.template",
+    "task.control",
+    "tools.call",
+    "tools.fetch",
+    "tools.search"
+   ]
+  }
+ ],
+ "timed_out": false
+}

@@ -1,0 +1,10 @@
+2026-11-23T19:08:45Z INFO uvicorn.error: Started server process [1087340]
+2026-11-23T19:08:45Z INFO uvicorn.error: Waiting for application startup.
+2026-11-23T19:08:45Z INFO swarmdeck.worker: рабочий цикл запущен (holder=6ff2d2f8-4842-464e-aca3-d66234dd58ae)
+2026-11-23T19:08:45Z INFO uvicorn.error: Application startup complete.
+2026-11-23T19:08:45Z INFO uvicorn.error: Uvicorn running on http://127.0.0.1:8123 (Press CTRL+C to quit)
+2026-11-23T19:08:45Z INFO uvicorn.access: 127.0.0.1:45048 - "GET /healthz HTTP/1.1" 200
+2026-11-23T19:11:38Z INFO uvicorn.error: Shutting down
+2026-11-23T19:11:38Z INFO uvicorn.error: Waiting for application shutdown.
+2026-11-23T19:11:38Z INFO uvicorn.error: Application shutdown complete.
+2026-11-23T19:11:38Z INFO uvicorn.error: Finished server process [1087340]

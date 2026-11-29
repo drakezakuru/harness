@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://swarmdeck.local/schemas/swarm-backlog-v2.json",
+  "title": "SwarmDeck backlog v2 (RS-BACKLOG-LINT)",
+  "description": "Единый контракт бэклога для роёв main, harness и game. Обязательные поля id/title/zone/role/acceptance/verification; phase/priority/autonomy/gate have defaults and are required after normalization.",
+  "type": "object",
+  "required": ["schema_version", "packages"],
+  "properties": {
+    "schema_version": {
+      "const": 2,
+      "description": "Схема v2; контроллер отказывается стартовать на другом значении (exit 2)."
+    },
+    "packages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/package"}
+    }
+  },
+  "$defs": {
+    "nonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "stringList": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/nonEmptyString"}
+    },
+    "verificationItem": {
+      "oneOf": [
+        {"$ref": "#/$defs/nonEmptyString"},
+        {
+          "type": "object",
+          "required": ["command"],
+          "properties": {
+            "command": {"$ref": "#/$defs/nonEmptyString"},
+            "description": {"type": "string"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "package": {
+      "type": "object",
+      "required": [
+        "id", "title", "zone", "role", "acceptance", "verification",
+        "phase", "priority", "autonomy", "gate", "depends_on"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+        },
+        "title": {"$ref": "#/$defs/nonEmptyString"},
+        "zone": {"$ref": "#/$defs/nonEmptyString"},
+        "role": {"$ref": "#/$defs/nonEmptyString"},
+        "outcome": {"type": "string"},
+        "scope": {"$ref": "#/$defs/stringList"},
+        "acceptance": {
+          "allOf": [
+            {"$ref": "#/$defs/stringList"},
+            {"minItems": 1}
+          ]
+        },
+        "verification": {
+          "allOf": [
+            {"type": "array", "minItems": 1},
+            {"type": "array", "items": {"$ref": "#/$defs/verificationItem"}}
+          ]
+        },
+        "phase": {"type": "string", "pattern": "^P[0-4]$", "default": "P3"},
+        "priority": {"type": "string", "pattern": "^P[0-4]$", "default": "P2"},
+        "autonomy": {"type": "string", "enum": ["auto", "owner_gate", "blocked"], "default": "auto"},
+        "gate": {"type": "string", "enum": ["none", "before", "after"], "default": "none"},
+        "depends_on": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "prompt": {"type": "string"},
+        "tests": {"$ref": "#/$defs/stringList"},
+        "repair_context": {"type": ["string", "object", "null"]},
+        "goal": {"type": "string"},
+        "spec": {"type": "string"},
+        "parallel": {"type": ["boolean", "string"]},
+        "size": {"type": "string"},
+        "window_utc": {"type": "string", "pattern": "^([01]?\\d|2[0-3]):([0-5]\\d)-([01]?\\d|2[0-3]):([0-5]\\d)$"},
+        "budget_usd": {"type": ["number", "string", "null"]},
+        "requires": {"type": "object"},
+        "max_fix_cycles": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": true
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "name": "dopamine",
+      "description": "Живой русский стиль для чата, чейнджлогов и README — результат вперёд, без канцелярита и пересказа файлов; проверка фактов, тесты и безопасность не отменяются.",
+      "tags": ["dopamine", "дофамин", "стиль", "чат", "чейнджлог", "changelog", "релиз-ноты", "readme", "ридми", "документация", "краткость"],
+      "path": "dopamine",
+      "visibility": "public"
+    },
+    {
+      "name": "zaebal",
+      "description": "Протокол самоаудита и эскалации (Z.A.E.B.A.L. — audit, errors, break, analyze, leave no assumption) для разбора зацикливаний и спорных допущений (howdeploy/Z.A.E.B.A.L).",
+      "tags": ["zaebal", "audit", "аудит", "самоаудит", "ошибки", "review", "эскалация"],
+      "path": "zaebal",
+      "visibility": "public"
+    }
+  ]
+}

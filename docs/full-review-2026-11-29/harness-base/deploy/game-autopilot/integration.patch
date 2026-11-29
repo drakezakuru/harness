@@ -1,0 +1,41 @@
+diff --git a/deploy/game-autopilot/integration.py b/deploy/game-autopilot/integration.py
+new file mode 100644
+index 0000000..269a849
+--- /dev/null
++++ b/deploy/game-autopilot/integration.py
+@@ -0,0 +1,35 @@
++"""Game-autopilot: адаптер очереди слияний к общей политике harness-autopilot.
++
++Путь политики берётся из SWARMDECK_MERGE_POLICY либо из соседнего каталога
++deploy/harness-autopilot. Отсутствие политики — явная ошибка, а не тихий fallback.
++"""
++
++from __future__ import annotations
++
++import importlib.util
++import os
++import sys
++from pathlib import Path
++
++
++def load_policy():
++    override = os.environ.get("SWARMDECK_MERGE_POLICY")
++    path = Path(override) if override else (
++        Path(__file__).resolve().parents[1] / "harness-autopilot" / "integration_policy.py"
++    )
++    if not path.is_file():
++        raise FileNotFoundError(f"merge policy not found: {path}")
++    spec = importlib.util.spec_from_file_location("swarmdeck_merge_policy", path)
++    if spec is None or spec.loader is None:
++        raise ImportError(f"cannot load merge policy: {path}")
++    module = importlib.util.module_from_spec(spec)
++    sys.modules[spec.name] = module
++    spec.loader.exec_module(module)
++    return module
++
++
++policy = load_policy()
++preflight = policy.preflight
++MergeQueue = policy.MergeQueue
++MergeGroupConflict = policy.MergeGroupConflict
++github_merge_group = policy.github_merge_group

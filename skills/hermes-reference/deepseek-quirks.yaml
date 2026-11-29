@@ -1,0 +1,12 @@
+slug: deepseek-quirks
+version: 0.4.1
+applies:
+  swarms: []
+  models: [deepseek-v4.1]
+  tools: []
+disabled: false
+conflicts_with: []
+origin: model-observations
+instructions: |
+  Keep the model-bridge prompt short and restate the acceptance criteria
+  at the end of the request.

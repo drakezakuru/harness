@@ -1,0 +1,12 @@
+{
+  "package": "H-HERMES-ROOMS",
+  "room": "implementer",
+  "inputs": {
+    "SPEC.md": "6950f97cf3deaea00ae877de75a49a67bf455a52886c1e1ead847a7c6310aa47"
+  },
+  "rules": [
+    "The only input file is SPEC.md; the hash must equal rooms/researcher/SPEC.md",
+    "No Hermes source files, no licensed/ paths and no researcher/source paths are visible to this room",
+    "Implementation targets src/hermesrooms/** and tests/**; stdlib only"
+  ]
+}

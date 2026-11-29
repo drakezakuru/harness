@@ -1,0 +1,843 @@
+
+==================================== ERRORS ====================================
+___________ ERROR collecting tests/integration/test_budget_admin.py ____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_budget_admin.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_budget_admin.py:12: in <module>
+    from test_worker import Models, build
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+____________ ERROR collecting tests/integration/test_composition.py ____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_composition.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_composition.py:21: in <module>
+    from swarmdeck.serve import Runtime
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+________ ERROR collecting tests/integration/test_delegate_safety_pg.py _________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_delegate_safety_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_delegate_safety_pg.py:27: in <module>
+    from swarmdeck.services import harness_children as hc
+swarmdeck/services/harness_children.py:33: in <module>
+    from swarmdeck.services.harness_runtime import SERVER_ROLES
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+_______ ERROR collecting tests/integration/test_finding_role_dispatch.py _______
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_finding_role_dispatch.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_finding_role_dispatch.py:11: in <module>
+    from test_worker import Models, build, make_task, prepare, settle, state
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+________ ERROR collecting tests/integration/test_harness_children_pg.py ________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_harness_children_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_harness_children_pg.py:21: in <module>
+    from swarmdeck.services import harness_bindings, harness_results, harness_runtime, leases, tasks
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+__________ ERROR collecting tests/integration/test_harness_cli_pg.py ___________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_harness_cli_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_harness_cli_pg.py:33: in <module>
+    from tests.integration.test_harness_children_pg import harness_parent, spawn
+tests/integration/test_harness_children_pg.py:21: in <module>
+    from swarmdeck.services import harness_bindings, harness_results, harness_runtime, leases, tasks
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+________ ERROR collecting tests/integration/test_harness_control_pg.py _________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_harness_control_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_harness_control_pg.py:29: in <module>
+    from tests.integration.test_harness_children_pg import harness_parent, spawn
+tests/integration/test_harness_children_pg.py:21: in <module>
+    from swarmdeck.services import harness_bindings, harness_results, harness_runtime, leases, tasks
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+_________ ERROR collecting tests/integration/test_harness_events_pg.py _________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_harness_events_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_harness_events_pg.py:25: in <module>
+    from tests.integration.test_harness_children_pg import harness_parent, spawn
+tests/integration/test_harness_children_pg.py:21: in <module>
+    from swarmdeck.services import harness_bindings, harness_results, harness_runtime, leases, tasks
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+____ ERROR collecting tests/integration/test_harness_final_acceptance_pg.py ____
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_harness_final_acceptance_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_harness_final_acceptance_pg.py:22: in <module>
+    from tests.integration.test_harness_parity_core_pg import (  # noqa: F401 fixture closure
+tests/integration/test_harness_parity_core_pg.py:54: in <module>
+    from tests.integration.test_harness_cli_pg import (  # noqa: F401 — the real TLS listener fixture
+tests/integration/test_harness_cli_pg.py:33: in <module>
+    from tests.integration.test_harness_children_pg import harness_parent, spawn
+tests/integration/test_harness_children_pg.py:21: in <module>
+    from swarmdeck.services import harness_bindings, harness_results, harness_runtime, leases, tasks
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+______ ERROR collecting tests/integration/test_harness_parity_core_pg.py _______
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_harness_parity_core_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_harness_parity_core_pg.py:54: in <module>
+    from tests.integration.test_harness_cli_pg import (  # noqa: F401 — the real TLS listener fixture
+tests/integration/test_harness_cli_pg.py:33: in <module>
+    from tests.integration.test_harness_children_pg import harness_parent, spawn
+tests/integration/test_harness_children_pg.py:21: in <module>
+    from swarmdeck.services import harness_bindings, harness_results, harness_runtime, leases, tasks
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+_____ ERROR collecting tests/integration/test_harness_runtime_budget_pg.py _____
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_harness_runtime_budget_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_harness_runtime_budget_pg.py:20: in <module>
+    from swarmdeck.services import budget, harness_runtime
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+________ ERROR collecting tests/integration/test_harness_runtime_pg.py _________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_harness_runtime_pg.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_harness_runtime_pg.py:36: in <module>
+    from swarmdeck.runtime import harness as harness_module
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+_______________ ERROR collecting tests/integration/test_jobs.py ________________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_jobs.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_jobs.py:10: in <module>
+    from test_scheduler import age, boot
+tests/integration/test_scheduler.py:10: in <module>
+    from test_worker import Models, build
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+_____________ ERROR collecting tests/integration/test_jobs_api.py ______________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_jobs_api.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_jobs_api.py:7: in <module>
+    from test_scheduler import age, boot
+tests/integration/test_scheduler.py:10: in <module>
+    from test_worker import Models, build
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+____________ ERROR collecting tests/integration/test_local_host.py _____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_local_host.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_local_host.py:6: in <module>
+    from test_worker import Models, build, j, make_task, prompts, settle, state
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+_____________ ERROR collecting tests/integration/test_planning.py ______________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_planning.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_planning.py:11: in <module>
+    from swarmdeck.serve import ADAPTER_DIGEST
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+_____________ ERROR collecting tests/integration/test_profiles.py ______________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_profiles.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_profiles.py:10: in <module>
+    from test_scheduler import age
+tests/integration/test_scheduler.py:10: in <module>
+    from test_worker import Models, build
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+________ ERROR collecting tests/integration/test_registry_directives.py ________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_registry_directives.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_registry_directives.py:20: in <module>
+    from swarmdeck.serve import ADAPTER_DIGEST
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+__________ ERROR collecting tests/integration/test_remote_sandbox.py ___________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_remote_sandbox.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_remote_sandbox.py:11: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+___________ ERROR collecting tests/integration/test_runtime_stop.py ____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_runtime_stop.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_runtime_stop.py:8: in <module>
+    from test_worker import Models, build, j, make_task, prepare, settle
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+___________ ERROR collecting tests/integration/test_sandbox_stop.py ____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_sandbox_stop.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_sandbox_stop.py:4: in <module>
+    from test_runtime_stop import barrier_of, configure_others, lead, request_stop
+tests/integration/test_runtime_stop.py:8: in <module>
+    from test_worker import Models, build, j, make_task, prepare, settle
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+_____________ ERROR collecting tests/integration/test_scheduler.py _____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_scheduler.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_scheduler.py:10: in <module>
+    from test_worker import Models, build
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+______ ERROR collecting tests/integration/test_serve_feature_switches.py _______
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_serve_feature_switches.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_serve_feature_switches.py:6: in <module>
+    from test_composition import OWNER, PRODUCER, database_url, secret
+tests/integration/test_composition.py:21: in <module>
+    from swarmdeck.serve import Runtime
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+______ ERROR collecting tests/integration/test_story_owner_to_finding.py _______
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_story_owner_to_finding.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_story_owner_to_finding.py:11: in <module>
+    from test_worker import OWNER, Models, build, prepare, settle
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+______________ ERROR collecting tests/integration/test_worker.py _______________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/integration/test_worker.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/integration/test_worker.py:15: in <module>
+    from swarmdeck.runtime.worker import Worker
+swarmdeck/runtime/worker.py:21: in <module>
+    from swarmdeck.runtime.composite import CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+____________ ERROR collecting tests/unit/test_auto_browser_proof.py ____________
+tests/unit/test_auto_browser_proof.py:15: in <module>
+    spec.loader.exec_module(proof)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/auto_browser_proof.py'
+____________ ERROR collecting tests/unit/test_composite_actuator.py ____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_composite_actuator.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_composite_actuator.py:7: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_REQUIRED_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+__________ ERROR collecting tests/unit/test_dev_swarm_auto_replan.py ___________
+tests/unit/test_dev_swarm_auto_replan.py:16: in <module>
+    _SPEC.loader.exec_module(r)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/auto_replan.py'
+_________ ERROR collecting tests/unit/test_dev_swarm_autopilot_debt.py _________
+tests/unit/test_dev_swarm_autopilot_debt.py:15: in <module>
+    spec.loader.exec_module(d)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/autopilot_debt.py'
+________ ERROR collecting tests/unit/test_dev_swarm_compiler_runtime.py ________
+tests/unit/test_dev_swarm_compiler_runtime.py:10: in <module>
+    spec.loader.exec_module(m)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/compiler_runtime.py'
+________ ERROR collecting tests/unit/test_dev_swarm_desktop_profile.py _________
+tests/unit/test_dev_swarm_desktop_profile.py:36: in <module>
+    profile = load(ROOT / 'deploy/dev-swarm/desktop_profile_template.py', 'profile_contract_test')
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_dev_swarm_desktop_profile.py:31: in load
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/desktop_profile_template.py'
+_______ ERROR collecting tests/unit/test_dev_swarm_desktop_resources.py ________
+tests/unit/test_dev_swarm_desktop_resources.py:30: in <module>
+    m = load('desktop_resources')
+        ^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_dev_swarm_desktop_resources.py:26: in load
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/desktop_resources.py'
+________ ERROR collecting tests/unit/test_dev_swarm_gate_diagnostics.py ________
+tests/unit/test_dev_swarm_gate_diagnostics.py:12: in <module>
+    spec.loader.exec_module(m)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/gate_diagnostics.py'
+__________ ERROR collecting tests/unit/test_dev_swarm_gate_failure.py __________
+tests/unit/test_dev_swarm_gate_failure.py:11: in <module>
+    spec.loader.exec_module(m)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/gate_failure.py'
+__________ ERROR collecting tests/unit/test_dev_swarm_jev_consult.py ___________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_dev_swarm_jev_consult.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_dev_swarm_jev_consult.py:13: in <module>
+    import jev_consult as jc  # noqa: E402
+    ^^^^^^^^^^^^^^^^^^^^^^^^
+E   ModuleNotFoundError: No module named 'jev_consult'
+_________ ERROR collecting tests/unit/test_dev_swarm_leaf_artifacts.py _________
+tests/unit/test_dev_swarm_leaf_artifacts.py:24: in <module>
+    m = load("leaf_artifacts", ROOT / "deploy/dev-swarm/leaf_artifacts.py")
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_dev_swarm_leaf_artifacts.py:20: in load
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/leaf_artifacts.py'
+______ ERROR collecting tests/unit/test_dev_swarm_protected_amendment.py _______
+tests/unit/test_dev_swarm_protected_amendment.py:10: in <module>
+    spec.loader.exec_module(m)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/protected_amendment.py'
+_______ ERROR collecting tests/unit/test_dev_swarm_reviewer_contract.py ________
+tests/unit/test_dev_swarm_reviewer_contract.py:16: in <module>
+    spec.loader.exec_module(m)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/reviewer_contract.py'
+_______ ERROR collecting tests/unit/test_dev_swarm_unlimited_attempts.py _______
+tests/unit/test_dev_swarm_unlimited_attempts.py:23: in <module>
+    runtime = load('execution_runtime_unlimited_tests', ROOT / 'deploy/dev-swarm/execution_runtime.py')
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_dev_swarm_unlimited_attempts.py:18: in load
+    spec.loader.exec_module(module)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/execution_runtime.py'
+________ ERROR collecting tests/unit/test_harness_actuator_children.py _________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_harness_actuator_children.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_harness_actuator_children.py:15: in <module>
+    from swarmdeck.runtime.harness import cleanup_published_result, produce_parent_result, spawn_capable
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+______ ERROR collecting tests/unit/test_harness_budget_actuator_merge.py _______
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_harness_budget_actuator_merge.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_harness_budget_actuator_merge.py:9: in <module>
+    from swarmdeck.runtime.harness import (
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+_____________ ERROR collecting tests/unit/test_harness_children.py _____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_harness_children.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_harness_children.py:16: in <module>
+    from swarmdeck.services import harness_children as hc
+swarmdeck/services/harness_children.py:33: in <module>
+    from swarmdeck.services.harness_runtime import SERVER_ROLES
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+_________ ERROR collecting tests/unit/test_harness_physical_budget.py __________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_harness_physical_budget.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_harness_physical_budget.py:5: in <module>
+    from swarmdeck.services.harness_runtime import (
+swarmdeck/services/harness_runtime.py:16: in <module>
+    from harness.limits import Limits, parse_physical_limits
+E   ImportError: cannot import name 'parse_physical_limits' from 'harness.limits' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/limits.py)
+______________ ERROR collecting tests/unit/test_harness_resume.py ______________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_harness_resume.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_harness_resume.py:11: in <module>
+    from swarmdeck.runtime.harness import HARNESS_SESSION_ID, HarnessActuator
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+__________ ERROR collecting tests/unit/test_harness_runtime_wiring.py __________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_harness_runtime_wiring.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_harness_runtime_wiring.py:11: in <module>
+    from swarmdeck import serve as serve_module
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+______________ ERROR collecting tests/unit/test_keyscan_notify.py ______________
+tests/unit/test_keyscan_notify.py:17: in <module>
+    SPEC.loader.exec_module(notify)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/researchers/scanners/keyscan/keyscan-notify.py'
+__________ ERROR collecting tests/unit/test_loop_adapter_identity.py ___________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_loop_adapter_identity.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_loop_adapter_identity.py:11: in <module>
+    from swarmdeck import serve
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+_________ ERROR collecting tests/unit/test_overseer_fixer_autopilot.py _________
+tests/unit/test_overseer_fixer_autopilot.py:30: in <module>
+    overseer = load("roy_overseer", "overseer.py")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_overseer_fixer_autopilot.py:26: in load
+    loader.exec_module(module)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/overseer.py'
+__________ ERROR collecting tests/unit/test_panel_browser_evidence.py __________
+tests/unit/test_panel_browser_evidence.py:15: in <module>
+    spec.loader.exec_module(browser)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/panel_browser_evidence.py'
+____________ ERROR collecting tests/unit/test_panel_capabilities.py ____________
+tests/unit/test_panel_capabilities.py:17: in <module>
+    spec.loader.exec_module(c)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/dev-swarm/panel_capabilities.py'
+___________ ERROR collecting tests/unit/test_runtime_chat_wiring.py ____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_runtime_chat_wiring.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_runtime_chat_wiring.py:9: in <module>
+    from test_serve_wiring import env, secret
+tests/unit/test_serve_wiring.py:9: in <module>
+    import swarmdeck.serve as serve_module
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+___________ ERROR collecting tests/unit/test_runtime_role_repair.py ____________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_runtime_role_repair.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_runtime_role_repair.py:8: in <module>
+    from test_serve_wiring import env, secret
+tests/unit/test_serve_wiring.py:9: in <module>
+    import swarmdeck.serve as serve_module
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+_______________ ERROR collecting tests/unit/test_serve_wiring.py _______________
+ImportError while importing test module '/srv/work/harness-l8-own-harness/backend/tests/unit/test_serve_wiring.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/unit/test_serve_wiring.py:9: in <module>
+    import swarmdeck.serve as serve_module
+swarmdeck/serve.py:49: in <module>
+    from swarmdeck.runtime.composite import SANDBOX_ROLES, CompositeActuator
+swarmdeck/runtime/composite.py:15: in <module>
+    from swarmdeck.runtime.harness import PREFIX as HARNESS_PREFIX
+swarmdeck/runtime/harness.py:32: in <module>
+    from harness.model import ModelDeadline
+E   ImportError: cannot import name 'ModelDeadline' from 'harness.model' (/srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/harness/model.py)
+___________ ERROR collecting tests/unit/test_starter_finder_data.py ____________
+tests/unit/test_starter_finder_data.py:7: in <module>
+    DATA = json.loads((Path(__file__).resolve().parents[3] / "deploy" / "starter" / "finder-starter.json").read_text(encoding="utf-8"))
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/pathlib/__init__.py:788: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors, newline=newline) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/lib/python3.14/pathlib/__init__.py:772: in open
+    return io.open(self, mode, buffering, encoding, errors, newline)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/starter/finder-starter.json'
+____________ ERROR collecting tests/unit/test_supervisor_deploy.py _____________
+tests/unit/test_supervisor_deploy.py:25: in <module>
+    SPEC.loader.exec_module(sup)
+<frozen importlib._bootstrap_external>:755: in exec_module
+    ???
+<frozen importlib._bootstrap_external>:892: in get_code
+    ???
+<frozen importlib._bootstrap_external>:950: in get_data
+    ???
+E   FileNotFoundError: [Errno 2] No such file or directory: '/srv/work/harness-l8-own-harness/deploy/supervisor.py'
+=============================== warnings summary ===============================
+../../../harness-work/harness-base/.venv/lib/python3.14/site-packages/fastapi/testclient.py:1
+  /srv/harness-work/harness-base/.venv/lib/python3.14/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+ERROR tests/integration/test_budget_admin.py
+ERROR tests/integration/test_composition.py
+ERROR tests/integration/test_delegate_safety_pg.py
+ERROR tests/integration/test_finding_role_dispatch.py
+ERROR tests/integration/test_harness_children_pg.py
+ERROR tests/integration/test_harness_cli_pg.py
+ERROR tests/integration/test_harness_control_pg.py
+ERROR tests/integration/test_harness_events_pg.py
+ERROR tests/integration/test_harness_final_acceptance_pg.py
+ERROR tests/integration/test_harness_parity_core_pg.py
+ERROR tests/integration/test_harness_runtime_budget_pg.py
+ERROR tests/integration/test_harness_runtime_pg.py
+ERROR tests/integration/test_jobs.py
+ERROR tests/integration/test_jobs_api.py
+ERROR tests/integration/test_local_host.py
+ERROR tests/integration/test_planning.py
+ERROR tests/integration/test_profiles.py
+ERROR tests/integration/test_registry_directives.py
+ERROR tests/integration/test_remote_sandbox.py
+ERROR tests/integration/test_runtime_stop.py
+ERROR tests/integration/test_sandbox_stop.py
+ERROR tests/integration/test_scheduler.py
+ERROR tests/integration/test_serve_feature_switches.py
+ERROR tests/integration/test_story_owner_to_finding.py
+ERROR tests/integration/test_worker.py
+ERROR tests/unit/test_auto_browser_proof.py - FileNotFoundError: [Errno 2] No...
+ERROR tests/unit/test_composite_actuator.py
+ERROR tests/unit/test_dev_swarm_auto_replan.py - FileNotFoundError: [Errno 2]...
+ERROR tests/unit/test_dev_swarm_autopilot_debt.py - FileNotFoundError: [Errno...
+ERROR tests/unit/test_dev_swarm_compiler_runtime.py - FileNotFoundError: [Err...
+ERROR tests/unit/test_dev_swarm_desktop_profile.py - FileNotFoundError: [Errn...
+ERROR tests/unit/test_dev_swarm_desktop_resources.py - FileNotFoundError: [Er...
+ERROR tests/unit/test_dev_swarm_gate_diagnostics.py - FileNotFoundError: [Err...
+ERROR tests/unit/test_dev_swarm_gate_failure.py - FileNotFoundError: [Errno 2...
+ERROR tests/unit/test_dev_swarm_jev_consult.py
+ERROR tests/unit/test_dev_swarm_leaf_artifacts.py - FileNotFoundError: [Errno...
+ERROR tests/unit/test_dev_swarm_protected_amendment.py - FileNotFoundError: [...
+ERROR tests/unit/test_dev_swarm_reviewer_contract.py - FileNotFoundError: [Er...
+ERROR tests/unit/test_dev_swarm_unlimited_attempts.py - FileNotFoundError: [E...
+ERROR tests/unit/test_harness_actuator_children.py
+ERROR tests/unit/test_harness_budget_actuator_merge.py
+ERROR tests/unit/test_harness_children.py
+ERROR tests/unit/test_harness_physical_budget.py
+ERROR tests/unit/test_harness_resume.py
+ERROR tests/unit/test_harness_runtime_wiring.py
+ERROR tests/unit/test_keyscan_notify.py - FileNotFoundError: [Errno 2] No suc...
+ERROR tests/unit/test_loop_adapter_identity.py
+ERROR tests/unit/test_overseer_fixer_autopilot.py - FileNotFoundError: [Errno...
+ERROR tests/unit/test_panel_browser_evidence.py - FileNotFoundError: [Errno 2...
+ERROR tests/unit/test_panel_capabilities.py - FileNotFoundError: [Errno 2] No...
+ERROR tests/unit/test_runtime_chat_wiring.py
+ERROR tests/unit/test_runtime_role_repair.py
+ERROR tests/unit/test_serve_wiring.py
+ERROR tests/unit/test_starter_finder_data.py - FileNotFoundError: [Errno 2] N...
+ERROR tests/unit/test_supervisor_deploy.py - FileNotFoundError: [Errno 2] No ...
+!!!!!!!!!!!!!!!!!!! Interrupted: 55 errors during collection !!!!!!!!!!!!!!!!!!!
+1 warning, 55 errors in 14.39s

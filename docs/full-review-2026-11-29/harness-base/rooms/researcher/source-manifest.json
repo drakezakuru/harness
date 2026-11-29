@@ -1,0 +1,25 @@
+{
+  "package": "H-HERMES-ROOMS",
+  "room": "researcher",
+  "source_copied_from": "/srv/work/roy-base/licensed/hermes",
+  "upstream": "https://github.com/NousResearch/hermes-agent (MIT, Copyright (c) 2025 Nous Research)",
+  "note": "read-only reference copy for static analysis only; the code was not imported or executed",
+  "files": {
+    "COPY-CANDIDATES.md": "120355e432d9c3e6d6943288b31b0dd5212dd4cde22bd6350544760829afeaf7",
+    "LICENSE": "821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6",
+    "PROVENANCE.md": "b24fd6d78d8150a3184e6eafc340155ec807ec838899d04f54b609d08a77366e",
+    "agent/provider_registry.py": "7c39ae4f391b00039e14891bc12f621426f801198cc773453a457cd794948b98",
+    "agent/skill_bundles.py": "cd4dd220843d2fc5b3de17d5449c99a0661ac605975c7d1063302c854f28eaa0",
+    "agent/subagent_lifecycle.py": "265e2d37073ec8eaa1f0cdcb2656e4315047fa9b0f5db66edcb538053f157cbd",
+    "gateway/authz_mixin.py": "3eb8d398b8b2848cd5b20cca448791fc375e5961c7c42450e795931cd3c6a5c1",
+    "gateway/control_socket.py": "47c042a6707beb7b2279c45c73e7926d228d593a1d8e30ea61c4aa1abf83ba29",
+    "gateway/delivery_ledger.py": "f36088a84cdbb2abdb366684c0e8e382560babd911ee4ad6dba9e24604430f8d",
+    "gateway/hosted_room_execution_policy.py": "d4e9dbf33187202ebddae0ac9786d8a5090f900ceb4316c6fd531662b3a11d68",
+    "gateway/lifecycle_ledger.py": "a73d6936b96952c8ea9bd354a6254bc670fdf49943ec189e1ba3a2833b2993dc",
+    "gateway/platform_registry.py": "e141a15023de9245b7e5ce40103c66295a9839a916c6c866a36ba4e6f2de95df",
+    "gateway/profile_routing.py": "eec2159f4998ea3a1de6e2fb39a4df6a896d4c7e1972f5adcf4651ae37efc9da",
+    "gateway/readiness.py": "9c41b9a20f122d0167d9f259c5c1a20e9bbcb0513c8e04cbb11e0096426a99b9",
+    "gateway/stream_consumer.py": "27b49c94f2f7a48f51ebf17d369e03f3dd8ec1ea6963fd7b194fd17147911172",
+    "tools/daemon_pool.py": "7a91a712125a820485665618753d14bfc61d2e7dd1d481dce9cb0f680ada1657"
+  }
+}

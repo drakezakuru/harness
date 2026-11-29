@@ -1,0 +1,11 @@
+slug: disabled-experiment
+version: 0.1.0
+applies:
+  swarms: [roy]
+  models: []
+  tools: []
+disabled: true
+conflicts_with: []
+origin: experiment
+instructions: |
+  Experimental instruction reviewed but disabled; agents must not see it.

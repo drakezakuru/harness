@@ -1,0 +1,2616 @@
+{
+  "type": "parity.catalog",
+  "version": 1,
+  "actions": [
+    {
+      "id": "system.get",
+      "area": "system",
+      "title": "Состояние системы и барьера",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/system",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "system.stop",
+      "area": "system",
+      "title": "Запросить СТОП ВСЁ",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/system/stop",
+      "style": "command",
+      "needs_revision": false,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "system.resume",
+      "area": "system",
+      "title": "Снять СТОП ВСЁ",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/system/resume",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "barrier_id",
+          "type": "uuid",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "system.restore_resume",
+      "area": "system",
+      "title": "Снять карантин восстановления",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/system/restore/resume",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "restore_id",
+          "type": "uuid",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "features.get",
+      "area": "features",
+      "title": "Переключатели возможностей",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/settings/features",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "features.set",
+      "area": "features",
+      "title": "Выключить/включить возможности",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/settings/features",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "disabled",
+          "type": "json",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "chat.session.new",
+      "area": "chat",
+      "title": "Новая чат-сессия",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/v1/royal/sessions",
+      "style": "plain",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "title",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 200
+        }
+      ]
+    },
+    {
+      "id": "chat.messages",
+      "area": "chat",
+      "title": "Сообщения сессии",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/v1/royal/sessions/{session_id}/messages",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "session_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "chat.send",
+      "area": "chat",
+      "title": "Сообщение главному",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/v1/royal/sessions/{session_id}/messages",
+      "style": "plain",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "session_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 8000
+        },
+        {
+          "name": "confirm_mode",
+          "type": "enum",
+          "required": false,
+          "where": "payload",
+          "enum": [
+            "always",
+            "never",
+            "smart"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "chat.policy",
+      "area": "chat",
+      "title": "Политика подтверждения плана",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/v1/royal/chat/policy",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "chat.policy.set",
+      "area": "chat",
+      "title": "Сменить политику подтверждения",
+      "kind": "mutation",
+      "method": "PUT",
+      "path": "/api/v1/royal/chat/policy",
+      "style": "plain",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "mode",
+          "type": "enum",
+          "required": true,
+          "where": "payload",
+          "enum": [
+            "always",
+            "never",
+            "smart"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "chief.conductor",
+      "area": "chat",
+      "title": "Модель главного (conductor)",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/v1/royal/conductor",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "plan.dry_run",
+      "area": "plans",
+      "title": "Прогон плана без запуска",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/v1/royal/plans/{plan_id}/dry-run",
+      "style": "none",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "plan_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "plan.launch",
+      "area": "plans",
+      "title": "Запустить план",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/v1/royal/plans/{plan_id}/launch",
+      "style": "none",
+      "needs_revision": false,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "plan_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "plan.reject",
+      "area": "plans",
+      "title": "Отклонить план",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/v1/royal/plans/{plan_id}/reject",
+      "style": "none",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "plan_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "task.list",
+      "area": "tasks",
+      "title": "Задачи владельца",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/tasks",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "state",
+          "type": "enum",
+          "required": false,
+          "where": "query",
+          "enum": [
+            "queued",
+            "starting",
+            "running",
+            "waiting",
+            "paused",
+            "done",
+            "failed",
+            "cancelled"
+          ]
+        },
+        {
+          "name": "root_task_id",
+          "type": "uuid",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 200
+        },
+        {
+          "name": "cursor",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 200
+        }
+      ]
+    },
+    {
+      "id": "task.get",
+      "area": "tasks",
+      "title": "Задача",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/tasks/{task_id}",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "task.result",
+      "area": "tasks",
+      "title": "Итог задачи",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/tasks/{task_id}/result",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "task.question",
+      "area": "tasks",
+      "title": "Вопрос агента",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/tasks/{task_id}/question",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "task.tree",
+      "area": "tasks",
+      "title": "Корень и дети",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/v1/royal/tasks/{task_id}/tree",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "task.control",
+      "area": "tasks",
+      "title": "Логическое и физическое состояние",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/v1/royal/tasks/{task_id}/control",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "task.events",
+      "area": "tasks",
+      "title": "Журнал событий",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/v1/royal/tasks/{task_id}/events",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "cursor",
+          "type": "revision",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 500
+        }
+      ]
+    },
+    {
+      "id": "task.pause",
+      "area": "tasks",
+      "title": "Пауза",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/tasks/{task_id}/pause",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "reason",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 4096
+        }
+      ]
+    },
+    {
+      "id": "task.resume",
+      "area": "tasks",
+      "title": "Снять паузу",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/tasks/{task_id}/resume",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "hold_id",
+          "type": "uuid",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "task.cancel",
+      "area": "tasks",
+      "title": "Отменить",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/tasks/{task_id}/cancel",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "subtree",
+          "type": "bool",
+          "required": false,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "task.retry",
+      "area": "tasks",
+      "title": "Повторить",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/tasks/{task_id}/retry",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "task.run_now",
+      "area": "tasks",
+      "title": "Запустить сейчас",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/tasks/{task_id}/run-now",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "task.answer",
+      "area": "tasks",
+      "title": "Ответить агенту",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/tasks/{task_id}/answer",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "question_id",
+          "type": "uuid",
+          "required": true,
+          "where": "payload"
+        },
+        {
+          "name": "choice_id",
+          "type": "uuid",
+          "required": false,
+          "where": "payload"
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 4096
+        }
+      ]
+    },
+    {
+      "id": "task.steer",
+      "area": "tasks",
+      "title": "Указание агенту",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/v1/royal/tasks/{task_id}/steer",
+      "style": "plain",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "text",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 4000
+        },
+        {
+          "name": "kind",
+          "type": "enum",
+          "required": false,
+          "where": "payload",
+          "enum": [
+            "steer",
+            "goal"
+          ]
+        },
+        {
+          "name": "override_id",
+          "type": "uuid",
+          "required": false,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "asks.list",
+      "area": "asks",
+      "title": "Вопросы владельцу",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/tasks/asks",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "approvals.list",
+      "area": "approvals",
+      "title": "Согласования",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/approvals",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "status",
+          "type": "enum",
+          "required": false,
+          "where": "query",
+          "enum": [
+            "pending",
+            "approved",
+            "rejected",
+            "expired",
+            "revoked",
+            "consumed"
+          ]
+        },
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 200
+        }
+      ]
+    },
+    {
+      "id": "approvals.get",
+      "area": "approvals",
+      "title": "Согласование",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/approvals/{approval_id}",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "approval_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "approvals.decide",
+      "area": "approvals",
+      "title": "Решение по согласованию",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/approvals/{approval_id}/decision",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "approval_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "decision",
+          "type": "enum",
+          "required": true,
+          "where": "payload",
+          "enum": [
+            "approve",
+            "reject"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "approvals.revoke",
+      "area": "approvals",
+      "title": "Отозвать согласование",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/approvals/{approval_id}/revoke",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "approval_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "nodes.list",
+      "area": "servers",
+      "title": "Серверы роя",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/roy/nodes",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "node.get",
+      "area": "servers",
+      "title": "Сервер",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/roy/nodes/{node_id}",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "node_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "node.operations",
+      "area": "servers",
+      "title": "Воркер и проверки сервера",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/harness/servers/{server_id}/operations",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "server_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "node.worker",
+      "area": "servers",
+      "title": "Воркер: start/stop/restart",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/harness/servers/{server_id}/worker",
+      "style": "command",
+      "needs_revision": false,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "server_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "action",
+          "type": "enum",
+          "required": true,
+          "where": "payload",
+          "enum": [
+            "start",
+            "stop",
+            "restart"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "node.check",
+      "area": "servers",
+      "title": "Пресет проверки",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/harness/servers/{server_id}/checks",
+      "style": "command",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "server_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "preset",
+          "type": "enum",
+          "required": true,
+          "where": "payload",
+          "enum": [
+            "pytest",
+            "typecheck",
+            "test",
+            "build",
+            "git-status",
+            "git-diff"
+          ]
+        },
+        {
+          "name": "workspace_revision",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 128
+        },
+        {
+          "name": "run_id",
+          "type": "uuid",
+          "required": false,
+          "where": "payload"
+        },
+        {
+          "name": "deadline_s",
+          "type": "int",
+          "required": false,
+          "where": "payload",
+          "lo": 1,
+          "hi": 600
+        }
+      ]
+    },
+    {
+      "id": "node.cleanup.preview",
+      "area": "servers",
+      "title": "Очистка: что будет удалено",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/harness/servers/{server_id}/cleanup/preview",
+      "style": "command",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "server_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "keep",
+          "type": "int",
+          "required": false,
+          "where": "payload",
+          "lo": 0,
+          "hi": 100
+        }
+      ]
+    },
+    {
+      "id": "node.cleanup.execute",
+      "area": "servers",
+      "title": "Очистка: исполнить показанный preview",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/harness/operations/{operation_id}/cleanup",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "operation_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "preview_digest",
+          "type": "digest",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "operation.get",
+      "area": "servers",
+      "title": "Операция сервера",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/harness/operations/{operation_id}",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "operation_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "copies.list",
+      "area": "copies",
+      "title": "Копии роя",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/roy/copies",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "copies.delete",
+      "area": "copies",
+      "title": "Удалить копию",
+      "kind": "mutation",
+      "method": "DELETE",
+      "path": "/api/roy/copies/{name}",
+      "style": "plain",
+      "needs_revision": false,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "name",
+          "type": "name",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "confirm_name",
+          "type": "name",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "rollback.points",
+      "area": "rollback",
+      "title": "Точки отката",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/rollback/points",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 200
+        }
+      ]
+    },
+    {
+      "id": "rollback.preview",
+      "area": "rollback",
+      "title": "Что изменит откат",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/rollback/points/{point_id}/preview",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "point_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "expected_revision",
+          "type": "revision",
+          "required": true,
+          "where": "query"
+        }
+      ]
+    },
+    {
+      "id": "rollback.receipt",
+      "area": "rollback",
+      "title": "Итог отката",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/rollback/reverts/{revert_id}",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "revert_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "rollback.capture",
+      "area": "rollback",
+      "title": "Создать точку отката",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/rollback/points",
+      "style": "command",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "reason",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 500
+        },
+        {
+          "name": "domains",
+          "type": "json",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "rollback.revert",
+      "area": "rollback",
+      "title": "Откатить к точке",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/rollback/revert",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "rollback_point_id",
+          "type": "uuid",
+          "required": true,
+          "where": "payload"
+        },
+        {
+          "name": "mode",
+          "type": "enum",
+          "required": false,
+          "where": "payload",
+          "enum": [
+            "safe",
+            "full"
+          ]
+        },
+        {
+          "name": "approval_id",
+          "type": "uuid",
+          "required": false,
+          "where": "payload"
+        },
+        {
+          "name": "confirmed",
+          "type": "bool",
+          "required": false,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "models.get",
+      "area": "models",
+      "title": "Модели по ролям",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/settings/models",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "models.set",
+      "area": "models",
+      "title": "Сменить модели ролей",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/settings/models",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "models",
+          "type": "json",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "models.check",
+      "area": "models",
+      "title": "Проверить мост моделей",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/settings/models/check",
+      "style": "plain",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "bridge",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 300
+        },
+        {
+          "name": "model_id",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 200
+        }
+      ]
+    },
+    {
+      "id": "aliases.get",
+      "area": "models",
+      "title": "Алиасы моделей",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/settings/model-aliases",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "credentials.list",
+      "area": "keys",
+      "title": "Ключи (только маски)",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/credentials",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "sources.list",
+      "area": "keys",
+      "title": "Источники моделей",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/sources",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "credential.enable",
+      "area": "keys",
+      "title": "Включить/выключить ключ",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/credentials/{credential_id}",
+      "style": "versioned",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "credential_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "manual_enabled",
+          "type": "bool",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "credential.clear_secret",
+      "area": "keys",
+      "title": "Стереть секрет ключа",
+      "kind": "mutation",
+      "method": "DELETE",
+      "path": "/api/credentials/{credential_id}/secret",
+      "style": "versioned",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "credential_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "source.enable",
+      "area": "keys",
+      "title": "Включить/выключить источник",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/sources/{source_id}",
+      "style": "versioned",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "source_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "manual_enabled",
+          "type": "bool",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "source.model.put",
+      "area": "keys",
+      "title": "Модель источника",
+      "kind": "mutation",
+      "method": "PUT",
+      "path": "/api/sources/{source_id}/models/{alias}",
+      "style": "versioned",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "source_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "alias",
+          "type": "name",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "upstream_model",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 200
+        },
+        {
+          "name": "max_output_cap",
+          "type": "int",
+          "required": true,
+          "where": "payload",
+          "lo": 1,
+          "hi": 1000000
+        },
+        {
+          "name": "default_max_output",
+          "type": "int",
+          "required": true,
+          "where": "payload",
+          "lo": 1,
+          "hi": 1000000
+        },
+        {
+          "name": "paid",
+          "type": "bool",
+          "required": false,
+          "where": "payload"
+        },
+        {
+          "name": "free_confirmed",
+          "type": "bool",
+          "required": false,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "source.check",
+      "area": "keys",
+      "title": "Проверить источник",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/sources/{source_id}/check",
+      "style": "none",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "source_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "tools.list",
+      "area": "tools",
+      "title": "Инструменты",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/tools",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "tool.update",
+      "area": "tools",
+      "title": "Изменить инструмент",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/tools/{tool_id}",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "tool_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "enabled",
+          "type": "bool",
+          "required": false,
+          "where": "payload"
+        },
+        {
+          "name": "price_per_call_usd",
+          "type": "moneynull",
+          "required": false,
+          "where": "payload"
+        },
+        {
+          "name": "base_url",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 300
+        }
+      ]
+    },
+    {
+      "id": "tool.check",
+      "area": "tools",
+      "title": "Проверить инструмент (без трат)",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/tools/{tool_id}/check",
+      "style": "command",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "tool_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "budget.get",
+      "area": "finance",
+      "title": "Бюджет",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/budget",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "budget.view",
+      "area": "finance",
+      "title": "Бюджет: известно / неизвестно / риск",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/budget",
+      "style": "composite",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "range",
+          "type": "enum",
+          "required": false,
+          "where": "query",
+          "enum": [
+            "1h",
+            "24h",
+            "7d",
+            "30d",
+            "all"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "budget.set",
+      "area": "finance",
+      "title": "Лимит бюджета",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/budget/{scope}",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "scope",
+          "type": "enum",
+          "required": true,
+          "where": "path",
+          "enum": [
+            "paid_global",
+            "consumables"
+          ]
+        },
+        {
+          "name": "limit_usd",
+          "type": "moneynull",
+          "required": true,
+          "where": "payload"
+        },
+        {
+          "name": "enabled",
+          "type": "bool",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "budget.settle",
+      "area": "finance",
+      "title": "Учесть неопределённый расход",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/budget/settle",
+      "style": "command",
+      "needs_revision": false,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "operation_id",
+          "type": "uuid",
+          "required": true,
+          "where": "payload"
+        },
+        {
+          "name": "actual_cost_usd",
+          "type": "money",
+          "required": true,
+          "where": "payload"
+        },
+        {
+          "name": "note",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 500
+        }
+      ]
+    },
+    {
+      "id": "budget.unblock",
+      "area": "finance",
+      "title": "Снять блокировку бюджета",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/budget/unblock",
+      "style": "command",
+      "needs_revision": false,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "scopes",
+          "type": "json",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "usage.get",
+      "area": "finance",
+      "title": "Расход",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/usage",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "range",
+          "type": "enum",
+          "required": false,
+          "where": "query",
+          "enum": [
+            "1h",
+            "24h",
+            "7d",
+            "30d",
+            "all"
+          ]
+        },
+        {
+          "name": "bucket",
+          "type": "enum",
+          "required": false,
+          "where": "query",
+          "enum": [
+            "hour",
+            "day",
+            "month"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "usage.raw",
+      "area": "finance",
+      "title": "Расход: сырые события",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/usage/raw",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "tail",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 500
+        }
+      ]
+    },
+    {
+      "id": "tokens.get",
+      "area": "finance",
+      "title": "Токены",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/v1/royal/tokens",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "days",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 90
+        },
+        {
+          "name": "hours",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 168
+        }
+      ]
+    },
+    {
+      "id": "limits.get",
+      "area": "finance",
+      "title": "Лимиты агента",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/settings/agent-limits",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "limits.set",
+      "area": "finance",
+      "title": "Сменить лимиты агента (null = значение окружения)",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/settings/agent-limits",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "max_steps",
+          "type": "intnull",
+          "required": true,
+          "where": "payload",
+          "lo": 10,
+          "hi": 5000
+        },
+        {
+          "name": "max_tokens",
+          "type": "intnull",
+          "required": true,
+          "where": "payload",
+          "lo": 256,
+          "hi": 32768
+        }
+      ]
+    },
+    {
+      "id": "posts.list",
+      "area": "posts",
+      "title": "Черновики постов",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/posts",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "status",
+          "type": "enum",
+          "required": false,
+          "where": "query",
+          "enum": [
+            "draft",
+            "approved",
+            "rejected",
+            "sent",
+            "failed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "posts.get",
+      "area": "posts",
+      "title": "Пост",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/posts/{post_id}",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "post_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "posts.validate",
+      "area": "posts",
+      "title": "Проверить Telegram HTML",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/posts/validate",
+      "style": "plain",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "html",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 20000
+        },
+        {
+          "name": "caption",
+          "type": "bool",
+          "required": false,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "posts.create",
+      "area": "posts",
+      "title": "Создать черновик",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/posts",
+      "style": "plain",
+      "needs_revision": false,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "html",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 20000
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 200,
+          "allow_empty": true
+        },
+        {
+          "name": "channel_ref",
+          "type": "uuid",
+          "required": false,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "posts.edit",
+      "area": "posts",
+      "title": "Изменить пост",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/posts/{post_id}",
+      "style": "plain_revision",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "post_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "html",
+          "type": "text",
+          "required": true,
+          "where": "payload",
+          "max": 20000
+        },
+        {
+          "name": "title",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 200,
+          "allow_empty": true
+        }
+      ]
+    },
+    {
+      "id": "posts.approve",
+      "area": "posts",
+      "title": "Одобрить пост",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/posts/{post_id}/approve",
+      "style": "plain_revision",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "post_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        }
+      ]
+    },
+    {
+      "id": "posts.reject",
+      "area": "posts",
+      "title": "Отклонить пост",
+      "kind": "mutation",
+      "method": "POST",
+      "path": "/api/posts/{post_id}/reject",
+      "style": "plain_revision",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "post_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "reason",
+          "type": "text",
+          "required": false,
+          "where": "payload",
+          "max": 500
+        }
+      ]
+    },
+    {
+      "id": "notifications.get",
+      "area": "notifications",
+      "title": "Настройки уведомлений",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/settings/notifications",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": []
+    },
+    {
+      "id": "notifications.set",
+      "area": "notifications",
+      "title": "Изменить уведомления",
+      "kind": "mutation",
+      "method": "PATCH",
+      "path": "/api/settings/notifications",
+      "style": "command",
+      "needs_revision": true,
+      "confirm": true,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "quiet_start_utc_minute",
+          "type": "intnull",
+          "required": true,
+          "where": "payload",
+          "lo": 0,
+          "hi": 1439
+        },
+        {
+          "name": "quiet_end_utc_minute",
+          "type": "intnull",
+          "required": true,
+          "where": "payload",
+          "lo": 0,
+          "hi": 1439
+        },
+        {
+          "name": "owner_utc_offset_minutes",
+          "type": "int",
+          "required": true,
+          "where": "payload",
+          "lo": -720,
+          "hi": 840
+        },
+        {
+          "name": "digest_enabled",
+          "type": "bool",
+          "required": true,
+          "where": "payload"
+        }
+      ]
+    },
+    {
+      "id": "findings.list",
+      "area": "findings",
+      "title": "Находки",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/findings",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "status",
+          "type": "enum",
+          "required": false,
+          "where": "query",
+          "enum": [
+            "new",
+            "later",
+            "taken",
+            "skip"
+          ]
+        },
+        {
+          "name": "only_no_card",
+          "type": "bool",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "verified_only",
+          "type": "bool",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "hide_expired",
+          "type": "bool",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "geo_country",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 64
+        },
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 200
+        }
+      ]
+    },
+    {
+      "id": "findings.owner_actions",
+      "area": "findings",
+      "title": "Что ждёт владельца",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/findings/owner-actions",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 300
+        }
+      ]
+    },
+    {
+      "id": "feed.get",
+      "area": "feed",
+      "title": "Лента событий",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/feed",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "cursor",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 200
+        },
+        {
+          "name": "task_id",
+          "type": "uuid",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "run_id",
+          "type": "uuid",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 200
+        }
+      ]
+    },
+    {
+      "id": "feeds.list",
+      "area": "feeds",
+      "title": "Источники ленты",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/feeds",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "platform",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 50
+        },
+        {
+          "name": "language",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 16
+        },
+        {
+          "name": "country",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 8
+        },
+        {
+          "name": "size_class",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 32
+        },
+        {
+          "name": "enabled",
+          "type": "bool",
+          "required": false,
+          "where": "query"
+        },
+        {
+          "name": "q",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 100
+        }
+      ]
+    },
+    {
+      "id": "feeds.items",
+      "area": "feeds",
+      "title": "Последние записи источников",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/feeds/items",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "since",
+          "type": "text",
+          "required": false,
+          "where": "query",
+          "max": 40
+        },
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 200
+        }
+      ]
+    },
+    {
+      "id": "feeds.feed_items",
+      "area": "feeds",
+      "title": "Записи одного источника",
+      "kind": "read",
+      "method": "GET",
+      "path": "/api/feeds/{feed_id}/items",
+      "style": "read",
+      "needs_revision": false,
+      "confirm": false,
+      "clients": [
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "params": [
+        {
+          "name": "feed_id",
+          "type": "uuid",
+          "required": true,
+          "where": "path"
+        },
+        {
+          "name": "limit",
+          "type": "int",
+          "required": false,
+          "where": "query",
+          "lo": 1,
+          "hi": 200
+        }
+      ]
+    }
+  ]
+}

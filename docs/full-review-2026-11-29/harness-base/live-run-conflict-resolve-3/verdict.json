@@ -1,0 +1,311 @@
+{
+ "verdict": "PASS",
+ "working_alias": "own/deepseek-4.1-flash",
+ "registration": {
+  "routes": [
+   {
+    "alias": "own/deepseek-4.1-flash",
+    "upstream_model": "mango13/deepseek-v4.1-flash-1017",
+    "base_url": "http://127.0.0.1:12081/v1",
+    "reserve": false,
+    "registered": true,
+    "created": true,
+    "credential_id": "9254c11f-4a19-4c03-9d6c-cdade6d70e91",
+    "source_id": "7e3e450d-37a0-4ad3-956c-5984d88ad17f",
+    "credential_health": "healthy",
+    "source_health": "healthy",
+    "probe": {
+     "base_url": "http://127.0.0.1:12081/v1",
+     "ok": true,
+     "http_status": 200,
+     "elapsed_ms": 3243,
+     "reported_model": "deepseek-v4.1-flash-1017",
+     "reason": "ok"
+    }
+   },
+   {
+    "alias": "own/gpt-6.1-sol",
+    "upstream_model": "mango12/gpt-6.1-sol",
+    "base_url": "http://127.0.0.1:12082/v1",
+    "reserve": true,
+    "registered": true,
+    "created": true,
+    "credential_id": "128e2961-8586-4aff-9d7d-5244fa73a00b",
+    "source_id": "1881d305-5a82-4df8-a56c-ce0b36c85cbe",
+    "credential_health": "transient",
+    "source_health": "transient",
+    "probe": {
+     "base_url": "http://127.0.0.1:12082/v1",
+     "ok": false,
+     "http_status": 503,
+     "elapsed_ms": 18679,
+     "reported_model": null,
+     "reason": "http_error"
+    }
+   }
+  ],
+  "env_agent_model": "own/deepseek-4.1-flash",
+  "overrides": {
+   "revision": 2,
+   "roles": [
+    "researcher",
+    "finder"
+   ],
+   "alias": "own/deepseek-4.1-flash"
+  }
+ },
+ "queued_state": "queued",
+ "task_id": "a742dc4e-436f-41ff-a663-ba7b64c10e00",
+ "transitions": [
+  {
+   "state": "queued",
+   "at": "2026-11-23T20:53:28Z"
+  },
+  {
+   "state": "running",
+   "at": "2026-11-23T20:53:30Z"
+  },
+  {
+   "state": "done",
+   "at": "2026-11-23T20:55:48Z"
+  }
+ ],
+ "final_state": "done",
+ "result_outcome": "completed",
+ "summary": "Бесплатный API Open-Meteo — без ключа и регистрации, только некоммерческое использование, лимиты 600/мин, 5'000/час, 10'000/сутки (300'000/мес по таблице тарифов), нужна атрибуция CC BY 4.0; карта для free tier не подтверждена.\n\nЧто это: Open-Meteo — погодный API на открытых данных нацметеослужб (ECMWF, DWD, NOAA и др.). Free tier: некоммерческое использование, без API-ключа и регистрации, лимиты на IP/приложение, обязательна атрибуция CC BY 4.0. Платные планы добавляют коммерческую лицензию, ключ, выделенный эндпоинт и uptime 99.9%.\n\nЧто сделать, чтобы получить:\n1. Открыть документацию нужного API: https://open-meteo.com/en/docs (остальные API — в меню слева: Historical, Air Quality, Marine, Geocoding, Elevation, Flood).\n2. Выбрать в конструкторе запроса координаты, переменные, период и модель.\n3. Скопировать сформированный GET-URL и отправить запрос напрямую — без регистрации, аккаунта и параметра API-ключа (Terms: «No API key required»).\n4. Указать атрибуцию рядом с любым местом отображения данных Open-Meteo (ссылка на https://open-meteo.com/), как требует CC BY 4.0.\n5. Соблюдать лимиты free tier; для коммерции или сверх лимитов — платный план со страницы https://open-meteo.com/en/pricing.\n\nУсловия:\n- суточный лимит вызовов (free tier) — amount: 10'000; unit: calls; period: day; карта: не удалось выяснить; https://open-meteo.com/en/terms\n  «Less than 10'000 API calls per day, 5'000 per hour and 600 per minute.»\n- часовой лимит вызовов (free tier) — amount: 5'000; unit: calls; period: hour; карта: не удалось выяснить; https://open-meteo.com/en/terms\n  «Less than 10'000 API calls per day, 5'000 per hour and 600 per minute.»\n- минутный лимит вызовов (free tier) — amount: 600; unit: calls; period: minute; карта: не удалось выяснить; https://open-meteo.com/en/terms\n  «Less than 10'000 API calls per day, 5'000 per hour and 600 per minute.»\n- минутный лимит (таблица тарифов, Free / Open-Access) — amount: 600; unit: calls; period: minute; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Minutely Limit⚠️ 600 calls / min»\n- часовой лимит (таблица тарифов, Free / Open-Access) — amount: 5.000; unit: calls; period: hour; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Hourly Limit⚠️ 5.000 calls / hour»\n- суточный лимит (таблица тарифов, Free / Open-Access) — amount: 10.000; unit: calls; period: day; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Daily Limit⚠️ 10.000 calls / day»\n- месячный лимит (таблица тарифов, Free / Open-Access) — amount: 300.000; unit: calls; period: month; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Monthly Limit⚠️ 300.000 calls / month»\n- коммерческое использование в free tier — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/terms\n  «You may only use the free API services for non-commercial purposes.»\n- коммерческое использование (таблица тарифов, Free / Open-Access) — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Commercial use❌✅✅✅»\n- API-ключ для free tier — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/terms\n  «No API key required»\n- регистрация / аккаунт для free tier — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/features\n  «Global weather data from forecast to archive — free, no sign-up, one JSON API.»\n- гарантия uptime в free tier — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «The free API is for non-commercial use, rate-limited to 10,000 calls/day, and carries no uptime guarantee.»\n- способ применения rate limit в free tier — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/terms\n  «Rate limits are applied by IP addresses and application. If you are using providers like Vercel, Netlify, Render, or Google Sheets you might be rate-limited earlier then expected.»\n- обязательная атрибуция (лицензия данных) — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/licence\n  «Attribution: You must give appropriate credit, provide a link to the licence, and indicate if changes were made.»\n- требование карты для free tier — значения не подтверждены; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n- доступ к Historical / Climate / Ensemble / Satellite Radiation в free tier — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Historical, climate, ensemble, and satellite radiation APIs require the Professional API Plan or higher.»\n\nЧего не удалось выяснить:\n- Нужна ли банковская карта для бесплатного тарифа: На официальной странице тарифов есть только платёжная фраза про платные подписки — «Payments via credit card, Apple Pay, Google Pay, SOFORT, or SEPA — processed through Stripe.» — она относится к покупке плана; прямого «карта не требуется» для free tier на открытых страницах нет. (открывал: https://open-meteo.com/en/pricing, https://open-meteo.com/en/terms, https://open-meteo.com/en/features, https://open-meteo.com/en/licence)\n- Точный базовый URL бесплатного эндпоинта и формат запроса: Дословно в сохранённом тексте встречается только платный домен «customer-api.open-meteo.com»; api.open-meteo.com/v1/forecast в полученных фрагментах не подтверждён. (открывал: https://open-meteo.com/en/docs, https://open-meteo.com/en/pricing, https://open-meteo.com/en/features)\n- Поточечный перечень API, доступных в free tier: В таблице тарифов строки API слиплись в один блок («Weather Forecast APIs … Marine API✅✅✅✅»), поэтому надёжно подтверждено лишь наличие ✅ в колонке free tier, но не привязка каждой строки. (открывал: https://open-meteo.com/en/pricing, https://open-meteo.com/en/docs)\n- Географические ограничения доступа к free tier: Ни на одной открытой странице не заявлено региональных ограничений; явного утверждения о глобальной доступности тоже нет. (открывал: https://open-meteo.com/en/pricing, https://open-meteo.com/en/terms, https://open-meteo.com/en/features)\n- Срок действия бесплатных лимитов: Даты окончания free tier нет; в терминах только оговорка «We reserve the right to modify these terms of use at any time.» (открывал: https://open-meteo.com/en/pricing, https://open-meteo.com/en/terms)\n\nИсточники, официальные: https://open-meteo.com/en/pricing, https://open-meteo.com/en/terms, https://open-meteo.com/en/licence, https://open-meteo.com/en/features, https://open-meteo.com/en/docs\nИсточники, сторонние: нет",
+ "summary_bytes": 8750,
+ "artifact_ids": [],
+ "task_artifacts": [
+  {
+   "artifact_id": "e933019b-1656-4878-a0b0-ef93398fc8c0",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 49330,
+   "state": "available"
+  },
+  {
+   "artifact_id": "b4676877-a6a2-415e-b609-cd73cd27cd13",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 38671,
+   "state": "available"
+  },
+  {
+   "artifact_id": "0363d2c7-671f-43e9-961f-f8e93a40f2cc",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 25288,
+   "state": "available"
+  },
+  {
+   "artifact_id": "d6f51a34-b592-41bb-9a11-2b60364f10af",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 621088,
+   "state": "available"
+  },
+  {
+   "artifact_id": "bc7b8b8a-ef51-4742-8692-f20d2d7ab96c",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 40500,
+   "state": "available"
+  },
+  {
+   "artifact_id": "ec3a9b40-d40c-42ed-ad47-24489e2b57a2",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 51427,
+   "state": "available"
+  }
+ ],
+ "limitations": [
+  "Страницы открывались через fetch с усечением текста (~8k знаков): футер и часть FAQ страницы тарифов, а также тело страницы docs не попали в сохранённый текст — цитаты беру только из фактически полученного текста.",
+  "Таблица тарифов в тексте идёт слипшимися строками (например «Minutely Limit⚠️ 600 calls / min»), поэтому цитаты табличных строк приведены ровно в том виде, в каком они есть в полученном тексте.",
+  "Прямого утверждения «карта не нужна» на официальных страницах нет: единственная платёжная фраза относится к платным планам, поэтому по карте статус unknown.",
+  "Точный базовый URL бесплатного эндпоинта дословно в сохранённом тексте не встретился — упомянут только платный customer-api.open-meteo.com."
+ ],
+ "model_calls": [
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 2768,
+   "tokens_out": 79,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:53:29.777923+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 2910,
+   "tokens_out": 27,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:53:33.967492+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 4953,
+   "tokens_out": 730,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:53:37.805889+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 6323,
+   "tokens_out": 797,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:53:44.692350+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 6451,
+   "tokens_out": 26,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:53:53.919051+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 7230,
+   "tokens_out": 383,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:53:57.501108+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 7358,
+   "tokens_out": 177,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:54:02.614813+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 7487,
+   "tokens_out": 85,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:54:06.588826+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 8437,
+   "tokens_out": 289,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:54:10.811989+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 8562,
+   "tokens_out": 788,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:54:16.231893+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 8691,
+   "tokens_out": 101,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:54:24.350691+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 8830,
+   "tokens_out": 39,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:54:28.858589+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 10265,
+   "tokens_out": 710,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:54:32.793405+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 11280,
+   "tokens_out": 5129,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:54:40.591249+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 11475,
+   "tokens_out": 4874,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:55:09.093302+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 14289,
+   "tokens_out": 2535,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:55:35.707705+00:00"
+  }
+ ],
+ "runs": [
+  {
+   "run_id": "ded3aa9c-d461-4776-b306-70672b727d52",
+   "status": "finished",
+   "capabilities": [
+    "artifact.read",
+    "artifact.write",
+    "children.spawn",
+    "feeds.read",
+    "finding.draft",
+    "journal.read",
+    "llm.free",
+    "report.template",
+    "task.control",
+    "tools.call",
+    "tools.fetch",
+    "tools.search"
+   ]
+  }
+ ],
+ "timed_out": false
+}

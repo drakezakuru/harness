@@ -1,0 +1,58 @@
+rows: {'queued': 100, 'done': 4900}
+
+=== WITH runtime filter (in-process) ===
+Limit  (cost=200.88..201.51 rows=50 width=84) (actual time=0.731..0.749 rows=50.00 loops=1)
+  Buffers: shared hit=145
+  ->  LockRows  (cost=200.88..201.51 rows=50 width=84) (actual time=0.730..0.745 rows=50.00 loops=1)
+        Buffers: shared hit=145
+        ->  Sort  (cost=200.88..201.01 rows=50 width=84) (actual time=0.723..0.726 rows=50.00 loops=1)
+              Sort Key: (((tasks.priority)::numeric + floor((EXTRACT(epoch FROM (now() - tasks.queued_at)) / '600'::numeric)))) DESC, tasks.queued_at, tasks.id
+              Sort Method: quicksort  Memory: 28kB
+              Buffers: shared hit=95
+              ->  Hash Join  (cost=14.53..199.47 rows=50 width=84) (actual time=0.671..0.697 rows=50.00 loops=1)
+                    Hash Cond: (roy_job_specs.task_id = tasks.id)
+                    Buffers: shared hit=95
+                    ->  Seq Scan on roy_job_specs  (cost=0.00..177.50 rows=2500 width=22) (actual time=0.010..0.502 rows=2500.00 loops=1)
+                          Filter: ((runtime = 'in-process'::text) AND ((node_pin = '5a4d8316-c33c-462d-9e16-16419795d0a0'::uuid) OR ((node_pin IS NULL) AND (zone = 'swarmdeck'::text))))
+                          Rows Removed by Filter: 2500
+                          Buffers: shared hit=90
+                    ->  Hash  (cost=13.28..13.28 rows=100 width=34) (actual time=0.070..0.070 rows=100.00 loops=1)
+                          Buckets: 1024  Batches: 1  Memory Usage: 15kB
+                          Buffers: shared hit=5
+                          ->  Index Scan using ix_tasks_state on tasks  (cost=0.28..13.28 rows=100 width=34) (actual time=0.016..0.046 rows=100.00 loops=1)
+                                Index Cond: (state = 'queued'::text)
+                                Filter: (((run_now_at IS NULL) OR (run_now_at <= now())) AND (((jsonb_typeof(params) = 'object'::text) AND jsonb_exists(params, 'harness_v1'::text)) IS NOT TRUE))
+                                Index Searches: 1
+                                Buffers: shared hit=5
+Planning:
+  Buffers: shared hit=130
+Planning Time: 0.497 ms
+Execution Time: 0.790 ms
+
+=== BASELINE (no runtime filter) ===
+Limit  (cost=197.74..198.99 rows=100 width=84) (actual time=0.998..1.034 rows=100.00 loops=1)
+  Buffers: shared hit=195
+  ->  LockRows  (cost=197.74..198.99 rows=100 width=84) (actual time=0.998..1.028 rows=100.00 loops=1)
+        Buffers: shared hit=195
+        ->  Sort  (cost=197.74..197.99 rows=100 width=84) (actual time=0.993..0.997 rows=100.00 loops=1)
+              Sort Key: (((tasks.priority)::numeric + floor((EXTRACT(epoch FROM (now() - tasks.queued_at)) / '600'::numeric)))) DESC, tasks.queued_at, tasks.id
+              Sort Method: quicksort  Memory: 32kB
+              Buffers: shared hit=95
+              ->  Hash Join  (cost=14.53..194.42 rows=100 width=84) (actual time=0.863..0.926 rows=100.00 loops=1)
+                    Hash Cond: (roy_job_specs.task_id = tasks.id)
+                    Buffers: shared hit=95
+                    ->  Seq Scan on roy_job_specs  (cost=0.00..165.00 rows=5000 width=22) (actual time=0.006..0.622 rows=5000.00 loops=1)
+                          Filter: ((node_pin = '5a4d8316-c33c-462d-9e16-16419795d0a0'::uuid) OR ((node_pin IS NULL) AND (zone = 'swarmdeck'::text)))
+                          Buffers: shared hit=90
+                    ->  Hash  (cost=13.28..13.28 rows=100 width=34) (actual time=0.033..0.033 rows=100.00 loops=1)
+                          Buckets: 1024  Batches: 1  Memory Usage: 15kB
+                          Buffers: shared hit=5
+                          ->  Index Scan using ix_tasks_state on tasks  (cost=0.28..13.28 rows=100 width=34) (actual time=0.008..0.025 rows=100.00 loops=1)
+                                Index Cond: (state = 'queued'::text)
+                                Filter: (((run_now_at IS NULL) OR (run_now_at <= now())) AND (((jsonb_typeof(params) = 'object'::text) AND jsonb_exists(params, 'harness_v1'::text)) IS NOT TRUE))
+                                Index Searches: 1
+                                Buffers: shared hit=5
+Planning:
+  Buffers: shared hit=19
+Planning Time: 0.197 ms
+Execution Time: 1.057 ms

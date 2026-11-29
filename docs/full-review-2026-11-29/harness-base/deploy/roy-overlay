@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# roy-overlay — CLI overlay-каталогов агентов роя (L8-ROY-OVERLAY).
+# Обёртка над `python -m swarmdeck.services.roy_overlay`:
+#   mount --base <база> --agent-dir <каталог> [--layer-root <корень слоёв>]
+#   umount --agent-dir <каталог>
+#   remove --agent-dir <каталог> [--layer-root <корень слоёв>]
+#   status --agent-dir <каталог> [--layer-root <корень слоёв>]
+#   gc --work-root <корень> --dirprefix <префикс> [--layer-root ...] [--active <каталог>]...
+# Монтирование требует root (mount -t overlay); при сбое воркер уходит на копию базы.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(dirname "$here")"
+
+if [[ -n "${SWARMDECK_PYTHON:-}" ]]; then
+  python="$SWARMDECK_PYTHON"
+elif [[ -x "$root/backend/.venv/bin/python" ]]; then
+  python="$root/backend/.venv/bin/python"
+else
+  python="$(command -v python3)"
+fi
+
+export PYTHONPATH="$root/backend${PYTHONPATH:+:$PYTHONPATH}"
+exec "$python" -B -m swarmdeck.services.roy_overlay "$@"

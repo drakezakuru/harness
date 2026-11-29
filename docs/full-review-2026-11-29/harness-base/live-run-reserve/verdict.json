@@ -1,0 +1,164 @@
+{
+ "verdict": "PASS",
+ "working_alias": "own/gpt-6.1-sol",
+ "registration": {
+  "routes": [
+   {
+    "alias": "own/deepseek-4.1-flash",
+    "upstream_model": "mango13/deepseek-v4.1-flash-1017",
+    "base_url": "http://127.0.0.1:12081/v1",
+    "reserve": false,
+    "registered": true,
+    "created": true,
+    "credential_id": "dc87fc53-b4a8-408a-abf2-4488f6f6db0b",
+    "source_id": "1bd2b430-3d41-47b0-8cc2-776a81ecb540",
+    "credential_health": "transient",
+    "source_health": "transient",
+    "probe": {
+     "base_url": "http://127.0.0.1:12081/v1",
+     "ok": false,
+     "http_status": 404,
+     "elapsed_ms": 392,
+     "reported_model": null,
+     "reason": "http_error"
+    }
+   },
+   {
+    "alias": "own/gpt-6.1-sol",
+    "upstream_model": "mango12/gpt-6.1-sol",
+    "base_url": "http://127.0.0.1:12082/v1",
+    "reserve": true,
+    "registered": true,
+    "created": true,
+    "credential_id": "78d8110e-f5ab-4a87-9b84-0c9cddbe2253",
+    "source_id": "c8e43711-0300-4f58-8428-9f6f7143f927",
+    "credential_health": "healthy",
+    "source_health": "healthy",
+    "probe": {
+     "base_url": "http://127.0.0.1:12082/v1",
+     "ok": true,
+     "http_status": 200,
+     "elapsed_ms": 1381,
+     "reported_model": "gpt-6.1-sol",
+     "reason": "ok"
+    }
+   }
+  ],
+  "env_agent_model": "own/gpt-6.1-sol",
+  "overrides": {
+   "revision": 2,
+   "roles": [
+    "researcher",
+    "finder"
+   ],
+   "alias": "own/gpt-6.1-sol"
+  }
+ },
+ "queued_state": "queued",
+ "task_id": "075fd73d-73e8-478e-b04c-2fc8ccb00e7a",
+ "transitions": [
+  {
+   "state": "queued",
+   "at": "2026-11-20T23:33:56Z"
+  },
+  {
+   "state": "running",
+   "at": "2026-11-20T23:34:00Z"
+  },
+  {
+   "state": "done",
+   "at": "2026-11-20T23:35:34Z"
+  }
+ ],
+ "final_state": "done",
+ "result_outcome": "completed",
+ "summary": "Подтверждены квоты бесплатного API: 600 вызовов/мин, 5 000/час, 10 000/день и 300 000/месяц. Карта, регистрация и API-ключ для бесплатного доступа прямо не оговорены.\n\nЧто это: Open-Meteo — API погодных данных с бесплатным тарифом Free / Open-Access для некоммерческого использования, без гарантии uptime. Вывод: подходит для некоммерческих проектов в пределах опубликованных квот. Требования к карте, регистрации и API-ключу на странице тарифов прямо не установлены.\n\nЧто сделать, чтобы получить:\nШаги не найдены. Чтобы узнать, открыть: Открыть https://open-meteo.com/en/docs для установления шагов подключения. На проверенной странице тарифов отдельной инструкции подключения бесплатного API нет; документация в этой проверке не открывалась.\n\nУсловия:\n- Минутная квота Free / Open-Access — amount: 600; unit: calls; period: minute; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Minutely Limit⚠️ 600 calls / min»\n- Часовая квота Free / Open-Access (точка — разделитель тысяч) — amount: 5.000; unit: calls; period: hour; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Hourly Limit⚠️ 5.000 calls / hour»\n- Суточная квота Free / Open-Access (точка — разделитель тысяч) — amount: 10.000; unit: calls; period: day; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Daily Limit⚠️ 10.000 calls / day»\n- Месячная квота Free / Open-Access (точка — разделитель тысяч) — amount: 300.000; unit: calls; period: month; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Monthly Limit⚠️ 300.000 calls / month»\n- Некоммерческое использование; без гарантии uptime — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «The free API is for non-commercial use, rate-limited to 10,000 calls/day, and carries no uptime guarantee.»\n- Обязательное указание авторства и изменений данных — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «This licence mandates giving appropriate credit and indicating any modifications made to the data.»\n- Один запрос может расходовать несколько вызовов квоты — см. цитату; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n  «Requests for data covering more than 10 weather variables or extending over a period of more than 2 weeks for a single location are considered multiple API calls.»\n- Необходимость карты для бесплатного доступа — значения не подтверждены; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n- Необходимость регистрации для бесплатного доступа — значения не подтверждены; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n- Необходимость API-ключа для бесплатного доступа — значения не подтверждены; карта: не удалось выяснить; https://open-meteo.com/en/pricing\n\nЧего не удалось выяснить:\n- Нужна ли банковская карта: Способы оплаты подписок описаны, но прямого утверждения о карте для Free / Open-Access нет. (открывал: https://open-meteo.com/en/pricing)\n- Нужна ли регистрация: Прямого утверждения о регистрации для бесплатного доступа на странице нет. (открывал: https://open-meteo.com/en/pricing)\n- Нужен ли API-ключ: Выдача ключа подтверждена для подписки: “A subscription grants a commercial use licence and an API key for the dedicated customer endpoint at customer-api.open-meteo.com.” Это не подтверждает отсутствие требования ключа у бесплатного API. (открывал: https://open-meteo.com/en/pricing)\n- Применяется ли фактически месячный предел бесплатного тарифа: В таблице указан месячный предел. FAQ сообщает: “A usage statistics portal is under development. Until it is available, monthly limits are not enforced.” Контекст — месячные бюджеты подписок; применимость оговорки к бесплатному тарифу неизвестна. (открывал: https://open-meteo.com/en/pricing)\n- Срок окончания бесплатного доступа и региональные ограничения: Дата окончания предложения и ограничения по регионам на странице не указаны. (открывал: https://open-meteo.com/en/pricing)\n\nИсточники, официальные: https://open-meteo.com/en/pricing\nИсточники, сторонние: нет",
+ "summary_bytes": 5954,
+ "artifact_ids": [],
+ "task_artifacts": [
+  {
+   "artifact_id": "e6bdf70b-52f4-43d1-96be-138899b0f5af",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 49330,
+   "state": "available"
+  }
+ ],
+ "limitations": [
+  "Проверена официальная страница тарифов; отсутствие требования в тексте не подтверждает отсутствие требования.",
+  "Не установлено, распространяется ли оговорка о неприменении месячных ограничений на бесплатный тариф."
+ ],
+ "model_calls": [
+  {
+   "outcome": "success",
+   "model": "own/gpt-6.1-sol",
+   "service": "own-exact-reserve",
+   "tokens_in": 2436,
+   "tokens_out": 28,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-20 23:33:58.525080+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/gpt-6.1-sol",
+   "service": "own-exact-reserve",
+   "tokens_in": 2501,
+   "tokens_out": 28,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-20 23:34:00.546542+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/gpt-6.1-sol",
+   "service": "own-exact-reserve",
+   "tokens_in": 4695,
+   "tokens_out": 1507,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-20 23:34:03.573635+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/gpt-6.1-sol",
+   "service": "own-exact-reserve",
+   "tokens_in": 6149,
+   "tokens_out": 1276,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-20 23:34:38.136997+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/gpt-6.1-sol",
+   "service": "own-exact-reserve",
+   "tokens_in": 7464,
+   "tokens_out": 1282,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-20 23:35:05.973752+00:00"
+  }
+ ],
+ "runs": [
+  {
+   "run_id": "263f8a99-b49f-436e-8d80-2df75118152e",
+   "status": "finished",
+   "capabilities": [
+    "artifact.read",
+    "artifact.write",
+    "children.spawn",
+    "feeds.read",
+    "finding.draft",
+    "journal.read",
+    "llm.free",
+    "report.template",
+    "task.control",
+    "tools.call",
+    "tools.fetch",
+    "tools.search"
+   ]
+  }
+ ],
+ "timed_out": false
+}

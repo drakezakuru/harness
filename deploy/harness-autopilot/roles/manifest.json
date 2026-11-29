@@ -1,0 +1,49 @@
+{
+  "controller": {
+    "path": "controller.py",
+    "bytes": 40906,
+    "sha256": "bb5108a3f64328e66c86b1afe118ca67296d15206304e8fe6e920c62cc98372e"
+  },
+  "roles": {
+    "development/backend-engineer.md": {
+      "bytes": 3317,
+      "sha256": "5389288aa35127cd4827edc812b4cf512093626371ce1834067211578d025176"
+    },
+    "development/fixer.md": {
+      "bytes": 3468,
+      "sha256": "603a6d4d51d4bce5147932a1fc015cf3348497ab181bd47c78da97f136499ac0"
+    },
+    "development/frontend-engineer.md": {
+      "bytes": 4483,
+      "sha256": "1d43231356cd4b547b82f55922fa38877c805bc711effc8c62f8342dac9ef417"
+    },
+    "development/integrator.md": {
+      "bytes": 3844,
+      "sha256": "4d8a19d11f6a3b797848d7325a070730b8432cb93501f8cbbec9be3f354a24d0"
+    },
+    "memory/librarian.md": {
+      "bytes": 4437,
+      "sha256": "bf7826cde0c2ef3e65ac54a2a67a4897de52c9cf3df216cd8770d63b453440ae"
+    },
+    "research/implementer.md": {
+      "bytes": 3316,
+      "sha256": "7f93a6f335f3fb1013020c73f8c1b649956caae96247f2e828fb0724efa1a9bb"
+    },
+    "research/researcher.md": {
+      "bytes": 4888,
+      "sha256": "a22ef15a0a40daaba81410412879cd72b6c0a4dbf78d053599f152c3201c4f4e"
+    },
+    "verification/qa-engineer.md": {
+      "bytes": 4041,
+      "sha256": "65e10b793314d71401aef617f0f97671d463d46dbfd6f83cceb006d1e8f1b1a8"
+    },
+    "verification/reviewer.md": {
+      "bytes": 4811,
+      "sha256": "64da960ab90dae0f8b00c81ce1d67a522af4d39e82a59d9ec3ef66a873bf10ce"
+    },
+    "verification/security-auditor.md": {
+      "bytes": 5045,
+      "sha256": "231963495b257ee0d1d337294faa4268a4bd0bc38c4a4874715d493254f0270a"
+    }
+  }
+}

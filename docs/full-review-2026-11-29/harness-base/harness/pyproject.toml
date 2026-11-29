@@ -1,0 +1,33 @@
+[project]
+name = "harness"
+version = "0.1.0"
+description = "Агентское ядро, CLI и клиенты swarmdeck со встроенным JEV"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# Install backend/ and dontdo/ from the same snapshot separately (Python >=3.12).
+# No dependency on the unrelated public-index package named swarmdeck.
+backend-test = ["pytest>=8", "aiosqlite>=0.20"]
+browser = ["playwright"]
+
+[project.scripts]
+harness = "harness.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# The targeted Rust supervisor prototype is built from source at runtime; ship it with the wheel.
+[tool.setuptools.package-data]
+harness = ["rust_supervisor.rs"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Offline workers reuse shared backend WIRE/services and checkout-local dontdo guards.
+pythonpath = ["src", "../backend", ".."]

@@ -1,0 +1,53 @@
+{
+ "routes": [
+  {
+   "alias": "own/deepseek-4.1-flash",
+   "upstream_model": "mango13/deepseek-v4.1-flash-1017",
+   "base_url": "http://127.0.0.1:12081/v1",
+   "reserve": false,
+   "registered": true,
+   "created": true,
+   "credential_id": "dc87fc53-b4a8-408a-abf2-4488f6f6db0b",
+   "source_id": "1bd2b430-3d41-47b0-8cc2-776a81ecb540",
+   "credential_health": "transient",
+   "source_health": "transient",
+   "probe": {
+    "base_url": "http://127.0.0.1:12081/v1",
+    "ok": false,
+    "http_status": 404,
+    "elapsed_ms": 392,
+    "reported_model": null,
+    "reason": "http_error"
+   }
+  },
+  {
+   "alias": "own/gpt-6.1-sol",
+   "upstream_model": "mango12/gpt-6.1-sol",
+   "base_url": "http://127.0.0.1:12082/v1",
+   "reserve": true,
+   "registered": true,
+   "created": true,
+   "credential_id": "78d8110e-f5ab-4a87-9b84-0c9cddbe2253",
+   "source_id": "c8e43711-0300-4f58-8428-9f6f7143f927",
+   "credential_health": "healthy",
+   "source_health": "healthy",
+   "probe": {
+    "base_url": "http://127.0.0.1:12082/v1",
+    "ok": true,
+    "http_status": 200,
+    "elapsed_ms": 1381,
+    "reported_model": "gpt-6.1-sol",
+    "reason": "ok"
+   }
+  }
+ ],
+ "env_agent_model": "own/gpt-6.1-sol",
+ "overrides": {
+  "revision": 2,
+  "roles": [
+   "researcher",
+   "finder"
+  ],
+  "alias": "own/gpt-6.1-sol"
+ }
+}

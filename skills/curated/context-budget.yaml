@@ -1,0 +1,14 @@
+slug: context-budget
+title: Бюджет контекста
+version: 1
+origin: curated
+pinned: false
+disabled: false
+tags: [контекст, бюджет, память]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  Большие наблюдения компактифицируй, оставляя первую строку и ссылку на полный transcript.

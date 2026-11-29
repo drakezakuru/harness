@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""Сторож автопилота харнесса: раз в 5 минут смотрит на состояние, снимает ПРОСТЫЕ блокировки и зовёт человека на остальные.
+
+Запускается таймером systemd на сервере от root, от компьютера владельца не зависит. Контроллер (supervisor.py) остаётся
+единственным, кто принимает этапы; сторож только возвращает остановившийся процесс в штатный цикл «повтор этапа» и
+никогда не принимает работу, не меняет закреплённые входы и не трогает принятые снимки.
+
+Что снимает сам (каждый случай проверен по фактам, а не по тексту причины):
+  * агент вышел/оборвался без своего файла отчёта                       -> повтор этапа с заготовками оборванной попытки
+  * юнит агента завершился по таймауту/остановке, процессов в cgroup нет -> повтор этапа (для гейта тестов - повтор гейта)
+  * контроллер упал при статусе running                                  -> запуск службы заново
+  * блокировка по ресурсам (память/диск), ресурсы снова в норме          -> продолжение с того же места
+  * агент молчит 90+ минут без обращений к модели и без нагрузки         -> остановка юнита и повтор (так видно причину)
+
+Что НИКОГДА не снимает, только пишет оповещение: исчерпанные попытки этапа, blocked от builder/reviewer, нарушение
+целостности (изменился кандидат/исходники/конфиг), неизвестный исход, исчерпанное общее время или лимит вызовов.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+DEFAULT_ROOT = "/srv/work/harness-autopilot-20261022"
+SERVICE = "harness-autopilot-20261022.service"
+POSTMAN = Path("/srv/work/postman")
+TG_TOKEN_FILE = "/etc/swarmdeck/secrets/telegram_bot.token"
+TG_CHAT = "8719593776"            # владелец: тот же чат, что у надзирателя роя (deploy/overseer.py)
+GUARD_SILENT_AFTER = 20 * 60      # надзиратель поднимает тревогу, если сторож не отрабатывал дольше этого
+STALE_LOG_AFTER = 30 * 60
+
+HUNG_AFTER = 90 * 60            # молчание лога
+HUNG_TICKS = 2                  # подряд тиков сторожа с признаками зависания
+HUNG_CPU_SECONDS = 5.0          # прирост процессорного времени за тик, при котором агент считается живым
+MIN_RETRY_TIME = 10 * 60        # меньше этого до дедлайна повтор этапа бессмыслен
+DEADLINE_WARN = 45 * 60
+REALERT_AFTER = 6 * 3600
+MAX_SERVICE_RESTARTS_PER_HOUR = 3
+MAX_RECOVERIES_2H = 4
+MAX_RECOVERIES_TOTAL = 12
+MAX_GATE_RERUNS = 2
+RESOURCE_WAIT_ALERT = 60 * 60
+SALVAGE_FILE_MAX = 2 * 1024 * 1024
+SALVAGE_TOTAL_MAX = 6 * 1024 * 1024
+
+HUMAN, RETRY, RERUN_GATE, RESUME, WAIT = "human", "retry", "rerun_gate", "resume", "wait"
+
+FAILURE_TEXT = {
+    "no_report": ("Attempt {n} ended without a valid {file}: the agent stopped (its reply was most likely cut off by the output "
+                  "limit of one reply). Write every file in chunks of at most about 250 lines (create, then append), create "
+                  "/output/REPORT.md in your first 5 minutes and keep it updated."),
+    "dead_unit": ("Attempt {n} was cut off: its session ended without a result (the unit timed out or was stopped). Work in small "
+                  "vertical slices, keep /output/REPORT.md updated after each slice, and write real files early."),
+    "hung": ("Attempt {n} was stopped by the watchdog: no output for over 90 minutes, no model call and no CPU work. Avoid commands "
+             "that can block forever (long sleeps, interactive programs); write files early and keep /output/REPORT.md updated."),
+}
+
+
+class RealDriver:
+    """Всё, что касается системы. В тестах подменяется целиком."""
+
+    def service_state(self):
+        out = subprocess.run(["systemctl", "show", SERVICE, "-p", "ActiveState,SubState", "--value"],
+                             capture_output=True, text=True, timeout=30).stdout.split()
+        return out[0] if out else "unknown"
+
+    def unit_view(self, unit):
+        out = subprocess.run(["systemctl", "show", unit, "-p", "LoadState,ActiveState,SubState,Result"],
+                             capture_output=True, text=True, timeout=30).stdout
+        return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+    def unit_pids(self, unit):
+        procs = Path("/sys/fs/cgroup/system.slice") / unit / "cgroup.procs"
+        try:
+            return [int(x) for x in procs.read_text().split()]
+        except FileNotFoundError:
+            return []
+
+    def unit_cpu_seconds(self, unit):
+        stat = Path("/sys/fs/cgroup/system.slice") / unit / "cpu.stat"
+        try:
+            for line in stat.read_text().splitlines():
+                if line.startswith("usage_usec"):
+                    return int(line.split()[1]) / 1e6
+        except (FileNotFoundError, ValueError):
+            pass
+        return None
+
+    def bridge_connections(self, pids, port="12057"):
+        if not pids:
+            return 0
+        out = subprocess.run(["ss", "-tnpH"], capture_output=True, text=True, timeout=30).stdout
+        wanted = tuple(f"pid={p}," for p in pids)
+        return sum(1 for line in out.splitlines() if f":{port} " in line and any(w in line for w in wanted))
+
+    def file_age(self, path, now):
+        try:
+            return now - os.stat(path).st_mtime
+        except OSError:
+            return None
+
+    def stop_unit(self, unit):
+        subprocess.run(["systemctl", "stop", unit], check=True, timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def start_service(self):
+        subprocess.run(["systemctl", "reset-failed", SERVICE], timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["systemctl", "start", SERVICE], check=True, timeout=60)
+
+
+def load_supervisor(control):
+    """Модуль контроллера по пути к файлу: безопасно из чужих скриптов (fixer-run, overseer), без правки sys.path."""
+    path = Path(control) / "supervisor.py"
+    spec = importlib.util.spec_from_file_location("harness_autopilot_supervisor", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def telegram(text):
+    """Сообщение владельцу в тот же чат, что и у надзирателя. Токен не логируется, любая ошибка - False."""
+    try:
+        token = Path(TG_TOKEN_FILE).read_text().strip()
+        body = json.dumps({"chat_id": TG_CHAT, "text": text[:3900]}).encode()
+        request = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body,
+                                         headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(request, timeout=15).read()
+        return True
+    except Exception as exc:  # noqa: BLE001 - уведомление не должно ронять лечение; текст ошибки может содержать URL с токеном
+        sys.stderr.write(f"telegram: {type(exc).__name__}\n")
+        return False
+
+
+def stable_key(text, size=8):
+    """Устойчивый между запусками короткий ключ (встроенный hash() даёт разные значения в каждом процессе, а сторож короткоживущий)."""
+    return hashlib.sha1(str(text).encode("utf-8", "replace")).hexdigest()[:size]
+
+
+def run_guarded(root=DEFAULT_ROOT, notify=None, **kwargs):
+    """Один проход сторожа под файловой блокировкой: таймер, лекарь (fixer) и ручной запуск не мешают друг другу."""
+    with open(Path(root) / "watchdog.lock", "a") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return {"action": "skip", "why": "another watchdog run is active"}
+        return Watchdog(root, notify=notify, **kwargs).run_once()
+
+
+class Watchdog:
+    def __init__(self, root=DEFAULT_ROOT, control=None, driver=None, postman=POSTMAN, clock=time.time, supervisor=None,
+                 notify=None):
+        self.notify = notify
+        self.root = Path(root)
+        self.control = Path(control) if control else self.root / "control"
+        self.driver = driver or RealDriver()
+        self.postman = Path(postman)
+        self.clock = clock
+        self.S = supervisor or load_supervisor(self.control)
+        self.path = self.root / "watchdog.json"
+
+    # ---------- хранилище сторожа ----------
+    def load(self):
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            data = {}
+        for key, default in (("interventions", []), ("service_restarts", []), ("alerted", {}), ("stopped_units", []),
+                             ("hung", {}), ("gate_reruns", {}), ("log", [])):
+            data.setdefault(key, default)
+        return data
+
+    def save(self, data):
+        data["last_run"] = self.clock()
+        data["log"] = data["log"][-60:]
+        self.S.atomic(self.path, data)
+
+    def note(self, data, text):
+        data["log"].append({"t": self.clock(), "text": text})
+
+    def event(self, name, **fields):
+        fd = os.open(self.root / "events.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "ab") as stream:
+            stream.write(self.S.encoded({"time": self.clock(), "event": name, "by": "watchdog", **fields}) + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
+    # ---------- оповещения: те же каналы, что у roy-watch (alerts.jsonl и inbox почтальона) ----------
+    def alert(self, data, key, severity, title, body):
+        now = self.clock()
+        if now - data["alerted"].get(key, 0) < REALERT_AFTER:
+            return False
+        data["alerted"][key] = now
+        event = {"ts": now, "source": "harness-autopilot-watchdog", "severity": severity, "kind": "autopilot", "subject": "harness",
+                 "dedup_key": key, "title": f"[{severity}] {title}", "body": body}
+        try:
+            self.postman.mkdir(parents=True, exist_ok=True)
+            with open(self.postman / "alerts.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+            inbox = self.postman / "inbox"
+            if inbox.is_dir():
+                (inbox / f"{int(now)}_{stable_key(key, 6)}_harness-autopilot-watchdog.json").write_text(
+                    json.dumps(event, ensure_ascii=False, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+        if self.notify:
+            icon = {"crit": "\U0001F6A8", "warn": "\u26A0\uFE0F", "info": "\u2705"}.get(severity, "\u2022")
+            try:
+                self.notify(f"{icon} {title}\n{body}")
+            except Exception:  # noqa: BLE001
+                pass
+        self.note(data, f"ALERT {severity}: {title}")
+        return True
+
+    # ---------- классификация остановки ----------
+    def unit_dead(self, active):
+        unit = active.get("unit", "")
+        if not unit:
+            return False
+        view = self.driver.unit_view(unit)
+        return not self.driver.unit_pids(unit) and view.get("ActiveState") != "activating"
+
+    def classify(self, state, reason, data, now):
+        """-> (действие, причина для журнала, код текста для следующей попытки)."""
+        active = state.get("active") or {}
+        kind = active.get("kind", "")
+        phase = state.get("phase", "")
+        if reason.startswith("invalid/missing JSON: "):
+            name = Path(reason.split(": ", 1)[1]).name
+            if (name, phase) in (("report.json", "builder"), ("review.json", "reviewer")) and active and self.unit_dead(active):
+                return RETRY, f"agent left no {name}", ("no_report", name)
+            return HUMAN, f"unexpected missing JSON: {name} in phase {phase}", None
+        watchdog_stopped = active.get("unit") in data["stopped_units"]
+        dead_unit_reasons = (reason == "no confirmed process/cgroup exit" or reason.startswith("quota/timeout stopped exact unit")
+                             or (reason.startswith("unknown/replaced systemd unit") and watchdog_stopped))
+        if dead_unit_reasons:
+            if not active:
+                return HUMAN, "no active operation recorded", None
+            if not self.unit_dead(active):
+                return HUMAN, "agent unit still has live processes", None
+            if state.get("deadline", 0) - now < MIN_RETRY_TIME:
+                return HUMAN, "the overall deadline is too close for a retry", None
+            code = ("hung", "") if watchdog_stopped else ("dead_unit", "")
+            if kind in ("builder", "reviewer"):
+                return RETRY, f"{kind} unit ended without a result", code
+            if kind.startswith(("pretest:", "test:")):
+                key = f"{state.get('stage')}:{kind}"
+                if data["gate_reruns"].get(key, 0) >= MAX_GATE_RERUNS:
+                    return HUMAN, f"gate {kind} already re-run {MAX_GATE_RERUNS} times", None
+                return RERUN_GATE, f"gate {kind} unit ended without a result", None
+            return HUMAN, f"unexpected operation kind {kind!r}", None
+        if reason.startswith("resource gate"):
+            if state.get("active"):
+                return HUMAN, "resource stop with an active operation", None
+            try:
+                limits = json.loads((self.control / "config.json").read_text()).get("resources", {})
+                observed = self.S.resource_gate(self.root, limits)
+                pending = state.get("pending_desktop_launch")
+                if pending is not None:
+                    try:
+                        bound = self.S.desktop_profile.bind_pending(state, state["phase"],
+                            store_module=self.S.desktop_resource_profile, now=now)
+                        snapshot = bound["profile"]
+                    except (KeyError, TypeError, ValueError):
+                        return HUMAN, "invalid pending desktop profile snapshot", None
+                    if not self.S.desktop_resources.admitted(observed["mem_available_bytes"], snapshot=snapshot):
+                        return WAIT, "desktop snapshot admission resources still low", None
+            except self.S.Blocked:
+                return WAIT, "resources still low", None
+            return RESUME, "resources are back to normal", None
+        return HUMAN, "reason is not one the watchdog may clear", None
+
+    # ---------- применение ----------
+    def salvage_for(self, state):
+        if state.get("phase") != "builder" or not state.get("attempt_dir"):
+            return None
+        S = self.S
+        try:
+            config = S.trusted_config(str(self.control / "config.json"))
+            stage = config["stages"][state["stage"]]
+            source = Path(state["attempt_dir"]) / "source"
+            after = S.inventory(source, skip_git=True)
+            files, total = [], 0
+            for key, meta in sorted(after.items()):
+                if state["manifest"].get(key) == meta:
+                    continue
+                if not any(key.startswith(s) if s.endswith("/") else key == s for s in stage["scopes"]):
+                    continue
+                S.relpath(key)
+                size = len(S.read_regular(S.safe_abs(source / key), SALVAGE_FILE_MAX))
+                if total + size > SALVAGE_TOTAL_MAX:
+                    break
+                total += size
+                files.append(key)
+            return {"stage": stage["id"], "dir": str(source), "files": files} if files else None
+        except (S.Blocked, OSError, KeyError, IndexError, ValueError):
+            return None
+
+    def recover(self, state, action, reason, code, data, now):
+        S = self.S
+        st = dict(state)
+        if action == RETRY:
+            if st["attempt"] >= S.MAX_STAGE_ATTEMPT:
+                return False, "attempts exhausted"
+            previous = st["attempt_dir"] if st.get("after") and st.get("changed") else None
+            salvage = self.salvage_for(state)
+            text = FAILURE_TEXT[code[0]].format(n=st["attempt"], file=code[1] if len(code) > 1 else "")
+            st.update(attempt=st["attempt"] + 1, phase="prepare", active=None, previous_failure=text, previous_attempt_dir=previous)
+            if salvage:
+                st["salvage"] = salvage
+        elif action == RERUN_GATE:
+            key = f"{st.get('stage')}:{(st.get('active') or {}).get('kind')}"
+            data["gate_reruns"][key] = data["gate_reruns"].get(key, 0) + 1
+            st["active"] = None
+        st.update(status="running", reason="")
+        S.atomic(self.root / "state.json", st)
+        blocked = self.root / "blocked.json"
+        if blocked.exists():
+            archive = self.root / "watchdog-archive"
+            archive.mkdir(mode=0o700, exist_ok=True)
+            os.replace(blocked, archive / f"{int(now)}-blocked.json")
+        data["interventions"].append({"t": now, "stage": state.get("stage"), "action": action, "reason": reason})
+        self.event("watchdog_recovered", stage=state.get("stage"), action=action, reason=reason, attempt_after=st["attempt"])
+        self.note(data, f"recovered: {action} ({reason})")
+        return True, "ok"
+
+    def too_many_interventions(self, data, now):
+        recent = [i for i in data["interventions"] if now - i["t"] < 2 * 3600]
+        return len(recent) >= MAX_RECOVERIES_2H or len(data["interventions"]) >= MAX_RECOVERIES_TOTAL
+
+    # ---------- один проход ----------
+    def run_once(self):
+        S = self.S
+        now = self.clock()
+        data = self.load()
+        result = {"action": "none"}
+        try:
+            state = S.load_json(self.root / "state.json")
+        except S.Blocked as exc:
+            self.alert(data, "state-unreadable", "crit", "Автопилот харнесса: state.json не читается", str(exc))
+            self.save(data)
+            return {"action": "alert", "why": "state unreadable"}
+        status = state.get("status")
+        if status == "completed":
+            self.alert(data, "completed", "info", "Автопилот харнесса: все этапы приняты", f"принято этапов: {len(state.get('receipts', []))}")
+            self.save(data)
+            return {"action": "completed"}
+        service = self.driver.service_state()
+        if status == "running":
+            result = self.watch_running(state, service, data, now)
+        elif status == "blocked":
+            result = self.watch_blocked(state, service, data, now)
+        self.save(data)
+        return result
+
+    def observe(self):
+        """Только чтение: строка автопилота для отчёта надзирателя. Ничего не меняет, не оповещает, не запускает."""
+        S = self.S
+        now = self.clock()
+        row = {"name": "harness-autopilot", "state": "unknown", "note": "", "alive": False, "log_age_s": -1,
+               "changed_files": 0, "done": False, "guard_age_s": None}
+        try:
+            state = S.load_json(self.root / "state.json")
+        except S.Blocked as exc:
+            row["note"] = f"state.json не читается: {exc}"[:200]
+            return row
+        data = self.load()
+        if data.get("last_run"):
+            row["guard_age_s"] = int(now - data["last_run"])
+        try:
+            total = len(json.loads((self.control / "config.json").read_text())["stages"])
+        except (OSError, ValueError, KeyError):
+            total = "?"
+        active = state.get("active") or {}
+        pids = self.driver.unit_pids(active["unit"]) if active.get("unit") else []
+        age = self.driver.file_age(active.get("log", ""), now) if active else None
+        row["alive"] = bool(pids)
+        row["log_age_s"] = int(age) if age is not None else -1
+        left = state.get("deadline", 0) - now
+        progress = (f"этап {state.get('stage', 0) + 1}/{total}, принято {len(state.get('receipts', []))}, фаза {state.get('phase')}, "
+                    f"попытка {state.get('attempt')}, вызовов {state.get('agents')}, осталось {left / 3600:.1f} ч")
+        status = state.get("status")
+        service = self.driver.service_state()
+        if status == "completed":
+            row.update(state="done", done=True, note=f"все этапы приняты ({len(state.get('receipts', []))})")
+        elif status == "blocked":
+            row.update(state="blocked", note=f"{progress}; причина: {state.get('reason', '')[:160]}")
+        elif status == "running":
+            if service not in ("active", "activating", "reloading", "deactivating"):
+                row.update(state="dead", note=f"{progress}; служба контроллера: {service}")
+            elif pids and age is not None and age > STALE_LOG_AFTER:
+                row.update(state="stale", note=f"{progress}; лог агента молчит {int(age // 60)} мин")
+            else:
+                row.update(state="ok", note=progress)
+        else:
+            row["note"] = f"статус {status!r}"
+        return row
+
+    def watch_running(self, state, service, data, now):
+        remaining = state["deadline"] - now
+        if 0 < remaining < DEADLINE_WARN:
+            self.alert(data, "deadline-soon", "warn", "Автопилот харнесса: до общего дедлайна меньше 45 минут",
+                       f"этап {state['stage'] + 1}/12, принято {len(state.get('receipts', []))}; продлить можно правкой state.json (deadline) и RuntimeMaxSec службы")
+        if service in ("active", "activating", "reloading", "deactivating"):
+            return self.check_hung(state, data, now)
+        recent = [t for t in data["service_restarts"] if now - t < 3600]
+        if len(recent) >= MAX_SERVICE_RESTARTS_PER_HOUR:
+            self.alert(data, "restart-loop", "crit", "Автопилот харнесса: служба падает слишком часто",
+                       f"{len(recent)} перезапусков за час, сторож остановился; смотри journalctl -u {SERVICE}")
+            return {"action": "alert", "why": "restart loop"}
+        self.driver.start_service()
+        data["service_restarts"] = recent + [now]
+        self.event("watchdog_restarted_service", service_state=service)
+        self.note(data, f"service was {service} with status running: started")
+        return {"action": "restart_service"}
+
+    def check_hung(self, state, data, now):
+        active = state.get("active") or {}
+        unit = active.get("unit")
+        if not unit or active.get("kind") not in ("builder", "reviewer"):
+            data["hung"] = {}
+            return {"action": "none"}
+        view = self.driver.unit_view(unit)
+        pids = self.driver.unit_pids(unit)
+        age = self.driver.file_age(active.get("log", ""), now)
+        cpu = self.driver.unit_cpu_seconds(unit)
+        prev = data["hung"].get(unit, {})
+        cpu_moved = cpu is not None and prev.get("cpu") is not None and cpu - prev["cpu"] > HUNG_CPU_SECONDS
+        looks_hung = (view.get("SubState") == "running" and pids and age is not None and age > HUNG_AFTER
+                      and self.driver.bridge_connections(pids) == 0 and not cpu_moved)
+        ticks = prev.get("ticks", 0) + 1 if looks_hung else 0
+        data["hung"] = {unit: {"ticks": ticks, "cpu": cpu}}
+        if ticks < HUNG_TICKS:
+            return {"action": "none"}
+        if self.too_many_interventions(data, now):
+            self.alert(data, "too-many-recoveries", "crit", "Автопилот харнесса: сторож исчерпал лимит самостоятельных починок",
+                       "агент завис, но лимит починок за 2 часа или всего исчерпан; нужен человек")
+            return {"action": "alert", "why": "intervention limit"}
+        data["stopped_units"].append(unit)
+        self.driver.stop_unit(unit)
+        self.event("watchdog_stopped_hung_agent", unit=unit, log_age_s=int(age))
+        self.alert(data, f"hung-{unit}", "warn", "Автопилот харнесса: зависший агент остановлен",
+                   f"{active['kind']} молчал {int(age // 60)} мин без обращений к модели; сторож остановил юнит, этап будет повторён")
+        self.note(data, f"stopped hung {active['kind']} {unit[-12:]}")
+        return {"action": "stopped_hung_agent"}
+
+    def watch_blocked(self, state, service, data, now):
+        reason = state.get("reason", "")
+        if service in ("active", "activating", "deactivating", "reloading"):
+            return {"action": "wait", "why": "controller still shutting down"}
+        lock = open(self.root / "lock", "a")
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return {"action": "wait", "why": "controller holds the lock"}
+            state = self.S.load_json(self.root / "state.json")
+            if state.get("status") != "blocked":
+                return {"action": "wait", "why": "state changed"}
+            action, why, code = self.classify(state, state.get("reason", ""), data, now)
+            if action == WAIT:
+                blocked_at = (self.S.load_json(self.root / "blocked.json").get("time") if (self.root / "blocked.json").exists() else now)
+                if now - blocked_at > RESOURCE_WAIT_ALERT:
+                    self.alert(data, "resources-low", "warn", "Автопилот харнесса: ресурсы сервера не восстанавливаются", reason[:300])
+                return {"action": "wait", "why": why}
+            if action == HUMAN:
+                self.alert(data, f"human-{stable_key(reason)}", "crit", "Автопилот харнесса остановлен и ждёт человека",
+                           f"этап {state['stage'] + 1}/12, фаза {state.get('phase')}, попытка {state.get('attempt')}: {reason[:400]} (сторож: {why})")
+                return {"action": "human", "why": why}
+            if self.too_many_interventions(data, now):
+                self.alert(data, "too-many-recoveries", "crit", "Автопилот харнесса: сторож исчерпал лимит самостоятельных починок",
+                           f"остановка: {reason[:300]}; лимит {MAX_RECOVERIES_2H} починок за 2 часа / {MAX_RECOVERIES_TOTAL} всего исчерпан")
+                return {"action": "human", "why": "intervention limit"}
+            ok, detail = self.recover(state, action, why, code, data, now)
+            if not ok:
+                self.alert(data, f"human-{stable_key(reason)}", "crit", "Автопилот харнесса остановлен и ждёт человека",
+                           f"этап {state['stage'] + 1}/12: {reason[:300]} (сторож: {detail})")
+                return {"action": "human", "why": detail}
+        finally:
+            lock.close()
+        self.driver.start_service()
+        self.note(data, "controller service started after recovery")
+        return {"action": action, "why": why}
+
+
+def status_text(root):
+    path = Path(root) / "watchdog.json"
+    data = json.loads(path.read_text()) if path.exists() else {}
+    lines = [f"last run: {time.strftime('%F %T', time.gmtime(data['last_run'])) if data.get('last_run') else 'never'} UTC",
+             f"recoveries: {len(data.get('interventions', []))}, service restarts: {len(data.get('service_restarts', []))}"]
+    for item in data.get("interventions", [])[-10:]:
+        lines.append(f"  {time.strftime('%F %T', time.gmtime(item['t']))} stage {item['stage'] + 1}: {item['action']} - {item['reason']}")
+    for item in data.get("log", [])[-10:]:
+        lines.append(f"  log {time.strftime('%T', time.gmtime(item['t']))} {item['text']}")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("command", choices=["run", "status"], nargs="?", default="run")
+    parser.add_argument("--root", default=DEFAULT_ROOT)
+    args = parser.parse_args(argv)
+    if args.command == "status":
+        print(status_text(args.root))
+        return 0
+    if os.geteuid() != 0:
+        parser.error("root required")
+    print(json.dumps(run_guarded(args.root, notify=telegram), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

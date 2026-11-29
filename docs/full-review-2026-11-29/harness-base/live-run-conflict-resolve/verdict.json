@@ -1,0 +1,204 @@
+{
+ "verdict": "FAIL",
+ "working_alias": "own/deepseek-4.1-flash",
+ "registration": {
+  "routes": [
+   {
+    "alias": "own/deepseek-4.1-flash",
+    "upstream_model": "mango13/deepseek-v4.1-flash-1017",
+    "base_url": "http://127.0.0.1:12081/v1",
+    "reserve": false,
+    "registered": true,
+    "created": true,
+    "credential_id": "1f1d009a-dc8c-424c-a217-dec01c374f66",
+    "source_id": "c4c5b90a-cbd7-4a69-9449-351d1efe95ac",
+    "credential_health": "healthy",
+    "source_health": "healthy",
+    "probe": {
+     "base_url": "http://127.0.0.1:12081/v1",
+     "ok": true,
+     "http_status": 200,
+     "elapsed_ms": 4247,
+     "reported_model": "deepseek-v4.1-flash-1017",
+     "reason": "ok"
+    }
+   },
+   {
+    "alias": "own/gpt-6.1-sol",
+    "upstream_model": "mango12/gpt-6.1-sol",
+    "base_url": "http://127.0.0.1:12082/v1",
+    "reserve": true,
+    "registered": true,
+    "created": true,
+    "credential_id": "efbd3293-ff78-498c-8834-64b5fe147489",
+    "source_id": "19feb4e7-facf-4d5a-a8c2-d994df29de54",
+    "credential_health": "transient",
+    "source_health": "transient",
+    "probe": {
+     "base_url": "http://127.0.0.1:12082/v1",
+     "ok": false,
+     "http_status": 503,
+     "elapsed_ms": 18697,
+     "reported_model": null,
+     "reason": "http_error"
+    }
+   }
+  ],
+  "env_agent_model": "own/deepseek-4.1-flash",
+  "overrides": {
+   "revision": 2,
+   "roles": [
+    "researcher",
+    "finder"
+   ],
+   "alias": "own/deepseek-4.1-flash"
+  }
+ },
+ "queued_state": "queued",
+ "task_id": "7020a4a8-24a8-498b-9324-1ff27e7303ce",
+ "transitions": [
+  {
+   "state": "queued",
+   "at": "2026-11-23T20:11:22Z"
+  },
+  {
+   "state": "running",
+   "at": "2026-11-23T20:11:26Z"
+  }
+ ],
+ "final_state": "running",
+ "result_outcome": null,
+ "summary": "",
+ "summary_bytes": 0,
+ "artifact_ids": [],
+ "task_artifacts": [
+  {
+   "artifact_id": "6f8cc6b1-6150-474a-8407-820c522c4810",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 49330,
+   "state": "available"
+  },
+  {
+   "artifact_id": "1920c219-797e-4087-a680-1835040afda5",
+   "mime_type": "text/html",
+   "classification": "model_safe",
+   "bytes": 38671,
+   "state": "available"
+  }
+ ],
+ "limitations": [],
+ "model_calls": [
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 4430,
+   "tokens_out": 74,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:11:25.146388+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 4716,
+   "tokens_out": 35,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:11:34.248983+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 7126,
+   "tokens_out": 413,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:11:39.182201+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 7406,
+   "tokens_out": 175,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:12:01.048688+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 10974,
+   "tokens_out": 119,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:12:11.371509+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 15326,
+   "tokens_out": 7107,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:13:28.409606+00:00"
+  },
+  {
+   "outcome": "error",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": null,
+   "tokens_out": null,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:15:10.451068+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 11621,
+   "tokens_out": 3698,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:17:20.600680+00:00"
+  },
+  {
+   "outcome": "success",
+   "model": "own/deepseek-4.1-flash",
+   "service": "own-exact",
+   "tokens_in": 14054,
+   "tokens_out": 2727,
+   "cost_usd": "0E-12",
+   "cost_basis": "free_confirmed",
+   "at": "2026-11-23 20:18:58.073196+00:00"
+  }
+ ],
+ "runs": [
+  {
+   "run_id": "cf969b73-8013-43de-bc0e-302852fe169d",
+   "status": "running",
+   "capabilities": [
+    "artifact.read",
+    "artifact.write",
+    "children.spawn",
+    "feeds.read",
+    "finding.draft",
+    "journal.read",
+    "llm.free",
+    "report.template",
+    "task.control",
+    "tools.call",
+    "tools.fetch",
+    "tools.search"
+   ]
+  }
+ ],
+ "timed_out": true
+}

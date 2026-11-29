@@ -1,0 +1,903 @@
+"""Session inspection and interactive terminal REPL (`harness chat`) for `harness` CLI."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from harness.client_session import (
+    QUIET, TERMINAL, FollowResult, StateStore, describe, fetch_run_outputs, follow, human_line,
+)
+from harness.config import Config
+from harness.intake import INTAKE_MODES, IntakeError, IntakeSkill, conduct, is_approve
+from harness.owner_client import OwnerClientError
+from harness.loop import Deps, Report, resume_task, run_task
+from harness.observability import agent_events, agent_summaries
+from harness.project_intake import ProjectIntake
+from harness.safety import redact
+from harness.session import SESSION_ID, SessionError, new_session_id
+from harness.sync_preview import offline_upload_preview
+from harness.tui import (
+    ALLOWED_PRESETS,
+    APPROVAL_MODES,
+    LocalOfflineSwarmdeckClient,
+    SwarmdeckClient,
+    format_agent_tree,
+    format_step_line,
+)
+
+
+def read_session_records(base_dir: Path, session_id: str) -> list[dict[str, Any]]:
+    if not SESSION_ID.match(session_id):
+        raise SessionError(f"недопустимое имя сессии: {session_id!r}")
+    path = Path(base_dir) / session_id / "session.jsonl"
+    if not path.is_file():
+        raise SessionError(f"сессия {session_id} не найдена")
+    records: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            records.append(json.loads(line))
+    return records
+
+
+def list_sessions(base_dir: Path) -> list[dict[str, Any]]:
+    base = Path(base_dir)
+    if not base.is_dir():
+        return []
+    items: list[dict[str, Any]] = []
+    for entry in sorted(base.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir() or not SESSION_ID.match(entry.name):
+            continue
+        jsonl = entry / "session.jsonl"
+        if not jsonl.is_file():
+            continue
+        records = read_session_records(base, entry.name)
+        summaries = agent_summaries(records)
+        root_view = next((s for s in summaries if s["agent"] == "root"), summaries[0] if summaries else None)
+        reports = [r for r in records if r.get("kind") == "report" and r.get("agent") == "root"]
+        last_report = reports[-1] if reports else {}
+        items.append(
+            {
+                "session_id": entry.name,
+                "goal": (root_view or {}).get("goal") or next((r.get("task") for r in records if r.get("kind") == "start"), ""),
+                "phase": (root_view or {}).get("phase", "unknown"),
+                "steps": (root_view or {}).get("steps", 0),
+                "agents_count": len(summaries),
+                "usd": float(last_report.get("usd", 0.0)),
+                "stop_reason": last_report.get("stop_reason"),
+                "partial": last_report.get("partial"),
+            }
+        )
+    return items
+
+
+def export_session_markdown(base_dir: Path, session_id: str) -> str:
+    records = read_session_records(base_dir, session_id)
+    summaries = agent_summaries(records)
+    lines = [
+        f"# Отчёт сессии `{session_id}`",
+        "",
+        "## Дерево агентов",
+        "",
+        "```",
+        format_agent_tree(records),
+        "```",
+        "",
+        "## Ход выполнения",
+        "",
+    ]
+    for rec in records:
+        lines.append(f"- {format_step_line(rec)}")
+    return "\n".join(lines) + "\n"
+
+
+@dataclass
+class ChatReplState:
+    cfg: Config
+    deps: Deps
+    client: SwarmdeckClient
+    approval_mode: str = "smart"
+    active_session_id: str | None = None
+    last_usd: float = 0.0
+    last_steps: int = 0
+    history: list[str] = field(default_factory=list)
+    session_totals: dict[str, tuple[float, int]] = field(default_factory=dict)
+    interrupts: int = 0
+    last_report: Report | None = None
+    last_intake: IntakeSkill | None = None
+    # One confirmation callback for the whole REPL: a resumed turn asks exactly like a new turn.
+    confirm: Callable[[str, str], bool] | None = None
+
+    def account_report(self, report: Report) -> None:
+        """Replace a session's cumulative contribution, including partial reports."""
+        previous_usd, previous_steps = self.session_totals.get(report.session, (0.0, 0))
+        self.last_usd += report.usd - previous_usd
+        self.last_steps += report.steps - previous_steps
+        self.session_totals[report.session] = (report.usd, report.steps)
+
+    def turn_deps(self) -> Deps:
+        """Deps for every task turn (new or resumed): the current approval mode governs real confirmations.
+
+        The same live mode and confirmation callback are used for new and resumed local turns.
+        """
+        return replace(self.deps, approval_mode=self.approval_mode, confirm=self.confirm)
+
+
+def intake_turn(
+    cfg: Config,
+    state: ChatReplState,
+    goal: str,
+    session_id: str,
+    input_fn: Callable[[str], str],
+    out_fn: Callable[[str], None],
+) -> str:
+    """Careful: глубокий опрос и одобрение фич. Ultra: те же артефакты без вопросов владельца."""
+
+    def ask(question) -> str:
+        out_fn(f"intake-вопрос [{question.id}]: {question.text}")
+        out_fn(f"  зачем: {question.why}")
+        if question.options:
+            out_fn("  варианты: " + "; ".join(question.options))
+        return input_fn("ответ: ")
+
+    def approve(idea) -> bool:
+        out_fn(f"feature-идея [{idea.id}]: {idea.title} — {idea.why}")
+        return is_approve(input_fn("одобрить? [y/N] "))
+
+    store = Path(cfg.session.dir) / f"intake-{session_id}.json"
+    skill = conduct(goal, ask=ask, approve=approve, mode=state.approval_mode,
+                    session_id=session_id, store=store)
+    state.last_intake = skill
+    out_fn(f"spec одобрена (режим={skill.mode.value}, идей={len(skill.ideas)}); начинаю реализацию")
+    return skill.handoff()
+
+
+def run_chat_repl(
+    cfg: Config,
+    deps: Deps,
+    *,
+    client: SwarmdeckClient | None = None,
+    input_fn: Callable[[str], str] = input,
+    out_fn: Callable[[str], None] = print,
+    approval_mode: str = "smart",
+    initial_session_id: str | None = None,
+) -> int:
+    """Interactive terminal chat session with slash commands (`/sync`, `/agents`, `/steer`, `/preset`, `/status`, `/resume`, `/clear`)."""
+    if approval_mode not in APPROVAL_MODES:
+        raise ValueError(f"неизвестный режим подтверждения: {approval_mode}")
+    api = client or LocalOfflineSwarmdeckClient(cfg)
+    state = ChatReplState(
+        cfg=cfg,
+        deps=deps,
+        client=api,
+        approval_mode=approval_mode,
+        active_session_id=initial_session_id,
+        confirm=_confirm_with(input_fn, out_fn),
+    )
+    out_fn(
+        f"harness chat (model={cfg.model.model}, mode={state.approval_mode}) — "
+        "введите задачу или /help для списка команд."
+    )
+    if cfg.server is not None:
+        out_fn("локальный offline-режим: раздел [server] не используется, задача выполняется этой машиной.")
+
+    while True:
+        try:
+            raw = input_fn("harness> ")
+            line = raw.strip()
+            if not line:
+                continue
+
+            if line.startswith("/"):
+                should_exit, code = _handle_slash(state, line, out_fn)
+                if should_exit:
+                    return code
+                continue
+        except EOFError:
+            out_fn("выход.")
+            return 0
+        except KeyboardInterrupt:
+            out_fn("\nпрервано.")
+            return 0
+
+        # Run a task turn
+        if not deps.model.check():
+            out_fn("модель недоступна: задача не начата")
+            return 2
+
+        sid = new_session_id()
+        state.active_session_id = sid
+        state.history.append(line)
+        task = line
+        if state.approval_mode in INTAKE_MODES:
+            try:
+                task = intake_turn(cfg, state, line, sid, input_fn, out_fn)
+            except (IntakeError, EOFError) as exc:
+                out_fn(f"intake прерван: {exc}")
+                continue
+        try:
+            report = run_task(cfg, state.turn_deps(), task, sid)
+        except KeyboardInterrupt:
+            # Ctrl-C interrupts the turn (the session stays resumable); a second consecutive one leaves the REPL.
+            state.interrupts += 1
+            if state.interrupts >= 2:
+                out_fn(f"\nпрервано; сессия {sid} сохранена (/resume {sid}).")
+                return 0
+            out_fn(f"\nход прерван; сессия {sid} сохранена (/resume {sid}). Ctrl-C ещё раз — выход.")
+            continue
+        state.interrupts = 0
+        state.account_report(report)
+        state.last_report = report
+        out_fn(
+            f"итог: {report.summary}\nсессия: {report.session}  шагов: {report.steps}  "
+            f"потрачено: {report.usd:.4f} USD{'  [partial]' if report.partial else ''}"
+        )
+
+
+def _confirm_with(input_fn: Callable[[str], str], out_fn: Callable[[str], None]) -> Callable[[str, str], bool]:
+    def confirm(label: str, reason: str) -> bool:
+        out_fn(f"требуется подтверждение: {label} ({reason})")
+        try:
+            return input_fn("разрешить? [y/N] ").strip().lower() in ("y", "yes", "д", "да")
+        except EOFError:
+            return False
+
+    return confirm
+
+
+def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]) -> tuple[bool, int]:
+    parts = line.split()
+    cmd = parts[0].lower()
+    args = parts[1:]
+
+    if cmd in {"/exit", "/quit"}:
+        out_fn("выход.")
+        return True, 0
+
+    if cmd == "/help":
+        out_fn(
+            "Доступные слэш-команды:\n"
+            "  /status                    — текущая сессия, модель, режим, расход USD\n"
+            "  /mode <ultra|careful|smart|always|never> — переключить режим подтверждения (ultra — рутину сам, careful — всё спрашивать); careful/ultra — intake перед задачей\n"
+            "  /agents [session_id]       — показать дерево субагентов (root, root.1...)\n"
+            "  /steer <agent> <текст>     — отправить директиву субагенту\n"
+            "  /preset <имя>              — запустить серверный пресет (pytest, typecheck, test, build)\n"
+            "  /sync [staging_id]         — показать preview синхронизации рабочей папки\n"
+            "  /resume <session_id>       — возобновить прерванную сессию с чекпоинта\n"
+            "  /clear                     — сбросить активный контекст в REPL\n"
+            "  /new                       — начать новую сессию\n"
+            "  /model                     — показать модель\n"
+            "  /diff [staging_id]         — сводка локального diff скачанного staging\n"
+            "  /compact                   — недоступно (контекст сжимает цикл)\n"
+            "  /quit, /exit               — выход из чата"
+        )
+        return False, 0
+
+    if cmd == "/new":
+        state.active_session_id = None
+        state.history.clear()
+        out_fn("новая сессия: следующая строка начнёт новую задачу.")
+        return False, 0
+
+    if cmd == "/model":
+        out_fn(f"модель: {state.cfg.model.model} (задаётся в [model] конфигурации; смена из чата не поддерживается)")
+        return False, 0
+
+    if cmd == "/compact":
+        out_fn("compact недоступен: сжатие контекста выполняет сам цикл (context.max_chars/keep_groups); ручной команды нет.")
+        return False, 0
+
+    if cmd == "/diff":
+        if state.cfg.server is None:
+            out_fn("нет профиля [server]: сравнивать не с чем (harness sync diff требует скачанного staging).")
+            return False, 0
+        staging_id = args[0] if args else "chat-preview"
+        try:
+            from harness.sync_transport import compute_local_diff
+
+            diff = compute_local_diff(state.cfg, owner_id=state.cfg.server.owner_id, staging_id=staging_id)
+            out_fn(f"diff ({staging_id}): новых={len(diff.added)}, изменено={len(diff.modified)}, "
+                   f"конфликтов={len(diff.conflicts)}, без изменений={len(diff.unchanged)}")
+        except Exception as exc:  # noqa: BLE001
+            out_fn(f"ошибка diff: {redact(str(exc))}")
+        return False, 0
+
+    if cmd == "/clear":
+        state.active_session_id = None
+        state.history.clear()
+        # Keep accounting (and its per-session baseline) across context resets.
+        out_fn("контекст чата очищен.")
+        return False, 0
+
+    if cmd == "/status":
+        srv = state.cfg.server.server_id if state.cfg.server else "local"
+        out_fn(
+            f"сессия: {state.active_session_id or 'нет'} | модель: {state.cfg.model.model} | "
+            f"режим: {state.approval_mode} | сервер: {srv} | "
+            f"шагов: {state.last_steps} | расход: {state.last_usd:.4f} USD"
+        )
+        return False, 0
+
+    if cmd == "/mode":
+        if not args or args[0] not in APPROVAL_MODES:
+            out_fn(f"укажите режим: {', '.join(sorted(APPROVAL_MODES))}")
+            return False, 0
+        state.approval_mode = args[0]
+        out_fn(f"режим подтверждения: {state.approval_mode}")
+        return False, 0
+
+    if cmd == "/agents":
+        sid = args[0] if args else state.active_session_id
+        if not sid:
+            out_fn("нет активной сессии; укажите /agents <session_id>.")
+            return False, 0
+        try:
+            records = read_session_records(Path(state.cfg.session.dir), sid)
+            out_fn(format_agent_tree(records))
+        except SessionError as exc:
+            out_fn(f"ошибка сессии: {exc}")
+        return False, 0
+
+    if cmd == "/steer":
+        if len(args) < 2:
+            out_fn("использование: /steer <agent_id> <текст директивы>")
+            return False, 0
+        agent_id = args[0]
+        steer_text = " ".join(args[1:])
+        sid = state.active_session_id or "active"
+        try:
+            res = state.client.steer_agent(sid, agent_id, steer_text)
+        except (RuntimeError, OSError) as exc:
+            out_fn(f"ошибка /steer: {redact(str(exc))}")
+            return False, 0
+        out_fn(f"steer отправлен агенту {res['agent']}: {res['text']}")
+        return False, 0
+
+    if cmd == "/preset":
+        if not args or args[0] not in ALLOWED_PRESETS:
+            out_fn(f"доступные пресеты: {', '.join(sorted(ALLOWED_PRESETS))}")
+            return False, 0
+        srv = state.cfg.server.server_id if state.cfg.server else "local"
+        try:
+            res = state.client.run_check_preset(srv, args[0])
+        except (RuntimeError, OSError) as exc:
+            out_fn(f"ошибка /preset: {redact(str(exc))}")
+            return False, 0
+        out_fn(f"пресет {res['preset']} на сервере {res['server_id']}: {res['status']}")
+        return False, 0
+
+    if cmd == "/sync":
+        if state.cfg.server is None:
+            out_fn("профиль [server] не задан в конфигурации.")
+            return False, 0
+        staging_id = args[0] if args else "chat-preview"
+        try:
+            prev = offline_upload_preview(
+                state.cfg,
+                owner_id=state.cfg.server.owner_id,
+                staging_id=staging_id,
+            )
+            out_fn(
+                f"sync preview ({staging_id}): файлов={len(prev.files)}, "
+                f"исключено={prev.excluded_count}, назначение={prev.destination}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            out_fn(f"ошибка preview: {exc}")
+        return False, 0
+
+    if cmd == "/resume":
+        if not args:
+            out_fn("использование: /resume <session_id>")
+            return False, 0
+        sid = args[0]
+        try:
+            report = resume_task(state.cfg, state.turn_deps(), sid)
+            state.active_session_id = sid
+            state.account_report(report)
+            out_fn(
+                f"возобновлено ({sid}): {report.summary} [шагов={report.steps}, usd={report.usd:.4f}]"
+                f"{'  [partial]' if report.partial else ''}"
+            )
+        except SessionError as exc:
+            out_fn(f"ошибка сессии: {exc}")
+        return False, 0
+
+    out_fn(f"неизвестная команда {cmd!r}; введите /help.")
+    return False, 0
+
+
+# ---- server-mode chat over the owner API (contract v1): independent input and event stream; EOF/Ctrl-C never cancel ----
+
+POLL_SECONDS = 1.0  # journal polling period of the server chat watcher (tests lower it)
+
+HELP = (
+    "Серверный чат. Строка без / — новая задача (если ход не идёт) или указание корню (если идёт).\n"
+    "  /status                 — логическое и физическое состояние, вопрос агента\n"
+    "  /agents                 — дерево задач (root, root.N -> Task UUID)\n"
+    "  /steer <agent> <текст>  — указание агенту: root, root.N или Task UUID\n"
+    "  /resume <task-uuid>     — присоединиться к задаче (курсор события сохранён)\n"
+    "  /answer <номер|текст>   — ответ агенту или intake; несколько ответов: 1) …; 2) …\n"
+    "  /project <поручение>    — явно выбрать autonomous-project (обычно выбирается автоматически)\n"
+    "  /approve /reject        — принять или отклонить подготовленный запуск\n"
+    "  /retry [command-uuid]   — повторить создание по той же ревизии, без новой загрузки\n"
+    "  /pause [причина] /unpause — пауза и снятие паузы корня\n"
+    "  /cancel [tree]          — ЯВНАЯ отмена серверной задачи (закрытие чата её не отменяет)\n"
+    "  /diff                   — сводка последнего результата (harness sync diff для подробностей)\n"
+    "  /model /compact         — сервер выбирает модель и сжимает контекст сам; управление недоступно\n"
+    "  /new                    — отвязаться от задачи, сбросить черновик и начать новый чат (следующая строка начнёт новую)\n"
+    "  /mode <ultra|careful|smart|always|never> /help /quit"
+)
+
+
+class ServerChat:
+    """Input and the event stream are independent: a watcher thread prints journal events while the main thread reads."""
+
+    def __init__(self, cfg: Config, client: Any, out: Callable[[str], None], *, key_resolver: Any, known_hosts_lines: Any,
+                 runner: Any, approval_mode: str = "smart", poll: float = 1.0, sleep: Callable[[float], None] = time.sleep) -> None:
+        self.cfg, self.client, self.key_resolver, self.known_hosts_lines, self.runner = cfg, client, key_resolver, known_hosts_lines, runner
+        self.store, self.mode, self.poll, self._sleep = StateStore(cfg), approval_mode, poll, sleep
+        self._lock = threading.Lock()
+        self._out = out
+        self.task_id: str | None = None
+        self.logical = self.physical = ""
+        self.question: dict[str, Any] | None = None
+        self.last_diff: dict[str, Any] | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._starting = False
+        self._draft: ProjectIntake | None = None
+        self._approval_goal: str | None = None
+        self._chat_session: str | None = None
+        self._retry_id: str | None = None
+        self._lifecycle_lock = threading.RLock()
+
+    def say(self, text: str) -> None:
+        with self._lock:
+            self._out(text)
+
+    # -- watcher ----------------------------------------------------------------------------------------------------
+    def attach(self, task_id: str) -> None:
+        with self._lifecycle_lock:
+            self.detach()
+            self.task_id, self._stop = task_id, threading.Event()
+            self.logical = self.physical = ""
+            self.question = None
+            self._thread = threading.Thread(target=self._watch, args=(task_id, self._stop), daemon=True, name="harness-events")
+            self._thread.start()
+
+    def detach(self) -> None:
+        """Stop WATCHING only. The server run is never touched here (close/EOF/Ctrl-C are not cancel)."""
+        with self._lifecycle_lock:
+            self._stop.set()
+            thread, self._thread = self._thread, None
+        if thread is not None and thread is not threading.current_thread() and thread.ident is not None:
+            thread.join(timeout=5)
+
+    def busy(self) -> bool:
+        return self._starting or (self.task_id is not None and self.logical not in TERMINAL)
+
+    def _emit(self, obj: Mapping[str, Any]) -> None:
+        if obj.get("type") in ("item.started",) and (obj.get("item") or {}).get("type") == "command_execution":
+            return
+        self.say(human_line(obj))
+
+    def _watch(self, task_id: str, stop: threading.Event) -> None:
+        retired = False
+        while not stop.is_set():
+            try:
+                res = follow(self.client, task_id, self._emit, self.store, stop=stop, poll=self.poll, sleep=self._sleep,
+                             until_terminal=False)
+                self.logical, self.physical = res.logical, res.physical
+                if res.run_ids and res.logical in TERMINAL and res.physical in QUIET and not retired:
+                    retired = True
+                    self._finish_notice(task_id, res)
+                if res.logical not in TERMINAL:
+                    self._check_question(task_id)
+            except OwnerClientError as exc:
+                self.say(f"связь потеряна ({describe(exc)}); задача на сервере продолжается, ввод доступен, повтор через {self.poll:g} с")
+            except Exception as exc:  # noqa: BLE001 — the watcher must never take the input loop down
+                self.say(f"наблюдение остановлено: {type(exc).__name__}")
+                return
+            stop.wait(self.poll)
+
+    def _finish_notice(self, task_id: str, res: FollowResult) -> None:
+        try:
+            summary = self.client.task_result(task_id) or {}
+            self.say(f"задача завершена ({res.logical}): {summary.get('summary', '')}")
+            state = self.store.load(task_id)
+            rc, info = fetch_run_outputs(self.cfg, self.client, res.run_ids, key_resolver=self.key_resolver,
+                                         known_hosts_lines=self.known_hosts_lines, runner=self.runner,
+                                         base_hashes=state.get("base_hashes") or {},
+                                         input_ref=state.get("workspace_revision") or "", sink=_LineSink(self.say))
+            self.last_diff = info
+            if info:
+                self.say(f"результат: файлов={info['files']}, конфликтов={len(info.get('conflicts', []))}; /diff")
+        except Exception as exc:  # noqa: BLE001
+            self.say(f"результат не получен: {describe(exc) if isinstance(exc, OwnerClientError) else type(exc).__name__}")
+
+    def _check_question(self, task_id: str) -> None:
+        q = self.client.task_question(task_id)
+        if q is None:
+            self.question = None
+            return
+        if self.question is None or self.question.get("question_id") != q.get("question_id"):
+            self.question = q
+            choices = "; ".join(f"{i}) {c.get('label')}" for i, c in enumerate(q.get("choices") or [], 1))
+            self.say(f"вопрос агента [{self.mode}]: {q.get('question')}" + (f"\n  варианты: {choices}" if choices else "")
+                     + "\n  ответ: /answer <номер|текст>")
+
+    # -- commands ---------------------------------------------------------------------------------------------------
+    def new_turn(self, text: str, *, force_project: bool = False) -> None:
+        if self._starting:
+            self.say("задача ещё запускается")
+            return
+        if self._retry_id:
+            self.say(f"есть сохранённый запуск; /retry {self._retry_id} или /new")
+            return
+        if self._approval_goal is not None:
+            self.say("ожидаю /approve или /reject; для нового поручения — /new")
+            return
+        if self._draft:
+            try:
+                resolved = self._draft.resolve(text)
+                resolved.goal(self.mode)  # validate before replacing the pending draft
+                self._draft = resolved
+                self._ready()
+            except ValueError as exc:
+                self.say(str(exc))
+            return
+        draft = ProjectIntake.choose(text, force=force_project)
+        self._draft = draft
+        if draft.questions:
+            self.say("autonomous-project: нужны только эти уточнения (загрузки и задачи ещё нет):\n" +
+                     "\n".join(f"{i}) {q}" for i, q in enumerate(draft.questions, 1)))
+            return
+        try:
+            self._ready()
+        except ValueError as exc:
+            self._draft = None
+            self.say(str(exc))
+
+    def _ready(self) -> None:
+        assert self._draft is not None
+        goal = self._draft.goal(self.mode)
+        if self._draft.requires_confirmation(self.mode):
+            self._approval_goal = goal
+            self.say(f"Подтвердите загрузку рабочей папки и запуск (режим {self.mode}):\n{goal}\n/approve или /reject")
+            return
+        self._start_new(goal)
+
+    def _profile(self) -> dict[str, str]:
+        server, owner = self.cfg.server, self.cfg.owner
+        if server is None or owner is None:
+            raise ValueError("для запуска нужен профиль [server] и [owner]")
+        return {"node_id": server.require_node_id(), "owner_id": server.owner_id, "api_base": owner.api_base}
+
+    def _start_new(self, goal: str) -> None:
+        self._draft = None
+        self._approval_goal = None
+        self._launch(goal=goal)
+
+    def _launch(self, *, goal: str = "", command_id: str | None = None) -> None:
+        self._starting = True
+
+        def go() -> None:
+            try:
+                profile = self._profile()
+                cid = command_id or str(uuid.uuid4())
+                if command_id:
+                    record = self.store.load(cid)
+                    if record.get("kind") != "chat-launch" or record.get("profile") != profile:
+                        raise ValueError("сохранённый запуск для этого профиля не найден")
+                else:
+                    record = self._prepare_launch(cid, goal, profile)
+                    if record is None:
+                        return
+                self._retry_id = cid
+                self._submit_launch(cid, record)
+            except Exception as exc:  # noqa: BLE001
+                self.say(f"ошибка запуска: {describe(exc) if isinstance(exc, OwnerClientError) else type(exc).__name__ + ': ' + redact(str(exc))[:200]}")
+                if self._retry_id:
+                    self.say(f"сохранён тот же запуск: /retry {self._retry_id}")
+            finally:
+                self._starting = False
+
+        threading.Thread(target=go, daemon=True, name="harness-start").start()
+
+    def _prepare_launch(self, cid: str, goal: str, profile: dict[str, str]) -> dict[str, Any] | None:
+        from harness.sync_transport import snapshot_source
+        from harness.upload_client import run_upload
+
+        label = "run-" + cid.replace("-", "")[:24]
+        owner_id = profile["owner_id"]
+        snap = snapshot_source(self.cfg, owner_id=owner_id, staging_id=label)
+        try:
+            base_hashes = {e.path: e.sha256 for e in snap.entries}
+            self.say(f"загрузка рабочей папки: файлов={snap.files_count}")
+            out = run_upload(self.cfg, self.client, owner_id=owner_id, staging_label=label,
+                             key_resolver=self.key_resolver, known_hosts_lines=self.known_hosts_lines or [],
+                             runner=self.runner, snapshot=snap)
+        finally:
+            snap.cleanup()
+        if not out.active or not out.workspace_revision:
+            self.say(f"загрузка не активна (state={out.state}); задача не создана")
+            return None
+        if self._chat_session is None:
+            self._chat_session = self.client.create_chat_session("harness chat")
+        record = dict(kind="chat-launch", profile=profile, goal=goal, chat_session_id=self._chat_session,
+                      workspace_revision=out.workspace_revision, base_hashes=base_hashes)
+        self.store.save(cid, record)  # durable payload before the first POST; no retry can resnapshot
+        self.say(f"команда запуска: {cid}")
+        return record
+
+    def _submit_launch(self, cid: str, record: dict[str, Any]) -> None:
+        chat, revision = record["chat_session_id"], record["workspace_revision"]
+        created = self.client.create_task(cid, record["goal"], node_id=record["profile"]["node_id"],
+                                          chat_session_id=chat, workspace_revision=revision)
+        task_id = created["task_id"]
+        self.store.update(task_id, command_id=cid, workspace_revision=revision, base_hashes=record["base_hashes"])
+        self.store.update(cid, task_id=task_id)
+        self._chat_session = chat
+        replay = " (повтор: та же задача)" if created.get("replayed") else ""
+        self.attach(task_id)
+        self._retry_id = None
+        self.say(f"задача {task_id} запущена на сервере{replay}")
+
+    def _need_task(self) -> str | None:
+        if self.task_id is None:
+            self.say("нет активной задачи: введите задачу или /resume <task-uuid>")
+        return self.task_id
+
+    def _labels(self) -> dict[str, str]:
+        tree = self.client.task_tree(self._need_task() or "")
+        root = tree["tree"]
+        mapping = {"root": root["task_id"]}
+        for n, child in enumerate(root.get("children") or [], 1):
+            mapping[f"root.{n}"] = child["task_id"]
+        return mapping
+
+    def command(self, line: str) -> tuple[bool, int]:
+        parts = line.split(maxsplit=2)
+        cmd, args = parts[0].lower(), parts[1:]
+        try:
+            return self._command(cmd, args, line)
+        except OwnerClientError as exc:
+            self.say(f"ошибка {cmd}: {describe(exc)}")
+        except ValueError as exc:
+            self.say(f"ошибка {cmd}: {redact(str(exc))}")
+        return False, 0
+
+    def _command(self, cmd: str, args: list[str], line: str) -> tuple[bool, int]:
+        if cmd in ("/quit", "/exit"):
+            return True, 0
+        if cmd == "/help":
+            self.say(HELP)
+        elif cmd == "/mode":
+            if args and args[0] in APPROVAL_MODES:
+                if self._approval_goal is not None:
+                    self.say("сначала /approve или /reject; режим подготовленного запуска не меняется")
+                else:
+                    self.mode = args[0]
+            self.say(f"режим подтверждения: {self.mode}")
+        elif cmd == "/project":
+            text = line.partition(" ")[2].strip()
+            if not text or self.busy() or self._draft or self._retry_id:
+                self.say("/project <поручение> доступна только для нового хода; при необходимости /new")
+            else:
+                self.new_turn(text, force_project=True)
+        elif cmd == "/approve":
+            if self._approval_goal is not None:
+                self._start_new(self._approval_goal)
+            else:
+                self.say("нет запуска на подтверждении")
+        elif cmd == "/reject":
+            if self._draft:
+                self._draft = None
+                self._approval_goal = None
+                self.say("черновик отклонён; загрузки и задачи нет")
+            else:
+                self.say("нет черновика на рассмотрении")
+        elif cmd == "/retry":
+            if self.busy() or self._draft:
+                self.say("/retry доступна только без активного хода или черновика")
+            else:
+                cid = str(uuid.UUID(args[0])) if args else self._retry_id
+                if cid:
+                    self._launch(command_id=cid)
+                else:
+                    self.say("укажите /retry <command-uuid>")
+        elif cmd == "/new":
+            if self._starting:
+                self.say("задача ещё запускается")
+                return False, 0
+            self.detach()
+            self.task_id = None
+            self._draft, self._approval_goal = None, None
+            self._chat_session, self._retry_id = None, None
+            self.say("новая сессия: следующая строка начнёт новую серверную задачу (прежняя продолжается)")
+        elif cmd == "/model":
+            self.say("модель выбирает и оплачивает сервер (шлюз моделей); выбор из клиента недоступен")
+        elif cmd == "/compact":
+            self.say("compact недоступен: у серверного контракта нет такой операции (контекст сжимает runtime сам)")
+        elif cmd == "/diff":
+            if not self.last_diff:
+                self.say("результата пока нет")
+            else:
+                d = self.last_diff
+                self.say(f"run {d['run_id']}: staging={d['staging_id']} добавлено={d.get('added')} изменено={d.get('modified')} "
+                         f"конфликты={d.get('conflicts')}\nподробно: harness sync diff --staging-id {d['staging_id']}")
+        elif cmd == "/status":
+            if self._draft:
+                self.say("intake: " + ("ожидаю /approve или /reject" if self._approval_goal is not None else "ожидаю ответ владельца"))
+                return False, 0
+            if self._retry_id:
+                self.say(f"команда запуска: {self._retry_id}; для повтора /retry")
+            task = self._need_task()
+            if task:
+                control = self.client.task_control(task)
+                self.logical, self.physical = control["logical"].get("state", ""), control["physical"].get("state", "")
+                self.say(f"задача {task}: логически={self.logical} (rev {control['logical'].get('revision')}) "
+                         f"физически={self.physical} режим={self.mode}"
+                         + (f" | вопрос: {self.question.get('question')}" if self.question else ""))
+        elif cmd == "/agents":
+            if self._need_task():
+                self.say("\n".join(f"{k} -> {v}" for k, v in self._labels().items()))
+        elif cmd == "/steer":
+            if len(args) < 2:
+                self.say("использование: /steer <agent> <текст>")
+                return False, 0
+            task = self._need_task()
+            if task:
+                target = self._labels().get(args[0], args[0]) if args[0] != "root" else task
+                text = line.split(maxsplit=2)[2]
+                self.say(self.steer(target, text))
+        elif cmd == "/resume":
+            if self._starting or self._draft or self._retry_id:
+                self.say("сначала завершите текущий запуск или сбросьте его через /new")
+            elif not args:
+                self.say("использование: /resume <task-uuid>")
+            else:
+                self.client.get_task(args[0])  # validates the id and ownership before attaching
+                self.attach(str(uuid.UUID(args[0])))
+                self.say(f"присоединён к задаче {self.task_id}; события продолжаются с сохранённого курсора")
+        elif cmd == "/answer":
+            text = line.partition(" ")[2].strip()
+            if self._draft:
+                self.new_turn(text)
+            else:
+                self.answer(text)
+        elif cmd == "/pause":
+            task = self._need_task()
+            if task:
+                snap = self.client.get_task(task)
+                self.client.pause_task(task, str(uuid.uuid4()), str(snap["revision"]), line.partition(" ")[2].strip() or "owner pause")
+                self.say("пауза запрошена")
+        elif cmd == "/unpause":
+            task = self._need_task()
+            if task:
+                snap = self.client.get_task(task)
+                holds = [h for h in snap.get("holds") or [] if h.get("kind") == "owner"]
+                if not holds:
+                    self.say("нет паузы владельца")
+                else:
+                    self.client.resume_task(task, str(uuid.uuid4()), str(snap["revision"]), holds[0]["hold_id"])
+                    self.say("продолжение запрошено")
+        elif cmd == "/cancel":
+            task = self._need_task()
+            if task:
+                snap = self.client.get_task(task)
+                self.client.cancel_task(task, str(uuid.uuid4()), str(snap["revision"]), subtree=bool(args and args[0] == "tree"))
+                self.say("отмена запрошена; физическая остановка — отдельно (/status)")
+        else:
+            self.say(f"неизвестная команда {cmd!r}; введите /help")
+        return False, 0
+
+    def steer(self, task: str, text: str) -> str:
+        """Durable override id first, then POST: a lost response is repeated with the SAME id (no duplicate steer)."""
+        override = str(uuid.uuid4())
+        key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"steer:{task}:{override}"))
+        self.store.update(key, task_id=task, override_id=override, text_sha256=hashlib.sha256(text.encode()).hexdigest())
+        try:
+            receipt = self.client.steer(task, text, override_id=override)
+        except OwnerClientError as exc:
+            if not exc.outcome_unknown:
+                raise
+            return (f"результат неизвестен ({describe(exc)}); проверьте /status или повторите ТЕМ ЖЕ override_id={override} "
+                    f"через harness sessions steer --override-id")
+        return f"указание принято сервером (override {receipt['override_id']}, pending={receipt['pending']}); применение подтвердит событие steer_applied"
+
+    def answer(self, text: str) -> None:
+        task = self._need_task()
+        if not task:
+            return
+        q = self.question or self.client.task_question(task)
+        if q is None:
+            self.say("агент ничего не спрашивает")
+            return
+        snap = self.client.get_task(task)
+        choice = None
+        free = None
+        if text.isdigit() and 1 <= int(text) <= len(q.get("choices") or []):
+            choice = q["choices"][int(text) - 1]["choice_id"]
+        else:
+            free = text
+        if choice is None and not free:
+            self.say("укажите номер варианта или текст")
+            return
+        self.client.answer_task(task, str(uuid.uuid4()), str(snap["revision"]), q["question_id"], choice_id=choice, text=free)
+        self.question = None
+        self.say("ответ отправлен")
+
+
+class _LineSink:
+    """Adapter so `fetch_run_outputs` can report into the REPL output."""
+
+    json_mode = False
+
+    def __init__(self, say: Callable[[str], None]) -> None:
+        self._say = say
+
+    def event(self, obj: Mapping[str, Any]) -> None:
+        if obj.get("type") == "item.completed" and (obj.get("item") or {}).get("type") == "file_change":
+            item = obj["item"]
+            self._say(f"файлы результата: {len(item.get('changes', []))}, статус={item.get('status')}")
+
+    def diag(self, text: str) -> None:
+        self._say(text)
+
+    def final(self, text: str) -> None:
+        pass
+
+
+def run_server_repl(cfg: Config, client: Any, *, input_fn: Callable[[str], str] = input,
+                    out_fn: Callable[[str], None] = print, approval_mode: str = "smart", key_resolver: Any = None,
+                    known_hosts_lines: Any = None, runner: Any = None, attach_task: str | None = None,
+                    poll: float | None = None) -> int:
+    """Server chat loop. EOF / Ctrl-C-Ctrl-C leave the server run untouched (exit 0)."""
+    import subprocess
+
+    poll = POLL_SECONDS if poll is None else poll
+    chat = ServerChat(cfg, client, out_fn, key_resolver=key_resolver, known_hosts_lines=known_hosts_lines,
+                      runner=runner or subprocess.run, approval_mode=approval_mode, poll=poll)
+    chat.say(f"harness chat (сервер, mode={approval_mode}) — введите задачу или /help.")
+    if attach_task:
+        chat.attach(attach_task)
+        chat.say(f"присоединён к задаче {attach_task}")
+    interrupts = 0
+    try:
+        while True:
+            try:
+                line = input_fn("harness> ").strip()
+                interrupts = 0
+                if not line:
+                    continue
+                if line.startswith("/"):
+                    done, code = chat.command(line)
+                    if done:
+                        return code
+                    continue
+                if chat._starting:
+                    chat.say("задача ещё запускается")
+                elif chat.busy() and chat.task_id:
+                    chat.say(chat.steer(chat.task_id, line))
+                else:
+                    chat.new_turn(line)
+            except EOFError:
+                chat.say("выход (серверная задача продолжается).")
+                return 0
+            except KeyboardInterrupt:
+                interrupts += 1
+                if interrupts >= 2:
+                    chat.say("\nпрервано (серверная задача продолжается).")
+                    return 0
+                chat.say("\nход прерван в клиенте (серверная задача продолжается); Ctrl-C ещё раз — выход. Отмена — только /cancel.")
+    finally:
+        chat.detach()

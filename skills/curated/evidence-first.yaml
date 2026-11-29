@@ -1,0 +1,14 @@
+slug: evidence-first
+title: Проверка фактами
+version: 1
+origin: curated
+pinned: true
+disabled: false
+tags: [проверка, тесты, evidence, отчёт]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  Перед выводом проверь утверждение фактической командой или чтением файла. Если проверка не удалась — честно напиши FAIL в отчёте.

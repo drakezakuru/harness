@@ -1,0 +1,179 @@
+{
+  "contract_version": "1.0.0",
+  "fixtures": [
+    {
+      "contract": "events.envelope.v1",
+      "note": "harness-задача зарегистрирована с тремя обязательными ссылками",
+      "data": {
+        "schema_version": "1.0.0",
+        "event_id": "77777777-7777-4777-8777-777777777777",
+        "sequence": "1",
+        "occurred_at": "2026-11-22T10:00:00.000000Z",
+        "correlation_id": "66666666-6666-4666-8666-666666666666",
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "event": {
+          "event_type": "task.created",
+          "role": "coder",
+          "execution": "harness",
+          "workspace_revision": "1"
+        }
+      }
+    },
+    {
+      "contract": "events.envelope.v1",
+      "note": "применение steer подтверждено отдельным событием",
+      "data": {
+        "schema_version": "1.0.0",
+        "event_id": "77777777-7777-4777-8777-777777777778",
+        "sequence": "2",
+        "occurred_at": "2026-11-22T10:00:01.000000Z",
+        "correlation_id": "66666666-6666-4666-8666-666666666666",
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "run_id": "22222222-2222-4222-8222-222222222222",
+        "event": {
+          "event_type": "steer.applied",
+          "override_id": "44444444-4444-4444-8444-444444444444",
+          "target_run_epoch": "3"
+        }
+      }
+    },
+    {
+      "contract": "events.envelope.v1",
+      "note": "метрики узла: observed_at обязателен, stale показывает давность",
+      "data": {
+        "schema_version": "1.0.0",
+        "event_id": "77777777-7777-4777-8777-777777777779",
+        "sequence": "3",
+        "occurred_at": "2026-11-22T10:00:02.000000Z",
+        "correlation_id": "66666666-6666-4666-8666-666666666666",
+        "event": {
+          "event_type": "node.metrics",
+          "node_id": "55555555-5555-4555-8555-555555555555",
+          "cpu_millicores": 2000,
+          "ram_bytes": 8589934592,
+          "disk_bytes": 4261412864,
+          "observed_at": "2026-11-22T10:00:00.000000Z"
+        }
+      }
+    },
+    {
+      "contract": "interfaces.task_create.v1.request",
+      "data": {
+        "schema_version": "1.0.0",
+        "command_id": "33333333-3333-4333-8333-333333333333",
+        "expected_revision": null,
+        "payload": {
+          "goal": "Исправить контракт API и прогнать тесты",
+          "role": "coder",
+          "important": false,
+          "input_artifact_ids": [],
+          "template_id": null,
+          "template_revision": null,
+          "execution": "harness",
+          "server_id": "55555555-5555-4555-8555-555555555555",
+          "chat_session_id": "99999999-9999-4999-8999-999999999999",
+          "workspace_revision": "rev-1"
+        }
+      }
+    },
+    {
+      "contract": "interfaces.task_steer.v1.request",
+      "data": {
+        "schema_version": "1.0.0",
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "text": "Проверь условие контракта после правки",
+        "kind": "steer",
+        "override_id": "44444444-4444-4444-8444-444444444444"
+      }
+    },
+    {
+      "contract": "interfaces.events_subscribe.v1.request",
+      "data": {
+        "schema_version": "1.0.0",
+        "task_id": "11111111-1111-4111-8111-111111111111",
+        "cursor": null,
+        "limit": 50,
+        "event_types": ["task.state_changed", "steer.applied"]
+      }
+    },
+    {
+      "contract": "interfaces.node_profile.v1.request",
+      "data": {
+        "schema_version": "1.0.0",
+        "node_id": "55555555-5555-4555-8555-555555555555"
+      }
+    },
+    {
+      "contract": "interfaces.node_profile.v1.response",
+      "data": {
+        "schema_version": "1.0.0",
+        "node_id": "55555555-5555-4555-8555-555555555555",
+        "ssh_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "cpu_millicores": 2000,
+        "ram_bytes": 8589934592,
+        "disk_bytes": 4261412864,
+        "observed_at": "2026-11-22T10:00:00.000000Z",
+        "stale": false,
+        "source": "observed"
+      }
+    },
+    {
+      "contract": "interfaces.worker_check.v1.request",
+      "data": {
+        "schema_version": "1.0.0",
+        "node_id": "55555555-5555-4555-8555-555555555555",
+        "payload": {
+          "preset": "pytest",
+          "workspace_revision": "rev-1",
+          "run_id": null,
+          "deadline_s": 120
+        }
+      }
+    },
+    {
+      "contract": "interfaces.worker_clean.v1.request",
+      "data": {
+        "schema_version": "1.0.0",
+        "node_id": "55555555-5555-4555-8555-555555555555",
+        "phase": "preview",
+        "payload": {
+          "keep": 3
+        }
+      }
+    },
+    {
+      "contract": "interfaces.task_create.v1.response",
+      "data": {
+        "schema_version": "1.0.0",
+        "command_id": "33333333-3333-4333-8333-333333333333",
+        "operation": "task.create",
+        "accepted": true,
+        "replayed": false
+      }
+    },
+    {
+      "contract": "events.page.v1",
+      "data": {
+        "schema_version": "1.0.0",
+        "events": [
+          {
+            "schema_version": "1.0.0",
+            "event_id": "77777777-7777-4777-8777-777777777777",
+            "sequence": "1",
+            "occurred_at": "2026-11-22T10:00:00.000000Z",
+            "correlation_id": "66666666-6666-4666-8666-666666666666",
+            "task_id": "11111111-1111-4111-8111-111111111111",
+            "event": {
+              "event_type": "task.created",
+              "role": "coder",
+              "execution": "harness",
+              "workspace_revision": "1"
+            }
+          }
+        ],
+        "next_cursor": null,
+        "has_more": false
+      }
+    }
+  ]
+}
