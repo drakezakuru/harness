@@ -23,6 +23,8 @@ export interface ProgressRow {
 
 export type SteerStatus = "idle" | "accepted" | "applied" | "rejected" | "unknown";
 export type CancelStatus = "idle" | "requested" | "confirmed";
+export type UiMode = "agent" | "ide";
+export type UiTheme = "dark" | "light";
 
 export interface WorkspaceValue {
   apis: Apis;
@@ -33,6 +35,10 @@ export interface WorkspaceValue {
   agent: string;
   taskId: string | null;
   draft: string;
+  uiMode: UiMode;
+  theme: UiTheme;
+  permissionMode: string;
+  swarmStatus: string;
   pendingCommandId: string | null;
   steerStatus: SteerStatus;
   cancelStatus: CancelStatus;
@@ -47,6 +53,9 @@ export interface WorkspaceValue {
   setAgent: (agent: string) => void;
   setTaskId: (taskId: string) => void;
   setDraft: (draft: string) => void;
+  setUiMode: (mode: UiMode) => void;
+  toggleTheme: () => void;
+  setPermissionMode: (mode: string) => void;
   chooseFolder: () => Promise<void>;
   forgetFolder: (folderId: string) => Promise<void>;
   preview: () => Promise<void>;
@@ -79,6 +88,9 @@ export function WorkspaceProvider({ desktop, children }: { desktop: DesktopApiLi
   const [agent, setAgent] = useState("root");
   const [taskId, setTaskId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [uiMode, setUiMode] = useState<UiMode>("agent");
+  const [theme, setTheme] = useState<UiTheme>("dark");
+  const [permissionMode, setPermissionMode] = useState("smart");
   const [pendingCommandId, setPendingCommandId] = useState<string | null>(null);
   const [steerStatus, setSteerStatus] = useState<SteerStatus>("idle");
   const [cancelStatus, setCancelStatus] = useState<CancelStatus>("idle");
@@ -224,9 +236,32 @@ export function WorkspaceProvider({ desktop, children }: { desktop: DesktopApiLi
     }
   }), [apis, taskId, withLoading]);
 
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+  }, []);
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.theme = theme;
+    }
+  }, [theme]);
+
+  const swarmStatus = useMemo(() => {
+    const narratorFrame = [...events]
+      .reverse()
+      .find((ev) => ev.kind === "frame" && (ev.frame.type === "swarm.view" || ev.frame.kind === "swarm_narrator"));
+    if (narratorFrame && narratorFrame.kind === "frame") {
+      return String(narratorFrame.frame.running_summary ?? narratorFrame.frame.headline ?? "активен");
+    }
+    const activeFlows = progress.filter((p) => p.state === "running").length;
+    return activeFlows > 0 ? `выполняется (${activeFlows})` : "ожидание";
+  }, [events, progress]);
+
   const value: WorkspaceValue = {
-    apis, info, folders, folderId, section, agent, taskId, draft, pendingCommandId, steerStatus, cancelStatus,
+    apis, info, folders, folderId, section, agent, taskId, draft, uiMode, theme, permissionMode, swarmStatus,
+    pendingCommandId, steerStatus, cancelStatus,
     events, progress, diff, stagingId, doctor, loading, error, setSection, setAgent, setTaskId, setDraft,
+    setUiMode, toggleTheme, setPermissionMode,
     chooseFolder, forgetFolder, preview, upload, download, refreshDiff, apply, doctorCheck, send, steer, cancelTask,
   };
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

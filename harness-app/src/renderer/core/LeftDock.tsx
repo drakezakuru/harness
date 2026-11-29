@@ -4,7 +4,7 @@ import { SECTIONS } from "../App";
 import { useWorkspace } from "../workspace";
 
 export default function LeftDock({ info }: { info: AppInfo | null }) {
-  const { folders, folderId, section, setSection, chooseFolder, forgetFolder, preview, upload, doctorCheck, doctor, loading, progress } = useWorkspace();
+  const { folders, folderId, section, setSection, chooseFolder, forgetFolder, preview, upload, doctorCheck, doctor, loading, progress, permissionMode } = useWorkspace();
   const active = progress.filter((row) => row.state === "running");
   return (
     <aside className="dock" aria-label="Workspace and server dock">
@@ -25,7 +25,7 @@ export default function LeftDock({ info }: { info: AppInfo | null }) {
         </div>
         {active.length > 0 && <small>синхронизация: {active.map((row) => row.step).join(", ")}</small>}
         {doctor && <small role="status">doctor: {doctor.ok ? "ok" : doctor.error?.message} · {doctor.frames.length} кадров</small>}
-        {info && <small>{info.profile === "configured" ? "SSH-профиль подключён" : "SSH-профиль не задан"} · {info.cli}</small>}
+        {info && <small>{info.profile === "configured" ? "SSH-профиль подключён" : "SSH-профиль не задан"} · {info.cli} · {permissionMode}</small>}
       </div>
       <nav className="sections" aria-label="Parity sections">
         {SECTIONS.map((group) => (

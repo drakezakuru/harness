@@ -7,7 +7,7 @@ const FILTERS = ["Все", "Инструмент", "Браузер", "Мысль
 type Filter = (typeof FILTERS)[number];
 
 export default function RightInspector() {
-  const { agent, setAgent, taskId, setTaskId, events, steer, steerStatus, cancelTask, cancelStatus, loading } = useWorkspace();
+  const { agent, setAgent, taskId, setTaskId, events, steer, steerStatus, cancelTask, cancelStatus, loading, swarmStatus } = useWorkspace();
   const [filter, setFilter] = useState<Filter>("Все");
   const [text, setText] = useState("");
   const [draftId, setDraftId] = useState(taskId ?? "");
@@ -25,6 +25,7 @@ export default function RightInspector() {
   return (
     <aside className="inspector" aria-label="Subagent and server inspector">
       <h2>Инспектор субагента</h2>
+      <p className="session-line">Рой: {swarmStatus}</p>
       {!taskId && <p className="muted">Задача не выбрана</p>}
       <label>
         Агент
@@ -41,7 +42,17 @@ export default function RightInspector() {
       </div>
       <ul className="stream" aria-label="поток действий">
         {visible.length === 0 && <li className="muted">{loading ? "Загрузка истории…" : "Нет кадров для этого фильтра"}</li>}
-        {visible.slice(-60).map((frame, i) => <li key={i}><code>{String(frame.type ?? frame.kind ?? "frame")}</code> {JSON.stringify(frame).slice(0, 120)}</li>)}
+        {visible.slice(-60).map((frame, i) => (
+          <li key={i}>
+            <details className="step-card">
+              <summary>
+                <code>{String(frame.type ?? frame.kind ?? "frame")}</code>
+                <span className="muted">{String(frame.agent ?? "root")}</span>
+              </summary>
+              <pre>{JSON.stringify(frame, null, 2).slice(0, 600)}</pre>
+            </details>
+          </li>
+        ))}
       </ul>
       <form className="steer-form" onSubmit={(e) => {
         e.preventDefault();

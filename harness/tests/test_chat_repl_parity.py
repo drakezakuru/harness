@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from harness.config import Config, SessionConfig, WorkspaceConfig
+from harness.loop import Deps
+from harness.patch import TurnCheckpointStore
+from harness.tui import LocalOfflineSwarmdeckClient
+from harness.tui.chat_repl import ChatReplState, WorkerProgressIndicator, _handle_slash
+
+
+def _make_state(tmp_path: Path) -> ChatReplState:
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True, exist_ok=True)
+    sess = tmp_path / "sessions"
+    sess.mkdir(parents=True, exist_ok=True)
+    cfg = Config(workspace=WorkspaceConfig(root=str(ws)), session=SessionConfig(dir=str(sess)))
+    return ChatReplState(cfg=cfg, deps=Deps(model=None), client=LocalOfflineSwarmdeckClient(cfg))  # type: ignore[arg-type]
+
+
+def test_chat_repl_slash_commands_parity(tmp_path: Path) -> None:
+    state = _make_state(tmp_path)
+    out: list[str] = []
+
+    # /model
+    _handle_slash(state, "/model gpt-5-mini", out.append)
+    assert state.model_override == "gpt-5-mini"
+    assert "gpt-5-mini" in out[-1]
+
+    # /mode
+    _handle_slash(state, "/mode ultra", out.append)
+    assert state.approval_mode == "ultra"
+
+    # /dict
+    _handle_slash(state, "/dict JEV=Joint Verification Gate", out.append)
+    assert state.dictionary["JEV"] == "Joint Verification Gate"
+    _handle_slash(state, "/dict JEV", out.append)
+    assert "Joint Verification Gate" in out[-1]
+
+    # /branch
+    state.history.append("msg-1")
+    _handle_slash(state, "/branch exp", out.append)
+    assert state.active_branch == "exp"
+    state.history.append("msg-2")
+    _handle_slash(state, "/branch switch main", out.append)
+    assert state.active_branch == "main"
+    assert state.history == ["msg-1"]
+
+    # /undo
+    f = Path(state.cfg.workspace.root) / "demo.txt"
+    f.write_text("v1", encoding="utf-8")
+    cp = TurnCheckpointStore(state.cfg.session.dir, state.cfg.workspace.root)
+    cp.save(1, ["demo.txt"])
+    f.write_text("v2", encoding="utf-8")
+    _handle_slash(state, "/undo", out.append)
+    assert f.read_text(encoding="utf-8") == "v1"
+    assert "откат выполнен" in out[-1]
+
+    # /status
+    _handle_slash(state, "/status", out.append)
+    assert "ветка: main" in out[-1]
+    assert "модель: gpt-5-mini" in out[-1]
+
+
+def test_worker_progress_indicator_non_blocking() -> None:
+    updates: list[str] = []
+    ind = WorkerProgressIndicator(updates.append, interval_s=0.02)
+    ind.start("тестирование")
+    ind.update(3, "сборка")
+    time.sleep(0.06)
+    ind.stop()
+    assert updates
+    assert any("шаг 3: сборка" in u for u in updates)

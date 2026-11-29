@@ -115,6 +115,54 @@ def export_session_markdown(base_dir: Path, session_id: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+class WorkerProgressIndicator:
+    """Неблокирующий индикатор прогресса фонового воркера для CLI/TUI."""
+
+    _FRAMES = ("|", "/", "-", "\\")
+
+    def __init__(self, out_fn: Callable[[str], None] | None = None, *, interval_s: float = 0.2) -> None:
+        self._out = out_fn
+        self._interval = interval_s
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._step = 0
+        self._label = "idle"
+        self._tick = 0
+
+    def start(self, label: str = "выполнение") -> None:
+        with self._lock:
+            self._label = label
+            self._stop.clear()
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+
+    def update(self, step: int, label: str) -> None:
+        with self._lock:
+            self._step = step
+            self._label = label
+
+    def snapshot(self) -> str:
+        with self._lock:
+            glyph = self._FRAMES[self._tick % len(self._FRAMES)]
+            return f"[{glyph}] шаг {self._step}: {self._label}"
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            with self._lock:
+                self._tick += 1
+            if self._out is not None:
+                self._out(self.snapshot())
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+
 @dataclass
 class ChatReplState:
     cfg: Config
@@ -131,6 +179,11 @@ class ChatReplState:
     last_intake: IntakeSkill | None = None
     # One confirmation callback for the whole REPL: a resumed turn asks exactly like a new turn.
     confirm: Callable[[str, str], bool] | None = None
+    model_override: str | None = None
+    active_branch: str = "main"
+    branches: dict[str, list[str]] = field(default_factory=lambda: {"main": []})
+    dictionary: dict[str, str] = field(default_factory=dict)
+    worker_status: str = "idle"
 
     def account_report(self, report: Report) -> None:
         """Replace a session's cumulative contribution, including partial reports."""
@@ -290,7 +343,11 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /resume <session_id>       — возобновить прерванную сессию с чекпоинта\n"
             "  /clear                     — сбросить активный контекст в REPL\n"
             "  /new                       — начать новую сессию\n"
-            "  /model                     — показать модель\n"
+            "  /model [имя]               — показать или переключить модель сессии\n"
+            "  /skills [поиск|list]       — список установленных скиллов или поиск в маркетплейсе\n"
+            "  /branch [имя|switch <имя>] — ветки чата (создать, переключить, список)\n"
+            "  /undo [checkpoint_id]      — откатить файлы к последнему чекпоинту\n"
+            "  /dict [термин=описание]    — словарь терминов проекта\n"
             "  /diff [staging_id]         — сводка локального diff скачанного staging\n"
             "  /compact                   — недоступно (контекст сжимает цикл)\n"
             "  /quit, /exit               — выход из чата"
@@ -304,7 +361,86 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/model":
-        out_fn(f"модель: {state.cfg.model.model} (задаётся в [model] конфигурации; смена из чата не поддерживается)")
+        if args:
+            state.model_override = args[0]
+            out_fn(f"модель сессии переключена на: {state.model_override}")
+        else:
+            cur = state.model_override or state.cfg.model.model
+            out_fn(f"модель: {cur} (используйте /model <имя> для смены)")
+        return False, 0
+
+    if cmd == "/skills":
+        from harness.skills_marketplace import list_installed_skills, search_marketplace
+
+        if not args or args[0] == "list":
+            installed = list_installed_skills()
+            if not installed:
+                out_fn("установленных скиллов нет. Используйте /skills <запрос> для поиска.")
+            else:
+                out_fn("установленные скиллы: " + ", ".join(str(s.get("name", "?")) for s in installed))
+            return False, 0
+        query = " ".join(args)
+        try:
+            found = search_marketplace(query, limit=5)
+            if not found:
+                out_fn(f"по запросу {query!r} скиллы не найдены.")
+            else:
+                out_fn("\n".join(f"- {s.name}: {s.description}" for s in found))
+        except Exception as exc:  # noqa: BLE001
+            out_fn(f"ошибка поиска скиллов: {redact(str(exc))}")
+        return False, 0
+
+    if cmd == "/branch":
+        state.branches[state.active_branch] = list(state.history)
+        if not args or args[0] == "list":
+            names = ", ".join(f"*{b}" if b == state.active_branch else b for b in state.branches)
+            out_fn(f"ветки чата: {names}")
+            return False, 0
+        if args[0] == "switch" and len(args) >= 2:
+            target = args[1]
+            if target not in state.branches:
+                out_fn(f"ветка {target!r} не найдена.")
+                return False, 0
+            state.active_branch = target
+            state.history = list(state.branches[target])
+            out_fn(f"переключено на ветку {target} (сообщений: {len(state.history)})")
+            return False, 0
+        target = args[0]
+        if target not in state.branches:
+            state.branches[target] = list(state.history)
+        state.active_branch = target
+        state.history = list(state.branches[target])
+        out_fn(f"активная ветка: {target} (сообщений: {len(state.history)})")
+        return False, 0
+
+    if cmd == "/undo":
+        from harness.patch import TurnCheckpointStore
+
+        try:
+            store = TurnCheckpointStore(Path(state.cfg.session.dir), Path(state.cfg.workspace.root))
+            restored = store.undo(args[0] if args else None)
+            out_fn(f"откат выполнен ({len(restored)} файл(ов)): {', '.join(restored)}")
+        except Exception as exc:  # noqa: BLE001
+            out_fn(f"undo недоступен: {redact(str(exc))}")
+        return False, 0
+
+    if cmd == "/dict":
+        if not args:
+            if not state.dictionary:
+                out_fn("словарь проекта пуст. Добавьте: /dict термин=определение")
+            else:
+                out_fn("\n".join(f"- {k}: {v}" for k, v in sorted(state.dictionary.items())))
+            return False, 0
+        raw = " ".join(args)
+        if "=" in raw:
+            term, desc = raw.split("=", 1)
+            term, desc = term.strip(), desc.strip()
+            if term:
+                state.dictionary[term] = desc
+                out_fn(f"словарь обновлён: {term} = {desc}")
+                return False, 0
+        val = state.dictionary.get(raw.strip())
+        out_fn(f"{raw.strip()}: {val}" if val else f"термин {raw.strip()!r} не найден в словаре")
         return False, 0
 
     if cmd == "/compact":
@@ -335,9 +471,11 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
 
     if cmd == "/status":
         srv = state.cfg.server.server_id if state.cfg.server else "local"
+        model_name = state.model_override or state.cfg.model.model
         out_fn(
-            f"сессия: {state.active_session_id or 'нет'} | модель: {state.cfg.model.model} | "
-            f"режим: {state.approval_mode} | сервер: {srv} | "
+            f"сессия: {state.active_session_id or 'нет'} | модель: {model_name} | "
+            f"режим: {state.approval_mode} | ветка: {state.active_branch} | "
+            f"воркер: {state.worker_status} | сервер: {srv} | "
             f"шагов: {state.last_steps} | расход: {state.last_usd:.4f} USD"
         )
         return False, 0

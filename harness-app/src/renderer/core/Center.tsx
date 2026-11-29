@@ -1,8 +1,8 @@
-// Center pane: the section screen plus the two workspace flows the owner drives explicitly —
-// Preview→Upload (with progress) and Download→Diff. The diff tab uses the same guarded renderer for both directions.
+// Center pane: Agent | IDE switcher, theme & permission badges, interactive reply cards, and workspace flows.
 import { useState } from "react";
 import { useWorkspace } from "../workspace";
 import { DiffViewer } from "../components/DiffViewer";
+import { InteractiveReplyCard, type InteractiveCardData } from "../components/InteractiveReplyCard";
 import { CatalogScreen, ChatScreen, FinanceScreen, FindingsScreen, PlanScreen, ServersScreen, TasksScreen } from "../screens";
 
 function screenFor(section: string) {
@@ -20,20 +20,56 @@ function screenFor(section: string) {
 }
 
 export default function Center() {
-  const { section, preview, upload, download, loading, error, diff, progress, info } = useWorkspace();
+  const {
+    section, preview, upload, download, loading, error, diff, progress, info,
+    uiMode, setUiMode, theme, toggleTheme, permissionMode, swarmStatus, events, send,
+  } = useWorkspace();
   const [tab, setTab] = useState<"screen" | "diff">("screen");
   const [stagingId, setStagingId] = useState("");
   const [runId, setRunId] = useState("");
   const active = progress.filter((row) => row.state === "running");
 
+  const interactiveCards: InteractiveCardData[] = events
+    .filter((ev) => ev.kind === "frame" && ev.frame.kind === "interactive_card")
+    .map((ev) => (ev.kind === "frame" ? (ev.frame as unknown as InteractiveCardData) : null))
+    .filter((c): c is InteractiveCardData => Boolean(c));
+
+  const showDiff = tab === "diff";
+
   return (
     <main className="center" aria-label="Chat, plan and diff inspector">
       <header className="workspace-head">
-        <div><h1>{section}</h1><span className="badge">{info?.profile === "configured" ? "workspace готов" : "SSH профиль не задан"}</span></div>
-        <nav className="tabs" aria-label="центр">
-          <button type="button" aria-current={tab === "screen" ? "true" : undefined} onClick={() => setTab("screen")}>Экран</button>
-          <button type="button" aria-current={tab === "diff" ? "true" : undefined} onClick={() => setTab("diff")}>Diff {diff.length ? `(${diff.length})` : ""}</button>
-        </nav>
+        <div className="head-title">
+          <h1>{section}</h1>
+          <span className="badge">{info?.profile === "configured" ? "workspace готов" : "SSH профиль не задан"}</span>
+          <span className="badge" aria-label="режим разрешений">режим: {permissionMode}</span>
+          <span className="badge ok" aria-label="статус роя">рой: {swarmStatus}</span>
+        </div>
+        <div className="head-controls">
+          <div className="mode-switch" role="group" aria-label="Режим интерфейса">
+            <button
+              type="button"
+              aria-pressed={uiMode === "agent"}
+              onClick={() => { setUiMode("agent"); setTab("screen"); }}
+            >
+              Agent
+            </button>
+            <button
+              type="button"
+              aria-pressed={uiMode === "ide"}
+              onClick={() => { setUiMode("ide"); }}
+            >
+              IDE
+            </button>
+          </div>
+          <button type="button" onClick={toggleTheme} aria-label="Переключить тему">
+            {theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+          </button>
+          <nav className="tabs" aria-label="центр">
+            <button type="button" aria-current={tab === "screen" ? "true" : undefined} onClick={() => setTab("screen")}>Экран</button>
+            <button type="button" aria-current={tab === "diff" ? "true" : undefined} onClick={() => setTab("diff")}>Diff {diff.length ? `(${diff.length})` : ""}</button>
+          </nav>
+        </div>
       </header>
       <div className="workspace-flows">
         <button type="button" disabled={loading} onClick={() => void preview()}>Preview</button>
@@ -49,7 +85,19 @@ export default function Center() {
       </div>
       {active.map((row) => <div className="progress" key={`${row.flowId}-${row.step}`}>{row.flow}: {row.step} …</div>)}
       {error && <p className="error" role="alert">{error}</p>}
-      {tab === "diff" ? <DiffViewer title="Diff инспектор" /> : screenFor(section)}
+      {uiMode === "agent" && !showDiff && interactiveCards.map((card, idx) => (
+        <InteractiveReplyCard
+          key={`${card.title}-${idx}`}
+          card={card}
+          onAction={(payload) => { void send(payload); }}
+        />
+      ))}
+      {showDiff ? <DiffViewer title="Diff инспектор" /> : (
+        <>
+          {uiMode === "ide" && diff.length > 0 && <DiffViewer title="Изменения в workspace" />}
+          {screenFor(section)}
+        </>
+      )}
     </main>
   );
 }
