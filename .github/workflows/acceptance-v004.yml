@@ -130,7 +130,8 @@ jobs:
           sed "s|/usr/bin/sqwidix-desktop|$SQWIDIX_E2E_TAURI_APP|" packaging/sqwidix-tauri.apparmor > "$profile"
           sudo apparmor_parser -r "$profile"
           trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
-          pnpm test:e2e:tauri
+          # Keep native session shutdown isolated from the Actions worker.
+          setsid --wait pnpm test:e2e:tauri
       - name: Test Electron with Chromium sandbox enabled
         working-directory: harness-app
         run: |

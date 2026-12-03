@@ -398,11 +398,13 @@ async function main() {
     await web.content(ownerQuestion, "Is the fixture ready to resume?");
     const pausedPid = await activeSidecar(native.pid);
     const checkpoint = checkpointPath(sessions, paused);
+    console.log("Native Tauri: closing the window with a pending sidecar question");
     await native.closeFromWindowManager();
     await waitFor("the paused cycle's sidecar to exit without leaking a process", () => processExited(pausedPid));
     const closed = artifact(await readFile(checkpoint, "utf8"));
     assert.ok(closed.clean_close === true && closed.finished === false, "Window close must persist a clean, unfinished checkpoint");
     await disk(join(pauseWorkspace, file), initial, "after graceful close");
+    console.log("Native Tauri: paused sidecar exited and persisted a clean checkpoint");
     await web.close().catch(() => {}); // The application, not Delete Session, already closed the window.
     web = undefined;
 
