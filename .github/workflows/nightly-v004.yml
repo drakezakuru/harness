@@ -44,7 +44,9 @@ jobs:
           printf '[model]\nbase_url = "https://api.zakapi.tech/v1"\nmodel = "mango367/deepseek-v4.1-flash-1017"\nkey_file = "%s"\n' "$profile_dir/provider.key" > "$profile_dir/profile.toml"
           SQWIDIX_LIVE_CONFIG="$profile_dir/profile.toml" bash scripts/run-live-acceptance.sh | tee "$RUNNER_TEMP/sqwidix-live-evidence.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        name: Attach live evidence already recorded in the workflow log
         if: always()
+        continue-on-error: true
         with:
           name: sqwidix-live-evidence
           if-no-files-found: error
@@ -70,7 +72,9 @@ jobs:
           python3 -m pytest -q harness/tests/test_roles_eval_benchmark.py::test_http_502_becomes_model_error_without_an_implicit_retry | tee "$evidence"
           printf '%s\n' 'http=502 stop_reason=model_error partial=true requests=1' | tee -a "$evidence"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        name: Attach HTTP 502 evidence already recorded in the workflow log
         if: always()
+        continue-on-error: true
         with:
           name: sqwidix-http-502-evidence
           if-no-files-found: warn

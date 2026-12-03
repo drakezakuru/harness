@@ -52,6 +52,14 @@ jobs:
       - name: Core regression and self-install
         working-directory: harness
         run: |
+          # Trusted stdio MCP verifies every executable path component. Keep the
+          # interpreter and fixtures out of the runner's shared tool cache.
+          python_prefix=$(python3 -I -c 'import sys; print(sys.base_prefix)')
+          private_python=$(mktemp -d "$HOME/.sqwidix-python.XXXXXX")
+          cp -a "$python_prefix/." "$private_python/"
+          chmod -R go-w "$private_python"
+          export TMPDIR=$(mktemp -d "$HOME/.sqwidix-pytest.XXXXXX")
+          export PATH="$private_python/bin:$PATH"
           python3 -m pip install -e '.[dev]'
           python3 -m pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q --tb=short -rs
           python3 -m pytest tests/test_self_install*.py tests/test_rust_profile_supervisor.py -q --junitxml=scope.xml
@@ -118,11 +126,18 @@ jobs:
         working-directory: harness-app
         env:
           SQWIDIX_E2E_TAURI_APP: ${{ github.workspace }}/harness-app/src-tauri/target/debug/sqwidix-desktop
-        run: pnpm test:e2e:tauri
+        run: |
+          profile=$(mktemp)
+          sed "s|/usr/bin/sqwidix-desktop|$SQWIDIX_E2E_TAURI_APP|" packaging/sqwidix-tauri.apparmor > "$profile"
+          sudo apparmor_parser -r "$profile"
+          trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
+          pnpm test:e2e:tauri
       - name: Test Electron with Chromium sandbox enabled
         working-directory: harness-app
         run: |
+          node node_modules/electron/install.js
           binary=$(realpath node_modules/electron/dist/electron)
+          test -x "$binary"
           profile=$(mktemp)
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile sqwidix-electron-ci "%s" flags=(unconfined) {\n  userns,\n}\n' "$binary" > "$profile"
           sudo apparmor_parser -r "$profile"
@@ -134,6 +149,8 @@ jobs:
           (find dist/renderer -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum src-tauri/target/debug/sqwidix-desktop) > dist/SHA256SUMS
           sha256sum --check dist/SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        name: Attach native files verified by the preceding step
+        continue-on-error: true
         with:
           name: sqwidix-native-acceptance
           if-no-files-found: error
