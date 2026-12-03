@@ -52,13 +52,12 @@ jobs:
       - name: Core regression and self-install
         working-directory: harness
         run: |
-          # Trusted stdio MCP verifies every executable path component. Keep the
-          # interpreter and fixtures out of the runner's shared tool cache.
+          # Trusted stdio MCP verifies every executable path component. Copy the
+          # interpreter out of the runner's shared tool cache.
           python_prefix=$(python3 -I -c 'import sys; print(sys.base_prefix)')
-          private_python=$(mktemp -d "$HOME/.sqwidix-python.XXXXXX")
+          private_python=$(mktemp -d /tmp/sqwidix-python.XXXXXX)
           cp -a "$python_prefix/." "$private_python/"
           chmod -R go-w "$private_python"
-          export TMPDIR=$(mktemp -d "$HOME/.sqwidix-pytest.XXXXXX")
           export PATH="$private_python/bin:$PATH"
           python3 -m pip install -e '.[dev]'
           python3 -m pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q --tb=short -rs
