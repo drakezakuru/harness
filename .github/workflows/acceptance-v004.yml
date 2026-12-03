@@ -141,8 +141,12 @@ jobs:
           sed "s|/usr/bin/sqwidix-desktop|$SQWIDIX_E2E_TAURI_APP|" packaging/sqwidix-tauri.apparmor > "$profile"
           sudo apparmor_parser -r "$profile"
           trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
-          # Trace only process-group setup and termination while diagnosing runner shutdown.
-          setsid --wait strace -f -qq -e trace=kill,setpgid,setsid,pidfd_send_signal -e signal=HUP,TERM,INT pnpm test:e2e:tauri
+          # A dedicated PID namespace keeps native process cleanup away from the runner.
+          # The test and WebKit sandbox run as the original, unprivileged runner user.
+          sudo unshare --fork --pid --mount-proc --kill-child=SIGKILL -- \
+            setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env HOME="$HOME" PATH="$PATH" SQWIDIX_CLI="$SQWIDIX_CLI" SQWIDIX_E2E_TAURI_APP="$SQWIDIX_E2E_TAURI_APP" \
+            strace -f -qq --string-limit=0 -e trace=execve,kill -e signal=TERM pnpm test:e2e:tauri
       - name: Hash native binary and renderer assets
         working-directory: harness-app
         run: |
