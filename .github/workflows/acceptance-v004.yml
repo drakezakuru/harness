@@ -106,7 +106,7 @@ jobs:
       - name: Install WebKitGTK, native driver dependencies and Rust
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev webkit2gtk-driver libxdo-dev libayatana-appindicator3-dev librsvg2-dev libnss3 xauth xvfb openbox xdotool dbus-x11 at-spi2-core python3-pyatspi apparmor-utils strace
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev webkit2gtk-driver libxdo-dev libayatana-appindicator3-dev librsvg2-dev libnss3 xauth xvfb openbox xdotool dbus-x11 at-spi2-core python3-pyatspi apparmor-utils
           rustup toolchain install 1.93.1 --profile minimal
           cargo +1.93.1 install --locked tauri-driver --version 2.0.5
           python3 -m venv "$RUNNER_TEMP/sqwidix-engine-tests"
@@ -146,7 +146,7 @@ jobs:
           sudo unshare --fork --pid --mount-proc --kill-child=SIGKILL -- \
             setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
             env HOME="$HOME" PATH="$PATH" SQWIDIX_CLI="$SQWIDIX_CLI" SQWIDIX_E2E_TAURI_APP="$SQWIDIX_E2E_TAURI_APP" \
-            strace -f -qq --string-limit=0 -e trace=execve,kill -e signal=TERM pnpm test:e2e:tauri
+            pnpm test:e2e:tauri
       - name: Hash native binary and renderer assets
         working-directory: harness-app
         run: |
