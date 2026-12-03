@@ -1,0 +1,509 @@
+import { _electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { BridgeEvent, HarnessDesktopApi } from "../src/shared/ipc";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const appDir = resolve(here, "..");
+const require = createRequire(import.meta.url);
+const fromTest = createRequire(require.resolve("@playwright/test/package.json"));
+const fromPlaywright = createRequire(fromTest.resolve("playwright/package.json"));
+// Playwright 1.65's explicit executablePath branch does not preload its own
+// Electron bootstrap. Resolve the installed, pinned loader across pnpm links.
+const loader = join(dirname(fromPlaywright.resolve("playwright-core/package.json")), "lib", "server", "electron", "loader.js");
+const file = "message.txt";
+const initial = "original fixture wording\n";
+const updated = "approved fixture wording\n";
+const interim = "interim fixture wording\n";
+const firstWrite = "first approved fixture wording\n";
+const revision = "Revise the plan to change only the first line of message.txt.";
+const answer = "Use the approved fixture wording.";
+const editGoal = `Change only ${file} to contain exactly one line: approved fixture wording. Do not run commands, access the network, or change any other file. For the plan, list only ${file}.`;
+const pauseGoal = "Ask the owner to confirm the fixture wording before continuing this read-only review.";
+
+type Profile = { baseUrl: string; model: string; keyFile?: string; paste?: string };
+type Frame = Record<string, unknown>;
+type Reply = { action: string; params: Frame; expects?: string };
+type NativeSession = { app: ElectronApplication; page: Page; userData: string; events: () => Promise<Frame[]> };
+
+declare global {
+  interface Window { __sqwidixObservedCycleEvents?: Frame[] }
+}
+
+const finish = (summary: string, files?: string[]): Reply => ({
+  action: "finish", params: { summary, ...(files ? { report: { files_planned: files, risks: [] } } : {}) },
+});
+const question = (text: string): Reply => ({ action: "ask_user", params: { text } });
+
+async function localModel() {
+  const fakeKey = `fixture-model-${randomUUID()}`;
+  const model = "native-fixture-model";
+  const replies: Reply[] = [
+    { ...finish("Fixture initial plan", [file]), expects: "Read-only planning phase" },
+    { ...finish("Fixture revised plan", [file]), expects: revision },
+    { ...question("Which fixture wording should be used?"), expects: "Owner-approved plan" },
+    { action: "write", params: { path: file, content: firstWrite }, expects: answer },
+    { action: "write", params: { path: file, content: interim } },
+    { action: "write", params: { path: file, content: updated } },
+    finish("Fixture edit completed"),
+  ];
+  const calls: string[] = [];
+  const problems: string[] = [];
+  let foundModels = 0;
+  const send = (res: ServerResponse, code: number, body: object) => {
+    res.writeHead(code, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+  const server = createServer((req, res) => {
+    void handle(req, res).catch(() => {
+      problems.push("Malformed mock provider request");
+      if (!res.headersSent) send(res, 400, {});
+    });
+  });
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    if (req.headers.authorization !== `Bearer ${fakeKey}`) {
+      problems.push("Model request missing fixture authorization");
+      send(res, 401, {});
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      foundModels++;
+      send(res, 200, { object: "list", data: [{ id: model, object: "model" }] });
+      return;
+    }
+    if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
+      problems.push("Unexpected mock provider route");
+      send(res, 404, {});
+      return;
+    }
+    let body = "";
+    for await (const chunk of req) {
+      body += String(chunk);
+      if (body.length > 1_000_000) throw new Error("Request too large");
+    }
+    const data = JSON.parse(body) as { model?: string; messages?: { content?: string }[] };
+    const next = replies.shift();
+    if (data.model !== model || !next || !Array.isArray(data.messages) ||
+        (next.expects && !data.messages.some(message => message.content?.includes(next.expects!)))) {
+      problems.push("Unexpected model, call count, or phase input");
+      send(res, 400, {});
+      return;
+    }
+    calls.push(next.action);
+    send(res, 200, {
+      choices: [{ message: { content: JSON.stringify({ action: next.action, params: next.params }) } }],
+      usage: { prompt_tokens: 23, completion_tokens: 11, total_tokens: 34 },
+    });
+  }
+  await new Promise<void>((ok, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", ok);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing mock provider address");
+  return {
+    profile: { baseUrl: `http://127.0.0.1:${address.port}/v1`, model, paste: fakeKey },
+    fakeKey, calls, problems, replies, hasProbe: () => foundModels > 0,
+    close: () => new Promise<void>((ok, reject) => {
+      server.close(err => err ? reject(err) : ok());
+      server.closeAllConnections();
+    }),
+  };
+}
+
+async function launch(root: string, workspace: string, profile: Profile, extraWorkspace?: string): Promise<NativeSession> {
+  const env: Record<string, string> = {};
+  for (const name of ["PATH", "DISPLAY", "XAUTHORITY", "LANG", "LC_ALL", "USER", "LOGNAME", "SYSTEMROOT", "WINDIR"]) {
+    const value = process.env[name];
+    if (value) env[name] = value;
+  }
+  for (const [name, leaf] of Object.entries({
+    HOME: "home", USERPROFILE: "home", XDG_CONFIG_HOME: "config", XDG_CACHE_HOME: "cache",
+    XDG_DATA_HOME: "data", XDG_STATE_HOME: "state", XDG_RUNTIME_DIR: "run", TMPDIR: "tmp",
+  })) {
+    env[name] = join(root, leaf);
+    await mkdir(env[name]!, { recursive: true, mode: 0o700 });
+  }
+  const cli = process.env.SQWIDIX_CLI ?? process.env.HARNESS_CLI ?? resolve(appDir, "../harness/.venv/bin/sqwidix");
+  if (!isAbsolute(cli)) throw new Error("HARNESS_CLI must be an absolute path to the installed checkout CLI");
+  await access(cli, constants.X_OK);
+  env.HARNESS_CLI = cli;
+  env.HARNESS_OWNER_API_BASE = "https://127.0.0.1:1";
+  const entry = join(appDir, "dist", "main", "index.cjs");
+  await access(entry).catch(() => { throw new Error("Build the app with pnpm run build before the native E2E"); });
+  const executablePath = process.env.SQWIDIX_E2E_ELECTRON ?? process.env.HARNESS_E2E_ELECTRON ?? require("electron") as string;
+  if (!isAbsolute(executablePath)) throw new Error("SQWIDIX_E2E_ELECTRON must be an absolute Electron binary path");
+  const app = await _electron.launch({
+    executablePath, args: ["-r", loader, "--disable-background-networking", "--disable-setuid-sandbox", entry], cwd: appDir, env,
+    chromiumSandbox: true, timeout: 20_000,
+  });
+  try {
+    const userData = await app.evaluate(({ app: main }) => main.getPath("userData"));
+    const local = relative(root, userData);
+    if (local === ".." || local.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) || isAbsolute(local)) {
+      throw new Error("Electron user data escaped the temporary test root");
+    }
+    // Only replace the test's native selections/consent; keep the renderer, preload and bridge real.
+    await app.evaluate(({ dialog }, paths) => {
+      const folders = [paths.workspace, paths.extraWorkspace].filter((path): path is string => Boolean(path));
+      dialog.showOpenDialog = (async (...args: unknown[]) => {
+        const opts = args.at(-1) as { properties?: string[] };
+        const selected = opts?.properties?.includes("openDirectory") ? folders.shift()
+          : opts?.properties?.includes("openFile") ? paths.keyFile : undefined;
+        return selected ? { canceled: false, filePaths: [selected] } : { canceled: true, filePaths: [] };
+      }) as typeof dialog.showOpenDialog;
+      dialog.showMessageBox = (async (...args: unknown[]) => {
+        const opts = args.at(-1) as { type?: string; buttons?: string[]; cancelId?: number };
+        const accepted = opts?.type === "question" ? opts.buttons?.findIndex(label => /^(allow once|allow|confirm|continue|save|test)$/i.test(label)) : undefined;
+        return { response: accepted !== undefined && accepted >= 0 ? accepted : opts?.cancelId ?? 0, checkboxChecked: false };
+      }) as typeof dialog.showMessageBox;
+    }, { workspace, extraWorkspace, keyFile: profile.keyFile });
+    const page = await app.firstWindow({ timeout: 15_000 });
+    await page.waitForLoadState("domcontentloaded", { timeout: 8_000 });
+    page.setDefaultTimeout(8_000);
+    // The stock preload only exposes this bridge after verifying process.sandboxed.
+    // Its isolated-world marker and Node globals must stay out of the page world.
+    await expect.poll(() => page.evaluate(() => {
+      const bridge = (window as Window & { harnessDesktop?: HarnessDesktopApi }).harnessDesktop;
+      return {
+        fileRenderer: location.protocol === "file:",
+        sandboxedBridge: typeof bridge?.rpc === "function" && typeof bridge?.onEvent === "function",
+        preloadIsolated: !Reflect.has(window, "__sqwidixSandboxed"),
+        nodeGlobalsHidden: !Reflect.has(window, "require") && !Reflect.has(window, "process"),
+      };
+    })).toEqual({ fileRenderer: true, sandboxedBridge: true, preloadIsolated: true, nodeGlobalsHidden: true });
+    await page.evaluate(() => {
+      const bridge = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      const recorded: Frame[] = [];
+      window.__sqwidixObservedCycleEvents = recorded;
+      bridge.onEvent((event: BridgeEvent) => {
+        if (event.kind === "cycle") recorded.push(event.envelope);
+        if (event.kind === "shutdown") recorded.push({ event: "app.shutdown" });
+      });
+    });
+    return { app, page, userData, events: () => page.evaluate(() => window.__sqwidixObservedCycleEvents ?? []) };
+  } catch (error) {
+    await app.close();
+    throw error;
+  }
+}
+
+const status = (page: Page) => page.getByRole("region", { name: "Cycle status" });
+const preEdit = (page: Page) => page.getByRole("region", { name: "Pre-edit plan review" });
+const ownerQuestion = (page: Page) => page.getByRole("region", { name: "Owner question" });
+const permission = (page: Page) => page.getByRole("region", { name: "Permission request" });
+
+async function chooseWorkspace(page: Page, workspace: string) {
+  const projects = page.getByRole("region", { name: "Projects", exact: true });
+  await projects.getByRole("button", { name: "Choose folder", exact: true }).click();
+  await expect(projects.getByRole("button", { name: basename(workspace), exact: true })).toHaveAttribute("aria-pressed", "true");
+}
+
+async function configure(page: Page, workspace: string, profile: Profile) {
+  await chooseWorkspace(page, workspace);
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Model", exact: true }).click();
+  await settings.getByLabel("Base URL", { exact: true }).fill(profile.baseUrl);
+  await settings.getByLabel("Model ID", { exact: true }).fill(profile.model);
+  if (profile.paste) await settings.getByLabel("Paste API key", { exact: true }).fill(profile.paste);
+  else await settings.getByRole("button", { name: "Choose key file", exact: true }).click();
+  await settings.getByRole("button", { name: "Test model", exact: true }).click();
+  await expect(settings.getByText(/^Provider connection passed \(HTTP 200\)/)).toBeVisible();
+  await settings.getByRole("button", { name: "Save model", exact: true }).click();
+  await expect(settings.getByText("Model profile saved.")).toBeVisible();
+  await settings.getByRole("tab", { name: "General", exact: true }).click();
+  await settings.getByRole("checkbox", { name: "Use real cycles" }).check();
+  await settings.getByRole("button", { name: "Close settings" }).click();
+}
+
+async function start(page: Page, goal: string, plan: boolean, mode: "ask" | "read_only" = "ask", tokenLimit = "10000", minutes = "1") {
+  await page.getByRole("button", { name: "Cycle", exact: true }).click();
+  const card = page.getByRole("region", { name: "Cycle launch configuration" });
+  await card.getByLabel("Goal", { exact: true }).fill(goal);
+  await card.getByRole("combobox", { name: "Cycle permission mode", exact: true }).selectOption(mode);
+  // The wrapped label also contains option text in Playwright's label matcher.
+  const network = card.getByRole("combobox", { name: /^Network policy\b/ });
+  await network.selectOption("denied");
+  await expect(network).toHaveValue("denied");
+  await card.getByLabel("Minutes (1..1440)", { exact: true }).fill(minutes);
+  await card.getByLabel("Token limit (optional)", { exact: true }).fill(tokenLimit);
+  await card.getByRole("checkbox", { name: "Plan before edit (read-only first)" }).setChecked(plan);
+  await card.getByRole("button", { name: "Start", exact: true }).click();
+}
+
+async function observed(session: NativeSession, name: string, match: (e: Frame) => boolean = () => true, timeout = 12_000) {
+  let found: Frame | undefined;
+  await expect.poll(async () => {
+    found = (await session.events()).find(e => e.event === name && match(e));
+    return found !== undefined;
+  }, { timeout, message: `Expected ${name} from native preload` }).toBe(true);
+  return found!;
+}
+
+async function closePausedCycle(session: NativeSession, questionEvent: Frame) {
+  expect(typeof questionEvent.session === "string" && questionEvent.session.length > 0).toBe(true);
+  const checkpoint = join(session.userData, "sessions", String(questionEvent.session), "checkpoint.json");
+  const child = session.app.process();
+  await session.app.close();
+  expect(child.exitCode).toBe(0);
+  if (process.platform !== "win32") expect((await stat(dirname(checkpoint))).mode & 0o022).toBe(0);
+  const closed = parseArtifact(await readFile(checkpoint, "utf8"));
+  expect(closed.clean_close === true && closed.finished === false).toBe(true);
+}
+
+async function resumePausedCycle(session: NativeSession, workspace: string, paused: Frame, timeout = 12_000) {
+  const page = session.page;
+  await page.getByRole("button", { name: basename(workspace), exact: true }).click();
+  await status(page).getByRole("button", { name: "Resume", exact: true }).click();
+  await page.getByRole("button", { name: "Resume from checkpoint", exact: true }).click();
+  await observed(session, "cycle.resumed", e => e.cycle === paused.cycle);
+  const result = await observed(session, "finished", e => e.cycle === paused.cycle, timeout);
+  expect(result.partial === false && result.stop_reason === "finish").toBe(true);
+}
+
+async function textFiles(dir: string, suffix: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  return (await Promise.all(entries.map(entry => {
+    const path = join(dir, entry.name);
+    return entry.isDirectory() ? textFiles(path, suffix) : entry.isFile() && entry.name.endsWith(suffix) ? [path] : [];
+  }))).flat();
+}
+
+function parseArtifact(content: string): Frame {
+  try {
+    const value = JSON.parse(content) as unknown;
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) return value as Frame;
+  } catch { /* Do not include model-controlled artifact text in exceptions. */ }
+  throw new Error("Expected a JSON object from the native artifact");
+}
+
+async function verifyArtifacts(session: NativeSession, target: string, cycle: unknown, fakeKey?: string) {
+  const page = session.page;
+  const sessionsDir = join(session.userData, "sessions");
+  const runStatus = status(page);
+  await runStatus.getByRole("button", { name: "View cycle diff", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Cycle file changes" }).getByText(file, { exact: true })).toBeVisible();
+
+  const rewind = page.getByRole("region", { name: "Rewind timeline" });
+  await rewind.getByRole("button", { name: fakeKey ? "After write #2" : "Before cycle", exact: true }).click();
+  await rewind.getByRole("button", { name: "Preview rollback", exact: true }).click();
+  const preview = rewind.getByRole("region", { name: "Three-way rollback preview" });
+  await expect(preview.getByText(file, { exact: true })).toBeVisible();
+  await expect(preview.getByText("safe", { exact: true })).toBeVisible();
+  expect(await readFile(target, "utf8")).toBe(updated);
+  await preview.getByRole("button", { name: "Apply rollback", exact: true }).click();
+  await expect(rewind.getByText("Applied: 1 · Kept: 0", { exact: true })).toBeVisible();
+  expect(await readFile(target, "utf8")).toBe(fakeKey ? interim : initial);
+
+  const exportFormat = runStatus.getByRole("combobox", { name: /^Export format\b/ });
+  await exportFormat.selectOption("json");
+  await expect(exportFormat).toHaveValue("json");
+  await runStatus.getByRole("button", { name: "Export cycle", exact: true }).click();
+  const exportBox = runStatus.getByLabel("Cycle export content");
+  await expect(exportBox).toBeVisible();
+  const exported = await exportBox.inputValue();
+  const report = parseArtifact(exported);
+  expect(Array.isArray(report.files) && report.files.includes(file)).toBe(true);
+  expect(typeof report.summary === "string" && report.summary.length > 0).toBe(true);
+  const exports = await textFiles(join(sessionsDir, "exports"), ".json");
+  expect(exports).toHaveLength(1);
+  expect(basename(exports[0]!).startsWith(`${cycle}-`)).toBe(true);
+  expect((await readFile(exports[0]!, "utf8")) === exported).toBe(true);
+
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Data", exact: true }).click();
+  await settings.getByRole("button", { name: "Create diagnostics bundle" }).click();
+  await expect(settings.getByRole("status").filter({ hasText: "Redacted diagnostics bundle ready:" })).toBeVisible();
+  const bundles = await textFiles(join(sessionsDir, "diagnostics"), ".json");
+  expect(bundles).toHaveLength(1);
+  for (const artifact of [...exports, ...bundles]) {
+    const content = await readFile(artifact, "utf8");
+    expect((await stat(artifact)).mode & 0o077).toBe(0);
+    expect(parseArtifact(content).version).toBe(1);
+    expect(content.includes("Authorization") || content.includes("HARNESS_API_KEY") || (fakeKey && content.includes(fakeKey))).toBeFalsy();
+  }
+  await settings.getByRole("button", { name: "Close settings" }).click();
+}
+
+test("Electron and the real sidecar: revise, approve, answer, edit, rollback, export, diagnose, close and resume", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-native-"));
+  const workspace = join(root, "native-editor-fixture");
+  const pauseWorkspace = join(root, "native-resume-fixture");
+  let mock: Awaited<ReturnType<typeof localModel>> | undefined;
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await mkdir(pauseWorkspace);
+    const target = join(workspace, file);
+    const pauseTarget = join(pauseWorkspace, file);
+    await writeFile(target, initial);
+    await writeFile(pauseTarget, initial);
+    mock = await localModel();
+    native = await test.step("Launch sandboxed Electron", () => launch(root, workspace, mock!.profile, pauseWorkspace));
+    const page = native.page;
+    await test.step("Configure the model and paste its key", () => configure(page, workspace, mock!.profile));
+    const keys = await textFiles(join(native.userData, "sessions", "model-credentials"), ".key");
+    expect(keys).toHaveLength(1);
+    expect((await stat(keys[0]!)).mode & 0o777).toBe(0o600);
+    expect(mock.hasProbe()).toBe(true);
+    await start(page, editGoal, true);
+    const first = await observed(native, "plan.ready");
+    await expect(preEdit(page)).toContainText("Fixture initial plan");
+    expect(await readFile(target, "utf8")).toBe(initial);
+    await preEdit(page).getByLabel("Revision note").fill(revision);
+    await preEdit(page).getByRole("button", { name: "Steer plan", exact: true }).click();
+    await observed(native, "plan.approved", e => e.plan_id === first.plan_id && e.decision === "revise");
+    const revised = await observed(native, "plan.ready", e => e.cycle === first.cycle && e.plan_id !== first.plan_id);
+    await expect(preEdit(page)).toContainText("Fixture revised plan");
+    expect(await readFile(target, "utf8")).toBe(initial);
+    await preEdit(page).getByRole("button", { name: "Approve edits", exact: true }).click();
+    await observed(native, "plan.approved", e => e.plan_id === revised.plan_id && e.decision === "approve");
+
+    const asked = await observed(native, "question", e => e.cycle === first.cycle);
+    await expect(ownerQuestion(page)).toContainText("Which fixture wording should be used?");
+    expect(await readFile(target, "utf8")).toBe(initial);
+    await ownerQuestion(page).getByLabel("Custom answer").fill(answer);
+    await ownerQuestion(page).getByRole("button", { name: "Send answer", exact: true }).click();
+    await observed(native, "question.answered", e => e.question_id === asked.question_id && e.by === "owner");
+    await expect(ownerQuestion(page)).toHaveCount(0);
+
+    const request = await observed(native, "permission.request", e => e.cycle === first.cycle);
+    await expect(permission(page)).toContainText(file);
+    expect(await readFile(target, "utf8")).toBe(initial);
+    await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
+    await observed(native, "permission.resolved", e => e.permission_id === request.permission_id && e.decision === "allow_once");
+    await expect.poll(() => readFile(target, "utf8")).toBe(firstWrite);
+    for (const expected of [interim, updated]) {
+      await expect(permission(page)).toBeVisible();
+      await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
+      await expect.poll(() => readFile(target, "utf8")).toBe(expected);
+    }
+    const finished = await observed(native, "finished", e => e.cycle === first.cycle);
+    expect(finished.partial === false && finished.stop_reason === "finish").toBe(true);
+    await expect(status(page).getByRole("heading", { name: "Cycle completed" })).toBeVisible();
+    expect(await readFile(target, "utf8")).toBe(updated);
+    expect(mock.calls).toEqual(["finish", "finish", "ask_user", "write", "write", "write", "finish"]);
+    await verifyArtifacts(native, target, first.cycle, mock.fakeKey);
+
+    // Rollback is terminal-only. An independent bound workspace leaves one
+    // unambiguous run in its restored history for the active-close scenario.
+    await chooseWorkspace(page, pauseWorkspace);
+    mock.replies.push(question("Is the fixture ready to resume?"));
+    await start(page, pauseGoal, false);
+    const paused = await observed(native, "question", e => e.cycle !== first.cycle);
+    await expect(ownerQuestion(page)).toContainText("Is the fixture ready to resume?");
+    await closePausedCycle(native, paused);
+    native = undefined;
+    expect(await readFile(pauseTarget, "utf8")).toBe(initial);
+
+    mock.replies.push(finish("Fixture resumed and completed"));
+    native = await launch(root, pauseWorkspace, mock.profile);
+    await resumePausedCycle(native, pauseWorkspace, paused);
+    expect(mock.problems).toEqual([]);
+    expect(mock.replies).toHaveLength(0);
+    expect(await readFile(target, "utf8")).toBe(interim);
+    expect(await readFile(pauseTarget, "utf8")).toBe(initial);
+  } finally {
+    try { await native?.app.close(); }
+    finally {
+      try { await mock?.close(); }
+      finally { await rm(root, { recursive: true, force: true }); }
+    }
+  }
+});
+
+function liveProfile(): Profile {
+  const config = process.env.HARNESS_LIVE_CONFIG;
+  if (!config) throw new Error("Live UI requires an external TOML path in HARNESS_LIVE_CONFIG");
+  const python = process.env.HARNESS_E2E_PYTHON ?? "python3";
+  // Python stdlib TOML; stdout carries connection settings only, never credential values.
+  const source = `
+import json, stat, sys, tomllib
+from pathlib import Path
+p = Path(sys.argv[1]).expanduser().resolve(strict=True)
+checkout = Path(sys.argv[2]).resolve()
+assert not p.is_relative_to(checkout)
+with p.open('rb') as fh:
+    m = tomllib.load(fh)['model']
+url, model = m['base_url'].rstrip('/'), m['model'].strip()
+assert url == 'https://api.zakapi.tech/v1' and model
+key = (p.parent / Path(m['key_file']).expanduser()).resolve(strict=True)
+assert not key.is_relative_to(checkout) and key.is_file() and stat.S_IMODE(key.stat().st_mode) == 0o600
+assert any(k.strip() == 'HARNESS_API_KEY' and v.strip().strip(chr(34) + chr(39))
+           for line in key.read_text().splitlines() for k, eq, v in [line.partition('=')] if eq)
+print(json.dumps({'baseUrl': url, 'model': model, 'keyFile': str(key)}))`;
+  try {
+    return JSON.parse(execFileSync(python, ["-I", "-c", source, config, resolve(appDir, "..")], {
+      encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "ignore"],
+    })) as Profile;
+  } catch {
+    throw new Error("Invalid live provider config: expected the approved HTTPS endpoint and external mode-0600 key_file");
+  }
+}
+
+test("Electron opt-in provider smoke: bounded edit, artifacts, and read-only resume @live", async () => {
+  test.setTimeout(420_000);
+  const providerTimeout = 120_000;
+  const profile = liveProfile();
+  const root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-native-live-"));
+  const workspace = join(root, "native-live-editor-fixture");
+  const pauseWorkspace = join(root, "native-live-resume-fixture");
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await mkdir(pauseWorkspace);
+    const target = join(workspace, file);
+    const pauseTarget = join(pauseWorkspace, file);
+    await writeFile(target, initial);
+    await writeFile(pauseTarget, initial);
+    native = await launch(root, workspace, profile, pauseWorkspace);
+    const page = native.page;
+    await configure(page, workspace, profile);
+    await start(page, editGoal + " The change is unambiguous; do not ask questions. Finish after the one write.", true, "ask", "90000", "5");
+    const plan = await observed(native, "plan.ready", () => true, providerTimeout);
+    expect(Array.isArray(plan.files_planned) && plan.files_planned.length === 1 && plan.files_planned[0] === file).toBe(true);
+    expect(await readFile(target, "utf8")).toBe(initial);
+    await preEdit(page).getByRole("button", { name: "Approve edits", exact: true }).click();
+    await observed(native, "plan.approved", e => e.plan_id === plan.plan_id && e.decision === "approve");
+    const request = await observed(native, "permission.request", e => e.cycle === plan.cycle, providerTimeout);
+    // Approve only this bounded local write, never arbitrary provider suggestions.
+    expect(Array.isArray(request.files) && request.files.length === 1 && request.files[0] === file && /^write\b/.test(String(request.action))).toBe(true);
+    await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
+    const finished = await observed(native, "finished", e => e.cycle === plan.cycle, providerTimeout);
+    expect(finished.stop_reason === "finish" && finished.partial === false).toBe(true);
+    expect((await readFile(target, "utf8")) === updated).toBe(true);
+    await verifyArtifacts(native, target, plan.cycle);
+
+    await chooseWorkspace(page, pauseWorkspace);
+    const lifecycleGoal = "Ask the owner one short, free-text question about whether to use the fixture wording. " +
+      "After the question returns any result (including cancellation on restart), immediately finish. " +
+      "Do not repeat the question, read or write files, run commands, or use the network.";
+    await start(page, lifecycleGoal, false, "read_only", "60000", "5");
+    const paused = await observed(native, "question", e => e.cycle !== plan.cycle, providerTimeout);
+    await expect(ownerQuestion(page)).toBeVisible();
+    expect((await native.events()).some(e => e.event === "permission.request" && e.cycle === paused.cycle)).toBe(false);
+    await closePausedCycle(native, paused);
+    native = undefined;
+
+    native = await launch(root, pauseWorkspace, profile);
+    await resumePausedCycle(native, pauseWorkspace, paused, providerTimeout);
+    expect((await native.events()).some(e => e.cycle === paused.cycle && ["question", "permission.request"].includes(String(e.event)))).toBe(false);
+    expect(await readdir(pauseWorkspace)).toEqual([file]);
+    expect((await readFile(pauseTarget, "utf8")) === initial).toBe(true);
+  } finally {
+    try { await native?.app.close(); }
+    finally { await rm(root, { recursive: true, force: true }); }
+  }
+});

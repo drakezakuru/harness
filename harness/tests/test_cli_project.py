@@ -199,7 +199,7 @@ def test_status_empty_and_review_without_sessions(tmp_path: Path) -> None:
 def test_run_status_review_end_to_end(tmp_path: Path, model_server: int) -> None:
     _, sessions = write_project_config(tmp_path, model_server)
 
-    run = cli("run", "--offline", "--workdir", str(tmp_path), "--task", "реальный прогон")
+    run = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "--task", "реальный прогон")
     assert run.returncode == 0, run.stderr
     assert "итог:" in run.stdout
     assert "готово (fake model)" in run.stdout
@@ -258,7 +258,7 @@ def test_run_status_review_end_to_end(tmp_path: Path, model_server: int) -> None
 
 def test_run_positional_task(tmp_path: Path, model_server: int) -> None:
     _, sessions = write_project_config(tmp_path, model_server)
-    run = cli("run", "--offline", "--workdir", str(tmp_path), "позиционная задача")
+    run = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "позиционная задача")
     assert run.returncode == 0, run.stderr
     assert "готово (fake model)" in run.stdout
     session_id = next(p.name for p in sessions.iterdir() if p.is_dir())
@@ -269,7 +269,7 @@ def test_run_positional_task(tmp_path: Path, model_server: int) -> None:
 
 def test_run_json_emits_codex_compatible_events(tmp_path: Path, model_server: int) -> None:
     write_project_config(tmp_path, model_server)
-    run = cli("run", "--offline", "--workdir", str(tmp_path), "--task", "json run", "--json")
+    run = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "--task", "json run", "--json")
     assert run.returncode == 0, run.stderr
     frames = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
     kinds = [frame["type"] for frame in frames]
@@ -285,7 +285,7 @@ def test_console_run_stdin_and_last_message(tmp_path: Path, model_server: int) -
     output = tmp_path / "last.txt"
     console = str(Path(sys.executable).with_name("harness"))
     run = subprocess.run(
-        [console, "run", "-", "--offline", "--workdir", str(tmp_path), "--json", "-o", str(output)],
+        [console, "run", "-", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "--json", "-o", str(output)],
         cwd=HARNESS_ROOT, env=_cli_env(), input="задача из stdin\n", capture_output=True, text=True, timeout=15,
     )
     assert run.returncode == 0, run.stderr
@@ -300,7 +300,7 @@ def test_console_run_stdin_and_last_message(tmp_path: Path, model_server: int) -
 
 def test_run_without_task_is_usage_error(tmp_path: Path) -> None:
     write_project_config(tmp_path)
-    result = cli("run", "--offline", "--workdir", str(tmp_path))
+    result = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path))
     assert result.returncode == 2
     assert "пустая задача" in result.stderr
 
@@ -314,10 +314,20 @@ def test_run_without_task_is_usage_error(tmp_path: Path) -> None:
 ])
 def test_run_json_usage_error(tmp_path: Path, args: tuple[str, ...], diagnostic: str, message: str) -> None:
     _, sessions = write_project_config(tmp_path)
-    result = cli("run", "--offline", "--workdir", str(tmp_path), "--json", *args)
+    result = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "--json", *args)
     assert result.returncode == 2, result.stderr
     assert diagnostic in result.stderr
     assert json.loads(result.stdout) == {"type": "error", "message": message, "exit_code": 2}
+    assert not sessions.exists()
+
+
+def test_local_run_without_mode_fails_closed(tmp_path: Path, model_server: int) -> None:
+    _, sessions = write_project_config(tmp_path, model_server)
+    result = cli("run", "--offline", "--workdir", str(tmp_path), "task", "--json")
+    assert result.returncode == 2, result.stderr
+    error = json.loads(result.stdout)
+    assert (error["type"], error["message"], error["exit_code"]) == ("error", "explicit_mode_required", 2)
+    assert "--mode careful|ultra" in error["detail"]
     assert not sessions.exists()
 
 
@@ -331,7 +341,7 @@ def test_run_json_reports_unavailable_model_without_starting_session(tmp_path: P
         thread.start()
         try:
             _, sessions = write_project_config(tmp_path, server.server_address[1])
-            result = cli("run", "пробный запуск", "--offline", "--workdir", str(tmp_path), "--json")
+            result = cli("run", "пробный запуск", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "--json")
             assert result.returncode == 2, result.stderr
             assert "модель недоступна" in result.stderr
             assert json.loads(result.stdout) == {"type": "error", "message": "model_unavailable", "exit_code": 2}
@@ -362,7 +372,7 @@ def test_cancel_stops_running_console_process(tmp_path: Path) -> None:
                                     capture_output=True, text=True, timeout=10, check=False)
             assert result.returncode == 0, result.stderr
             write_project_config(tmp_path, server.server_address[1])
-            with subprocess.Popen([console, "run", "живой запуск", "--offline", "--json"],
+            with subprocess.Popen([console, "run", "живой запуск", "--offline", "--mode", "ultra", "--json"],
                                   cwd=tmp_path, env=_cli_env(), stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
                 try:
@@ -384,7 +394,7 @@ def test_cancel_stops_running_console_process(tmp_path: Path) -> None:
                     assert state["steps"] == 0 and state["cancelled"] and not state["active"]
                     checkpoint = tmp_path / "sessions" / sid / "checkpoint.json"
                     assert json.loads(checkpoint.read_text(encoding="utf-8"))["tokens_total"] == 7
-                    resumed = cli("run", "--offline", "--resume", sid, "--json", cwd=tmp_path)
+                    resumed = cli("run", "--offline", "--mode", "ultra", "--resume", sid, "--json", cwd=tmp_path)
                     assert resumed.returncode == 2, resumed.stderr
                     assert json.loads(resumed.stdout)["message"] == "session_cancelled"
                 finally:

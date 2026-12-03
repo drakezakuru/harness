@@ -1,31 +1,40 @@
 """Правила опасного (контракт, раздел 3), секретов и режима подтверждений (approval-gate).
 
-Базовая политика (harness-oss-and-distribution.md §8): промпт action-first, а «циферблат»
-режима `ultra`/`careful` управляет только approval-gate. Разрушительные действия и работа с
-секретами — жёсткий пол SAFETY и подтверждаются в обоих режимах, независимо от dial.
+Режимы `ultra`/`careful` (и легаси `smart`/`always`) управляют подтверждениями;
+разрушительные действия и работа с секретами — жёсткий пол SAFETY и подтверждаются
+независимо от режима. Неизвестный или пустой режим работает fail-closed (B1).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from harness.actions import Action
+from harness.secret_paths import (
+    SECRET_COMPONENTS,
+    SECRET_PREFIXES,
+    SECRET_SUFFIXES,
+    is_secret_path,
+)
 
-APPROVAL_MODES: frozenset[str] = frozenset({"ultra", "careful", "smart", "always", "never"})
+APPROVAL_MODES: frozenset[str] = frozenset({"ultra", "careful"})
+LEGACY_APPROVAL_MODES: frozenset[str] = frozenset({"smart", "always"})
+TEST_ONLY_APPROVAL_MODES: frozenset[str] = frozenset({"never"})
+SELECTABLE_CHAT_MODES: frozenset[str] = APPROVAL_MODES | LEGACY_APPROVAL_MODES
+
+UI_PERMISSION_MODES: frozenset[str] = frozenset({"read_only", "ask", "full"})
+READ_ONLY_TOOLS: frozenset[str] = frozenset({"read", "search_files", "skill_view", "code_search", "wait_children"})
 
 MODE_PROMPT_HINT: dict[str, str] = {
     "ultra": "Режим ultra: действуй инициативно, рутину решай сам, не переспрашивай; разрушительные действия и работа с секретами всё равно требуют подтверждения владельца.",
     "careful": "Режим careful: предлагай план и запрашивай подтверждение перед каждым изменяющим действием; без согласия владельца состояние не меняй.",
     "smart": "Режим smart: рутину решай сам, спрашивай только про опасные действия.",
     "always": "Режим always: запрашивай подтверждение перед любым действием, кроме чтения.",
-    "never": "Режим never: действуй без подтверждений — только для автоматических прогонов.",
 }
-
-SECRET_COMPONENTS = frozenset({".env", ".npmrc", ".netrc", ".htpasswd", ".git-credentials", "credentials", "secret", "secrets"})
-SECRET_PREFIXES = (".env.", "id_rsa", "id_ed25519", "id_dsa", "id_ecdsa")
-SECRET_SUFFIXES = (".pem", ".p12", ".pfx", ".key")
 
 DANGEROUS_LABEL = re.compile(
     r"delete|remove|destroy|drop|erase|buy|purchase|pay|checkout|order|subscribe|publish|post\b|submit|confirm|"
@@ -39,43 +48,52 @@ DANGEROUS_TEXT = re.compile(
     re.IGNORECASE,
 )
 
-_SECRET_PATTERNS = [
-    re.compile(r"\b(sk|pk|rk)-[A-Za-z0-9_\-]{16,}"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]{16,}"),
-    re.compile(r"\b\d{8,10}:[A-Za-z0-9_\-]{30,}\b"),  # токен Telegram-бота
-    re.compile(r"(?i)\b(api[_-]?key|secret|token|password)\b\s*[:=]\s*[\"']?[^\s\"']{8,}"),
-]
+_REDACTION_RULES_PATH = Path(__file__).with_name("redaction-rules.json")
 
 
-def redact(text: str) -> str:
-    """Вырезать распознаваемые секреты. Шаблонное: полной гарантии нет, это страховка, а не защита."""
-    for pattern in _SECRET_PATTERNS:
-        text = pattern.sub("[секрет вырезан]", text)
-    return text
+def _load_redaction_patterns() -> tuple[tuple[re.Pattern[str], str], ...]:
+    data = json.loads(_REDACTION_RULES_PATH.read_text(encoding="utf-8"))
+    default_repl = str(data.get("replacement", "[секрет вырезан]"))
+    compiled: list[tuple[re.Pattern[str], str]] = []
+    for item in data.get("patterns", []):
+        flags = 0
+        for flag_name in item.get("flags", []):
+            flags |= getattr(re, flag_name, 0)
+        compiled.append((re.compile(item["regex"], flags), str(item.get("replace", default_repl))))
+    return tuple(compiled)
+
+
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = _load_redaction_patterns()
+
+
+def redact(text: str, *, extra_literals: tuple[str, ...] = (), strip_paths: tuple[str, ...] = ()) -> str:
+    """Вырезать распознаваемые секреты по единым правилам `redaction-rules.json`."""
+    out = text
+    for literal in extra_literals:
+        if literal and len(literal) >= 4:
+            out = out.replace(literal, "[секрет вырезан]")
+    for pattern, repl in _SECRET_PATTERNS:
+        out = pattern.sub(repl, out)
+    for host_path in strip_paths:
+        if host_path:
+            out = out.replace(host_path, "<workspace>")
+    return out
 
 
 def contains_secret(value: str) -> bool:
     """Похоже ли значение на секрет (ключ, токен, пароль). Консервативная шаблонная проверка."""
-    return any(pattern.search(value) for pattern in _SECRET_PATTERNS)
+    return any(pattern.search(value) for pattern, _ in _SECRET_PATTERNS)
 
 
 def looks_like_secret_path(path: str) -> bool:
-    """Путь к файлу/каталогу секретов по имени компонента (кроссплатформенно)."""
-    for part in re.split(r"[/\\]", path):
-        low = part.lower().rstrip(".:")
-        if not low:
-            continue
-        if low in SECRET_COMPONENTS or low.startswith(SECRET_PREFIXES) or low.endswith(SECRET_SUFFIXES):
-            return True
-    return False
+    """Путь к файлу/каталогу секретов по каноническому списку `secret_paths`."""
+    return is_secret_path(path)
 
 
 def secret_reason(action: Action, workspace: Path) -> str | None:
     """Почему действие работает с секретами (причина для журнала) или `None`.
 
-    Жёсткий пол безопасности: срабатывает в любом режиме, включая `ultra`.
+    Жёсткий пол безопасности: срабатывает в любом режиме, включая `ultra` и `never`.
     """
     p = action.params
     if action.type in {"read", "write"} and looks_like_secret_path(str(p.get("path", ""))):
@@ -108,7 +126,8 @@ def danger_reason(action: Action, workspace: Path) -> str | None:
     return None
 
 
-READ_ONLY_ACTIONS = frozenset({"read", "search_files", "browser_screenshot", "web_search", "web_fetch", "wait_children"})
+# Network actions (`web_search`, `web_fetch`, `browser_*`) are gated by network_gate, NOT READ_ONLY_ACTIONS.
+READ_ONLY_ACTIONS = frozenset({"read", "search_files", "skill_view", "code_search", "wait_children"})
 
 
 def guard_reason(action: Action, workspace: Path) -> str | None:
@@ -116,21 +135,43 @@ def guard_reason(action: Action, workspace: Path) -> str | None:
     return danger_reason(action, workspace) or secret_reason(action, workspace)
 
 
-def needs_confirmation(mode: str, action: Action, danger: str | None, secret: str | None = None) -> str | None:
+def map_ui_permission(
+    permission: str,
+    *,
+    engine_approval: str | None = None,
+) -> tuple[str, frozenset[str] | None]:
+    """Map typed UI `PermissionMode` (`read_only|ask|full`) to `(engine_approval, tool_floor)`."""
+    if permission not in UI_PERMISSION_MODES:
+        raise ValueError(f"недопустимый UI-режим прав {permission!r}; ожидается read_only|ask|full")
+    expected_engine = "ultra" if permission == "full" else "careful"
+    if engine_approval is not None and engine_approval != expected_engine:
+        raise ValueError(f"конфликт прав: {permission} требует engine_approval={expected_engine!r}, получено {engine_approval!r}")
+    floor = READ_ONLY_TOOLS if permission == "read_only" else None
+    return expected_engine, floor
+
+
+def needs_confirmation(mode: str | None, action: Action, danger: str | None, secret: str | None = None) -> str | None:
     """Причина вопроса владельцу или `None`.
 
-    Режим — это «циферблат» approval-gate, а не basic safety:
-    - `ultra`: рутину решает агент сам; подтверждается только жёсткий пол (destroy/секреты);
-    - `careful`: подтверждается любое изменяющее действие, плюс жёсткий пол;
-    - `smart`/`always` — легаси-псевдонимы прежней политики; `never` — легаси full-auto.
+    Порядок (B1):
+    1. Жёсткий пол `guard = danger or secret` — всегда спрашивается, даже в `ultra`/`never`.
+    2. `read_only` действия (без сети) — разрешены, если не сработал `guard`.
+    3. `never` (только test harness `--unsafe-auto`) — разрешает рутину, но НЕ отменяет `guard`.
+    4. `ultra`/`smart` — разрешает рутину.
+    5. `careful`/`always` — спрашивает перед любым изменяющим/сетевым действием.
+    6. Неизвестный/`None` режим — fail-closed (всегда требует подтверждения).
     """
     guard = danger or secret
+    if guard:
+        return guard
+    if not mode or not isinstance(mode, str):
+        return f"неизвестный режим {mode!r}: требуется подтверждение"
     if mode == "never":
         return None
     if mode in {"smart", "ultra"}:
-        return guard
+        return None
     if mode in {"always", "careful"}:
         if action.type in READ_ONLY_ACTIONS:
-            return guard
-        return guard or f"режим {mode}"
-    return None
+            return None
+        return f"режим {mode}"
+    return f"неизвестный режим {mode!r}: требуется подтверждение"

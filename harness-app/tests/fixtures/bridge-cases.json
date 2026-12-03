@@ -1,0 +1,205 @@
+{
+  "version": 2,
+  "cases": [
+    {
+      "id": "unknown_operation",
+      "request": { "type": "invoke", "op": "exec.shell" },
+      "expect": { "category": "invalid_request", "code": "unknown_operation" }
+    },
+    {
+      "id": "auth_set_rejected",
+      "request": { "type": "auth.set", "password": "secret" },
+      "expect": { "category": "invalid_request", "code": "invalid_request" }
+    },
+    {
+      "id": "unknown_permission_never",
+      "request": {
+        "type": "stream.start",
+        "op": "cycle.start",
+        "folderId": "00000000-0000-4000-8000-000000000001",
+        "permission": "never",
+        "params": { "goal": "hi", "permission": "never", "role": "lead", "network": "denied" }
+      },
+      "expect": { "category": "invalid_request", "code": "unknown_permission" }
+    },
+    {
+      "id": "cycle_start_rejects_ssh_field",
+      "request": {
+        "type": "stream.start",
+        "op": "cycle.start",
+        "folderId": "00000000-0000-4000-8000-000000000001",
+        "permission": "ask",
+        "params": { "goal": "hi", "permission": "ask", "role": "lead", "network": "denied", "detach": true }
+      },
+      "expect": { "category": "invalid_request", "code": "unexpected_param" }
+    },
+    {
+      "id": "grant_op_requires_folder",
+      "request": { "type": "invoke", "op": "sync.upload", "params": {} },
+      "expect": { "category": "forbidden", "code": "folder_required" }
+    },
+    {
+      "id": "resources_set_requires_folder",
+      "request": {
+        "type": "invoke",
+        "op": "desktop.resources.set",
+        "params": {
+          "expectedRevision": "1",
+          "commandId": "00000000-0000-4000-8000-000000000002",
+          "tasksMax": 64,
+          "memoryMaxMib": 1024,
+          "cpuQuotaPercent": 100
+        }
+      },
+      "expect": { "category": "forbidden", "code": "folder_required" }
+    },
+    {
+      "id": "mutation_requires_native_confirmation",
+      "request": {
+        "type": "invoke",
+        "op": "parity.plain",
+        "params": { "parityAction": "chat.send", "paramsJson": "{}" }
+      },
+      "expect": { "category": "forbidden", "code": "confirmation_required" }
+    },
+    {
+      "id": "unexpected_field_on_app_info",
+      "request": { "type": "app.info", "extra": 1 },
+      "expect": { "category": "invalid_request", "code": "invalid_request" }
+    }
+  ],
+  "host": {
+    "ownerApiBase": "https://owner.invalid",
+    "keyFileName": "parity credentials.txt",
+    "credential": "only-fixture",
+    "pastedCredential": "staged-fixture",
+    "corePreview": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "configProbe": {
+      "request": { "type": "invoke", "op": "doctor", "params": {} },
+      "argv": ["doctor", "--json", "--config", "@DESKTOP_CONFIG@"],
+      "frames": [{ "type": "doctor", "status": "ok" }]
+    },
+    "modelName": "démo \"quoted\" \\path",
+    "probe": { "path": "/v1/models", "status": 202 },
+    "desktopConfig": "[session]\ndir = @SESSIONS_QUOTED@\n\n[owner]\napi_base = \"https://owner.invalid\"\n\n[model]\nbase_url = @BASE_URL_QUOTED@\nmodel = \"démo \\\"quoted\\\" \\\\path\"\nkey_file = @KEY_FILE_QUOTED@\n",
+    "workspaceConfigPrefix": "[workspace]\nroot = @WORKSPACE_QUOTED@\n\n",
+    "start": {
+      "request": {
+        "type": "stream.start", "op": "cycle.start", "folderId": "@FOLDER_ID@", "permission": "ask",
+        "params": { "goal": "Exercise host parity", "permission": "ask", "role": "lead", "network": "denied", "cycle": "c-host-parity", "deadlineMinutes": 7 }
+      },
+      "argv": ["sidecar", "--json", "--config", "@CONFIG@"],
+      "stdin": { "v": 1, "cmd": "start", "cycle": "c-host-parity", "session": null, "resume": false, "workspace": "@WORKSPACE@", "folder_token": "@FOLDER_TOKEN@", "goal": "Exercise host parity", "role": "lead", "permission": "ask", "network": "denied", "deadline": { "kind": "minutes", "minutes": 7 }, "plan_before_edit": false },
+      "frame": { "type": "cycle.start", "cycle": "c-host-parity", "session": "s-parity", "folderToken": "@FOLDER_TOKEN@" },
+      "diagnosticLine": "parity core ready"
+    },
+    "stop": {
+      "stdin": { "v": 1, "cmd": "stop", "mode": "graceful", "target": "cycle", "reason": "parity stop" },
+      "terminal": { "event": "stopped", "cycle": "c-host-parity", "partial": true, "aborted": false, "effect": "none", "reason": "user" }
+    },
+    "cases": [
+      {
+        "op": "model.stageKey", "effect": "staged-key",
+        "params": { "modelKeyInput": "@PASTED_CREDENTIAL@" },
+        "frames": [{ "type": "model.stageKey", "modelKeyId": "@STAGED_KEY_ID@", "keyFileName": null }]
+      },
+      {
+        "op": "model.pickKey", "effect": "key-picker",
+        "frames": [{ "type": "model.pickKey", "modelKeyId": "@MODEL_KEY_ID@", "keyFileName": "@KEY_FILE_NAME@" }]
+      },
+      {
+        "op": "model.test", "effect": "model-probe",
+        "params": { "baseUrl": "@BASE_URL@/", "model": " @MODEL_NAME@ ", "modelKeyId": "@MODEL_KEY_ID@" },
+        "frames": [{ "type": "model.test", "reachable": true, "statusCode": 202 }]
+      },
+      {
+        "op": "model.save", "effect": "private-config",
+        "params": { "baseUrl": "@BASE_URL@/", "model": " @MODEL_NAME@ ", "modelKeyId": "@MODEL_KEY_ID@" },
+        "frames": [{ "type": "model.save", "baseUrl": "@BASE_URL@", "model": "@MODEL_NAME@", "configured": true, "hasKeyFile": true, "keyFileName": "@KEY_FILE_NAME@" }]
+      },
+      {
+        "op": "model.get", "effect": "persisted-model",
+        "frames": [{ "type": "model.get", "baseUrl": "@BASE_URL@", "model": "@MODEL_NAME@", "configured": true, "hasKeyFile": true, "keyFileName": "@KEY_FILE_NAME@" }]
+      },
+      {
+        "op": "cycle.grant", "folder": true, "effect": "start-cycle",
+        "params": { "goal": "Exercise host parity", "permission": "ask", "role": "lead" },
+        "frames": [{ "type": "cycle.grant", "grantId": "@GRANT_ID@", "folderToken": "@FOLDER_TOKEN@", "expiresAt": "@GRANT_EXPIRY@" }]
+      },
+      {
+        "op": "cycle.stopAll", "confirm": true, "effect": "stop-cycle",
+        "params": { "reason": "parity stop" },
+        "cli": { "argv": ["cycle", "stop-all", "--state-dir", "@SESSIONS@", "--reason", "parity stop", "--json"], "stdin": "", "frames": [{ "type": "cycle.stopAll", "count": 1, "cycles": ["c-registered-parity"] }], "exit": 0 },
+        "frames": [{ "type": "cycle.stopAll", "count": 2, "cycles": ["c-host-parity", "c-registered-parity"] }]
+      },
+      {
+        "op": "cycle.diff", "folder": true, "params": { "cycle": "c-host-parity" },
+        "cli": { "argv": ["cycle", "diff", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json"], "stdin": "", "exit": 0 },
+        "frames": [{ "type": "cycle.diff", "cycle": "c-host-parity", "entries": [{ "path": "notes.txt", "kind": "modified", "diff": "-before\n+after\n" }] }]
+      },
+      {
+        "op": "cycle.rewindPoints", "folder": true, "params": { "cycle": "c-host-parity" },
+        "cli": { "argv": ["cycle", "rewind-points", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json"], "stdin": "", "exit": 0 },
+        "frames": [{ "type": "cycle.rewindPoints", "cycle": "c-host-parity", "points": [{ "targetWriteSeq": 0, "label": "Before cycle" }, { "targetWriteSeq": 2, "label": "After write #2" }] }]
+      },
+      {
+        "op": "cycle.rollbackPreview", "folder": true, "effect": "opaque-preview", "params": { "cycle": "c-host-parity", "targetWriteSeq": 2 },
+        "cli": {
+          "argv": ["cycle", "rollback", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json", "--target-write-seq", "2"], "stdin": "", "exit": 0,
+          "frames": [{ "type": "cycle.rollbackPreview", "cycle": "c-host-parity", "targetWriteSeq": 2, "previewToken": "@CORE_PREVIEW@", "entries": [{ "path": "notes.txt", "status": "unsafe", "current_sha256": null }] }]
+        },
+        "frames": [{ "type": "cycle.rollbackPreview", "cycle": "c-host-parity", "targetWriteSeq": 2, "previewToken": "@PREVIEW_ID@", "entries": [{ "path": "notes.txt", "status": "unsafe", "current_sha256": null }] }]
+      },
+      {
+        "op": "cycle.rollback", "folder": true, "confirm": true, "effect": "consume-preview",
+        "params": { "cycle": "c-host-parity", "targetWriteSeq": 2, "previewToken": "@PREVIEW_ID@", "resolutions": { "notes.txt": "revert_agent" } },
+        "cli": { "argv": ["cycle", "rollback", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json", "--apply", "--target-write-seq", "2", "--preview-token", "@CORE_PREVIEW@", "--resolutions-json", "{\"notes.txt\":\"revert_agent\"}", "--expected-current-json", "{\"notes.txt\":null}"], "stdin": "", "exit": 0 },
+        "frames": [{ "type": "cycle.rollback", "cycle": "c-host-parity", "applied": ["notes.txt"], "skipped": [] }]
+      },
+      {
+        "op": "cycle.export", "folder": true, "confirm": true, "effect": "private-export",
+        "params": { "cycle": "c-host-parity", "exportFormat": "markdown" },
+        "cli": { "argv": ["cycle", "export", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json", "--format", "markdown", "--output", "@EXPORT_FILE@"], "stdin": "", "exit": 0 },
+        "exportBytes": "# Parity export\n",
+        "frames": [{ "type": "cycle.export", "cycle": "c-host-parity", "format": "markdown", "content": "# Parity export\n" }]
+      },
+      {
+        "op": "diagnostics.bundle", "folder": true, "confirm": true, "effect": "private-diagnostics",
+        "frames": [{ "type": "diagnostics.bundle", "id": "@DIAGNOSTIC_ID@", "sizeBytes": "@DIAGNOSTIC_SIZE@", "redacted": true }]
+      },
+      {
+        "op": "workspace.settings", "folder": true, "params": { "settingsSection": "mcp" },
+        "cli": { "argv": ["desktop-workspace", "settings", "--workspace", "@WORKSPACE@", "--section", "mcp", "--state-dir", "@SESSIONS@"], "stdin": "", "exit": 0 },
+        "frames": [{ "type": "workspace.settings", "section": "mcp", "items": [{ "name": "parity-mcp", "enabled": true }] }]
+      },
+      {
+        "op": "commands.list", "folder": true,
+        "cli": { "argv": ["desktop-workspace", "commands-list", "--workspace", "@WORKSPACE@"], "stdin": "", "exit": 0 },
+        "frames": [{ "type": "commands.list", "commands": [{ "name": "parity-command", "description": "Only a fixture" }] }]
+      },
+      {
+        "op": "commands.preview", "folder": true,
+        "params": { "commandName": "parity-command", "argsText": " first arg\nsecond café\n" },
+        "cli": { "argv": ["desktop-workspace", "commands-preview", "--workspace", "@WORKSPACE@", "--name=parity-command"], "stdin": " first arg\nsecond café\n", "exit": 0 },
+        "frames": [{ "type": "commands.preview", "command": "parity-command", "preview": "Test preview: café", "untrusted": true }]
+      },
+      {
+        "op": "roles.save", "folder": true, "confirm": true,
+        "params": { "role": "reviewer", "roleMarkdown": "# Reviewer\n\nReview café without writing.\n" },
+        "cli": { "argv": ["desktop-workspace", "roles-save", "--workspace", "@WORKSPACE@", "--name=reviewer"], "stdin": "# Reviewer\n\nReview café without writing.\n", "exit": 0 },
+        "frames": [{ "type": "roles.save", "role": "reviewer", "saved": true }]
+      },
+      {
+        "op": "mcp.testConnection", "folder": true, "confirm": true, "params": { "serverName": "parity-mcp" },
+        "cli": { "argv": ["desktop-workspace", "mcp-test", "--workspace", "@WORKSPACE@", "--name=parity-mcp", "--approved"], "stdin": "", "exit": 0 },
+        "frames": [{ "type": "mcp.testConnection", "server": "parity-mcp", "status": "ok" }]
+      }
+    ],
+    "cliFailure": {
+      "op": "commands.list", "folder": true,
+      "cli": { "argv": ["desktop-workspace", "commands-list", "--workspace", "@WORKSPACE@"], "stdin": "", "exit": 3 },
+      "frames": [{ "type": "commands.list", "commands": [] }],
+      "error": { "category": "conflict", "code": "exit_3", "exitCode": 3 }
+    }
+  }
+}

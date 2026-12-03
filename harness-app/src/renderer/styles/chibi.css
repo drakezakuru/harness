@@ -1,0 +1,85 @@
+/* The stage and its instruction row occupy normal flow; neither covers the greeting or editor. */
+.hc-chibi-stage {
+  inline-size: min(100%, 360px);
+  margin: 0 auto 4px;
+  text-align: center;
+}
+.hc-chibi-stage .hc-chibi-field {
+  display: grid;
+  place-items: center;
+  block-size: clamp(112px, 15vh, 132px);
+}
+.hc-chibi-stage .hc-chibi-button {
+  --chibi-x: 0px;
+  --chibi-y: 0px;
+  --chibi-eye-x: 0px;
+  --chibi-eye-y: 0px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  inline-size: min(80px, 100%);
+  block-size: 80px;
+  padding: 2px;
+  border: 0;
+  border-radius: 22px;
+  appearance: none;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transform: translate(var(--chibi-x), var(--chibi-y));
+}
+.hc-chibi-stage .hc-chibi-button::before {
+  content: "";
+  position: absolute;
+  inset: auto 19% 1px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--fg-primary) 20%, transparent), transparent 72%);
+  pointer-events: none;
+}
+.hc-chibi-stage .hc-chibi-button:hover { background: transparent; }
+.hc-chibi-stage .hc-chibi-button[data-dragging] { cursor: grabbing; }
+.hc-chibi-stage .hc-chibi-button:focus-visible {
+  outline: 2px solid var(--focus-ring, currentColor);
+  outline-offset: 2px;
+  background: var(--bg-hover);
+}
+.hc-chibi-stage .hc-chibi-sprite,
+.hc-chibi-stage .hc-chibi-sprite > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.hc-chibi-stage .hc-chibi-sprite { position: relative; transform-origin: 50% 90%; }
+.hc-chibi-stage [data-chibi-eyes] { transition: transform 100ms ease-out; }
+.hc-chibi-stage [data-hopping] .hc-chibi-sprite { animation: hc-chibi-hop 300ms ease-in-out; }
+@keyframes hc-chibi-hop {
+  0%, 100% { transform: translateY(0); }
+  22% { transform: scale(1.025, .97); }
+  50% { transform: translateY(-5px); }
+  82% { transform: scale(1.02, .985); }
+}
+/* Reserve the hint's space in both languages so focusing or dragging never shifts the composer. */
+.hc-chibi-stage .hc-chibi-hint {
+  display: block;
+  margin: 0 auto;
+  color: var(--fg-caption);
+  font: 500 var(--text-meta, 12px)/1.4 var(--font-sans, sans-serif);
+  text-wrap: balance;
+  opacity: 0;
+  pointer-events: none;
+}
+.hc-chibi-stage:focus-within .hc-chibi-hint { opacity: 1; }
+@media (hover: hover) {
+  .hc-chibi-stage:has(.hc-chibi-button:hover) .hc-chibi-hint { opacity: 1; }
+}
+@media (max-height: 560px) {
+  .hc-chibi-stage .hc-chibi-field { block-size: 96px; }
+  .hc-chibi-stage .hc-chibi-button { inline-size: min(64px, 100%); block-size: 64px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hc-chibi-stage [data-chibi-eyes] { transition: none; }
+  .hc-chibi-stage [data-hopping] .hc-chibi-sprite { animation: none; }
+}

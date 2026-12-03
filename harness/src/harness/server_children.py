@@ -22,9 +22,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReporter, action_for
-from harness.children import ROLES
 from harness.limits import Budget, Limits
 from harness.port import ToolError
+from harness.subagent_registry import SubagentRegistry, default_registry
 from harness.workspace_manifest import (
     ManifestEntry,
     ManifestError,
@@ -109,10 +109,12 @@ class ServerChildren:
 
     def __init__(self, transport: ChildTransport, limits: Limits, *, depth: int, parent_rights: frozenset[str],
                  owner: str = "root", budget: Budget | None = None,
-                 breakage: BreakageReporter | None = None) -> None:
+                 breakage: BreakageReporter | None = None,
+                 registry: SubagentRegistry | None = None) -> None:
         self._t, self._limits, self._depth, self._rights, self._owner = transport, limits, depth, parent_rights, owner
         self._budget = budget
         self._breakage = breakage
+        self._registry = registry or default_registry()
         self._counter = 0
         self._queue: list[str] = []                    # метки детей, чей итог ещё не потреблён
         self._observed: dict[str, dict[str, str]] = {}  # метка -> {child_id, role, goal}
@@ -126,8 +128,9 @@ class ServerChildren:
     def spawn(self, role: str, goal: str) -> str:
         if any(value is not None for value in (self._limits.tokens, self._limits.seconds, self._limits.cycles)):
             raise ToolError("physical_tree_budget_unavailable")
-        if role not in ROLES or role == "lead":
-            raise ToolError(f"неизвестная роль {role!r}; доступны: {', '.join(sorted(r for r in ROLES if r != 'lead'))}")
+        if not self._registry.has(role) or not self._registry.get(role).spawnable:
+            avail = ", ".join(s.name for s in self._registry.list_spawnable())
+            raise ToolError(f"неизвестная роль {role!r}; доступны: {avail}")
         if self._depth + 1 > self._limits.max_depth:
             raise ToolError(f"лимит порождения: глубина вложенности {self._limits.max_depth} достигнута")
         with self._lock:

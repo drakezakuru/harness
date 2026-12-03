@@ -1,0 +1,112 @@
+/* Studio surfaces. The provider chooses the theme on documentElement. */
+:root,
+:root[data-theme="zai-dark"],
+.ss-sample[data-theme="zai-dark"] {
+  color-scheme: dark;
+  --bg-shell: #101010;
+  --bg-sidebar: #202020;
+  --bg-canvas: #161616;
+  --bg-sidepane: #1c1c1c;
+  --bg-card: #232323;
+  --bg-composer: #232323;
+  --fg-primary: #f5f5f5;
+  --fg-muted: #a3a3a3;
+  --brand: #fff;
+  --brand-fg: #111;
+  --border: rgb(255 255 255 / 10%);
+  --success: #46bf72;
+  --warning: #ff8a30;
+  --destructive: #ff5c5c;
+}
+:root[data-theme="dark"],
+.ss-sample[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-shell: #0a0a0a;
+  --bg-sidebar: #0a0a0a;
+  --bg-canvas: #171717;
+  --bg-sidepane: #1c1c1c;
+  --bg-card: #262626;
+  --bg-composer: #262626;
+  --fg-primary: #e5e5e5;
+  --fg-muted: #a3a3a3;
+  --brand: #00a6f4;
+  --brand-fg: #fff;
+  --border: rgb(250 250 250 / 10%);
+  --success: #00c950;
+  --warning: #f0b100;
+  --destructive: #fb2c36;
+}
+:root[data-theme="light"],
+.ss-sample[data-theme="light"] {
+  color-scheme: light;
+  --bg-shell: #ebebeb;
+  --bg-sidebar: #f5f5f5;
+  --bg-canvas: #fafafa;
+  --bg-sidepane: #fff;
+  --bg-card: #fff;
+  --bg-composer: #fff;
+  --fg-primary: #171717;
+  --fg-muted: #737373;
+  --brand: #00bcff;
+  --brand-fg: #fff;
+  --border: rgb(10 10 10 / 10%);
+  --success: #00a63e;
+  --warning: #d08700;
+  --destructive: #e7000b;
+}
+:root[data-theme="zai-light"],
+.ss-sample[data-theme="zai-light"] {
+  color-scheme: light;
+  --bg-shell: #ececec;
+  --bg-sidebar: #f0f0f0;
+  --bg-canvas: #f8f8f8;
+  --bg-sidepane: #fff;
+  --bg-card: #fff;
+  --bg-composer: #fff;
+  --fg-primary: #171717;
+  --fg-muted: #737373;
+  --brand: #000;
+  --brand-fg: #fff;
+  --border: rgb(13 13 13 / 10%);
+  --success: #1e8a3e;
+  --warning: #e07b00;
+  --destructive: #e03131;
+}
+:root {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+  --ui-font-size: 14px;
+  --code-font-size: 13px;
+  --text-sidebar: calc(var(--ui-font-size) - 1px);
+  --text-meta: max(11px, calc(var(--ui-font-size) - 2px));
+  --radius-row: 8px;
+  --radius-panel: 12px;
+  --radius-dialog: 16px;
+  --radius-pill: 999px;
+  --header-height: 48px;
+  --bg-hover: color-mix(in srgb, var(--fg-primary) 6%, transparent);
+  --bg-selected: color-mix(in srgb, var(--fg-primary) 11%, transparent);
+  --bg-popover: color-mix(in srgb, var(--bg-sidepane) 95%, var(--fg-primary));
+  --fg-secondary: color-mix(in srgb, var(--fg-primary) 75%, var(--fg-muted));
+  --fg-caption: color-mix(in srgb, var(--fg-muted) 84%, var(--fg-primary));
+  --border-hover: color-mix(in srgb, var(--fg-primary) 25%, transparent);
+  --focus-ring: color-mix(in srgb, var(--fg-primary) 75%, var(--brand));
+  --backdrop: rgb(0 0 0 / 40%);
+  --shadow-float: 0 12px 44px rgb(0 0 0 / 24%), 0 2px 8px rgb(0 0 0 / 10%);
+  --scrollbar-thumb: color-mix(in srgb, var(--fg-muted) 38%, transparent);
+  --diff-add-bg: color-mix(in srgb, var(--success) 13%, var(--bg-canvas));
+  --diff-del-bg: color-mix(in srgb, var(--destructive) 13%, var(--bg-canvas));
+  --diff-add-fg: color-mix(in srgb, var(--success) 72%, var(--fg-primary));
+  --diff-del-fg: color-mix(in srgb, var(--destructive) 72%, var(--fg-primary));
+  --agent-0: #54b9a6;
+  --agent-1: #f19d38;
+  --agent-2: #6464ef;
+  --agent-3: #885cf5;
+  --agent-4: #3c82f6;
+  --agent-5: #ed712e;
+  --agent-6: #eb4699;
+  --agent-7: #5bc67a;
+  --agent-8: #ea4045;
+  --agent-eye: #fff;
+  --agent-badge-ink: #111;
+}

@@ -88,6 +88,8 @@ class Chat:
 def run(tmp_path, chat, transport, *, resume=False, notified=None, **kw):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
+    kw.setdefault("allow_write", True)
+    kw.setdefault("confirm", lambda *_: True)
     return run_server_task(goal="цель", role=kw.pop("role", "coder"), workdir=work, session_dir=tmp_path / "sessions",
                            session_id="s1", chat=chat, children=transport, resume=resume, **kw)
 
@@ -119,7 +121,7 @@ def test_spawn_creates_exactly_one_server_child_per_label(tmp_path):
     state = cp(tmp_path)["children"]
     assert state["kind"] == "server" and state["counter"] == 2 and state["queue"] == ["root.1", "root.2"]
     assert state["observed"]["root.2"] == {"child_id": "task-2", "role": "coder", "goal": "написать Y"}
-    assert cp(tmp_path)["version"] == 2
+    assert cp(tmp_path)["version"] == 3
 
 
 def test_checkpoint_written_right_after_spawn(tmp_path):
@@ -465,8 +467,12 @@ def test_v1_checkpoint_without_children_still_resumes(tmp_path):
     (sdir / "checkpoint.json").write_text(json.dumps(v1), encoding="utf-8")
     chat = Chat([act("spawn", role="coder", goal="г"), act("finish", summary="ок", partial=True)])
     rep = run(tmp_path, chat, t, resume=True)
-    assert rep.stop_reason == "finish" and len(t.children) == 1 and cp(tmp_path)["version"] == 2
+    assert rep.stop_reason == "finish" and len(t.children) == 1 and cp(tmp_path)["version"] == 3
+    # v3 checkpoints are accepted on resume; unknown v9 checkpoints are rejected
     (sdir / "checkpoint.json").write_text(json.dumps({**v1, "version": 3}), encoding="utf-8")
+    chat_v3 = Chat([act("finish", summary="v3 ok")])
+    assert run(tmp_path, chat_v3, t, resume=True).stop_reason == "finish"
+    (sdir / "checkpoint.json").write_text(json.dumps({**v1, "version": 9}), encoding="utf-8")
     with pytest.raises(ServerRuntimeError, match="bad_session"):
         run(tmp_path, Chat([]), t, resume=True)
 

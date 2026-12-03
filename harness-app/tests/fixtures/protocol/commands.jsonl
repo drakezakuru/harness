@@ -1,0 +1,9 @@
+{"v":1,"id":"cmd-1","cmd":"start","cycle":"c-1","session":null,"resume":false,"workspace":"/tmp/proj","folder_token":"sha256:0123456789abcdef","goal":"Fix bug and run tests","role":"lead","permission":"ask","deadline":{"kind":"minutes","minutes":30},"stages":[],"network":"denied"}
+{"v":1,"id":"cmd-2","cmd":"steer","request_id":"r-1","kind":"note","text":"Keep API backward-compatible"}
+{"v":1,"id":"cmd-3","cmd":"stop","mode":"graceful","target":"cycle","reason":"user"}
+{"v":1,"id":"cmd-4","cmd":"status"}
+{"v":1,"id":"cmd-5","cmd":"permission","permission_id":"p-1","decision":"allow_once"}
+{"v":1,"id":"cmd-6","cmd":"plan.approve","plan_id":"pl-1","decision":"approve"}
+{"v":1,"id":"cmd-7","cmd":"limits.update","limits":{"steps":120,"tokens":50000}}
+{"v":1,"id":"cmd-8","cmd":"findings.triage","finding_id":"f-1","action":"dismiss","reason":"wontfix"}
+{"v":1,"id":"cmd-9","cmd":"shutdown"}

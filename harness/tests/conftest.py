@@ -130,6 +130,7 @@ def cfg(tmp_path: Path) -> Config:
 def make_deps(model: FakeModel, bridge: FakeBridge | None = None, notifier: RecordingNotifier | None = None,
               **kw: Any) -> tuple[Deps, list[str]]:
     lines: list[str] = []
+    kw.setdefault("approval_mode", "ultra")
     deps = Deps(model=model, bridge=bridge, notifier=notifier, out=lines.append, **kw)
     return deps, lines
 

@@ -105,8 +105,8 @@ def test_local_cli_init_doctor_run_and_mode(tmp_path: Path, capsys):
     assert doc["ok"] and all(v["status"] == "ok" for v in doc["checks"].values())
 
     deps, _ = make_deps(FakeModel([act("finish", summary="локально готово")]), FakeBridge(), web=FakeWeb())
-    assert main(["local", "run", "--task", "сделай локально", "--config", str(config)], deps) == 0
+    assert main(["local", "run", "--mode", "ultra", "--task", "сделай локально", "--config", str(config)], deps) == 0
     assert "локально готово" in capsys.readouterr().out
 
-    assert main(["local", "run", "--mode", "--json"]) == 0
+    assert main(["local", "run", "--show-mode", "--json"]) == 0
     assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["mode"] == MODE_LOCAL

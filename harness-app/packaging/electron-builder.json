@@ -1,0 +1,17 @@
+{
+  "appId": "com.drakuru.sqwidix",
+  "productName": "Sqwidix Electron",
+  "asar": true,
+  "npmRebuild": false,
+  "extraMetadata": { "homepage": "https://github.com/drakezakuru/harness" },
+  "directories": { "output": "dist/installers" },
+  "files": ["dist/main/**", "dist/preload/**", "dist/renderer/**", "package.json", "LICENSE", "NOTICE"],
+  "extraResources": [{ "from": "dist/sqwidix-engine", "to": "sqwidix-engine" }],
+  "linux": {
+    "target": ["deb"],
+    "executableName": "sqwidix-electron",
+    "category": "Development",
+    "maintainer": "Sqwidix <release@drakuru.com>",
+    "artifactName": "Sqwidix-Electron-${version}-linux-${arch}.${ext}"
+  }
+}

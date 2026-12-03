@@ -21,7 +21,9 @@ def serve(handler_fn):
             self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers()
             self.wfile.write(json.dumps(payload).encode())
 
-        do_GET = lambda self: (self.send_response(404), self.end_headers())
+        def do_GET(self):
+            self.send_response(200 if self.path == "/v1/models" else 404)
+            self.end_headers()
         def log_message(self, *a): pass
     srv = HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -78,7 +80,8 @@ def test_model_check_distinguishes_server_errors_from_live_endpoint():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         cfg = ModelConfig(base_url=f"http://127.0.0.1:{srv.server_port}/v1", timeout=2)
-        for code, expected in ((200, True), (401, True), (404, True), (429, False), (500, False), (503, False)):
+        for code, expected in ((200, True), (302, False), (401, False), (403, False), (404, False),
+                               (429, False), (500, False), (503, False)):
             codes.append(code)
             assert HttpModel(cfg).check() is expected, code
     finally:

@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "note": "Single source of truth for the desktop bridge: every operation is a fixed argv template of the installed `harness` CLI (stage 08). Placeholders {name} are validated parameters; {config}/{keyFile}/{knownHosts} are filled by the main process only; {files*} expands to several argv items. The renderer never supplies argv, a command or an environment.",
   "params": {
     "expectedRevision": "revision",
@@ -32,7 +32,84 @@
     ],
     "parityAction": "name",
     "paramsJson": "text:32768",
-    "revision": "revision"
+    "revision": "revision",
+    "cycle": "cycleId",
+    "goal": "text:20000",
+    "permission": [
+      "read_only",
+      "ask",
+      "full"
+    ],
+    "role": "name",
+    "network": [
+      "denied",
+      "gate"
+    ],
+    "deadlineMinutes": "integer:1:1440",
+    "steerKind": [
+      "note",
+      "goal"
+    ],
+    "stopMode": [
+      "graceful",
+      "interrupt"
+    ],
+    "stopTarget": [
+      "cycle",
+      "child"
+    ],
+    "requestId": "name",
+    "afterSeq": "integer:0:2147483647",
+    "questionId": "name",
+    "optionId": "name",
+    "permissionId": "name",
+    "decision": [
+      "allow_once",
+      "allow_session",
+      "allow_project",
+      "deny"
+    ],
+    "note": "text:2000",
+    "planId": "name",
+    "planDecision": [
+      "approve",
+      "revise"
+    ],
+    "findingId": "name",
+    "triageAction": [
+      "fix",
+      "dismiss",
+      "clarify"
+    ],
+    "safeRelPath": "relpath",
+    "resolutions": "resolutions",
+    "targetWriteSeq": "integer:0:2147483647",
+    "previewToken": "uuid",
+    "exportFormat": [
+      "markdown",
+      "json"
+    ],
+    "serverName": "name",
+    "roleMarkdown": "text:32768",
+    "commandName": "name",
+    "argsText": "text:4000",
+    "limitsJson": "execution-settings",
+    "planBeforeEdit": "bool",
+    "resume": "bool",
+    "reason": "text:200",
+    "baseUrl": "text:2048",
+    "model": "text:256",
+    "modelKeyId": "uuid",
+    "modelKeyInput": "text:8192",
+    "clearModelKey": "bool",
+    "settingsSection": ["skills", "hooks", "mcp", "subagents", "data-memory"],
+    "presetCycle": [
+      "custom",
+      "bugfix",
+      "refactor",
+      "audit",
+      "migration"
+    ]
   },
   "operations": {
     "desktop.resources.get": {
@@ -47,7 +124,9 @@
       "workspace": false,
       "emits": [
         "desktop.resources"
-      ]
+      ],
+      "folder": "optional",
+      "mutation": false
     },
     "desktop.resources.set": {
       "argv": [
@@ -78,7 +157,10 @@
       "workspace": false,
       "emits": [
         "desktop.resources"
-      ]
+      ],
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "native"
     },
     "execution.policy.get": {
       "argv": [
@@ -92,7 +174,9 @@
       "workspace": false,
       "emits": [
         "execution.policy"
-      ]
+      ],
+      "folder": "optional",
+      "mutation": false
     },
     "execution.models.get": {
       "argv": [
@@ -106,7 +190,9 @@
       "workspace": false,
       "emits": [
         "execution.models"
-      ]
+      ],
+      "folder": "optional",
+      "mutation": false
     },
     "execution.policy.set": {
       "argv": [
@@ -131,7 +217,10 @@
       "workspace": false,
       "emits": [
         "execution.policy"
-      ]
+      ],
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "native"
     },
     "doctor": {
       "argv": [
@@ -142,7 +231,9 @@
       ],
       "kind": "json",
       "workspace": false,
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": false
     },
     "task.list": {
       "argv": [
@@ -161,7 +252,9 @@
         "POST /api/auth/login",
         "GET /api/tasks"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": false
     },
     "task.status": {
       "argv": [
@@ -185,7 +278,9 @@
         "GET /api/tasks/{task_id}",
         "GET /api/v1/royal/tasks/{task_id}/control"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": false
     },
     "task.tree": {
       "argv": [
@@ -204,7 +299,9 @@
       "routes": [
         "GET /api/v1/royal/tasks/{task_id}/tree"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": false
     },
     "task.run": {
       "argv": [
@@ -238,7 +335,10 @@
         "POST /api/v1/royal/sessions"
       ],
       "grant": "preview",
-      "timeoutMs": 600000
+      "timeoutMs": 600000,
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "grant"
     },
     "task.steer": {
       "argv": [
@@ -269,7 +369,10 @@
       "routes": [
         "POST /api/v1/royal/tasks/{task_id}/steer"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "task.pause": {
       "argv": [
@@ -292,7 +395,10 @@
       "routes": [
         "POST /api/tasks/{task_id}/pause"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "task.unpause": {
       "argv": [
@@ -315,7 +421,10 @@
       "routes": [
         "POST /api/tasks/{task_id}/resume"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "task.cancel": {
       "argv": [
@@ -338,7 +447,10 @@
       "routes": [
         "POST /api/tasks/{task_id}/cancel"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "task.cancelTree": {
       "argv": [
@@ -362,7 +474,10 @@
       "routes": [
         "POST /api/tasks/{task_id}/cancel"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "sync.preview": {
       "argv": [
@@ -378,7 +493,9 @@
       ],
       "workspace": true,
       "issuesGrant": "preview",
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "required",
+      "mutation": false
     },
     "sync.upload": {
       "argv": [
@@ -402,7 +519,10 @@
         "POST /api/harness/uploads"
       ],
       "grant": "preview",
-      "timeoutMs": 600000
+      "timeoutMs": 600000,
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "grant"
     },
     "sync.download": {
       "argv": [
@@ -433,7 +553,10 @@
       "routes": [
         "GET /api/harness/runs/{run_id}/result"
       ],
-      "timeoutMs": 600000
+      "timeoutMs": 600000,
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "native"
     },
     "sync.diff": {
       "argv": [
@@ -454,7 +577,9 @@
       ],
       "workspace": true,
       "issuesGrant": "diff",
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "required",
+      "mutation": false
     },
     "sync.apply": {
       "argv": [
@@ -479,7 +604,10 @@
       "workspace": true,
       "grant": "diff",
       "issuesGrant": "apply",
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "grant"
     },
     "sync.rollback": {
       "argv": [
@@ -503,7 +631,10 @@
       ],
       "workspace": true,
       "grant": "apply",
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "grant"
     },
     "server.status": {
       "argv": [
@@ -521,7 +652,9 @@
       "routes": [
         "GET /api/roy/nodes/{node_id}"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "optional",
+      "mutation": false
     },
     "server.worker": {
       "argv": [
@@ -543,7 +676,10 @@
       "routes": [
         "POST /api/harness/servers/{node_id}/worker"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "native"
     },
     "server.check": {
       "argv": [
@@ -565,7 +701,10 @@
       "routes": [
         "POST /api/harness/servers/{node_id}/checks"
       ],
-      "timeoutMs": 120000
+      "timeoutMs": 120000,
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "native"
     },
     "task.follow": {
       "argv": [
@@ -603,7 +742,9 @@
         "GET /api/harness/runs/{run_id}/result"
       ],
       "timeoutMs": 0,
-      "sshOptional": true
+      "sshOptional": true,
+      "folder": "required",
+      "mutation": false
     },
     "task.reopen": {
       "argv": [
@@ -642,7 +783,9 @@
       ],
       "timeoutMs": 0,
       "sshOptional": true,
-      "resetCursor": true
+      "resetCursor": true,
+      "folder": "required",
+      "mutation": false
     },
     "parity.catalog": {
       "argv": [
@@ -656,7 +799,9 @@
       ],
       "workspace": false,
       "timeoutMs": 30000,
-      "note": "typed owner-action catalog (harness.parity_client.CATALOG, no network): the one shared table behind the panel API clients; desktop screens are driven by it, never by raw routes"
+      "note": "typed owner-action catalog (harness.parity_client.CATALOG, no network): the one shared table behind the panel API clients; desktop screens are driven by it, never by raw routes",
+      "folder": "optional",
+      "mutation": false
     },
     "parity.read": {
       "argv": [
@@ -682,7 +827,9 @@
         "GET <catalog row path>"
       ],
       "timeoutMs": 60000,
-      "note": "read/composite catalog actions only (style read|composite): no --yes, no revision, no command-id; the CLI refuses mutations on this template"
+      "note": "read/composite catalog actions only (style read|composite): no --yes, no revision, no command-id; the CLI refuses mutations on this template",
+      "folder": "optional",
+      "mutation": false
     },
     "parity.plain": {
       "argv": [
@@ -709,7 +856,10 @@
         "POST|PUT|PATCH|DELETE <catalog row path>"
       ],
       "timeoutMs": 60000,
-      "note": "plain/none-style mutations (chat.send, task.steer, plan.launch, posts.create, ...): --yes only after an explicit confirmation dialog in the UI; no revision/command-id exists for these styles"
+      "note": "plain/none-style mutations (chat.send, task.steer, plan.launch, posts.create, ...): --yes only after an explicit confirmation dialog in the UI; no revision/command-id exists for these styles",
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "parity.command": {
       "argv": [
@@ -742,7 +892,10 @@
         "POST <catalog row path> (Wire command envelope)"
       ],
       "timeoutMs": 60000,
-      "note": "command-style mutations of an EXISTING object: Wire envelope with expected_revision from a prior read + idempotent command_id; --yes only after explicit UI confirmation"
+      "note": "command-style mutations of an EXISTING object: Wire envelope with expected_revision from a prior read + idempotent command_id; --yes only after explicit UI confirmation",
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "parity.create": {
       "argv": [
@@ -772,7 +925,10 @@
         "POST <catalog row path> (Wire command envelope, expected_revision=null)"
       ],
       "timeoutMs": 60000,
-      "note": "command-style mutations with rev=null (create/dispatch: node.worker, node.check, budget.settle, rollback.capture, ...): idempotent command_id, no expected_revision; --yes only after explicit UI confirmation"
+      "note": "command-style mutations with rev=null (create/dispatch: node.worker, node.check, budget.settle, rollback.capture, ...): idempotent command_id, no expected_revision; --yes only after explicit UI confirmation",
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "parity.versioned": {
       "argv": [
@@ -802,7 +958,10 @@
         "PATCH|PUT|DELETE|POST <catalog row path> (versioned body)"
       ],
       "timeoutMs": 60000,
-      "note": "versioned and plain_revision styles (credential.enable, source.model.put, posts.edit/approve/reject): expected_revision from a prior read, no command-id; --yes only after explicit UI confirmation"
+      "note": "versioned and plain_revision styles (credential.enable, source.model.put, posts.edit/approve/reject): expected_revision from a prior read, no command-id; --yes only after explicit UI confirmation",
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native"
     },
     "code.search": {
       "argv": [
@@ -819,7 +978,9 @@
       "workspace": true,
       "emits": [
         "code.search"
-      ]
+      ],
+      "folder": "required",
+      "mutation": false
     },
     "skills.search": {
       "argv": [
@@ -835,7 +996,375 @@
       "workspace": false,
       "emits": [
         "skills.list"
-      ]
+      ],
+      "folder": "optional",
+      "mutation": false
+    },
+    "cycle.grant": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "issuesGrant": "cycle",
+      "permission": true,
+      "workspace": true,
+      "params": [
+        "goal",
+        "permission"
+      ],
+      "optionalParams": [
+        "presetCycle",
+        "role",
+        "planBeforeEdit"
+      ],
+      "note": "Issues a 15-minute single-use cycle grant scoped to (folder, draft) after explicit launch card review."
+    },
+    "cycle.start": {
+      "transport": "sidecar",
+      "argv": [
+        "sidecar",
+        "--json",
+        "--config",
+        "{config}"
+      ],
+      "kind": "stream",
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "grant",
+      "grant": "cycle",
+      "permission": true,
+      "workspace": true,
+      "params": [
+        "goal",
+        "permission",
+        "role",
+        "network"
+      ],
+      "optionalParams": [
+        "cycle",
+        "deadlineMinutes",
+        "resume",
+        "planBeforeEdit",
+        "presetCycle",
+        "limitsJson"
+      ],
+      "emits": [
+        "ready",
+        "cycle.started",
+        "cycle.resumed"
+      ],
+      "timeoutMs": 0,
+      "note": "Starts a supervised local `harness sidecar` child without SSH or --detach; goal/settings cross via stdin start command."
+    },
+    "cycle.steer": {
+      "transport": "sidecar",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "params": [
+        "cycle",
+        "requestId",
+        "steerKind",
+        "text"
+      ],
+      "timeoutMs": 10000
+    },
+    "cycle.stop": {
+      "transport": "sidecar",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "params": [
+        "cycle",
+        "stopMode"
+      ],
+      "optionalParams": [
+        "stopTarget",
+        "agent",
+        "reason"
+      ],
+      "timeoutMs": 10000
+    },
+    "cycle.status": {
+      "transport": "sidecar",
+      "kind": "json",
+      "folder": "optional",
+      "mutation": false,
+      "params": [],
+      "optionalParams": [
+        "cycle"
+      ],
+      "timeoutMs": 10000
+    },
+    "cycle.follow": {
+      "transport": "sidecar",
+      "kind": "stream",
+      "folder": "required",
+      "mutation": false,
+      "workspace": true,
+      "params": [
+        "cycle"
+      ],
+      "optionalParams": [
+        "afterSeq"
+      ],
+      "timeoutMs": 0
+    },
+    "cycle.answer": {
+      "transport": "sidecar",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "params": [
+        "cycle",
+        "questionId"
+      ],
+      "optionalParams": [
+        "optionId",
+        "text"
+      ],
+      "timeoutMs": 10000
+    },
+    "cycle.permission": {
+      "transport": "sidecar",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "params": [
+        "cycle",
+        "permissionId",
+        "decision"
+      ],
+      "optionalParams": [
+        "note"
+      ],
+      "timeoutMs": 10000
+    },
+    "cycle.planApprove": {
+      "transport": "sidecar",
+      "kind": "json",
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "native",
+      "params": [
+        "cycle",
+        "planId",
+        "planDecision"
+      ],
+      "optionalParams": [
+        "note"
+      ],
+      "timeoutMs": 15000
+    },
+    "cycle.limitsUpdate": {
+      "transport": "sidecar",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "params": [
+        "cycle",
+        "limitsJson"
+      ],
+      "timeoutMs": 10000
+    },
+    "cycle.findingsTriage": {
+      "transport": "sidecar",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "params": [
+        "cycle",
+        "findingId",
+        "triageAction"
+      ],
+      "optionalParams": [
+        "safeRelPath",
+        "note",
+        "reason"
+      ],
+      "timeoutMs": 10000
+    },
+    "cycle.stopAll": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "none",
+      "mutation": true,
+      "confirmation": "native",
+      "params": [],
+      "optionalParams": [
+        "reason"
+      ],
+      "timeoutMs": 15000
+    },
+    "cycle.diff": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "workspace": true,
+      "params": [
+        "cycle"
+      ],
+      "timeoutMs": 30000
+    },
+    "cycle.rewindPoints": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "workspace": true,
+      "params": [
+        "cycle"
+      ],
+      "timeoutMs": 30000
+    },
+    "cycle.rollbackPreview": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "workspace": true,
+      "params": [
+        "cycle",
+        "targetWriteSeq"
+      ],
+      "timeoutMs": 30000
+    },
+    "cycle.rollback": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": true,
+      "confirmation": "native",
+      "workspace": true,
+      "params": [
+        "cycle",
+        "targetWriteSeq",
+        "previewToken"
+      ],
+      "optionalParams": [
+        "resolutions"
+      ],
+      "timeoutMs": 60000
+    },
+    "cycle.export": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "confirmation": "native",
+      "workspace": true,
+      "params": [
+        "cycle",
+        "exportFormat"
+      ],
+      "timeoutMs": 30000
+    },
+    "diagnostics.bundle": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "optional",
+      "mutation": false,
+      "confirmation": "native",
+      "params": [],
+      "optionalParams": [
+        "cycle"
+      ],
+      "timeoutMs": 30000
+    },
+    "mcp.testConnection": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "confirmation": "native",
+      "workspace": true,
+      "params": [
+        "serverName"
+      ],
+      "timeoutMs": 30000
+    },
+    "roles.save": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "optional",
+      "mutation": true,
+      "confirmation": "native",
+      "params": [
+        "role",
+        "roleMarkdown"
+      ],
+      "timeoutMs": 15000
+    },
+    "model.get": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "none",
+      "mutation": false,
+      "params": []
+    },
+    "model.pickKey": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "none",
+      "mutation": false,
+      "params": []
+    },
+    "model.stageKey": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "none",
+      "mutation": false,
+      "params": ["modelKeyInput"],
+      "note": "V4-P3-04: stage a credential in native memory only; return an opaque expiring selection. Do not emit or log input."
+    },
+    "model.save": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "none",
+      "mutation": true,
+      "confirmation": "native",
+      "params": ["baseUrl", "model"],
+      "optionalParams": ["modelKeyId", "clearModelKey"]
+    },
+    "model.test": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "none",
+      "mutation": false,
+      "params": ["baseUrl", "model"],
+      "optionalParams": ["modelKeyId", "clearModelKey"]
+    },
+    "workspace.settings": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "workspace": true,
+      "params": ["settingsSection"]
+    },
+    "commands.list": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "workspace": true,
+      "params": [],
+      "timeoutMs": 15000
+    },
+    "commands.preview": {
+      "transport": "host",
+      "kind": "json",
+      "folder": "required",
+      "mutation": false,
+      "workspace": true,
+      "params": [
+        "commandName"
+      ],
+      "optionalParams": [
+        "argsText"
+      ],
+      "timeoutMs": 15000
     }
   },
   "exitCodes": {
@@ -863,6 +1392,11 @@
       "ttlMs": 86400000,
       "scope": "folder+staging",
       "note": "rollback must name a rollback_id returned by an apply of this staging"
+    },
+    "cycle": {
+      "ttlMs": 900000,
+      "scope": "folder+draft",
+      "note": "the owner approved the launch card for this folder + draft; single-use, consumed atomically before spawn"
     }
   }
 }

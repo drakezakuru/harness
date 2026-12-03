@@ -60,7 +60,7 @@ class Limits:
 
 def parse_physical_limits(raw: object) -> Limits:
     """Parse limits supplied at an external task or spawn boundary."""
-    if not isinstance(raw, dict) or raw.keys() - {"tokens", "seconds", "cycles"}:
+    if not isinstance(raw, dict) or raw.keys() - {"tokens", "seconds", "cycles", "steps"}:
         raise ValueError("invalid physical budget")
     for name, value in raw.items():
         if name == "seconds":

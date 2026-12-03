@@ -18,7 +18,7 @@ def test_auto_mode_complete_prompt_asks_no_questions_across_two_projects(tmp_pat
         ws = tmp_path / proj_name
         ws.mkdir()
         deps, _ = make_deps(FakeModel([act("finish", summary=f"done {proj_name}")]), FakeBridge())
-        rc = cli_main(["run", "--offline", "--auto-mode", "--workdir", str(ws), task_text], deps=deps)
+        rc = cli_main(["run", "--offline", "--auto-mode", "--mode", "ultra", "--workdir", str(ws), task_text], deps=deps)
         assert rc == 0
         # Check task_contract.json was written with 0 questions
         contracts = list(ws.rglob("task_contract.json"))
@@ -30,7 +30,7 @@ def test_auto_mode_incomplete_prompt_asks_one_consolidated_set(tmp_path: Path, c
     ws.mkdir()
     deps, _ = make_deps(FakeModel([act("finish", summary="done vague")]), FakeBridge())
     stdin = io.StringIO("прогнать vitest и build\n")
-    rc = cli_main(["run", "--offline", "--auto-mode", "--workdir", str(ws), "почини"], deps=deps, stdin=stdin)
+    rc = cli_main(["run", "--offline", "--auto-mode", "--mode", "ultra", "--workdir", str(ws), "почини"], deps=deps, stdin=stdin)
     assert rc == 0
     out = capsys.readouterr().out
     assert "Уточните перед стартом:" in out

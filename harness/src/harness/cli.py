@@ -15,7 +15,7 @@
 - `harness surfaces [--json]` (harness-first: CLI/TUI primary, thin optional web, private panel outside OSS)
 
 Modes. With `[server]` and `[owner]` every command talks to the real owner API (cookie+CSRF, the password only from
-`HARNESS_OWNER_PASSWORD` or a 0600 file). `--offline` (or no `[server]`) is the separate local test mode. A `[server]` profile
+`SQWIDIX_OWNER_PASSWORD`, legacy `HARNESS_OWNER_PASSWORD`, or a 0600 file). `--offline` (or no `[server]`) is the separate local test mode. A `[server]` profile
 without `[owner]` never falls back to a local model.
 
 stdout carries only the final message or, with `--json`, JSONL events (codex-compatible: thread.started, turn.started,
@@ -32,13 +32,17 @@ import argparse
 import dataclasses
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Sequence
+import warnings
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from harness import plan_ingest
+from harness._env import getenv
 from harness.check_catalog import CHECK_PRESETS
 from harness.client_session import (
     EXIT_AUTH,
@@ -77,8 +81,11 @@ from harness.notify import TelegramNotifier
 from harness.observability import agent_events
 from harness.handoff import HandoffBusy, HandoffError, load_handoff
 from harness.owner_client import OwnerClientError, UnsupportedOwnerOperation
+from harness.atomic_write import atomic_write_text
 from harness.profile import ProfileError
 from harness.project import cancel_session, init_project, read_cancel_marker, resolve_config, session_state, session_views
+from harness.safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
+from harness.secret_paths import is_secret_path, is_vcs_or_config_path
 from harness.self_install import (
     MODE_SELF_INSTALL,
     InstallTarget,
@@ -101,7 +108,7 @@ from harness.sync_transport import (
     rollback_local_diff,
     upload_staging,
 )
-from harness.tools import LazyBrowser, UrllibWebClient
+from harness.tools import workspace_capabilities
 from harness.tui import (
     APPROVAL_MODES,
     DoctorCheck,
@@ -152,13 +159,57 @@ def _add_review_parser(sub) -> None:
     rev_session.add_argument("--json", action="store_true", help="один JSON-объект в stdout (state + report)")
 
 
+def _add_cycle_parsers(sub) -> None:
+    def location_options(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--workspace", "--workdir", metavar="DIR")
+        parser.add_argument("--state-dir", metavar="DIR")
+        parser.add_argument("--config")
+        parser.add_argument("--json", action="store_true", help="одна JSON-квитанция в stdout")
+
+    cycle = sub.add_parser("cycle", help="Артефакты и управление локальными циклами")
+    commands = cycle.add_subparsers(dest="cycle_cmd", required=True)
+    for name in ("snapshot", "diff", "rollback", "rewind-points", "ls", "stop-all", "export"):
+        command = commands.add_parser(name)
+        location_options(command)
+        if name in {"snapshot", "diff", "rollback", "rewind-points", "export"}:
+            command.add_argument("--cycle", required=True, metavar="ID")
+        if name == "snapshot":
+            command.add_argument("--read-only", action="store_true")
+        elif name == "rollback":
+            command.add_argument("--apply", action="store_true", help="без флага — только предварительный просмотр")
+            command.add_argument("--resolutions-json", metavar="OBJECT")
+            command.add_argument("--expected-current-json", metavar="OBJECT")
+            command.add_argument("--path", action="append", metavar="REL_PATH")
+            command.add_argument("--target-write-seq", metavar="SEQ")
+            command.add_argument("--preview-token", metavar="TOKEN")
+        elif name == "stop-all":
+            command.add_argument("--reason", default="global_stop")
+        elif name == "export":
+            command.add_argument("--format", choices=("markdown", "json"), default="markdown")
+            command.add_argument("--output", "-o", metavar="FILE")
+    diagnostics = sub.add_parser("diagnostics", help="Сохранить очищенные локальные диагностические данные")
+    location_options(diagnostics)
+    diagnostics.add_argument("--cycle", metavar="ID")
+    diagnostics.add_argument("--output", "-o", metavar="FILE")
+
+
+def _add_local_capability_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--network", choices=("denied", "gate"), default="denied",
+                        help="сеть для инструментов: по умолчанию запрещена, gate требует явного допуска")
+    parser.add_argument("--trusted-command", action="append", default=[], metavar="NAME=SHA256",
+                        help="разрешить проектную команду, закрепив проверенный SHA-256")
+    parser.add_argument("--trusted-mcp-file", metavar="FILE", help="явно доверенный внешний профиль MCP с правами 0600")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="harness",
-        description="Агентское ядро: интерактивный терминал — harness chat, headless CLI — harness run.",
+        prog="sqwidix",
+        description="Агентское ядро: интерактивный терминал — sqwidix chat, headless CLI — sqwidix run.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
     _add_review_parser(sub)
+    _add_cycle_parsers(sub)
+    sub.add_parser("desktop-workspace", help="Инвентарь и нативные действия Desktop для выбранной папки")
 
     # 1. harness run
     run_p = sub.add_parser("run", help="Запустить или возобновить задачу (headless; `-` или пусто — промпт из stdin)")
@@ -173,8 +224,12 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--detach", action="store_true", help="создать серверную задачу и выйти, не дожидаясь результата")
     run_p.add_argument("--command-id", help="UUID команды создания: тот же запрос после неизвестного исхода")
     run_p.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS", help="период опроса журнала событий")
-    run_p.add_argument("--role", default="coder")
+    run_p.add_argument("--role", default=None)
+    run_p.add_argument("--mode", choices=sorted(APPROVAL_MODES), default=None,
+                       help="режим подтверждений (careful | ultra; обязателен для локального запуска)")
+    run_p.add_argument("--unsafe-auto", action="store_true", help=argparse.SUPPRESS)
     run_p.add_argument("--important", action="store_true")
+    _add_local_capability_options(run_p)
     run_p.add_argument("--intake", choices=("off", *sorted(INTAKE_MODES)), default="off",
                        help="off — без интервью; careful — глубокий опрос и одобрение feature-идей перед задачей; ultra — то же без вопросов")
     run_p.add_argument("--auto-mode", action="store_true",
@@ -184,9 +239,10 @@ def _build_parser() -> argparse.ArgumentParser:
     # 2. harness chat
     chat_p = sub.add_parser("chat", help="Интерактивный терминальный режим (REPL)")
     chat_p.add_argument("--config")
-    chat_p.add_argument("--mode", choices=sorted(APPROVAL_MODES), default="smart")
+    chat_p.add_argument("--mode", choices=sorted(SELECTABLE_CHAT_MODES), default="careful")
     chat_p.add_argument("--session", help="локальная сессия или UUID серверной задачи")
     chat_p.add_argument("--offline", action="store_true")
+    _add_local_capability_options(chat_p)
     _add_ssh(chat_p)
 
     surf_p = sub.add_parser("surfaces", help="CLI/TUI ядро, опциональный web и граница OSS")
@@ -266,6 +322,13 @@ def _build_parser() -> argparse.ArgumentParser:
     handoff_p.add_argument("--json", action="store_true")
     handoff_p.add_argument("--finalize", action="store_true", help="совместимость: прерванные попытки закрываются при чтении")
 
+    # 4c. harness sidecar — единый долгоживущий duplex stdio JSONL sidecar (SID-07)
+    sidecar_p = sub.add_parser("sidecar", help="Долгоживущий локальный duplex JSONL sidecar")
+    sidecar_p.add_argument("--config")
+    sidecar_p.add_argument("--json", action="store_true", required=True, help="JSONL протокол (обязателен)")
+    sidecar_p.add_argument("--trusted-command", action="append", default=[], metavar="NAME=SHA256")
+    sidecar_p.add_argument("--trusted-mcp-file", metavar="FILE")
+
     # 5. harness server
     srv_p = sub.add_parser("server", help="Управление подключённым сервером и пресетами проверок")
     srv_sub = srv_p.add_subparsers(dest="server_cmd", required=True)
@@ -326,7 +389,10 @@ def _build_parser() -> argparse.ArgumentParser:
     loc_run.add_argument("--resume", metavar="SESSION")
     loc_run.add_argument("--json", action="store_true")
     loc_run.add_argument("-o", "--output-last-message", metavar="FILE")
-    loc_run.add_argument("--mode", action="store_true", help="показать выбранный режим и выйти")
+    loc_run.add_argument("--show-mode", action="store_true", help="показать выбранный режим и выйти")
+    loc_run.add_argument("--mode", choices=sorted(APPROVAL_MODES), default=None,
+                         help="режим подтверждений (careful | ultra)")
+    loc_run.add_argument("--unsafe-auto", action="store_true", help=argparse.SUPPRESS)
     loc_run.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS")
 
     # 5c. harness self-install — install a worker on an existing server via SSH key+IP
@@ -477,16 +543,41 @@ def _local_model(cfg: Config) -> HttpModel | FallbackModel:
     return HttpModel(cfg.model)
 
 
-def _default_deps(cfg: Config) -> Deps:
+def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None,
+                  trusted_commands: dict[str, str] | None = None, mcp_file: str | None = None) -> Deps:
     project_only = cfg.fallback_model is not None or cfg.mini_model is not None
+    capabilities = workspace_capabilities(cfg, network_mode="denied" if project_only else network_mode,
+                                         ask_network=ask_network, trusted_commands=trusted_commands)
+    mcp_call = None
+    if mcp_file and not project_only:
+        from harness.mcp import McpError, McpGate
+        from harness.mcp_stdio import execute_stdio_mcp, load_trusted_mcp_file
+        from harness.port import ToolError
+
+        try:
+            trusted = load_trusted_mcp_file(Path(mcp_file), workspace=Path(cfg.workspace.root))
+        except (McpError, OSError, ValueError) as exc:
+            raise ConfigError("не удалось загрузить доверенный профиль MCP") from exc
+        gate = McpGate(trusted, permission_mode="ask", network_mode="denied", network_gate=capabilities.network_gate)
+
+        def mcp_call(server: str, tool: str) -> str:
+            try:
+                return gate.call_tool(server, tool, execute_stdio_mcp)
+            except McpError as exc:
+                raise ToolError(str(exc)) from None
+
     return Deps(
         model=_local_model(cfg),
         bridge=HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout),
         notifier=TelegramNotifier(cfg.notify.key_file) if cfg.notify else None,
-        web=None if project_only else UrllibWebClient(cfg.web.search_url),
-        browser=None if project_only else LazyBrowser(),
+        web=capabilities.web,
+        project_memory=capabilities.project_memory,
+        skills_index=capabilities.skills_index,
+        project_commands=capabilities.project_commands,
+        mcp_call=mcp_call,
         allowed_tools=frozenset({"read", "write", "search_files", "spawn", "wait_children"}) if project_only else None,
         mini_model=HttpModel(cfg.mini_model) if cfg.mini_model is not None else None,
+        approval_mode="careful",
     )
 
 
@@ -495,16 +586,17 @@ def _resolve_ssh_inputs(
     *,
     key_resolver: KeyResolver | None,
     known_hosts_lines: Sequence[str] | None,
+    environ: Mapping[str, str] | None = None,
 ) -> tuple[KeyResolver, Sequence[str]]:
     if key_resolver is None:
-        key_file = getattr(args, "key_file", None) or os.environ.get("HARNESS_SSH_KEY_FILE")
+        key_file = getattr(args, "key_file", None) or getenv("SSH_KEY_FILE", environ)
         if not key_file:
-            raise TransportError("не указан локальный SSH-ключ (--key-file или HARNESS_SSH_KEY_FILE)")
+            raise TransportError("не указан локальный SSH-ключ (--key-file или SQWIDIX_SSH_KEY_FILE)")
         key_resolver = lambda _ref: key_file
     if known_hosts_lines is None:
-        kh_path = getattr(args, "known_hosts", None) or os.environ.get("HARNESS_KNOWN_HOSTS")
+        kh_path = getattr(args, "known_hosts", None) or getenv("KNOWN_HOSTS", environ)
         if not kh_path or not Path(kh_path).is_file():
-            raise TransportError("не указан файл known_hosts (--known-hosts или HARNESS_KNOWN_HOSTS)")
+            raise TransportError("не указан файл known_hosts (--known-hosts или SQWIDIX_KNOWN_HOSTS)")
         known_hosts_lines = Path(kh_path).read_text(encoding="utf-8").splitlines()
     return key_resolver, known_hosts_lines
 
@@ -567,10 +659,14 @@ class _Env:
             self._owner = self.client if self.client is not None else self.owner_factory(self.cfg)
         return self._owner
 
+    def require_ssh(self):
+        return _resolve_ssh_inputs(self.args, key_resolver=self.key_resolver, known_hosts_lines=self.known_hosts_lines,
+                                   environ=self.environ)
+
     def ssh(self):
         """(key_resolver, known_hosts_lines) or (None, None) when they were not supplied (resolved lazily by need)."""
         try:
-            return _resolve_ssh_inputs(self.args, key_resolver=self.key_resolver, known_hosts_lines=self.known_hosts_lines)
+            return self.require_ssh()
         except TransportError:
             return None, None
 
@@ -586,8 +682,29 @@ class _Env:
         return code
 
 
-def _default_owner_factory(cfg: Config):
-    return open_owner_client(cfg)
+def _trusted_command_hashes(values: Sequence[str]) -> dict[str, str]:
+    trusted: dict[str, str] = {}
+    for value in values:
+        name, _, digest = value.partition("=")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,47}", name) or not re.fullmatch(r"[a-f0-9]{64}", digest) or name in trusted:
+            raise ConfigError("--trusted-command: нужен уникальный NAME=SHA256")
+        trusted[name] = digest
+    return trusted
+
+
+def _local_deps_for_env(env: _Env) -> Deps:
+    def ask_network(action: str, _url: str, host: str) -> str:
+        if not getattr(env.stdin, "isatty", lambda: False)():
+            return "deny"
+        env.err(f"Сетевой запрос {action}: {host}")
+        try:
+            return "allow_once" if is_approve(env.input_fn("Разрешить один раз? [y/N] ")) else "deny"
+        except (EOFError, OSError):
+            return "deny"
+
+    return _default_deps(env.cfg, network_mode=getattr(env.args, "network", "denied"), ask_network=ask_network,
+                         trusted_commands=_trusted_command_hashes(getattr(env.args, "trusted_command", ())),
+                         mcp_file=getattr(env.args, "trusted_mcp_file", None))
 
 
 def _cli_intake(env: _Env, goal: str, mode: str, session_id: str) -> str:
@@ -632,12 +749,39 @@ def _cmd_run(env: _Env) -> int:
                                   "(no local fallback). Для локального теста явно укажите --offline")
         return _run_server(env, sink, prompt)
     # explicit offline/local mode
+    unsafe_auto = bool(getattr(args, "unsafe_auto", False))
+    explicit_mode = getattr(args, "mode", None)
+    if unsafe_auto:
+        env.err("ПРЕДУПРЕЖДЕНИЕ: --unsafe-auto включает тестовый режим never (hard floor сохранён)")
+        selected_mode = "never"
+    elif explicit_mode in APPROVAL_MODES:
+        selected_mode = explicit_mode
+    elif intake_mode in APPROVAL_MODES:
+        selected_mode = intake_mode
+    else:
+        msg = "ошибка: для локального запуска обязателен --mode careful|ultra"
+        if not json_mode:
+            env.err(msg)
+        else:
+            _emit({"type": "error", "message": "explicit_mode_required", "detail": msg, "exit_code": EXIT_USAGE}, env.stdout)
+        return EXIT_USAGE
     try:
         if env.deps is None:
-            env.deps = _default_deps(cfg)
+            env.deps = _local_deps_for_env(env)
     except ConfigError as exc:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
-    deps = env.deps
+    deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto)
+    if deps.mcp_call is not None and deps.confirm is None and not unsafe_auto:
+        def confirm(action: str, reason: str) -> bool:
+            if not getattr(env.stdin, "isatty", lambda: False)():
+                return False
+            env.err(redact(f"Подтвердите действие: {action} ({reason})"))
+            try:
+                return is_approve(env.input_fn("Разрешить один раз? [y/N] "))
+            except (EOFError, OSError):
+                return False
+
+        deps = dataclasses.replace(deps, confirm=confirm)
     if json_mode:
         deps = dataclasses.replace(deps, out=lambda line: env.err(line))
         base_obs = deps.observer
@@ -698,7 +842,18 @@ def _cmd_run(env: _Env) -> int:
         sink.event({"type": "thread.started", "thread_id": sid})
         sink.event({"type": "turn.started"})
     try:
-        report = resume_task(cfg, deps, args.resume) if args.resume else run_task(cfg, deps, prompt, sid)
+        chosen_role = getattr(args, "role", None)
+        if args.resume:
+            report = resume_task(cfg, deps, args.resume)
+        elif chosen_role is not None:
+            from harness.subagent_registry import RoleNotFoundError, default_registry
+            try:
+                default_registry().get(chosen_role)
+            except RoleNotFoundError as exc:
+                raise SessionError(str(exc)) from exc
+            report = run_task(cfg, deps, prompt, sid, role=chosen_role)
+        else:
+            report = run_task(cfg, deps, prompt, sid)
     except SessionError as exc:
         env.err(f"ошибка сессии: {exc}")
         if json_mode:
@@ -751,7 +906,7 @@ def _run_server(env: _Env, sink: Sink, prompt: str) -> int:
         client = env.owner()
         kr, kh = env.ssh()
         opts = RunOptions(json_mode=args.json, output_last_message=args.output_last_message, command_id=args.command_id,
-                          detach=args.detach, role=args.role, important=args.important,
+                          detach=args.detach, role=args.role or "coder", important=args.important,
                           poll=max(0.05, args.poll_interval))
         if args.resume:
             sink.event({"type": "thread.started", "thread_id": args.resume})
@@ -760,7 +915,7 @@ def _run_server(env: _Env, sink: Sink, prompt: str) -> int:
                                     known_hosts_lines=kh, runner=env.runner)
         if kr is None or kh is None:
             return _project_error(env, "ssh_inputs_required", "ошибка: для загрузки и скачивания нужны --key-file и "
-                                  "--known-hosts (или HARNESS_SSH_KEY_FILE/HARNESS_KNOWN_HOSTS)")
+                                  "--known-hosts (или SQWIDIX_SSH_KEY_FILE/SQWIDIX_KNOWN_HOSTS)")
         return server_run(cfg, client, prompt, opts, sink, key_resolver=kr, known_hosts_lines=kh, runner=env.runner)
     except KeyboardInterrupt:
         env.err("прервано в клиенте; серверная задача НЕ отменена (отмена: harness sessions cancel <task-uuid>)")
@@ -792,7 +947,7 @@ def _cmd_chat(env: _Env) -> int:
                                key_resolver=kr, known_hosts_lines=kh, runner=env.runner, attach_task=args.session)
     try:
         if env.deps is None:
-            env.deps = _default_deps(cfg)
+            env.deps = _local_deps_for_env(env)
     except ConfigError as exc:
         env.err(f"ошибка конфигурации: {exc}")
         return EXIT_USAGE
@@ -836,7 +991,7 @@ def _cmd_sync(env: _Env) -> int:
     try:
         if args.sync_cmd == "preview":
             if args.live:
-                kr, kh = _resolve_ssh_inputs(args, key_resolver=env.key_resolver, known_hosts_lines=env.known_hosts_lines)
+                kr, kh = env.require_ssh()
                 res = dry_run_preview(cfg, owner_id=owner_id, staging_id=staging_id, key_resolver=kr,
                                       known_hosts_lines=kh, runner=env.runner)
                 env.out(
@@ -857,7 +1012,7 @@ def _cmd_sync(env: _Env) -> int:
             return EXIT_OK
 
         if args.sync_cmd == "upload":
-            kr, kh = _resolve_ssh_inputs(args, key_resolver=env.key_resolver, known_hosts_lines=env.known_hosts_lines)
+            kr, kh = env.require_ssh()
             if env.server_mode:
                 from harness.upload_client import UploadError, run_upload
 
@@ -887,7 +1042,7 @@ def _cmd_sync(env: _Env) -> int:
             return EXIT_OK
 
         if args.sync_cmd == "download":
-            kr, kh = _resolve_ssh_inputs(args, key_resolver=env.key_resolver, known_hosts_lines=env.known_hosts_lines)
+            kr, kh = env.require_ssh()
             if env.server_mode:
                 if not args.run:
                     env.err("ошибка: в серверном режиме скачивается результат прогона: harness sync download --run <run-uuid>")
@@ -1210,7 +1365,14 @@ def _cmd_sessions_local(env: _Env) -> int:
         if cmd == "export":
             md = export_session_markdown(base, args.session_id)
             if args.output:
-                Path(args.output).write_text(md, encoding="utf-8")
+                out_path = Path(args.output)
+                if is_secret_path(str(out_path)) or is_vcs_or_config_path(str(out_path)):
+                    env.err(f"ошибка: экспорт в защищённый путь запрещён ({args.output})")
+                    return EXIT_USAGE
+                if os.path.lexists(out_path) and out_path.is_symlink():
+                    env.err(f"ошибка: экспорт через symlink запрещён ({args.output})")
+                    return EXIT_USAGE
+                atomic_write_text(out_path, md, mode=0o600, create_parents=True)
                 env.out(f"отчёт сохранён в {args.output}")
             else:
                 env.stdout.write(md)
@@ -1222,7 +1384,7 @@ def _cmd_sessions_local(env: _Env) -> int:
                 return EXIT_USAGE
             env.args = argparse.Namespace(**{**vars(args), "resume": sid, "task": None, "prompt": None, "json": args.json,
                                              "output_last_message": None, "offline": True, "detach": False, "poll_interval": 1.0,
-                                             "command_id": None, "role": "coder", "important": False})
+                                             "command_id": None, "role": "coder", "important": False, "mode": "careful"})
             return _cmd_run(env)
         if cmd in ("fork", "archive", "unarchive", "status", "events", "steer", "pause", "unpause", "cancel"):
             return _unavailable(env, f"sessions {cmd} требует серверного режима ([server]+[owner]); локальная имитация не предоставляется",
@@ -1689,7 +1851,7 @@ def _session_state_line(view: dict) -> str:
         state = "active"
     reason = f"  причина={view['cancel_reason']}" if view.get("cancel_reason") else ""
     return (f"{view['session_id']}  {state}  фаза={view.get('phase', 'unknown')}  шагов={view.get('steps', 0)}  "
-            f"агентов={view.get('agents_count', 0)}  usd={float(view.get('usd', 0.0)):.4f}  "
+            f"агентов={view.get('agents_count', 0)}  usd={float(view.get('usd') or 0.0):.4f}  "
             f"цель={view.get('goal', '')}{reason}")
 
 
@@ -1855,7 +2017,7 @@ def _cmd_local(env: _Env) -> int:
             env.out(report.format())
         return EXIT_OK if report.ok else EXIT_PARTIAL
     if command == "run":
-        if args.mode:
+        if getattr(args, "show_mode", False):
             _emit({"mode": mode_of(env.cfg), "config": getattr(args, "config", None)}, env.stdout)
             return EXIT_OK
         args.offline = True
@@ -1865,12 +2027,12 @@ def _cmd_local(env: _Env) -> int:
 
 def _installer_from_env(env: _Env) -> SelfInstaller:
     args = env.args
-    key_file = getattr(args, "key_file", None) or os.environ.get("HARNESS_SSH_KEY_FILE")
+    key_file = getattr(args, "key_file", None) or getenv("SSH_KEY_FILE", env.environ)
     if not key_file:
-        raise SelfInstallError("нужен --key-file (или HARNESS_SSH_KEY_FILE)")
-    known_hosts = getattr(args, "known_hosts", None) or os.environ.get("HARNESS_KNOWN_HOSTS")
+        raise SelfInstallError("нужен --key-file (или SQWIDIX_SSH_KEY_FILE)")
+    known_hosts = getattr(args, "known_hosts", None) or getenv("KNOWN_HOSTS", env.environ)
     if not known_hosts or not Path(known_hosts).is_file():
-        raise SelfInstallError("нужен --known-hosts (или HARNESS_KNOWN_HOSTS)")
+        raise SelfInstallError("нужен --known-hosts (или SQWIDIX_KNOWN_HOSTS)")
     target = InstallTarget(
         host=args.host, user=args.user, workspace=args.workspace,
         fingerprint=args.fingerprint, port=args.port,
@@ -1937,8 +2099,14 @@ def main(
     environ: dict[str, str] | None = None,
     owner_factory: Callable[[Config], object] | None = None,
 ) -> int:
+    if argv is None and Path(sys.argv[0]).stem == "harness":
+        warnings.warn("The 'harness' command is deprecated; use 'sqwidix' instead", DeprecationWarning)
     parser = _build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "desktop-workspace":
+        from harness.desktop_workspace import main as desktop_workspace_main
+
+        return desktop_workspace_main(argv[1:], stdin=stdin, stdout=stdout)
     if (argv and argv[0] == "review"
             and (len(argv) == 1 or argv[1] not in {"start", "feedback", "integrate", "show", "session"})
             and (len(argv) == 1 or argv[1] not in {"-h", "--help"})):
@@ -1947,6 +2115,17 @@ def main(
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
+
+    if args.cmd in {"cycle", "diagnostics"}:
+        from harness.cycle_cli import run_cycle_command
+
+        try:
+            return run_cycle_command(args, stdout, stderr)
+        except KeyboardInterrupt:
+            print("прервано", file=stderr)
+            return EXIT_INTERRUPTED
+        except BrokenPipeError:
+            return EXIT_OK
 
     config_free_handlers = {"surfaces": _cmd_surfaces}
     if local_handler := config_free_handlers.get(args.cmd):
@@ -2059,14 +2238,37 @@ def main(
                 _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, stdout)
             return EXIT_USAGE
 
+    if owner_factory is None:
+        def owner_factory(config: Config):
+            return open_owner_client(config, environ=environ)
+
     env = _Env(cfg, args, deps, client, runner, key_resolver, known_hosts_lines, input_fn, stdin, stdout, stderr,
-               environ, owner_factory or _default_owner_factory, parser)
+               environ, owner_factory, parser)
     handlers = {"run": _cmd_run, "chat": _cmd_chat, "sync": _cmd_sync, "sessions": _cmd_sessions,
                 "server": _cmd_server, "parity": _cmd_parity, "plan": _cmd_plan, "doctor": _cmd_doctor,
                 "handoff": _cmd_handoff,
                 "desktop-resources": _cmd_owner_settings, "execution-policy": _cmd_owner_settings}
     handlers["local"] = _cmd_local
     handlers["self-install"] = _cmd_self_install
+
+    def _cmd_sidecar(e: _Env) -> int:
+        from harness.sidecar import SidecarServer
+
+        deps_fn = None
+        if e.deps is not None:
+            fixed = e.deps
+            deps_fn = lambda _cfg, _cmd: fixed
+        return SidecarServer(
+            e.cfg,
+            trusted_project_commands=_trusted_command_hashes(e.args.trusted_command),
+            trusted_mcp_file=Path(e.args.trusted_mcp_file) if e.args.trusted_mcp_file else None,
+            stdin=e.stdin if e.stdin is not None else sys.stdin,
+            stdout=e.stdout if e.stdout is not None else sys.stdout,
+            stderr=e.stderr if e.stderr is not None else sys.stderr,
+            deps_factory=deps_fn,
+        ).serve()
+
+    handlers["sidecar"] = _cmd_sidecar
     handler = handlers.get(args.cmd)
     if handler is None:
         # Project commands live in a separate map so this block stays merge-clean with branches

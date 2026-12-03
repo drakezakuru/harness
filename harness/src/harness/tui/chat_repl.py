@@ -27,6 +27,7 @@ from harness.sync_preview import offline_upload_preview
 from harness.tui import (
     ALLOWED_PRESETS,
     APPROVAL_MODES,
+    SELECTABLE_CHAT_MODES,
     LocalOfflineSwarmdeckClient,
     SwarmdeckClient,
     format_agent_tree,
@@ -97,22 +98,21 @@ def list_sessions(base_dir: Path) -> list[dict[str, Any]]:
 
 def export_session_markdown(base_dir: Path, session_id: str) -> str:
     records = read_session_records(base_dir, session_id)
-    summaries = agent_summaries(records)
     lines = [
         f"# Отчёт сессии `{session_id}`",
         "",
         "## Дерево агентов",
         "",
         "```",
-        format_agent_tree(records),
+        redact(format_agent_tree(records)),
         "```",
         "",
         "## Ход выполнения",
         "",
     ]
     for rec in records:
-        lines.append(f"- {format_step_line(rec)}")
-    return "\n".join(lines) + "\n"
+        lines.append(f"- {redact(format_step_line(rec))}")
+    return redact("\n".join(lines) + "\n")
 
 
 class WorkerProgressIndicator:
@@ -236,11 +236,11 @@ def run_chat_repl(
     client: SwarmdeckClient | None = None,
     input_fn: Callable[[str], str] = input,
     out_fn: Callable[[str], None] = print,
-    approval_mode: str = "smart",
+    approval_mode: str = "careful",
     initial_session_id: str | None = None,
 ) -> int:
     """Interactive terminal chat session with slash commands (`/sync`, `/agents`, `/steer`, `/preset`, `/status`, `/resume`, `/clear`)."""
-    if approval_mode not in APPROVAL_MODES:
+    if approval_mode not in SELECTABLE_CHAT_MODES:
         raise ValueError(f"неизвестный режим подтверждения: {approval_mode}")
     api = client or LocalOfflineSwarmdeckClient(cfg)
     state = ChatReplState(
@@ -481,8 +481,8 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/mode":
-        if not args or args[0] not in APPROVAL_MODES:
-            out_fn(f"укажите режим: {', '.join(sorted(APPROVAL_MODES))}")
+        if not args or args[0] not in SELECTABLE_CHAT_MODES:
+            out_fn(f"укажите режим: {', '.join(sorted(SELECTABLE_CHAT_MODES))}")
             return False, 0
         state.approval_mode = args[0]
         out_fn(f"режим подтверждения: {state.approval_mode}")
@@ -835,7 +835,7 @@ class ServerChat:
         if cmd == "/help":
             self.say(HELP)
         elif cmd == "/mode":
-            if args and args[0] in APPROVAL_MODES:
+            if args and args[0] in SELECTABLE_CHAT_MODES:
                 if self._approval_goal is not None:
                     self.say("сначала /approve или /reject; режим подготовленного запуска не меняется")
                 else:

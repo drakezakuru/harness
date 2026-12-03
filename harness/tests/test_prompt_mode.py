@@ -95,7 +95,7 @@ def test_ultra_guards_secret_action(cfg):
 
     _, asked_allow, _ = run(cfg, "ultra", [SECRET, act("finish", summary="ok")], [True])
     assert len(asked_allow) == 1 and "секрет" in asked_allow[0][1]
-    assert (Path(cfg.workspace.root) / ".env").exists()
+    assert not (Path(cfg.workspace.root) / ".env").exists()  # B2: .env write unconditionally denied
 
 
 @pytest.mark.parametrize("reply", [DESTRUCTIVE, SECRET])
@@ -142,4 +142,4 @@ def test_legacy_modes_not_weakened(tmp_path):
     danger = danger_reason(action, tmp_path)
     assert needs_confirmation("smart", action, danger) == danger
     assert needs_confirmation("always", action, danger) == danger
-    assert needs_confirmation("never", action, danger) is None
+    assert needs_confirmation("never", action, danger) == danger  # B1: hard floor cannot be bypassed

@@ -16,13 +16,14 @@ import stat
 from contextlib import contextmanager
 from pathlib import Path
 
+from harness.secret_paths import is_secret_path, is_vcs_or_config_path
+
 MAX_FILE_BYTES = 1 << 20
 MAX_OUTPUT_CHARS = 8000
 MAX_ENTRIES = 4096
 MAX_DEPTH = 32
 MAX_PATH = 4096
 MAX_PATTERN = 256
-_SECRET_NAMES = {".env", ".session", ".key", "harness.env", "harness-notify.env", "github_pat", ".git"}
 
 
 class HarnessToolDenied(RuntimeError):
@@ -41,9 +42,8 @@ def _parts(path: str, *, directory: bool = False) -> tuple[str, ...]:
     parts = tuple(path.split("/"))
     if len(parts) > MAX_DEPTH or any(p in ("", ".", "..") or ":" in p for p in parts):
         raise HarnessToolDenied("invalid_path")
-    for part in parts:
-        if part in _SECRET_NAMES or part.startswith(".env.") or part.endswith((".key", ".session")):
-            raise HarnessToolDenied("protected_path")
+    if is_secret_path(path) or is_vcs_or_config_path(path):
+        raise HarnessToolDenied("protected_path")
     return parts
 
 

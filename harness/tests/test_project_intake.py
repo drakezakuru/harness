@@ -36,3 +36,13 @@ def test_only_explicit_blockers_need_answers_and_limits_survive_punctuation():
     assert "Выбери сам; только публичные\n2) Без расходов" in resolved.goal("smart")
     assert not resolved.requires_confirmation("smart")
     assert resolved.requires_confirmation("always") and resolved.requires_confirmation("careful")
+
+
+@pytest.mark.parametrize("text, required", [
+    ("Сравни форматы: CSV и TSV", False),
+    ("Сравни форматы : CSV и TSV", False),
+    ("Проверь `credentials.json`:", True),
+    ("Проверь `notes.txt:stream`:", True),
+])
+def test_prose_colons_do_not_hide_sensitive_paths(text, required):
+    assert ProjectIntake.choose(text).requires_confirmation("smart") is required

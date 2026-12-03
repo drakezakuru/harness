@@ -1,7 +1,8 @@
 // Shared workspace state + actions for the three panes. All IPC goes through the typed API surface; no component
 // builds an argv, addresses a route or touches the filesystem. Progress and frames arrive as typed bridge events.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AppInfo, BridgeEvent, CliFrame, FolderDto, InvokeResult, BridgeError, FlowName } from "../shared/ipc";
+import type { AppInfo, BridgeEvent, CliFrame, FolderDto, InvokeResult, BridgeError, FlowName, PermissionMode } from "../shared/ipc";
+import { parsePermissionMode } from "../shared/permissions";
 import { createApis, newId, type Apis, type DesktopApiLike } from "./api";
 
 export interface DiffEntry {
@@ -37,7 +38,7 @@ export interface WorkspaceValue {
   draft: string;
   uiMode: UiMode;
   theme: UiTheme;
-  permissionMode: string;
+  permissionMode: PermissionMode;
   swarmStatus: string;
   pendingCommandId: string | null;
   steerStatus: SteerStatus;
@@ -55,7 +56,7 @@ export interface WorkspaceValue {
   setDraft: (draft: string) => void;
   setUiMode: (mode: UiMode) => void;
   toggleTheme: () => void;
-  setPermissionMode: (mode: string) => void;
+  setPermissionMode: (mode: PermissionMode) => void;
   chooseFolder: () => Promise<void>;
   forgetFolder: (folderId: string) => Promise<void>;
   preview: () => Promise<void>;
@@ -90,7 +91,10 @@ export function WorkspaceProvider({ desktop, children }: { desktop: DesktopApiLi
   const [draft, setDraft] = useState("");
   const [uiMode, setUiMode] = useState<UiMode>("agent");
   const [theme, setTheme] = useState<UiTheme>("dark");
-  const [permissionMode, setPermissionMode] = useState("smart");
+  const [permissionMode, setPermissionModeState] = useState<PermissionMode>("ask");
+  const setPermissionMode = useCallback((mode: PermissionMode) => {
+    setPermissionModeState(parsePermissionMode(mode));
+  }, []);
   const [pendingCommandId, setPendingCommandId] = useState<string | null>(null);
   const [steerStatus, setSteerStatus] = useState<SteerStatus>("idle");
   const [cancelStatus, setCancelStatus] = useState<CancelStatus>("idle");

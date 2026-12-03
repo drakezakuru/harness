@@ -61,3 +61,24 @@ def compact_messages(
     compacted_msgs = [*head, summary_msg, *tail]
     chars_after = _total_chars(compacted_msgs)
     return CompactionResult(compacted_msgs, True, len(middle), chars_before, chars_after)
+
+
+def emergency_compact(messages: list[dict[str, str]], *, keep_groups: int = 5) -> CompactionResult:
+    """Force emergency keep-5 compaction on `prompt_too_long` (400/413), preserving `stable` and `context`."""
+    chars_before = _total_chars(messages)
+    has_system = bool(messages and messages[0].get("role") == "system")
+    head_end = 1 if has_system else 0
+    if len(messages) > head_end and "<untrusted_content" in messages[head_end].get("content", ""):
+        head_end += 1
+    head = list(messages[:head_end])
+    body = list(messages[head_end:])
+    if len(body) <= keep_groups:
+        return CompactionResult(list(messages), False, 0, chars_before, chars_before)
+    middle = body[:-keep_groups]
+    tail = body[-keep_groups:]
+    summary_msg = {
+        "role": "user",
+        "content": f"[Экстренное сжатие: свёрнуто {len(middle)} ранних сообщений; последние {len(tail)} сохранены]",
+    }
+    compacted_msgs = [*head, summary_msg, *tail]
+    return CompactionResult(compacted_msgs, True, len(middle), chars_before, _total_chars(compacted_msgs))

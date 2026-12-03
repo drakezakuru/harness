@@ -3,43 +3,25 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::contract::{is_name, is_uuid, Contract};
+use crate::contract::{is_name, is_uuid, parse_permission_mode, validate_operation_params, Contract};
 
+pub const RPC_CHANNEL: &str = "harness:rpc";
 pub const EVENT_CHANNEL: &str = "harness:event";
-const MAX_PASSWORD: usize = 1024;
 const MAX_PROMPT: usize = 20_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCategory {
-    Usage,
-    Partial,
+    InvalidRequest,
+    Forbidden,
     Conflict,
     Unavailable,
     Auth,
-    Unknown,
+    Usage,
+    Partial,
     Interrupted,
-    InvalidRequest,
-    Forbidden,
-    SpawnFailed,
-    Timeout,
-    OutputLimit,
     Protocol,
-    Crashed,
-    CancelledLocal,
-}
-
-pub fn category_of_exit(code: i32) -> ErrorCategory {
-    match code {
-        1 => ErrorCategory::Partial,
-        2 => ErrorCategory::Usage,
-        3 => ErrorCategory::Conflict,
-        4 => ErrorCategory::Unavailable,
-        5 => ErrorCategory::Auth,
-        6 => ErrorCategory::Unknown,
-        130 => ErrorCategory::Interrupted,
-        _ => ErrorCategory::Unknown,
-    }
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,16 +30,12 @@ pub struct BridgeError {
     pub category: ErrorCategory,
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
 }
 
 impl BridgeError {
-    pub fn new(
-        category: ErrorCategory,
-        code: impl Into<String>,
-        message: impl Into<String>,
-        exit_code: Option<i32>,
-    ) -> Self {
+    pub fn new(category: ErrorCategory, code: impl Into<String>, message: impl Into<String>, exit_code: Option<i32>) -> Self {
         Self {
             category,
             code: code.into(),
@@ -83,10 +61,43 @@ impl BridgeError {
     }
 }
 
+pub fn category_of_exit(contract: &Contract, code: i32) -> ErrorCategory {
+    match contract.exit_codes.get(&code.to_string()).map(String::as_str) {
+        Some("partial") => ErrorCategory::Partial,
+        Some("usage") => ErrorCategory::Usage,
+        Some("conflict") => ErrorCategory::Conflict,
+        Some("unavailable") => ErrorCategory::Unavailable,
+        Some("auth") => ErrorCategory::Auth,
+        Some("interrupted") => ErrorCategory::Interrupted,
+        _ => ErrorCategory::Unknown,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FolderDto {
-    pub id: String,
-    pub name: String,
+#[serde(rename_all = "snake_case")]
+pub enum StreamState {
+    Starting,
+    Running,
+    Ended,
+    Failed,
+    Reconnecting,
+    CancelledLocal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FlowName {
+    Upload,
+    Download,
+    Run,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FlowStepState {
+    Running,
+    Done,
+    Failed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,39 +108,19 @@ pub struct InvokeResult {
     pub exit_code: Option<i32>,
     pub frames: Vec<Value>,
     pub text: String,
-    pub stderr_tail: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<BridgeError>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StreamState {
-    Running,
-    Reconnecting,
-    Ended,
-    Detached,
-    Failed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FlowName {
-    Upload,
-    Download,
-    Run,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FlowStepState {
-    Running,
-    Done,
-    Failed,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderDto {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum BridgeEvent {
     #[serde(rename_all = "camelCase")]
     Frame {
@@ -147,8 +138,6 @@ pub enum BridgeEvent {
         exit_code: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<BridgeError>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        stderr_tail: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Protocol {
@@ -167,14 +156,24 @@ pub enum BridgeEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<BridgeError>,
     },
+    #[serde(rename_all = "camelCase")]
+    Cycle {
+        cycle: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folder_id: Option<String>,
+        envelope: Value,
+    },
+    Shutdown {
+        reason: String,
+    },
 }
 
+/// Renderer never receives local CLI path (`cli`) (`B4`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppInfo {
     pub version: String,
     pub platform: String,
     pub profile: String,
-    pub cli: String,
     pub operations: Vec<String>,
 }
 
@@ -190,11 +189,12 @@ pub enum RpcRequest {
     FolderChoose,
     FolderList,
     FolderForget { folder_id: String },
-    AuthSet { password: String },
+    AuthRequestUnlock,
     AuthClear,
     AuthState,
-    Invoke { op: String, params: Map<String, Value>, folder_id: Option<String> },
-    StreamStart { op: String, params: Map<String, Value>, folder_id: Option<String> },
+    ConfirmRequest { op: String, params: Map<String, Value>, folder_id: Option<String> },
+    Invoke { op: String, params: Map<String, Value>, folder_id: Option<String>, confirmation_id: Option<String>, permission: Option<String> },
+    StreamStart { op: String, params: Map<String, Value>, folder_id: Option<String>, confirmation_id: Option<String>, permission: Option<String> },
     StreamStop { stream_id: String },
     FlowUpload { folder_id: String },
     FlowDownload { folder_id: String, staging_id: String, run_id: String },
@@ -245,6 +245,10 @@ pub fn parse_request(raw: &Value, contract: &Contract) -> Result<RpcRequest, Bri
             only_fields(obj, &[])?;
             Ok(RpcRequest::FolderList)
         }
+        "auth.requestUnlock" => {
+            only_fields(obj, &[])?;
+            Ok(RpcRequest::AuthRequestUnlock)
+        }
         "auth.clear" => {
             only_fields(obj, &[])?;
             Ok(RpcRequest::AuthClear)
@@ -253,31 +257,52 @@ pub fn parse_request(raw: &Value, contract: &Contract) -> Result<RpcRequest, Bri
             only_fields(obj, &[])?;
             Ok(RpcRequest::AuthState)
         }
+        "auth.set" => Err(BridgeError::invalid_request(
+            "invalid_request",
+            "auth.set from renderer is disabled; use auth.requestUnlock",
+        )),
         "folder.forget" => {
             only_fields(obj, &["folderId"])?;
             Ok(RpcRequest::FolderForget {
                 folder_id: require_uuid_field(obj, "folderId", "folderId")?,
             })
         }
-        "auth.set" => {
-            only_fields(obj, &["password"])?;
-            let pw = obj.get("password").and_then(Value::as_str).ok_or_else(|| {
-                BridgeError::invalid_request("invalid_request", "password: non-empty string expected")
-            })?;
-            if pw.is_empty() || pw.len() > MAX_PASSWORD || pw.contains('\0') {
-                return Err(BridgeError::invalid_request(
-                    "invalid_request",
-                    "password: non-empty string expected",
-                ));
-            }
-            Ok(RpcRequest::AuthSet {
-                password: pw.to_string(),
-            })
-        }
         "stream.stop" => {
             only_fields(obj, &["streamId"])?;
             Ok(RpcRequest::StreamStop {
                 stream_id: require_uuid_field(obj, "streamId", "streamId")?,
+            })
+        }
+        "confirm.request" => {
+            only_fields(obj, &["op", "params", "folderId"])?;
+            let op = obj.get("op").and_then(Value::as_str).ok_or_else(|| {
+                BridgeError::invalid_request("unknown_operation", "operation is not allowlisted")
+            })?;
+            let spec = contract.operations.get(op).ok_or_else(|| {
+                BridgeError::invalid_request("unknown_operation", "operation is not allowlisted")
+            })?;
+            if spec.confirmation.as_deref() != Some("native") {
+                return Err(BridgeError::invalid_request(
+                    "invalid_request",
+                    format!("{op} does not use native confirmation"),
+                ));
+            }
+            let params = match obj.get("params") {
+                None => Map::new(),
+                Some(v) => v.as_object().cloned().ok_or_else(|| {
+                    BridgeError::invalid_request("invalid_request", "params must be a plain object")
+                })?,
+            };
+            let folder_id = if obj.contains_key("folderId") {
+                Some(require_uuid_field(obj, "folderId", "folderId")?)
+            } else {
+                None
+            };
+            validate_operation_params(contract, op, &params)?;
+            Ok(RpcRequest::ConfirmRequest {
+                op: op.to_string(),
+                params,
+                folder_id,
             })
         }
         "flow.start" => {
@@ -339,14 +364,14 @@ pub fn parse_request(raw: &Value, contract: &Contract) -> Result<RpcRequest, Bri
             }
         }
         "invoke" | "stream.start" => {
-            only_fields(obj, &["op", "params", "folderId"])?;
+            only_fields(obj, &["op", "params", "folderId", "confirmationId", "permission"])?;
             let op = obj.get("op").and_then(Value::as_str).ok_or_else(|| {
                 BridgeError::invalid_request("unknown_operation", "operation is not allowlisted")
             })?;
             let spec = contract.operations.get(op).ok_or_else(|| {
                 BridgeError::invalid_request("unknown_operation", "operation is not allowlisted")
             })?;
-            let params = match obj.get("params") {
+            let mut params = match obj.get("params") {
                 None => Map::new(),
                 Some(v) => v.as_object().cloned().ok_or_else(|| {
                     BridgeError::invalid_request("invalid_request", "params must be a plain object")
@@ -364,21 +389,66 @@ pub fn parse_request(raw: &Value, contract: &Contract) -> Result<RpcRequest, Bri
                 ));
             }
             let folder_id = if obj.contains_key("folderId") {
+                if spec.folder == "none" {
+                    return Err(BridgeError::invalid_request(
+                        "invalid_request",
+                        format!("{op} does not accept folderId"),
+                    ));
+                }
                 Some(require_uuid_field(obj, "folderId", "folderId")?)
             } else {
                 None
             };
+            let confirmation_id = if obj.contains_key("confirmationId") {
+                if spec.confirmation.as_deref() != Some("native") {
+                    return Err(BridgeError::invalid_request(
+                        "invalid_request",
+                        format!("{op} does not accept confirmationId"),
+                    ));
+                }
+                Some(require_uuid_field(obj, "confirmationId", "confirmationId")?)
+            } else {
+                None
+            };
+            let mut permission = if obj.contains_key("permission") {
+                if !spec.permission {
+                    return Err(BridgeError::invalid_request(
+                        "invalid_request",
+                        format!("{op} does not accept permission"),
+                    ));
+                }
+                Some(parse_permission_mode(obj.get("permission"))?)
+            } else {
+                None
+            };
+            if op == "cycle.start" || op == "cycle.grant" {
+                let resolved = if let Some(p) = &permission {
+                    p.clone()
+                } else {
+                    parse_permission_mode(params.get("permission"))?
+                };
+                permission = Some(resolved.clone());
+                if !params.contains_key("permission") {
+                    params.insert("permission".to_string(), Value::String(resolved));
+                }
+            }
+            validate_operation_params(contract, op, &params)?;
+
             if wants_stream {
                 Ok(RpcRequest::StreamStart {
                     op: op.to_string(),
                     params,
                     folder_id,
+                    confirmation_id,
+                    permission,
                 })
             } else {
                 Ok(RpcRequest::Invoke {
                     op: op.to_string(),
                     params,
                     folder_id,
+                    confirmation_id,
+                    permission,
                 })
             }
         }

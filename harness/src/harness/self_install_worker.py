@@ -33,7 +33,7 @@ def main(root: Path) -> int:
             if job.is_file() and not job.is_symlink() and job.stat().st_size <= 65536:
                 with job.open("rb") as inp, job.with_suffix(".log").open("xb") as log:
                     code = subprocess.run(
-                        [sys.executable, "-I", "-B", sys.argv[0], "run", "--offline", "--config",
+                        [sys.executable, "-I", "-B", sys.argv[0], "run", "--offline", "--mode", "careful", "--config",
                          str(root / "etc" / "worker.toml")], stdin=inp, stdout=log,
                         stderr=subprocess.STDOUT, check=False,
                     ).returncode

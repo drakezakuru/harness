@@ -41,7 +41,27 @@ def _serve_files(files: dict[str, bytes]):
     return server, f"http://127.0.0.1:{server.server_port}"
 
 
-def test_search_and_install_marketplace_skill(tmp_path: Path) -> None:
+def _mock_https(monkeypatch, files: dict[str, bytes]) -> str:
+    import socket
+
+    base = "https://skills.example.test"
+    monkeypatch.setattr(
+        "harness.network_gate.socket.getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+    )
+
+    def fake_fetch(url: str, *, max_bytes: int, timeout: float = 10.0) -> bytes:
+        assert url.startswith(base + "/")
+        rel = url[len(base):]
+        if rel not in files:
+            raise MarketplaceError(f"HTTP 404: {rel}")
+        return files[rel][:max_bytes]
+
+    monkeypatch.setattr("harness.skills_marketplace._fetch_bytes", fake_fetch)
+    return base
+
+
+def test_search_and_install_marketplace_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     skill_md = b"# Zaebal Audit\n\nAlways re-verify assumptions before retrying.\n"
     digest = hashlib.sha256(skill_md).hexdigest()
     index = json.dumps({
@@ -65,28 +85,25 @@ def test_search_and_install_marketplace_skill(tmp_path: Path) -> None:
         ],
     }).encode("utf-8")
 
-    server, base = _serve_files({
+    base = _mock_https(monkeypatch, {
         "/skills/skills-index.json": index,
         "/skills/zaebal/SKILL.md": skill_md,
     })
-    try:
-        reg_url = f"{base}/skills/skills-index.json"
-        found = search_marketplace("audit", registry_url=reg_url)
-        assert [s.name for s in found] == ["zaebal"]
+    reg_url = f"{base}/skills/skills-index.json"
+    found = search_marketplace("audit", registry_url=reg_url)
+    assert [s.name for s in found] == ["zaebal"]
 
-        installed = install_marketplace_skill("zaebal", registry_url=reg_url, target_root=tmp_path)
-        assert installed.skill_file.read_bytes() == skill_md
-        assert installed.sha256 == digest
-        assert len(list_installed_skills(tmp_path)) == 1
+    installed = install_marketplace_skill("zaebal", registry_url=reg_url, target_root=tmp_path)
+    assert installed.skill_file.read_bytes() == skill_md
+    assert installed.sha256 == digest
+    assert len(list_installed_skills(tmp_path)) == 1
 
-        kb = SkillKnowledgeBase.from_skilldex(tmp_path)
-        bundle = kb.context_for_task("run audit on assumptions")
-        assert [item.record.name for item in bundle.loaded] == ["zaebal"]
-    finally:
-        server.shutdown()
+    kb = SkillKnowledgeBase.from_skilldex(tmp_path)
+    bundle = kb.context_for_task("run audit on assumptions")
+    assert [item.record.name for item in bundle.loaded] == ["zaebal"]
 
 
-def test_install_rejects_bad_sha256_and_unsafe_slug(tmp_path: Path) -> None:
+def test_install_rejects_bad_sha256_and_unsafe_slug(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     index = json.dumps({
         "version": 1,
         "skills": [
@@ -100,21 +117,20 @@ def test_install_rejects_bad_sha256_and_unsafe_slug(tmp_path: Path) -> None:
             }
         ],
     }).encode("utf-8")
-    server, base = _serve_files({
+    base = _mock_https(monkeypatch, {
         "/skills-index.json": index,
         "/badskill/SKILL.md": b"tampered content",
     })
-    try:
-        reg_url = f"{base}/skills-index.json"
-        with pytest.raises(MarketplaceError, match="SHA-256"):
-            install_marketplace_skill("badskill", registry_url=reg_url, target_root=tmp_path)
-        with pytest.raises(MarketplaceError, match="недопустимое имя"):
-            install_marketplace_skill("../evil", registry_url=reg_url, target_root=tmp_path)
-    finally:
-        server.shutdown()
+    reg_url = f"{base}/skills-index.json"
+    with pytest.raises(MarketplaceError, match="SHA-256"):
+        install_marketplace_skill("badskill", registry_url=reg_url, target_root=tmp_path)
+    with pytest.raises(MarketplaceError, match="недопустимое имя"):
+        install_marketplace_skill("../evil", registry_url=reg_url, target_root=tmp_path)
+    with pytest.raises(MarketplaceError, match="https"):
+        search_marketplace("audit", registry_url="http://127.0.0.1:9999/skills-index.json")
 
 
-def test_cli_skills_search_install_list(tmp_path: Path) -> None:
+def test_cli_skills_search_install_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     skill_md = b"# Cloud Skill\n\nLoaded from remote registry.\n"
     index = json.dumps({
         "version": 1,
@@ -124,32 +140,30 @@ def test_cli_skills_search_install_list(tmp_path: Path) -> None:
                 "description": "Cloud marketplace demo skill",
                 "tags": ["cloud", "demo"],
                 "path": "cloud-demo",
+                "sha256": hashlib.sha256(skill_md).hexdigest(),
                 "visibility": "public",
             }
         ],
     }).encode("utf-8")
-    server, base = _serve_files({
+    base = _mock_https(monkeypatch, {
         "/skills-index.json": index,
         "/cloud-demo/SKILL.md": skill_md,
     })
-    try:
-        reg_url = f"{base}/skills-index.json"
-        out = StringIO()
-        rc = cli_main(["skills", "search", "cloud", "--registry", reg_url, "--json"], stdout=out)
-        assert rc == 0
-        assert json.loads(out.getvalue())["skills"][0]["name"] == "cloud-demo"
+    reg_url = f"{base}/skills/skills-index.json" if False else f"{base}/skills-index.json"
+    out = StringIO()
+    rc = cli_main(["skills", "search", "cloud", "--registry", reg_url, "--json"], stdout=out)
+    assert rc == 0
+    assert json.loads(out.getvalue())["skills"][0]["name"] == "cloud-demo"
 
-        out = StringIO()
-        rc = cli_main(
-            ["skills", "install", "cloud-demo", "--registry", reg_url, "--root", str(tmp_path), "--json"],
-            stdout=out,
-        )
-        assert rc == 0
-        assert json.loads(out.getvalue())["name"] == "cloud-demo"
+    out = StringIO()
+    rc = cli_main(
+        ["skills", "install", "cloud-demo", "--registry", reg_url, "--root", str(tmp_path), "--json"],
+        stdout=out,
+    )
+    assert rc == 0
+    assert json.loads(out.getvalue())["name"] == "cloud-demo"
 
-        out = StringIO()
-        rc = cli_main(["skills", "list", "--root", str(tmp_path), "--json"], stdout=out)
-        assert rc == 0
-        assert json.loads(out.getvalue())["skills"][0]["name"] == "cloud-demo"
-    finally:
-        server.shutdown()
+    out = StringIO()
+    rc = cli_main(["skills", "list", "--root", str(tmp_path), "--json"], stdout=out)
+    assert rc == 0
+    assert json.loads(out.getvalue())["skills"][0]["name"] == "cloud-demo"

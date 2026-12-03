@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "replacement": "[секрет вырезан]",
+  "patterns": [
+    {
+      "name": "prefixed_api_key",
+      "regex": "\\b(?:sk|pk|rk)-[A-Za-z0-9_\\-]{16,}",
+      "flags": []
+    },
+    {
+      "name": "github_token",
+      "regex": "\\bgh[pousr]_[A-Za-z0-9]{20,}",
+      "flags": []
+    },
+    {
+      "name": "aws_access_key",
+      "regex": "\\bAKIA[0-9A-Z]{16}\\b",
+      "flags": []
+    },
+    {
+      "name": "bearer_token",
+      "regex": "bearer\\s+[A-Za-z0-9._\\-]{16,}",
+      "flags": ["IGNORECASE"]
+    },
+    {
+      "name": "basic_auth",
+      "regex": "(?:authorization\\s*:\\s*)?basic\\s+[A-Za-z0-9+/=]{8,}",
+      "flags": ["IGNORECASE"]
+    },
+    {
+      "name": "cookie_header",
+      "regex": "(?:^|\\b)(?:cookie|set-cookie)\\s*:\\s*[^\\r\\n]+",
+      "flags": ["IGNORECASE"]
+    },
+    {
+      "name": "jwt",
+      "regex": "\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\b",
+      "flags": []
+    },
+    {
+      "name": "pem_block",
+      "regex": "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+      "flags": []
+    },
+    {
+      "name": "uri_userinfo",
+      "regex": "([a-zA-Z][a-zA-Z0-9+.-]*://)([^\\s/@:]+:[^\\s/@]+)@",
+      "flags": [],
+      "replace": "\\1[секрет вырезан]@"
+    },
+    {
+      "name": "telegram_bot_token",
+      "regex": "\\b\\d{8,10}:[A-Za-z0-9_\\-]{30,}\\b",
+      "flags": []
+    },
+    {
+      "name": "kv_secret",
+      "regex": "\\b(api[_-]?key|secret|token|password|(?:HARNESS|SQWIDIX)_OWNER_PASSWORD)\\b\\s*[:=]\\s*[\"']?[^\\s\"']{6,}[\"']?",
+      "flags": ["IGNORECASE"]
+    }
+  ]
+}

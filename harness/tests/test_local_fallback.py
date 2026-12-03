@@ -88,7 +88,7 @@ model = "backup"
         return response(act("finish", summary="Файл готов"))
 
     monkeypatch.setattr("harness.model.urllib.request.urlopen", urlopen)
-    assert main(["run", "--offline", "--config", str(config), "Создать note.txt"]) == 0
+    assert main(["run", "--offline", "--mode", "ultra", "--config", str(config), "Создать note.txt"]) == 0
     assert calls == ["primary", "primary", "backup", "backup"]
     assert (tmp_path / "work" / "note.txt").read_text() == "test fixture"
     assert "ответила резервная модель" in capsys.readouterr().out
@@ -127,7 +127,7 @@ input_usd_per_mtok = 20
         return response(act("finish", summary="Чтение завершено"))
 
     monkeypatch.setattr("harness.model.urllib.request.urlopen", urlopen)
-    assert main(["run", "--offline", "--config", str(config), "Проверить проект"]) == 0
+    assert main(["run", "--offline", "--mode", "ultra", "--config", str(config), "Проверить проект"]) == 0
     assert calls == ["primary", "primary", "mini", "mini", "primary"]
     assert not (tmp_path / "work" / "denied.txt").exists()
     assert "0.0034 USD" in capsys.readouterr().out
@@ -236,7 +236,7 @@ model = "backup"
 [jev]
 url = "{base}/jev"
 """, primary_url=f"{base}/primary/v1")
-        cli = [sys.executable, "-m", "harness.cli", "run", "--offline", "--json", "--config", str(cfg)]
+        cli = [sys.executable, "-m", "harness.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(cfg)]
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:

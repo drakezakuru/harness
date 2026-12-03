@@ -58,6 +58,8 @@ class Steer:
 def run(tmp_path, chat, **kw):
     work = tmp_path / "work"
     work.mkdir(parents=True, exist_ok=True)
+    kw.setdefault("allow_write", True)
+    kw.setdefault("confirm", lambda *_: True)
     return run_server_task(goal="цель", role="coder", workdir=work, session_dir=tmp_path / "sessions", session_id="s1",
                            chat=chat, **kw)
 

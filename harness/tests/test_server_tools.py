@@ -22,7 +22,7 @@ def test_port_covers_actual_tool_surface(tmp_path):
 
 def test_normal_read_write_search_unicode_and_modes(tmp_path):
     with WorkspaceTools(tmp_path) as workspace:
-        port = ServerToolPort(workspace)
+        port = ServerToolPort(workspace, allow_write=True)
         assert "6" in port.write("nested/a.py", "привет")
         assert port.read("nested/a.py", 1, 3) == "рив"
         assert port.search_files("*.py") == "nested/a.py"
@@ -61,7 +61,7 @@ def test_default_cli_port_unchanged_and_factory_inherited_by_local_child(cfg):
     outside = root.parent / "synthetic-outside.txt"
     outside.write_text("SYNTHETIC_CHILD_MUST_NOT_OBSERVE")
     model = FakeModel([act("read", path=str(outside)), act("finish", summary="child complete")])
-    deps = Deps(model=model, out=lambda _: None)
+    deps = Deps(model=model, out=lambda _: None, approval_mode="careful")
     assert deps.port_factory is None
     assert isinstance(_build(cfg, deps, session).port._inner, LocalPort)
     with WorkspaceTools(root) as workspace:

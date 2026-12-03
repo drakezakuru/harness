@@ -1,0 +1,56 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { LanguageProvider } from "../../src/renderer/i18n";
+import { CycleProvider } from "../../src/renderer/cycle/store";
+import StatusCard from "../../src/renderer/cycle/components/StatusCard";
+import type { CycleRunSnapshot } from "../../src/renderer/cycle/types";
+
+afterEach(cleanup);
+
+function makeErrorSnapshot(stopReason: string): CycleRunSnapshot {
+  return {
+    cycle: "c-failover",
+    folderId: "f-fo",
+    folderToken: "sha256:fo",
+    folderName: "fo-repo",
+    goal: "Test provider failover",
+    preset: "custom",
+    permission: "ask",
+    network: "denied",
+    state: "error",
+    partial: true,
+    aborted: false,
+    stopReason,
+    step: 3,
+    lastSeq: 5,
+    stages: [],
+    activeStageId: null,
+    steps: [{ step: 3, action: "model.call", phase: "failed", note: stopReason }],
+    subagents: [],
+    pendingPlan: null,
+    pendingQuestions: [],
+    pendingPermission: null,
+    findings: [],
+    evidence: [],
+    notChecked: ["integration"],
+    usage: { tokens_in: 120, tokens_out: 0, usd: null, tracked: false },
+    budgetWarning: null,
+    rewindPoints: [],
+    modelsUsed: ["primary/m1", "fallback/m2"],
+  };
+}
+
+describe("Provider failover & circuit breaker surface", () => {
+  it("reports provider_circuit_open and model_error cleanly without masking as success", () => {
+    render(
+      <LanguageProvider>
+        <CycleProvider initialEngineMode="fake" initialRuns={[makeErrorSnapshot("provider_circuit_open")]}>
+          <StatusCard />
+        </CycleProvider>
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("Model error after retries");
+    expect(screen.getByText("error")).toBeTruthy();
+  });
+});

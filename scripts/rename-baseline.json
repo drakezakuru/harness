@@ -1,0 +1,2281 @@
+{
+  "files": {
+    ".github/workflows/acceptance-v004.yml": {
+      "env:HARNESS_CLI": 1,
+      "env:HARNESS_E2E_ELECTRON": 1
+    },
+    ".github/workflows/nightly-v004.yml": {
+      "env:HARNESS_API_KEY": 1
+    },
+    ".github/workflows/release-desktop.yml": {
+      "brand:Harness-Desktop": 2,
+      "brand:harness-desktop": 1
+    },
+    "backend/swarmdeck/runtime/composite.py": {
+      "env:HARNESS_PREFIX": 2
+    },
+    "backend/swarmdeck/runtime/harness.py": {
+      "env:HARNESS_SESSION_ID": 4,
+      "import:from harness": 3
+    },
+    "backend/swarmdeck/runtime/harness_checks.py": {
+      "import:from harness": 2
+    },
+    "backend/swarmdeck/services/harness_children.py": {
+      "import:from harness": 7
+    },
+    "backend/swarmdeck/services/harness_control.py": {
+      "import:from harness": 3
+    },
+    "backend/swarmdeck/services/harness_operations.py": {
+      "import:from harness": 2
+    },
+    "backend/swarmdeck/services/harness_results.py": {
+      "import:from harness": 1
+    },
+    "backend/swarmdeck/services/harness_runtime.py": {
+      "import:from harness": 2
+    },
+    "backend/swarmdeck/services/harness_workspace_store.py": {
+      "import:from harness": 1
+    },
+    "backend/swarmdeck/services/own_runtime_pilot.py": {
+      "import:from harness": 3
+    },
+    "backend/swarmdeck/services/verify_first_pilot.py": {
+      "import:from harness": 3
+    },
+    "backend/swarmdeck/services/workspace_revisions.py": {
+      "import:from harness": 1
+    },
+    "backend/swarmdeck/wire/harness_workspace.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/fixtures/desktop_profile_runtime/staged/supervisor.py.txt": {
+      "env:HARNESS_ELECTRON_DIST": 2
+    },
+    "backend/tests/integration/test_harness_children_pg.py": {
+      "import:from harness": 7
+    },
+    "backend/tests/integration/test_harness_cli_pg.py": {
+      "env:HARNESS_OWNER_PASSWORD": 2,
+      "import:from harness": 2
+    },
+    "backend/tests/integration/test_harness_control_pg.py": {
+      "env:HARNESS_SESSION_ID": 1
+    },
+    "backend/tests/integration/test_harness_events_pg.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/integration/test_harness_final_acceptance_pg.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/integration/test_harness_operations_pg.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/integration/test_harness_parity_core_pg.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 3
+    },
+    "backend/tests/integration/test_harness_runtime_pg.py": {
+      "import:from harness": 3,
+      "import:import harness": 1
+    },
+    "backend/tests/integration/test_harness_upload_register_pg.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/integration/test_harness_upload_transport_pg.py": {
+      "import:from harness": 4
+    },
+    "backend/tests/integration/test_harness_workspace_activation_pg.py": {
+      "import:from harness": 2
+    },
+    "backend/tests/unit/test_agent_loop_children.py": {
+      "env:HARNESS_SRC": 3,
+      "import:from harness": 3
+    },
+    "backend/tests/unit/test_harness_actuator_children.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/unit/test_harness_budget_actuator_merge.py": {
+      "import:from harness": 2
+    },
+    "backend/tests/unit/test_harness_checks_fail_closed.py": {
+      "import:from harness": 2
+    },
+    "backend/tests/unit/test_harness_children.py": {
+      "import:from harness": 2
+    },
+    "backend/tests/unit/test_harness_cli_contract.py": {
+      "import:from harness": 5
+    },
+    "backend/tests/unit/test_harness_control.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/unit/test_harness_desktop_contract.py": {
+      "import:from harness": 3
+    },
+    "backend/tests/unit/test_harness_operations.py": {
+      "import:from harness": 2
+    },
+    "backend/tests/unit/test_harness_parity_core_contract.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/unit/test_harness_parity_final_contract.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/unit/test_harness_resume.py": {
+      "env:HARNESS_SESSION_ID": 4
+    },
+    "backend/tests/unit/test_harness_transport_descriptor.py": {
+      "import:from harness": 4
+    },
+    "backend/tests/unit/test_harness_upload_register.py": {
+      "import:from harness": 3
+    },
+    "backend/tests/unit/test_harness_workspace_activation.py": {
+      "import:from harness": 1
+    },
+    "backend/tests/unit/test_panel_watchdog_cli.py": {
+      "env:HARNESS_WATCHDOG": 3
+    },
+    "checks/self_dev_scenario.py": {
+      "import:from harness": 7
+    },
+    "controller/autopilot.py": {
+      "env:HARNESS_AGENT_GB": 2,
+      "env:HARNESS_CPU_QUOTA": 1,
+      "env:HARNESS_MAX_OPENCODE": 2,
+      "env:HARNESS_MAX_SLOTS": 2,
+      "env:HARNESS_MEM_MAX": 1,
+      "env:HARNESS_MODEL": 1,
+      "env:HARNESS_RUN": 1,
+      "env:HARNESS_WORKTIMEOUT": 1,
+      "import:from harness": 1
+    },
+    "deploy/harness-autopilot/backlog_gate.py": {
+      "env:HARNESS_AUTOPILOT_BASE": 1
+    },
+    "deploy/harness-autopilot/controller.py": {
+      "env:HARNESS_AGENT_GB": 2,
+      "env:HARNESS_CPU_QUOTA": 1,
+      "env:HARNESS_DAILY_BUDGET_USD": 1,
+      "env:HARNESS_MAX_OPENCODE": 2,
+      "env:HARNESS_MAX_SLOTS": 2,
+      "env:HARNESS_MEM_MAX": 1,
+      "env:HARNESS_MODEL": 2,
+      "env:HARNESS_RUN": 1,
+      "env:HARNESS_WORKTIMEOUT": 1
+    },
+    "docs/HARNESS-DESKTOP-MASTER-PLAN.md": {
+      "brand:Harness Desktop": 2
+    },
+    "docs/OVERNIGHT-MASTER-PLAN.md": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "docs/OWNER_DECISIONS_2026-11-30_HARNESS_CYCLE.md": {
+      "brand:Harness Desktop": 1
+    },
+    "docs/agent-briefs/05-client-desktop-design-ux.md": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/agent-briefs/07-security-approvals-and-telemetry.md": {
+      "env:HARNESS_OWNER_PASSWORD": 2
+    },
+    "docs/full-review-2026-11-29/controller/autopilot.py": {
+      "env:HARNESS_AGENT_GB": 2,
+      "env:HARNESS_CPU_QUOTA": 1,
+      "env:HARNESS_MAX_OPENCODE": 2,
+      "env:HARNESS_MAX_SLOTS": 2,
+      "env:HARNESS_MEM_MAX": 1,
+      "env:HARNESS_MODEL": 1,
+      "env:HARNESS_RUN": 1,
+      "env:HARNESS_WORKTIMEOUT": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/REPORT.master-H-TRANSPORT-SYNC.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/REPORT.master-L8-PATCH.md": {
+      "env:HARNESS_MODEL": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/runtime/composite.py": {
+      "env:HARNESS_PREFIX": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/runtime/harness.py": {
+      "env:HARNESS_SESSION_ID": 4,
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/runtime/harness_checks.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/harness_children.py": {
+      "import:from harness": 7
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/harness_control.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/harness_operations.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/harness_results.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/harness_runtime.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/harness_workspace_store.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/own_runtime_pilot.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/verify_first_pilot.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/services/workspace_revisions.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/swarmdeck/wire/harness_workspace.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/fixtures/desktop_profile_runtime/staged/supervisor.py.txt": {
+      "env:HARNESS_ELECTRON_DIST": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_children_pg.py": {
+      "import:from harness": 7
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_cli_pg.py": {
+      "env:HARNESS_OWNER_PASSWORD": 2,
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_control_pg.py": {
+      "env:HARNESS_SESSION_ID": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_events_pg.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_final_acceptance_pg.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_operations_pg.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_parity_core_pg.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_runtime_pg.py": {
+      "import:from harness": 3,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_upload_register_pg.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_upload_transport_pg.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/integration/test_harness_workspace_activation_pg.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_dev_swarm_autopilot_debt.py": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_dev_swarm_desktop_resources.py": {
+      "brand:harness-desktop": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_actuator_children.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_budget_actuator_merge.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_checks_fail_closed.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_children.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_cli_contract.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_control.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_desktop_contract.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_operations.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_parity_core_contract.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_parity_final_contract.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_resume.py": {
+      "env:HARNESS_SESSION_ID": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_transport_descriptor.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_upload_register.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_harness_workspace_activation.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/backend/tests/unit/test_panel_watchdog_cli.py": {
+      "env:HARNESS_WATCHDOG": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/checks/self_dev_scenario.py": {
+      "import:from harness": 7
+    },
+    "docs/full-review-2026-11-29/harness-base/deploy/harness-autopilot/autopilot.py": {
+      "env:HARNESS_AUTOPILOT_BASE": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/docs/гайды/ГАЙД-ПЛОТНЫЙ-РЕЖИМ.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/dontdo/imdontdothis.L8-ACI-TOOLS.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/dontdo/imdontdothis.L8-FENCING.md": {
+      "env:HARNESS_MODEL": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/dontdo/imdontdothis.md": {
+      "brand:harness-desktop": 1,
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 4,
+      "env:HARNESS_INSTALLED_PYTHON": 4,
+      "env:HARNESS_MODEL": 18,
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/dontdo/tests/test_harness_desktop.py": {
+      "env:HARNESS_SYNTH_RESULT_DIR": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/dontdo/tests/test_harness_workspace.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/evidence/l8-own-harness-pytest.log": {
+      "env:HARNESS_PREFIX": 22,
+      "env:HARNESS_SESSION_ID": 1,
+      "import:from harness": 36,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/README.md": {
+      "env:HARNESS_KEY_FILE": 1,
+      "env:HARNESS_KNOWN_HOSTS": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/index.html": {
+      "brand:Harness Desktop": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/package.json": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/src/main/bridge.ts": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/src/main/index.ts": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1,
+      "env:HARNESS_CLI": 1,
+      "env:HARNESS_KEY_FILE": 1,
+      "env:HARNESS_KNOWN_HOSTS": 1,
+      "env:HARNESS_OWNER_API_BASE": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/src/main/runner.ts": {
+      "env:HARNESS_JSON": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/src/renderer/App.tsx": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/src/shared/ipc.ts": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/tests/bridge.test.ts": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness-app/tests/ipc-contract.test.ts": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/README.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1,
+      "env:HARNESS_LOCK_DIR": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/docs/ПЛАНЫ/00-ОБЗОР.md": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/docs/ПЛАНЫ/04-ПЛАН-ФУЛЛ-ХАРНЕСС.md": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/actions.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/breakage_report.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/children.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/cli.py": {
+      "env:HARNESS_KNOWN_HOSTS": 5,
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "env:HARNESS_SSH_KEY_FILE": 5,
+      "import:from harness": 32
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/client_session.py": {
+      "env:HARNESS_KNOWN_HOSTS": 1,
+      "env:HARNESS_OWNER_PASSWORD": 3,
+      "env:HARNESS_SSH_KEY_FILE": 1,
+      "import:from harness": 9
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/config.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/__init__.py": {
+      "import:from harness": 13
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/__main__.py": {
+      "import:from harness": 10
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/admission.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/executor.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/leases.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/orchestrator.py": {
+      "import:from harness": 9
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/placer.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/process.py": {
+      "env:HARNESS_LEASE_EPOCH": 1,
+      "env:HARNESS_RESUME_FROM": 1,
+      "env:HARNESS_TASK_ID": 1,
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/pull.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/registry.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/scaling.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/store.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/distributed/worktree.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/execution_base.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/execution_policy.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/handoff.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/intake.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/jev.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/local_mode.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/loop.py": {
+      "import:from harness": 18
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/memory.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/memory_runtime.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/model.py": {
+      "env:HARNESS_API_KEY": 1,
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/model_orchestrator.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/notify.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/offline_worker.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/owner_client.py": {
+      "import:from harness": 7
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/parity_client.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/persistent_worker.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/plan_ingest.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/port.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/progress_heartbeat.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/project.py": {
+      "env:HARNESS_DIR": 4,
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/project_intake.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/review_cli.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/rust_profile.py": {
+      "env:HARNESS_BACKEND_ROOT": 1,
+      "env:HARNESS_ROOT": 1,
+      "env:HARNESS_RUST_SUPERVISOR_BIN": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/safety.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/self_dev.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/self_install.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/self_install_worker.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/self_review.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/server_children.py": {
+      "import:from harness": 7
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/server_model.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/server_runtime.py": {
+      "import:from harness": 9
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/server_tools.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/session.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/skills.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/sqlite_store.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/sync_preview.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/sync_transport.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/tools.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/tui/__init__.py": {
+      "import:from harness": 9
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/tui/chat_repl.py": {
+      "import:from harness": 14
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/upload_client.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/validation_policy.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/src/harness/worker_adapter.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/conftest.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/desktop_resource_fixture.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/dist_testkit.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_anti_lazy.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_approval_mode.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_artifacts.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_breakage_report.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_breakage_root_fatal.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_breakage_watchdog.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_budget_pre.py": {
+      "import:from harness": 14,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_chat_repl_local_regressions.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_cli_full.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_cli_interactive_live_merge.py": {
+      "import:from harness": 6
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_cli_project.py": {
+      "env:HARNESS_ROOT": 5,
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_cli_server_e2e.py": {
+      "env:HARNESS_OWNER_PASSWORD": 2,
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_cli_server_wiring.py": {
+      "env:HARNESS_OWNER_PASSWORD": 3,
+      "env:HARNESS_OWNER_PASSWORD_FILE": 1,
+      "import:from harness": 8
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_config_cli.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_cooperative_cancel.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_desktop_bridge_protocol.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 9
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_desktop_resources.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_dist_orchestrator.py": {
+      "import:from harness": 9
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_dist_placer_admission.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_dist_registry.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_dist_repair.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_dist_scaling.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_dist_store_leases.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_dist_worktree.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_events_steer_recovery.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_execution_base.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_execution_policy_cli.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_handoff.py": {
+      "import:from harness": 10
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_harness_first_surfaces.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_hparity_e2e_acceptance.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_http_clients.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_installed_package.py": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 2,
+      "env:HARNESS_INSTALLED_PYTHON": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_installed_server_cli.py": {
+      "env:HARNESS_INSTALLED_PYTHON": 2,
+      "env:HARNESS_OWNER_PASSWORD": 2,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_intake.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_intake_cli.py": {
+      "import:from harness": 7,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_jev.py": {
+      "import:from harness": 3,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_limits.py": {
+      "import:from harness": 6
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_local_fallback.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_local_mode.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_loop.py": {
+      "import:from harness": 9
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_memory.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_memory_integration.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_memory_integration_conflict.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_memory_isolation.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_memory_learning_accounting.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_model_orchestrator.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_observability.py": {
+      "import:from harness": 6
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_offline_worker.py": {
+      "import:from harness": 3,
+      "import:import harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_oss_boundary.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_oss_manifest.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_owner_http_client.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_parity_core_cli.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_parity_remaining_cli.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_persistent_worker.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_plan_ingest.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_port_surface.py": {
+      "import:from harness": 2,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_progress_heartbeat.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_project_intake.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_prompt_mode.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_resume.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_review.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_review_cli.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_rust_profile_supervisor.py": {
+      "env:HARNESS_ROOT": 1,
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_self_dev.py": {
+      "import:from harness": 8
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_self_install.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_self_review.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_budget_adapter.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_children_breakage.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_children_recovery.py": {
+      "import:from harness": 13,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_control_operations.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_control_recovery.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_operations_cli.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_runtime.py": {
+      "import:from harness": 8,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_tools.py": {
+      "import:from harness": 6
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_worker.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_worker_admission.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_worker_honest_outcomes.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_worker_lifecycle.py": {
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_server_worker_runtime_compat.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_skills.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_skills_budget_regression.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_skills_kb.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_snapshot_temp_base.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_sqlite_runtime.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_sqlite_store.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_surfaces_plan_merge.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_sync_apply_races.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_sync_diff_three_way.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_sync_preview.py": {
+      "import:from harness": 4
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_sync_revision_baseline.py": {
+      "import:from harness": 3
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_sync_transport.py": {
+      "import:from harness": 5
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_terminal_entrypoints.py": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_verified_upload.py": {
+      "import:from harness": 12
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_verified_upload_loopback.py": {
+      "import:from harness": 6
+    },
+    "docs/full-review-2026-11-29/harness-base/harness/tests/test_workspace_manifest_contract.py": {
+      "import:from harness": 2
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-BREAKAGE.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-CLI-INTERACTIVE.md": {
+      "env:HARNESS_INSTALLED_PYTHON": 1,
+      "import:from harness": 11
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-DESKTOP-UI.md": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-HANDOFF.md": {
+      "import:from harness": 1,
+      "import:import harness": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-INTAKE.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-REVIEW-2CLIENTS.md": {
+      "import:from harness": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-SELF-INSTALL.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 2,
+      "env:HARNESS_INSTALLED_PYTHON": 2,
+      "env:HARNESS_SSH_KEY_FILE": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-SERVER-WORKER.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/H-TRANSPORT-SYNC.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/L8-ACI-TOOLS.md": {
+      "env:HARNESS_MODEL": 2
+    },
+    "docs/full-review-2026-11-29/meta/reports/L8-CODE-ACTION.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "docs/full-review-2026-11-29/meta/reports/L8-FENCING.md": {
+      "env:HARNESS_MODEL": 6
+    },
+    "docs/full-review-2026-11-29/meta/reports/L8-METRICS.md": {
+      "env:HARNESS_MODEL": 5
+    },
+    "docs/full-review-2026-11-29/meta/reports/L8-PATCH.md": {
+      "env:HARNESS_MODEL": 4
+    },
+    "docs/harness/ПЛАНЫ/00-ОБЗОР.md": {
+      "import:from harness": 2
+    },
+    "docs/harness/ПЛАНЫ/04-ПЛАН-ФУЛЛ-ХАРНЕСС.md": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/ports/SUMMARY.md": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "docs/ports/security-audit.md": {
+      "env:HARNESS_OWNER_PASSWORD": 3
+    },
+    "docs/product/гайды/ГАЙД-ПЛОТНЫЙ-РЕЖИМ.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "docs/reports/L12-критика-безопасность.md": {
+      "env:HARNESS_API_KEY": 1
+    },
+    "docs/reports/L14-критика-экономика.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "docs/reports/L18-патч-плана-UX-экономика.md": {
+      "env:HARNESS_MODEL": 3
+    },
+    "docs/reports/L20-аудит-самодостаточности.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "docs/reports/L22-аудит-ops-runbook.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "docs/reports/L9-критика-плана-деплой.md": {
+      "env:HARNESS_MAX_SLOTS": 1
+    },
+    "docs/reports/server/04-живое-состояние.md": {
+      "env:HARNESS_MODEL": 5
+    },
+    "docs/rescue-20261129/test_local_fallback.py": {
+      "import:from harness": 3
+    },
+    "docs/rescue-20261129/uncommitted-20261129.patch": {
+      "import:from harness": 29
+    },
+    "docs/sqwidix-v0.0.2/ACCEPTANCE-EVIDENCE.md": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.2/ARCHITECTURE.md": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.2/DECISIONS.md": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "docs/sqwidix-v0.0.2/FUNCTIONAL.md": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "docs/sqwidix-v0.0.2/SECURITY-BLOCKERS.md": {
+      "env:HARNESS_OWNER_PASSWORD": 6
+    },
+    "docs/sqwidix-v0.0.2/client/CLIENT-ARCH.md": {
+      "brand:harness-desktop": 1,
+      "env:HARNESS_CLI": 4,
+      "env:HARNESS_JSON": 1,
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "ipc:window.harnessDesktop": 7
+    },
+    "docs/sqwidix-v0.0.2/client/CLIENT-REVIEW.md": {
+      "brand:Harness Desktop": 2
+    },
+    "docs/sqwidix-v0.0.2/client/CLIENT-UX.md": {
+      "brand:Harness Desktop": 3
+    },
+    "docs/sqwidix-v0.0.2/core/ACCEPTANCE-PLAN.md": {
+      "brand:Harness Desktop": 2,
+      "brand:harness-desktop": 3,
+      "env:HARNESS_E2E_PORT": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.2/core/ENGINE-PLAN.md": {
+      "env:HARNESS_OWNER_PASSWORD": 2
+    },
+    "docs/sqwidix-v0.0.2/core/IMPLEMENTATION-BACKLOG.md": {
+      "env:HARNESS_OWNER_PASSWORD": 2,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.2/core/SECURITY-FIX-DESIGN.md": {
+      "env:HARNESS_OWNER_PASSWORD": 6,
+      "env:HARNESS_SKIP_CLOSE_CHECKPOINT": 2,
+      "ipc:harness_rpc": 2,
+      "ipc:window.harnessDesktop": 2
+    },
+    "docs/sqwidix-v0.0.2/core/SECURITY-READINESS.md": {
+      "env:HARNESS_OWNER_PASSWORD": 4
+    },
+    "docs/sqwidix-v0.0.3/ACCEPTANCE-EVIDENCE.md": {
+      "env:HARNESS_API_KEY": 1,
+      "env:HARNESS_E2E_LIVE": 1,
+      "env:HARNESS_LIVE_CONFIG": 1
+    },
+    "docs/sqwidix-v0.0.3/BUGS.md": {
+      "env:HARNESS_API_KEY": 1
+    },
+    "docs/sqwidix-v0.0.3/CLI-READINESS.md": {
+      "env:HARNESS_API_KEY": 1
+    },
+    "docs/sqwidix-v0.0.3/PLAN.md": {
+      "env:HARNESS_API_KEY": 2,
+      "env:HARNESS_LIVE_CONFIG": 1
+    },
+    "docs/sqwidix-v0.0.3/README.md": {
+      "env:HARNESS_API_KEY": 2
+    },
+    "docs/sqwidix-v0.0.3/SESSION-HANDOFF.md": {
+      "env:HARNESS_API_KEY": 1,
+      "env:HARNESS_CLI": 3,
+      "env:HARNESS_DEV_URL": 1,
+      "env:HARNESS_E2E_LIVE": 1,
+      "env:HARNESS_LIVE_CONFIG": 4
+    },
+    "docs/sqwidix-v0.0.3/UI-READINESS.md": {
+      "brand:Harness Desktop": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.4/BUGS.md": {
+      "brand:Harness Desktop": 1,
+      "brand:Harness-Desktop": 1,
+      "env:HARNESS_API_KEY": 1,
+      "import:from harness": 1,
+      "import:import harness": 1,
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "ipc:window.harnessDesktop": 3
+    },
+    "docs/sqwidix-v0.0.4/CLIENT-NEEDS.md": {
+      "brand:Harness Desktop": 1,
+      "env:HARNESS_API_KEY": 1
+    },
+    "docs/sqwidix-v0.0.4/IDENTITY.md": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "ipc:harness_rpc": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.4/PLAN.md": {
+      "brand:Harness Desktop": 1,
+      "env:HARNESS_LIVE_CONFIG": 1,
+      "import:from harness": 2,
+      "import:import harness": 1,
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.4/README.md": {
+      "brand:Harness Desktop": 1,
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.4/REVIEWS.md": {
+      "import:from harness": 1,
+      "import:import harness": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.4/SESSION-HANDOFF.md": {
+      "env:HARNESS_API_KEY": 1,
+      "env:HARNESS_CLI": 1,
+      "env:HARNESS_E2E_LIVE": 1,
+      "env:HARNESS_LIVE_CONFIG": 2,
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.4/TAURI-READINESS.md": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/sqwidix-v0.0.5/PLAN.md": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "ipc:harness_rpc": 1,
+      "ipc:window.harnessDesktop": 1
+    },
+    "docs/МАГНУМ-ОПУС.md": {
+      "env:HARNESS_MAX_SLOTS": 1,
+      "env:HARNESS_MODEL": 1
+    },
+    "docs/архив/2026-11-29/МАГНУМ-ОПУС-ПЛАН.v3.md": {
+      "env:HARNESS_MAX_SLOTS": 1,
+      "env:HARNESS_MODEL": 1
+    },
+    "dontdo/guards/harness_tools.py": {
+      "import:from harness": 1
+    },
+    "dontdo/imdontdothis.L8-ACI-TOOLS.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "dontdo/imdontdothis.L8-FENCING.md": {
+      "env:HARNESS_MODEL": 5
+    },
+    "dontdo/imdontdothis.md": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1,
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 4,
+      "env:HARNESS_INSTALLED_PYTHON": 4,
+      "env:HARNESS_MODEL": 18,
+      "import:from harness": 1
+    },
+    "dontdo/tests/test_harness_desktop.py": {
+      "env:HARNESS_SYNTH_RESULT_DIR": 2
+    },
+    "dontdo/tests/test_harness_workspace.py": {
+      "import:from harness": 3
+    },
+    "harness-app/README.md": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1,
+      "env:HARNESS_KEY_FILE": 1,
+      "env:HARNESS_KNOWN_HOSTS": 1,
+      "ipc:window.harnessDesktop": 1,
+      "package:com.drakuru.harness-desktop": 1
+    },
+    "harness-app/e2e-electron/cycle-real-sidecar.spec.ts": {
+      "env:HARNESS_API_KEY": 3,
+      "env:HARNESS_CLI": 3,
+      "env:HARNESS_E2E_ELECTRON": 2,
+      "env:HARNESS_E2E_PYTHON": 1,
+      "env:HARNESS_LIVE_CONFIG": 2,
+      "env:HARNESS_OWNER_API_BASE": 1
+    },
+    "harness-app/e2e-electron/desktop-upgrade.spec.ts": {
+      "brand:Harness Desktop": 1,
+      "env:HARNESS_CLI": 1,
+      "env:HARNESS_E2E_ELECTRON": 1,
+      "ipc:window.harnessDesktop": 2
+    },
+    "harness-app/e2e-tauri/cycle-real-sidecar.mjs": {
+      "env:HARNESS_API_KEY": 2,
+      "env:HARNESS_CLI": 1,
+      "ipc:window.harnessDesktop": 4
+    },
+    "harness-app/e2e/studio-layout.spec.ts": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "harness-app/e2e/studio-transcript.spec.ts": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "harness-app/index.html": {
+      "brand:Harness Desktop": 1
+    },
+    "harness-app/package.json": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1
+    },
+    "harness-app/playwright.config.ts": {
+      "env:HARNESS_E2E_PORT": 2
+    },
+    "harness-app/playwright.electron.config.ts": {
+      "env:HARNESS_E2E_LIVE": 1
+    },
+    "harness-app/src-tauri/Cargo.lock": {
+      "brand:harness-desktop": 1
+    },
+    "harness-app/src-tauri/Cargo.toml": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1,
+      "package:harness_desktop_lib": 1
+    },
+    "harness-app/src-tauri/src/bridge.rs": {
+      "env:HARNESS_API_KEY": 1,
+      "env:HARNESS_OWNER_PASSWORD": 4
+    },
+    "harness-app/src-tauri/src/desktop_data.rs": {
+      "brand:harness-desktop": 1,
+      "package:com.drakuru.harness-desktop": 1
+    },
+    "harness-app/src-tauri/src/ipc.rs": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1
+    },
+    "harness-app/src-tauri/src/lib.rs": {
+      "brand:harness-desktop": 1,
+      "env:HARNESS_CLI": 1,
+      "env:HARNESS_OWNER_API_BASE": 1,
+      "env:HARNESS_RENDERER_URL": 1,
+      "ipc:harness:event": 2,
+      "ipc:harness_rpc": 3,
+      "ipc:window.harnessDesktop": 2
+    },
+    "harness-app/src-tauri/src/main.rs": {
+      "package:harness_desktop_lib": 1
+    },
+    "harness-app/src-tauri/src/runner.rs": {
+      "env:HARNESS_JSON": 1,
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "harness-app/src-tauri/src/secret_paths_generated.rs": {
+      "import:from harness": 1
+    },
+    "harness-app/src-tauri/src/store.rs": {
+      "env:HARNESS_API_KEY": 3
+    },
+    "harness-app/src-tauri/tauri.conf.json": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1,
+      "package:com.drakuru.harness-desktop": 1
+    },
+    "harness-app/src-tauri/tests/cycle_runtime.rs": {
+      "import:from harness": 4,
+      "package:harness_desktop_lib": 3
+    },
+    "harness-app/src-tauri/tests/desktop_upgrade.rs": {
+      "brand:harness-desktop": 1,
+      "package:com.drakuru.harness-desktop": 1,
+      "package:harness_desktop_lib": 1
+    },
+    "harness-app/src-tauri/tests/parity.rs": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1,
+      "package:harness_desktop_lib": 5
+    },
+    "harness-app/src-tauri/tests/renderer_origin.rs": {
+      "package:harness_desktop_lib": 1
+    },
+    "harness-app/src-tauri/tests/runner_security.rs": {
+      "package:harness_desktop_lib": 2
+    },
+    "harness-app/src/main/bridge.ts": {
+      "env:HARNESS_API_KEY": 2,
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "harness-app/src/main/desktop-data.ts": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1
+    },
+    "harness-app/src/main/index.ts": {
+      "env:HARNESS_CLI": 1,
+      "env:HARNESS_DEV_URL": 1,
+      "env:HARNESS_OWNER_API_BASE": 1
+    },
+    "harness-app/src/main/model-credentials.ts": {
+      "env:HARNESS_API_KEY": 1
+    },
+    "harness-app/src/main/runner.ts": {
+      "env:HARNESS_JSON": 1,
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "harness-app/src/renderer/LegacyWorkspace.tsx": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "harness-app/src/renderer/i18n.tsx": {
+      "brand:Harness Desktop": 2
+    },
+    "harness-app/src/renderer/main.tsx": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "harness-app/src/shared/ipc.ts": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1
+    },
+    "harness-app/src/shared/redaction-rules.json": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "harness-app/src/shared/secretPaths.generated.ts": {
+      "import:from harness": 1
+    },
+    "harness-app/tests/bridge.test.ts": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "harness-app/tests/desktop-upgrade.test.ts": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 1
+    },
+    "harness-app/tests/fixtures/model-key-placeholder.txt": {
+      "env:HARNESS_API_KEY": 1
+    },
+    "harness-app/tests/ipc-contract.test.ts": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1
+    },
+    "harness-app/tests/stream-stop.test.ts": {
+      "env:HARNESS_JSON": 1,
+      "env:HARNESS_OWNER_PASSWORD": 2
+    },
+    "harness-app/tests/tauri-surface-parity.test.ts": {
+      "ipc:harness_rpc": 1,
+      "ipc:window.harnessDesktop": 4
+    },
+    "harness-app/tests/ui/studio-isolation.test.tsx": {
+      "ipc:window.harnessDesktop": 1
+    },
+    "harness/README.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1,
+      "env:HARNESS_LOCK_DIR": 2
+    },
+    "harness/src/harness/actions.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/arbiter.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/atomic_write.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/breakage_report.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/children.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/cli.py": {
+      "env:HARNESS_KNOWN_HOSTS": 5,
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "env:HARNESS_SSH_KEY_FILE": 5,
+      "import:from harness": 47
+    },
+    "harness/src/harness/client_session.py": {
+      "env:HARNESS_KNOWN_HOSTS": 1,
+      "env:HARNESS_OWNER_PASSWORD": 3,
+      "env:HARNESS_SSH_KEY_FILE": 1,
+      "import:from harness": 10
+    },
+    "harness/src/harness/code_search.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/commands.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/config.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 3
+    },
+    "harness/src/harness/cycle.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/cycle_cli.py": {
+      "import:from harness": 14
+    },
+    "harness/src/harness/cycle_export.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/desktop_contract.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/desktop_workspace.py": {
+      "import:from harness": 12
+    },
+    "harness/src/harness/diagnostics.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/distributed/__init__.py": {
+      "import:from harness": 13
+    },
+    "harness/src/harness/distributed/__main__.py": {
+      "import:from harness": 10
+    },
+    "harness/src/harness/distributed/admission.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/distributed/executor.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/distributed/leases.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/distributed/orchestrator.py": {
+      "import:from harness": 9
+    },
+    "harness/src/harness/distributed/placer.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/distributed/process.py": {
+      "env:HARNESS_LEASE_EPOCH": 1,
+      "env:HARNESS_RESUME_FROM": 1,
+      "env:HARNESS_TASK_ID": 1,
+      "import:from harness": 3
+    },
+    "harness/src/harness/distributed/pull.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/distributed/registry.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/distributed/scaling.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/distributed/store.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/distributed/worktree.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/execution_base.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/execution_policy.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/findings.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/handoff.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/hooks.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "harness/src/harness/ideas.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/intake.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/jev.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/local_mode.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/loop.py": {
+      "import:from harness": 29
+    },
+    "harness/src/harness/mcp.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/mcp_stdio.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/memory.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/memory_runtime.py": {
+      "import:from harness": 5
+    },
+    "harness/src/harness/model.py": {
+      "env:HARNESS_API_KEY": 2,
+      "import:from harness": 1
+    },
+    "harness/src/harness/network_gate.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/notify.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/offline_worker.py": {
+      "import:from harness": 6
+    },
+    "harness/src/harness/owner_client.py": {
+      "import:from harness": 7
+    },
+    "harness/src/harness/parity_client.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/patch.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/persistent_worker.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/plan_ingest.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/port.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/progress_heartbeat.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/project.py": {
+      "env:HARNESS_DIR": 4,
+      "import:from harness": 5
+    },
+    "harness/src/harness/project_intake.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/project_memory.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/questions.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/redaction-rules.json": {
+      "env:HARNESS_OWNER_PASSWORD": 1
+    },
+    "harness/src/harness/remote_mode.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/review_cli.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/reviewer.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/rewind.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/role_router.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/rollback.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/rust_profile.py": {
+      "env:HARNESS_BACKEND_ROOT": 1,
+      "env:HARNESS_ROOT": 1,
+      "env:HARNESS_RUST_SUPERVISOR_BIN": 1,
+      "import:from harness": 1
+    },
+    "harness/src/harness/safety.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/secret_paths.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/self_dev.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/self_install.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/self_install_worker.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/self_review.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/server_children.py": {
+      "import:from harness": 7
+    },
+    "harness/src/harness/server_model.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/server_runtime.py": {
+      "import:from harness": 9
+    },
+    "harness/src/harness/server_tools.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/session.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/sidecar.py": {
+      "import:from harness": 25
+    },
+    "harness/src/harness/skills.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/skills_kb.py": {
+      "import:from harness": 5
+    },
+    "harness/src/harness/skills_marketplace.py": {
+      "env:HARNESS_SKILLS_REGISTRY_URL": 1,
+      "import:from harness": 3
+    },
+    "harness/src/harness/skills_progressive.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/snapshot.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/sqlite_store.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/steer.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/steer_store.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/subagent_registry.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/sync_preview.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/sync_transport.py": {
+      "import:from harness": 6
+    },
+    "harness/src/harness/tool_passport.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/tools.py": {
+      "import:from harness": 19
+    },
+    "harness/src/harness/tui/__init__.py": {
+      "import:from harness": 9
+    },
+    "harness/src/harness/tui/chat_repl.py": {
+      "import:from harness": 16
+    },
+    "harness/src/harness/upload_client.py": {
+      "import:from harness": 5
+    },
+    "harness/src/harness/validation_policy.py": {
+      "import:from harness": 1
+    },
+    "harness/src/harness/verification.py": {
+      "import:from harness": 5
+    },
+    "harness/src/harness/worker_adapter.py": {
+      "import:from harness": 4
+    },
+    "harness/src/harness/write_journal.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/conftest.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/desktop_resource_fixture.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/dist_testkit.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_anti_lazy.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_approval_mode.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_arbiter.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_artifacts.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_ask_user_contract.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_ask_user_queue.py": {
+      "import:from harness": 6
+    },
+    "harness/tests/test_atomic_write.py": {
+      "import:from harness": 6
+    },
+    "harness/tests/test_autonomous_mode_p2_2.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_breakage_report.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_breakage_root_fatal.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_breakage_watchdog.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_budget_pre.py": {
+      "import:from harness": 14,
+      "import:import harness": 1
+    },
+    "harness/tests/test_chat_repl_local_regressions.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_chat_repl_parity.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_checkpoint_on_write.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_cli_cycle.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_cli_diagnostics_p1_5.py": {
+      "import:from harness": 8
+    },
+    "harness/tests/test_cli_full.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_cli_interactive_live_merge.py": {
+      "import:from harness": 6
+    },
+    "harness/tests/test_cli_project.py": {
+      "env:HARNESS_ROOT": 5,
+      "import:from harness": 4
+    },
+    "harness/tests/test_cli_server_e2e.py": {
+      "env:HARNESS_OWNER_PASSWORD": 2,
+      "import:from harness": 4
+    },
+    "harness/tests/test_cli_server_wiring.py": {
+      "env:HARNESS_OWNER_PASSWORD": 3,
+      "env:HARNESS_OWNER_PASSWORD_FILE": 1,
+      "import:from harness": 8
+    },
+    "harness/tests/test_code_search.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_config_cli.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_cooperative_cancel.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_cycle_artifacts_cli.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_cycle_budget_fuse.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_cycle_deadline.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_cycle_export.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_cycle_integration.py": {
+      "import:from harness": 8
+    },
+    "harness/tests/test_cycle_registry.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_cycle_rollback_conflicts.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_cycle_snapshot.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_desktop_bridge_protocol.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 16
+    },
+    "harness/tests/test_desktop_resources.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 2
+    },
+    "harness/tests/test_desktop_workspace.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_diagnostic_bundle.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_dist_orchestrator.py": {
+      "import:from harness": 9
+    },
+    "harness/tests/test_dist_placer_admission.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_dist_registry.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_dist_repair.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_dist_scaling.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_dist_store_leases.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_dist_worktree.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_event_ledger.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_events_steer_recovery.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_execution_base.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_execution_policy_cli.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_fake_core_no_write.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_findings.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_findings_typed.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_global_stop.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_handoff.py": {
+      "import:from harness": 12
+    },
+    "harness/tests/test_harness_first_surfaces.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_hermes_port.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_hooks_and_skills.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_hooks_lifecycle.py": {
+      "env:HARNESS_OWNER_PASSWORD": 3,
+      "import:from harness": 1
+    },
+    "harness/tests/test_hparity_e2e_acceptance.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 3
+    },
+    "harness/tests/test_http_clients.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_ideas.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_installed_package.py": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 2,
+      "env:HARNESS_INSTALLED_PYTHON": 2,
+      "import:from harness": 1
+    },
+    "harness/tests/test_installed_server_cli.py": {
+      "env:HARNESS_INSTALLED_PYTHON": 2,
+      "env:HARNESS_OWNER_PASSWORD": 2,
+      "import:from harness": 1,
+      "import:import harness": 1
+    },
+    "harness/tests/test_intake.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_intake_cli.py": {
+      "import:from harness": 7,
+      "import:import harness": 1
+    },
+    "harness/tests/test_jev.py": {
+      "import:from harness": 3,
+      "import:import harness": 1
+    },
+    "harness/tests/test_limits.py": {
+      "import:from harness": 6
+    },
+    "harness/tests/test_local_fallback.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_local_mode.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_local_send_no_ssh.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_loop.py": {
+      "import:from harness": 9
+    },
+    "harness/tests/test_max_children_per_batch.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_max_turns.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_mcp_safety.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_mcp_stdio.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_memory.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_memory_integration.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_memory_integration_conflict.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_memory_isolation.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_memory_learning_accounting.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_model_wait_p2_1.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_network_gate.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_observability.py": {
+      "import:from harness": 6
+    },
+    "harness/tests/test_offline_degradation.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_offline_worker.py": {
+      "import:from harness": 3,
+      "import:import harness": 2
+    },
+    "harness/tests/test_oss_boundary.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_oss_manifest.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_owner_http_client.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_parity_core_cli.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_parity_remaining_cli.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_permissions_matrix.py": {
+      "import:from harness": 11
+    },
+    "harness/tests/test_persistent_worker.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_plan_before_edit_readonly.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_port_surface.py": {
+      "import:from harness": 2,
+      "import:import harness": 1
+    },
+    "harness/tests/test_progress_heartbeat.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_project_commands.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_project_intake.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_project_memory.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_prompt_mode.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_protocol_contract.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_provider_resilience.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_redaction.py": {
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 6
+    },
+    "harness/tests/test_repeated_failure.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_resume.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_review.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_review_cli.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_reviewer_context.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_role_router.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_roles_eval_benchmark.py": {
+      "env:HARNESS_API_KEY": 1,
+      "env:HARNESS_LIVE_CONFIG": 5,
+      "import:from harness": 5
+    },
+    "harness/tests/test_rollback_path_traversal_rejected.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_rust_profile_supervisor.py": {
+      "env:HARNESS_ROOT": 1,
+      "import:from harness": 1
+    },
+    "harness/tests/test_secret_paths.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_self_install.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_self_review.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_server_budget_adapter.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_server_children_breakage.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_server_children_recovery.py": {
+      "import:from harness": 13,
+      "import:import harness": 1
+    },
+    "harness/tests/test_server_control_operations.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_server_control_recovery.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_server_mode.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_server_operations_cli.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_server_runtime.py": {
+      "import:from harness": 8,
+      "import:import harness": 1
+    },
+    "harness/tests/test_server_tools.py": {
+      "import:from harness": 6
+    },
+    "harness/tests/test_server_worker.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_server_worker_admission.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_server_worker_honest_outcomes.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_server_worker_lifecycle.py": {
+      "import:import harness": 1
+    },
+    "harness/tests/test_server_worker_runtime_compat.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_sidecar_http_subprocess.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_sidecar_lifecycle.py": {
+      "import:from harness": 6
+    },
+    "harness/tests/test_sidecar_protocol.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_sidecar_steer.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_skills.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_skills_budget_regression.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_skills_kb.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_skills_marketplace.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_skills_progressive.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_snapshot_temp_base.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_sqlite_runtime.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_sqlite_store.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_sqwidix_identity.py": {
+      "env:HARNESS_BACKEND_ROOT": 1,
+      "env:HARNESS_KNOWN_HOSTS": 1,
+      "env:HARNESS_RUST_SUPERVISOR_BIN": 2,
+      "env:HARNESS_SKILLS_REGISTRY_URL": 2,
+      "env:HARNESS_SSH_KEY_FILE": 1,
+      "import:from harness": 1,
+      "import:import harness": 1
+    },
+    "harness/tests/test_stage_events.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_steer_queue.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_stop_interrupt.py": {
+      "import:from harness": 7
+    },
+    "harness/tests/test_stop_no_child_leak.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_subagent_behavior.py": {
+      "import:from harness": 7
+    },
+    "harness/tests/test_subagent_registry.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_surfaces_plan_merge.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_swarm_monitor.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_sync_apply_races.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_sync_diff_three_way.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_sync_preview.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_sync_revision_baseline.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_sync_transport.py": {
+      "import:from harness": 5
+    },
+    "harness/tests/test_terminal_entrypoints.py": {
+      "import:from harness": 1
+    },
+    "harness/tests/test_tool_passport_and_scheduler.py": {
+      "import:from harness": 3
+    },
+    "harness/tests/test_verification_loop.py": {
+      "import:from harness": 2
+    },
+    "harness/tests/test_verified_upload.py": {
+      "import:from harness": 12
+    },
+    "harness/tests/test_verified_upload_loopback.py": {
+      "import:from harness": 6
+    },
+    "harness/tests/test_wave2_gap_fill.py": {
+      "import:from harness": 4
+    },
+    "harness/tests/test_workspace_manifest_contract.py": {
+      "import:from harness": 2
+    },
+    "meta/reports/H-BREAKAGE.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "meta/reports/H-CLI-INTERACTIVE.md": {
+      "env:HARNESS_INSTALLED_PYTHON": 1,
+      "import:from harness": 11
+    },
+    "meta/reports/H-DESKTOP-UI.md": {
+      "ipc:harness:event": 1,
+      "ipc:harness:rpc": 1
+    },
+    "meta/reports/H-HANDOFF.md": {
+      "import:from harness": 1,
+      "import:import harness": 1
+    },
+    "meta/reports/H-INTAKE.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "meta/reports/H-REVIEW-2CLIENTS.md": {
+      "import:from harness": 1
+    },
+    "meta/reports/H-SELF-INSTALL.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 2,
+      "env:HARNESS_INSTALLED_PYTHON": 2,
+      "env:HARNESS_SSH_KEY_FILE": 1
+    },
+    "meta/reports/H-SERVER-WORKER.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "meta/reports/H-TRANSPORT-SYNC.md": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "meta/reports/L8-ACI-TOOLS.md": {
+      "env:HARNESS_MODEL": 2
+    },
+    "meta/reports/L8-CODE-ACTION.md": {
+      "env:HARNESS_MODEL": 1
+    },
+    "meta/reports/L8-FENCING.md": {
+      "env:HARNESS_MODEL": 6
+    },
+    "meta/reports/L8-METRICS.md": {
+      "env:HARNESS_MODEL": 5
+    },
+    "meta/reports/L8-PATCH.md": {
+      "env:HARNESS_MODEL": 4
+    },
+    "reference/deepseek-harness/ОБНОВЛЕНИЕ.md": {
+      "brand:Harness Desktop": 1,
+      "brand:harness-desktop": 3
+    },
+    "scripts/gen_secret_paths.py": {
+      "import:from harness": 2
+    },
+    "scripts/rename_guard.py": {
+      "brand:Harness Desktop": 1,
+      "brand:Harness-Desktop": 1,
+      "brand:harness-desktop": 2,
+      "package:harness_desktop_lib": 1
+    },
+    "scripts/run-live-acceptance.sh": {
+      "env:HARNESS_LIVE_CONFIG": 1
+    },
+    "scripts/test-installed-wheel.sh": {
+      "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
+      "env:HARNESS_INSTALLED_PYTHON": 1
+    },
+    "tests/test_rename_guard.py": {
+      "env:HARNESS_OLD": 1
+    }
+  },
+  "version": 1
+}

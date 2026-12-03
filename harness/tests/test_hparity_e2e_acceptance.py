@@ -150,12 +150,14 @@ def test_every_matrix_category_has_all_three_client_surfaces():
             assert {"findings", "feed", "feeds"} <= catalog_areas  # the gap stage 9 closes
 
 
+@pytest.mark.server_deps
 def test_every_matrix_category_points_at_a_real_production_route():
     routes = _routes()
     for category, expected in API_ROUTE.items():
         assert expected in routes, f"{category}: {expected} is not a production route"
 
 
+@pytest.mark.server_deps
 def test_new_reconnaissance_actions_are_read_only_and_use_the_panel_routes():
     for action_id in ("findings.list", "findings.owner_actions", "feed.get", "feeds.list", "feeds.items", "feeds.feed_items"):
         action = BY_ID[action_id]

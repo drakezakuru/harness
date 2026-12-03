@@ -17,6 +17,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from harness._env import getenv
+from harness.atomic_write import atomic_write_text
+from harness.network_gate import NetworkDeniedError, NetworkGate, fetch_pinned_public_bytes, resolve_and_validate_public_ip
+
 DEFAULT_REGISTRY_URL = "https://raw.githubusercontent.com/drakezakuru/harness/main/skills/skills-index.json"
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 MAX_SKILL_BYTES = 512 * 1024
@@ -94,16 +98,18 @@ def default_cache_root() -> Path:
 
 
 def default_registry_url() -> str:
-    return os.environ.get("HARNESS_SKILLS_REGISTRY_URL") or DEFAULT_REGISTRY_URL
+    return getenv("SKILLS_REGISTRY_URL") or DEFAULT_REGISTRY_URL
 
 
 def _validate_url(url: str) -> str:
     parsed = urllib.parse.urlparse(url)
-    if parsed.scheme == "https" and parsed.netloc:
-        return url
-    if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
-        return url
-    raise MarketplaceError(f"недопустимый URL реестра (нужен https или loopback): {url}")
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise MarketplaceError(f"недопустимый URL реестра (разрешён только https): {url}")
+    try:
+        resolve_and_validate_public_ip(url)
+    except NetworkDeniedError as exc:
+        raise MarketplaceError(str(exc)) from exc
+    return url
 
 
 def _validate_slug(slug: str) -> str:
@@ -112,22 +118,30 @@ def _validate_slug(slug: str) -> str:
     return slug
 
 
-def _fetch_bytes(url: str, *, max_bytes: int, timeout: float = 10.0) -> bytes:
+def _fetch_bytes(url: str, *, max_bytes: int, timeout: float = 10.0, gate: NetworkGate | None = None) -> bytes:
     _validate_url(url)
-    req = urllib.request.Request(url, headers={"User-Agent": "harness-skills-marketplace/1"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = resp.read(max_bytes + 1)
+        data, _ = fetch_pinned_public_bytes(
+            url,
+            headers={"User-Agent": "harness-skills-marketplace/1"},
+            timeout=timeout,
+            max_bytes=max_bytes,
+            gate=gate,
+            allow_cross_origin_redirect=False,
+        )
     except Exception as exc:  # noqa: BLE001
         raise MarketplaceError(f"не удалось скачать {url}: {exc}") from exc
-    if len(data) > max_bytes:
-        raise MarketplaceError(f"ответ превысил лимит {max_bytes} байт: {url}")
     return data
 
 
 def _resolve_skill_url(registry_url: str, entry: MarketplaceSkill) -> str:
+    reg_parts = urllib.parse.urlsplit(registry_url)
     if entry.url:
-        return _validate_url(entry.url)
+        url = _validate_url(entry.url)
+        ent_parts = urllib.parse.urlsplit(url)
+        if (ent_parts.scheme, ent_parts.netloc) != (reg_parts.scheme, reg_parts.netloc):
+            raise MarketplaceError(f"cross-origin URL скилла запрещён: {entry.url}")
+        return url
     rel = entry.path.strip("/")
     if not rel or ".." in rel.split("/"):
         raise MarketplaceError(f"небезопасный путь скилла в индексе: {entry.path!r}")
@@ -215,7 +229,9 @@ def install_marketplace_skill(
     skill_url = _resolve_skill_url(reg_url, match)
     content = _fetch_bytes(skill_url, max_bytes=MAX_SKILL_BYTES, timeout=timeout)
     digest = hashlib.sha256(content).hexdigest()
-    if match.sha256 and digest != match.sha256.lower():
+    if not match.sha256:
+        raise MarketplaceError(f"для скилла {slug} обязателен sha256 в индексе")
+    if digest != match.sha256.lower():
         raise MarketplaceError(
             f"не совпала SHA-256 для {slug}: ожидалось {match.sha256}, получено {digest}"
         )
@@ -234,7 +250,7 @@ def install_marketplace_skill(
         skill_dir = root / slug
         skill_dir.mkdir(parents=True, exist_ok=True)
         skill_file = skill_dir / "SKILL.md"
-        skill_file.write_text(text, encoding="utf-8")
+        atomic_write_text(skill_file, text, mode=0o600, create_parents=True)
         installed_paths.append(skill_file)
         target_names.append(tgt_name)
 
@@ -256,9 +272,11 @@ def install_marketplace_skill(
                 "sha256": digest,
                 "visibility": "public",
             })
-            index_file.write_text(
+            atomic_write_text(
+                index_file,
                 json.dumps({"version": 1, "skills": existing}, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
+                mode=0o600,
+                create_parents=True,
             )
         if primary_skill_dir is None:
             primary_skill_dir = skill_dir

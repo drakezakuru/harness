@@ -3,18 +3,10 @@ use std::path::{Component, Path, PathBuf};
 
 use regex::Regex;
 
+use crate::contract::{is_secret_path, is_vcs_or_config_path};
 use crate::ipc::BridgeError;
 
 const MAX_PATH: usize = 4096;
-
-const SECRET_NAMES: &[&str] = &[
-    ".env",
-    ".session",
-    "id_rsa",
-    "id_ed25519",
-    "known_hosts",
-    "credentials.json",
-];
 
 /// A bound folder must be an existing, real directory — never a symlink to somewhere else.
 pub fn assert_bound_folder(input: &str) -> Result<PathBuf, BridgeError> {
@@ -45,14 +37,20 @@ pub fn assert_bound_folder(input: &str) -> Result<PathBuf, BridgeError> {
         .map_err(|_| BridgeError::forbidden("forbidden", "folder: does not exist"))
 }
 
-/// Exclusion rule the bridge adds to every preview: secrets and editor/build caches are never staged.
+/// Exclusion rule the bridge adds to every preview: canonical secrets, VCS internals, and build caches are never staged.
 pub fn is_excluded(relative_path: &str) -> bool {
-    relative_path.split('/').any(|part| {
-        SECRET_NAMES.contains(&part)
-            || part.starts_with(".harness-")
-            || part == "node_modules"
-            || part == ".git"
-    })
+    if is_secret_path(relative_path) || is_vcs_or_config_path(relative_path) {
+        return true;
+    }
+    let parts: Vec<String> = relative_path
+        .replace('\\', "/")
+        .split('/')
+        .map(|p| p.to_lowercase().trim_end_matches(&['.', ' '][..]).to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    parts
+        .iter()
+        .any(|part| part.starts_with(".harness-") || part == "node_modules" || part == ".git")
 }
 
 /// The bind target for rsync is always a literal host from the server profile; the renderer supplies no host.

@@ -1,0 +1,292 @@
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import type { QualityShift } from "../src/renderer/quality/shift";
+
+const KEY = "harness.studio.quality-session.v1";
+const GOAL = "Проверить интерфейс";
+const COMMAND = `работай 3 часа: ${GOAL}`;
+const MIN = 60_000;
+const TICK = 5 * MIN;
+const NOON = Date.UTC(2026, 10, 30, 12);
+const iso = (ms: number) => new Date(ms).toISOString();
+
+const test = base.extend({
+  page: async ({ page, context, baseURL }, use) => {
+    const problems: string[] = [];
+    const origin = new URL(baseURL!).origin;
+    const observe = (p: Page) => {
+      p.on("pageerror", e => problems.push(e.message));
+      p.on("console", msg => { if (msg.type() === "error") problems.push(msg.text()); });
+      p.on("filechooser", () => problems.push("Unexpected file chooser"));
+      p.on("download", () => problems.push("Unexpected download"));
+    };
+    observe(page);
+    context.on("page", observe);
+    await context.route("**/*", async route => {
+      const req = route.request(), url = new URL(req.url());
+      if (req.method() === "GET" && url.origin === origin && (url.pathname === "/" || url.pathname.startsWith("/assets/"))) {
+        return route.continue();
+      }
+      problems.push(`Unexpected ${req.method()} ${url.origin}${url.pathname}`);
+      await route.abort("blockedbyclient");
+    });
+    await context.routeWebSocket("**/*", socket => { problems.push("Unexpected WebSocket"); socket.close(); });
+    // Exercise the real desktop-aware renderer, but give it no native capabilities.
+    // Only the two read-only boot probes, once per document, can get an in-memory reply.
+    await context.addInitScript(() => {
+      const boot = new Set(["app.info", "folder.list"]);
+      Object.defineProperty(window, "harnessDesktop", { value: {
+        rpc: async ({ type }: { type: string }) => {
+          if (boot.delete(type)) return { ok: true, data: type === "folder.list" ? [] : { platform: "test", operations: [] } };
+          console.error(`Unexpected desktop RPC: ${type}`); // Catch even calls swallowed by the renderer.
+          throw new Error("No native IPC, agents or workspace writes in local QA");
+        },
+        onEvent: () => { console.error("Unexpected desktop event subscription"); return () => {}; },
+      } });
+    });
+    await page.clock.install({ time: new Date(NOON - MIN) });
+    await page.clock.pauseAt(new Date(NOON));
+    await page.goto("/");
+    await use(page);
+    expect(problems, "Only local static assets and boot metadata are allowed").toEqual([]);
+  },
+});
+
+const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+const button = (scope: Locator | Page, name: string) => scope.getByRole("button", { name, exact: true });
+const chat = (page: Page) => region(page, "Local chat");
+const proposal = (page: Page) => chat(page).getByRole("region", { name: "Start a local QA shift?", exact: true });
+const shift = (page: Page) => region(page, "Local QA shift");
+const editor = (page: Page, name = "Message") => page.getByRole("textbox", { name, exact: true });
+async function send(page: Page, text: string, field = "Message") {
+  const input = editor(page, field);
+  await input.fill(text);
+  await input.press("Enter");
+}
+const stored = (page: Page) => page.evaluate(key => sessionStorage.getItem(key), KEY);
+async function checkpoint(page: Page): Promise<QualityShift> {
+  const raw = await stored(page);
+  if (!raw) throw new Error("Expected a local QA checkpoint in this tab's sessionStorage");
+  return JSON.parse(raw);
+}
+async function start(page: Page) {
+  await send(page, COMMAND);
+  await button(proposal(page), "Start local QA").click();
+  await expect(button(shift(page), "Stop local QA")).toBeVisible();
+}
+async function inlineAboveComposer(card: Locator, field: Locator) {
+  const [box, input] = await Promise.all([card.boundingBox(), field.boundingBox()]);
+  expect(box).not.toBeNull();
+  expect(input).not.toBeNull();
+  expect(box!.y + box!.height, "QA must not cover the composer").toBeLessThanOrEqual(input!.y);
+  expect(Math.min(box!.x + box!.width, input!.x + input!.width)).toBeGreaterThan(Math.max(box!.x, input!.x));
+}
+
+test("the composer asks before starting; the fixed local review survives RU, reload and Stop", async ({ page }, info) => {
+  const history = page.getByRole("log");
+  await send(page, "A normal local chat note");
+  await page.clock.runFor(2_000);
+  await expect(history).toContainText("No agent was started.");
+  // Count actual message rows; lazy Markdown may commit after the local reply is already visible.
+  const rows = history.locator(":scope > *");
+  await expect(rows).toHaveCount(3);
+  const preferences = await page.evaluate(() => ({ ...localStorage }));
+
+  await send(page, COMMAND);
+  const offer = proposal(page), field = editor(page);
+  await expect(offer.getByRole("textbox", { name: "Objective" })).toHaveValue(GOAL);
+  await expect(offer.getByRole("spinbutton", { name: "Duration (min)" })).toHaveValue("180");
+  await expect(field).toHaveValue("");
+  await inlineAboveComposer(offer, field);
+  await expect(offer.locator("time")).toHaveAttribute("datetime", iso(NOON + 2_000 + 180 * MIN));
+  await offer.getByRole("textbox", { name: "Objective" }).press("Enter");
+  await page.clock.runFor(6 * MIN); // A whole audit interval before consent must do nothing.
+  await expect(button(offer, "Start local QA")).toBeVisible();
+  await expect(shift(page)).toHaveCount(0);
+  expect(await stored(page)).toBeNull();
+  await expect(rows).toHaveCount(3);
+  await expect(history).not.toContainText(COMMAND); // Neither a user post, assistant reply nor activity.
+
+  await button(offer, "Start local QA").click();
+  const card = chat(page).getByRole("region", { name: "Local QA shift", exact: true });
+  await expect(button(card, "Stop local QA")).toBeInViewport();
+  await inlineAboveComposer(card, field);
+  const first = await checkpoint(page), startedAt = NOON + 2_000 + 6 * MIN;
+  const deadline = startedAt + 180 * MIN;
+  expect(first).toMatchObject({ status: "active", objective: GOAL, startedAt, deadline, passes: 1, lastPassAt: startedAt });
+  expect(first.history[0]?.observations).toEqual([
+    { id: "language", status: "pass", detail: "en" },
+    { id: "labels", status: "pass", detail: expect.stringMatching(/^named:[1-9]\d*\/[1-9]\d*$/) },
+    { id: "layout", status: "pass", detail: "width:1280/1280" },
+  ]);
+  const ratio = first.byCheck.labels!.detail.slice("named:".length);
+  expect(ratio.split("/")[0]).toBe(ratio.split("/")[1]);
+  await expect(rows).toHaveCount(3);
+  await expect(history).not.toContainText(COMMAND);
+  await expect(button(chat(page), "Active 0")).toBeVisible();
+
+  // A second command may reveal the existing review, never overwrite or clear it.
+  await send(page, "work 1 hour: A different objective");
+  await expect(proposal(page)).toHaveCount(0);
+  await expect(button(card, "Clear local checkpoint")).toHaveCount(0);
+  await expect(card.getByText("Check runs: 1", { exact: true })).toBeVisible();
+  await expect(card.getByText(`Visible buttons with names: ${ratio}.`, { exact: true })).toBeVisible();
+  await expect(card.locator(`time[datetime="${iso(deadline)}"]`)).toBeVisible();
+  expect(await checkpoint(page)).toEqual(first);
+  await expect(rows).toHaveCount(3);
+  await expect(history).not.toContainText(COMMAND);
+  await button(page, "Settings").click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const loading = page.getByRole("status").filter({ hasText: "Loading settings…" });
+  await expect(settings.or(loading).first()).toBeVisible();
+  // Let the lazy dialog's Suspense reveal timer run while keeping the clock below
+  // the next 1s QA check. The same advance is deducted from the next audit tick.
+  const settingsRevealMs = 500;
+  await page.clock.runFor(settingsRevealMs);
+  await expect(settings).toBeVisible();
+  await settings.getByRole("tab", { name: "Appearance" }).click();
+  await settings.getByRole("combobox", { name: "Interface language" }).selectOption("ru");
+  await button(page, "Закрыть настройки").click();
+  const ru = region(page, "Локальная проверка");
+  await expect(ru.getByText(GOAL, { exact: true })).toBeVisible();
+  await expect(ru.getByText("Язык документа: en.", { exact: true })).toBeVisible();
+  await expect(ru.getByText(`Видимые кнопки с названием: ${ratio}.`, { exact: true })).toBeVisible();
+  await expect(ru.getByText("Страница: 1280 пкс · область просмотра: 1280 пкс.", { exact: true })).toBeVisible();
+  expect(await checkpoint(page)).toEqual(first); // Localization is presentation, not a new measurement.
+  await page.clock.runFor(TICK - settingsRevealMs);
+  await expect(ru.getByText("Язык документа: ru.", { exact: true })).toBeVisible();
+  const second = await checkpoint(page);
+  expect(second).toMatchObject({ startedAt, deadline, objective: GOAL, passes: 2, lastPassAt: startedAt + TICK });
+  expect(second.history[0]).toEqual(first.history[0]);
+  await page.screenshot({ path: info.outputPath("local-qa-ru.png"), animations: "disabled" });
+
+  await page.reload(); // A new renderer of the same tab, not a seeded checkpoint.
+  await expect(button(ru, "Остановить локальную проверку")).toBeVisible();
+  expect(await checkpoint(page)).toEqual(second);
+  await send(page, "Обычная заметка во время проверки", "Сообщение");
+  await page.clock.runFor(2_000);
+  await expect(history).toContainText("Обычная заметка во время проверки");
+  await expect(history).toContainText("Агент не запускался.");
+  await expect(history).not.toContainText(COMMAND);
+  expect(await checkpoint(page)).toEqual({ ...second, updatedAt: second.updatedAt + 2_000 }); // Clock only; no extra audit.
+  await button(ru, "Остановить локальную проверку").click();
+  const stopped = await checkpoint(page);
+  expect(stopped).toMatchObject({ status: "stopped", startedAt, deadline, passes: 2, history: second.history });
+  await page.reload();
+  await page.clock.runFor(181 * MIN);
+  await expect(button(ru, "Локальная проверка Остановлена")).toBeVisible();
+  await expect(button(ru, "Остановить локальную проверку")).toHaveCount(0);
+  expect(await checkpoint(page)).toEqual(stopped);
+  expect(await page.evaluate(() => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(localStorage)) {
+      if (k !== "sqwidix:conversations_v1") out[k] = v;
+    }
+    return out;
+  })).toEqual(Object.fromEntries([
+    ...Object.entries(preferences).filter(([k]) => k !== "sqwidix:conversations_v1"),
+    ["harness.studio.language.v1", "ru"],
+  ]));
+  expect(await page.evaluate(() => Object.keys(sessionStorage))).toEqual([KEY]);
+  await button(ru, "Локальная проверка Остановлена").click();
+  await button(ru, "Удалить локальную контрольную точку").click();
+  expect(await stored(page)).toBeNull();
+});
+
+test("a bare command in a thread saves a generic objective, never the thread or unsent draft", async ({ page }) => {
+  const title = "Private thread marker", draft = "Private draft marker";
+  await send(page, title);
+  await page.clock.runFor(2_000);
+  await expect(page.getByRole("log")).toContainText("No agent was started.");
+  await send(page, "work 15 min");
+  const goal = "Review this Studio workspace";
+  await expect(proposal(page).getByRole("textbox", { name: "Objective" })).toHaveValue(goal);
+  await editor(page).fill(draft);
+  await button(proposal(page), "Start local QA").click();
+  await expect(button(shift(page), "Stop local QA")).toBeVisible();
+  expect((await checkpoint(page)).objective).toBe(goal);
+  const raw = await stored(page);
+  for (const text of [title, draft, "work 15 min", "No agent was started"]) expect(raw).not.toContain(text);
+  await expect(editor(page)).toHaveValue(draft);
+});
+
+test("nine actual five-minute callbacks sample changing DOM widths and compact only the oldest passes", async ({ page }) => {
+  await start(page);
+  const card = shift(page), times = [NOON];
+  const widths = [1280];
+  const deadline = NOON + 180 * MIN;
+  await button(card, "Local QA Active").click();
+  // Move Date.now backwards: monotonic elapsed time still governs the interval; the deadline must not move.
+  await page.clock.setSystemTime(new Date(NOON - 15 * MIN));
+  for (let tick = 1; tick <= 9; tick++) {
+    const width = 1280 - tick * 10;
+    await page.setViewportSize({ width, height: 800 });
+    await page.clock.runFor(TICK - 1_000);
+    expect((await checkpoint(page)).passes, "No early or backfilled measurement").toBe(tick);
+    await page.clock.runFor(1_000); // runFor delivers every scheduled callback; no fast-forward or Check now.
+    times.push(NOON + tick * TICK);
+    widths.push(width);
+    const current = await checkpoint(page);
+    expect(current).toMatchObject({ objective: GOAL, startedAt: NOON, deadline, passes: tick + 1,
+      lastPassAt: times.at(-1), compactedPasses: Math.max(0, tick + 1 - 8) });
+    expect(current.history.map(p => p.at)).toEqual(times.slice(-8));
+    expect(current.history.map(p => p.observations.find(o => o.id === "layout")?.detail))
+      .toEqual(widths.slice(-8).map(w => `width:${w}/${w}`));
+    await expect(card.getByText(`Check runs: ${tick + 1}`, { exact: true })).toBeVisible();
+  }
+  await expect(card.getByText("Earlier runs included in totals: 2.", { exact: true })).toBeVisible();
+  await expect(card.getByText("Passed: 30 · Failed: 0 · Skipped: 0", { exact: true })).toBeVisible();
+  await card.getByText("Recent runs (8)", { exact: true }).click();
+  expect(await card.getByRole("list").getByRole("listitem").locator("time").evaluateAll(nodes => nodes.map(n => n.getAttribute("datetime"))))
+    .toEqual(times.slice(-8).reverse().map(iso));
+  const compacted = await checkpoint(page);
+  await page.reload();
+  await button(card, "Local QA Active").click();
+  await expect(card.getByText("Earlier runs included in totals: 2.", { exact: true })).toBeVisible();
+  expect(await checkpoint(page)).toEqual(compacted); // The bounded result restores as the very same review.
+  await expect(page.getByRole("log")).toHaveCount(0); // A QA-only shift never creates a fake-model thread.
+});
+
+test("hidden and unloaded renderers do not backfill; a closed tab does not hand off its checkpoint", async ({ page, context }) => {
+  await start(page);
+  const first = await checkpoint(page);
+  // Headless Chromium keeps tabs visible even with another tab in front. Simulate ONLY the
+  // visibility signal here; the actual event listener, scheduler, DOM audits and storage are untouched.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(31 * MIN);
+  expect(await checkpoint(page)).toEqual(first);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect((await checkpoint(page)).history.map(p => p.at)).toEqual([NOON, NOON + 31 * MIN]);
+
+  // Really unload Studio while keeping this tab's sessionStorage. No Studio document exists during the gap.
+  await page.goto("about:blank");
+  await page.clock.runFor(20 * MIN);
+  await page.goto("/");
+  await expect(button(shift(page), "Stop local QA")).toBeVisible();
+  const resumed = await checkpoint(page);
+  expect(resumed).toMatchObject({ status: "active", objective: GOAL, startedAt: NOON, deadline: NOON + 180 * MIN, passes: 3 });
+  expect(resumed.history.map(p => p.at)).toEqual([NOON, NOON + 31 * MIN, NOON + 51 * MIN]);
+  await page.goto("about:blank");
+  await page.clock.runFor(130 * MIN); // Reopen past the original deadline: not even one catch-up pass.
+  await page.goto("/");
+  await button(shift(page), "Local QA Completed").click();
+  await expect(shift(page).getByText("Check runs: 3", { exact: true })).toBeVisible();
+  await expect(shift(page).locator(`time[datetime="${iso(NOON + 180 * MIN)}"]`)).toBeVisible();
+  const completed = await checkpoint(page);
+  expect(completed).toEqual({ ...resumed, status: "completed", updatedAt: resumed.deadline });
+  await page.clock.setSystemTime(new Date(NOON + 60 * MIN));
+  await page.reload(); // A wall-clock correction cannot resurrect the observed completion.
+  await expect(button(shift(page), "Local QA Completed")).toBeVisible();
+  expect(await checkpoint(page)).toEqual(completed);
+  await page.close();
+  const fresh = await context.newPage();
+  await fresh.goto("/");
+  await expect(editor(fresh)).toBeVisible();
+  await expect(shift(fresh)).toHaveCount(0);
+  expect(await stored(fresh)).toBeNull();
+});

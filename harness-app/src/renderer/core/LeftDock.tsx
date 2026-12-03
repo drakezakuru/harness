@@ -1,6 +1,6 @@
 // Left dock: bound local folders, workspace sync actions, doctor and the parity-section navigator.
 import type { AppInfo } from "../../shared/ipc";
-import { SECTIONS } from "../App";
+import { SECTIONS } from "../LegacyWorkspace";
 import { useWorkspace } from "../workspace";
 
 export default function LeftDock({ info }: { info: AppInfo | null }) {
@@ -25,7 +25,7 @@ export default function LeftDock({ info }: { info: AppInfo | null }) {
         </div>
         {active.length > 0 && <small>синхронизация: {active.map((row) => row.step).join(", ")}</small>}
         {doctor && <small role="status">doctor: {doctor.ok ? "ok" : doctor.error?.message} · {doctor.frames.length} кадров</small>}
-        {info && <small>{info.profile === "configured" ? "SSH-профиль подключён" : "SSH-профиль не задан"} · {info.cli} · {permissionMode}</small>}
+        {info && <small>{info.profile === "configured" ? "SSH-профиль подключён" : "SSH-профиль не задан"} · {permissionMode}</small>}
       </div>
       <nav className="sections" aria-label="Parity sections">
         {SECTIONS.map((group) => (

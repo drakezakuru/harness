@@ -223,7 +223,7 @@ def test_chat_events_arrive_while_input_is_blocked_then_steer_status_resume_targ
     fake_upload(monkeypatch)
     tls.fake.step = 1
     script = Script()
-    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake))
+    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake), ("--mode", "ultra"))
     script.lines.put("сделай задачу")
     # the input loop is parked in input_fn (prompt #2 not yet answered) while the watcher keeps printing events
     assert wait_for(lambda: "root.1 шаг" in snapshot() or "read" in snapshot())
@@ -255,7 +255,7 @@ def test_eof_and_double_ctrl_c_never_cancel_the_server_run(tls, tmp_path, monkey
     tls.fake.step = 0  # the run stays "running": nothing completes by itself
     for ending in ([EOFError()], [KeyboardInterrupt(), KeyboardInterrupt()]):
         script = Script()
-        thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake))
+        thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake), ("--mode", "ultra"))
         script.lines.put("долгая задача")
         assert wait_for(lambda: "запущена на сервере" in snapshot())
         for item in ending:
@@ -283,7 +283,7 @@ def test_explicit_cancel_is_a_separate_action(tls, tmp_path, monkeypatch):
     fake_upload(monkeypatch)
     tls.fake.step = 0
     script = Script()
-    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake))
+    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake), ("--mode", "ultra"))
     script.lines.put("задача")
     assert wait_for(lambda: "запущена на сервере" in snapshot())
     script.lines.put("/cancel")
@@ -298,7 +298,7 @@ def test_network_loss_keeps_the_chat_alive_and_events_resume_from_the_cursor_wit
     fake_upload(monkeypatch)
     tls.fake.step = 1
     script = Script()
-    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake))
+    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake), ("--mode", "ultra"))
     script.lines.put("задача")
     assert wait_for(lambda: "запущена на сервере" in snapshot())
     tls.drop = 6  # the connection dies for a while
@@ -317,7 +317,7 @@ def test_text_while_a_run_is_active_is_a_steer_to_the_root_task(tls, tmp_path, m
     fake_upload(monkeypatch)
     tls.fake.step = 0
     script = Script()
-    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake))
+    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake), ("--mode", "ultra"))
     script.lines.put("задача")
     assert wait_for(lambda: "запущена на сервере" in snapshot())
     script.lines.put("поменяй приоритет")
@@ -333,7 +333,7 @@ def test_intake_waits_for_answers_and_approval_then_replays_the_exact_request(tl
     uploads = []
     fake_upload(monkeypatch, calls=uploads)
     script = Script()
-    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake), ("--mode", "always"))
+    thread, box, snapshot, err = run_chat(cfg, key, hosts, script, tls, local_runner(tls.fake), ("--mode", "careful"))
     try:
         script.lines.put("Сравни публичные спецификации CSV. Источники не указаны; бюджет: ?")
         assert wait_for(lambda: "2) Каков предел" in snapshot())
@@ -343,7 +343,7 @@ def test_intake_waits_for_answers_and_approval_then_replays_the_exact_request(tl
         script.lines.put("/answer 1) Выбери публичные источники сам; 2) Без расходов, готово при наличии таблицы со ссылками")
         assert wait_for(lambda: "Подтвердите загрузку" in snapshot())
         assert not uploads and not tls.fake.created
-        script.lines.put("/mode never")
+        script.lines.put("/mode ultra")
         assert wait_for(lambda: "режим подготовленного запуска не меняется" in snapshot())
         tls.drop_after_create = True
         script.lines.put("/approve")

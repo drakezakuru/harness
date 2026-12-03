@@ -259,7 +259,7 @@ def test_cli_subprocess_surfaces_json_from_this_checkout() -> None:
 def test_cli_subprocess_primary_help(command: str, flag: str) -> None:
     result = run_cli(command, "--help")
     assert result.returncode == 0, result.stderr
-    assert f"usage: harness {command}" in result.stdout
+    assert f"usage: sqwidix {command}" in result.stdout
     assert flag in result.stdout
 
 

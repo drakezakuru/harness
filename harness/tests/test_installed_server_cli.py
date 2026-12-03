@@ -20,6 +20,7 @@ import venv
 from pathlib import Path
 
 import pytest
+from harness._env import getenv
 from test_cli_server_e2e import TlsOwnerServer
 from test_cli_server_wiring import NODE, ROOT, FakeOwnerServer, write_cfg
 
@@ -42,7 +43,7 @@ def copied_install(tmp_path_factory):
 
 def interpreters(copied_install):
     found = [("copied", copied_install)]
-    wheel = os.environ.get("HARNESS_INSTALLED_PYTHON")
+    wheel = getenv("INSTALLED_PYTHON")
     if wheel:
         found.append(("wheel", Path(wheel).absolute()))
     return found
@@ -88,7 +89,7 @@ def test_help_needs_no_backend(copied_install):
         for command in COMMANDS:
             with tempfile.TemporaryDirectory(prefix="harness-installed-help-") as cwd:
                 result = run(python, [*command, "--help"], cwd=cwd)
-                assert result.returncode == 0 and "usage: harness" in result.stdout, (name, command, result.stderr)
+                assert result.returncode == 0 and "usage: sqwidix" in result.stdout, (name, command, result.stderr)
         run_help = run(python, ["run", "--help"], cwd=tempfile.gettempdir()).stdout
         assert "--json" in run_help and "--output-last-message" in run_help and "--offline" in run_help
 

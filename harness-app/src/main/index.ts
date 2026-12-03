@@ -1,74 +1,295 @@
-// Electron main process. The BrowserWindow is sandboxed: contextIsolation ON, nodeIntegration OFF,
-// no remote module, navigation to external origins refused. Only the preload bridge is exposed to the renderer.
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
-import { join } from "node:path";
+// Electron main process: hardened BrowserWindow (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`),
+// strict senderFrame/navigation validation, native confirmation & unlock dialogs, and orderly checkpoint shutdown.
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type OpenDialogOptions } from "electron";
+import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { EVENT_CHANNEL, RPC_CHANNEL } from "../shared/ipc";
 import { LocalFolderBridge } from "./bridge";
+import { desktopEnv, resolveDesktopDataDir } from "./desktop-data";
 import { ShellStore } from "./store";
 
-const CONFIG_DIR = join(app.getPath("userData"), "harness-desktop");
-const SESSION_DIR = join(CONFIG_DIR, "sessions");
-const CLI = process.env.HARNESS_CLI ?? "/usr/local/bin/harness";
-const OWNER_API_BASE = process.env.HARNESS_OWNER_API_BASE ?? "https://drakuru.com";
+// The bundled engine inherits this mask; its new session entries must pass the
+// same owner/non-writable checks on the next launch. Preserve stricter masks.
+if (process.platform !== "win32") process.umask(process.umask() | 0o022);
 
+app.setName("Sqwidix");
+if (process.platform === "win32") app.setAppUserModelId("com.drakuru.sqwidix");
+
+function ownerApiBase(dataDir: string): string {
+  const fromEnv = desktopEnv("OWNER_API_BASE");
+  if (fromEnv) return fromEnv;
+  const cfg = join(dataDir, "owner.json");
+  if (existsSync(cfg)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cfg, "utf8")) as { ownerApiBase?: unknown };
+      if (typeof parsed.ownerApiBase === "string" && parsed.ownerApiBase.startsWith("https://")) {
+        return parsed.ownerApiBase;
+      }
+    } catch {
+      // Ignore malformed config; doctor will report it.
+    }
+  }
+  return "https://drakuru.com";
+}
+
+function findCli(): string | undefined {
+  const bundled = join(process.resourcesPath, "sqwidix-engine", "sqwidix");
+  const usable = (candidate: string, packaged = false) => {
+    try {
+      if (!isAbsolute(candidate) || !lstatSync(candidate).isFile()) return undefined;
+      const path = realpathSync(candidate);
+      if (packaged && dirname(path) !== join(realpathSync(process.resourcesPath), "sqwidix-engine")) return undefined;
+      accessSync(path, constants.X_OK);
+      return path;
+    } catch { return undefined; }
+  };
+  if (app.isPackaged) return usable(bundled, true);
+  const override = desktopEnv("CLI");
+  if (override) return usable(override);
+  return ["sqwidix", "harness"].map(exe => usable(resolve(__dirname, "../../../harness/.venv/bin", exe))).find(Boolean);
+}
+
+let mainWindow: BrowserWindow | null = null;
 let bridge: LocalFolderBridge | null = null;
+let quitting = false;
+let shutdownComplete = false;
 
-function createWindow(): BrowserWindow {
+const rendererHtmlPath = resolve(__dirname, "../renderer/index.html");
+const expectedRendererUrl = pathToFileURL(rendererHtmlPath).toString();
+const devRendererUrl = !app.isPackaged ? desktopEnv("DEV_URL") : undefined;
+const withoutQueryOrHash = (url: string) => url.split(/[?#]/, 1)[0];
+
+function isAllowedSenderUrl(rawUrl: string): boolean {
+  const base = withoutQueryOrHash(rawUrl);
+  if (base === expectedRendererUrl) return true;
+  if (devRendererUrl) {
+    try {
+      return base === withoutQueryOrHash(new URL(devRendererUrl).href);
+    } catch { /* Not a valid development URL. */ }
+  }
+  return false;
+}
+
+function liveWindow(): BrowserWindow | null {
+  const win = mainWindow;
+  return win && !win.isDestroyed() && !win.webContents.isDestroyed() ? win : null;
+}
+
+async function pickPath(options: OpenDialogOptions): Promise<string | null> {
+  const parent = liveWindow();
+  if (quitting || !parent) return null;
+  const result = await dialog.showOpenDialog(parent, options);
+  return quitting || parent !== liveWindow() || result.canceled ? null : result.filePaths[0] ?? null;
+}
+
+// Electron's OS message boxes have no password input. Use a separate trusted, sandboxed
+// modal, with no preload or IPC bridge. Never put the input value in its URL or the app renderer.
+const unlockPage = `<!doctype html><html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>Unlock owner access</title><style>
+body { font: 15px system-ui, sans-serif; margin: 24px; color: #e6edf4; background: #111822; }
+label,input { display: block; } input { box-sizing: border-box; width: 100%; margin: 9px 0 16px; padding: 8px; }
+button { margin-right: 8px; padding: 6px 12px; }
+</style><form><label for="password">Owner password</label>
+<input id="password" type="password" maxlength="1024" autocomplete="off" required autofocus>
+<button type="submit">Unlock</button><button type="button" id="cancel">Cancel</button></form>
+<script>
+let resolveUnlock;
+window.unlockResult = new Promise(resolve => { resolveUnlock = resolve; });
+const field = document.getElementById('password');
+const finish = value => { field.value = ''; resolveUnlock(value); };
+document.querySelector('form').addEventListener('submit', event => {
+  event.preventDefault();
+  finish(field.value);
+});
+const cancel = () => finish(null);
+document.getElementById('cancel').addEventListener('click', cancel);
+window.addEventListener('keydown', event => { if (event.key === 'Escape') cancel(); });
+</script></html>`;
+
+let unlockTask: Promise<string | null> | undefined;
+let unlockWindow: BrowserWindow | undefined;
+function requestNativeUnlock(): Promise<string | null> {
+  const parent = liveWindow();
+  if (quitting || !parent) return Promise.resolve(null);
+  if (unlockTask) return unlockTask;
   const win = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    title: "Harness Desktop — Workspace",
+    parent, modal: true, show: false, width: 420, height: 220, resizable: false,
+    title: "Unlock owner access", autoHideMenuBar: true, backgroundColor: "#111822",
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, devTools: false },
+  });
+  unlockWindow = win;
+  const contents = win.webContents;
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (event) => event.preventDefault());
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+  unlockTask = new Promise<string | null>((resolveResult) => {
+    let finished = false;
+    const finish = (value: string | null) => {
+      if (finished) return;
+      finished = true;
+      resolveResult(value);
+      if (!win.isDestroyed()) win.destroy();
+    };
+    win.once("closed", () => finish(null));
+    contents.once("render-process-gone", () => finish(null));
+    void (async () => {
+      try {
+        await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(unlockPage)}`);
+        if (quitting || win.isDestroyed() || contents.isDestroyed()) { finish(null); return; }
+        win.show();
+        const value: unknown = await contents.executeJavaScript("window.unlockResult");
+        finish(!quitting && !win.isDestroyed() && parent === liveWindow() && typeof value === "string" ? value : null);
+      } catch { finish(null); }
+    })();
+  }).finally(() => {
+    unlockTask = undefined;
+    unlockWindow = undefined;
+  });
+  return unlockTask;
+}
+
+function createWindow(): void {
+  const win = new BrowserWindow({
+    width: 1260,
+    height: 820,
+    minWidth: 920,
+    minHeight: 620,
+    title: "Sqwidix",
+    backgroundColor: "#0c0f15",
     webPreferences: {
+      preload: resolve(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      preload: join(__dirname, "../preload/index.cjs"),
+      spellcheck: false,
     },
   });
-  win.loadFile(join(__dirname, "../renderer/index.html"));
+
+  mainWindow = win;
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\//.test(url)) void shell.openExternal(url);
+    if (url.startsWith("https://")) void shell.openExternal(url).catch(() => {});
     return { action: "deny" };
   });
+
   win.webContents.on("will-navigate", (event, url) => {
-    if (!url.startsWith("file://")) event.preventDefault();
+    if (!isAllowedSenderUrl(url)) event.preventDefault();
   });
-  return win;
+  win.webContents.on("will-redirect", (event, url) => {
+    if (!isAllowedSenderUrl(url)) event.preventDefault();
+  });
+  win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+
+  const load = devRendererUrl ? win.loadURL(devRendererUrl) : win.loadFile(rendererHtmlPath);
+  void load.catch(() => {});
+  win.on("closed", () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+      bridge?.clearPassword();
+      bridge?.clearModelKeySelection();
+    }
+  });
 }
 
-export function bootstrap(): void {
-  const store = new ShellStore(join(CONFIG_DIR, "shell.json"));
+app.whenReady().then(() => {
+  if (["no-sandbox", "disable-sandbox", "disable-namespace-sandbox"].some(flag => app.commandLine.hasSwitch(flag)) || process.env.ELECTRON_DISABLE_SANDBOX === "1") {
+    process.stderr.write("Sqwidix refuses to start without the renderer sandbox.\n");
+    app.exit(1);
+    return;
+  }
+  const cli = findCli();
+  if (!cli) {
+    dialog.showErrorBox("Sqwidix engine unavailable", "Reinstall Sqwidix to restore its bundled engine. For source builds, configure an absolute path to the development engine.");
+    app.exit(1);
+    return;
+  }
+  let dataDir: string;
+  try {
+    dataDir = resolveDesktopDataDir(app.getPath("userData"), !app.commandLine.hasSwitch("user-data-dir"));
+  } catch {
+    dialog.showErrorBox("Sqwidix could not open its data", "Check the ownership, permissions, and links in the desktop data directory. No data was moved.");
+    app.exit(1);
+    return;
+  }
+  Menu.setApplicationMenu(null);
+  const store = new ShellStore(join(dataDir, "shell.json"));
+  const sshDir = join(app.getPath("home"), ".ssh");
+  const keyFile = join(sshDir, "harness_ed25519");
+  const knownHosts = join(sshDir, "known_hosts");
+
   bridge = new LocalFolderBridge({
-    cli: CLI,
-    sessionDir: SESSION_DIR,
-    ownerApiBase: OWNER_API_BASE,
+    cli,
+    sessionDir: join(dataDir, "sessions"),
+    ownerApiBase: ownerApiBase(dataDir),
     store,
+    keyFile: existsSync(keyFile) ? keyFile : undefined,
+    knownHosts: existsSync(knownHosts) ? knownHosts : undefined,
+    version: app.getVersion(),
     picker: {
-      async selectDirectory() {
-        const result = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] });
-        return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]!;
-      },
+      selectDirectory: () => pickPath({ title: "Выберите рабочую папку проекта", properties: ["openDirectory"] }),
+      selectModelKeyFile: () => pickPath({ title: "Choose a model API key file (0600)", properties: ["openFile", "noResolveAliases"] }),
     },
-    keyFile: process.env.HARNESS_KEY_FILE,
-    knownHosts: process.env.HARNESS_KNOWN_HOSTS,
+    unlockPrompt: requestNativeUnlock,
+    confirm: async ({ op, folderPath, summary }) => {
+      const parent = liveWindow();
+      if (quitting || !parent) return false;
+      const res = await dialog.showMessageBox(parent, {
+        type: "question",
+        buttons: ["Cancel", "Allow once"],
+        defaultId: 0,
+        cancelId: 0,
+        title: "Confirm action",
+        message: summary,
+        detail: `${op}${folderPath ? `\nFolder: ${folderPath}` : ""}`,
+      });
+      return !quitting && parent === liveWindow() && res.response === 1;
+    },
     emit: (event) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        if (!win.isDestroyed()) win.webContents.send(EVENT_CHANNEL, event);
-      }
+      const win = liveWindow();
+      if (win) win.webContents.send(EVENT_CHANNEL, event);
     },
   });
 
-  ipcMain.handle(RPC_CHANNEL, (_event, raw: unknown) => bridge!.rpc(raw));
-
-  app.whenReady().then(() => {
-    createWindow();
-    app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
-    });
+  ipcMain.handle(RPC_CHANNEL, (event, request: unknown) => {
+    const win = liveWindow();
+    if (!win || !bridge || event.sender.id !== win.webContents.id) {
+      return {
+        ok: false,
+        error: { category: "forbidden", code: "forbidden", message: "unauthorized sender", exitCode: null },
+      };
+    }
+    const frame = event.senderFrame;
+    if (!frame || frame !== win.webContents.mainFrame || !isAllowedSenderUrl(frame.url)) {
+      return {
+        ok: false,
+        error: { category: "forbidden", code: "forbidden", message: "invalid sender frame", exitCode: null },
+      };
+    }
+    return bridge.rpc(request);
   });
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin") app.quit();
-  });
-}
 
-if (require.main === module) bootstrap();
+  createWindow();
+  app.on("activate", () => {
+    if (!quitting && !liveWindow()) createWindow();
+  });
+});
+
+app.on("before-quit", (event) => {
+  if (shutdownComplete || !bridge) return;
+  event.preventDefault();
+  if (quitting) return; // Repeated quit requests must also wait for child close.
+  quitting = true;
+  if (unlockWindow && !unlockWindow.isDestroyed()) unlockWindow.destroy();
+  void bridge.shutdown({ timeoutMs: 7000 }).then(() => {
+    shutdownComplete = true;
+    app.quit();
+  }, () => {
+    // Do not report a failed cleanup as a clean exit.
+    app.exit(1);
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});

@@ -102,7 +102,7 @@ def test_loop_finishes_model_error_on_refusal_with_no_further_calls(tmp_path):
     cfg = make_config(tmp_path)
     chat = ScriptChat([ServerChatReply(act("write", path="a.txt", content="1"), 1, 1), ServerModelRefused("budget")])
     model = ServerModel(chat)
-    deps, _ = make_deps(model)  # type: ignore[arg-type]
+    deps, _ = make_deps(model, confirm=lambda *_: True)  # type: ignore[arg-type]
     report = run_task(cfg, deps, "задача", "s1")
     assert (report.stop_reason, report.partial) == ("model_error", True)
     assert len(chat.calls) == 2 and model.refused == 1 and model.calls == 1
@@ -115,7 +115,7 @@ def test_loop_with_server_model_does_not_add_local_cost(tmp_path):
     replies = [ServerChatReply(act("write", path="a.txt", content="1"), 500_000, 100_000),
                ServerChatReply(act("finish", summary="ok"), 500_000, 100_000)]
     model = ServerModel(ScriptChat(replies))
-    deps, _ = make_deps(model)  # type: ignore[arg-type]
+    deps, _ = make_deps(model, confirm=lambda *_: True)  # type: ignore[arg-type]
     report = run_task(cfg, deps, "задача", "s1")
     assert report.stop_reason == "finish" and report.usd == 0.0
     assert model.tokens_in_total == 1_000_000
@@ -126,7 +126,7 @@ def test_loop_with_server_model_does_not_add_local_cost(tmp_path):
 def test_loop_with_server_model_and_unknown_usage_keeps_budget_zero(tmp_path):
     cfg = priced_cfg(tmp_path)
     model = ServerModel(ScriptChat([ServerChatReply(act("finish", summary="ok"), None, None)]))
-    deps, _ = make_deps(model)  # type: ignore[arg-type]
+    deps, _ = make_deps(model, confirm=lambda *_: True)  # type: ignore[arg-type]
     report = run_task(cfg, deps, "задача", "s1")
     assert report.usd == 0.0 and model.unknown_usage_calls == 1
 
@@ -135,7 +135,7 @@ def test_offline_default_path_still_adds_local_cost(tmp_path):
     cfg = priced_cfg(tmp_path)
     fake = FakeModel([act("finish", summary="ok")], tokens=(1_000_000, 500_000))
     assert not getattr(fake, "accounted_by_server", False)
-    deps, _ = make_deps(fake)
+    deps, _ = make_deps(fake, confirm=lambda *_: True)
     report = run_task(cfg, deps, "задача", "s1")
     assert report.usd == pytest.approx(1000.0 + 1000.0)
 

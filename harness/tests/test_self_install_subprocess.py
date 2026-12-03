@@ -77,7 +77,7 @@ def test_both_modes_through_subprocess(tmp_path):
             endpoints = ["--model-url", url + "/v1", "--jev-url", url]
             assert json.loads(cli("local", "init", "--config", config, "--json", *endpoints))["status"] == "created"
             assert json.loads(cli("local", "doctor", "--config", config, "--json"))["ok"]
-            assert "smoke completed" in cli("local", "run", "--config", config, "--task", "local smoke test")
+            assert "smoke completed" in cli("local", "run", "--mode", "ultra", "--config", config, "--task", "local smoke test")
 
             common = ["--host", target.host, "--user", target.user, "--workspace", str(remote),
                       "--fingerprint", target.fingerprint, "--key-file", str(key), "--known-hosts", str(hosts), "--json"]

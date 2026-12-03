@@ -479,7 +479,7 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
             assert receipt["continuation"]["checkpoint"] == str(session / checkpoint)
             assert receipt["evidence"]["ack"]["durable"] is True
             assert json.loads(cli("handoff", "existing", "--json").stdout)["receipt_id"] == receipt["receipt_id"]
-            resumed = cli("run", "--resume", "existing", "--offline", "--json")
+            resumed = cli("run", "--resume", "existing", "--offline", "--mode", "ultra", "--json")
             assert resumed.returncode == 0, resumed.stderr
             history = [r.status for r in HandoffStore(session).history()]
             assert history == [TerminalStatus.finished, TerminalStatus.died, TerminalStatus.finished]
@@ -490,3 +490,15 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
             release.set()
             server.shutdown()
             thread.join(timeout=5)
+
+
+def test_aborted_effect_fields_and_waiting_user_non_terminal():
+    from harness.cycle_protocol import TERMINAL_CYCLE_STATES
+    from harness.loop import Report
+
+    assert "waiting_user" not in TERMINAL_CYCLE_STATES
+    assert "waiting_user" not in {s.value for s in TerminalStatus}
+    rep = Report("interrupted", True, "stopped", 2, 0.0, "s-ab", aborted=True, abort_effect="none", aborted_step=2)
+    assert rep.aborted is True
+    assert rep.abort_effect == "none"
+    assert rep.aborted_step == 2

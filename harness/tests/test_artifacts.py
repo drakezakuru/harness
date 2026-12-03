@@ -40,7 +40,7 @@ def test_big_output_goes_to_artifact_with_tail_and_link(cfg):
     deps, _ = make_deps(model, FakeBridge())
     run_task(cfg, deps, "t", "s1")
     obs = model.calls[1][-1]["content"]
-    assert len(obs) < 3000 and "артефакт" in obs and obs.rstrip().endswith("КОНЕЦ")
+    assert len(obs) < 3000 and "артефакт" in obs and "КОНЕЦ" in obs and "<untrusted_content" in obs
     path = re.search(r"артефакт: (\S+?)\]", obs).group(1)
     assert "КОНЕЦ" in Path(path).read_text(encoding="utf-8")
 

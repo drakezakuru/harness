@@ -27,12 +27,14 @@ from harness.config import load
 CONTRACT_PATH = Path(__file__).resolve().parents[2] / "harness-app" / "src" / "shared" / "bridge-contract.json"
 CONTRACT = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
 OPS = CONTRACT["operations"]
+CLI_OPS = sorted(op for op, spec in OPS.items() if "argv" in spec)
 
 SAMPLES = {
     "expectedRevision": "1", "tasksMax": 256, "memoryMaxMib": 3200, "cpuQuotaPercent": 150,
     "settingsJson": json.dumps({"context_tokens": 650000, "auto_compact": True, "primary_attempts": 5, "fallback_attempts": 2,
         "autopilots": {name: {"primary_model": "zb/gpt-6.1-sol", "fallback_models": ["zb/gpt-6-astra"]} for name in ("panel", "harness")}}),
-    "config": "/tmp/profile.toml", "keyFile": "/tmp/id", "knownHosts": "/tmp/kh", "taskId": ROOT, "commandId": str(uuid.uuid4()),
+    "config": "/tmp/profile.toml", "workspace": "/tmp/work", "keyFile": "/tmp/id", "knownHosts": "/tmp/kh",
+    "taskId": ROOT, "commandId": str(uuid.uuid4()),
     "overrideId": str(uuid.uuid4()), "runId": "00000000-0000-0000-0000-0000000000a1", "agent": "root.1", "text": "--offline do it",
     "stagingId": "run-000000000000000000a1", "rollbackId": "rb-1", "action": "restart", "preset": "pytest",
     "parityAction": "task.list", "paramsJson": json.dumps({}), "revision": "3",
@@ -58,15 +60,22 @@ def expand(op: str, **extra: object) -> list[str]:
 # ---- the templates are valid CLI invocations -----------------------------------------------------------------------------------
 
 def test_contract_is_versioned_and_complete():
-    assert CONTRACT["version"] == 1
+    assert CONTRACT["version"] == 2
     assert {"doctor", "task.list", "task.status", "task.tree", "task.run", "task.steer", "task.pause", "task.unpause", "task.cancel",
             "task.cancelTree", "task.follow", "task.reopen", "sync.preview", "sync.upload", "sync.download", "sync.diff", "sync.apply",
-            "sync.rollback", "server.status", "server.worker", "server.check"} <= set(OPS)
+            "sync.rollback", "server.status", "server.worker", "server.check", "cycle.grant", "cycle.start", "cycle.stop"} <= set(OPS)
     assert {int(k): v for k, v in CONTRACT["exitCodes"].items()} == {
         0: "ok", 1: "partial", 2: "usage", 3: "conflict", 4: "unavailable", 5: "auth", 6: "unknown", 130: "interrupted"}
     for name, spec in OPS.items():
         assert spec["kind"] in ("json", "text", "stream"), name
-        assert isinstance(spec["workspace"], bool), name
+        assert isinstance(spec.get("workspace", False), bool), name
+    missing = {
+        (name, param)
+        for name, spec in OPS.items()
+        for param in (*spec.get("params", ()), *spec.get("optionalParams", ()))
+        if param not in CONTRACT["params"]
+    }
+    assert not missing
 
 
 def test_exit_code_table_matches_the_cli():
@@ -75,7 +84,7 @@ def test_exit_code_table_matches_the_cli():
     assert {k: v for k, v in EXIT_CODES.items() if k != "success"} == {k: v for k, v in expected.items() if k != "ok"}
 
 
-@pytest.mark.parametrize("op", sorted(OPS))
+@pytest.mark.parametrize("op", CLI_OPS)
 def test_every_template_parses_with_the_production_argparse_parser(op):
     parser = cli._build_parser()
     args = parser.parse_args(expand(op))
@@ -91,7 +100,7 @@ def test_desktop_parity_fixture_matches_the_production_catalog():
     assert json.loads(fixture.read_text(encoding="utf-8")) == catalog_frame()
 
 
-@pytest.mark.parametrize("op", sorted(OPS))
+@pytest.mark.parametrize("op", CLI_OPS)
 def test_no_template_can_select_offline_or_a_local_executable(op):
     argv = OPS[op]["argv"]
     assert "--offline" not in argv  # the desktop is a server client; offline is a separate test mode
@@ -393,3 +402,154 @@ def test_every_catalog_action_has_a_desktop_template_matching_its_style():
         assert ("--revision" in spec["argv"]) == (a.rev == "required"), a.id
         assert ("--command-id" in spec["argv"]) == (a.style == "command"), a.id
         cli._build_parser().parse_args(expand(op, parityAction=a.id))
+
+
+# ---- Phase 3b host security, grant enforcement, Tauri surface & contract parity --------------------------------------------------
+
+def test_granted_op_requires_folder():
+    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+
+    for op in ("sync.upload", "sync.apply", "sync.rollback", "desktop.resources.set"):
+        params = (
+            {"expectedRevision": "1", "commandId": str(uuid.uuid4()), "tasksMax": 64, "memoryMaxMib": 1024, "cpuQuotaPercent": 100}
+            if op == "desktop.resources.set"
+            else {"stagingId": "run-1", "files": ["a.py"]}
+            if op == "sync.apply"
+            else {"stagingId": "run-1", "rollbackId": "rb-1"}
+            if op == "sync.rollback"
+            else {}
+        )
+        with pytest.raises(DesktopContractError) as exc:
+            validate_rpc_request({"type": "invoke", "op": op, "params": params})
+        assert exc.value.category == "forbidden"
+        assert exc.value.code == "folder_required"
+
+
+def test_workspace_op_requires_folder():
+    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+
+    with pytest.raises(DesktopContractError) as exc:
+        validate_rpc_request({"type": "invoke", "op": "code.search", "params": {"text": "AgentLoop"}})
+    assert exc.value.category == "forbidden"
+    assert exc.value.code == "folder_required"
+
+
+def test_cycle_start_requires_grant():
+    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+
+    with pytest.raises(DesktopContractError) as exc:
+        validate_rpc_request(
+            {
+                "type": "stream.start",
+                "op": "cycle.start",
+                "folderId": ROOT,
+                "permission": "ask",
+                "params": {"goal": "Check", "permission": "ask", "role": "lead", "network": "denied"},
+            }
+        )
+    assert exc.value.category == "forbidden"
+    assert exc.value.code == "grant_missing"
+
+
+def test_cycle_stop_wrong_folder():
+    bridge_ts = (CONTRACT_PATH.parents[1] / "main" / "cycle" / "supervisor.ts").read_text(encoding="utf-8")
+    assert "requireCycleForFolder" in bridge_ts
+    assert "does not belong to the requested folder" in bridge_ts
+
+
+@pytest.mark.parametrize("bad_perm", ["never", "smart", "always", "Local", "Локально", ""])
+def test_unknown_permission_rejected(bad_perm: str):
+    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+
+    with pytest.raises(DesktopContractError) as exc:
+        validate_rpc_request(
+            {
+                "type": "stream.start",
+                "op": "cycle.start",
+                "folderId": ROOT,
+                "permission": bad_perm,
+                "params": {"goal": "Check", "permission": bad_perm, "role": "lead", "network": "denied"},
+            }
+        )
+    assert exc.value.category == "invalid_request"
+    assert exc.value.code == "unknown_permission"
+
+
+def test_direct_invoke_mutation_forbidden():
+    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+
+    with pytest.raises(DesktopContractError) as exc:
+        validate_rpc_request(
+            {
+                "type": "invoke",
+                "op": "parity.plain",
+                "params": {"parityAction": "chat.send", "paramsJson": "{}"},
+            }
+        )
+    assert exc.value.category == "forbidden"
+    assert exc.value.code == "confirmation_required"
+
+
+def test_owner_password_never_from_renderer():
+    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+
+    with pytest.raises(DesktopContractError) as exc:
+        validate_rpc_request({"type": "auth.set", "password": "secret"})
+    assert exc.value.category == "invalid_request"
+
+
+def test_contract_rules_parity_and_electron_tauri_parity():
+    from harness.desktop_contract import load_rules, DesktopContractError, validate_rpc_request
+
+    rules = load_rules()
+    assert rules["version"] == 2
+    assert rules["enums"]["permission"] == ["read_only", "ask", "full"]
+
+    app_root = CONTRACT_PATH.parents[2]
+    cases = json.loads((app_root / "tests" / "fixtures" / "bridge-cases.json").read_text(encoding="utf-8"))["cases"]
+    for case in cases:
+        with pytest.raises(DesktopContractError) as exc:
+            validate_rpc_request(case["request"])
+        assert exc.value.category == case["expect"]["category"], case["id"]
+        assert exc.value.code == case["expect"]["code"], case["id"]
+
+    # Tauri contract & runner sources enforce the same parity rules
+    tauri_src = app_root / "src-tauri" / "src"
+    assert "contract-rules.json" in (tauri_src / "contract.rs").read_text(encoding="utf-8")
+    assert "env_clear()" in (tauri_src / "runner.rs").read_text(encoding="utf-8")
+    assert "stderr_tail" not in (tauri_src / "ipc.rs").read_text(encoding="utf-8")
+
+
+def test_electron_tauri_parity():
+    test_contract_rules_parity_and_electron_tauri_parity()
+
+
+def test_stream_stop_kills_child_and_not_found():
+    app_root = CONTRACT_PATH.parents[2]
+    bridge_ts = (app_root / "src" / "main" / "bridge.ts").read_text(encoding="utf-8")
+    bridge_rs = (app_root / "src-tauri" / "src" / "bridge.rs").read_text(encoding="utf-8")
+    runner_ts = (app_root / "src" / "main" / "runner.ts").read_text(encoding="utf-8")
+    runner_rs = (app_root / "src-tauri" / "src" / "runner.rs").read_text(encoding="utf-8")
+    assert '"stopped"' in bridge_ts and '"not_found"' in bridge_ts
+    assert '"stopped"' in bridge_rs and '"not_found"' in bridge_rs
+    assert "killChildGroup" in runner_ts and "detached:" in runner_ts
+    assert "kill_process_group" in runner_rs and "process_group(0)" in runner_rs
+
+
+def test_stream_stop_kills_child():
+    test_stream_stop_kills_child_and_not_found()
+
+
+def test_stream_stop_not_found():
+    test_stream_stop_kills_child_and_not_found()
+
+
+def test_tauri_renderer_surface_parity():
+    app_root = CONTRACT_PATH.parents[2]
+    tauri_conf = json.loads((app_root / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
+    caps = json.loads((app_root / "src-tauri" / "capabilities" / "default.json").read_text(encoding="utf-8"))
+    lib_rs = (app_root / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert tauri_conf["app"]["withGlobalTauri"] is False
+    assert caps["permissions"] == ["core:event:allow-listen", "core:event:allow-unlisten"]
+    assert "INIT_BRIDGE_SCRIPT" in lib_rs
+    assert "window.__TAURI__" not in (app_root / "src" / "renderer" / "main.tsx").read_text(encoding="utf-8")

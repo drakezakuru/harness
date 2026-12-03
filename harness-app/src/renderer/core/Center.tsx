@@ -1,6 +1,7 @@
 // Center pane: Agent | IDE switcher, theme & permission badges, interactive reply cards, and workspace flows.
 import { useState } from "react";
 import { useWorkspace } from "../workspace";
+import { permissionLabel } from "../../shared/permissions";
 import { DiffViewer } from "../components/DiffViewer";
 import { InteractiveReplyCard, type InteractiveCardData } from "../components/InteractiveReplyCard";
 import { CatalogScreen, ChatScreen, FinanceScreen, FindingsScreen, PlanScreen, ServersScreen, TasksScreen } from "../screens";
@@ -42,7 +43,7 @@ export default function Center() {
         <div className="head-title">
           <h1>{section}</h1>
           <span className="badge">{info?.profile === "configured" ? "workspace готов" : "SSH профиль не задан"}</span>
-          <span className="badge" aria-label="режим разрешений">режим: {permissionMode}</span>
+          <span className="badge" aria-label="режим разрешений">режим: {permissionLabel(permissionMode, "ru")}</span>
           <span className="badge ok" aria-label="статус роя">рой: {swarmStatus}</span>
         </div>
         <div className="head-controls">

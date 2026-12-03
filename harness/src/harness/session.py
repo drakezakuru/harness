@@ -13,10 +13,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from harness.atomic_write import atomic_write_bytes
 from harness.safety import redact
 
-CHECKPOINT_VERSION = 2  # 2: добавлено поле children; версия 1 (без него) по-прежнему читается
-READABLE_VERSIONS = (1, 2)
+CHECKPOINT_VERSION = 3  # 3: v3 fields (write_seq/stage/pending_questions/aborted); v1 & v2 remain readable
+READABLE_VERSIONS = (1, 2, 3)
 SESSION_ID = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 DAY_S = 86400
 
@@ -90,14 +91,10 @@ class Session:
         self._append_jsonl("transcript.jsonl", record)
 
     def write_checkpoint(self, state: dict[str, Any]) -> None:
-        """Атомарно: временный файл и переименование, чтобы обрыв не оставил половину."""
+        """Атомарно: O_EXCL temp + fsync + os.replace + fsync(dir), чтобы обрыв не оставил половину."""
         data = _clean({"version": CHECKPOINT_VERSION, **state})
-        tmp = self.checkpoint_path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, default=str)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, self.checkpoint_path)
+        payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        atomic_write_bytes(self.checkpoint_path, payload, mode=0o600, create_parents=True)
 
     def read_checkpoint(self) -> dict[str, Any]:
         try:
@@ -116,7 +113,7 @@ class Session:
         self.artifacts.mkdir(parents=True, exist_ok=True)
         if isinstance(data, str):
             data = redact(data).encode("utf-8")
-        path.write_bytes(data)
+        atomic_write_bytes(path, data, mode=0o600, create_parents=True)
         return path
 
 

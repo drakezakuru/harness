@@ -61,8 +61,10 @@ class ProjectIntake:
 
     def requires_confirmation(self, mode: str) -> bool:
         text = self.request + "\n" + self.answer
+        # Strip prose punctuation only at token edges; keep colons inside paths for the ADS check.
+        paths = (word.strip("`'\".,;():") for word in text.split())
         return (mode in {"always", "careful"} or bool(_RISK.search(text) or DANGEROUS_TEXT.search(text))
-                or any(looks_like_secret_path(word.strip("`'\".,;()")) for word in text.split()))
+                or any(looks_like_secret_path(path) for path in paths if path))
 
     def goal(self, mode: str) -> str:
         if self.questions and not self.answer:

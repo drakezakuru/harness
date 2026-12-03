@@ -1,0 +1,76 @@
+{
+  "version": 2,
+  "limits": {
+    "maxFrameBytes": 65536,
+    "maxPathBytes": 4096,
+    "maxPasswordBytes": 1024,
+    "maxGoalChars": 20000,
+    "maxRelPathBytes": 1024,
+    "maxPathsCount": 500,
+    "maxResolutionsCount": 500,
+    "maxNameBytes": 128,
+    "maxRevisionBytes": 64,
+    "maxExecutionSettingsBytes": 65536,
+    "maxStagesCount": 32,
+    "maxNoteBytes": 4000,
+    "maxMinutes": 1440,
+    "maxSteps": 10000
+  },
+  "patterns": {
+    "uuid": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    "revision": "^(?:[0-9]{1,18}|[A-Za-z0-9._:-]{1,64})$",
+    "name": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+    "agent": "^(?:root(?:\\.[0-9]+)*|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+    "cycleId": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+    "folderToken": "^sha256:[0-9a-f]{16,64}$"
+  },
+  "enums": {
+    "permission": ["read_only", "ask", "full"],
+    "permissionDecision": ["allow_once", "allow_session", "allow_project", "deny"],
+    "stopMode": ["graceful", "interrupt"],
+    "stopTarget": ["cycle", "child"],
+    "rollbackResolution": ["keep_current", "revert_agent"],
+    "steerKind": ["note", "goal"],
+    "exportFormat": ["markdown", "json"],
+    "network": ["denied", "gate"],
+    "planDecision": ["approve", "revise"],
+    "findingTriageAction": ["fix", "dismiss", "clarify"],
+    "preset": ["custom", "bugfix", "refactor", "audit", "migration"]
+  },
+  "forbiddenCycleStartFields": [
+    "ssh",
+    "detach",
+    "keyFile",
+    "knownHosts",
+    "host",
+    "commandId",
+    "argv",
+    "exec",
+    "command",
+    "env",
+    "path"
+  ],
+  "vcsAndConfigComponents": [".git", ".harness"],
+  "vcsAndConfigExact": [
+    "harness.toml",
+    "harness-notify.toml",
+    "desktop.toml",
+    "harness.env",
+    "harness-notify.env"
+  ],
+  "errors": {
+    "invalidRequest": "invalid_request",
+    "unknownOperation": "unknown_operation",
+    "unexpectedParam": "unexpected_param",
+    "invalidParam": "invalid_param",
+    "folderRequired": "folder_required",
+    "unknownFolder": "unknown_folder",
+    "grantMissing": "grant_missing",
+    "confirmationRequired": "confirmation_required",
+    "confirmationInvalid": "confirmation_invalid",
+    "sshNotConfigured": "ssh_not_configured",
+    "unknownPermission": "unknown_permission",
+    "unknownField": "unknown_field",
+    "payloadTooLarge": "payload_too_large"
+  }
+}

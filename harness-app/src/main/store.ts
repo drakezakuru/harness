@@ -1,8 +1,9 @@
-// Small durable state of the desktop shell (folder registry, task->folder binding). No credentials, ever.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// Small durable state of the desktop shell. Model settings contain a file reference, never key contents.
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { UUID_RE } from "../shared/contract";
+import { bridgeError } from "../shared/ipc";
 
 export interface FolderRecord {
   id: string;
@@ -10,11 +11,77 @@ export interface FolderRecord {
   name: string;
 }
 
+export interface ModelProfile {
+  baseUrl: string;
+  model: string;
+  keyFile?: string;
+}
+
+// Keep the unconfigured desktop aligned with Python's ModelConfig defaults.
+const DEFAULT_MODEL: Readonly<ModelProfile> = {
+  baseUrl: "http://127.0.0.1:12040/v1",
+  model: "deepseek-v4.1-flash-1017",
+};
+
 interface Persisted {
   folders: FolderRecord[];
   tasks: Record<string, string>;
   /** `${folderId}/${stagingId}` -> rollback ids produced by applies of that staging (survives restarts: the CLI keeps the receipts). */
   rollbacks: Record<string, string[]>;
+  modelProfile?: ModelProfile;
+}
+
+/** Model settings are explicit, credential-free HTTP(S) URLs; allow plaintext only for loopback. */
+export function modelTarget(baseUrl: unknown, model: unknown): Omit<ModelProfile, "keyFile"> {
+  if (typeof model !== "string" || !model.trim() || model.length > 256 || /[\x00-\x1f\x7f]/.test(model)) {
+    throw bridgeError("invalid_request", "invalid_model", "A non-empty model name is required");
+  }
+  if (typeof baseUrl === "string" && baseUrl.length <= 2048 && /^https?:\/\/[^/]/i.test(baseUrl) && !/[\s\x00-\x1f\x7f\\?#]/.test(baseUrl)) {
+    try {
+      const url = new URL(baseUrl);
+      const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+      if (!url.username && !url.password && !baseUrl.split("/")[2]?.includes("@") && url.hostname &&
+          (url.protocol === "https:" || (url.protocol === "http:" && loopback))) {
+        return { baseUrl: url.href.replace(/\/+$/, ""), model: model.trim() };
+      }
+    } catch {
+      // Do not include the rejected URL; it can contain credentials.
+    }
+  }
+  throw bridgeError("invalid_request", "invalid_model_url", "Use an HTTPS provider URL (or loopback HTTP) without credentials, query or fragment");
+}
+
+function storedProfile(value: Partial<ModelProfile> | undefined): ModelProfile | undefined {
+  if (!value) return undefined;
+  try {
+    const profile = modelTarget(value.baseUrl, value.model);
+    if (value.keyFile !== undefined) {
+      if (typeof value.keyFile !== "string" || !isAbsolute(value.keyFile) || value.keyFile.includes("\0")) return undefined;
+      return { ...profile, keyFile: value.keyFile };
+    }
+    return profile;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Same-directory exclusive temporary file + rename, so readers see the old or complete new config. */
+export function writePrivateFile(file: string, contents: string): void {
+  const dir = dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const temp = join(dir, `.tmp-${randomUUID()}`);
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, contents, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, file);
+  } catch (err) {
+    try { unlinkSync(temp); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
 }
 
 function readJson(path: string): Persisted {
@@ -29,7 +96,7 @@ function readJson(path: string): Persisted {
     for (const [k, v] of Object.entries(raw.rollbacks ?? {})) {
       if (folders.some((f) => k.startsWith(f.id + "/")) && Array.isArray(v)) rollbacks[k] = v.filter((x): x is string => typeof x === "string");
     }
-    return { folders, tasks, rollbacks };
+    return { folders, tasks, rollbacks, modelProfile: storedProfile(raw.modelProfile) };
   } catch {
     return { folders: [], tasks: {}, rollbacks: {} };
   }
@@ -42,10 +109,21 @@ export class ShellStore {
   }
 
   private save(): void {
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
-    const tmp = join(dirname(this.file), `.tmp-${randomUUID()}`);
-    writeFileSync(tmp, JSON.stringify(this.data), { mode: 0o600 });
-    renameSync(tmp, this.file);
+    writePrivateFile(this.file, JSON.stringify(this.data));
+  }
+
+  modelProfile(): ModelProfile {
+    return { ...(this.data.modelProfile ?? DEFAULT_MODEL) };
+  }
+
+  hasSavedModelProfile(): boolean {
+    return this.data.modelProfile !== undefined;
+  }
+
+  saveModelProfile(profile: ModelProfile): void {
+    const next = { ...this.data, modelProfile: { ...profile } };
+    writePrivateFile(this.file, JSON.stringify(next));
+    this.data = next;
   }
 
   folders(): FolderRecord[] {

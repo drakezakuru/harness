@@ -170,6 +170,16 @@ def test_journal_failure_does_not_raise():
     assert r.delivery_failures == 1 and len(sent) == 1
 
 
+def test_journal_only_report_is_not_an_external_delivery_failure():
+    rows: list[dict] = []
+    r = BreakageReporter(None, rows.append)
+    assert r.report(WATCHDOG, "crash", "упал", "перезапустить") is True
+    row, = rows
+    assert row["delivered"] is False
+    assert r.delivery_failures == 0
+    assert r.last_delivery == {"attempts": 0, "delivered": False, "outcome": "no_publisher"}
+
+
 def test_no_sinks_still_counts_and_remembers():
     r = BreakageReporter(None, None)
     assert r.report(WATCHDOG, "crash", "упал", "перезапустить") is True
@@ -272,7 +282,7 @@ def test_loop_child_breakage_becomes_actionable_report(tmp_path):
     assert len(breakages) == 1
     assert breakages[0]["source"] == WATCHDOG and breakages[0]["agent"] == "root"
     assert breakages[0]["cause"] == "model_error" and breakages[0]["detail"]
-    assert breakages[0]["action"] and breakages[0]["delivered"] is True
+    assert breakages[0]["action"] and breakages[0]["delivered"] is False
     assert "модель не ответила" in breakages[0]["detail"]
 
 

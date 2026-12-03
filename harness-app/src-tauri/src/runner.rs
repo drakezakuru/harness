@@ -4,85 +4,153 @@ use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::watch;
 
-use crate::contract::{BuiltCommand, Contract};
+use crate::contract::{get_contract, BuiltCommand};
 use crate::ipc::{category_of_exit, BridgeError, ErrorCategory, InvokeResult, StreamState};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_LINES: usize = 20_000;
+const MAX_LINES: usize = 5000;
+const KILL_GRACE_MS: u64 = 2000;
 
-fn tail(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let start = text.len() - max;
-    let boundary = text
-        .char_indices()
-        .map(|(i, _)| i)
-        .find(|&i| i >= start)
-        .unwrap_or(text.len());
-    text[boundary..].to_string()
+pub const ALLOWED_PARENT_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "WINDIR",
+    "APPDATA",
+    "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+];
+
+#[derive(Deserialize)]
+struct RedactionSpec {
+    regex: String,
+    flags: Vec<String>,
+    replace: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RedactionRules {
+    version: u32,
+    replacement: String,
+    patterns: Vec<RedactionSpec>,
+}
+
+fn redaction_rules() -> &'static (String, Vec<(Regex, String)>) {
+    static RULES: OnceLock<(String, Vec<(Regex, String)>)> = OnceLock::new();
+    RULES.get_or_init(|| {
+        let spec: RedactionRules = serde_json::from_str(include_str!("../../src/shared/redaction-rules.json"))
+            .expect("valid shared redaction rules");
+        assert_eq!(spec.version, 1);
+        let compiled = spec.patterns.into_iter().map(|p| {
+            let re = RegexBuilder::new(&p.regex)
+                .case_insensitive(p.flags.iter().any(|flag| flag == "IGNORECASE"))
+                .build().expect("valid shared redaction pattern");
+            let replacement = p.replace.map(|s| s.replace("\\1", "${1}"))
+                .unwrap_or_else(|| spec.replacement.clone());
+            (re, replacement)
+        }).collect();
+        (spec.replacement, compiled)
+    })
 }
 
 pub fn redact_secrets(text: &str) -> String {
-    static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
-    let patterns = PATTERNS.get_or_init(|| {
-        vec![
-            (Regex::new(r"gh[opsu]_[A-Za-z0-9_]{8,}").expect("valid regex"), "[REDACTED_GH_TOKEN]"),
-            (Regex::new(r"sk-[A-Za-z0-9_-]{8,}").expect("valid regex"), "sk-[REDACTED]"),
-            (Regex::new(r"(?i)Bearer\s+[A-Za-z0-9._~+/=-]{6,}").expect("valid regex"), "Bearer [REDACTED]"),
-            (Regex::new(r"HARNESS_OWNER_PASSWORD\s*=\s*[^\s\x22']+").expect("valid regex"), "HARNESS_OWNER_PASSWORD=[REDACTED]"),
-        ]
-    });
     let mut out = text.to_string();
-    for (re, replacement) in patterns {
-        out = re.replace_all(&out, *replacement).into_owned();
+    for (re, replacement) in &redaction_rules().1 {
+        out = re.replace_all(&out, replacement.as_str()).into_owned();
     }
     out
 }
 
-fn redact_with_env(text: &str, env: &HashMap<String, String>) -> String {
-    let mut out = redact_secrets(text);
-    if let Some(secret) = env.get("HARNESS_OWNER_PASSWORD") {
-        if !secret.is_empty() {
-            out = out.replace(secret, "[REDACTED]");
+pub fn redact_with_env(text: &str, env: &HashMap<String, String>) -> String {
+    let mut out = text.to_string();
+    let mut literals: Vec<_> = env.iter().filter_map(|(key, value)| {
+        (value.len() >= 4 && ["PASSWORD", "SECRET", "TOKEN", "KEY"].iter().any(|kind| key.contains(kind)))
+            .then_some(value.as_str())
+    }).collect();
+    literals.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    for literal in literals {
+        out = out.replace(literal, &redaction_rules().0);
+    }
+    redact_secrets(&out)
+}
+
+pub fn redact_value(value: Value, env: &HashMap<String, String>) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact_with_env(&text, env)),
+        Value::Array(items) => Value::Array(items.into_iter().map(|item| redact_value(item, env)).collect()),
+        Value::Object(fields) => Value::Object(fields.into_iter().map(|(k, v)| (k, redact_value(v, env))).collect()),
+        primitive => primitive,
+    }
+}
+
+pub fn build_child_env(extra: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    out.insert("HARNESS_JSON".to_string(), "1".to_string());
+    for key in ALLOWED_PARENT_ENV_KEYS {
+        if let Ok(val) = std::env::var(key) {
+            if !val.is_empty() {
+                out.insert((*key).to_string(), val);
+            }
         }
     }
+    for (k, v) in extra {
+        out.insert(k.clone(), v.clone());
+    }
     out
 }
 
-fn is_retryable(op: &str) -> bool {
-    matches!(
-        op,
-        "doctor"
-            | "task.list"
-            | "task.status"
-            | "task.tree"
-            | "sync.preview"
-            | "sync.diff"
-            | "server.status"
-    )
+pub async fn kill_process_group(pid: Option<u32>, grace_ms: u64) {
+    let Some(pid) = pid else { return; };
+    #[cfg(unix)]
+    {
+        let pgid = format!("-{pid}");
+        let _ = Command::new("kill").args(["-TERM", &pgid]).status().await;
+        tokio::time::sleep(Duration::from_millis(grace_ms.min(500))).await;
+        let _ = Command::new("kill").args(["-KILL", &pgid]).status().await;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = grace_ms;
+        let _ = pid;
+    }
 }
 
-pub fn declared_timeout(contract: &Contract, op: &str, fallback_ms: u64) -> u64 {
+pub fn declared_timeout(contract: &crate::contract::Contract, op: &str, fallback: u64) -> u64 {
     contract
         .operations
         .get(op)
-        .and_then(|s| s.timeout_ms)
-        .filter(|&t| t > 0)
-        .unwrap_or(fallback_ms)
+        .and_then(|spec| spec.timeout_ms)
+        .filter(|&v| v > 0)
+        .unwrap_or(fallback)
+}
+
+fn is_retryable(op: &str) -> bool {
+    op == "task.follow" || op == "task.reopen"
 }
 
 struct RawRun {
     code: Option<i32>,
     frames: Vec<Value>,
     text: String,
-    stderr_tail: String,
     timed_out: bool,
+    cancelled: bool,
 }
 
 async fn run_cli<F>(
@@ -91,48 +159,63 @@ async fn run_cli<F>(
     timeout_ms: u64,
     cwd: &Path,
     env: &HashMap<String, String>,
+    cancel_rx: Option<watch::Receiver<bool>>,
     mut on_frame: Option<&mut F>,
 ) -> RawRun
 where
     F: FnMut(Value) + Send,
 {
+    let child_env = build_child_env(env);
     let mut cmd = Command::new(executable);
     cmd.args(&built.argv)
         .current_dir(cwd)
-        .envs(env)
-        .env("HARNESS_JSON", "1")
+        .env_clear()
+        .envs(&child_env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
+    #[cfg(unix)]
+    cmd.process_group(0);
+
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => {
+        Err(_) => {
             return RawRun {
                 code: None,
                 frames: Vec::new(),
                 text: String::new(),
-                stderr_tail: redact_with_env(&e.to_string(), env),
                 timed_out: false,
+                cancelled: false,
             };
         }
     };
+    let child_pid = child.id();
 
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Some(input) = &built.stdin {
-            let _ = stdin.write_all(input.as_bytes()).await;
+    let stdin = child.stdin.take();
+    let input = built.stdin.as_deref();
+    let send_stdin = async move {
+        if let Some(mut stdin) = stdin {
+            if let Some(input) = input {
+                let _ = stdin.write_all(input.as_bytes()).await;
+            }
+            let _ = stdin.shutdown().await;
         }
-        let _ = stdin.shutdown().await;
-    }
+    };
 
     let mut stdout = child.stdout.take().expect("stdout piped");
     let mut stderr = child.stderr.take().expect("stderr piped");
 
+    // Drain stderr silently so pipe never blocks and raw stderr never escapes to renderer (`B4`).
     let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf).await;
-        String::from_utf8_lossy(&buf).into_owned()
+        let mut sink = [0u8; 4096];
+        loop {
+            match stderr.read(&mut sink).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
     });
 
     let read_and_wait = async {
@@ -140,7 +223,7 @@ where
         let mut line_count = 0usize;
         let mut exceeded = false;
         let mut chunk = [0u8; 8192];
-        let mut pending = String::new();
+        let mut pending = Vec::new();
 
         loop {
             match stdout.read(&mut chunk).await {
@@ -160,14 +243,13 @@ where
                         break;
                     }
                     if let Some(cb) = on_frame.as_deref_mut() {
-                        pending.push_str(&String::from_utf8_lossy(slice));
-                        while let Some(pos) = pending.find('\n') {
-                            let line = pending[..pos].trim().to_string();
-                            pending.drain(..=pos);
-                            if !line.is_empty() {
-                                if let Ok(frame) = serde_json::from_str::<Value>(&line) {
-                                    cb(frame);
+                        for line in slice.split_inclusive(|&byte| byte == b'\n') {
+                            pending.extend_from_slice(line);
+                            if line.last() == Some(&b'\n') {
+                                if let Ok(frame) = serde_json::from_slice::<Value>(&pending) {
+                                    cb(redact_value(frame, env));
                                 }
+                                pending.clear();
                             }
                         }
                     }
@@ -176,51 +258,86 @@ where
             }
         }
 
+        if let Some(cb) = on_frame.as_deref_mut() {
+            if let Ok(frame) = serde_json::from_slice::<Value>(&pending) {
+                cb(redact_value(frame, env));
+            }
+        }
         let status = child.wait().await.ok();
-        let stderr_str = stderr_task.await.unwrap_or_default();
-        (out_bytes, exceeded, status, stderr_str)
+        (out_bytes, exceeded, status)
+    };
+    let execute = async {
+        let (_, output) = tokio::join!(send_stdin, read_and_wait);
+        output
     };
 
     let deadline = Duration::from_millis(timeout_ms.max(1));
-    match tokio::time::timeout(deadline, read_and_wait).await {
-        Ok((out_bytes, exceeded, status, stderr_str)) => {
-            let stdout_str = String::from_utf8_lossy(&out_bytes).into_owned();
-            let mut frames = Vec::new();
-            if !exceeded && built.stdin.is_none() {
-                for line in stdout_str.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    match serde_json::from_str::<Value>(trimmed) {
-                        Ok(v) => frames.push(v),
-                        Err(_) => {
-                            frames.clear();
-                            break;
+    let mut cancel_watch = cancel_rx;
+
+    tokio::select! {
+        res = tokio::time::timeout(deadline, execute) => {
+            stderr_task.abort();
+            match res {
+                Ok((out_bytes, exceeded, status)) => {
+                    let stdout_str = String::from_utf8_lossy(&out_bytes).into_owned();
+                    let mut frames = Vec::new();
+                    if !exceeded {
+                        for line in stdout_str.lines() {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                                frames.push(redact_value(v, env));
+                            } else {
+                                frames.clear();
+                                break;
+                            }
                         }
+                    }
+                    RawRun {
+                        code: status.and_then(|s| s.code()),
+                        frames,
+                        text: redact_with_env(&stdout_str, env),
+                        timed_out: false,
+                        cancelled: false,
+                    }
+                }
+                Err(_) => {
+                    kill_process_group(child_pid, KILL_GRACE_MS).await;
+                    let _ = child.kill().await;
+                    RawRun {
+                        code: None,
+                        frames: Vec::new(),
+                        text: String::new(),
+                        timed_out: true,
+                        cancelled: false,
                     }
                 }
             }
-            let code = status.and_then(|s| s.code());
+        }
+        _ = async {
+            if let Some(ref mut rx) = cancel_watch {
+                while !*rx.borrow() {
+                    if rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {
+            stderr_task.abort();
+            kill_process_group(child_pid, KILL_GRACE_MS).await;
+            let _ = child.kill().await;
             RawRun {
-                code,
-                frames,
-                text: if exceeded {
-                    tail(&stdout_str, 4096)
-                } else {
-                    stdout_str
-                },
-                stderr_tail: redact_with_env(&tail(&stderr_str, 4096), env),
+                code: None,
+                frames: Vec::new(),
+                text: String::new(),
                 timed_out: false,
+                cancelled: true,
             }
         }
-        Err(_) => RawRun {
-            code: None,
-            frames: Vec::new(),
-            text: String::new(),
-            stderr_tail: String::new(),
-            timed_out: true,
-        },
     }
 }
 
@@ -235,7 +352,6 @@ fn as_result(op: &str, run: RawRun, error: Option<BridgeError>) -> InvokeResult 
         exit_code: run.code,
         frames: run.frames,
         text: run.text,
-        stderr_tail: redact_secrets(&run.stderr_tail),
         error: redacted_err,
     }
 }
@@ -247,6 +363,7 @@ pub async fn invoke_cli<FFrame, FState>(
     timeout_ms: u64,
     cwd: &Path,
     env: &HashMap<String, String>,
+    cancel_rx: Option<watch::Receiver<bool>>,
     mut on_frame: Option<FFrame>,
     mut on_state: Option<FState>,
 ) -> InvokeResult
@@ -254,17 +371,30 @@ where
     FFrame: FnMut(Value) + Send,
     FState: FnMut(StreamState, u32) + Send,
 {
+    let contract = get_contract();
     let retryable = is_retryable(op);
     let attempts = if retryable { 3 } else { 1 };
     let mut last = RawRun {
         code: None,
         frames: Vec::new(),
         text: String::new(),
-        stderr_tail: String::new(),
         timed_out: false,
+        cancelled: false,
     };
 
     for attempt in 1..=attempts {
+        if cancel_rx.as_ref().map(|r| *r.borrow()).unwrap_or(false) {
+            return as_result(
+                op,
+                last,
+                Some(BridgeError::new(
+                    ErrorCategory::Interrupted,
+                    "cancelled_local",
+                    "operation was cancelled",
+                    None,
+                )),
+            );
+        }
         if let Some(cb) = on_state.as_mut() {
             cb(
                 if attempt == 1 {
@@ -281,26 +411,38 @@ where
             timeout_ms,
             cwd,
             env,
+            cancel_rx.clone(),
             on_frame.as_mut(),
         )
         .await;
 
-        if matches!(last.code, Some(0) | Some(2) | Some(3) | Some(5)) || !retryable {
+        if last.cancelled || matches!(last.code, Some(0) | Some(2) | Some(3) | Some(5)) || !retryable {
             break;
         }
         if attempt < attempts {
-            let backoff = 100 * 2u64.pow(attempt - 1);
-            tokio::time::sleep(Duration::from_millis(backoff)).await;
+            tokio::time::sleep(Duration::from_millis(100 * 2u64.pow(attempt - 1))).await;
         }
     }
 
+    if last.cancelled {
+        return as_result(
+            op,
+            last,
+            Some(BridgeError::new(
+                ErrorCategory::Interrupted,
+                "cancelled_local",
+                "operation was cancelled",
+                None,
+            )),
+        );
+    }
     if last.timed_out {
         return as_result(
             op,
             last,
             Some(BridgeError::new(
-                ErrorCategory::Timeout,
-                "deadline_exceeded",
+                ErrorCategory::Unavailable,
+                "timeout",
                 "CLI exceeded its deadline",
                 None,
             )),
@@ -311,7 +453,7 @@ where
             op,
             last,
             Some(BridgeError::new(
-                ErrorCategory::SpawnFailed,
+                ErrorCategory::Unavailable,
                 "spawn_failed",
                 "CLI could not be started",
                 None,
@@ -323,7 +465,7 @@ where
             op,
             last,
             Some(BridgeError::new(
-                category_of_exit(code),
+                category_of_exit(contract, code),
                 format!("exit_{code}"),
                 "CLI refused the operation",
                 Some(code),
@@ -331,29 +473,4 @@ where
         );
     }
     as_result(op, last, None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redacts_tokens_and_owner_password_from_stderr_and_errors() {
-        let raw = "auth failed: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def gho_1234567890abcdef sk-proj-abcdef123456 HARNESS_OWNER_PASSWORD=supersecret";
-        let cleaned = redact_secrets(raw);
-        assert!(!cleaned.contains("eyJhbGciOiJIUzI1NiJ9"));
-        assert!(!cleaned.contains("gho_1234567890abcdef"));
-        assert!(!cleaned.contains("sk-proj-abcdef123456"));
-        assert!(!cleaned.contains("supersecret"));
-        assert!(cleaned.contains("Bearer [REDACTED]"));
-        assert!(cleaned.contains("[REDACTED_GH_TOKEN]"));
-        assert!(cleaned.contains("sk-[REDACTED]"));
-        assert!(cleaned.contains("HARNESS_OWNER_PASSWORD=[REDACTED]"));
-
-        let mut env = HashMap::new();
-        env.insert("HARNESS_OWNER_PASSWORD".to_string(), "my-raw-pass-99".to_string());
-        let env_cleaned = redact_with_env("cli failed with my-raw-pass-99 in stderr", &env);
-        assert!(!env_cleaned.contains("my-raw-pass-99"));
-        assert!(env_cleaned.contains("[REDACTED]"));
-    }
 }

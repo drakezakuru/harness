@@ -1,12 +1,161 @@
 use std::collections::HashMap;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tauri::Url;
 use uuid::Uuid;
 
 use crate::contract::is_uuid;
+use crate::ipc::BridgeError;
+
+const MAX_MODEL_KEY_BYTES: u64 = 16 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProfile {
+    pub base_url: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_file: Option<PathBuf>,
+}
+
+impl Default for ModelProfile {
+    fn default() -> Self {
+        Self {
+            base_url: "http://127.0.0.1:12040/v1".into(),
+            model: "deepseek-v4.1-flash-1017".into(),
+            key_file: None,
+        }
+    }
+}
+
+fn js_whitespace(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
+}
+
+pub fn model_target(base_url: &str, model: &str) -> Result<ModelProfile, BridgeError> {
+    let model_trimmed = model.trim_matches(js_whitespace);
+    if model_trimmed.is_empty() || model.encode_utf16().count() > 256 || model.chars().any(|c| c.is_ascii_control()) {
+        return Err(BridgeError::invalid_request("invalid_model", "A non-empty model name is required"));
+    }
+    let invalid_url = || BridgeError::invalid_request(
+        "invalid_model_url", "Use an HTTPS provider URL (or loopback HTTP) without credentials, query or fragment",
+    );
+    if base_url.encode_utf16().count() > 2048 || base_url.chars().any(|c| js_whitespace(c) || c.is_ascii_control() || "\\?#".contains(c)) {
+        return Err(invalid_url());
+    }
+    let (scheme, rest) = base_url.split_once("://").ok_or_else(invalid_url)?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) || authority.is_empty() || authority.contains('@') {
+        return Err(invalid_url());
+    }
+    let url = Url::parse(base_url).map_err(|_| invalid_url())?;
+    let host = url.host_str().ok_or_else(invalid_url)?;
+    if !url.username().is_empty() || url.password().is_some() ||
+        !(url.scheme() == "https" || (url.scheme() == "http" && matches!(host, "127.0.0.1" | "[::1]" | "localhost"))) {
+        return Err(invalid_url());
+    }
+    Ok(ModelProfile { base_url: url.as_str().trim_end_matches('/').into(), model: model_trimmed.into(), key_file: None })
+}
+
+pub(crate) struct VerifiedModelKey {
+    pub path: PathBuf,
+    pub device: u64,
+    pub inode: u64,
+    pub secret: String,
+}
+
+pub(crate) fn verify_model_key(input: &Path) -> Result<VerifiedModelKey, BridgeError> {
+    fn open_key(input: &Path) -> Option<VerifiedModelKey> {
+        let text = input.to_str()?;
+        if !input.is_absolute() || text.chars().any(|c| c.is_ascii_control()) {
+            return None;
+        }
+        // SAFETY: POSIX geteuid takes no arguments and is valid in any thread.
+        let uid = unsafe { libc::geteuid() };
+        let is_private = |meta: &fs::Metadata| meta.is_file() && meta.mode() & 0o7777 == 0o600 && meta.uid() == uid;
+        let selected = fs::symlink_metadata(input).ok()?;
+        if !is_private(&selected) {
+            return None;
+        }
+        let path = input.canonicalize().ok()?;
+        let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !is_private(&meta) || meta.dev() != selected.dev() || meta.ino() != selected.ino() || meta.len() > MAX_MODEL_KEY_BYTES {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_MODEL_KEY_BYTES + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_MODEL_KEY_BYTES {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let mut lines = text.lines().map(|line| line.trim_matches(js_whitespace)).filter(|line| !line.is_empty() && !line.starts_with('#'));
+        let secret = lines.next()?.strip_prefix("HARNESS_API_KEY=")?.trim_matches(js_whitespace).trim_matches(['\'', '"']);
+        if lines.next().is_some() || secret.is_empty() || !secret.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+            return None;
+        }
+        Some(VerifiedModelKey { path, device: meta.dev(), inode: meta.ino(), secret: secret.into() })
+    }
+    open_key(input).ok_or_else(|| BridgeError::forbidden(
+        "invalid_model_key_file", "Choose a regular, owner-private 0600 file containing HARNESS_API_KEY=...",
+    ))
+}
+
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    // SAFETY: POSIX geteuid takes no arguments and is valid in any thread.
+    if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unsafe desktop data directory"));
+    }
+    Ok(())
+}
+
+pub(crate) fn write_private_file(file: &Path, contents: &[u8]) -> io::Result<()> {
+    let dir = file.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing desktop data directory"))?;
+    create_private_dir(dir)?;
+    let tmp = dir.join(format!(".tmp-{}", Uuid::new_v4()));
+    let mut descriptor = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let result = descriptor.write_all(contents);
+    drop(descriptor);
+    let result = result.and_then(|()| fs::rename(&tmp, file));
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+pub(crate) fn write_managed_model_key(session_dir: &Path, secret: &str) -> io::Result<PathBuf> {
+    create_private_dir(session_dir)?;
+    let dir = session_dir.join("model-credentials");
+    create_private_dir(&dir)?;
+    if fs::symlink_metadata(&dir)?.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "managed key directory is not private"));
+    }
+    let path = dir.join(format!("provider-{}.key", Uuid::new_v4()));
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW).open(&path)?;
+    let result = writeln!(file, "HARNESS_API_KEY={secret}").and_then(|()| file.sync_all());
+    if result.is_err() { let _ = fs::remove_file(&path); }
+    result.map(|()| path)
+}
+
+pub(crate) fn config_bytes(workspace: Option<&Path>, session_dir: &Path, owner_api_base: &str, model: &ModelProfile) -> String {
+    fn toml_string(value: &str) -> String {
+        serde_json::to_string(value).expect("serialize TOML string").replace('\u{007f}', "\\u007f")
+    }
+    let mut body = workspace.map(|path| format!("[workspace]\nroot = {}\n\n", toml_string(&path.to_string_lossy()))).unwrap_or_default();
+    body.push_str(&format!("[session]\ndir = {}\n\n[owner]\napi_base = {}\n\n[model]\nbase_url = {}\nmodel = {}\n",
+        toml_string(&session_dir.to_string_lossy()), toml_string(owner_api_base), toml_string(&model.base_url), toml_string(&model.model)));
+    if let Some(path) = &model.key_file {
+        body.push_str(&format!("key_file = {}\n", toml_string(&path.to_string_lossy())));
+    }
+    body
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderRecord {
@@ -23,6 +172,21 @@ struct Persisted {
     tasks: HashMap<String, String>,
     #[serde(default)]
     rollbacks: HashMap<String, Vec<String>>,
+    #[serde(default, rename = "modelProfile", skip_serializing_if = "Option::is_none", deserialize_with = "read_model_profile")]
+    model_profile: Option<ModelProfile>,
+}
+
+fn read_model_profile<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ModelProfile>, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    let Ok(raw) = serde_json::from_value::<ModelProfile>(value) else { return Ok(None) };
+    let Ok(mut result) = model_target(&raw.base_url, &raw.model) else { return Ok(None) };
+    if let Some(key) = raw.key_file {
+        if !key.is_absolute() || key.to_string_lossy().contains('\0') {
+            return Ok(None);
+        }
+        result.key_file = Some(key);
+    }
+    Ok(Some(result))
 }
 
 pub struct ShellStore {
@@ -63,21 +227,30 @@ impl ShellStore {
             folders,
             tasks,
             rollbacks,
+            model_profile: raw.model_profile,
         }
     }
 
     fn save(&self) {
-        if let Some(dir) = self.file.parent() {
-            let _ = fs::create_dir_all(dir);
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-            let tmp = dir.join(format!(".tmp-{}", Uuid::new_v4()));
-            if let Ok(json) = serde_json::to_string(&self.data) {
-                if fs::write(&tmp, json).is_ok() {
-                    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-                    let _ = fs::rename(&tmp, &self.file);
-                }
-            }
+        if let Ok(json) = serde_json::to_vec(&self.data) {
+            let _ = write_private_file(&self.file, &json);
         }
+    }
+
+    pub fn model_profile(&self) -> ModelProfile {
+        self.data.model_profile.clone().unwrap_or_default()
+    }
+
+    pub fn has_saved_model_profile(&self) -> bool {
+        self.data.model_profile.is_some()
+    }
+
+    pub fn save_model_profile(&mut self, profile: ModelProfile) -> io::Result<()> {
+        let mut next = self.data.clone();
+        next.model_profile = Some(profile);
+        write_private_file(&self.file, &serde_json::to_vec(&next)?)?;
+        self.data = next;
+        Ok(())
     }
 
     pub fn folders(&self) -> Vec<FolderRecord> {
@@ -169,18 +342,7 @@ pub fn clear_task_cursor(session_dir: &Path, task_id: &str) -> bool {
         _ => return false,
     }
     data.insert("cursor".to_string(), serde_json::Value::Null);
-    if let Some(dir) = file.parent() {
-        let tmp = dir.join(format!(".tmp-{}", Uuid::new_v4()));
-        if let Ok(json) = serde_json::to_string(&data) {
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-                if fs::rename(&tmp, &file).is_ok() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    serde_json::to_vec(&data).is_ok_and(|json| write_private_file(&file, &json).is_ok())
 }
 
 #[cfg(test)]

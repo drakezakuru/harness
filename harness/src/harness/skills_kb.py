@@ -360,10 +360,34 @@ class SkillLoader:
             return 0
 
     def _target(self, record: SkillRecord) -> Path:
-        target = self.root / record.path
+        from harness.atomic_write import _open_dir_chain
+        from harness.secret_paths import is_secret_read_denied
+        import os as _os
+        import stat as _stat
+
+        if not record.path or "\x00" in record.path or "\\" in record.path:
+            raise SkillIndexError(f"небезопасный путь скилла: {record.path!r}")
+        if Path(record.path).is_absolute() or is_secret_read_denied(record.path):
+            raise SkillIndexError(f"небезопасный путь скилла: {record.path!r}")
+        rel_parts = [p for p in record.path.split("/") if p and p != "."]
+        if not rel_parts or any(p == ".." for p in rel_parts):
+            raise SkillIndexError(f"небезопасный путь скилла: {record.path!r}")
+        root_res = self.root.resolve()
+        parent_fd, _ = _open_dir_chain(root_res, rel_parts[:-1], create_parents=False)
+        try:
+            st = _os.stat(rel_parts[-1], dir_fd=parent_fd, follow_symlinks=False)
+            if _stat.S_ISLNK(st.st_mode):
+                raise SkillIndexError(f"symlink в пути скилла запрещён: {record.path!r}")
+        finally:
+            _os.close(parent_fd)
+        target = root_res.joinpath(*rel_parts)
         return target / SKILL_FILE if target.is_dir() else target
 
     def load(self, record: SkillRecord) -> str:
+        from harness.atomic_write import safe_open_read_bytes
+        from harness.safety import redact
+        from harness.tools import untrusted
+
         if not self.manifest.permits(record):
             raise SkillAccessError(f"скилл {record.name} не разрешён манифестом")
         if record.builtin:
@@ -374,12 +398,15 @@ class SkillLoader:
             return content
         if not record.path:
             raise SkillIndexError(f"у скилла {record.name} нет пути")
+        target = self._target(record)
+        rel = target.relative_to(self.root.resolve()).as_posix()
         try:
-            content = self._target(record).read_text(encoding="utf-8")
-        except OSError as exc:
+            raw, _, _ = safe_open_read_bytes(self.root.resolve(), rel)
+            content = redact(raw.decode("utf-8"))
+        except Exception as exc:
             raise SkillIndexError(f"не прочитать скилл {record.name}: {exc}") from exc
         self.read_paths.append(record.path)
-        return content
+        return untrusted(f"skill:{record.name}", content)
 
 
 @dataclass(frozen=True)

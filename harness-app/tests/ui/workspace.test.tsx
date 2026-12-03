@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import App from "../../src/renderer/App";
+import App from "../../src/renderer/LegacyWorkspace";
 import catalogFixture from "../fixtures/parity-catalog.json";
 import type { BridgeEvent, InvokeResult, RpcRequest, RpcResponse } from "../../src/shared/ipc";
 
 afterEach(cleanup);
 
 function invoked(frames: InvokeResult["frames"] = []): InvokeResult {
-  return { ok: true, op: "x", exitCode: 0, frames, text: "", stderrTail: "" };
+  return { ok: true, op: "x", exitCode: 0, frames, text: "" };
 }
 
 function fakeDesktop() {

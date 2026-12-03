@@ -9,18 +9,10 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 import pytest
-from sqlalchemy import ARRAY, JSON, Boolean, Column, DateTime, Integer, MetaData, String, Table, Uuid, event
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from sqlalchemy.types import NullType, TypeEngine
 
-from swarmdeck.core.models.core import AgentRun, LeaderLease, SystemControl, Task, TaskHold
-from swarmdeck.core.models.royal import ChatSession, Project
-from swarmdeck.services import harness_bindings as hb, leases
-from harness.offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker
-from harness.persistent_worker import PersistentOfflineWorker
 from harness.profile import ServerProfile
-from swarmdeck.wire.c02_commands import CreateTaskPayload
+
+pytestmark = pytest.mark.server_deps
 
 
 def uid(n):
@@ -29,6 +21,8 @@ def uid(n):
 
 def fixture_value(column, now):
     """Synthetic values by SQL type, with explicit JSON container semantics."""
+    from sqlalchemy import ARRAY, JSON, Boolean, DateTime, Integer, String, Uuid
+
     typ = column.type
     if isinstance(typ, (ARRAY, JSON)):
         # Includes ARRAY columns projected to JSON by the SQLite-only fixture.
@@ -62,6 +56,10 @@ def fixture_row(model, now, **fields):
 
 class Fixture:
     def __init__(self, path, monkeypatch):
+        from sqlalchemy import ARRAY, JSON
+        from swarmdeck.core.models.core import AgentRun, Task
+        from swarmdeck.services import harness_bindings as hb, leases
+
         self.path = path
         self.now = datetime(2026, 1, 1)
         self.b = hb.Binding(owner_id=uid(1), server_id=uid(2), task_id=uid(3), run_id=uid(4),
@@ -80,6 +78,9 @@ class Fixture:
         self.open()
 
     def open(self):
+        from sqlalchemy import event
+        from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
         self.engine = create_async_engine(f"sqlite+aiosqlite:///{self.path}")
         @event.listens_for(self.engine.sync_engine, "connect")
         def clock(conn, _):
@@ -88,6 +89,12 @@ class Fixture:
         self.sm = async_sessionmaker(self.engine, expire_on_commit=False)
 
     async def seed(self):
+        from sqlalchemy import ARRAY, JSON, MetaData
+        from sqlalchemy.dialects.postgresql import JSONB
+        from swarmdeck.core.models.core import AgentRun, LeaderLease, SystemControl, Task, TaskHold
+        from swarmdeck.core.models.royal import ChatSession, Project
+        from swarmdeck.services import leases
+
         metadata = MetaData()
         for model in (SystemControl, LeaderLease, Task, TaskHold, AgentRun, ChatSession, Project):  # Project: chat_sessions.project_id → projects.id (0090)
             table = model.__table__.to_metadata(metadata)
@@ -120,6 +127,8 @@ class Fixture:
             return await method(s, b or self.b, **self.auth, **kw)
 
     async def begin(self):
+        from swarmdeck.services import harness_bindings as hb
+
         await self.call(hb.bind, run_token="synthetic-token")
         return await self.call(hb.begin_execution, run_token="synthetic-token")
 
@@ -130,6 +139,8 @@ class Fixture:
                 setattr(r, k, v)
 
     async def ack(self, receipt, **kw):
+        from swarmdeck.services import harness_bindings as hb
+
         return await self.call(hb.acknowledge_quiescence, receipt_id=receipt.receipt_id,
                                observation_id=uid(20), **kw)
 
@@ -149,6 +160,9 @@ def run(tmp_path, monkeypatch):
 
 
 def test_fixture_values_for_real_mappings():
+    from swarmdeck.core.models.core import AgentRun, LeaderLease, SystemControl, Task, TaskHold
+    from swarmdeck.core.models.royal import ChatSession, Project
+
     now = datetime(2026, 1, 1)
     for model in (SystemControl, LeaderLease, Task, TaskHold, AgentRun, ChatSession, Project):  # Project: chat_sessions.project_id → projects.id (0090)
         row = fixture_row(model, now)
@@ -170,9 +184,12 @@ def test_fixture_values_for_real_mappings():
     assert fresh.goal == "explicit goal"
 
 
-@pytest.mark.parametrize("typ", [NullType(), TypeEngine(), JSON()],
+@pytest.mark.parametrize("type_name", ["NullType", "TypeEngine", "JSON"],
                          ids=["null-type", "object-python-type", "unknown-json-semantics"])
-def test_fixture_unknown_type_is_diagnostic(typ):
+def test_fixture_unknown_type_is_diagnostic(type_name):
+    from sqlalchemy import Column, MetaData, Table, types
+
+    typ = getattr(types, type_name)()
     table = Table("unexpected", MetaData(), Column("payload", typ, nullable=False))
     with pytest.raises(TypeError, match=r"No synthetic fixture value for unexpected\.payload:") as exc:
         fixture_value(table.c.payload, datetime(2026, 1, 1))
@@ -180,6 +197,11 @@ def test_fixture_unknown_type_is_diagnostic(typ):
 
 
 def test_fixture_roundtrip_and_projection_isolation(tmp_path):
+    from sqlalchemy import ARRAY, JSON
+    from swarmdeck.core.models.core import AgentRun, LeaderLease, SystemControl, Task, TaskHold
+    from swarmdeck.core.models.royal import ChatSession
+    from swarmdeck.services import leases
+
     models = (SystemControl, LeaderLease, Task, TaskHold, AgentRun, ChatSession)
     original = [(c, c.type) for model in models for c in model.__table__.columns]
     original_clock = leases._db_now
@@ -216,6 +238,9 @@ def test_fixture_roundtrip_and_projection_isolation(tmp_path):
 
 
 def test_commit_reopen_duplicate_unknown_and_namespace(run):
+    from swarmdeck.core.models.core import AgentRun
+    from swarmdeck.services import harness_bindings as hb
+
     async def scenario(f):
         r, first = await f.begin()
         assert first and r.state == "execution_unknown"
@@ -237,6 +262,8 @@ def test_commit_reopen_duplicate_unknown_and_namespace(run):
                                         ("stop_epoch", 1), ("restore_epoch", 1),
                                         ("workspace_ref", uid(22)), ("workspace_revision", "other")])
 def test_owner_conflict_and_stale_fencing(run, field, value):
+    from swarmdeck.services import harness_bindings as hb
+
     async def scenario(f):
         await f.begin()
         b = hb.Binding.model_validate({**f.b.model_dump(), field: value})
@@ -246,6 +273,10 @@ def test_owner_conflict_and_stale_fencing(run, field, value):
 
 
 def test_root_and_chat_owner_isolation(run):
+    from swarmdeck.core.models.core import Task
+    from swarmdeck.core.models.royal import ChatSession
+    from swarmdeck.services import harness_bindings as hb
+
     async def scenario(f):
         # Child.created_by is deliberately not the owner; correct root ownership works.
         await f.begin()
@@ -261,6 +292,8 @@ def test_root_and_chat_owner_isolation(run):
 
 @pytest.mark.parametrize("exited,inventory", [(False, set()), (True, None), (True, {"orphan"})])
 def test_ack_requires_physical_exit_and_known_empty_inventory(run, exited, inventory):
+    from swarmdeck.services import harness_bindings as hb
+
     async def scenario(f):
         r, _ = await f.begin()
         with pytest.raises(hb.BindingError):
@@ -270,6 +303,9 @@ def test_ack_requires_physical_exit_and_known_empty_inventory(run, exited, inven
 
 
 def test_ack_after_logical_cancel_no_false_status_and_duplicate(run):
+    from swarmdeck.core.models.core import AgentRun, Task
+    from swarmdeck.services import harness_bindings as hb
+
     async def scenario(f):
         r, _ = await f.begin()
         await f.mutate(Task, UUID(int=3), state="cancelled", active_run_id=None)
@@ -288,6 +324,8 @@ def test_ack_after_logical_cancel_no_false_status_and_duplicate(run):
 
 
 def test_missing_receipt_or_expired_binding_never_claims(run):
+    from swarmdeck.services import harness_bindings as hb
+
     async def scenario(f):
         with pytest.raises(hb.BindingError):
             await f.call(hb.recover)
@@ -300,6 +338,9 @@ def test_missing_receipt_or_expired_binding_never_claims(run):
 
 @pytest.mark.parametrize("orphan", [False, True])
 def test_old_unknown_blocks_new_attempt(run, orphan):
+    from swarmdeck.core.models.core import AgentRun, Task
+    from swarmdeck.services import harness_bindings as hb
+
     async def scenario(f):
         await f.begin()
         if orphan:
@@ -320,6 +361,11 @@ def test_old_unknown_blocks_new_attempt(run, orphan):
 
 
 def test_driver_runtime_session_and_restart_no_reexecution(run, tmp_path):
+    from swarmdeck.wire.c02_commands import CreateTaskPayload
+
+    from harness.offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker
+    from harness.persistent_worker import PersistentOfflineWorker
+
     async def scenario(f):
         profile = ServerProfile(uid(1), uid(2), "example.invalid", "worker", str(tmp_path / "server"),
                                 "SHA256:" + "A" * 43, "unresolved-test-key")
@@ -341,6 +387,11 @@ def test_driver_runtime_session_and_restart_no_reexecution(run, tmp_path):
 
 
 def test_driver_unknown_after_crash_does_not_repeat(run, tmp_path):
+    from swarmdeck.wire.c02_commands import CreateTaskPayload
+
+    from harness.offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker
+    from harness.persistent_worker import PersistentOfflineWorker
+
     async def scenario(f):
         r, _ = await f.begin()  # crash after commit, before/during unknown runtime effects
         profile = ServerProfile(uid(1), uid(2), "example.invalid", "worker", str(tmp_path / "server"),
@@ -356,6 +407,8 @@ def test_driver_unknown_after_crash_does_not_repeat(run, tmp_path):
 
 
 def test_claim_transaction_rollback_leaves_no_execution_receipt(run):
+    from swarmdeck.services import harness_bindings as hb
+
     async def scenario(f):
         await f.call(hb.bind, run_token="synthetic-token")
         with pytest.raises(RuntimeError):

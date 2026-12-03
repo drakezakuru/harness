@@ -56,7 +56,7 @@ key_file = "/etc/swarmdeck/secrets/harness-notify.env"
 
 
 def test_contract_has_no_shell_and_no_threshold_in_config():
-    contract = (Path(__file__).parents[1] / "docs" / "КОНТРАКТ-ПОВЕДЕНИЯ.md").read_text(encoding="utf-8")
+    contract = (Path(__file__).resolve().parents[2] / "docs" / "harness" / "КОНТРАКТ-ПОВЕДЕНИЯ.md").read_text(encoding="utf-8")
     table = contract.split("## 3. Действия")[1].split("## 4.")[0]
     assert "| `shell`" not in table
     cfg_block = contract.split("## 10. Конфигурация")[1].split("## 11.")[0]
@@ -74,38 +74,38 @@ def test_strict_config(data):
 def test_exit_codes(tmp_path):
     cfg = write_cfg(tmp_path)
     deps, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())
-    assert main(["run", "--task", "t", "--config", cfg], deps) == 0
+    assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 0
     deps, _ = make_deps(FakeModel([act("finish", summary="частично", partial=True)]), FakeBridge())
-    assert main(["run", "--task", "t", "--config", cfg], deps) == 1
+    assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 1
     deps, _ = make_deps(FakeModel(["мусор"] * 5), FakeBridge(), RecordingNotifier())
-    assert main(["run", "--task", "t", "--config", cfg], deps) == 1
+    assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 1
 
 
 def test_unavailable_model_exits_2_and_task_not_started(tmp_path, capsys):
     model = FakeModel([], available=False)
     deps, _ = make_deps(model, FakeBridge())
-    assert main(["run", "--task", "t", "--config", write_cfg(tmp_path)], deps) == 2
+    assert main(["run", "--mode", "ultra", "--task", "t", "--config", write_cfg(tmp_path)], deps) == 2
     assert model.calls == [] and "недоступна" in capsys.readouterr().err
     assert not (tmp_path / "sessions").exists()
 
 
 def test_bad_config_and_missing_session_exit_2(tmp_path):
     deps, _ = make_deps(FakeModel([]), FakeBridge())
-    assert main(["run", "--task", "t", "--config", str(tmp_path / "нет.toml")], deps) == 2
-    assert main(["run", "--task", "t", "--config", write_cfg(tmp_path, "[limits]\nshell = 1\n")], deps) == 2
-    assert main(["run", "--resume", "no-such", "--config", write_cfg(tmp_path)], deps) == 2
+    assert main(["run", "--mode", "ultra", "--task", "t", "--config", str(tmp_path / "нет.toml")], deps) == 2
+    assert main(["run", "--mode", "ultra", "--task", "t", "--config", write_cfg(tmp_path, "[limits]\nshell = 1\n")], deps) == 2
+    assert main(["run", "--mode", "ultra", "--resume", "no-such", "--config", write_cfg(tmp_path)], deps) == 2
 
 
 def test_resume_via_cli(tmp_path, capsys):
     cfg = write_cfg(tmp_path)
     from harness.model import ModelError
     deps, _ = make_deps(FakeModel([act("wait_children"), ModelError("обрыв")]), FakeBridge(), RecordingNotifier())
-    assert main(["run", "--task", "t", "--config", cfg], deps) == 1
+    assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 1
     sid = next((tmp_path / "sessions").iterdir()).name
     deps2, _ = make_deps(FakeModel([act("finish", summary="дошли")]), FakeBridge())
-    assert main(["run", "--resume", sid, "--config", cfg], deps2) == 0
+    assert main(["run", "--mode", "ultra", "--resume", sid, "--config", cfg], deps2) == 0
     assert "дошли" in capsys.readouterr().out
-    assert main(["run", "--resume", sid, "--config", cfg], deps2) == 2     # завершена штатно
+    assert main(["run", "--mode", "ultra", "--resume", sid, "--config", cfg], deps2) == 2     # завершена штатно
 
 
 def test_task_and_resume_are_mutually_exclusive(tmp_path):

@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import App from "../../src/renderer/App";
+import App from "../../src/renderer/LegacyWorkspace";
 import { sanitizeCardHtml } from "../../src/renderer/components/InteractiveReplyCard";
 import type { BridgeEvent, InvokeResult, RpcRequest, RpcResponse } from "../../src/shared/ipc";
 
 afterEach(cleanup);
 
 function invoked(frames: InvokeResult["frames"] = []): InvokeResult {
-  return { ok: true, op: "x", exitCode: 0, frames, text: "", stderrTail: "" };
+  return { ok: true, op: "x", exitCode: 0, frames, text: "" };
 }
 
 function makeDesktop() {
@@ -19,7 +19,7 @@ function makeDesktop() {
     rpc: vi.fn(async (request: RpcRequest): Promise<RpcResponse> => {
       calls.push(request);
       if (request.type === "app.info") {
-        return { ok: true, data: { version: "0.1.0", platform: "test", profile: "configured", cli: "harness", operations: [] } };
+        return { ok: true, data: { version: "0.1.0", platform: "test", profile: "configured", operations: [] } };
       }
       if (request.type === "folder.list") {
         return { ok: true, data: [{ id: "00000000-0000-4000-8000-0000000000f1", name: "Проект" }] };
@@ -75,7 +75,7 @@ describe("Desktop UI/UX (Wave 3.1)", () => {
       frame: { type: "swarm.view", running_summary: "worker-1 active on #5", agent: "narrator" },
     });
     expect(screen.getByLabelText("статус роя").textContent).toContain("worker-1 active on #5");
-    expect(screen.getByLabelText("режим разрешений").textContent).toContain("smart");
+    expect(screen.getByLabelText("режим разрешений").textContent).toContain("спрашивать");
 
     desktop.emit({
       kind: "frame",

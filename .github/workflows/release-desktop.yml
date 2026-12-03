@@ -1,18 +1,12 @@
-name: Release Desktop (AppImage x64 / arm64)
+name: Build signed Sqwidix Linux installers
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ['v*']
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Release tag / version label"
-        required: false
-        default: "0.1.0"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-linux:
@@ -23,87 +17,142 @@ jobs:
           - arch: x64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            appimage_arch: amd64
           - arch: arm64
             os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-            appimage_arch: aarch64
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Tauri Linux system dependencies
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.14.4'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+        with:
+          package_json_file: harness-app/package.json
+      - name: Install Linux dependencies and pinned Rust
+        env:
+          RUST_TARGET: ${{ matrix.target }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf \
-            squashfs-tools \
-            libfuse2
-
-      - name: Setup Node.js & pnpm
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-
-      - name: Install pnpm
-        run: npm install -g pnpm@10.34.9
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: harness-app/src-tauri
-
-      - name: Install frontend dependencies & build renderer
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf squashfs-tools libfuse2
+          rustup toolchain install 1.93.1 --profile minimal --target "$RUST_TARGET"
+      - name: Stage verified engine
+        run: python3 -I scripts/freeze-engine.py
+      - name: Build locked desktop packages
         working-directory: harness-app
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          SQWIDIX_ARCH: ${{ matrix.arch }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
-          pnpm install --frozen-lockfile || pnpm install
+          umask 022
+          pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm test
           pnpm build
-
-      - name: Build Tauri AppImage & deb
-        working-directory: harness-app
+          pnpm exec tauri build --config src-tauri/tauri.bundle.conf.json --target "$RUST_TARGET" --bundles appimage,deb -- --locked
+          pnpm exec electron-builder --config ./packaging/electron-builder.json --linux deb "--$SQWIDIX_ARCH" --publish never
+      - name: Check and name the installers
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          SQWIDIX_ARCH: ${{ matrix.arch }}
         run: |
-          npx --yes @tauri-apps/cli@2 build --target ${{ matrix.target }} --bundles appimage,deb
-
-      - name: Normalize release artifact names
-        shell: bash
-        run: |
-          mkdir -p dist-release
-          BUNDLE_DIR="harness-app/src-tauri/target/${{ matrix.target }}/release/bundle"
-          VER="${GITHUB_REF_NAME#v}"
-          if [ -z "$VER" ] || [ "$VER" = "main" ]; then VER="${{ inputs.version || '0.1.0' }}"; fi
-          for f in "$BUNDLE_DIR"/appimage/*.AppImage; do
-            cp "$f" "dist-release/Harness-Desktop-${VER}-linux-${{ matrix.arch }}.AppImage"
-          done
-          for f in "$BUNDLE_DIR"/deb/*.deb; do
-            cp "$f" "dist-release/Harness-Desktop-${VER}-linux-${{ matrix.arch }}.deb"
-          done
-          ls -lh dist-release/
-
-      - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+          version=$(node -p 'require("./harness-app/package.json").version')
+          if [[ "$GITHUB_REF_TYPE" = tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          bundle="harness-app/src-tauri/target/$RUST_TARGET/release/bundle"
+          mkdir dist-release
+          shopt -s nullglob
+          debs=("$bundle"/deb/*.deb)
+          electron=(harness-app/dist/installers/Sqwidix-Electron-*.deb)
+          test "${#debs[@]}:${#electron[@]}" = 1:1
+          name="Sqwidix-$version-linux-$SQWIDIX_ARCH"
+          cp "${debs[0]}" "dist-release/$name.deb"
+          cp "${electron[0]}" "dist-release/Sqwidix-Electron-$version-linux-$SQWIDIX_ARCH.deb"
+          bash harness-app/packaging/repack-appimage.sh "$PWD/${debs[0]}" \
+            "$PWD/$bundle/appimage/tools/linuxdeploy-plugin-appimage.AppImage" "$PWD/dist-release/$name.AppImage"
+          install -m 0755 harness-app/packaging/run-appimage.sh "dist-release/$name-run.sh"
+          sh -n "dist-release/$name-run.sh"
+          dpkg-deb --extract "dist-release/$name.deb" "$RUNNER_TEMP/sqwidix-deb"
+          dpkg-deb --extract "dist-release/Sqwidix-Electron-$version-linux-$SQWIDIX_ARCH.deb" "$RUNNER_TEMP/sqwidix-electron-deb"
+          test -r "$RUNNER_TEMP/sqwidix-electron-deb/opt/Sqwidix Electron/resources/app.asar"
+          verify_engine() {
+            local root=$1 engine module site
+            engine=$(find "$root" -path '*/sqwidix-engine/sqwidix' -type f)
+            test -x "$engine"
+            site="$(dirname "$engine")/python/lib/python3.14/site-packages/harness"
+            for module in sidecar.py snapshot.py write_journal.py rewind.py mcp.py; do
+              cmp "$site/$module" "harness/src/harness/$module"
+            done
+            env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$engine" --help
+          }
+          verify_engine "$RUNNER_TEMP/sqwidix-deb"
+          verify_engine "$RUNNER_TEMP/sqwidix-electron-deb"
+          mkdir "$RUNNER_TEMP/sqwidix-image"
+          image="$PWD/dist-release/$name.AppImage"
+          (cd "$RUNNER_TEMP/sqwidix-image"; "$image" --appimage-extract >/dev/null)
+          test -z "$(find "$RUNNER_TEMP/sqwidix-image/squashfs-root" -name 'libwebkit*' -print -quit)"
+          test -z "$(find "$RUNNER_TEMP/sqwidix-image/squashfs-root" -type f -perm /6000 -print -quit)"
+          verify_engine "$RUNNER_TEMP/sqwidix-image/squashfs-root"
+      - uses: anchore/sbom-action@da167eac915b4e86f08b264dbdbc867b61be6f0c # v0.20.5
         with:
-          name: harness-desktop-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sqwidix-electron-deb
+          format: spdx-json
+          output-file: dist-release/Sqwidix-Electron-${{ matrix.arch }}-deb.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: anchore/sbom-action@da167eac915b4e86f08b264dbdbc867b61be6f0c # v0.20.5
+        with:
+          path: ${{ runner.temp }}/sqwidix-deb
+          format: spdx-json
+          output-file: dist-release/Sqwidix-${{ matrix.arch }}-deb.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: anchore/sbom-action@da167eac915b4e86f08b264dbdbc867b61be6f0c # v0.20.5
+        with:
+          path: ${{ runner.temp }}/sqwidix-image/squashfs-root
+          format: spdx-json
+          output-file: dist-release/Sqwidix-${{ matrix.arch }}-appimage.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sqwidix-unsigned-${{ matrix.arch }}
           path: dist-release/*
+          if-no-files-found: error
 
-      - name: Attach to GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  sign:
+    needs: build-linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          files: dist-release/*
+          path: dist-release
+          pattern: sqwidix-unsigned-*
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@d7543c93d881b35a8faa02e8e3605f69b7a1ce62 # v3.10.0
+        with:
+          cosign-release: v2.6.1
+      - name: Sign and independently verify release checksums
+        working-directory: dist-release
+        env:
+          WORKFLOW_ID: https://github.com/${{ github.workflow_ref }}
+        run: |
+          find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 14
+          sha256sum --check SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$WORKFLOW_ID" --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Sqwidix-signed-linux-installers
+          path: dist-release/*
+          if-no-files-found: error

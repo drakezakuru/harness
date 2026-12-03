@@ -9,7 +9,7 @@ const frame = catalogFixture as unknown as CatalogFrame;
 const catalog = new Catalog(frame);
 
 function result(frames: InvokeResult["frames"] = []): InvokeResult {
-  return { ok: true, op: "x", exitCode: 0, frames, text: "", stderrTail: "" };
+  return { ok: true, op: "x", exitCode: 0, frames, text: "" };
 }
 
 function fake(handler: (request: RpcRequest) => unknown) {

@@ -23,7 +23,7 @@ def test_u1_u8_run_model_error_and_offline_simulated(cfg, capsys):
             raise ModelError("upstream 503")
 
     deps, _ = make_deps(_BrokenModel([]), FakeBridge())
-    rc = cli_main(["run", "--offline", "--json", "--workdir", str(cfg.workspace.root), "test goal"], deps=deps)
+    rc = cli_main(["run", "--offline", "--mode", "ultra", "--json", "--workdir", str(cfg.workspace.root), "test goal"], deps=deps)
     out = capsys.readouterr().out
     assert rc == 1
     events = [json.loads(ln) for ln in out.splitlines() if ln.strip()]

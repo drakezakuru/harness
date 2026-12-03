@@ -70,7 +70,9 @@ class Assignment:
         except ValidationError:
             raise WorkerError("invalid WIRE task") from None
         # This fake runner does not implement backend role/capability mapping.
-        if self.task.role not in {"coder", "researcher"} or self.task.input_artifact_ids or self.task.template_id:
+        from harness.subagent_registry import SubagentRegistry
+
+        if self.task.role not in SubagentRegistry.server_roles() or self.task.input_artifact_ids or self.task.template_id:
             raise WorkerError("unsupported offline task scope")
 
     def signature(self) -> str:
@@ -254,7 +256,7 @@ class FakeRuntime:
 
         self.calls += 1
         self.configs.append(cfg)
-        return run_task(cfg, Deps(model=Model(), out=lambda _: None), a.task.goal, a.session_id)
+        return run_task(cfg, Deps(model=Model(), out=lambda _: None, approval_mode="careful"), a.task.goal, a.session_id)
 
 
 class OfflineWorker:

@@ -41,6 +41,7 @@ PASSWORD = "synthetic-owner-password"
 COOKIE = "synthetic-cookie"
 CSRF = "synthetic-csrf"
 REF = "rev-" + "a" * 32 + "-g1"
+RESULT_FILE_MODE = 0o644
 BLOB = b"synthetic-cli-host-key-blob"
 HOST_LINE = "203.0.113.10 ssh-ed25519 " + base64.b64encode(BLOB).decode()
 FP = "SHA256:" + base64.b64encode(hashlib.sha256(BLOB).digest()).decode().rstrip("=")
@@ -84,7 +85,7 @@ class FakeOwnerServer:
                                                       "chat_session_id": CHAT, "workspace_revision": REF}}
 
     def result_manifest(self):
-        entries = [make_entry(p, len(b), hashlib.sha256(b).hexdigest(), 0o644) for p, b in sorted(self.result_files.items())]
+        entries = [make_entry(p, len(b), hashlib.sha256(b).hexdigest(), RESULT_FILE_MODE) for p, b in sorted(self.result_files.items())]
         digest = digest_of_bytes(canonical_bytes(entries))
         return {"run_id": RUN, "task_id": ROOT, "server_id": NODE, "input_revision": REF, "input_digest": "b" * 64,
                 "result_digest": digest, "files_count": len(entries), "total_bytes": sum(e.size for e in entries),
@@ -245,8 +246,10 @@ def local_runner(server):
     def run(argv, **kw):
         dest = Path(argv[-1])
         for rel, data in server.result_files.items():
-            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
-            (dest / rel).write_bytes(data)
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            target.chmod(RESULT_FILE_MODE)
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     return run
@@ -670,7 +673,7 @@ def test_offline_run_json_emits_jsonl_and_offline_flag_is_required_with_a_server
     deps, _ = make_deps(FakeModel([act("write", path="a.txt", content="x"), act("finish", summary="локально готово")]), FakeBridge())
     out, err = io.StringIO(), io.StringIO()
     last = tmp_path / "last.md"
-    code = cli.main(["run", "--offline", "--json", "-o", str(last), "-", "--config", cfg], deps, stdin=Stdin("локальная цель"),
+    code = cli.main(["run", "--offline", "--mode", "ultra", "--json", "-o", str(last), "-", "--config", cfg], deps, stdin=Stdin("локальная цель"),
                     stdout=out, stderr=err)
     events = [json.loads(l) for l in out.getvalue().splitlines()]
     assert code == 0 and events[0]["type"] == "thread.started" and events[-1]["type"] == "turn.completed"

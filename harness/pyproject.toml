@@ -1,6 +1,6 @@
 [project]
-name = "harness"
-version = "0.1.0"
+name = "sqwidix"
+version = "0.0.4"
 description = "Агентское ядро, CLI и клиенты swarmdeck со встроенным JEV"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"
@@ -14,7 +14,8 @@ backend-test = ["pytest>=8", "aiosqlite>=0.20"]
 browser = ["playwright"]
 
 [project.scripts]
-harness = "harness.cli:main"
+sqwidix = "sqwidix.cli:main"
+harness = "sqwidix.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -23,11 +24,15 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# The targeted Rust supervisor prototype is built from source at runtime; ship it with the wheel.
+# Runtime rules and the targeted Rust supervisor source also ship outside a checkout.
 [tool.setuptools.package-data]
-harness = ["rust_supervisor.rs"]
+harness = ["rust_supervisor.rs", "secret_paths.json", "redaction-rules.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Offline workers reuse shared backend WIRE/services and checkout-local dontdo guards.
 pythonpath = ["src", "../backend", ".."]
+markers = [
+    "live_eval: live LLM benchmark (excluded by default offline runs)",
+    "server_deps: tests requiring optional backend dependencies (FastAPI, Pydantic, or SQLAlchemy)",
+]

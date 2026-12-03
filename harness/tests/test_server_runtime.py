@@ -71,7 +71,7 @@ def test_run_writes_file_and_finishes_input_snapshot_untouched(tmp_path):
     chat = Script([act("write", path="new/b.txt", content="привет"), act("write", path="a.txt", content="changed"),
                    act("finish", summary="готово", limitations="нет")])
     report = run_server_task(goal="сделай", role="coder", workdir=work, session_dir=tmp_path / "sessions",
-                             session_id="run-1", chat=chat)
+                             session_id="run-1", chat=chat, allow_write=True, confirm=lambda *_: True)
     assert isinstance(report, ServerRunReport)
     assert (report.stop_reason, report.partial, report.summary, report.steps) == ("finish", False, "готово", 3)
     assert (report.model_calls, report.unknown_usage_calls, report.session, report.limitations) == (3, 0, "run-1", "нет")
@@ -118,10 +118,20 @@ def test_should_stop_midway_prevents_further_model_calls(tmp_path):
     chat = Script([act("write", path="a.txt", content="1"), act("write", path="b.txt", content="2"),
                    act("finish", summary="ok")])
     report = run_server_task(goal="g", role="coder", workdir=work, session_dir=sessions, session_id="r", chat=chat,
-                             should_stop=lambda: chat.calls >= 1)
+                             should_stop=lambda: chat.calls >= 1, allow_write=True, confirm=lambda *_: True)
     assert (report.stop_reason, report.partial) == ("stopped", True)
     assert chat.calls == 1 and report.model_calls == 1
-    assert (work / "a.txt").exists() and not (work / "b.txt").exists()
+    assert not (work / "a.txt").exists() and not (work / "b.txt").exists()
+
+
+def test_should_stop_after_committed_write_prevents_second_model_call(tmp_path):
+    work, sessions = dirs(tmp_path)
+    first = work / "a.txt"
+    chat = Script([act("write", path="a.txt", content="1"), act("write", path="b.txt", content="2")])
+    report = run_server_task(goal="g", role="coder", workdir=work, session_dir=sessions, session_id="r", chat=chat,
+                             should_stop=first.exists, allow_write=True, confirm=lambda *_: True)
+    assert (report.stop_reason, report.partial, report.model_calls) == ("stopped", True, 1)
+    assert first.read_text() == "1" and not (work / "b.txt").exists()
 
 
 def test_failing_should_stop_hook_stops_fail_closed(tmp_path):
@@ -140,7 +150,7 @@ def test_max_steps_soft_limit_gives_partial_without_money_limits(tmp_path):
     work, sessions = dirs(tmp_path)
     chat = Script([act("write", path="a.txt", content="1"), act("finish", summary="частично", partial=True)])
     report = run_server_task(goal="g", role="coder", workdir=work, session_dir=sessions, session_id="r", chat=chat,
-                             max_steps=1)
+                             max_steps=1, allow_write=True, confirm=lambda *_: True)
     assert (report.stop_reason, report.partial) == ("steps", True)
 
 
@@ -209,12 +219,12 @@ def test_runtime_checkpoint_io_is_separate_from_tools_on_resume(tmp_path):
     checkpoint_path = sessions / "r" / "checkpoint.json"
     first = Script([act("write", path="normal.txt", content="first")])
     stopped = run_server_task(goal="g", role="coder", workdir=work, session_dir=sessions,
-                              session_id="r", chat=first, should_stop=lambda: first.calls >= 1)
+                              session_id="r", chat=first, should_stop=lambda: first.calls >= 1, allow_write=True, confirm=lambda *_: True)
     assert stopped.stop_reason == "stopped" and checkpoint_path.exists()
     script = Script([act("write", path=str(checkpoint_path), content="model overwrite"),
                      act("write", path="normal.txt", content="resumed"), act("finish", summary="ok")])
     report = run_server_task(goal="g", role="coder", workdir=work, session_dir=sessions,
-                             session_id="r", chat=script, resume=True)
+                             session_id="r", chat=script, resume=True, allow_write=True, confirm=lambda *_: True)
     assert report.stop_reason == "finish"
     assert (work / "normal.txt").read_text() == "resumed"
     assert json.loads(checkpoint_path.read_text())["finished"] is True

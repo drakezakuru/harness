@@ -51,3 +51,21 @@ def test_no_unattributed_third_party_header_in_sources():
     suspicious = ("copyright (c)", "spdx-license", "adapted from", "licensed under the apache")
     for path in (ROOT / "src" / "harness").rglob("*.py"):
         assert not any(marker in path.read_text(encoding="utf-8").lower() for marker in suspicious), path
+
+
+def test_repo_agpl_and_third_party_notices_present():
+    repo = ROOT.parent
+    app_lic = (repo / "harness-app" / "LICENSE").read_text(encoding="utf-8")
+    backend_lic = (repo / "backend" / "LICENSE").read_text(encoding="utf-8")
+    app_notice = (repo / "harness-app" / "NOTICE").read_text(encoding="utf-8")
+    notices = (repo / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    cargo = tomllib.loads((repo / "harness-app" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8"))
+
+    assert "AGPL-3.0-or-later" in app_lic
+    assert "AGPL-3.0-or-later" in backend_lic
+    assert cargo["package"]["license"] == "AGPL-3.0-or-later"
+    assert "AGPL-3.0-or-later" in app_notice
+    assert "roles/local/" in app_notice
+    assert "roles/local/" in notices
+    assert "quarantined" in notices.lower()
+    assert "no hoplite" in notices.lower()

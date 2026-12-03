@@ -99,7 +99,8 @@ class WebConfig:
 @dataclass(frozen=True)
 class OwnerConfig:
     """Выбор серверного API владельца. Пароль/cookie/CSRF здесь не хранятся: пароль — только из окружения
-    (`HARNESS_OWNER_PASSWORD`) или из файла `password_file` с правами 600 (ключ `OWNER_PASSWORD=`)."""
+    (`SQWIDIX_OWNER_PASSWORD`, прежнее `HARNESS_OWNER_PASSWORD`) или из файла `password_file`
+    с правами 600 (ключ `OWNER_PASSWORD=`)."""
 
     api_base: str
     password_file: str | None = None
@@ -120,6 +121,13 @@ class MemoryConfig:
 
 
 @dataclass(frozen=True)
+class VerificationConfig:
+    """Trusted host-configured checks. Never populated from a workspace or a cycle command."""
+
+    allowlist: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     jev: JevConfig = field(default_factory=JevConfig)
@@ -135,6 +143,7 @@ class Config:
     server: ServerProfile | None = None
     owner: OwnerConfig | None = None
     memory: MemoryConfig = field(default_factory=MemoryConfig)
+    verification: VerificationConfig = field(default_factory=VerificationConfig)
     fallback_model: ModelConfig | None = None
     mini_model: ModelConfig | None = None
 
@@ -195,7 +204,7 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
 
 
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -302,8 +311,20 @@ def parse(data: dict[str, Any]) -> Config:
     if not isfinite(interval * 3600):
         raise ConfigError("[memory].review_interval_hours: нужен конечный интервал")
 
+    trusted_checks = _section(data, "verification", {"allowlist"}).get("allowlist", {})
+    if not isinstance(trusted_checks, dict) or len(trusted_checks) > 20:
+        raise ConfigError("[verification].allowlist: expected at most 20 named checks")
+    allowlist: dict[str, tuple[str, ...]] = {}
+    for check_id, argv in trusted_checks.items():
+        if (not isinstance(check_id, str) or not check_id or len(check_id) > 64 or not check_id.isascii()
+                or not all(ch.isalnum() or ch in "-_" for ch in check_id)
+                or not isinstance(argv, list) or not 1 <= len(argv) <= 32
+                or not all(isinstance(a, str) and 0 < len(a) <= 1024 and "\x00" not in a for a in argv)):
+            raise ConfigError("[verification].allowlist: invalid check ID or argument vector")
+        allowlist[check_id] = tuple(argv)
+
     return Config(
-        memory=memory,
+        memory=memory, verification=VerificationConfig(allowlist),
         server=server, owner=owner,
         model=model, fallback_model=_optional_model_route(m, "fallback"), mini_model=_optional_model_route(m, "mini"),
         jev=jev, limits=limits, workspace=WorkspaceConfig(**{k: w[k] for k in w}),
@@ -325,7 +346,7 @@ def load(path: str | os.PathLike[str] | None) -> Config:
     return parse(data)
 
 
-def read_secret_file(path: str | os.PathLike[str]) -> dict[str, str]:
+def read_secret_file(path: str | os.PathLike[str], *, required_key: str | None = None) -> dict[str, str]:
     """Прочитать файл `KEY=VALUE` с правами 600 (группа и остальные — ничего). Значения не логируются."""
     p = Path(path)
     try:
@@ -337,8 +358,17 @@ def read_secret_file(path: str | os.PathLike[str]) -> dict[str, str]:
     out: dict[str, str] = {}
     for line in p.read_text(encoding="utf-8").splitlines():
         line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            if required_key is not None:
+                raise ConfigError(f"файл модели должен содержать {required_key}=VALUE")
             continue
         key, _, value = line.partition("=")
-        out[key.strip()] = value.strip().strip("\"'")
+        key = key.strip()
+        if required_key is not None and key == required_key and key in out:
+            raise ConfigError(f"повтор ключа {required_key} в файле модели")
+        out[key] = value.strip().strip("\"'")
+    if required_key is not None and not out.get(required_key):
+        raise ConfigError(f"файл модели должен содержать {required_key}=VALUE")
     return out

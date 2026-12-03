@@ -140,7 +140,8 @@ class BreakageReporter:
     ``publish(text) -> bool`` — ``Notifier.send`` (таймаут внутри), ``False``
     считается сбоем доставки и влечёт повтор. ``journal(record)`` — запись в
     ``session.jsonl``. Оба получателя не бросают исключения наружу: сбой
-    фиксируется в счётчике ``delivery_failures`` и в самой записи журнала.
+    настроенного получателя фиксируется в счётчике ``delivery_failures``.
+    Без publisher запись о поломке остаётся в журнале с ``delivered=False``.
     """
 
     def __init__(self, publish: Callable[[str], bool] | None, journal: Callable[[Mapping[str, Any]], None] | None,
@@ -181,7 +182,7 @@ class BreakageReporter:
         self._write(report, record)
         with self._lock:
             self.last, self.emitted = report, self.emitted + 1
-            if not delivered:
+            if self._publish is not None and not delivered:
                 self.delivery_failures += 1
         return True
 

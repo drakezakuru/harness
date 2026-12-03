@@ -64,7 +64,8 @@ def test_heartbeat_at_interval_has_what_why_step_and_record():
     assert "шаг 12" in pulse.text and "10 мин в задаче" in pulse.text
     assert "что делаю: read" in pulse.text and "зачем: цель: сверить настройки" in pulse.text
     assert pulse.record() == {"kind": "progress_heartbeat", "agent": "root", "step": 12,
-                              "elapsed_s": 610.5, "what": 'read "a.txt"', "why": "цель: сверить настройки"}
+                              "elapsed_s": 610.5, "what": 'read "a.txt"', "why": "цель: сверить настройки",
+                              "usd": None, "phase": "", "model": "", "attempt": 1, "delivered": None}
     assert beat.last is pulse
 
 

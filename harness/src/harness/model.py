@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import Any, Protocol
 
 from harness.config import ModelConfig, read_secret_file
 
@@ -59,8 +60,19 @@ class HttpModel:
         self._cfg = cfg
         self._key = ""
         if cfg.key_file:
-            secrets = read_secret_file(cfg.key_file)
-            self._key = secrets.get("HARNESS_API_KEY") or next(iter(secrets.values()), "")
+            self._key = read_secret_file(cfg.key_file, required_key="HARNESS_API_KEY")["HARNESS_API_KEY"]
+
+    @staticmethod
+    def _open(req: urllib.request.Request, timeout: float):
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+                return None
+
+        # Keep the existing transport seam for unit tests, never follow redirects in production.
+        urlopen = urllib.request.urlopen
+        if getattr(urlopen, "__module__", "") != "urllib.request":
+            return urlopen(req, timeout=timeout)
+        return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
 
     def _request(self, path: str, body: dict | None = None) -> urllib.request.Request:
         headers = {"Content-Type": "application/json"}
@@ -79,7 +91,7 @@ class HttpModel:
     def _complete(self, messages: list[dict[str, str]], timeout: float, *, budget_limited: bool) -> ModelReply:
         req = self._request("/chat/completions", {"model": self._cfg.model, "messages": messages})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._open(req, timeout) as resp:
                 data = json.load(resp)
             usage = data.get("usage") or {}
             if not isinstance(usage, dict):
@@ -110,13 +122,11 @@ class HttpModel:
 
     def check(self) -> bool:
         try:
-            with urllib.request.urlopen(self._request("/models"), timeout=min(self._cfg.timeout, 10)):
+            with self._open(self._request("/models"), min(self._cfg.timeout, 10)):
                 return True
         except urllib.error.HTTPError as exc:
             exc.close()
-            # 5xx и 429 — сервер ответил, но не может обслужить запрос: модель недоступна.
-            # Остальные HTTP-ошибки означают, что конечная точка жива (например, 401/404).
-            return exc.code < 500 and exc.code != 429
+            return False
         except (urllib.error.URLError, OSError):
             return False
 
@@ -215,3 +225,177 @@ class FallbackModel:
                     self._pause(min(self._retry_delay_s, wait_end - now))
         return replace(reply, usage_known=reply.usage_known and not usage_uncertain,
                        model_cost_usd=cost_usd(self._routes[active][1], reply), used_fallback=active == 1)
+
+
+def is_usage_tracked(cfg: ModelConfig, reply: ModelReply) -> bool:
+    """`0.0` price or `usage_known=False` means Not tracked, NEVER free (`LIF-08`)."""
+    if not reply.usage_known:
+        return False
+    return bool(cfg.input_usd_per_mtok > 0.0 or cfg.output_usd_per_mtok > 0.0)
+
+
+class CircuitBreaker:
+    """Per-sidecar circuit breaker opening after consecutive provider failures."""
+
+    def __init__(
+        self,
+        *,
+        failure_threshold: int = 3,
+        cooldown_s: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.failure_threshold = max(1, int(failure_threshold))
+        self.cooldown_s = max(0.0, float(cooldown_s))
+        self._clock = clock
+        self._failures = 0
+        self._opened_at: float | None = None
+
+    @property
+    def is_open(self) -> bool:
+        if self._opened_at is None:
+            return False
+        if self._clock() - self._opened_at >= self.cooldown_s:
+            # Cooldown expired -> allow half-open probe
+            return False
+        return True
+
+    def record_success(self) -> None:
+        self._failures = 0
+        self._opened_at = None
+
+    def record_failure(self) -> None:
+        self._failures += 1
+        if self._failures >= self.failure_threshold:
+            self._opened_at = self._clock()
+
+
+@dataclass(frozen=True)
+class FallbackRoute:
+    model: Model
+    config: ModelConfig
+    name: str
+    owner_approved: bool = True
+
+
+class ResilientModel:
+    """Provider wrapper with exponential backoff + full jitter, circuit breaker & non-sticky fallback (`LIF-08`)."""
+
+    def __init__(
+        self,
+        primary: Model,
+        primary_cfg: ModelConfig,
+        *,
+        fallbacks: Sequence[FallbackRoute] = (),
+        max_retries: int = 3,
+        base_delay_s: float = 0.25,
+        sleep: Callable[[float], None] = time.sleep,
+        rand: Callable[[], float] = random.random,
+        circuit_breaker: CircuitBreaker | None = None,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        cancelled: Callable[[], bool] | None = None,
+        require_known_usage: bool = False,
+    ) -> None:
+        self.primary = primary
+        self.primary_cfg = primary_cfg
+        self.fallbacks = list(fallbacks)
+        self.max_retries = max(0, int(max_retries))
+        self.base_delay_s = max(0.0, float(base_delay_s))
+        self._sleep = sleep
+        self._rand = rand
+        self.circuit_breaker = circuit_breaker or CircuitBreaker()
+        self._on_event = on_event
+        self._clock = clock
+        self._cancelled = cancelled
+        self._require_known_usage = require_known_usage
+        self.models_used: list[str] = []
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        if self._on_event is not None:
+            self._on_event(event)
+
+    def _note_model(self, model_name: str) -> None:
+        if model_name and model_name not in self.models_used:
+            self.models_used.append(model_name)
+
+    def check(self) -> bool:
+        return self.primary.check()
+
+    def complete(self, messages: list[dict[str, str]]) -> ModelReply:
+        return self._complete(messages, deadline=None)
+
+    def complete_with_timeout(self, messages: list[dict[str, str]], remaining: float) -> ModelReply:
+        return self._complete(messages, deadline=self._clock() + remaining)
+
+    def _complete(self, messages: list[dict[str, str]], *, deadline: float | None) -> ModelReply:
+        def left() -> float | None:
+            if self._cancelled is not None and self._cancelled():
+                raise ModelError("model call cancelled")
+            if deadline is None:
+                return None
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise ModelDeadline("model deadline reached")
+            return remaining
+
+        def request(model: Model) -> ModelReply:
+            rem = left()
+            bounded = getattr(model, "complete_with_timeout", None)
+            return bounded(messages, rem) if rem is not None and bounded is not None else model.complete(messages)
+
+        usage_uncertain = False
+        last_exc: ModelUnavailable | None = None
+
+        def settle(reply: ModelReply, cfg: ModelConfig, name: str, *, fallback: bool) -> ModelReply:
+            self._note_model(name)
+            reply = replace(reply, usage_known=reply.usage_known and not usage_uncertain)
+            tracked = is_usage_tracked(cfg, reply)
+            computed_cost = cost_usd(cfg, reply) if tracked else None
+            self._emit({"event": "usage", "tokens_in": reply.input_tokens, "tokens_out": reply.output_tokens,
+                        "usd": computed_cost, "tracked": tracked})
+            return replace(reply, model_cost_usd=computed_cost, used_fallback=fallback)
+
+        left()
+        circuit_open = self.circuit_breaker.is_open
+        if not circuit_open:
+            for attempt in range(self.max_retries + 1):
+                try:
+                    reply = request(self.primary)
+                except ModelUnavailable as exc:
+                    last_exc = exc
+                    usage_uncertain |= exc.usage_uncertain
+                    self.circuit_breaker.record_failure()
+                    if usage_uncertain and self._require_known_usage:
+                        raise
+                    if attempt == self.max_retries or self.circuit_breaker.is_open:
+                        break
+                    delay = self._rand() * (self.base_delay_s * (2 ** attempt))
+                    rem = left()
+                    if rem is not None and delay >= rem:
+                        raise ModelDeadline("not enough time for provider retry") from None
+                    self._emit({"event": "provider.retry", "attempt": attempt + 1, "max_attempts": self.max_retries,
+                                "delay_ms": int(round(delay * 1000)), "reason": "unavailable",
+                                "provider": self.primary_cfg.base_url, "model": self.primary_cfg.model})
+                    if delay > 0:
+                        self._sleep(delay)
+                else:
+                    self.circuit_breaker.record_success()
+                    return settle(reply, self.primary_cfg, self.primary_cfg.model, fallback=False)
+
+        for route in self.fallbacks:
+            if not route.owner_approved:
+                continue
+            try:
+                reply = request(route.model)
+            except ModelUnavailable as exc:
+                usage_uncertain |= exc.usage_uncertain
+                last_exc = exc
+                if usage_uncertain and self._require_known_usage:
+                    raise
+                continue
+            self._emit({"event": "provider.fallback", "from_model": self.primary_cfg.model, "to_model": route.name,
+                        "reason": "circuit_open" if circuit_open else "primary_unavailable", "owner_approved": True})
+            return settle(reply, route.config, route.name, fallback=True)
+        if self.circuit_breaker.is_open:
+            raise ModelError("provider_circuit_open") from last_exc
+        raise ModelError(f"model_error: {last_exc or 'no usable provider'}") from last_exc

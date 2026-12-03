@@ -141,6 +141,8 @@ def published_input(tmp_path: Path, files: dict[str, str]):
 
 
 def make_worker(tmp_path: Path, queue: FakeQueue, chat=None, **kw) -> ServerWorker:
+    kw.setdefault("allow_write", True)
+    kw.setdefault("confirm", lambda *_: True)
     return ServerWorker(queue, owner_id=OWNER, server_id=SERVER, runs_root=tmp_path / "runs", chat=chat, **kw)
 
 

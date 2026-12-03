@@ -200,11 +200,43 @@ def _node_kind_boost(kind: str) -> float:
 
 
 def _iter_code_files(root: Path, max_files: int) -> list[Path]:
+    import stat
+    from harness.secret_paths import is_secret_read_denied, is_vcs_or_config_path
+
     files: list[Path] = []
-    for cur_root, dirs, names in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+    try:
+        root_dev = os.lstat(root).st_dev
+    except OSError:
+        return files
+    for cur_root, dirs, names in os.walk(root, followlinks=False):
+        cur_path = Path(cur_root)
+        kept_dirs: list[str] = []
+        for d in sorted(dirs):
+            if d in _SKIP_DIRS or d.startswith(".") or d == ".harness":
+                continue
+            dp = cur_path / d
+            try:
+                dst = os.lstat(dp)
+            except OSError:
+                continue
+            if stat.S_ISLNK(dst.st_mode) or dst.st_dev != root_dev:
+                continue
+            rel_d = dp.relative_to(root).as_posix()
+            if is_secret_read_denied(rel_d) or is_vcs_or_config_path(rel_d):
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
         for name in sorted(names):
-            p = Path(cur_root) / name
+            p = cur_path / name
+            try:
+                fst = os.lstat(p)
+            except OSError:
+                continue
+            if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode) or fst.st_dev != root_dev or fst.st_nlink != 1:
+                continue
+            rel = p.relative_to(root).as_posix()
+            if is_secret_read_denied(rel) or is_vcs_or_config_path(rel):
+                continue
             if p.suffix.lower() in _CODE_EXTS:
                 files.append(p)
                 if len(files) >= max_files:
@@ -234,14 +266,16 @@ def sniper_search(
     df: Counter[str] = Counter()
     total_len = 0
 
+    from harness.atomic_write import safe_open_read_bytes
+    from harness.safety import redact
+
     for file_path in candidates:
+        rel = file_path.relative_to(base).as_posix()
         try:
-            if file_path.stat().st_size > 512_000:
-                continue
-            text = file_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            raw, _, _ = safe_open_read_bytes(base, rel, max_bytes=512_000)
+            text = redact(raw.decode("utf-8", errors="replace"))
+        except Exception:
             continue
-        rel = str(file_path.relative_to(base))
         stem_tokens = split_identifier(file_path.stem)
         lines = text.splitlines()
         if not lines:
@@ -298,7 +332,7 @@ def sniper_search(
             if q_set & set(split_identifier(sym.name)):
                 sym_boost *= 2.0
         score = bm25 * coverage_boost * sym_boost * _file_path_penalty(rel)
-        snippet = win_text if len(win_text) <= 400 else line_text[:400]
+        snippet = redact(win_text if len(win_text) <= 400 else line_text[:400])
         hits.append(SearchHit(path=rel, line=line_no, score=round(score, 4), symbol=sym, snippet=snippet))
 
     hits.sort(key=lambda h: (-h.score, h.path, h.line))
@@ -317,70 +351,124 @@ def sniper_search(
 
 
 class ReadTracker:
-    """Shared read cache: дедуплицирует повторные чтения неизменённых файлов между шагами и воркерами."""
+    """Scoped read cache keyed by `(agent_id, context_epoch, norm_path)` with raw-bytes sha256."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._file_hashes: dict[str, str] = {}
-        self._slice_hashes: dict[tuple[str, int, int | None], str] = {}
+        self._file_hashes: dict[tuple[str, int, str], str] = {}
+        self._full_reads: dict[tuple[str, int, str], bool] = {}
+        self._slice_hashes: dict[tuple[str, int, str, int, int | None], str] = {}
 
     @staticmethod
     def _norm(path: str | Path) -> str:
         return str(Path(path).resolve())
 
     @staticmethod
-    def _digest(text: str) -> str:
-        return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+    def _digest(content: str | bytes) -> str:
+        raw = content if isinstance(content, bytes) else content.encode("utf-8", errors="replace")
+        return hashlib.sha256(raw).hexdigest()
 
-    def record(self, path: str | Path, content: str) -> str:
-        key = self._norm(path)
+    def record(
+        self,
+        path: str | Path,
+        content: str | bytes,
+        *,
+        agent_id: str = "default",
+        context_epoch: int = 0,
+        full_read: bool = True,
+    ) -> str:
+        norm_p = self._norm(path)
+        f_key = (agent_id, context_epoch, norm_p)
         digest = self._digest(content)
         with self._lock:
-            prev = self._file_hashes.get(key)
+            prev = self._file_hashes.get(f_key)
             if prev is not None and prev != digest:
-                self._clear_slices_locked(key)
-            self._file_hashes[key] = digest
+                self._clear_slices_locked(f_key)
+            self._file_hashes[f_key] = digest
+            self._full_reads[f_key] = full_read
         return digest
 
     def check_or_record_slice(
         self,
         path: str | Path,
-        full_content: str,
-        slice_content: str,
+        full_content: str | bytes,
+        slice_content: str | bytes,
         *,
         offset: int = 0,
         limit: int | None = None,
+        raw_bytes: bytes | None = None,
+        agent_id: str = "default",
+        context_epoch: int = 0,
+        full_read: bool = True,
     ) -> tuple[bool, str]:
         """Вернуть `(True, digest)` если этот же файл и срез уже читались без изменений."""
-        key = self._norm(path)
-        full_digest = self._digest(full_content)
+        norm_p = self._norm(path)
+        f_key = (agent_id, context_epoch, norm_p)
+        full_digest = self._digest(raw_bytes if raw_bytes is not None else full_content)
         slice_digest = self._digest(slice_content)
-        slice_key = (key, max(0, offset), limit)
+        slice_key = (agent_id, context_epoch, norm_p, max(0, offset), limit)
         with self._lock:
-            prev_file = self._file_hashes.get(key)
+            prev_file = self._file_hashes.get(f_key)
             if prev_file is not None and prev_file != full_digest:
-                self._clear_slices_locked(key)
-            self._file_hashes[key] = full_digest
+                self._clear_slices_locked(f_key)
+            self._file_hashes[f_key] = full_digest
+            self._full_reads[f_key] = self._full_reads.get(f_key, False) or full_read
             prev_slice = self._slice_hashes.get(slice_key)
             if prev_slice == slice_digest:
                 return True, full_digest
             self._slice_hashes[slice_key] = slice_digest
             return False, full_digest
 
-    def _clear_slices_locked(self, key: str) -> None:
-        stale = [k for k in self._slice_hashes if k[0] == key]
+    def _clear_slices_locked(self, f_key: tuple[str, int, str]) -> None:
+        a, e, p = f_key
+        stale = [k for k in self._slice_hashes if k[:3] == (a, e, p)]
         for k in stale:
             del self._slice_hashes[k]
 
-    def invalidate(self, path: str | Path) -> None:
-        key = self._norm(path)
+    def get_base_sha256(self, path: str | Path, *, agent_id: str = "default", context_epoch: int = 0) -> tuple[str, bool] | None:
+        f_key = (agent_id, context_epoch, self._norm(path))
         with self._lock:
-            self._file_hashes.pop(key, None)
-            self._clear_slices_locked(key)
+            digest = self._file_hashes.get(f_key)
+            if digest is None:
+                return None
+            return digest, self._full_reads.get(f_key, False)
+
+    def invalidate(
+        self,
+        path: str | Path,
+        *,
+        agent_id: str | None = None,
+        context_epoch: int | None = None,
+        new_digest: str | None = None,
+    ) -> None:
+        norm_p = self._norm(path)
+        with self._lock:
+            keys = [
+                k for k in self._file_hashes
+                if k[2] == norm_p
+                and (agent_id is None or k[0] == agent_id)
+                and (context_epoch is None or k[1] == context_epoch)
+            ]
+            for k in keys:
+                self._clear_slices_locked(k)
+                if new_digest is not None and agent_id is not None and context_epoch is not None and k == (agent_id, context_epoch, norm_p):
+                    self._file_hashes[k] = new_digest
+                else:
+                    self._file_hashes.pop(k, None)
+                    self._full_reads.pop(k, None)
+
+    def invalidate_agent(self, agent_id: str) -> None:
+        with self._lock:
+            for k in [k for k in self._file_hashes if k[0] == agent_id]:
+                self._file_hashes.pop(k, None)
+                self._full_reads.pop(k, None)
+            for k in [k for k in self._slice_hashes if k[0] == agent_id]:
+                self._slice_hashes.pop(k, None)
 
     def clear(self) -> None:
         with self._lock:
             self._file_hashes.clear()
+            self._full_reads.clear()
             self._slice_hashes.clear()
 
     def stats(self) -> dict[str, int]:

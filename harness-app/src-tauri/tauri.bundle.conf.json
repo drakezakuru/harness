@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "targets": ["appimage", "deb"],
+    "resources": {
+      "../dist/sqwidix-engine": "sqwidix-engine"
+    },
+    "linux": {
+      "deb": {
+        "files": {
+          "/etc/apparmor.d/sqwidix-tauri": "../packaging/sqwidix-tauri.apparmor"
+        },
+        "postInstallScript": "../packaging/tauri-deb-postinst.sh",
+        "preRemoveScript": "../packaging/tauri-deb-prerm.sh"
+      }
+    }
+  }
+}

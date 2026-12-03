@@ -1,7 +1,8 @@
 """Opt-in checks of preinstalled wheels; pytest itself never installs dependencies.
 
-Set HARNESS_INSTALLED_PYTHON for the core-only venv and
-HARNESS_BACKEND_INSTALLED_PYTHON for a venv with snapshot backend/dontdo.
+Set SQWIDIX_INSTALLED_PYTHON for the core-only venv and
+SQWIDIX_BACKEND_INSTALLED_PYTHON for a venv with snapshot backend/dontdo.
+The legacy HARNESS_ environment names also work.
 See README for build/install commands. Both must be ordinary, non-editable installs.
 """
 from __future__ import annotations
@@ -13,12 +14,13 @@ import subprocess
 import tempfile
 
 import pytest
+from harness._env import getenv
 
 
-def _python(variable: str) -> Path:
-    value = os.environ.get(variable)
+def _python(suffix: str) -> Path:
+    value = getenv(suffix)
     if not value:
-        pytest.skip(f"set {variable} to a prepared wheel-install venv (see harness/README.md)")
+        pytest.skip(f"set SQWIDIX_{suffix} to a prepared wheel-install venv (see harness/README.md)")
     python = Path(value).absolute()
     assert python.is_file(), f"missing installed interpreter: {python}"
     return python
@@ -57,18 +59,40 @@ for name in {distributions!r}:
 
 
 def test_installed_core_cli_and_modules():
-    python = _python("HARNESS_INSTALLED_PYTHON")
-    cli = python.parent / "harness"
-    assert cli.is_file(), "console entry point was not installed"
+    python = _python("INSTALLED_PYTHON")
+    cli, legacy_cli = (python.parent / name for name in ("sqwidix", "harness"))
+    assert cli.is_file() and legacy_cli.is_file(), "both console entry points must be installed"
     with tempfile.TemporaryDirectory(prefix="harness-installed-") as cwd:
         # This directory is outside the checkout, even when pytest uses --basetemp.
         checkout = Path(__file__).resolve().parents[2]
         assert not Path(cwd).resolve().is_relative_to(checkout)
         _check_imports(python, cwd, [
-            "harness.cli", "harness.tui", "harness.tui.chat_repl",
-             "harness.sync_preview", "harness.sync_transport",
-             "harness.desktop_resources", "harness.execution_policy",
-        ], ["harness"])
+            "sqwidix", "sqwidix.cli", "sqwidix.tui", "sqwidix.tui.chat_repl",
+            "harness", "harness.cli", "harness.tui", "harness.tui.chat_repl",
+            "harness.sync_preview", "harness.sync_transport",
+            "harness.desktop_resources", "harness.execution_policy",
+        ], ["sqwidix"])
+        for first, second in (("sqwidix", "harness"), ("harness", "sqwidix")):
+            _run([str(python), "-I", "-c", f"""
+import importlib, importlib.metadata as md, importlib.resources, sys
+first, second = {first!r}, {second!r}
+for suffix in ('', '.config', '.distributed.errors', '.tui.chat_repl', '.cli'):
+    left = importlib.import_module(first + suffix)
+    right = importlib.import_module(second + suffix)
+    assert left is right is sys.modules[first + suffix] is sys.modules[second + suffix]
+    assert left.__spec__.name == 'harness' + suffix
+assert sys.modules[first].__path__ is sys.modules[second].__path__
+try:
+    md.distribution('harness')
+except md.PackageNotFoundError:
+    pass
+else:
+    raise AssertionError('legacy distribution unexpectedly installed')
+entries = {{ep.name: ep for ep in md.distribution('sqwidix').entry_points if ep.group == 'console_scripts'}}
+assert entries['sqwidix'].load() is entries['harness'].load() is sys.modules['harness.cli'].main
+for name in ('secret_paths.json', 'redaction-rules.json', 'rust_supervisor.rs'):
+    assert importlib.resources.files('sqwidix').joinpath(name).is_file(), name
+"""], cwd)
         output = _run([str(python), "-I", "-c", """
 import importlib.util, json
 print(json.dumps({n: importlib.util.find_spec(n) is not None
@@ -84,13 +108,18 @@ print(json.dumps({n: importlib.util.find_spec(n) is not None
         commands += [("execution-policy", name) for name in ("show", "models", "set")]
         for command in commands:
             output = _run([str(cli), *command, "--help"], cwd)
-            assert "usage: harness" in output and "--help" in output, command
+            assert "usage: sqwidix" in output and "--help" in output, command
+            assert _run([str(legacy_cli), *command, "--help"], cwd) == output, command
+        for module in ("sqwidix.cli", "harness.cli"):
+            assert _run([str(python), "-I", "-m", module, "--help"], cwd) == _run([str(cli), "--help"], cwd)
 
 
 def test_installed_snapshot_worker_imports():
-    python = _python("HARNESS_BACKEND_INSTALLED_PYTHON")
+    python = _python("BACKEND_INSTALLED_PYTHON")
     with tempfile.TemporaryDirectory(prefix="harness-workers-installed-") as cwd:
+        assert not Path(cwd).resolve().is_relative_to(Path(__file__).resolve().parents[2])
         _check_imports(python, cwd, [
+            "sqwidix.offline_worker", "sqwidix.persistent_worker",
             "harness.offline_worker", "harness.persistent_worker",
             "swarmdeck.services.harness_bindings", "dontdo.guards", "aiosqlite",
-        ], ["harness", "swarmdeck", "swarmdeck-dontdo"])
+        ], ["sqwidix", "swarmdeck", "swarmdeck-dontdo"])

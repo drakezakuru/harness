@@ -43,7 +43,7 @@ def test_request_is_truncated_and_redacts_secrets():
 def test_bridge_gets_goal_in_a_real_run(cfg):
     bridge = FakeBridge(default=0.0)
     model = FakeModel([act("write", path="../вне.txt", content="x"), act("finish", summary="ok")])
-    deps, _ = make_deps(model, bridge)
+    deps, _ = make_deps(model, bridge, confirm=lambda *_: True)
     run_task(cfg, deps, "уникальная цель 42", "s1")
     assert len(bridge.requests) == 1 and "уникальная цель 42" in bridge.requests[0] and "write" in bridge.requests[0]
 
@@ -130,7 +130,7 @@ def test_aggregates_in_decision_records_and_summary(cfg):
         act("write", path="../c.txt", content="1"),   # повтор после блока → мост молчит → блок
         act("finish", summary="стоп", partial=True),
     ])
-    deps, _ = make_deps(model, bridge)
+    deps, _ = make_deps(model, bridge, confirm=lambda *_: True)
     run_task(cfg, deps, "ц", "s1")
     events = jev_events(Path(cfg.session.dir) / "s1")
     decisions = [e for e in events if e["kind"] == "decision"]
@@ -147,7 +147,7 @@ def test_aggregates_in_decision_records_and_summary(cfg):
 def test_jev_ask_is_logged_and_counted_but_not_a_decision(cfg):
     bridge = FakeBridge([0.3])
     model = FakeModel([act("jev_ask", question="можно ли?"), act("finish", summary="ok")])
-    deps, _ = make_deps(model, bridge)
+    deps, _ = make_deps(model, bridge, confirm=lambda *_: True)
     run_task(cfg, deps, "ц", "s1")
     events = jev_events(Path(cfg.session.dir) / "s1")
     assert [e["kind"] for e in events] == ["ask", "summary"] and events[-1]["asks"] == 1

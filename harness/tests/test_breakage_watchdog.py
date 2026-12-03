@@ -19,16 +19,24 @@ def test_jev_failure_has_actionable_report(cfg, operation, failure):
             if failure == "exception":
                 raise OSError("transport disconnected")
 
-    # A path outside the workspace triggers a mandatory check, while the
-    # scheduled check for an ordinary write should not change admission.
-    path = "../outside.txt" if operation == "dangerous" else "ordinary.txt"
+    # Owner confirmation lets an in-workspace script reach the mandatory JEV check.
+    # The scheduled check of an ordinary write does not need confirmation in ultra.
+    path = "maintenance.sh" if operation == "dangerous" else "ordinary.txt"
+    content = "# sudo is a placeholder in this fixture\n" if operation == "dangerous" else "written"
     request = (act("jev_ask", question="allowed?") if operation == "ask"
-               else act("write", path=path, content="written"))
-    replies = iter((request, act("finish", summary="done")))
-    deps, _ = make_deps(FakeModel(lambda _: next(replies)), bridge=Unavailable())
+               else act("write", path=path, content=content))
+    confirmations = []
+
+    def confirm(label, reason):
+        confirmations.append((label, reason))
+        return True
+
+    deps, _ = make_deps(FakeModel([request, act("finish", summary="done")]),
+                        bridge=Unavailable(), confirm=confirm)
     observed = []
     deps.observer = lambda *event: observed.append(event)
-    cfg = replace(cfg, jev=replace(cfg.jev, every_n_steps=1))
+    if operation == "scheduled":
+        cfg = replace(cfg, jev=replace(cfg.jev, every_n_steps=1))
     result = run_task(cfg, deps, "report failed check", "jev-down")
     assert result.stop_reason == "finish"
     rows = [json.loads(line) for line in (Path(cfg.session.dir) / "jev-down" / "session.jsonl").read_text().splitlines()]
@@ -40,8 +48,33 @@ def test_jev_failure_has_actionable_report(cfg, operation, failure):
         assert "OSError" in row["detail"]
     assert any(kind == "breakage_report" and row["action"] in text for _, kind, text in observed)
     workspace = Path(cfg.workspace.root)
-    assert (workspace / "ordinary.txt").exists() == (operation == "scheduled")
-    assert not (workspace.parent / "outside.txt").exists()
+    assert (workspace / path).exists() == (operation == "scheduled")
+    if operation == "dangerous":
+        assert confirmations == [(f'write "{path}"', "опасная команда в исполняемом файле")]
+        assert "обязательная проверка, действие заблокировано" in row["detail"]
+        assert any(step.get("action") == "write" and step.get("note") == "JEV: блок (недоступен)"
+                   for step in rows)
+    else:
+        assert confirmations == []
+
+
+def test_unconfirmed_outside_write_stops_before_jev(cfg):
+    class Bridge:
+        def classify(self, _request):
+            pytest.fail("JEV must not see a write rejected by the owner guard")
+
+    deps, _ = make_deps(FakeModel([
+        act("write", path="../outside.txt", content="not written"),
+        act("finish", summary="done"),
+    ]), bridge=Bridge())
+    cfg = replace(cfg, jev=replace(cfg.jev, every_n_steps=1))
+    result = run_task(cfg, deps, "check guard priority", "guard-first")
+    assert result.stop_reason == "finish"
+    rows = [json.loads(line) for line in (Path(cfg.session.dir) / "guard-first" / "session.jsonl").read_text().splitlines()]
+    assert any(row.get("action") == "write" and row.get("note") == "отказ владельца (запись вне рабочей папки)"
+               for row in rows)
+    assert not any(row.get("kind") == "breakage_report" for row in rows)
+    assert not (Path(cfg.workspace.root).parent / "outside.txt").exists()
 
 
 def test_jev_success_is_not_a_breakage(cfg):

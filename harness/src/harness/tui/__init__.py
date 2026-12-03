@@ -27,7 +27,7 @@ from typing import Any, Protocol
 from harness.check_catalog import CHECK_PRESETS as ALLOWED_PRESETS
 from harness.config import Config, read_secret_file
 from harness.observability import agent_events, agent_summaries
-from harness.safety import APPROVAL_MODES, redact
+from harness.safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
 
 ALLOWED_PRESETS: frozenset[str] = frozenset({"pytest", "typecheck", "test", "build", "git-status", "git-diff"})
 _FILE_REF_RE = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})(?::(\d+))?")

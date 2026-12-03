@@ -35,6 +35,13 @@ def ready(skill: IntakeSkill, reject: str = "") -> IntakeSkill:
     return skill
 
 
+def test_question_roundtrip_preserves_options_and_required_flag():
+    question = Question("acceptance", "Как проверить?", "Нужен критерий", ("тесты", "ревью"), "тесты", False)
+    assert Question.from_dict(question.to_dict()) == question
+    with pytest.raises(IntakeError, match="options"):
+        Question.from_dict({**question.to_dict(), "options": [42]})
+
+
 def test_deep_questions_are_specific_deterministic_and_cover_room1_research():
     questions = build_questions("сделать API")
 

@@ -147,8 +147,10 @@ def validate_fixture_attestations(
     manifest_path: Path,
     findings_by_path: Mapping[str, Sequence[tuple[int, str]]],
     scanned_paths: set[str],
+    *,
+    allow_absent_paths: bool = False,
 ) -> None:
-    """Require exact, hash-bound manifest coverage for the existing repository scan hits."""
+    """Require exact, hash-bound coverage; release snapshots may omit other branches' files."""
     try:
         root = Path(repo_root).resolve(strict=True)
     except OSError:
@@ -184,12 +186,15 @@ def validate_fixture_attestations(
     for path, record in document["files"].items():
         relative_path = _relative_posix_path(path, "manifest file path")
         relative = relative_path.as_posix()
+        expected = _manifest_findings(record, relative_path)
         if relative not in normalized_scanned:
+            if allow_absent_paths and not (root / relative_path).exists() and not (root / relative_path).is_symlink():
+                continue
             _fail(f"manifest file is outside the repository scan scope: {relative}")
         records[relative] = record
-        manifest_findings[relative] = _manifest_findings(record, relative_path)
+        manifest_findings[relative] = expected
 
-    for relative in current.keys() | records.keys():
+    for relative in sorted(current.keys() | records.keys()):
         relative_path = _relative_posix_path(relative, "attested file path")
         file_path = _safe_regular_file(root, relative_path, "attested file")
         try:

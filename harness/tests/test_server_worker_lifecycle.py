@@ -7,7 +7,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from swarmdeck.runtime import harness as runtime
+
+pytestmark = pytest.mark.server_deps
+
+
+@pytest.fixture(scope="module")
+def runtime():
+    from swarmdeck.runtime import harness
+
+    return harness
 
 
 async def wait_started(event):
@@ -19,7 +27,7 @@ async def wait_started(event):
 
 
 @pytest.mark.parametrize("raises", [False, True])
-def test_repeated_cancellation_drains_actual_thread_without_blocking_loop(raises):
+def test_repeated_cancellation_drains_actual_thread_without_blocking_loop(runtime, raises):
     async def scenario():
         started, release, stop = threading.Event(), threading.Event(), threading.Event()
         def worker():
@@ -47,7 +55,7 @@ def test_repeated_cancellation_drains_actual_thread_without_blocking_loop(raises
     asyncio.run(scenario())
 
 
-def test_worker_raised_cancelled_error_is_propagated_once():
+def test_worker_raised_cancelled_error_is_propagated_once(runtime):
     async def scenario():
         stop = threading.Event()
         def worker():
@@ -59,7 +67,7 @@ def test_worker_raised_cancelled_error_is_propagated_once():
     asyncio.run(scenario())
 
 
-def test_settle_success_and_worker_failure_propagate():
+def test_settle_success_and_worker_failure_propagate(runtime):
     async def scenario():
         loop = asyncio.get_running_loop()
         assert await runtime._settle_worker(loop.run_in_executor(None, lambda: 42), threading.Event()) == 42
@@ -70,7 +78,7 @@ def test_settle_success_and_worker_failure_propagate():
     asyncio.run(scenario())
 
 
-def test_runtime_cancel_does_not_sync_publish_ack_or_exit_before_worker_returns(tmp_path, monkeypatch):
+def test_runtime_cancel_does_not_sync_publish_ack_or_exit_before_worker_returns(runtime, tmp_path, monkeypatch):
     async def scenario():
         started_event, release = threading.Event(), threading.Event()
         run_id = uuid.uuid4()
@@ -138,7 +146,7 @@ def test_runtime_cancel_does_not_sync_publish_ack_or_exit_before_worker_returns(
     asyncio.run(scenario())
 
 
-def test_cancel_during_heartbeat_finalizer_keeps_worker_exit_evidence(tmp_path, monkeypatch):
+def test_cancel_during_heartbeat_finalizer_keeps_worker_exit_evidence(runtime, tmp_path, monkeypatch):
     async def scenario():
         run_id = uuid.uuid4()
         live = runtime._Live(run_id)
@@ -180,7 +188,7 @@ def test_cancel_during_heartbeat_finalizer_keeps_worker_exit_evidence(tmp_path, 
     asyncio.run(scenario())
 
 
-def test_publish_cancel_waits_for_copy_then_cleans_without_database_publication(tmp_path, monkeypatch):
+def test_publish_cancel_waits_for_copy_then_cleans_without_database_publication(runtime, tmp_path, monkeypatch):
     async def scenario():
         entered, release = threading.Event(), threading.Event()
         run_id = uuid.uuid4()
@@ -230,7 +238,7 @@ def test_publish_cancel_waits_for_copy_then_cleans_without_database_publication(
     asyncio.run(scenario())
 
 
-def test_task_done_without_exit_evidence_is_not_stopped():
+def test_task_done_without_exit_evidence_is_not_stopped(runtime):
     async def scenario():
         run_id = uuid.uuid4()
         live = runtime._Live(run_id)

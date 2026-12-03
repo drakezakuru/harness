@@ -1,0 +1,198 @@
+import { isPermissionMode } from "../../shared/permissions";
+import type { CycleDraft, CycleRunSnapshot, CycleState } from "./types";
+
+type Wire = Record<string, unknown>;
+export const isTerminalCycle = (state: CycleState) => ["stopped", "completed", "error", "crashed"].includes(state);
+const isState = (value: unknown): value is CycleState => typeof value === "string" && [
+  "idle", "starting", "running", "waiting_plan", "waiting_user", "waiting_permission", "waiting_children", "waiting_review",
+  "stopping", "stopped", "completed", "error", "crashed", "recovering",
+].includes(value);
+const obj = (value: unknown): Wire | null => value && typeof value === "object" && !Array.isArray(value) ? value as Wire : null;
+const str = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
+const num = (value: unknown, fallback = 0) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
+const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+const objects = (value: unknown): Wire[] => Array.isArray(value) ? value.map(obj).filter((v): v is Wire => v !== null) : [];
+const upsert = <T,>(list: T[], value: T, same: (item: T) => boolean): T[] => list.some(same) ? list.map(item => same(item) ? value : item) : [...list, value];
+
+export function newRealRun(cycle: string, folderId: string, folderName = "", draft?: CycleDraft): CycleRunSnapshot {
+  return {
+    cycle, folderId, folderToken: folderId, folderName, goal: draft?.goal ?? "", role: draft?.role,
+    preset: draft?.preset ?? "custom", planBeforeEdit: draft?.planBeforeEdit, permission: draft?.permission ?? "ask", network: draft?.network ?? "denied",
+    launchDraft: draft,
+    state: "starting", partial: false, aborted: false, step: 0, lastSeq: 0, stages: [], activeStageId: null,
+    steps: [], subagents: [], pendingPlan: null, pendingQuestions: [], pendingPermission: null,
+    findings: [], evidence: [], notChecked: [], usage: { tokens_in: 0, tokens_out: 0, usd: null, tracked: false },
+    budgetWarning: null, rewindPoints: [], modelsUsed: [],
+  };
+}
+
+function question(w: Wire): CycleRunSnapshot["pendingQuestions"][number] {
+  return { question_id: str(w.question_id), text: str(w.text), step: num(w.step), branch: str(w.branch), source: str(w.source),
+    options: objects(w.options).map(o => ({ id: str(o.id), label: str(o.label), description: str(o.description) || undefined })),
+    default: str(w.default) || undefined, why: str(w.why) || undefined, stage_id: str(w.stage_id) || null };
+}
+function permission(w: Wire): CycleRunSnapshot["pendingPermission"] {
+  const id = str(w.permission_id ?? w.permissionId);
+  if (!id) return null;
+  return { permission_id: id, action: str(w.action), reason: str(w.reason), risk: w.risk === "high" || w.risk === "low" ? w.risk : "medium",
+    files: strings(w.files), expires_at: str(w.expires_at ?? w.expiresAt) };
+}
+function plan(w: Wire): CycleRunSnapshot["pendingPlan"] {
+  return str(w.plan_id) ? { plan_id: str(w.plan_id), summary: str(w.summary), files_planned: strings(w.files_planned), risks: strings(w.risks) } : null;
+}
+function hasCheckpoint(w: Wire, fallback = false) {
+  return typeof w.resumable === "boolean" ? w.resumable : typeof w.canResume === "boolean" ? w.canResume : Boolean(obj(w.last_checkpoint)) || fallback;
+}
+function stage(w: Wire): CycleRunSnapshot["stages"][number] {
+  const status = w.status;
+  return { id: str(w.id ?? w.stage_id), index: num(w.index), total: typeof w.total === "number" ? w.total : null, title: str(w.title ?? w.name),
+    status: status === "running" || status === "done" || status === "failed" || status === "partial" || status === "aborted" || status === "skipped" ? status : "pending",
+    summary: str(w.summary) || undefined };
+}
+function addEvidence(r: CycleRunSnapshot, w: Wire) {
+  for (const ev of objects(w.evidence)) {
+    const id = str(ev.check_id), status = ev.status;
+    if (!id || !(status === "pass" || status === "real_fail" || status === "timeout" || status === "infra" || status === "flaky")) continue;
+    r.evidence = upsert(r.evidence, { check_id: id, status, exit_code: typeof ev.exit_code === "number" ? ev.exit_code : null, error_code: str(ev.error_code) }, e => e.check_id === id);
+  }
+  r.notChecked = [...new Set([...r.notChecked, ...strings(w.not_checked)])];
+}
+
+export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRunSnapshot {
+  const seq = num(w.seq);
+  if (seq <= previous.lastSeq) return previous;
+  // A late lifecycle update cannot reopen a terminal cycle; explicit resume resets the projection.
+  if (isTerminalCycle(previous.state) && w.event !== "checkpoint") return previous;
+  const r = { ...previous, lastSeq: seq, step: num(w.step, previous.step) };
+  const end = (state: CycleState, reason: string, partial: boolean) => {
+    r.state = state; r.stopReason = reason; r.partial = partial;
+    r.pendingPlan = null; r.pendingQuestions = []; r.pendingPermission = null;
+  };
+  const unblocked = (): CycleState => r.pendingQuestions.length ? "waiting_user" : r.pendingPermission ? "waiting_permission" : r.pendingPlan ? "waiting_plan" : "running";
+  switch (w.event) {
+    case "cycle.started": case "cycle.resumed": case "cycle.recovered":
+      r.state = "running"; r.goal = str(w.goal, r.goal);
+      if (isPermissionMode(w.permission)) r.permission = w.permission;
+      if (Array.isArray(w.stages)) r.stages = objects(w.stages).map(stage).filter(s => s.id);
+      if (w.event === "cycle.recovered") r.recoveredWarning = str(w.warning) || null;
+      break;
+    case "plan.ready": r.pendingPlan = plan(w); r.state = "waiting_plan"; break;
+    case "plan.approved": case "plan.revised": case "plan.revise": case "plan.resolved":
+      if (!w.plan_id || r.pendingPlan?.plan_id === w.plan_id) r.pendingPlan = null;
+      r.state = unblocked(); break;
+    case "question": {
+      const q = question(w);
+      if (q.question_id) r.pendingQuestions = upsert(r.pendingQuestions, q, item => item.question_id === q.question_id);
+      r.state = "waiting_user"; break;
+    }
+    case "question.answered": r.pendingQuestions = r.pendingQuestions.filter(q => q.question_id !== w.question_id); r.state = unblocked(); break;
+    case "permission.request": r.pendingPermission = permission(w); r.state = "waiting_permission"; break;
+    case "permission.resolved":
+      if (r.pendingPermission?.permission_id === w.permission_id) r.pendingPermission = null;
+      r.state = unblocked(); break;
+    case "stage.started": case "stage.finished": {
+      const s = stage({ ...obj(w.stage), stage_id: w.stage_id, status: w.event === "stage.started" ? "running" : w.status, summary: w.summary });
+      if (s.id) { r.stages = upsert(r.stages, s, item => item.id === s.id); r.activeStageId = s.id; }
+      addEvidence(r, w); break;
+    }
+    case "step": case "step.aborted": {
+      const phase = w.event === "step.aborted" ? "aborted" : w.phase;
+      if (phase === "started" || phase === "completed" || phase === "failed" || phase === "aborted") {
+        const action = str(w.action);
+        r.steps = [...r.steps, { step: r.step, action, phase, note: str(w.note ?? w.reason) || undefined }];
+      }
+      if (w.event === "step.aborted") r.aborted = true;
+      break;
+    }
+    case "child.started": case "child.finished": {
+      const id = str(w.child_id);
+      if (id) {
+        const p = r.subagents.find(c => c.child_id === id);
+        const state = w.event === "child.started" ? "running" : w.status === "failed" || w.status === "stopped" || w.status === "partial" ? w.status : "completed";
+        r.subagents = upsert(r.subagents, { child_id: id, parent: str(w.parent, p?.parent), goal: str(w.goal, p?.goal), role: str(w.role, p?.role), background: p?.background ?? Boolean(w.background), state, summary: str(w.summary) || undefined }, c => c.child_id === id);
+      }
+      if (r.state === "waiting_children" && r.subagents.every(c => c.state !== "running")) r.state = unblocked();
+      break;
+    }
+    case "waiting_children": r.state = "waiting_children"; break;
+    case "usage": r.usage = { tokens_in: num(w.tokens_in), tokens_out: num(w.tokens_out), tracked: w.tracked === true, usd: typeof w.usd === "number" ? w.usd : null }; break;
+    case "budget.warning": r.budgetWarning = { pct: num(w.pct), limit_kind: str(w.limit_kind), threshold: num(w.threshold) }; break;
+    case "checkpoint":
+      // Resume durability does not imply the file versions needed for rewind still exist.
+      if (w.durable === true) r.isPausedWithCheckpoint = true;
+      break;
+    case "findings": case "findings.updated": {
+      if (w.awaiting_triage === true) r.state = "waiting_review";
+      else if (w.awaiting_triage === false && r.state === "waiting_review") r.state = unblocked();
+      for (const f of objects(w.findings)) {
+        const id = str(f.finding_id), severity = f.severity, status = f.status;
+        if (!id) continue;
+        r.findings = upsert(r.findings, { finding_id: id, severity: severity === "critical" || severity === "high" || severity === "medium" || severity === "low" ? severity : "info",
+          title: str(f.title), reason: str(f.reason), file: str(f.file) || null,
+          line_start: typeof f.line_start === "number" ? f.line_start : null, line_end: typeof f.line_end === "number" ? f.line_end : null,
+          verified_location: f.verified_location === true, source_role: str(f.source_role), status: status === "fixed" || status === "dismissed" || status === "clarify" ? status : "open" }, f => f.finding_id === id);
+      }
+      break;
+    }
+    case "stopping": if (!isTerminalCycle(r.state)) r.state = "stopping"; break;
+    case "stopped": {
+      const reason = str(w.reason, "unknown");
+      const normal = ["user", "global_stop", "deadline", "budget_exceeded", "seconds_exhausted", "shutdown", "stopped", "interrupt", "graceful", "user_interrupt", "verification_failed", "dispute_unresolved", "window_close", "disconnect"].includes(reason);
+      end(reason === "crash" ? "crashed" : normal ? "stopped" : "error", reason, true);
+      r.isPausedWithCheckpoint = hasCheckpoint(w, r.isPausedWithCheckpoint); r.modelsUsed = strings(w.models_used); break;
+    }
+    case "finished": {
+      const reason = str(w.stop_reason, "unknown");
+      const partial = w.partial !== false || reason !== "finish" || (typeof w.exit_code === "number" && w.exit_code !== 0);
+      end(!partial ? "completed" : ["finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed", "dispute_unresolved"].includes(reason) ? "stopped" : "error", reason, partial);
+      r.modelsUsed = strings(w.models_used); addEvidence(r, w); break;
+    }
+    case "error":
+      r.errorMessage = str(w.message) || str(w.code) || null;
+      if (w.fatal === true) end(w.code === "crash" ? "crashed" : "error", str(w.code), true);
+      break;
+  }
+  if (w.effect === "none" || w.effect === "applied" || w.effect === "unknown") r.effect = w.effect;
+  if (w.aborted === true) r.aborted = true;
+  return r;
+}
+
+type Action = { type: "launch"; run: CycleRunSnapshot }
+  | { type: "launchFailed"; cycle: string; previous?: CycleRunSnapshot }
+  | { type: "statuses"; rows: unknown[] }
+  | { type: "event"; cycle: string; folderId?: string; envelope: Wire };
+
+export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): CycleRunSnapshot[] {
+  if (action.type === "statuses") {
+    return action.rows.reduce<CycleRunSnapshot[]>((list, item) => {
+      const w = obj(item);
+      if (!w || typeof w.cycle !== "string" || typeof w.folderId !== "string" || !isState(w.state)) return list;
+      const p = list.find(r => r.cycle === w.cycle);
+      const seq = num(w.last_seq ?? w.lastSeq);
+      if (p && (p.folderId !== w.folderId || p.lastSeq >= seq)) return list;
+      const r = p ?? newRealRun(w.cycle, w.folderId);
+      const pending = obj(w.pending_permission), pendingPlan = obj(w.pending_plan);
+      // The host snapshot wraps findings in the same envelope used for live events.
+      const findings = obj(w.findings);
+      const updated = findings ? projectCycleEvent({ ...r, state: "running", lastSeq: -1 }, { ...findings, event: "findings", seq: 0 }) : r;
+      const next: CycleRunSnapshot = { ...updated, state: w.state, lastSeq: seq, step: num(w.step), folderToken: str(w.folderToken, r.folderToken),
+        goal: str(w.goal, r.goal), partial: w.partial === true, stopReason: str(w.stop_reason ?? w.stopReason) || r.stopReason,
+        permission: isPermissionMode(w.permission) ? w.permission : r.permission, network: w.network === "gate" || w.network === "denied" ? w.network : r.network,
+        role: str(w.role) || r.role, planBeforeEdit: typeof w.plan_before_edit === "boolean" ? w.plan_before_edit : r.planBeforeEdit, pendingQuestions: objects(w.pending_questions).map(question).filter(q => q.question_id),
+        pendingPermission: pending ? permission(pending) : null, pendingPlan: pendingPlan ? plan(pendingPlan) : null,
+        isPausedWithCheckpoint: hasCheckpoint(w, r.isPausedWithCheckpoint) };
+      return upsert(list, next, item => item.cycle === w.cycle);
+    }, runs);
+  }
+  if (action.type === "launch") return [action.run, ...runs.filter(r => r.cycle !== action.run.cycle)];
+  const p = runs.find(r => r.cycle === action.cycle);
+  if (action.type === "launchFailed") {
+    if (p && p.lastSeq > 0) return runs;
+    return action.previous ? upsert(runs, action.previous, r => r.cycle === action.cycle) : runs.filter(r => r.cycle !== action.cycle);
+  }
+  if (p && action.folderId && p.folderId !== action.folderId) return runs;
+  if (!p && !action.folderId) return runs;
+  const run = p ?? newRealRun(action.cycle, action.folderId!);
+  const next = projectCycleEvent(run, action.envelope);
+  return next === run ? runs : upsert(runs, next, r => r.cycle === action.cycle);
+}

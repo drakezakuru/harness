@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -19,6 +19,7 @@ from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
 from harness.code_search import ReadTracker
+from harness.compaction import emergency_compact
 from harness.config import Config, ModelConfig
 from harness.handoff import (
     HandoffError,
@@ -30,6 +31,9 @@ from harness.handoff import (
     status_for_stop,
 )
 from harness.hooks import HookEngine
+from harness.stages import StageTracker
+from harness.questions import QuestionError, QuestionStore
+from harness.write_journal import WriteJournal
 from harness.jev import (
     JevBridge,
     JevGate,
@@ -43,15 +47,20 @@ from harness.model import FallbackModel, Model, ModelDeadline, ModelError, cost_
 from harness.notify import Notifier, NullNotifier, fatal_message
 from harness.port import JournalingPort, ToolError, ToolPort, call
 from harness.progress_heartbeat import Heartbeat, ProgressHeartbeat
+from harness.atomic_write import atomic_write_bytes, atomic_write_text
 from harness.safety import (
     MODE_PROMPT_HINT,
+    READ_ONLY_TOOLS,
     danger_reason,
+    guard_reason,
     needs_confirmation,
     redact,
     secret_reason,
 )
 from harness.server_children import ChildTransport, ServerChildren, WaitSuspended
 from harness.session import Session, SessionError, purge_artifacts
+from harness.stop import CancelToken
+from harness.subagent_registry import RoleNotFoundError, RoleSpec, SubagentRegistry, default_registry, resolve_model
 from harness.tools import BrowserDriver, LocalPort, WebClient
 from harness.validation_policy import VALIDATION_POLICY_TEXT
 
@@ -93,7 +102,7 @@ def parse_action(text: str) -> Action:
     return validate(data["action"], params)
 
 
-def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart") -> str:
+def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *, role_spec: RoleSpec | None = None) -> str:
     """Базовый промпт уровня харнесса: action-first (стиль Codex/Claude Code), без лишних отказов и переспросов.
 
     Режим задаёт только политику подтверждений; жёсткие границы (секреты/разрушительные действия,
@@ -101,9 +110,10 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart") -> st
     """
     lines = [
         f"Ты агент с ролью {role}. Работаешь action-first, в стиле Codex/Claude Code: сначала действуй инструментом и проверяй фактом, затем объясняй.",
+        f"РОЛЬ ({role}): {role_spec.prompt}" if role_spec is not None and role_spec.prompt else f"РОЛЬ ({role})",
         "Отвечай ровно одним JSON-объектом: {\"action\": \"имя\", \"params\": {...}}.",
         "Рутину решай сам: выбирай разумный путь и делай следующий шаг, не переспрашивай по мелочам и не отказывай без причины.",
-        MODE_PROMPT_HINT.get(mode, MODE_PROMPT_HINT["smart"]),
+        MODE_PROMPT_HINT.get(mode, MODE_PROMPT_HINT["careful"]),
         "Жёсткие границы: секреты и разрушительные действия требуют подтверждения владельца даже в режиме ultra; эти правила не отменяются режимом.",
         "Доступные действия:",
     ]
@@ -130,6 +140,10 @@ class Report:
     usd: float
     session: str
     limitations: str = ""
+    aborted: bool = False
+    abort_effect: str = "none"
+    aborted_step: int | None = None
+    report: str | dict[str, Any] = ""
 
     @property
     def exit_code(self) -> int:
@@ -160,11 +174,42 @@ class Shared:
                  notifier: Notifier, out: Callable[[str], None],
                  should_stop: Callable[[], bool] | None = None, steer: SteerTransport | None = None,
                  port_factory: Callable[[ChildStrategy | None], ToolPort] | None = None,
-                 approval_mode: str = "never", confirm: Callable[[str, str], bool] | None = None,
+                 approval_mode: str | None = None, confirm: Callable[[str, str], bool] | None = None,
                  stop_after_model: bool = False, heartbeat: ProgressHeartbeat | None = None,
-                 breakage: BreakageReporter | None = None) -> None:
+                 breakage: BreakageReporter | None = None, *, unsafe_auto: bool = False,
+                 permission_mode: str | None = None, cancel: CancelToken | None = None,
+                 registry: SubagentRegistry | None = None, project_memory: Any = None,
+                 skills_index: Any = None,
+                 role_model_factory: Callable[[str], tuple[Model, ModelConfig]] | None = None,
+                 model_override: str | None = None,
+                 hooks: HookEngine | None = None,
+                 stage_emitter: Callable[[str, dict[str, Any]], None] | None = None,
+                 question_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+                 question_store: QuestionStore | None = None,
+                 write_journal: WriteJournal | None = None,
+                 confirm_action: Callable[[Action, str, str], bool] | None = None,
+                 repair_target: str | None = None,
+                 repair_digest: str | None = None,
+                 checkpoint_observer: Callable[[int, str], None] | None = None,
+                 before_write: Callable[[str], None] | None = None,
+                 write_observer: Callable[[str], None] | None = None,
+                 project_commands: dict[str, Any] | None = None,
+                 mcp_call: Callable[[str, str], str] | None = None,
+                 folder_token: str | None = None) -> None:
+        if not approval_mode:
+            raise ValueError("approval_mode обязателен (careful|ultra)")
+        if approval_mode == "never" and not unsafe_auto:
+            raise ValueError("approval_mode='never' разрешён только с unsafe_auto=True")
         self.breakage = breakage
         self.approval_mode, self.confirm = approval_mode, confirm
+        self.unsafe_auto = unsafe_auto
+        self.permission_mode = permission_mode
+        self.cancel = cancel
+        self.registry = registry or default_registry(Path(cfg.workspace.root))
+        self.project_memory = project_memory
+        self.skills_index = skills_index
+        self.role_model_factory = role_model_factory
+        self.model_override = model_override
         self.stop_after_model = stop_after_model
         self.memory: MemoryRuntime | None = None
         self.mini_route: tuple[Model, ModelConfig] | None = None
@@ -177,35 +222,98 @@ class Shared:
         self.workspace = Path(cfg.workspace.root)
         self.lock = threading.Lock()
         self.read_tracker = ReadTracker()
-        self.hooks = HookEngine()
+        self.hooks = hooks if hooks is not None else HookEngine()
+        self.stage_emitter = stage_emitter
+        self.question_handler = question_handler
+        self.question_store = question_store
+        self.write_journal = write_journal
+        self.confirm_action = confirm_action
+        self.repair_target, self.repair_digest = repair_target, repair_digest
+        self.checkpoint_observer = checkpoint_observer
+        self.before_write, self.write_observer = before_write, write_observer
+        self.project_commands = project_commands or {}
+        self.mcp_call = mcp_call
+        self.folder_token = folder_token
 
 
 class AgentLoop:
     def __init__(self, shared: Shared, *, agent_id: str, role: str, goal: str, depth: int,
                  allowed: frozenset[str], port: ToolPort | None = None, transport: ChildTransport | None = None,
-                 limits: Limits | None = None) -> None:
-        self.s, self.agent_id, self.role, self.goal, self.depth, self.allowed = shared, agent_id, role, goal, depth, allowed
-        self.limits = child_limits(shared.cfg.limits, limits)
+                 limits: Limits | None = None, per_invocation_model: str | None = None) -> None:
+        self.s, self.agent_id, self.role, self.goal, self.depth = shared, agent_id, role, goal, depth
+        self.role_spec: RoleSpec = shared.registry.get(role)
+        # Enforce read_only floor, root-only ask_user, and stage tracking
+        eff_allowed = set(allowed) | {"stage_start", "stage_finish"}
+        if self.role_spec.read_only or shared.permission_mode == "read_only":
+            ro_allowed = READ_ONLY_TOOLS | ALWAYS | {"stage_start", "stage_finish"}
+            if depth == 0 and transport is not None and role == "researcher" and shared.permission_mode != "read_only":
+                ro_allowed = ro_allowed | {"spawn", "wait_children"}
+            eff_allowed &= ro_allowed
+        if depth == 0:
+            if shared.mcp_call is not None and not self.role_spec.read_only and shared.permission_mode != "read_only":
+                eff_allowed.add("mcp_call")
+            # Legacy callers retain root questions. In a sidecar, custom roles opt in explicitly.
+            if shared.question_handler is None or self.role_spec.builtin or self.role_spec.can_ask_user:
+                eff_allowed.add("ask_user")
+            else:
+                eff_allowed.discard("ask_user")
+        else:
+            eff_allowed -= {"spawn", "wait_children", "ask_user"}
+        self.allowed = frozenset(eff_allowed)
+
+        role_step_limit = Limits(steps=self.role_spec.max_turns) if self.role_spec.max_turns is not None else None
+        base_limits = child_limits(shared.cfg.limits, limits)
+        self.limits = child_limits(base_limits, role_step_limit) if role_step_limit is not None else base_limits
+
+        # Model precedence: per-invocation > role > project > main (without mini_route overriding explicit role model)
         self.model, self.model_config = shared.model, shared.cfg.model
-        if depth > 0 and role == "researcher" and shared.mini_route is not None:
+        chosen_model_id = resolve_model(
+            per_invocation=per_invocation_model or shared.model_override,
+            role_model=self.role_spec.model,
+            project_model=getattr(shared.cfg.model, "model", None),
+            main_model=None,
+        )
+        explicit_role_or_inv = per_invocation_model or shared.model_override or self.role_spec.model
+        if explicit_role_or_inv and chosen_model_id and shared.role_model_factory is not None:
+            self.model, self.model_config = shared.role_model_factory(chosen_model_id)
+        elif depth > 0 and role == "researcher" and shared.mini_route is not None and not explicit_role_or_inv:
             self.model, self.model_config = shared.mini_route
+
         self.gate = JevGate(shared.bridge, shared.log, shared.metrics, every_n_steps=shared.cfg.jev.every_n_steps,
                             agent=agent_id, on_failure=self._report_jev_failure)
-        prompt = system_prompt(role, allowed, shared.approval_mode)
-        if depth == 0 and "spawn" in allowed and shared.mini_route is not None:
+        prompt = system_prompt(role, self.allowed, shared.approval_mode, role_spec=self.role_spec)
+        if depth == 0 and "spawn" in self.allowed and shared.mini_route is not None:
             prompt += "\nДля короткого поиска по файлам делегируй роли researcher. Она использует отдельную модель и только читает проект."
+
+        # 3-layer prompt cache: messages[0] stays byte-identical (stable); dynamic context/memory/skills go into context user message.
+        context_blocks: list[str] = []
+        if shared.project_memory is not None:
+            snap = shared.project_memory.snapshot()
+            if snap:
+                context_blocks.append(snap)
+        if shared.skills_index is not None:
+            idx_block = shared.skills_index.render_index()
+            if idx_block:
+                context_blocks.append(idx_block)
+
+        if shared.project_commands:
+            names = sorted(shared.project_commands)[:30]
+            context_blocks.append("Trusted project command names (owner launch only): " + ", ".join(names))
         user_content = f"Задача: {goal}"
         if shared.hooks is not None:
             ups = shared.hooks.dispatch("UserPromptSubmit", {"prompt": goal, "agent_id": agent_id, "role": role}, cwd=shared.workspace)
             if ups.additional_context:
                 user_content += f"\n\n{ups.additional_context}"
-        self.messages: list[dict[str, str]] = [{"role": "system", "content": prompt},
-                                                {"role": "user", "content": user_content}]
+        self.messages: list[dict[str, str]] = [{"role": "system", "content": prompt}]
+        if context_blocks:
+            self.messages.append({"role": "user", "content": "\n\n".join(context_blocks)})
+        self.messages.append({"role": "user", "content": user_content})
         self._transport = transport if depth == 0 else None  # серверные дети — только у корня
         self.children: ChildStrategy | None = None
         self.step = 0
         self.protocol_errors = 0
         self.recent: list[StepRecord] = []
+        self._local_port: LocalPort | None = port if isinstance(port, LocalPort) else None
         self.port = port if port is not None else self._make_port()
         self.is_root = depth == 0
         self.report: Report | None = None
@@ -219,11 +327,27 @@ class AgentLoop:
         self._handoff = HandoffStore(shared.session.dir)
         self._attempt_id = uuid.uuid4().hex
         self._handoff_attempted = False
+        self._write_seq = 0
+        self._last_checkpoint_reason = "cadence"
+        if shared.write_journal is None and self.is_root:
+            shared.write_journal = WriteJournal(shared.session.dir)
+        self._write_journal = shared.write_journal
+        self._stage_tracker = StageTracker(emitter=shared.stage_emitter)
+        self._question_store = (shared.question_store or QuestionStore(shared.session.dir)) if self.is_root else None
+        self._stage: dict[str, Any] | None = None
+        self._stages: list[dict[str, Any]] = []
+        self._pending_questions: list[dict[str, Any]] = []
+        self._aborted = False
+        self._abort_effect = "none"
 
     def _model_messages(self) -> list[dict[str, str]]:
-        """Добавить актуальную память только к запросу модели, не к чекпоинту."""
+        """Добавить актуальную память только к запросу модели, не к чекпоинту.
+
+        Read-only субагенты (`read_only=True` при `depth > 0`) не получают legacy `Shared.memory`
+        для изоляции контекста критика.
+        """
         memory = self.s.memory
-        if memory is None:
+        if memory is None or (self.depth > 0 and self.role_spec.read_only):
             return self.messages
         try:
             hidden = memory.render(self.goal, note_use=True)
@@ -239,20 +363,23 @@ class AgentLoop:
         children: ChildStrategy | None = None
         if "spawn" in self.allowed and self._transport is not None:
             children = ServerChildren(self._transport, self.limits, depth=self.depth, parent_rights=self.allowed,
-                                      owner=self.agent_id, budget=s.budget, breakage=s.breakage)
+                                      owner=self.agent_id, budget=s.budget, breakage=s.breakage, registry=s.registry)
         elif "spawn" in self.allowed:
             children = ChildManager(self._run_child, self.limits, depth=self.depth, parent_rights=self.allowed,
-                                    owner=self.agent_id, budget=s.budget)
+                                    owner=self.agent_id, budget=s.budget, cancel=s.cancel,
+                                    should_stop=self._stop_requested, registry=s.registry)
         self.children = children
         inner = (s.port_factory(children) if s.port_factory is not None else
                  LocalPort(s.workspace, s.session, browser=s.browser, web=s.web, children=children,
                            protected=(s.session.dir,), read_tracker=s.read_tracker))
+        if isinstance(inner, LocalPort):
+            self._local_port = inner
         return JournalingPort(inner, lambda e: s.session.append_step({"agent": self.agent_id, "step": self.step, **e}))
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
-                   *, limits: Limits | None = None) -> ChildReport:
+                   *, limits: Limits | None = None, per_invocation_model: str | None = None) -> ChildReport:
         child = AgentLoop(self.s, agent_id=child_id, role=role, goal=goal, depth=depth, allowed=rights,
-                          limits=child_limits(self.limits, limits))
+                          limits=child_limits(self.limits, limits), per_invocation_model=per_invocation_model)
         report = child.run()
         if self.s.breakage is not None and report.stop_reason not in QUIET_REASONS:
             source = REVIEWER if role == "reviewer" else WATCHDOG
@@ -260,11 +387,25 @@ class AgentLoop:
                                    action_for(report.stop_reason), step=report.steps,
                                    session=report.session, agent=self.agent_id,
                                    key=f"{child_id}:{report.stop_reason}")
-        return ChildReport(child_id, role, report.summary, report.partial, report.stop_reason)
+        summary = report.summary
+        rich = report.report
+        serialized = json.dumps(rich, ensure_ascii=False) if isinstance(rich, dict) else str(rich)
+        if len(serialized.encode("utf-8")) > 48 * 1024:
+            art_dir = getattr(self.s.session, "artifacts", None)
+            if art_dir is not None:
+                Path(art_dir).mkdir(parents=True, exist_ok=True)
+                art_name = f"child-{child_id.replace('.', '_')}-{uuid.uuid4().hex[:6]}.json"
+                atomic_write_bytes(Path(art_dir) / art_name, redact(serialized).encode("utf-8"), mode=0o600)
+                summary = f"{summary} [report_artifact: artifacts/{art_name}]".strip()
+                rich = {"artifact_id": art_name, "truncated": True}
+        return ChildReport(child_id, role, summary, report.partial, report.stop_reason, report=rich)
 
     # --- состояние для чекпоинта ---
     def state(self) -> dict[str, Any]:
         return {"role": self.role, "goal": self.goal, "step": self.step, "protocol_errors": self.protocol_errors,
+                "permission_mode": self.s.permission_mode,
+                **({"folder_token": self.s.folder_token} if self.s.folder_token is not None else {}),
+                "allowed_tools": sorted(self.allowed),
                 "usd": self.s.budget.usd, "elapsed_s": self.s.budget.elapsed_s(),
                 "tokens_total": self.s.budget.tokens_total, "cycles": self.s.budget.cycles,
                 "budget_unknown_calls": self.s.budget.unknown_calls, "messages": self.messages,
@@ -272,6 +413,13 @@ class AgentLoop:
                 "recent": [{"action": r.action, "summary": r.summary} for r in self.recent],
                 "applied_steers": list(self._applied_steers[-MAX_APPLIED_IDS:]),
                 "unacked_steers": list(self._unacked_steers),
+                "write_seq": self._write_seq,
+                "last_checkpoint_reason": self._last_checkpoint_reason,
+                "stage": self._stage,
+                "stages": list(self._stages),
+                "pending_questions": list(self._pending_questions),
+                "aborted": self._aborted,
+                "abort_effect": self._abort_effect,
                 **({"children": self.children.state()} if self.children is not None else {})}
 
     def restore(self, cp: dict[str, Any]) -> None:
@@ -287,15 +435,36 @@ class AgentLoop:
                 setattr(self.s.metrics, key, int(value))
         self._applied_steers = [str(x) for x in cp.get("applied_steers", [])][-MAX_APPLIED_IDS:]
         self._unacked_steers = [str(x) for x in cp.get("unacked_steers", [])]
+        self._write_seq = int(cp.get("write_seq") or 0)
+        self._last_checkpoint_reason = str(cp.get("last_checkpoint_reason") or "cadence")
+        raw_stage = cp.get("stage")
+        self._stage = dict(raw_stage) if isinstance(raw_stage, dict) else None
+        raw_stages = cp.get("stages")
+        self._stages = list(raw_stages) if isinstance(raw_stages, list) else []
+        self._stage_tracker.restore(self._stage, self._stages)
+        raw_qs = cp.get("pending_questions")
+        self._pending_questions = list(raw_qs) if isinstance(raw_qs, list) else []
+        self._aborted = bool(cp.get("aborted", False))
+        self._abort_effect = str(cp.get("abort_effect") or "none")
         self._resume_pending = isinstance(self.children, ServerChildren) and bool((cp.get("children") or {}).get("waiting"))
+        warn_extra = ""
+        if self._write_journal is not None:
+            warns = self._write_journal.resume_warnings()
+            if warns:
+                warn_extra = "\nПРЕДУПРЕЖДЕНИЕ О НЕЗАВЕРШЁННОЙ ЗАПИСИ:\n" + "\n".join(warns)
         self.messages.append({"role": "user", "content": (
             "Запуск был прерван и возобновлён с чекпоинта. Шаги после чекпоинта могли быть выполнены частично: "
-            "сверь состояние (файлы, страницы), прежде чем продолжать.")})
+            f"сверь состояние (файлы, страницы), прежде чем продолжать.{warn_extra}")})
 
     def _checkpoint(self, *, finished: bool = False, stop_reason: str = "") -> None:
         if self.is_root:
+            self._stage, self._stages = self._stage_tracker.snapshot()
+            if self._question_store is not None:
+                self._pending_questions = [q.to_public_dict() for q in self._question_store.pending()]
             self.s.session.write_checkpoint({**self.state(), "finished": finished, "stop_reason": stop_reason,
                                              "handoff_attempt_id": self._attempt_id})
+            if self.s.checkpoint_observer is not None:
+                self.s.checkpoint_observer(self.step, self._last_checkpoint_reason)
 
     # --- сообщения ---
     def _observe(self, text: str) -> None:
@@ -405,9 +574,14 @@ class AgentLoop:
         self._write_handoff(report, cause=cause or f"death:{type(exc).__name__}", status=TerminalStatus.died,
                             outcome=Outcome.unknown, checkpoint_finished=False)
 
-    def _finish(self, reason: str, summary: str, partial: bool, limitations: str = "") -> Report:
+    def _finish(self, reason: str, summary: str, partial: bool, limitations: str = "", *,
+                aborted: bool = False, abort_effect: str = "none", aborted_step: int | None = None,
+                rich_report: str | dict[str, Any] = "") -> Report:
         self._stop_heartbeat()  # drain an in-flight report before writing the terminal event
-        report = Report(summary, partial, reason, self.step, self.s.budget.usd, self.s.session.id, limitations)
+        self._aborted = bool(aborted)
+        self._abort_effect = abort_effect
+        report = Report(summary, partial, reason, self.step, self.s.budget.usd, self.s.session.id, limitations,
+                        aborted=bool(aborted), abort_effect=abort_effect, aborted_step=aborted_step, report=rich_report)
         self.report = report
         self.s.session.append_step({"agent": self.agent_id, "kind": "report", **report.__dict__})
         if self.is_root:
@@ -455,7 +629,9 @@ class AgentLoop:
             self._line(BreakageReport.build(source, cause, detail, action, step=self.step, session=session).text)
 
     def _stop_requested(self) -> bool:
-        """Внешняя остановка (потеря аренды, STOP на сервере). Сбой самой проверки — тоже остановка (fail closed)."""
+        """Внешняя остановка (CancelToken, потеря аренды, STOP на сервере). Сбой самой проверки — тоже остановка (fail closed)."""
+        if self.s.cancel is not None and self.s.cancel.is_set:
+            return True
         hook = self.s.should_stop
         if hook is None:
             return False
@@ -467,24 +643,27 @@ class AgentLoop:
 
     def _stopped(self) -> Report:
         self._line("остановка: запрошена снаружи")
-        return self._finish("stopped", "остановлено внешним запросом", True, "модель больше не вызывалась")
+        cancel = self.s.cancel
+        aborted = bool(cancel is not None and cancel.is_interrupt)
+        effect = cancel.effect if cancel is not None else "none"
+        return self._finish("stopped", "остановлено внешним запросом", True, "модель больше не вызывалась",
+                            aborted=aborted, abort_effect=effect, aborted_step=self.step if aborted else None)
 
     def _apply_steers(self) -> None:
-        """Только корень. Новые указания → одним блоком в сообщения → ЧЕКПОИНТ → ACK применения серверу.
-
-        Падение до чекпоинта: сервер не видел ACK, указание придёт снова и будет применено (эффекта ещё не было).
-        Падение после чекпоинта до ACK: id в чекпоинте — второй раз в сообщения не попадёт, ACK будет повторён.
-        Сбой канала указаний ход не ломает: попробуем на следующем шаге."""
+        """Только корень на safe boundary. Откатывает память при сбое _checkpoint()."""
         steer = self.s.steer
-        if steer is None or not self.is_root:
+        if steer is None or not self.is_root or self._stop_requested():
             return
         try:
-            # fetch ПЕРВЫМ: он фиксирует доставку ЭТОМУ запуску; ACK применения сервер принимает только от действующего запуска.
             known = set(self._applied_steers)
             fresh = [i for i in steer.fetch() if i.override_id not in known]
         except Exception:  # noqa: BLE001 — канал указаний не должен ронять ход
             fresh = []
         if fresh:
+            prev_applied = list(self._applied_steers)
+            prev_unacked = list(self._unacked_steers)
+            prev_goal = self.goal
+            prev_len = len(self.messages)
             parts = [STEER_HEADER]
             for item in fresh:
                 parts.append(f"НОВАЯ ЦЕЛЬ (прежние попытки считай законченными, ориентируйся на неё): {item.text}"
@@ -496,8 +675,17 @@ class AgentLoop:
                 self._applied_steers.append(item.override_id)
             self._unacked_steers.extend(i.override_id for i in fresh)
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "steer_in_context",
-                                        "count": len(fresh)})
-            self._checkpoint()  # применение записано durable ДО ACK
+                                        "count": len(fresh), "request_ids": [i.override_id for i in fresh]})
+            try:
+                self._checkpoint()  # применение записано durable ДО ACK
+            except Exception:
+                self._applied_steers = prev_applied
+                self._unacked_steers = prev_unacked
+                self.goal = prev_goal
+                del self.messages[prev_len:]
+                raise
+            self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "steer_applied",
+                                        "request_ids": [i.override_id for i in fresh]})
         if self._unacked_steers:
             try:
                 steer.applied(list(self._unacked_steers))
@@ -505,10 +693,11 @@ class AgentLoop:
             except Exception:  # noqa: BLE001, S110 — ACK повторится на следующем шаге; применение уже в чекпоинте
                 pass
 
-    def _model_step(self) -> Action | Report:
+    def _model_step(self, *, final: bool = False) -> Action | Report:
         if self._stop_requested():
             return self._stopped()
-        self._apply_steers()
+        if not final:
+            self._apply_steers()
         b, model = self.s.budget, self.model
         with b.model_turn:
             if self._stop_requested():
@@ -519,24 +708,38 @@ class AgentLoop:
                 return self._finish(decision.code or "budget_exceeded", decision.detail, True,
                                     "модель не вызывалась на этом шаге: бюджет не допускает вызов")
             self._set_activity("ожидаю ответ модели")
-            try:
+            def _invoke(msgs: list[dict[str, str]]):
                 bounded = getattr(model, "complete_with_timeout", None)
-                messages = self._model_messages()
-                remaining = None
+                rem = None
                 if self.limits.seconds is not None:
-                    remaining = self.limits.seconds - b.elapsed_s()
-                    if remaining <= 0:
-                        return self._finish("seconds_exhausted", "бюджет времени исчерпан до вызова", True)
+                    rem = self.limits.seconds - b.elapsed_s()
+                    if rem <= 0:
+                        raise ModelDeadline("бюджет времени исчерпан до вызова")
                 if isinstance(model, FallbackModel):
-                    reply = model.complete_step(
-                        messages, remaining=remaining, cancelled=self._stop_requested,
+                    return model.complete_step(
+                        msgs, remaining=rem, cancelled=self._stop_requested,
                         require_known_usage=any(value is not None for value in
                                                 (self.limits.tokens, self.limits.hard_usd, self.limits.usd)),
                     )
-                elif remaining is not None and bounded is not None:
-                    reply = bounded(messages, remaining)
-                else:
-                    reply = model.complete(messages)
+                if rem is not None and bounded is not None:
+                    return bounded(msgs, rem)
+                return model.complete(msgs)
+
+            try:
+                messages = self._model_messages()
+                try:
+                    reply = _invoke(messages)
+                except ModelError as exc:
+                    msg_low = str(exc).lower()
+                    if ("prompt_too_long" in msg_low or "context_length" in msg_low or "413" in msg_low):
+                        comp = emergency_compact(self.messages, keep_groups=5)
+                        if comp.compacted:
+                            self.messages = comp.messages
+                            reply = _invoke(self._model_messages())
+                        else:
+                            raise
+                    else:
+                        raise
             except ModelDeadline:
                 b.note_unknown()
                 return self._finish("seconds_exhausted", "истёк бюджет ожидания модели", True,
@@ -616,7 +819,7 @@ class AgentLoop:
                 if art_dir is not None:
                     Path(art_dir).mkdir(parents=True, exist_ok=True)
                     crash_name = f"crash-{self._attempt_id}.txt"
-                    (Path(art_dir) / crash_name).write_text(raw_tb, encoding="utf-8")
+                    atomic_write_text(Path(art_dir) / crash_name, raw_tb, mode=0o600, create_parents=True)
                     crash_rel = f" [artifacts/{crash_name}]"
             except OSError:
                 pass
@@ -681,7 +884,7 @@ class AgentLoop:
         self._line(f"лимит: {detail}; финальный ход")
         self._observe(f"{detail}. Это финальный ход: ответь действием finish с partial=true и тем, что успели.")
         self._final_kind = kind
-        result = self._model_step()
+        result = self._model_step(final=True)
         if isinstance(result, Report):
             return result
         if result is not self._NEXT:
@@ -713,17 +916,84 @@ class AgentLoop:
             partial = bool(p.get("partial", False)) or final
             self._line(f"шаг {self.step}  finish {'partial' if partial else 'ok'}")
             reason = self._final_kind if final else "finish"
-            return self._finish(reason, str(p["summary"]), partial, str(p.get("limitations", p.get("report", ""))))
+            rich_rep = p.get("report", "")
+            if not isinstance(rich_rep, (str, dict)):
+                rich_rep = str(rich_rep)
+            lim_raw = p.get("limitations")
+            lim_str = str(lim_raw) if lim_raw is not None else (rich_rep if isinstance(rich_rep, str) else "")
+            return self._finish(reason, str(p["summary"]), partial, lim_str, rich_report=rich_rep)
         if action.type == "jev_ask":
             self._set_activity("ожидаю оценку JEV")
             verdict = self.gate.ask(self.step, str(action.params["question"]))
             text = "JEV недоступен" if verdict is None else f"JEV: вероятность «нет» {verdict.p_no:.2f}"
             return self._done_step(action, label, text, text)
+        if action.type == "skill_view":
+            self._set_activity("загружаю навык")
+            if s.skills_index is None:
+                return self._done_step(action, label, "ошибка", "Ошибка инструмента: каталог навыков недоступен")
+            try:
+                content = s.skills_index.view(str(action.params["name"]))
+                return self._done_step(action, label, "ok", content)
+            except (ValueError, OSError) as exc:
+                return self._done_step(action, label, "ошибка", f"Ошибка инструмента: {exc}")
+        if action.type == "stage_start":
+            try:
+                tot_raw = action.params.get("total")
+                tot = int(tot_raw) if tot_raw is not None else None
+                rec = self._stage_tracker.stage_start(str(action.params["stage_id"]), str(action.params["title"]), total=tot)
+                self._checkpoint()
+                return self._done_step(action, label, "ok", f"этап запущен: {rec.id} ({rec.title})")
+            except (ValueError, TypeError) as exc:
+                return self._done_step(action, label, "ошибка", f"Ошибка этапа: {exc}")
+        if action.type == "stage_finish":
+            try:
+                st = str(action.params.get("status") or "done")
+                rec = self._stage_tracker.stage_finish(
+                    str(action.params["stage_id"]),
+                    status=st,  # type: ignore[arg-type]
+                    summary=str(action.params.get("summary") or ""),
+                )
+                self._checkpoint()
+                return self._done_step(action, label, "ok", f"этап завершён: {rec.id} ({rec.status})")
+            except (KeyError, ValueError) as exc:
+                return self._done_step(action, label, "ошибка", f"Ошибка этапа: {exc}")
+        if action.type == "ask_user":
+            if not self.is_root or self._question_store is None:
+                return self._done_step(action, label, "запрещено", "ask_user запрещён субагентам (только корень)")
+            try:
+                stage_now, _ = self._stage_tracker.snapshot()
+                options = action.params.get("options") or []
+                default = action.params.get("default")
+                # Enforce the wire contract before recording anything durable.
+                from harness.cycle_protocol import _validate_question_payload
+                _validate_question_payload({"options": options, "default": default})
+                q = self._question_store.ask(
+                    text=str(action.params["text"])[:2000],
+                    step=self.step,
+                    depth=self.depth,
+                    source="root",
+                    branch=str(action.params.get("branch") or "main"),
+                    stage_id=action.params.get("stage_id") or (stage_now["id"] if stage_now else None),
+                    options=[{"id": o["id"], "label": redact(o["label"])} for o in options],
+                    default=default,
+                    why=str(action.params["why"])[:1000] if action.params.get("why") else None,
+                )
+                self._checkpoint()
+                if s.question_handler is not None:
+                    ans = s.question_handler(q.to_public_dict())
+                    result = self._done_step(action, label, "ok", json.dumps(ans, ensure_ascii=False))
+                    self._checkpoint()  # Durable answer context before a subsequent provider turn.
+                    return result
+                return self._done_step(action, label, "waiting_user", f"вопрос {q.question_id} поставлен в очередь")
+            except (PermissionError, QuestionError, ValueError) as exc:
+                return self._done_step(action, label, "ошибка", f"Ошибка ask_user: {exc}")
         danger = danger_reason(action, s.workspace)
         secret = secret_reason(action, s.workspace)
-        ask = needs_confirmation(s.approval_mode, action, danger, secret)
+        guard = guard_reason(action, s.workspace)
+        ask = guard or ("MCP tool calls require explicit approval" if action.type == "mcp_call" else
+                        needs_confirmation(s.approval_mode, action, danger, secret))
         self._set_activity(f"проверяю разрешение: {self._progress_action(action)}")
-        if ask is not None and not (s.confirm is not None and s.confirm(label, ask)):
+        if ask is not None and not self._confirm(action, label, ask):
             return self._done_step(action, label, f"отказ владельца ({ask})", "Владелец не разрешил это действие. Выбери другое.")
         decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
         if not decision.allowed:
@@ -738,9 +1008,58 @@ class AgentLoop:
             if not pre_res.allow:
                 return self._done_step(action, label, f"hook block ({pre_res.decision})", pre_res.reason or "Заблокировано PreToolUse-хуком.")
             if pre_res.updated_input is not None:
-                action = Action(action.type, pre_res.updated_input)
+                try:
+                    action = validate(action.type, pre_res.updated_input)
+                except ProtocolError as exc:
+                    return self._done_step(action, label, "hook invalid updated_input", f"PreToolUse подменил параметры: {exc}")
+                label = f"{action.type} {self._brief(action)}"
+                if action.type not in self.allowed:
+                    return self._done_step(action, label, "запрещено роли", "Это действие тебе не разрешено.")
+                danger = danger_reason(action, s.workspace)
+                secret = secret_reason(action, s.workspace)
+                guard = guard_reason(action, s.workspace)
+                ask = guard or ("MCP tool calls require explicit approval" if action.type == "mcp_call" else
+                                needs_confirmation(s.approval_mode, action, danger, secret))
+                if ask is not None and not self._confirm(action, label, ask):
+                    return self._done_step(action, label, f"отказ владельца ({ask})", "Владелец не разрешил это действие. Выбери другое.")
+                decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
+                if not decision.allowed:
+                    return self._done_step(action, label, f"JEV: блок ({decision.label})", decision.reason)
+                self._set_activity(self._progress_action(action))
+        if self._stop_requested():
+            return self._stopped()
         try:
-            result = call(self.port, action)
+            if action.type == "mcp_call":
+                if s.mcp_call is None or not self.is_root or self.role_spec.read_only:
+                    raise ToolError("MCP unavailable in this phase")
+                result = s.mcp_call(str(action.params["server"]), str(action.params["tool"]))
+            elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
+                rel = self._local_port.write_path(str(action.params["path"]))
+                if s.repair_target is not None and rel != s.repair_target:
+                    raise ToolError("triage permits writes only to the reviewed file")
+                if s.before_write is not None:
+                    s.before_write(rel)
+
+                def checkpoint(phase: str, seq: int) -> None:
+                    self._write_seq = seq
+                    self._last_checkpoint_reason = "write" if phase == "after_write" else phase
+                    if self.is_root:
+                        self._checkpoint()
+                    if phase == "before_write" and self._stop_requested():
+                        raise ToolError("write cancelled before publication")
+
+                result = self._local_port.write_journaled(
+                    rel, action.params["content"],
+                    lambda *args: journal.transaction(*args, step=self.step, checkpoint_cb=checkpoint),
+                    check_expected=s.repair_target is not None, expected=s.repair_digest,
+                )
+                s.session.append_step({"agent": self.agent_id, "step": self.step, "tool": "write", "ok": True, "chars": len(result)})
+                if s.write_observer is not None:
+                    s.write_observer(rel)
+            else:
+                if action.type == "write" and (s.before_write is not None or s.repair_target is not None):
+                    raise ToolError("cycle writes require the journal-aware local writer")
+                result = call(self.port, action)
             note = "ok" + (f" (JEV: {decision.label})" if decision.label == "почти-нет" else "")
             if s.hooks is not None:
                 post_res = s.hooks.dispatch(
@@ -761,11 +1080,16 @@ class AgentLoop:
             self._checkpoint()  # созданный на сервере ребёнок и потреблённый итог попадают в чекпоинт сразу, вместе с наблюдением
         return done
 
+    def _confirm(self, action: Action, label: str, reason: str) -> bool:
+        if self.s.confirm_action is not None:
+            return self.s.confirm_action(action, label, reason)
+        return self.s.confirm is not None and self.s.confirm(label, reason)
+
     def _brief(self, action: Action) -> str:
         p = action.params
         for k in ("path", "url", "pattern", "query", "selector", "role", "question"):
             if k in p:
-                return json.dumps(p[k], ensure_ascii=False)[:60]
+                return json.dumps(redact(str(p[k])), ensure_ascii=False)[:60]
         return ""
 
     @staticmethod
@@ -798,20 +1122,45 @@ class Deps:
     observer: Callable[[int, str, str], None] | None = None  # серверный режим: (seq, kind, text) каждой строки журнала шагов
     should_stop: Callable[[], bool] | None = None  # опрашивается в начале каждого шага и перед каждым вызовом модели
     port_factory: Callable[[ChildStrategy | None], ToolPort] | None = None
-    approval_mode: str = "never"  # ultra — рутину сам, жёсткий пол (destroy/секреты); careful — каждое изменение; legacy: smart/always/never
-    confirm: Callable[[str, str], bool] | None = None  # (действие, причина) -> разрешено; None при always/smart — отказ
+    approval_mode: str | None = None  # ultra — рутину сам, жёсткий пол (destroy/секреты); careful — каждое изменение; None -> fail-closed
+    confirm: Callable[[str, str], bool] | None = None  # (действие, причина) -> разрешено; None при ask — отказ
     heartbeat_interval_s: float | None | Literal["config"] = "config"
     session_factory: Callable[[Path, str], Session] | None = None  # SQLite-сессия вместо файловой по умолчанию
     stop_after_model: bool = False  # локальный CLI не исполняет ответ после запроса отмены
     memory: MemoryRuntime | None = None  # Переданный runtime закрывает вызывающая сторона.
     allowed_tools: frozenset[str] | None = None
     mini_model: Model | None = None
+    unsafe_auto: bool = False
+    permission_mode: str | None = None
+    cancel: CancelToken | None = None
+    registry: SubagentRegistry | None = None
+    project_memory: Any = None
+    skills_index: Any = None
+    role_model_factory: Callable[[str], tuple[Model, ModelConfig]] | None = None
+    model_override: str | None = None
+    hooks: HookEngine | None = None
+    stage_emitter: Callable[[str, dict[str, Any]], None] | None = None
+    question_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    question_store: QuestionStore | None = None
+    write_journal: WriteJournal | None = None
+    confirm_action: Callable[[Action, str, str], bool] | None = None
+    repair_target: str | None = None
+    repair_digest: str | None = None
+    checkpoint_observer: Callable[[int, str], None] | None = None
+    before_write: Callable[[str], None] | None = None
+    write_observer: Callable[[str], None] | None = None
+    project_commands: dict[str, Any] | None = None
+    mcp_call: Callable[[str, str], str] | None = None
+    folder_token: str | None = None
 
 
 def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
            tokens: int = 0, cycles: int = 0, unknown: int = 0, role: str = "lead") -> AgentLoop:
-    if role not in ROLES:
-        raise ValueError(f"неизвестная роль {role!r}")
+    registry = deps.registry or default_registry(Path(cfg.workspace.root))
+    try:
+        spec = registry.get(role)
+    except RoleNotFoundError as exc:
+        raise ValueError(str(exc)) from exc
     budget = Budget(deps.clock, elapsed_prior=elapsed, usd=usd, tokens_prior=tokens, cycles_prior=cycles,
                     unknown_prior=unknown)
     log, metrics = JevLog(session.jev_log_path), JevMetrics()
@@ -834,10 +1183,21 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
     breakage = BreakageReporter(None, session.append_step)
     shared = Shared(cfg, deps.model, deps.bridge, session, budget, log, metrics, deps.browser, deps.web,
                     notifier, deps.out, deps.should_stop, deps.steer, deps.port_factory,
-                    deps.approval_mode, deps.confirm, deps.stop_after_model, heartbeat, breakage)
-    allowed = ROLES[role] | ALWAYS | {"spawn", "wait_children"} if deps.children is not None else ROLES[role]
+                    deps.approval_mode, deps.confirm, deps.stop_after_model, heartbeat, breakage,
+                    unsafe_auto=deps.unsafe_auto, permission_mode=deps.permission_mode, cancel=deps.cancel,
+                    registry=registry, project_memory=deps.project_memory, skills_index=deps.skills_index,
+                    role_model_factory=deps.role_model_factory, model_override=deps.model_override,
+                    hooks=deps.hooks, stage_emitter=deps.stage_emitter,
+                    question_handler=deps.question_handler, question_store=deps.question_store,
+                    write_journal=deps.write_journal, confirm_action=deps.confirm_action, repair_target=deps.repair_target,
+                    repair_digest=deps.repair_digest, checkpoint_observer=deps.checkpoint_observer,
+                    before_write=deps.before_write, write_observer=deps.write_observer,
+                    project_commands=deps.project_commands, mcp_call=deps.mcp_call, folder_token=deps.folder_token)
+    allowed = registry.allowed_tools(role, is_root=True) | {"stage_start", "stage_finish", "ask_user"}
+    if deps.children is not None and (not spec.read_only or role == "researcher"):
+        allowed = allowed | ALWAYS | {"spawn", "wait_children"}
     if deps.allowed_tools is not None:
-        allowed &= deps.allowed_tools | ALWAYS
+        allowed &= deps.allowed_tools | ALWAYS | {"stage_start", "stage_finish", "ask_user"}
     shared.memory = deps.memory
     if deps.children is None and deps.mini_model is not None and cfg.mini_model is not None:
         shared.mini_route = deps.mini_model, cfg.mini_model
@@ -845,8 +1205,11 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
 
 
 def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str = "lead") -> Report:
-    if role not in ROLES:
-        raise ValueError(f"неизвестная роль {role!r}")
+    registry = deps.registry or default_registry(Path(cfg.workspace.root))
+    try:
+        registry.get(role)
+    except RoleNotFoundError as exc:
+        raise ValueError(str(exc)) from exc
     base = Path(cfg.session.dir)
     purge_artifacts(base, cfg.artifacts.ttl_days)
     session = (deps.session_factory or Session)(base, session_id).create()
@@ -861,7 +1224,7 @@ def _run_claimed(cfg: Config, deps: Deps, task: str, session: Session, role: str
     Path(cfg.workspace.root).mkdir(parents=True, exist_ok=True)
     loop = _build(cfg, deps, session, role=role)
     loop.goal = task
-    loop.messages[1]["content"] = f"Задача: {task}"
+    loop.messages[-1]["content"] = f"Задача: {task}"
     session.append_step({"kind": "start", "task": task})
     return loop.run()
 
@@ -926,11 +1289,34 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: HandoffSto
     if cp.get("finished") and not interrupted_finish:
         raise SessionError(f"сессия {session_id} завершена штатно: возобновлять нечего")
     Path(cfg.workspace.root).mkdir(parents=True, exist_ok=True)
-    role = cp.get("role", "lead")
-    if role not in ROLES:
+    role = cp.get("role", "researcher")
+    registry = deps.registry or default_registry(Path(cfg.workspace.root))
+    if not registry.has(role):
         raise SessionError(f"чекпоинт сессии {session_id}: неизвестная роль")
+    saved_allowed = cp.get("allowed_tools")
+    saved_pm = cp.get("permission_mode", deps.permission_mode)
+    effective_deps = deps
+    narrowed = frozenset(saved_allowed) if isinstance(saved_allowed, list) and all(isinstance(x, str) for x in saved_allowed) else None
+    if narrowed is not None and deps.allowed_tools is not None:
+        narrowed &= deps.allowed_tools
+    effective_mode = deps.approval_mode
+    if deps.permission_mode in ("read_only", "ask", "full"):
+        modes = ("read_only", "ask", "full")
+        if saved_pm in modes:
+            saved_pm = modes[min(modes.index(saved_pm), modes.index(deps.permission_mode))]
+        else:
+            saved_pm = deps.permission_mode
+    if saved_pm in ("read_only", "ask"):
+        effective_mode = "careful"
+    if saved_pm == "read_only":
+        effective_mode = "careful"
+        narrowed = READ_ONLY_TOOLS if narrowed is None else (narrowed & READ_ONLY_TOOLS)
+    if narrowed is not None or saved_pm != deps.permission_mode or effective_mode != deps.approval_mode:
+        effective_deps = replace(deps, approval_mode=effective_mode,
+                                 allowed_tools=narrowed if narrowed is not None else deps.allowed_tools,
+                                 permission_mode=saved_pm)
     # Права и порождение строятся по роли из чекпоинта (и по deps.children), а не по умолчанию «lead».
-    loop = _build(cfg, deps, session, elapsed=_budget_prior(cp, "elapsed_s", session_id),
+    loop = _build(cfg, effective_deps, session, elapsed=_budget_prior(cp, "elapsed_s", session_id),
                   usd=_budget_prior(cp, "usd", session_id),
                   tokens=_budget_prior(cp, "tokens_total", session_id, integer=True),
                   cycles=_budget_prior(cp, "cycles", session_id, integer=True),

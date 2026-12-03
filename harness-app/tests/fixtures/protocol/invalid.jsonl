@@ -1,0 +1,13 @@
+{"v":1,"event":"ready","event_id":"r-bad","seq":1,"cycle":"c-1","ts":"2026-12-01T12:00:00.000Z","sidecar_version":"0.0.2","capabilities":[]}
+{"v":1,"event":"stopped","event_id":"e-bad1","seq":2,"cycle":"c-1","ts":"2026-12-01T12:00:01.000Z","agent":"root","partial":true,"reason":"user"}
+{"v":1,"event":"step","event_id":"e-bad2","seq":3,"cycle":"c-1","ts":"2026-12-01T12:00:02.000Z","agent":"root","step":1,"action":"read","phase":"completed","models_used":["x"]}
+{"v":1,"event":"question","event_id":"e-bad3","seq":4,"cycle":"c-1","ts":"2026-12-01T12:00:03.000Z","agent":"root","step":1,"question_id":"q-1","text":"Pick","options":[{"id":"a","label":"Only one"}],"default":"missing","branch":"main","source":"root"}
+{"v":1,"event":"question.answered","event_id":"e-bad4","seq":5,"cycle":"c-1","ts":"2026-12-01T12:00:04.000Z","agent":"root","question_id":"q-1","answer":"a","by":"timeout"}
+{"v":1,"event":"step","event_id":"e-bad5","seq":6,"cycle":"c-1","ts":"2026-12-01T12:00:05.000Z","agent":"root","step":1,"action":"read","phase":"completed","extraUnknownField":true}
+{"v":1,"id":"cmd-bad-perm","cmd":"start","cycle":"c-1","workspace":"/tmp/p","goal":"x","role":"lead","permission":"never","deadline":{"kind":"minutes","minutes":10},"network":"denied"}
+{"v":1,"id":"cmd-bad-ro","cmd":"start","cycle":"c-1","workspace":"/tmp/p","goal":"x","role":"lead","permission":"read_only","engine_approval":"ultra","deadline":{"kind":"minutes","minutes":10},"network":"denied"}
+{"v":1,"id":"cmd-bad-ans","cmd":"answer","question_id":"q-1","option_id":"a","text":"also text"}
+{"v":1,"id":"cmd-bad-until","cmd":"start","cycle":"c-1","workspace":"/tmp/p","goal":"x","role":"lead","permission":"ask","deadline":{"kind":"until_stop"},"network":"denied","usage_tracked":false}
+{"v":1,"event":"plan.approved","event_id":"e-bad-plan","seq":10,"cycle":"c-1","ts":"2026-12-01T12:00:11.000Z","agent":"root","plan_id":"pl-1","decision":"skip"}
+{"v":1,"event":"findings","event_id":"e-bad-findings","seq":11,"cycle":"c-1","ts":"2026-12-01T12:00:12.000Z","agent":"root","verdict":"fail","summary":"Review","awaiting_triage":true,"findings":[{}],"recommendations":[]}
+{"v":1,"event":"question.answered","event_id":"e-bad-answer","seq":12,"cycle":"c-1","ts":"2026-12-01T12:00:13.000Z","agent":"root","question_id":"q-1","answer":"yes","by":"stop"}

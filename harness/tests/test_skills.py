@@ -102,6 +102,8 @@ def test_skills_never_grant_tools(tmp_path):
         install_defaults(book)
         book.render("протокол json проверка", budget_chars=250)
         assert set(ACTIONS) == before
-        assert all("skill" not in name for name in ACTIONS)
+        assert {name for name in ACTIONS if "skill" in name} == {"skill_view"}
+        view = ACTIONS["skill_view"]
+        assert (view.handler, view.required, view.optional) == ("loop", ("name",), ())
     finally:
         db.close()

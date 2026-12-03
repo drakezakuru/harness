@@ -15,11 +15,11 @@ from conftest import FakeBridge, FakeModel, make_deps
 from harness.actions import Action
 from harness.cli import _build_parser
 from harness.loop import Report
-from harness.safety import APPROVAL_MODES, guard_reason, needs_confirmation, secret_reason
+from harness.safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, guard_reason, needs_confirmation, secret_reason
 from harness.tui import APPROVAL_MODES as TUI_APPROVAL_MODES
 from harness.tui import chat_repl
 
-EXTERNAL_MODES = {"ultra", "careful", "smart", "always", "never"}
+EXTERNAL_MODES = {"ultra", "careful"}
 
 
 def _chat_choices():
@@ -32,7 +32,8 @@ def _chat_choices():
 def test_external_approval_gate_modes_reach_the_cli_parser_and_repl():
     assert APPROVAL_MODES == EXTERNAL_MODES
     assert TUI_APPROVAL_MODES is APPROVAL_MODES
-    assert set(_chat_choices()) == EXTERNAL_MODES
+    assert set(_chat_choices()) == SELECTABLE_CHAT_MODES
+    assert "never" not in set(_chat_choices())
 
 
 @pytest.mark.parametrize("mode", ["ultra", "careful"])

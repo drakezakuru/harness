@@ -49,7 +49,7 @@ def test_system_prompt_takes_mode_and_keeps_secret_floor():
 def test_secret_action_is_confirmed_even_in_ultra(cfg):
     _, asked = _run(cfg, "ultra", [SECRET, act("finish", summary="ok")], confirm=True)
     assert len(asked) == 1 and "секрет" in asked[0]
-    assert (Path(cfg.workspace.root) / ".env").exists()
+    assert not (Path(cfg.workspace.root) / ".env").exists()  # B2: .env write unconditionally denied
 
 
 def test_secret_action_without_confirm_callback_is_not_executed(cfg):

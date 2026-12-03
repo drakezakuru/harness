@@ -1,8 +1,10 @@
+import { isBuiltin } from "node:module";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwind from "@tailwindcss/vite";
 
 // Three isolated bundles: Electron main/preload run in Node, renderer in the sandboxed BrowserWindow.
-const external = ["electron", "node:child_process", "node:fs", "node:path", "node:crypto", "node:os", "node:events"];
+const external = (id: string) => id === "electron" || id.startsWith("node:") || isBuiltin(id);
 
 export default defineConfig(({ mode }) => {
   if (mode === "main" || mode === "preload") {
@@ -20,7 +22,7 @@ export default defineConfig(({ mode }) => {
     // The window loads the bundle with BrowserWindow.loadFile() (file://). Absolute "/assets/..." URLs would
     // resolve against the filesystem root and leave a blank window, so every emitted URL must be relative.
     base: "./",
-    plugins: [react()],
-    build: { outDir: "dist/renderer", emptyOutDir: false },
+    plugins: [react(), tailwind()],
+    build: { outDir: "dist/renderer", emptyOutDir: true },
   };
 });

@@ -12,4 +12,6 @@ const api: HarnessDesktopApi = {
   },
 };
 
+if (process.sandboxed !== true) throw new Error("Sqwidix renderer sandbox is required");
+Object.defineProperty(globalThis, "__sqwidixSandboxed", { value: true });
 contextBridge.exposeInMainWorld("harnessDesktop", api);

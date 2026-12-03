@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Check local Markdown links, fenced blocks and version-specific doc rules."""
+
+from __future__ import annotations
+
+import re
+import sys
+from collections.abc import Callable
+from functools import cache
+from pathlib import Path
+from urllib.parse import unquote
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+DESTINATION = r"(?P<target><[^<>]*>|(?:\\.|[^\s<>()\\]|\((?:\\.|[^\s()\\])*\))+)"
+LINK_RE = re.compile(
+    r"(?<!\\)\[(?P<label>(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*)\]\([ \t]*" + DESTINATION
+    + r"""(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*\)"""
+)
+REFERENCE_RE = re.compile(r"^[ \t]{0,3}\[[^\]]+\]:[ \t]*" + DESTINATION + r"(?=\s|$)")
+URL_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)\s*(?:\s+#+\s*)?$")
+HTML_ANCHOR_RE = re.compile(r"<a\s+[^>]*\b(?:id|name)=[\"']([^\"']+)[\"']", re.IGNORECASE)
+V2_FORBIDDEN_RE = re.compile(
+    r"(?:ask_user|stage|stop\s*\(\s*interrupt\s*\)|глобальный\s+`?Стоп`?|arbiter|арбитр|ideas|идеи|server[- ]mode|серверный\s+режим)[^\n.]{0,60}(?:перенесен[аоы]?\s+в\s+v2|уходят\s+в\s+v2|отправлен[аоы]?\s+в\s+v2|в\s+v2\b)",
+    re.IGNORECASE,
+)
+
+
+def markdown_content(text: str) -> tuple[list[tuple[int, str]], int | None]:
+    """Return numbered non-fenced lines and the opening line of any unclosed fence."""
+    lines = []
+    opening: tuple[int, str] | None = None
+    for number, line in enumerate(text.splitlines(), 1):
+        match = FENCE_RE.match(line)
+        if opening:
+            marker = opening[1]
+            if match and match[1].startswith(marker) and not match[2].strip():
+                opening = None
+        elif match and not (match[1][0] == "`" and "`" in match[2]):
+            opening = (number, match[1])
+        else:
+            lines.append((number, line))
+    return lines, opening[0] if opening else None
+
+
+@cache
+def heading_anchors(path: Path) -> set[str]:
+    lines, _ = markdown_content(path.read_text(encoding="utf-8"))
+    anchors: set[str] = set()
+    headings: set[str] = set()
+    previous = ""
+    previous_number = 0
+    for number, line in lines:
+        anchors.update(HTML_ANCHOR_RE.findall(line))
+        match = HEADING_RE.match(line)
+        if match:
+            heading = match[1]
+        elif previous and number == previous_number + 1 and re.fullmatch(r" {0,3}(?:=+|-+)\s*", line):
+            heading = previous
+        else:
+            previous, previous_number = line.strip(), number
+            continue
+        previous = ""
+        label = LINK_RE.sub(lambda match: match["label"], heading)
+        slug = re.sub(r"[^\w -]", "", label.lower()).replace(" ", "-")
+        candidate = slug
+        index = 1
+        while candidate in headings:
+            candidate = f"{slug}-{index}"
+            index += 1
+        headings.add(candidate)
+    return anchors | headings
+
+
+def check_links(path: Path, lines: list[tuple[int, str]]) -> list[str]:
+    errors: list[str] = []
+    for number, line in lines:
+        code_spans = [m.span() for m in CODE_SPAN_RE.finditer(line)]
+        reference = REFERENCE_RE.match(line)
+        links = [reference] if reference else LINK_RE.finditer(line)
+        for link in links:
+            if any(start <= link.start() < end for start, end in code_spans):
+                continue
+            raw = link["target"]
+            url = re.sub(r"\\([^\w\s])", r"\1", raw.removeprefix("<").removesuffix(">"))
+            if url.startswith("//") or (URL_SCHEME_RE.match(url) and not url.lower().startswith("file:")):
+                continue
+            location = f"{path.relative_to(REPO_ROOT)}:{number}"
+            target, _, anchor = url.partition("#")
+            target = unquote(target.partition("?")[0])
+            base = REPO_ROOT if target.startswith("/") else path.parent
+            candidate = base / target.lstrip("/") if target else path
+            try:
+                resolved = candidate.resolve(strict=True)
+                if (url.lower().startswith("file:") or not resolved.is_relative_to(REPO_ROOT)
+                        or (target.endswith("/") and not resolved.is_dir())):
+                    errors.append(f"{location}: broken relative link -> {raw}")
+                elif anchor and resolved.suffix.lower() == ".md" and unquote(anchor) not in heading_anchors(resolved):
+                    errors.append(f"{location}: broken Markdown anchor -> {raw}")
+            except (FileNotFoundError, NotADirectoryError):
+                errors.append(f"{location}: broken relative link -> {raw}")
+            except (OSError, RuntimeError, ValueError) as exc:
+                errors.append(f"{location}: could not resolve link -> {raw} ({exc})")
+    return errors
+
+
+def check_scope_and_decisions(directory: Path, docs: dict[Path, str]) -> list[str]:
+    errors: list[str] = []
+    for filename, heading in (
+        ("SCOPE.md", "## 1. Шкала фаз v0.0.2"),
+        ("DECISIONS.md", "## 6. Решения `D1–D31`"),
+    ):
+        path = directory / filename
+        location = path.relative_to(REPO_ROOT)
+        if path not in docs:
+            errors.append(f"{location}: required document missing")
+            continue
+        if heading not in docs[path]:
+            errors.append(f"{location}: missing '{heading}'")
+        if filename == "DECISIONS.md":
+            for decision in range(1, 32):
+                if not re.search(rf"\bD{decision}\b", docs[path]):
+                    errors.append(f"{location}: missing decision D{decision}")
+    return errors
+
+
+def check_no_v2_drift(path: Path, text: str) -> list[str]:
+    errors: list[str] = []
+    in_rejected = False
+    for idx, line in enumerate(text.splitlines(), 1):
+        low = line.lower()
+        if line.startswith("## "):
+            in_rejected = "отклонено" in low or "не входит" in low
+        if in_rejected:
+            continue
+        # Allow explicit negations like "не в v2" / "не отправлены в v2"
+        if (
+            "не в v2" in low
+            or "не «v2»" in low
+            or "не отправлен" in low
+            or "не отправлять" in low
+            or "не «после релиза»" in low
+            or "не v2" in low
+            or "не добавляет" in low
+            or "в ранние фазы" in low
+        ):
+            continue
+        if V2_FORBIDDEN_RE.search(line):
+            errors.append(f"{path.relative_to(REPO_ROOT)}:{idx}: late feature placed in v2: {line.strip()[:100]}")
+    return errors
+
+
+def check_v002_rules(directory: Path, docs: dict[Path, str]) -> list[str]:
+    errors = check_scope_and_decisions(directory, docs)
+    for path, text in docs.items():
+        errors.extend(check_no_v2_drift(path, text))
+    return errors
+
+
+DOC_RULES: dict[str, Callable[[Path, dict[Path, str]], list[str]] | None] = {
+    "sqwidix-v0.0.2": check_v002_rules,
+    "sqwidix-v0.0.3": None,
+    "sqwidix-v0.0.4": None,
+    "sqwidix-v0.0.5": None,
+}
+
+
+def check_directory(directory: Path) -> tuple[int, list[str]]:
+    location = directory.relative_to(REPO_ROOT)
+    if not directory.is_dir():
+        return 0, [f"{location}: documentation directory missing"]
+    md_files = sorted(directory.rglob("*.md"))
+    if not md_files:
+        return 0, [f"{location}: no Markdown files found"]
+
+    errors: list[str] = []
+    docs: dict[Path, str] = {}
+    for path in md_files:
+        try:
+            docs[path] = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            errors.append(f"{path.relative_to(REPO_ROOT)}: could not read Markdown ({exc})")
+            continue
+        lines, unclosed = markdown_content(docs[path])
+        if unclosed is not None:
+            errors.append(f"{path.relative_to(REPO_ROOT)}:{unclosed}: unbalanced code fence (not closed)")
+        errors.extend(check_links(path, lines))
+    extra_rules = DOC_RULES[directory.name]
+    if extra_rules is not None:
+        errors.extend(extra_rules(directory, docs))
+    return len(md_files), errors
+
+
+def main() -> int:
+    failed = False
+    for name in DOC_RULES:
+        directory = REPO_ROOT / "docs" / name
+        count, errors = check_directory(directory)
+        if errors:
+            failed = True
+            for error in errors:
+                print(f"FAIL: {error}", file=sys.stderr)
+        else:
+            print(f"OK: checked {count} markdown files in {directory}; 0 errors.")
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

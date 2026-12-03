@@ -115,6 +115,7 @@ def test_repository_files_contain_no_secrets():
         REPO / "dontdo" / "tests" / "fixtures" / "repository-secret-fixtures.json",
         findings_by_path,
         scanned_paths,
+        allow_absent_paths=True,
     )
 
 

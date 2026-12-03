@@ -42,7 +42,7 @@ def test_real_partial_run_and_resume_count_only_new_usage(tmp_path, monkeypatch)
     code, output = run_commands(cfg, deps, [
         "task", "/status", "/resume session-one", "/status",
         "/resume session-one", "/status", "/exit",
-    ])
+    ], approval_mode="ultra")
 
     assert code == 0
     assert "[partial]" in next(line for line in output if line.startswith("итог:"))
@@ -76,7 +76,7 @@ def test_two_sessions_repeated_partial_resume_and_clear_keep_contributions(cfg, 
         "/resume one", "/status", "/resume one", "/status",
         "/clear", "/status", "/resume two", "/status",
         "/resume one", "/status", "/exit",
-    ])
+    ], approval_mode="ultra")
     assert code == 0
     for line, steps, usd in zip(statuses(output), [7, 8, 8, 8, 10, 11], [0.7, 0.8, 0.8, 0.8, 1.0, 1.1], strict=True):
         assert f"шагов: {steps} | расход: {usd:.4f} USD" in line
@@ -258,7 +258,7 @@ def test_resume_uses_the_current_approval_mode_and_asks_for_confirmation(cfg, mo
     assert code == 0 and seen[0][0] == "always" and callable(seen[0][1]) and seen[1] is True
     assert any("требуется подтверждение: write run.sh" in line for line in output)
     # the mode travels with the deps, not with the mutable state only
-    assert deps.approval_mode == "never" and deps.confirm is None
+    assert deps.approval_mode == "ultra" and deps.confirm is None
 
 
 def test_server_chat_detach_right_after_attach_does_not_join_an_unstarted_thread(cfg):

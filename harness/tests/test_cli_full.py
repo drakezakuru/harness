@@ -82,7 +82,7 @@ def test_cli_sessions_list_show_and_export(tmp_path: Path, capsys):
         ][count]
 
     deps, _ = make_deps(FakeModel(script), FakeBridge(), web=FakeWeb())
-    assert main(["run", "--task", "build feature", "--config", cfg], deps) == 0
+    assert main(["run", "--mode", "ultra", "--task", "build feature", "--config", cfg], deps) == 0
     capsys.readouterr()
 
     assert main(["sessions", "list", "--config", cfg]) == 0
@@ -299,13 +299,15 @@ def test_chat_offline_with_server_profile_runs_the_local_turn(tmp_path: Path, ca
     """`[server]` + explicit `--offline` is the documented local test mode, not a refusal and not a silent fallback."""
     cfg, _, _ = write_server_cfg(tmp_path)
     deps, _ = make_deps(FakeModel([act("finish", summary="offline done")]), FakeBridge())
-    commands = iter(["локальная задача", "/exit"])
+    commands = iter(["локальная задача"] + ["ответ"] * 10 + ["да"] * 4 + ["/exit"])
 
     rc = main(["chat", "--offline", "--config", cfg], deps, input_fn=lambda _prompt: next(commands))
 
     assert rc == 0
     captured = capsys.readouterr()
     assert "итог: offline done" in captured.out
+    assert captured.out.count("intake-вопрос") == 10
+    assert "spec одобрена (режим=careful" in captured.out
     assert "локальный offline-режим" in captured.err
     assert "раздел [server] не используется" in captured.out
 

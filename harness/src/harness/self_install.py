@@ -66,6 +66,8 @@ def contains_cloud_key(text: str) -> bool:
 
 
 def _has_credentials(path: str, text: str) -> bool:
+    if path in {"runtime/harness/secret_paths.json", "runtime/harness/redaction-rules.json"}:
+        return False
     if path.startswith("runtime/harness/") and path.endswith(".py"):
         # Scan literals rather than treating Python expressions such as
         # `token=self.session.token` as secrets in a config assignment.
@@ -205,6 +207,10 @@ def default_manifest(
     for path in sorted(package.rglob("*.py")):
         files.append(ManagedFile(f"runtime/harness/{path.relative_to(package).as_posix()}",
                                  path.read_text(encoding="utf-8")))
+    for name in ("secret_paths.json", "redaction-rules.json"):
+        data_path = package / name
+        if data_path.is_file():
+            files.append(ManagedFile(f"runtime/harness/{name}", data_path.read_text(encoding="utf-8")))
     for rel, content in sorted((skills or {}).items()):
         safe = rel
         if not safe.startswith("skills/") or not safe.endswith(".md"):

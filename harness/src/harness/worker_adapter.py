@@ -240,6 +240,7 @@ class ServerWorker:
         chat: Callable[[list[dict[str, str]]], ServerChatReply] | None = None,
         heartbeat_every: float = 15.0, max_steps: int | None = None, max_minutes: float | None = None,
         clock: Callable[[], float] = time.monotonic,
+        allow_write: bool = False, confirm: Callable[[str, str], bool] | None = None,
     ) -> None:
         _uuid(owner_id)
         _uuid(server_id)
@@ -249,6 +250,7 @@ class ServerWorker:
         self.runs_root = _dedicated(Path(os.path.abspath(runs_root)))
         self.chat, self.clock = chat, clock
         self.heartbeat_every, self.max_steps, self.max_minutes = float(heartbeat_every), max_steps, max_minutes
+        self.allow_write, self.confirm = bool(allow_write), confirm
         self._receipts: dict[str, dict] = {}
 
     # ---- квитанции --------------------------------------------------------------------------------------------------
@@ -437,6 +439,7 @@ class ServerWorker:
         return run_server_task(
             goal=a.goal, role=a.role, workdir=work, session_dir=session_dir, session_id=a.session_id,
             chat=self.chat, should_stop=stop.is_set, max_steps=self.max_steps, max_minutes=self.max_minutes,
+            allow_write=self.allow_write, confirm=self.confirm,
         )
 
     def _failure_result(self, a: WorkerAssignment, reason: str) -> TaskResult | CheckResult:

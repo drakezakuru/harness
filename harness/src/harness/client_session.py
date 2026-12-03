@@ -1,7 +1,7 @@
 """Owner session and server-run core for the CLI: exit-code table, error classification, login from a secret file/environment.
 
-Credentials never touch the config file or the output: the password comes from `HARNESS_OWNER_PASSWORD` or from a
-0600 `password_file` (`OWNER_PASSWORD=...`); cookie and CSRF stay inside `HttpSwarmdeckClient`. Exit codes follow
+Credentials never touch the config file or the output: the password comes from `SQWIDIX_OWNER_PASSWORD`
+(legacy `HARNESS_OWNER_PASSWORD`) or a 0600 `password_file` (`OWNER_PASSWORD=...`); cookie and CSRF stay inside `HttpSwarmdeckClient`. Exit codes follow
 `codex` (0 success, 1 failure, 2 usage/config, 128+n signal) and add the owner-API outcomes below.
 """
 
@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from harness._env import getenv
 from harness.config import Config, ConfigError, read_secret_file
 from harness.owner_client import HttpSwarmdeckClient, OwnerClientError, RunResult, UnsupportedOwnerOperation
 from harness.safety import redact
@@ -85,15 +86,14 @@ def describe(exc: BaseException) -> str:
 
 
 def read_password(cfg: Config, environ: Mapping[str, str] | None = None) -> str:
-    env = os.environ if environ is None else environ
-    value = env.get("HARNESS_OWNER_PASSWORD")
+    value = getenv("OWNER_PASSWORD", environ)
     if value:
         return value
     if cfg.owner is not None and cfg.owner.password_file:
         secret = read_secret_file(cfg.owner.password_file).get("OWNER_PASSWORD")
         if secret:
             return secret
-    raise ConfigError("не задан пароль владельца: HARNESS_OWNER_PASSWORD или [owner].password_file (OWNER_PASSWORD=..., права 600)")
+    raise ConfigError("не задан пароль владельца: SQWIDIX_OWNER_PASSWORD или [owner].password_file (OWNER_PASSWORD=..., права 600)")
 
 
 def open_owner_client(cfg: Config, *, environ: Mapping[str, str] | None = None, login: bool = True,
@@ -427,7 +427,7 @@ def fetch_run_outputs(cfg: Config, client: Any, run_ids: list[str], *, key_resol
     if result is None:
         return EXIT_OK, None
     if (result.files or result.deleted) and (key_resolver is None or known_hosts_lines is None):
-        sink.diag("результат есть на сервере, но не скачан: нужны --key-file и --known-hosts (или HARNESS_SSH_KEY_FILE/HARNESS_KNOWN_HOSTS)")
+        sink.diag("результат есть на сервере, но не скачан: нужны --key-file и --known-hosts (или SQWIDIX_SSH_KEY_FILE/SQWIDIX_KNOWN_HOSTS)")
         return EXIT_UNAVAILABLE, {"run_id": result.run_id, "downloaded": False}
     changes = _result_entries(result)
     staging_id = "run-" + result.run_id.replace("-", "")[:24]

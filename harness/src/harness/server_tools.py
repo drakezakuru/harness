@@ -15,7 +15,7 @@ from harness.port import ToolError, ToolPort
 
 
 class ServerToolPort(ToolPort):
-    def __init__(self, workspace: WorkspaceTools, children: ChildStrategy | None = None, *, allow_write: bool = True) -> None:
+    def __init__(self, workspace: WorkspaceTools, children: ChildStrategy | None = None, *, allow_write: bool = False) -> None:
         self._workspace, self._children = workspace, children
         self._allow_write = allow_write
 

@@ -1,0 +1,2 @@
+# Offline test fixture; not a credential.
+HARNESS_API_KEY=fixture-only

@@ -44,6 +44,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
+from harness._env import getenv
+
 SUPERVISOR_MODULE = "swarmdeck.agents.adapters.supervisor"
 
 # Repo layout: <repo>/harness/src/harness/rust_profile.py
@@ -71,7 +73,7 @@ MATERIAL_SAVINGS_PCT = 25.0  # Rust должен убрать >=25 % измер�
 
 def backend_root() -> Path:
     """Where the shared ``swarmdeck`` backend lives; override for installed layouts."""
-    override = os.environ.get("HARNESS_BACKEND_ROOT")
+    override = getenv("BACKEND_ROOT")
     if override:
         return Path(override)
     return DEFAULT_BACKEND_ROOT
@@ -112,7 +114,9 @@ def rust_binary_path() -> Path | None:
     артефакт прототипа из этого же пакета (``backend/scripts/h_rust_supervisor``),
     если он есть в рабочем дереве. Возвращает ``None``, если ничего нет.
     """
-    override = os.environ.get("HARNESS_RUST_SUPERVISOR_BIN") or os.environ.get("H_RUST_SUPERVISOR_BIN")
+    override = getenv("RUST_SUPERVISOR_BIN")
+    if not override and "SQWIDIX_RUST_SUPERVISOR_BIN" not in os.environ:
+        override = os.environ.get("H_RUST_SUPERVISOR_BIN")
     candidates: list[Path] = []
     if override:
         candidates.append(Path(override))

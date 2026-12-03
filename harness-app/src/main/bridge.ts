@@ -1,21 +1,40 @@
-// The local folder bridge: native folder choice + typed preview/upload/download/diff/apply/doctor.
+// The local folder bridge: native folder choice + typed allowlisted operations + cycle supervisor.
 // It never builds a command from renderer input — only from the allowlisted contract via buildCommand().
-// Multi-step desktop flows (Preview→Upload, Download→diff, Preview→run) are orchestrated here with explicit grants:
-// the renderer names only a flow + DTO, while this process enforces that the owner saw the effect before it happened.
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, type Stats } from "node:fs";
+import { basename, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { buildCommand, contract, type OperationName } from "../shared/contract";
+import { buildCommand, contract, contractRules, type GrantKind, type OperationName } from "../shared/contract";
 import {
-  bridgeError, categoryOfExit, parseRequest, type AppInfo, type AuthState, type BridgeError,
-  type BridgeEvent, type FlowName, type FlowStartRequest, type FolderDto, type InvokeResult, type RpcRequest,
+  bridgeError,
+  categoryOfExit,
+  isBridgeError,
+  parseRequest,
+  type AppInfo,
+  type AuthState,
+  type BridgeError,
+  type BridgeEvent,
+  type FlowName,
+  type FlowStartRequest,
+  type FolderDto,
+  type InvokeResult,
+  type RpcRequest,
+  type RpcResponse,
+  type StreamStopResult,
 } from "../shared/ipc";
-import { assertBoundFolder, assertPinnedTarget } from "./guard";
+import { ConfirmationBroker, type NativeConfirmHandler } from "./confirm";
+import { GrantLedger } from "./cycle/grants";
+import { reduceCycleState } from "./cycle/protocol";
+import { SidecarProcess } from "./cycle/sidecar-process";
+import { CycleSupervisor, type SidecarFactory } from "./cycle/supervisor";
+import { assertBoundFolder, assertPinnedTarget, verifiedSupportFile } from "./guard";
+import { isManagedModelKey, StagedModelKey, writeManagedModelKey } from "./model-credentials";
+import { redactText, redactValue } from "./redact";
 import { declaredTimeout, invokeCli } from "./runner";
-import { clearTaskCursor, ShellStore, type FolderRecord } from "./store";
+import { clearTaskCursor, modelTarget, ShellStore, writePrivateFile, type FolderRecord, type ModelProfile } from "./store";
 
 export interface FolderPicker {
   selectDirectory(): Promise<string | null>;
+  selectModelKeyFile?(): Promise<string | null>;
 }
 
 export interface ServerProfile {
@@ -33,27 +52,113 @@ export interface DesktopBridgeOptions {
   knownHosts?: string;
   version?: string;
   emit?: (event: BridgeEvent) => void;
+  confirm?: NativeConfirmHandler;
+  unlockPrompt?: () => Promise<string | null>;
+  sidecarFactory?: SidecarFactory;
 }
 
-type GrantKind = "preview" | "diff" | "apply";
+const PASSWORD_OPS_PREFIXES = ["task.", "sync.", "server.", "parity.", "desktop.", "execution."];
+const MAX_MODEL_KEY_BYTES = 16 * 1024;
+const MODEL_KEY_PICK_TTL_MS = 5 * 60_000;
+const MODEL_TEST_TIMEOUT_MS = 10_000;
+
+type StreamControl = { stop(): Promise<void>; close(): Promise<void> };
+type VerifiedModelKey = { path: string; dev: number; ino: number; secret: string };
+type ModelKeyPick = Omit<VerifiedModelKey, "secret"> & { id: string; expiresAt: number };
+
+/** Read only a small, regular owner-private file and verify the descriptor after opening it. */
+function verifyModelKey(input: string): VerifiedModelKey {
+  const isPrivateFile = (stat: Stats) =>
+    stat.isFile() && (process.platform === "win32" ||
+      ((stat.mode & 0o7777) === 0o600 && (process.getuid === undefined || stat.uid === process.getuid())));
+  try {
+    if (!isAbsolute(input) || /[\x00-\x1f\x7f]/.test(input)) throw new Error();
+    const selected = lstatSync(input);
+    if (!isPrivateFile(selected)) throw new Error();
+    const path = realpathSync(input);
+    const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const stat = fstatSync(fd);
+      if (!isPrivateFile(stat) || stat.dev !== selected.dev || stat.ino !== selected.ino || stat.size > MAX_MODEL_KEY_BYTES) throw new Error();
+      const bytes = Buffer.alloc(MAX_MODEL_KEY_BYTES + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const n = readSync(fd, bytes, offset, bytes.length - offset, null);
+        if (n === 0) break;
+        offset += n;
+      }
+      if (offset > MAX_MODEL_KEY_BYTES) throw new Error();
+      const lines = bytes.toString("utf8", 0, offset).split(/\r?\n/).map((line) => line.trim())
+        .filter((line) => line && !line.startsWith("#"));
+      const raw = lines.length === 1 ? /^HARNESS_API_KEY=(.*)$/.exec(lines[0]!)?.[1] : undefined;
+      const secret = raw?.trim().replace(/^["']+|["']+$/g, "");
+      if (!secret || !/^[\x21-\x7e]+$/.test(secret)) throw new Error();
+      return { path, dev: stat.dev, ino: stat.ino, secret };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    throw bridgeError("forbidden", "invalid_model_key_file", "Choose a regular, owner-private 0600 file containing HARNESS_API_KEY=...");
+  }
+}
+
+function tomlString(value: string): string {
+  // JSON string escapes are compatible here except raw DEL, which TOML disallows.
+  return JSON.stringify(value).replace(/\x7f/g, "\\u007f");
+}
+
+function opUsesOwnerPassword(op: OperationName): boolean {
+  return PASSWORD_OPS_PREFIXES.some((p) => op.startsWith(p));
+}
+
+function rollbackRequest(folderId: string, folderPath: string, params: Record<string, unknown>) {
+  return {
+    folderId,
+    folderPath,
+    cycle: params["cycle"] as string,
+    targetWriteSeq: params["targetWriteSeq"] as number,
+    previewToken: params["previewToken"] as string,
+    resolutions: params["resolutions"] as Record<string, "keep_current" | "revert_agent"> | undefined,
+  };
+}
 
 export class LocalFolderBridge {
   private password: string | null = null;
-  private readonly streams = new Map<string, string>();
-  /** Grant ledger (contract `grants`): preview is single-use per folder; diff is per folder+staging, held while one apply runs. */
-  private readonly grants = new Map<string, number>();
-  private readonly applying = new Set<string>();
+  private unlockRevision = 0;
+  private shutdownTask?: Promise<void>;
+  private modelKeyPick?: ModelKeyPick;
+  private readonly stagedModelKey = new StagedModelKey();
+  private modelRevision = 0;
+  private readonly lifetime = new AbortController();
+  private readonly streams = new Map<string, StreamControl>();
+  private readonly cliRuns = new Set<Promise<InvokeResult>>();
+  readonly grants = new GrantLedger();
+  readonly confirmer: ConfirmationBroker;
+  readonly supervisor: CycleSupervisor;
 
   constructor(private readonly opts: DesktopBridgeOptions) {
     mkdirSync(opts.sessionDir, { recursive: true, mode: 0o700 });
+    this.confirmer = new ConfirmationBroker(opts.confirm);
+    this.supervisor = new CycleSupervisor({
+      cli: opts.cli,
+      sessionDir: opts.sessionDir,
+      configForFolder: (fid, fpath) => this.configFor({ id: fid, path: fpath, name: fid }),
+      emit: opts.emit,
+      grants: this.grants,
+      sidecarFactory: opts.sidecarFactory ?? ((cli, argv, cwd, callbacks) => {
+        const keyFile = opts.store.modelProfile().keyFile;
+        const key = keyFile ? verifyModelKey(keyFile).secret : undefined;
+        return new SidecarProcess(cli, argv, cwd, callbacks, [key]);
+      }),
+    });
   }
 
+  /** Renderer never sees `cli` path (`B4`). */
   appInfo(): AppInfo {
     return {
       version: this.opts.version ?? "0.1.0",
       platform: process.platform,
       profile: this.opts.keyFile && this.opts.knownHosts ? "configured" : "missing",
-      cli: this.opts.cli,
       operations: Object.keys(contract.operations),
     };
   }
@@ -62,17 +167,39 @@ export class LocalFolderBridge {
     return { passwordSet: this.password !== null };
   }
 
-  /** The password is kept in memory only and injected into the child env; it is never written to disk or logged. */
-  setPassword(password: string): void {
-    this.password = password;
+  clearPassword(): void {
+    ++this.unlockRevision;
+    this.password = null;
   }
 
-  clearPassword(): void {
-    this.password = null;
+  clearModelKeySelection(): void {
+    this.stagedModelKey.clear();
+    this.modelKeyPick = undefined;
+    ++this.modelRevision;
+  }
+
+  private requireOpen(): void {
+    if (this.lifetime.signal.aborted) throw bridgeError("unavailable", "bridge_closing", "Desktop bridge is closing");
+  }
+
+  async requestUnlock(): Promise<AuthState> {
+    this.requireOpen();
+    if (!this.opts.unlockPrompt) {
+      throw bridgeError("unavailable", "unlock_unavailable", "native unlock prompt is not configured");
+    }
+    const revision = ++this.unlockRevision;
+    const entered = await this.opts.unlockPrompt();
+    this.requireOpen();
+    if (revision === this.unlockRevision && entered && !entered.includes("\0") &&
+        Buffer.byteLength(entered, "utf8") <= contractRules.limits.maxPasswordBytes) {
+      this.password = entered;
+    }
+    return this.authState();
   }
 
   async selectDirectory(): Promise<FolderDto | null> {
     const path = await this.opts.picker.selectDirectory();
+    this.requireOpen();
     if (!path) return null;
     const real = assertBoundFolder(path);
     const folder = this.opts.store.addFolder(real, real.split(/[/\\]/).pop() || real);
@@ -88,126 +215,402 @@ export class LocalFolderBridge {
   }
 
   private folder(folderId: string | undefined): FolderRecord {
-    if (!folderId) throw bridgeError("invalid_request", "folder_required", "a bound folder is required");
+    if (!folderId) throw bridgeError("forbidden", "folder_required", "a bound folder is required");
     const folder = this.opts.store.folder(folderId);
     if (!folder) throw bridgeError("forbidden", "unknown_folder", "folder is not bound to this shell");
     return folder;
   }
 
-  /** Per-folder CLI config: only [workspace], [session] and [owner] are overridden (pinned by the CLI test). */
-  private configFor(folder: FolderRecord): string {
-    const dir = join(this.opts.sessionDir, "folders");
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = join(dir, `${folder.id}.toml`);
-    const body = `[workspace]\nroot = ${JSON.stringify(assertBoundFolder(folder.path))}\n\n` +
-      `[session]\ndir = ${JSON.stringify(this.opts.sessionDir)}\n\n` +
-      `[owner]\napi_base = ${JSON.stringify(this.opts.ownerApiBase)}\n`;
-    writeFileSync(file, body, { mode: 0o600 });
+  private modelFrame(op: OperationName, fields: Record<string, unknown>): InvokeResult {
+    return { ok: true, op, exitCode: 0, frames: [{ type: op, ...fields }], text: "" };
+  }
+
+  private modelSummary(profile: ModelProfile): Record<string, unknown> {
+    return {
+      baseUrl: profile.baseUrl,
+      model: profile.model,
+      configured: this.opts.store.hasSavedModelProfile(),
+      hasKeyFile: profile.keyFile !== undefined,
+      keyFileName: profile.keyFile && !isManagedModelKey(this.opts.sessionDir, profile.keyFile) ? basename(profile.keyFile) : null,
+    };
+  }
+
+  private async modelOperation(op: OperationName, params: Record<string, unknown>): Promise<InvokeResult> {
+    const saved = this.opts.store.modelProfile();
+    if (op === "model.get") return this.modelFrame(op, this.modelSummary(saved));
+    if (op === "model.stageKey") {
+      const modelKeyId = this.stagedModelKey.stage(params["modelKeyInput"]);
+      this.modelKeyPick = undefined;
+      ++this.modelRevision;
+      return this.modelFrame(op, { modelKeyId, keyFileName: null });
+    }
+    if (op === "model.pickKey") {
+      if (!this.opts.picker.selectModelKeyFile) {
+        throw bridgeError("unavailable", "model_key_picker_unavailable", "Native model key picker is unavailable");
+      }
+      const revision = this.modelRevision;
+      const file = await this.opts.picker.selectModelKeyFile();
+      this.requireOpen();
+      if (!file) return this.modelFrame(op, { modelKeyId: null, keyFileName: null });
+      if (revision !== this.modelRevision) throw bridgeError("conflict", "model_profile_changed", "Model settings changed; review the selection and retry");
+      const { path, dev, ino } = verifyModelKey(file);
+      this.clearModelKeySelection();
+      const id = randomUUID();
+      this.modelKeyPick = { id, path, dev, ino, expiresAt: Date.now() + MODEL_KEY_PICK_TTL_MS };
+      return this.modelFrame(op, { modelKeyId: id, keyFileName: basename(path) });
+    }
+
+    const target = modelTarget(params["baseUrl"], params["model"]);
+    const pickId = params["modelKeyId"];
+    const clear = params["clearModelKey"] === true;
+    if (clear && pickId !== undefined) throw bridgeError("invalid_request", "invalid_model_key_file", "Choose or clear the key, not both");
+    const staged = typeof pickId === "string" && this.stagedModelKey.has(pickId);
+    const pick = this.modelKeyPick?.id === pickId ? this.modelKeyPick : undefined;
+    if (pickId !== undefined && !staged && (!pick || pick.expiresAt <= Date.now())) {
+      throw bridgeError("forbidden", "model_key_selection_expired", "Paste the key or choose its file again.");
+    }
+    const keyFile = clear || staged ? undefined : (pick?.path ?? saved.keyFile);
+    const revision = this.modelRevision;
+    const purpose = op === "model.test" ? "Test the model connection" : "Save the model provider";
+    const consent = await this.opts.confirm?.({
+      op,
+      summary: `${purpose} for ${target.model} at ${target.baseUrl}${staged ? " with the pasted API key" : keyFile ? " with the selected API key file" : " without an API key"}?`,
+    });
+    this.requireOpen();
+    if (!consent) throw bridgeError("forbidden", "confirmation_required", "Model provider confirmation was declined");
+    const stagedSecret = staged ? this.stagedModelKey.get(pickId) : undefined;
+    if (revision !== this.modelRevision || (pick && pick.expiresAt <= Date.now()) || (staged && !stagedSecret)) {
+      throw bridgeError("conflict", "model_profile_changed", "Model settings changed; review the selection and retry");
+    }
+
+    const key = keyFile ? verifyModelKey(keyFile) : undefined;
+    if (pick && (key?.dev !== pick.dev || key?.ino !== pick.ino)) {
+      throw bridgeError("forbidden", "model_key_file_changed", "The key file changed; choose it again in the native picker");
+    }
+    if (op === "model.save") {
+      const managed = stagedSecret ? writeManagedModelKey(this.opts.sessionDir, stagedSecret) : undefined;
+      const path = managed?.path ?? key?.path;
+      const profile = { ...target, ...(path ? { keyFile: path } : {}) };
+      try {
+        this.opts.store.saveModelProfile(profile);
+      } catch {
+        managed?.discard();
+        throw bridgeError("unavailable", "model_profile_save_failed", "Could not save the model profile. Check the application's data folder permissions and try again.");
+      }
+      this.clearModelKeySelection();
+      // Every operation that needs a config re-generates it from the durable profile.
+      return this.modelFrame(op, this.modelSummary(profile));
+    }
+
+    // Model metadata probe only. Do not redirect credentials or surface remote output/error text.
+    let statusCode: number | null = null;
+    const secret = stagedSecret ?? key?.secret;
+    try {
+      const response = await fetch(`${target.baseUrl}/models`, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(MODEL_TEST_TIMEOUT_MS)]),
+        headers: secret ? { Authorization: `Bearer ${secret}` } : undefined,
+      });
+      statusCode = response.status;
+      if (response.body) void response.body.cancel().catch(() => {});
+    } catch {
+      // Return a bounded connectivity verdict with no remote text.
+    }
+    this.requireOpen();
+    return this.modelFrame(op, { reachable: statusCode !== null && statusCode >= 200 && statusCode < 300, statusCode });
+  }
+
+  /** The CLI sees only a private main-generated config, for either a bound folder or desktop scope. */
+  private configFor(folder?: FolderRecord): string {
+    const file = folder
+      ? join(this.opts.sessionDir, "folders", `${folder.id}.toml`)
+      : join(this.opts.sessionDir, "desktop.toml");
+    const profile = this.opts.store.modelProfile();
+    // Reject a mode/format change before use, rather than silently falling back to a different route.
+    const keyFile = profile.keyFile ? verifyModelKey(profile.keyFile).path : undefined;
+    const body = (folder ? `[workspace]\nroot = ${tomlString(assertBoundFolder(folder.path))}\n\n` : "") +
+      `[session]\ndir = ${tomlString(this.opts.sessionDir)}\n\n` +
+      `[owner]\napi_base = ${tomlString(this.opts.ownerApiBase)}\n\n` +
+      `[model]\nbase_url = ${tomlString(profile.baseUrl)}\nmodel = ${tomlString(profile.model)}\n` +
+      (keyFile ? `key_file = ${tomlString(keyFile)}\n` : "");
+    writePrivateFile(file, body);
     return file;
   }
 
-  private grantKey(kind: GrantKind, folderId: string, stagingId?: string): string {
-    return `${kind}:${folderId}:${stagingId ?? ""}`;
-  }
-
-  private issueGrant(kind: GrantKind, folderId: string, stagingId?: string): void {
-    const ttl = contract.grants[kind]?.ttlMs ?? 0;
-    if (ttl > 0) this.grants.set(this.grantKey(kind, folderId, stagingId), Date.now() + ttl);
-  }
-
-  private hasGrant(kind: GrantKind, folderId: string, stagingId?: string): boolean {
-    const key = this.grantKey(kind, folderId, stagingId);
-    const expires = this.grants.get(key);
-    return expires !== undefined && expires > Date.now();
-  }
-
-  private consumeGrant(kind: GrantKind, folderId: string, stagingId?: string): void {
-    this.grants.delete(this.grantKey(kind, folderId, stagingId));
-  }
-
-  private async run(op: OperationName, params: Record<string, unknown>, folderId?: string, streamId?: string): Promise<InvokeResult> {
-    const folder = folderId ? this.folder(folderId) : undefined;
+  private async run(
+    op: OperationName,
+    params: Record<string, unknown>,
+    folderId?: string,
+    confirmationId?: string,
+    streamId?: string,
+    streamSignal?: AbortSignal,
+  ): Promise<InvokeResult> {
+    this.requireOpen();
     const spec = contract.operations[op];
+    if (!spec) {
+      throw bridgeError("invalid_request", "unknown_operation", "operation is not allowlisted");
+    }
+
+    if (spec.folder === "required" && !folderId) {
+      throw bridgeError("forbidden", "folder_required", `${op}: a bound folder is required`);
+    }
+    if (spec.folder === "none" && folderId) {
+      throw bridgeError("invalid_request", "invalid_request", `${op} does not accept folderId`);
+    }
+
+    const folder = folderId ? this.folder(folderId) : undefined;
+    const boundPath = folder ? assertBoundFolder(folder.path) : undefined;
+
+    if (spec.confirmation === "native" && op !== "model.save") {
+      this.confirmer.consume({ confirmationId, op, folderId: folder?.id, params });
+    }
+
+    // Host / Sidecar supervisor routes (`bridge-contract.json` v2)
+    if (spec.transport === "host" || (spec.transport === "sidecar" && op !== "cycle.start")) {
+      return this.dispatchSupervisor(op, params, folder?.id, boundPath);
+    }
+
+    if (op === "cycle.start") {
+      if (!folder || !boundPath) {
+        throw bridgeError("forbidden", "folder_required", "cycle.start requires a bound folder");
+      }
+      return this.supervisor.startCycle({ folderId: folder.id, folderPath: boundPath, params });
+    }
+
     const stagingId = typeof params["stagingId"] === "string" ? params["stagingId"] : undefined;
-    if (folder && spec?.grant && !this.hasGrant(spec.grant as GrantKind, folder.id, stagingId)) {
-      throw bridgeError("forbidden", "grant_missing", `no ${spec.grant} grant for this folder; run the preceding preview/diff step first`);
+
+    // Grant enforcement (`B3`): NEVER skipped when folder is absent because grant ops have `folder: "required"`.
+    if (spec.grant) {
+      if (!folder) {
+        throw bridgeError("forbidden", "folder_required", `${op}: a bound folder is required`);
+      }
+      const grantKind = spec.grant as Exclude<GrantKind, "cycle">;
+      if (grantKind === "preview") {
+        // Single-use grant consumed SYNCHRONOUSLY BEFORE any `await`.
+        if (!this.grants.consume("preview", folder.id, stagingId)) {
+          throw bridgeError(
+            "forbidden",
+            "grant_missing",
+            `no preview grant for this folder; run sync.preview first`,
+          );
+        }
+      } else if (!this.grants.has(grantKind, folder.id, stagingId)) {
+        throw bridgeError(
+          "forbidden",
+          "grant_missing",
+          `no ${grantKind} grant for this folder; run the preceding diff/apply step first`,
+        );
+      }
     }
-    if (folder && op === "sync.apply" && this.applying.has(`${folder.id}:${stagingId ?? ""}`)) {
-      throw bridgeError("conflict", "apply_in_flight", "another apply of this staging is already running");
-    }
-    const keyFile = this.opts.keyFile && existsSync(this.opts.keyFile) && statSync(this.opts.keyFile).isFile() ? this.opts.keyFile : undefined;
-    const knownHosts = this.opts.knownHosts && existsSync(this.opts.knownHosts) && statSync(this.opts.knownHosts).isFile() ? this.opts.knownHosts : undefined;
-    const built = buildCommand(op, params, {
-      config: folder ? this.configFor(folder) : join(this.opts.sessionDir, "desktop.toml"),
-      keyFile,
-      knownHosts,
-    });
-    const env = this.password ? { HARNESS_OWNER_PASSWORD: this.password } : undefined;
-    if (folderId && spec?.resetCursor) {
-      clearTaskCursor(this.opts.sessionDir, String(params["taskId"] ?? ""));
-    }
-    if (folder && op === "sync.apply") this.applying.add(`${folder.id}:${stagingId ?? ""}`);
+
+    const applyLockKey =
+      folder && op === "sync.apply" ? this.grants.acquireApplyLock(folder.id, stagingId) : undefined;
+
     try {
-      const result = await invokeCli(this.opts.cli, op, built, {
-        timeoutMs: declaredTimeout(op),
-        cwd: folder ? assertBoundFolder(folder.path) : this.opts.sessionDir,
-        env,
-        onFrame: streamId ? (frame) => this.opts.emit?.({ kind: "frame", streamId, op, frame }) : undefined,
-        onState: streamId ? (state, attempt) => this.opts.emit?.({ kind: "state", streamId, op, state, attempt }) : undefined,
+      const keyFile = verifiedSupportFile(this.opts.keyFile, true);
+      const knownHosts = verifiedSupportFile(this.opts.knownHosts, false);
+      const built = buildCommand(op, params, {
+        config: this.configFor(folder),
+        keyFile,
+        knownHosts,
+        workspace: boundPath,
       });
-      if (folder && spec?.grant === "preview") this.consumeGrant("preview", folder.id, stagingId);
-      if (result.ok && folder && spec?.issuesGrant) this.issueGrant(spec.issuesGrant as GrantKind, folder.id, stagingId);
-      return result;
+      const env =
+        this.password && opUsesOwnerPassword(op) ? { HARNESS_OWNER_PASSWORD: this.password } : undefined;
+      if (folderId && spec.resetCursor) {
+        clearTaskCursor(this.opts.sessionDir, String(params["taskId"] ?? ""));
+      }
+
+      const secretExtras = [this.password ?? undefined];
+      const invocation = invokeCli(this.opts.cli, op, built, {
+        timeoutMs: declaredTimeout(op),
+        cwd: boundPath ?? this.opts.sessionDir,
+        env,
+        signal: streamSignal ? AbortSignal.any([streamSignal, this.lifetime.signal]) : this.lifetime.signal,
+        onFrame: streamId
+          ? (frame) => this.opts.emit?.({ kind: "frame", streamId, op, frame: redactValue(frame, secretExtras) })
+          : undefined,
+        onState: streamId
+          ? (state, attempt) => this.opts.emit?.({ kind: "state", streamId, op, state, attempt })
+          : undefined,
+      });
+      this.cliRuns.add(invocation);
+      let result: InvokeResult;
+      try {
+        result = await invocation;
+      } finally {
+        this.cliRuns.delete(invocation);
+      }
+
+      if (result.ok && folder && spec.issuesGrant && spec.issuesGrant !== "cycle") {
+        this.grants.issue(spec.issuesGrant, folder.id, stagingId);
+      }
+      return {
+        ...result,
+        frames: redactValue(result.frames, secretExtras),
+        text: redactText(result.text, secretExtras),
+        ...(result.error
+          ? {
+              error: {
+                ...result.error,
+                message: redactText(result.error.message, secretExtras),
+              },
+            }
+          : {}),
+      };
     } finally {
-      if (folder && op === "sync.apply") this.applying.delete(`${folder.id}:${stagingId ?? ""}`);
+      this.grants.releaseApplyLock(applyLockKey);
     }
   }
 
-  // The six desktop operations of plan 04 §3.2, all expressed through the contract.
+  private async dispatchSupervisor(
+    op: OperationName,
+    params: Record<string, unknown>,
+    folderId?: string,
+    folderPath?: string,
+  ): Promise<InvokeResult> {
+    switch (op) {
+      case "cycle.grant":
+        return this.supervisor.grantCycle({ folderId: folderId!, folderPath: folderPath!, params });
+      case "cycle.steer":
+      case "cycle.stop":
+      case "cycle.answer":
+      case "cycle.permission":
+      case "cycle.planApprove":
+      case "cycle.limitsUpdate":
+      case "cycle.findingsTriage":
+        return this.supervisor.forwardCommand({ op, folderId: folderId!, params });
+      case "cycle.status": {
+        const folders = !folderId ? this.opts.store.folders().flatMap(({ id, path }) => {
+          try { return [{ id, path: assertBoundFolder(path) }]; } catch { return []; }
+        }) : undefined;
+        return this.supervisor.status({ folderId, folderPath, params, folders });
+      }
+      case "cycle.stopAll":
+        return this.supervisor.stopAll(typeof params["reason"] === "string" ? params["reason"] : "global_stop");
+      case "cycle.diff":
+        return this.supervisor.diffCycle({ folderId: folderId!, folderPath: folderPath!, cycle: String(params["cycle"]) });
+      case "cycle.rewindPoints":
+        return this.supervisor.rewindPoints({ folderId: folderId!, folderPath: folderPath!, cycle: String(params["cycle"]) });
+      case "cycle.rollbackPreview":
+        return this.supervisor.rollbackPreview({
+          folderId: folderId!,
+          folderPath: folderPath!,
+          cycle: String(params["cycle"]),
+          targetWriteSeq: params["targetWriteSeq"] as number,
+        });
+      case "cycle.rollback":
+        return this.supervisor.rollbackCycle(rollbackRequest(folderId!, folderPath!, params));
+      case "cycle.export":
+        return this.supervisor.exportCycle({
+          folderId: folderId!,
+          folderPath: folderPath!,
+          cycle: String(params["cycle"]),
+          format: params["exportFormat"] as "markdown" | "json",
+        });
+      case "diagnostics.bundle":
+        return this.supervisor.diagnosticsBundle({ folderId, folderPath, params });
+      case "workspace.settings":
+        return this.supervisor.settings(folderPath!, String(params["settingsSection"]));
+      case "model.get":
+      case "model.pickKey":
+      case "model.stageKey":
+      case "model.save":
+      case "model.test":
+        return this.modelOperation(op, params);
+      case "commands.list":
+        return this.supervisor.listCommands(folderPath!);
+      case "commands.preview":
+        return this.supervisor.previewCommand(
+          folderPath!,
+          String(params["commandName"]),
+          typeof params["argsText"] === "string" ? params["argsText"] : "",
+        );
+      case "roles.save":
+        return this.supervisor.saveRole(folderPath, String(params["role"]), String(params["roleMarkdown"]));
+      case "mcp.testConnection":
+        return this.supervisor.testMcpConnection(folderPath!, String(params["serverName"]));
+      default:
+        throw bridgeError("invalid_request", "unknown_operation", `unsupported supervisor op ${op}`);
+    }
+  }
+
   selectDirectoryAndBind = () => this.selectDirectory();
   previewSync = (folderId: string) => this.run("sync.preview", {}, folderId);
   uploadWorkspace = async (folderId: string, profile: ServerProfile) => {
-    assertPinnedTarget(profile.host, profile.fingerprint); // host never reaches argv; SSH identity is the pinned profile
+    assertPinnedTarget(profile.host, profile.fingerprint);
     return this.run("sync.upload", {}, folderId);
   };
-  downloadWorkspace = (folderId: string, stagingId: string, runId: string) =>
-    this.run("sync.download", { stagingId, runId }, folderId);
+  downloadWorkspace = (folderId: string, stagingId: string, runId: string, confirmationId?: string) =>
+    this.run("sync.download", { stagingId, runId }, folderId, confirmationId);
   applyDiff = (folderId: string, stagingId: string, files: string[]) =>
     this.run("sync.apply", { stagingId, files }, folderId);
   runCliDoctor = () => this.run("doctor", {});
 
-  private progress(flowId: string, flow: FlowName, step: string, state: "running" | "done" | "failed",
-                   frame?: InvokeResult["frames"][number], error?: BridgeError): void {
+  private progress(
+    flowId: string,
+    flow: FlowName,
+    step: string,
+    state: "running" | "done" | "failed",
+    frame?: InvokeResult["frames"][number],
+    error?: BridgeError,
+  ): void {
     this.opts.emit?.({ kind: "progress", flowId, flow, step, state, ...(frame ? { frame } : {}), ...(error ? { error } : {}) });
   }
 
-  private async step(flowId: string, flow: FlowName, op: OperationName, params: Record<string, unknown>, folderId: string): Promise<InvokeResult> {
+  private async step(
+    flowId: string,
+    flow: FlowName,
+    op: OperationName,
+    params: Record<string, unknown>,
+    folderId: string,
+    confirmationId?: string,
+  ): Promise<InvokeResult> {
     this.progress(flowId, flow, op, "running");
-    const result = await this.run(op, params, folderId);
+    const result = await this.run(op, params, folderId, confirmationId);
     this.progress(flowId, flow, op, result.ok ? "done" : "failed", result.frames[0], result.error);
     return result;
   }
 
-  /** Orchestrates one allowlisted flow. Emits progress for every step; the renderer never sees an argv or a path. */
+  /** Orchestrates one allowlisted flow. */
   private async executeFlow(flowId: string, request: FlowStartRequest & { type: "flow.start" }): Promise<void> {
     const folderId = this.folder(request.folderId).id;
     const flow = request.flow;
-    const fail = (error?: BridgeError) => this.progress(flowId, flow, "complete", "failed", undefined,
-      error ?? bridgeError("protocol", "flow_failed", "flow did not complete"));
+    const fail = (error?: BridgeError) =>
+      this.progress(flowId, flow, "complete", "failed", undefined, error ?? bridgeError("protocol", "flow_failed", "flow did not complete"));
     try {
       if (flow === "upload" || flow === "run") {
         const preview = await this.step(flowId, flow, "sync.preview", {}, folderId);
         if (!preview.ok) return fail(preview.error);
-        if (!this.hasGrant("preview", folderId)) return fail(bridgeError("forbidden", "grant_missing", "preview did not issue a grant"));
-        const next = flow === "upload"
-          ? await this.step(flowId, flow, "sync.upload", {}, folderId)
-          : await this.step(flowId, flow, "task.run", { commandId: request.commandId, prompt: request.prompt }, folderId);
-        this.consumeGrant("preview", folderId); // single-use even when the run itself fails
+        if (!this.grants.has("preview", folderId)) {
+          return fail(bridgeError("forbidden", "grant_missing", "preview did not issue a grant"));
+        }
+        const next =
+          flow === "upload"
+            ? await this.step(flowId, flow, "sync.upload", {}, folderId)
+            : await this.step(flowId, flow, "task.run", { commandId: request.commandId, prompt: request.prompt }, folderId);
+        this.grants.consume("preview", folderId);
         if (!next.ok) return fail(next.error);
         this.progress(flowId, flow, "complete", "done");
         return;
       }
-      const download = await this.step(flowId, flow, "sync.download", { stagingId: request.stagingId, runId: request.runId }, folderId);
+      // sync.download in flow requires explicit native confirmation if broker has a handler
+      const downloadParams = { stagingId: request.stagingId, runId: request.runId };
+      let downloadConfId: string | undefined;
+      if (contract.operations["sync.download"]?.confirmation === "native") {
+        const res = await this.confirmer.requestConfirmation({
+          op: "sync.download",
+          folderId,
+          params: downloadParams,
+          summary: `Download staging ${request.stagingId}`,
+        });
+        if (!res.confirmed) {
+          return fail(bridgeError("forbidden", "confirmation_required", "owner declined download"));
+        }
+        downloadConfId = res.confirmationId;
+      }
+      const download = await this.step(flowId, flow, "sync.download", downloadParams, folderId, downloadConfId);
       if (!download.ok) return fail(download.error);
       const diff = await this.step(flowId, flow, "sync.diff", { stagingId: request.stagingId }, folderId);
       if (!diff.ok) return fail(diff.error);
@@ -217,50 +620,239 @@ export class LocalFolderBridge {
     }
   }
 
+  shutdown(opts?: { timeoutMs?: number }): Promise<void> {
+    if (this.shutdownTask) return this.shutdownTask;
+    this.lifetime.abort();
+    this.clearPassword();
+    this.clearModelKeySelection();
+    this.grants.clearAll();
+    const streams = [...this.streams.values()];
+    const runs = [...this.cliRuns];
+    this.shutdownTask = Promise.all([
+      Promise.allSettled([...streams.map((stream) => stream.close()), ...runs]),
+      // Only the supervisor sends shutdown to sidecars. Do not concurrently send stream.stop.
+      this.supervisor.shutdown(opts?.timeoutMs ?? 5000),
+    ]).then(() => {
+      this.streams.clear();
+      this.opts.emit?.({ kind: "shutdown", reason: "close" });
+    });
+    return this.shutdownTask;
+  }
+
+  private streamError(err: unknown): BridgeError {
+    const extras = [this.password ?? undefined];
+    return isBridgeError(err)
+      ? { ...err, message: redactText(err.message, extras) }
+      : bridgeError("protocol", "stream_error", redactText(err instanceof Error ? err.message : String(err), extras));
+  }
+
+  private startCycleStream(streamId: string, request: Extract<RpcRequest, { type: "stream.start" }>): void {
+    const folder = this.folder(request.folderId);
+    let unsubscribe: (() => void) | undefined;
+    let closed = false;
+    let stopTask: Promise<void> | undefined;
+    const close = async () => {
+      closed = true;
+      unsubscribe?.();
+      this.streams.delete(streamId);
+    };
+    const state = (value: "starting" | "running" | "ended" | "failed", error?: BridgeError) =>
+      this.opts.emit?.({ kind: "state", streamId, op: "cycle.start", state: value, attempt: 1,
+        ...(value === "ended" ? { exitCode: 0 } : {}), ...(error ? { error, exitCode: error.exitCode } : {}) });
+
+    const handshake = this.run("cycle.start", request.params ?? {}, folder.id, request.confirmationId).then((result) => {
+      const cycle = result.frames.find((frame) => frame.type === "cycle.start")?.["cycle"];
+      if (!result.ok || typeof cycle !== "string") {
+        throw result.error ?? bridgeError("protocol", "sidecar_protocol", "Missing cycle identifier in start response");
+      }
+      if (!closed) {
+        this.opts.emit?.({ kind: "frame", streamId, op: "cycle.start", frame: result.frames[0]! });
+        state("running");
+        unsubscribe = this.supervisor.subscribeFollow({
+          streamId, folderId: folder.id, cycle, emitEvents: false,
+          onTerminal: (envelope) => {
+            if (closed) return;
+            const terminal = reduceCycleState("running", envelope).state;
+            if (terminal === "error" || terminal === "crashed") {
+              state("failed", bridgeError("unavailable", "cycle_failed", "Sidecar reported a terminal cycle error"));
+            } else {
+              state("ended");
+            }
+            void close();
+          },
+        });
+        if (closed) unsubscribe(); // Handles a synchronous terminal replay as well.
+      }
+      return cycle;
+    }).catch((err: unknown) => {
+      if (!closed) {
+        state("failed", this.streamError(err));
+        void close();
+      }
+      return null;
+    });
+
+    this.streams.set(streamId, {
+      close,
+      stop: () => stopTask ??= (async () => {
+        const cycle = await handshake;
+        if (!cycle || closed || this.lifetime.signal.aborted) return;
+        try {
+          await this.supervisor.forwardCommand({
+            op: "cycle.stop", folderId: folder.id,
+            params: { cycle, stopMode: "graceful", stopTarget: "cycle", reason: "stream_stop" },
+          });
+        } catch (err) {
+          if (!isBridgeError(err) || err.code !== "cycle_terminal") throw err;
+        }
+        // Remain attached until the terminal event, not just until the stop acknowledgement.
+      })().catch((err: unknown) => {
+        stopTask = undefined;
+        throw err;
+      }),
+    });
+    state("starting");
+  }
+
   async handle(request: RpcRequest): Promise<unknown> {
+    this.requireOpen();
     switch (request.type) {
-      case "app.info": return this.appInfo();
-      case "folder.choose": return this.selectDirectory();
-      case "folder.list": return this.listFolders();
-      case "folder.forget": return this.forgetFolder(request.folderId);
-      case "auth.set": this.setPassword(request.password); return this.authState();
-      case "auth.clear": this.clearPassword(); return this.authState();
-      case "auth.state": return this.authState();
-      case "invoke": return this.run(request.op as OperationName, request.params ?? {}, request.folderId);
+      case "app.info":
+        return this.appInfo();
+      case "folder.choose":
+        return this.selectDirectory();
+      case "folder.list":
+        return this.listFolders();
+      case "folder.forget":
+        return this.forgetFolder(request.folderId);
+      case "auth.requestUnlock":
+        return this.requestUnlock();
+      case "auth.clear":
+        this.clearPassword();
+        return this.authState();
+      case "auth.state":
+        return this.authState();
+      case "confirm.request": {
+        const folder = request.folderId ? this.folder(request.folderId) : undefined;
+        const params = request.params ?? {};
+        let folderPath = folder?.path;
+        let summary = `Confirm ${request.op}${folder ? ` on ${folder.name}` : ""}`;
+        if (request.op === "cycle.rollback") {
+          if (!folder) throw bridgeError("forbidden", "folder_required", "cycle.rollback: a bound folder is required");
+          folderPath = assertBoundFolder(folder.path);
+          summary = this.supervisor.rollbackConfirmationSummary(rollbackRequest(folder.id, folderPath, params));
+        }
+        return this.confirmer.requestConfirmation({ op: request.op, folderId: folder?.id, folderPath, params, summary });
+      }
+      case "invoke":
+        return this.run(request.op, request.params ?? {}, request.folderId, request.confirmationId);
       case "stream.start": {
+        const spec = contract.operations[request.op];
+        if (!spec) {
+          throw bridgeError("invalid_request", "unknown_operation", "operation is not allowlisted");
+        }
+        if (spec.folder === "required" && !request.folderId) {
+          throw bridgeError("forbidden", "folder_required", `${request.op}: a bound folder is required`);
+        }
+        if (request.folderId) {
+          this.folder(request.folderId);
+        }
         const streamId = randomUUID();
-        this.streams.set(streamId, request.op);
-        void this.run(request.op as OperationName, request.params ?? {}, request.folderId, streamId)
-          .then((result) => this.opts.emit?.({ kind: "state", streamId, op: request.op, state: result.ok ? "ended" : "failed", attempt: 1, exitCode: result.exitCode, error: result.error, stderrTail: result.stderrTail }))
-          .finally(() => this.streams.delete(streamId));
+        if (request.op === "cycle.start") {
+          this.startCycleStream(streamId, request);
+          return { streamId };
+        }
+        if (request.op === "cycle.follow") {
+          const folder = this.folder(request.folderId);
+          let unsub: (() => void) | undefined;
+          let closed = false;
+          const close = async () => {
+            closed = true;
+            unsub?.();
+            this.streams.delete(streamId);
+          };
+          unsub = this.supervisor.subscribeFollow({
+            streamId,
+            folderId: folder.id,
+            cycle: String(request.params?.["cycle"]),
+            afterSeq: typeof request.params?.["afterSeq"] === "number" ? request.params["afterSeq"] : undefined,
+            onTerminal: () => {
+              if (closed) return;
+              void close();
+              this.opts.emit?.({ kind: "state", streamId, op: "cycle.follow", state: "ended", attempt: 1, exitCode: 0 });
+            },
+          });
+          if (closed) unsub();
+          else this.streams.set(streamId, { stop: close, close });
+          return { streamId };
+        }
+
+        const ac = new AbortController();
+        const done = this.run(request.op, request.params ?? {}, request.folderId, request.confirmationId, streamId, ac.signal)
+          .then((result) => {
+            this.opts.emit?.({
+              kind: "state",
+              streamId,
+              op: request.op,
+              state: result.error?.code === "cancelled_local" ? "cancelled_local" : result.ok ? "ended" : "failed",
+              attempt: 1,
+              exitCode: result.exitCode,
+              error: result.error,
+            });
+          })
+          .catch((err) => {
+            const safeErr = this.streamError(err);
+            this.opts.emit?.({
+              kind: "state",
+              streamId,
+              op: request.op,
+              state: "failed",
+              attempt: 1,
+              exitCode: null,
+              error: safeErr,
+            });
+          })
+          .finally(() => {
+            this.streams.delete(streamId);
+          });
+        const stop = async () => { ac.abort(); await done; };
+        this.streams.set(streamId, { stop, close: stop });
         return { streamId };
       }
-      case "stream.stop": return this.streams.has(request.streamId);
+      case "stream.stop": {
+        const stream = this.streams.get(request.streamId);
+        if (!stream) {
+          return { status: "not_found" } satisfies StreamStopResult;
+        }
+        await stream.stop();
+        return { status: "stopped" } satisfies StreamStopResult;
+      }
       case "flow.start": {
         const flowId = randomUUID();
         void this.executeFlow(flowId, request);
         return { flowId };
       }
-      default: return false;
     }
   }
 
   /** Single narrow IPC entry: parse (refuse unknown fields), then execute. */
-  async rpc(raw: unknown): Promise<{ ok: true; data: unknown } | { ok: false; error: BridgeError }> {
+  async rpc(raw: unknown): Promise<RpcResponse> {
     try {
       const request = parseRequest(raw);
       return { ok: true, data: await this.handle(request) };
     } catch (err) {
+      // The stage request can contain a credential even when contract parsing rejected it.
+      // Keep validation errors fixed, not derived from the request (including unknown field names).
+      if (typeof raw === "object" && raw !== null && (raw as { op?: unknown }).op === "model.stageKey") {
+        return { ok: false, error: bridgeError("invalid_request", "invalid_model_key_input", "Paste the API key by itself, without spaces, wrapping quotes, or line breaks.") };
+      }
+      const secretExtras = [this.password ?? undefined];
       const error = isBridgeError(err)
-        ? err
-        : bridgeError("protocol", "bridge_error", err instanceof Error ? err.message : String(err));
+        ? { ...err, message: redactText(err.message, secretExtras) }
+        : bridgeError("protocol", "bridge_error", redactText(err instanceof Error ? err.message : String(err), secretExtras));
       return { ok: false, error };
     }
   }
-}
-
-function isBridgeError(value: unknown): value is BridgeError {
-  return typeof value === "object" && value !== null && "category" in value && "code" in value && "message" in value;
 }
 
 export function failureOfExit(code: number): BridgeError {

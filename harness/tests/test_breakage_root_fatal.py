@@ -42,8 +42,8 @@ def test_root_fatal_writes_actionable_breakage_and_keeps_fatal_chat(cfg):
     assert row["source"] == WATCHDOG and row["agent"] == "root"
     assert row["cause"] == "model_error" and "модель не ответила" in row["detail"]
     assert row["action"] == action_for("model_error") and "--resume" in row["action"]
-    assert row["step"] >= 0 and row["session"] == "s1" and row["delivered"] is True
-    assert "harness: поломка" not in notifier.sent[0]  # чат не удвоен: фаталка уже ушла
+    assert row["step"] >= 0 and row["session"] == "s1" and row["delivered"] is False
+    assert "harness: поломка" not in notifier.sent[0]  # journal-only report; the separate fatal message reached chat
 
 
 def test_root_reviewer_fatal_is_tagged_as_reviewer(cfg):

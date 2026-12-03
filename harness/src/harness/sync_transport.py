@@ -1394,6 +1394,8 @@ def _image_hash(data: bytes | None) -> str | None:
 
 
 def _unified_image_diff(local: bytes | None, remote: bytes | None, rel: str) -> str:
+    from harness.safety import redact
+
     if local == remote:
         return ""
     try:
@@ -1403,10 +1405,10 @@ def _unified_image_diff(local: bytes | None, remote: bytes | None, rel: str) -> 
         after = (remote or b"").decode("utf-8").splitlines(keepends=True)
     except UnicodeDecodeError:
         return f"Binary file {rel} differs\n"
-    return "".join(difflib.unified_diff(
+    return redact("".join(difflib.unified_diff(
         before, after, fromfile=f"a/{rel}" if local is not None else "/dev/null",
         tofile=f"b/{rel}" if remote is not None else "/dev/null",
-    ))
+    )))
 
 
 def compute_local_diff(

@@ -64,6 +64,17 @@ class Question:
         return {"id": self.id, "text": self.text, "why": self.why, "options": list(self.options),
                 "default": self.default, "required": self.required}
 
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> Question:
+        expected = {"id", "text", "why", "options", "default", "required"}
+        if set(raw) != expected:
+            raise IntakeError(f"вопрос: ожидаются поля {sorted(expected)}")
+        options = raw["options"]
+        if not isinstance(options, list) or not all(isinstance(x, str) for x in options):
+            raise IntakeError(f"вопрос {raw['id']!r}: options должен быть списком строк")
+        return cls(str(raw["id"]), str(raw["text"]), str(raw["why"]), tuple(options),
+                   str(raw["default"]), bool(raw["required"]))
+
 
 def assess_prompt_completeness(prompt: str, project: str | None = None) -> tuple[bool, list[Question]]:
     """Determine if a free-form prompt needs blocking clarification questions (P2-2)."""
@@ -88,17 +99,6 @@ def assess_prompt_completeness(prompt: str, project: str | None = None) -> tuple
             )
         )
     return (len(questions) == 0), questions
-
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> Question:
-        expected = {"id", "text", "why", "options", "default", "required"}
-        if set(raw) != expected:
-            raise IntakeError(f"вопрос: ожидаются поля {sorted(expected)}")
-        options = raw["options"]
-        if not isinstance(options, list) or not all(isinstance(x, str) for x in options):
-            raise IntakeError(f"вопрос {raw['id']!r}: options должен быть списком строк")
-        return cls(str(raw["id"]), str(raw["text"]), str(raw["why"]), tuple(options),
-                   str(raw["default"]), bool(raw["required"]))
 
 
 @dataclass(frozen=True)

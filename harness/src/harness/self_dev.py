@@ -48,7 +48,7 @@ CLIENT_ROLES: tuple[str, str] = ("client-ux", "client-reliability")
 ROLE_NAMES: tuple[str, ...] = (IDEA_ROLE, *CLIENT_ROLES, "self-dev-loop")
 ROLE_TO_SLOT = {"client-ux": CLIENT_IDS[0], "client-reliability": CLIENT_IDS[1]}
 SLOT_TO_ROLE = {slot: role for role, slot in ROLE_TO_SLOT.items()}
-DEFAULT_ROLES_DIR = Path(__file__).resolve().parents[3] / "roles" / "self-dev"
+DEFAULT_ROLES_DIR = Path(__file__).resolve().parents[3] / "roles" / "rooms" / "self-dev"
 OWNER_GATE_MARKERS = (
     "owner-gate", "owner_gate", "owner gate",
     "требует владельца", "решение владельца", "согласование владельца",

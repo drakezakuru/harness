@@ -37,6 +37,11 @@ ACTIONS: dict[str, ActionSpec] = {
         ActionSpec("spawn", ("role", "goal"), ("limits",)),
         ActionSpec("wait_children", ()),
         ActionSpec("jev_ask", ("question",), handler="loop"),
+        ActionSpec("skill_view", ("name",), handler="loop"),
+        ActionSpec("stage_start", ("stage_id", "title"), ("total",), handler="loop"),
+        ActionSpec("stage_finish", ("stage_id",), ("status", "summary"), handler="loop"),
+        ActionSpec("ask_user", ("text",), ("options", "default", "why", "stage_id", "branch"), handler="loop"),
+        ActionSpec("mcp_call", ("server", "tool"), handler="loop"),
         ActionSpec("finish", ("summary",), ("report", "limitations", "partial"), handler="loop"),
     )
 }

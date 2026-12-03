@@ -1,31 +1,61 @@
-"""Hook-движок уровня Claude Code / Codex (4 события) + авто-хук Z.A.E.B.A.L.
-
-События:
-- `UserPromptSubmit` (до отправки промпта модели; может заблокировать или добавить `additionalContext`)
-- `PreToolUse` (до выполнения инструмента; `allow` / `deny` / `ask` + `updatedInput`)
-- `PostToolUse` (после выполнения инструмента; advisory `additionalContext` / `block`)
-- `Stop` (перед завершением цикла; может принудительно продолжить с `reason`, с капом повторов)
-"""
+"""Hook-движок уровня Claude Code / Codex + авто-хук Z.A.E.B.A.L. (fail-closed B1, per-agent isolation)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import subprocess
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-HookEvent = Literal["UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
-VALID_HOOK_EVENTS: tuple[HookEvent, ...] = ("UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")
+HookEvent = Literal[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Notification",
+    "SubagentStart",
+    "SubagentStop",
+    "PreCompact",
+    "Stop",
+    "SessionEnd",
+    "PermissionRequest",
+]
+VALID_HOOK_EVENTS: tuple[HookEvent, ...] = (
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Notification",
+    "SubagentStart",
+    "SubagentStop",
+    "PreCompact",
+    "Stop",
+    "SessionEnd",
+    "PermissionRequest",
+)
 STOP_HOOK_CONTINUATION_CAP = 8
+CLOSE_HOOK_BUDGET_MS = 5000
+_SAFE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SYSTEMROOT")
 
 _ZAEBAL_PATTERNS = re.compile(
     r"(заеб\w*|по кругу|опять та же|снова та же|одно и то же|зациклил\w*|не слушает|"
     r"going in circles|same error again|stuck in a loop|stop repeating|wtf|ffs)",
     re.IGNORECASE,
 )
+
+
+def _clean_hook_env() -> dict[str, str]:
+    """Minimal allowlisted env for hook subprocesses (never leaks HARNESS_OWNER_PASSWORD or host secrets)."""
+    return {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
 
 
 @dataclass(frozen=True)
@@ -47,6 +77,9 @@ class HookRegistration:
     handler: Callable[[dict[str, Any]], HookResult | dict[str, Any] | None] | None = None
     command: list[str] | None = None
     timeout_s: float = 10.0
+    expected_sha256: str | None = None
+    script_path: Path | None = None
+    url: str | None = None  # rejected per D28
     _compiled: re.Pattern[str] | None = field(default=None, init=False, repr=False)
 
     def matches(self, tool_name: str | None) -> bool:
@@ -83,6 +116,8 @@ def _parse_hook_output(raw: HookResult | dict[str, Any] | str | None, exit_code:
         return raw
     if exit_code == 2:
         return HookResult(allow=False, decision="deny", reason=stderr.strip() or "blocked by hook (exit 2)")
+    if exit_code != 0:
+        return HookResult(allow=False, decision="deny", reason=stderr.strip() or f"hook failed (exit {exit_code})")
     if raw is None:
         return HookResult(allow=True)
     if isinstance(raw, str):
@@ -118,12 +153,23 @@ def _parse_hook_output(raw: HookResult | dict[str, Any] | str | None, exit_code:
     )
 
 
-class HookEngine:
-    """Движок хуков (UserPromptSubmit, PreToolUse, PostToolUse, Stop)."""
+def verify_hook_trust(config_path: Path, trusted_sha256: str | None) -> str:
+    """Verify sha256 of a project hook definition file; raises ValueError if untrusted or tampered."""
+    raw = config_path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if not trusted_sha256 or digest != trusted_sha256:
+        raise ValueError(f"hook config not trusted (sha256={digest})")
+    return digest
 
-    def __init__(self, *, install_zaebal: bool = True) -> None:
+
+class HookEngine:
+    """Движок хуков (12 событий, fail-closed command execution, per-agent_id stop cap)."""
+
+    def __init__(self, *, install_zaebal: bool = True, stop_cap: int = STOP_HOOK_CONTINUATION_CAP) -> None:
         self._hooks: dict[HookEvent, list[HookRegistration]] = {ev: [] for ev in VALID_HOOK_EVENTS}
-        self._consecutive_stop_blocks = 0
+        self._lock = threading.Lock()
+        self._stop_cap = stop_cap
+        self._stop_blocks_by_agent: dict[str, int] = {}
         if install_zaebal:
             self.register("UserPromptSubmit", "zaebal-self-audit", handler=zaebal_user_prompt_hook)
 
@@ -136,19 +182,58 @@ class HookEngine:
         handler: Callable[[dict[str, Any]], HookResult | dict[str, Any] | None] | None = None,
         command: list[str] | None = None,
         timeout_s: float = 10.0,
+        expected_sha256: str | None = None,
+        script_path: Path | None = None,
+        url: str | None = None,
     ) -> None:
+        if url is not None:
+            raise ValueError("HTTP hooks are forbidden in v0.0.2 (D28)")
         if event not in self._hooks:
             raise ValueError(f"неизвестное hook-событие: {event!r}")
         if handler is None and not command:
             raise ValueError("нужен handler или command")
-        self._hooks[event].append(
-            HookRegistration(event=event, name=name, matcher=matcher, handler=handler, command=command, timeout_s=timeout_s)
+        with self._lock:
+            self._hooks[event].append(
+                HookRegistration(
+                    event=event,
+                    name=name,
+                    matcher=matcher,
+                    handler=handler,
+                    command=command,
+                    timeout_s=timeout_s,
+                    expected_sha256=expected_sha256,
+                    script_path=script_path,
+                )
+            )
+
+    def dispatch(
+        self,
+        event: HookEvent,
+        payload: dict[str, Any],
+        *,
+        cwd: Path | None = None,
+        timeout_override_s: float | None = None,
+    ) -> HookResult:
+        return self.dispatch_with_budget(
+            event,
+            payload,
+            budget_ms=int(timeout_override_s * 1000) if timeout_override_s is not None else None,
+            cwd=cwd,
         )
 
-    def dispatch(self, event: HookEvent, payload: dict[str, Any], *, cwd: Path | None = None) -> HookResult:
+    def dispatch_with_budget(
+        self,
+        event: HookEvent,
+        payload: dict[str, Any],
+        *,
+        budget_ms: int | None = CLOSE_HOOK_BUDGET_MS,
+        cwd: Path | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> HookResult:
         if event not in self._hooks:
             raise ValueError(f"неизвестное hook-событие: {event!r}")
         tool_name = payload.get("tool_name")
+        agent_id = str(payload.get("agent_id") or "root")
         contexts: list[str] = []
         updated_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else None
         final_decision = "allow"
@@ -156,16 +241,43 @@ class HookEngine:
         final_reason = ""
         continue_proc = True
         stop_reason = ""
+        started_at = clock()
+        budget_s = (max(0, int(budget_ms)) / 1000.0) if budget_ms is not None else None
 
-        for reg in self._hooks[event]:
-            if event in ("PreToolUse", "PostToolUse") and not reg.matches(tool_name):
+        with self._lock:
+            regs = list(self._hooks[event])
+
+        for reg in regs:
+            if budget_s is not None and (clock() - started_at) >= budget_s:
+                contexts.append(f"[hook budget exhausted after {budget_ms}ms]")
+                break
+            if event in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest") and not reg.matches(tool_name):
                 continue
+            if reg.script_path is not None:
+                try:
+                    verify_hook_trust(reg.script_path, reg.expected_sha256)
+                except (OSError, ValueError) as exc:
+                    res = HookResult(allow=False, decision="deny", reason=f"untrusted hook {reg.name}: {exc}")
+                    final_allow = False
+                    final_decision = "deny"
+                    final_reason = res.reason
+                    if event == "PreToolUse":
+                        break
+                    continue
+
             cur_payload = {**payload, "hook_event_name": event}
             if updated_input is not None and event in ("PreToolUse", "PostToolUse"):
                 cur_payload["tool_input"] = updated_input
             if reg.handler is not None:
-                res = _parse_hook_output(reg.handler(cur_payload))
+                try:
+                    res = _parse_hook_output(reg.handler(cur_payload))
+                except Exception as exc:  # noqa: BLE001 — fail-closed on handler exception
+                    res = HookResult(allow=False, decision="deny", reason=f"hook {reg.name} failed: {type(exc).__name__}")
             elif reg.command:
+                eff_timeout = reg.timeout_s
+                if budget_s is not None:
+                    rem = max(0.01, budget_s - (clock() - started_at))
+                    eff_timeout = min(eff_timeout, rem)
                 try:
                     proc = subprocess.run(
                         reg.command,
@@ -173,11 +285,14 @@ class HookEngine:
                         text=True,
                         capture_output=True,
                         cwd=str(cwd) if cwd else None,
-                        timeout=reg.timeout_s,
+                        env=_clean_hook_env(),
+                        timeout=eff_timeout,
+                        start_new_session=True,
                     )
                     res = _parse_hook_output(proc.stdout, exit_code=proc.returncode, stderr=proc.stderr)
                 except (OSError, subprocess.SubprocessError) as exc:
-                    res = HookResult(allow=True, reason=f"hook {reg.name} failed: {exc}")
+                    # B1: command hook errors/timeouts are strictly fail-closed
+                    res = HookResult(allow=False, decision="deny", reason=f"hook {reg.name} failed: {type(exc).__name__}")
             else:
                 continue
 
@@ -193,22 +308,24 @@ class HookEngine:
                 final_decision = res.decision
                 final_reason = res.reason or final_reason
                 if event == "PreToolUse":
-                    break  # deny short-circuits PreToolUse
+                    break
             elif res.decision == "ask" and final_allow:
                 final_decision = "ask"
                 final_reason = res.reason or final_reason
 
-        if event == "Stop":
-            if not final_allow or final_decision == "block":
-                self._consecutive_stop_blocks += 1
-                if self._consecutive_stop_blocks > STOP_HOOK_CONTINUATION_CAP:
-                    final_allow = True
-                    final_decision = "allow"
-                    final_reason = "stop hook continuation cap reached"
-            else:
-                self._consecutive_stop_blocks = 0
-        elif event == "PostToolUse":
-            self._consecutive_stop_blocks = 0
+        with self._lock:
+            if event == "Stop":
+                if not final_allow or final_decision == "block":
+                    count = self._stop_blocks_by_agent.get(agent_id, 0) + 1
+                    self._stop_blocks_by_agent[agent_id] = count
+                    if count > self._stop_cap:
+                        final_allow = True
+                        final_decision = "allow"
+                        final_reason = "stop hook continuation cap reached"
+                else:
+                    self._stop_blocks_by_agent[agent_id] = 0
+            elif event == "PostToolUse":
+                self._stop_blocks_by_agent[agent_id] = 0
 
         return HookResult(
             allow=final_allow,

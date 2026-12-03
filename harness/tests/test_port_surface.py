@@ -2,7 +2,7 @@
 
 Класс бага, от которого защищает тест: в swarmdeck обёртка порта не получила новый метод
 (`save_key`), прошла все тесты и упала в проде. Здесь так не выйдет: подклассы находятся
-автоматически (импорт всех модулей пакета), метод есть, не абстрактный, сигнатура та же,
+автоматически (импорт модулей порта и ядра), метод есть, не абстрактный, сигнатура та же,
 каждое действие таблицы отображено на метод порта или обработчик цикла, а обёртки
 действительно делегируют каждый вызов внутреннему порту."""
 
@@ -21,8 +21,12 @@ from harness.port import JournalingPort, ToolPort, call
 
 
 def _import_all_modules() -> None:
+    # Optional ORM/WIRE workers do not implement ToolPort. Keep the reflection
+    # tests (including ServerToolPort) runnable with the core dependencies.
+    worker_modules = {"harness.offline_worker", "harness.persistent_worker"}
     for mod in pkgutil.walk_packages(harness.__path__, harness.__name__ + "."):
-        importlib.import_module(mod.name)
+        if mod.name not in worker_modules:
+            importlib.import_module(mod.name)
 
 
 def _all_subclasses(base: type) -> list[type]:

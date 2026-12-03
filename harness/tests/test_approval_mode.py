@@ -1,4 +1,4 @@
-"""--mode: smart спрашивает только опасное, always — любое неразрешённое чтением, never — ничего."""
+"""--mode: smart/ultra спрашивает опасное, careful/always — любое не-read-only, неизвестный/None — fail-closed (B1)."""
 
 from __future__ import annotations
 
@@ -9,14 +9,14 @@ import pytest
 
 from conftest import FakeBridge, FakeModel, act, make_deps
 from harness.actions import Action
-from harness.loop import run_task
+from harness.loop import Deps, run_task
 from harness.safety import danger_reason, needs_confirmation
 
 DESTRUCTIVE = act("write", path="run.sh", content="rm -rf /tmp/x")
 SAFE = act("write", path="note.txt", content="привет")
 
 
-def run(cfg, mode, replies, answers):
+def run(cfg, mode, replies, answers, *, unsafe_auto: bool = False):
     asked = []
 
     def confirm(label, reason):
@@ -24,7 +24,7 @@ def run(cfg, mode, replies, answers):
         return answers.pop(0)
 
     deps, lines = make_deps(FakeModel(replies), FakeBridge())
-    deps = replace(deps, approval_mode=mode, confirm=confirm)
+    deps = replace(deps, approval_mode=mode, confirm=confirm, unsafe_auto=unsafe_auto)
     Path(cfg.workspace.root).mkdir(parents=True, exist_ok=True)
     report = run_task(cfg, deps, "t", "s1")
     return report, asked, lines
@@ -49,11 +49,16 @@ def test_always_asks_for_writes_but_not_reads(cfg):
     assert [r for _, r in asked] == ["режим always"]
 
 
-def test_never_and_default_do_not_ask(cfg):
-    _, asked, _ = run(cfg, "never", [DESTRUCTIVE, act("finish", summary="ok")], [])
-    assert asked == []
-    deps, _ = make_deps(FakeModel([DESTRUCTIVE, act("finish", summary="ok")]), FakeBridge())
-    assert deps.approval_mode == "never"
+def test_default_deps_requires_explicit_mode_and_never_requires_unsafe_auto(cfg):
+    deps = Deps(model=FakeModel([act("finish", summary="ok")]), out=lambda _: None)
+    assert deps.approval_mode is None
+    with pytest.raises(ValueError, match="approval_mode"):
+        run_task(cfg, deps, "t", "s-none")
+    with pytest.raises(ValueError, match="unsafe_auto"):
+        run(cfg, "never", [act("finish", summary="ok")], [], unsafe_auto=False)
+    _, asked, _ = run(cfg, "never", [DESTRUCTIVE, act("finish", summary="ok")], [False], unsafe_auto=True)
+    assert len(asked) == 1
+    assert not (Path(cfg.workspace.root) / "run.sh").exists()
 
 
 def test_smart_without_a_confirm_callback_denies(cfg):

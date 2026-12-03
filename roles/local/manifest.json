@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "license": "MIT",
+  "provenance": "clean-room sqwidix v0.0.2 local role catalog",
+  "roles": [
+    {
+      "name": "critic-general",
+      "file": "critic-general.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "critic-adversarial",
+      "file": "critic-adversarial.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "reviewer",
+      "file": "reviewer.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "security-auditor",
+      "file": "security-auditor.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "qa-engineer",
+      "file": "qa-engineer.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "idea-architect",
+      "file": "idea-architect.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "client-first-run",
+      "file": "client-first-run.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "client-impatient",
+      "file": "client-impatient.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "client-accessibility",
+      "file": "client-accessibility.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "client-maintainer",
+      "file": "client-maintainer.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": true,
+      "output": "findings"
+    },
+    {
+      "name": "implementer",
+      "file": "implementer.md",
+      "read_only": false,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": false,
+      "output": "summary"
+    },
+    {
+      "name": "lead",
+      "file": "lead.md",
+      "read_only": false,
+      "can_ask_user": false,
+      "can_spawn": true,
+      "spawnable": false,
+      "output": "summary"
+    },
+    {
+      "name": "arbiter",
+      "file": "arbiter.md",
+      "read_only": true,
+      "can_ask_user": false,
+      "can_spawn": false,
+      "spawnable": false,
+      "output": "findings"
+    }
+  ]
+}

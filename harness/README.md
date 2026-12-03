@@ -1,6 +1,6 @@
 # harness
 
-Агентское ядро, CLI и клиенты swarmdeck. Контракт — `docs/КОНТРАКТ-ПОВЕДЕНИЯ.md`.
+Агентское ядро, CLI и клиенты swarmdeck. Контракт — [КОНТРАКТ-ПОВЕДЕНИЯ.md](../docs/harness/КОНТРАКТ-ПОВЕДЕНИЯ.md).
 
 ## Harness-first: поверхности продукта
 
@@ -40,8 +40,7 @@ python3.11 -m venv .venv/harness-core
 ```bash
 .venv/harness-core/bin/python -m pip install -e './harness[dev]'
 .venv/harness-core/bin/python -m pytest -c harness/pyproject.toml harness/tests \
-  --ignore=harness/tests/test_offline_worker.py \
-  --ignore=harness/tests/test_persistent_worker.py -q
+  -m 'not server_deps and not live_eval' -q
 ```
 
 `dev` содержит pytest. `browser` отдельно добавляет Playwright; для живого браузера
@@ -49,14 +48,15 @@ python3.11 -m venv .venv/harness-core
 `ssh` и `rsync`; справка и mock-тесты их не запускают.
 
 ```text
-harness run --task "..." [--config config.toml]
-harness run --resume <session> [--config config.toml]
+harness run --mode careful --task "..." [--config config.toml]
+harness run --mode careful --resume <session> [--config config.toml]
 harness handoff <session> [--config config.toml] [--json]
-harness plan ingest [--root DIR]... [--out FILE] [--json] [--gate-all|--gate-none]
+harness plan ingest --root DIR [--root DIR]... [--out FILE] [--json] [--gate-all|--gate-none]
 ```
 
-`harness plan ingest` — детерминированное разложение план-доков (`harness/docs/ПЛАНЫ`
-и дополнительные `--root`, например план-доки нового отряда) в backlog-задачи.
+`harness plan ingest` — детерминированное разложение план-доков в backlog-задачи.
+В этом checkout нет каталога `harness/docs/ПЛАНЫ`, который CLI ищет по умолчанию:
+укажите существующий каталог через `--root` (можно несколько раз).
 Извлекает этапы, нумерованные пункты и чекбоксы, дедуплицирует по нормализованному
 заголовку, крупные и явно помеченные (`owner-gate`) задачи направляет владельцу.
 Пакет имеет строгую схему и digest; повторная запись в `--out` при неизменных
@@ -67,7 +67,7 @@ harness plan ingest [--root DIR]... [--out FILE] [--json] [--gate-all|--gate-non
 ```bash
 harness init --workdir ./project
 # Настройте [model] в ./project/harness.toml для локального запуска.
-harness run "Проверить проект" --workdir ./project --offline --json
+harness run "Проверить проект" --workdir ./project --offline --mode careful --json
 harness status --workdir ./project --json
 harness status --workdir ./project --all
 harness review --workdir ./project -o report.md
@@ -80,7 +80,8 @@ harness cancel --workdir ./project --last --reason "остановка влад�
 разрешаются от рабочей папки, а не от пути к конфигу.
 
 `run` принимает позиционную задачу, `--task`, stdin (в том числе через `-`) или
-`--resume SESSION`. `run --json` пишет события JSONL, а `init/status/review/cancel
+`--resume SESSION`. Для обычного локального запуска и возобновления задайте
+`--mode careful` или `--mode ultra`. `run --json` пишет события JSONL, а `init/status/review/cancel
 --json` — по одному объекту. Диагностика идёт в stderr; ошибки синтаксиса выводит
 `argparse`. После разбора аргументов ошибки запуска (например, пустая задача
 или отсутствующая конфигурация) в JSON-режиме дают событие `error`. Коды ядра:
@@ -179,20 +180,30 @@ Python minimum ядра остаётся 3.11; backend и dontdo требуют 
 python3.12 -m venv .venv/harness-full
 .venv/harness-full/bin/python -m pip install \
   './harness[dev,backend-test]' './backend[dev]' ./dontdo
-.venv/harness-full/bin/python -m pytest -c harness/pyproject.toml harness/tests -q
+.venv/harness-full/bin/python -m pytest -c harness/pyproject.toml harness/tests \
+  -m 'not live_eval' -q
 ```
 
-Это тесты с fake-моделью и SQLite, без ключей и PostgreSQL. Известный baseline
-snapshot HARNESS-20261022-EXTRA на Python 3.13.16 / SQLAlchemy 2.1.4:
-**213 passed / 22 failed**, все 22 — `KeyError: <class 'object'>` в fixture
-`test_persistent_worker.py:76`. Исправление fixture интегрируется отдельно (E1);
-установка зависимостей не исправляет этот baseline. Эти тесты не помечены skip/xfail.
+Offline-тесты используют fake-модель и SQLite, без ключей и PostgreSQL. Живые
+проверки требуют отдельного opt-in и не входят в offline-приёмку. Результат
+снимка `HARNESS-20261022-EXTRA` (**213 passed / 22 failed** на Python 3.13.16 /
+SQLAlchemy 2.1.4; ошибки `KeyError: <class 'object'>` в fixture
+`test_persistent_worker.py`) исторический и не является текущим статусом fixture.
 
-Диапазоны версий в pyproject — не lockfile. Для повторения полного backend env
-используйте согласованный `backend/uv.lock` и зафиксированные версии SQLite driver;
-для данного baseline — `SQLAlchemy==2.1.4`, `aiosqlite==0.22.1`.
+В этом checkout нет `backend/uv.lock`. `backend/pyproject.toml` и
+`harness/pyproject.toml` задают диапазоны, а не точный набор версий. Для
+воспроизведения своего прогона сохраните фактически установленные версии
+(например, вывод `python -m pip list --format=freeze` из подготовленного venv)
+вместе с идентификатором снимка. Версии прошлой приёмки с wheel приведены в
+[приёмке v0.0.3](../docs/sqwidix-v0.0.3/ACCEPTANCE-EVIDENCE.md).
 
 ## Проверка установленного wheel вне checkout
+
+Дистрибутив теперь называется `sqwidix`; после установки доступны команды
+`sqwidix` и `harness`. Для обновления venv со старым дистрибутивом `harness`
+предпочтительно создать новый venv и установить wheel `sqwidix`: pip считает
+дистрибутивы разными проектами, хотя их файлы и entry points пересекаются.
+Папки проектов и проектные файлы конфигурации при этом не перемещаются.
 
 Один раз подготовьте собственные venv и wheel. Во время обычного pytest новый
 `test_installed_package.py` ничего не скачивает/не устанавливает и не меняет venv.
@@ -212,13 +223,12 @@ for project in harness dontdo backend; do
 done
 "$PY" -m venv .venv/package-check/core
 .venv/package-check/core/bin/python -m pip install --no-index \
-  .venv/package-check/wheels/harness-0.1.0-py3-none-any.whl
+  .venv/package-check/wheels/sqwidix-0.0.4-py3-none-any.whl
 "$PY" -m venv .venv/package-check/full
 .venv/package-check/full/bin/python -m pip install \
-  '.venv/package-check/wheels/harness-0.1.0-py3-none-any.whl[dev,backend-test]' \
-  '.venv/package-check/wheels/swarmdeck-0.0.166-py3-none-any.whl[dev]' \
-  .venv/package-check/wheels/swarmdeck_dontdo-0.0.166-py3-none-any.whl \
-  'SQLAlchemy==2.1.4' 'aiosqlite==0.22.1'
+  '.venv/package-check/wheels/sqwidix-0.0.4-py3-none-any.whl[dev,backend-test]' \
+  '.venv/package-check/wheels/swarmdeck-0.0.532-py3-none-any.whl[dev]' \
+  .venv/package-check/wheels/swarmdeck_dontdo-0.0.532-py3-none-any.whl
 HARNESS_INSTALLED_PYTHON="$ROOT/.venv/package-check/core/bin/python" \
 HARNESS_BACKEND_INSTALLED_PYTHON="$ROOT/.venv/package-check/full/bin/python" \
   .venv/package-check/full/bin/python -m pytest -c harness/pyproject.toml \
@@ -249,7 +259,7 @@ state-каталог; для нескольких пользователей/che
   mkdir -p "$LOCK_DIR" || exit 1
   LOCK="$LOCK_DIR/heavy.lock"
   flock -x "$LOCK" .venv/harness-full/bin/python -m pytest \
-    -c harness/pyproject.toml harness/tests -q
+    -c harness/pyproject.toml harness/tests -m 'not live_eval' -q
 )
 ```
 
@@ -297,7 +307,7 @@ backend-воркера этим портом не предоставляются
 ```bash
 harness local init --config ./harness-local.toml --workspace ./work --sessions ./sessions
 harness local doctor --config ./harness-local.toml
-harness local run --task "..." --config ./harness-local.toml
+harness local run --mode careful --task "..." --config ./harness-local.toml
 ```
 
 Команда `init` идемпотентна: повтор не меняет файлы, а при расхождении сохраняет

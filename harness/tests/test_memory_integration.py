@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
 
-from harness.children import ROLES
 from harness.config import Config, ConfigError
-from harness.loop import run_task, system_prompt
+from harness.loop import run_task
 from harness.memory_runtime import MemoryRuntime
+from harness.safety import redact
 
 
 def _runtime(cfg, tmp_path):
@@ -62,7 +62,12 @@ def test_hidden_prompt_is_injected_every_turn_and_refreshed(tmp_path):
         assert "<hidden_prompt>" in seen[0] and "Факт: работает офлайн" in seen[0]
         assert "Факт: тестирует SQLite" not in seen[0]
         assert "Факт: тестирует SQLite" in seen[1]
-        assert system_prompt("lead", ROLES["lead"]) in seen[0]
+        base = [prompt.split("\n<hidden_prompt>", 1)[0] for prompt in seen]
+        assert base[0] == base[1]
+        assert "Ты агент с ролью lead." in base[0] and "Режим smart:" in base[0]
+        checkpoint = json.loads((Path(cfg.session.dir) / "s1" / "checkpoint.json").read_text(encoding="utf-8"))
+        assert checkpoint["messages"][0] == {"role": "system", "content": redact(base[0])}
+        assert "<hidden_prompt>" not in json.dumps(checkpoint["messages"], ensure_ascii=False)
     finally:
         runtime.close()
 

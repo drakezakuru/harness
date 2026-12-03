@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dontdo.guards.harness_tools import HarnessToolDenied, WorkspaceTools
-from harness.children import ROLES
 from harness.config import Config, ModelConfig, SessionConfig, WorkspaceConfig
 from harness.limits import Limits, finite_limit
 from harness.loop import Deps, SteerTransport, resume_task, run_task
@@ -29,6 +28,7 @@ from harness.server_children import ChildTransport
 from harness.server_model import ServerChatReply, ServerModel
 from harness.server_tools import ServerToolPort
 from harness.session import SessionError
+from harness.subagent_registry import SubagentRegistry, default_registry
 from harness.workspace_manifest import (
     ManifestEntry,
     ManifestError,
@@ -38,7 +38,7 @@ from harness.workspace_manifest import (
     parse_entries,
 )
 
-SERVER_ROLES = ("coder", "researcher")
+SERVER_ROLES = SubagentRegistry.server_roles()
 _CHUNK = 1 << 16
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
@@ -329,11 +329,17 @@ def run_server_task(
     max_tokens: int | None = None, max_seconds: float | None = None, max_cycles: int | None = None,
     children: ChildTransport | None = None, resume: bool = False,
     steer: SteerTransport | None = None, observer: Callable[[int, str, str], None] | None = None,
-    allow_write: bool = True,
+    allow_write: bool = False,
+    approval_mode: str = "careful",
+    confirm: Callable[[str, str], bool] | None = None,
     bounded_chat: Callable[[list[dict[str, str]], float], ServerChatReply] | None = None,
 ) -> ServerRunReport:
     """Выполнить одну задачу в `workdir` ролью coder/researcher. Деньги считает сервер (limits.usd/hard_usd выключены)."""
-    if role not in SERVER_ROLES or role not in ROLES:
+    if approval_mode not in ("careful", "ultra"):
+        raise ServerRuntimeError("bad_approval_mode")
+    if allow_write and confirm is None:
+        raise ServerRuntimeError("write_requires_approval_channel")
+    if role not in SERVER_ROLES or not default_registry().has(role):
         raise ServerRuntimeError("role_not_allowed")
     if not isinstance(goal, str) or not goal.strip():
         raise ServerRuntimeError("empty_goal")
@@ -369,6 +375,7 @@ def run_server_task(
         with WorkspaceTools(workdir) as workspace:
             deps = Deps(model=model, bridge=None, notifier=None, out=lambda _line: None,
                         should_stop=should_stop, children=children, steer=steer, observer=observer,
+                        approval_mode=approval_mode, confirm=confirm,
                         port_factory=lambda child_strategy: ServerToolPort(workspace, child_strategy, allow_write=allow_write))
             if resume:
                 report = resume_task(cfg, deps, session_id)

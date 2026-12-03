@@ -55,12 +55,12 @@ def test_resume_continues_from_last_checkpoint_with_counters(tmp_path):
 
 def test_resume_keeps_near_no_streak_and_metrics(cfg):
     model = FakeModel([act("write", path="../a.txt", content="1")] * 2 + [ModelError("обрыв")])
-    deps, _ = make_deps(model, FakeBridge([0.5, 0.5, 0.5]))
+    deps, _ = make_deps(model, FakeBridge([0.5, 0.5, 0.5]), confirm=lambda *_: True)
     run_task(cfg, deps, "t", "s1")
     assert cp(cfg)["jev"]["streak"] == 2
     model2 = FakeModel([act("write", path="../a.txt", content="1"), act("finish", summary="x", partial=True)])
     bridge2 = FakeBridge([0.5])
-    deps2, _ = make_deps(model2, bridge2)
+    deps2, _ = make_deps(model2, bridge2, confirm=lambda *_: True)
     resume_task(cfg, deps2, "s1")
     assert "блок" in model2.calls[1][-1]["content"]          # третье «почти-нет» подряд после resume — блок
 
@@ -141,3 +141,13 @@ def test_secret_file_permissions(tmp_path):
     f.write_text("OTHER=1\n")
     with pytest.raises(ConfigError, match="TELEGRAM_BOT_TOKEN"):
         TelegramNotifier(str(f))
+
+
+def test_checkpoint_v3_stage_roundtrip_on_resume(cfg):
+    model = FakeModel([act("stage_start", stage_id="plan", title="Plan changes", total=2), act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge())
+    run_task(cfg, deps, "stage cp v3", "s-v3")
+    saved = cp(cfg, "s-v3")
+    assert saved["version"] == 3
+    assert saved["stage"]["id"] == "plan"
+    assert saved["stages"][0]["total"] == 2

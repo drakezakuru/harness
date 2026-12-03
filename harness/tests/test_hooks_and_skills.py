@@ -66,9 +66,10 @@ def test_cross_harness_targets_and_sync_skills_index(tmp_path: Path, monkeypatch
 
     # Мокаем _fetch_bytes для оффлайн-теста --target all
     skill_md = b"---\nname: demo-skill\ndescription: Demo skill\n---\n# Demo\n"
+    import hashlib as _hl
     index_json = json.dumps({
         "version": 1,
-        "skills": [{"name": "demo-skill", "description": "Demo", "tags": ["demo"], "path": "demo-skill"}],
+        "skills": [{"name": "demo-skill", "description": "Demo", "tags": ["demo"], "path": "demo-skill", "sha256": _hl.sha256(skill_md).hexdigest()}],
     }).encode("utf-8")
 
     def fake_fetch(url: str, *, max_bytes: int, timeout: float = 10.0) -> bytes:

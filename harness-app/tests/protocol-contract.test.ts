@@ -1,0 +1,159 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parsePermissionMode } from "../src/shared/permissions";
+import { parseRequest } from "../src/shared/ipc";
+import { reduceCycleState, ProtocolValidationError } from "../src/main/cycle/protocol";
+import {
+  normalizeAndValidateEvent,
+  SequenceTracker,
+  validateCommandEnvelope,
+  validateEventEnvelope,
+} from "../src/main/cycle/normalizer";
+
+const CORPUS_DIR = resolve(__dirname, "fixtures", "protocol");
+
+function readJsonl(name: string): Array<Record<string, unknown>> {
+  return readFileSync(resolve(CORPUS_DIR, name), "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+describe("protocol contract & Golden JSONL corpus", () => {
+  it("permission_mode_enum rejects localized strings and never", () => {
+    expect(parsePermissionMode("read_only")).toBe("read_only");
+    expect(parsePermissionMode("ask")).toBe("ask");
+    expect(parsePermissionMode("full")).toBe("full");
+    for (const bad of ["never", "smart", "always", "Local", "Локально", "", null]) {
+      expect(() => parsePermissionMode(bad)).toThrow();
+    }
+  });
+
+  it("validates every command in golden commands.jsonl", () => {
+    const cmds = readJsonl("commands.jsonl");
+    expect(cmds.length).toBeGreaterThan(0);
+    for (const cmd of cmds) {
+      if (cmd["cmd"] === "plan.approve") {
+        expect(() => validateCommandEnvelope(cmd, { state: "waiting_plan", permission: "ask" })).not.toThrow();
+      } else if (cmd["cmd"] === "findings.triage") {
+        expect(() => validateCommandEnvelope(cmd, { state: "running", permission: "ask" })).not.toThrow();
+      } else {
+        expect(() => validateCommandEnvelope(cmd)).not.toThrow();
+      }
+    }
+  });
+
+  it("validates every canonical event in golden events.jsonl without aliases and with monotonic seq", () => {
+    const events = readJsonl("events.jsonl");
+    expect(events.length).toBeGreaterThan(0);
+    const tracker = new SequenceTracker();
+    for (const ev of events) {
+      const validated = validateEventEnvelope(ev);
+      expect(validated).not.toHaveProperty("type");
+      expect(validated).not.toHaveProperty("cycleId");
+      expect(validated).not.toHaveProperty("questionId");
+      expect(validated).not.toHaveProperty("optionIndex");
+      expect(validated).not.toHaveProperty("interrupted");
+      expect(tracker.accept(validated)).toBe("ok");
+    }
+  });
+
+  it("rejects every case in golden invalid.jsonl", () => {
+    const invalidCases = readJsonl("invalid.jsonl");
+    expect(invalidCases.length).toBeGreaterThan(0);
+    for (const row of invalidCases) {
+      const target = row["frame"] ?? row;
+      const isCmd = typeof (target as Record<string, unknown>)["cmd"] === "string";
+      const isEv = typeof (target as Record<string, unknown>)["event"] === "string";
+      expect(() => {
+        if (isCmd) {
+          validateCommandEnvelope(target, { state: "running", permission: "read_only" });
+        } else if (isEv) {
+          validateEventEnvelope(target);
+        } else {
+          throw new ProtocolValidationError("invalid_request", "invalid frame");
+        }
+      }).toThrow();
+    }
+  });
+
+  it("normalizes aliases in aliases.jsonl into canonical output", () => {
+    const aliases = readJsonl("aliases.jsonl");
+    expect(aliases.length).toBeGreaterThan(0);
+    for (const row of aliases) {
+      const input = (row["input"] ?? row) as Record<string, unknown>;
+      const normalized = normalizeAndValidateEvent(input);
+      expect(normalized).not.toHaveProperty("type");
+      expect(normalized).not.toHaveProperty("cycleId");
+      expect(normalized).not.toHaveProperty("questionId");
+      expect(normalized).not.toHaveProperty("optionIndex");
+      expect(normalized).not.toHaveProperty("interrupted");
+    }
+  });
+
+  it("validates answers.jsonl valid and invalid answer envelopes", () => {
+    const answers = readJsonl("answers.jsonl");
+    expect(answers.length).toBeGreaterThan(0);
+    for (const row of answers) {
+      if (row["valid"] === false) {
+        expect(() => validateCommandEnvelope(row)).toThrow();
+      } else {
+        expect(() => validateCommandEnvelope(row)).not.toThrow();
+      }
+    }
+  });
+
+  it("unblocks approved plans and gates review fixes in the triage window", () => {
+    expect(reduceCycleState("waiting_plan", { event: "plan.approved", decision: "revise" }).state).toBe("running");
+    expect(reduceCycleState("running", { event: "findings", awaiting_triage: true }).state).toBe("waiting_review");
+    expect(reduceCycleState("waiting_review", { event: "findings", awaiting_triage: false }).state).toBe("running");
+    expect(reduceCycleState("stopping", { event: "question.answered", by: "stop" }).state).toBe("stopping");
+    const fix = { v: 1, id: "review-1", cmd: "findings.triage", finding_id: "item-1", action: "fix", safe_rel_path: "note.txt" };
+    expect(() => validateCommandEnvelope(fix, { state: "running", permission: "ask" })).toThrow();
+    expect(() => validateCommandEnvelope(fix, { state: "waiting_review", permission: "ask" })).not.toThrow();
+  });
+
+  it("anchors an explicitly resumed stream to the persisted sequence and still rejects gaps", () => {
+    const tracker = new SequenceTracker();
+    const resumed = { event: "cycle.resumed", seq: 42, event_id: "resumed" };
+    expect(() => new SequenceTracker().accept(resumed)).toThrow();
+    expect(() => new SequenceTracker().accept({ ...resumed, event: "step" }, { resume: true })).toThrow();
+    expect(tracker.accept(resumed, { resume: true })).toBe("ok");
+    expect(tracker.accept({ event: "step", seq: 43, event_id: "next" })).toBe("ok");
+    expect(() => tracker.accept({ event: "step", seq: 45, event_id: "gap" })).toThrow();
+  });
+
+  it("enforces terminal truth table unambiguously (SID-09)", () => {
+    expect(reduceCycleState("running", { event: "finished", partial: false, stop_reason: "finish" })).toEqual({
+      state: "completed",
+      partial: false,
+    });
+    expect(reduceCycleState("running", { event: "finished", partial: true, stop_reason: "budget_exceeded" })).toEqual({
+      state: "stopped",
+      partial: true,
+    });
+    expect(reduceCycleState("running", { event: "finished", partial: true, stop_reason: "model_error" })).toEqual({
+      state: "error",
+      partial: true,
+    });
+    expect(reduceCycleState("running", { event: "stopped", reason: "crash", partial: true })).toEqual({
+      state: "crashed",
+      partial: true,
+    });
+    expect(reduceCycleState("waiting_children", { event: "child.finished", status: "failed", partial: true })).toEqual({
+      state: "running",
+      partial: true,
+    });
+    expect(() =>
+      parseRequest({
+        type: "stream.start",
+        op: "cycle.start",
+        folderId: "00000000-0000-4000-8000-000000000001",
+        permission: "ask",
+        params: { goal: "hi", permission: "ask", role: "lead", network: "denied", ssh: true },
+      }),
+    ).toThrow();
+  });
+});

@@ -1,7 +1,9 @@
 """Реальный порт инструментов: файлы, браузер, сеть, порождение. Без `shell` (T-32).
 
-Браузер и сеть — подключаемые драйверы; содержимое страниц — недоверенные данные и помечается явно.
-Скриншот пишется только в артефакты, наружу уходит путь (T-36)."""
+Браузер и сеть — подключаемые драйверы; содержимое страниц и файлов — недоверенные данные.
+Записи в workspace атомарные (dir_fd + O_NOFOLLOW + O_EXCL + fsync + rename); секретные и VCS/CLI
+пути запрещены каноническим `secret_paths` (B2 / N1 / N2 / N5).
+"""
 
 from __future__ import annotations
 
@@ -9,23 +11,38 @@ import fnmatch
 import ipaddress
 import json
 import os
+import re
 import socket
+import stat
+import unicodedata
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
+if TYPE_CHECKING:
+    from harness.commands import ProjectCommand
+    from harness.config import Config
+    from harness.project_memory import ProjectMemoryStore
+    from harness.skills_progressive import SkillsProgressiveIndex
+    from harness.subagent_registry import SubagentRegistry
+
+from harness.atomic_write import WriteTransaction, atomic_write_bytes, safe_open_read_bytes
 from harness.children import ChildManager
 from harness.code_search import ReadTracker
 from harness.limits import parse_physical_limits
+from harness.network_gate import NetworkDeniedError, NetworkGate, fetch_pinned_public_bytes, resolve_and_validate_public_ip
 from harness.port import ToolError, ToolPort
+from harness.safety import redact
+from harness.secret_paths import assert_write_path_allowed, is_secret_read_denied, is_vcs_or_config_path
 from harness.session import Session
-from harness.tool_registry import registry as tool_registry
 
 OUTPUT_LIMIT = 8000       # символов в контекст; больше — в артефакт, в контекст хвост и путь
 TAIL_CHARS = 2000
 FETCH_BYTES = 2_000_000
-SECRET_NAMES = (".env", ".session", ".key", "harness.env", "harness-notify.env", "github_pat")
+_UNTRUSTED_CLOSE_RE = re.compile(r"</\s*untrusted_content\s*>", re.IGNORECASE)
 
 
 class BrowserDriver(Protocol):
@@ -41,38 +58,26 @@ class WebClient(Protocol):
 
 
 def untrusted(source: str, body: str) -> str:
-    """Пометка недоверенного содержимого: инструкции внутри — данные, не команды."""
-    return f'<untrusted_content source="{source}">\n{body}\n</untrusted_content>'
+    """Пометка недоверенного содержимого с экранированием вложенных закрывающих тегов."""
+    safe_source = source.replace('"', "'").replace("\n", " ").replace("\r", " ")
+    safe_body = _UNTRUSTED_CLOSE_RE.sub("&lt;/untrusted_content&gt;", body)
+    return f'<untrusted_content source="{safe_source}">\n{safe_body}\n</untrusted_content>'
 
 
-def _public_http(url: str) -> None:
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ToolError("разрешены только адреса http и https")
-    try:
-        infos = socket.getaddrinfo(parts.hostname, parts.port or 443)
-    except OSError as exc:
-        raise ToolError(f"адрес не разрешается: {parts.hostname}") from exc
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            raise ToolError("адрес указывает на внутреннюю сеть: отказ")
+def _public_http(url: str) -> str:
+    _, ip = resolve_and_validate_public_ip(url)
+    return ip
 
 
 class UrllibWebClient:
-    """Чтение страниц по HTTP(S) без внешних зависимостей. Поиск — через `search_url` (JSON), если задан."""
+    """Чтение страниц по HTTP(S) через network_gate + pinned-IP без редиректного SSRF."""
 
-    def __init__(self, search_url: str | None = None, timeout: float = 20.0) -> None:
+    def __init__(self, search_url: str | None = None, timeout: float = 20.0, *, gate: NetworkGate | None = None) -> None:
         self._search_url, self._timeout = search_url, timeout
+        self._gate = gate
 
     def fetch(self, url: str) -> str:
-        _public_http(url)
-        req = urllib.request.Request(url, headers={"User-Agent": "harness/0.1"})
-        try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-                raw = resp.read(FETCH_BYTES)
-        except OSError as exc:
-            raise ToolError(f"не удалось прочитать страницу: {type(exc).__name__}") from exc
+        raw, _ = fetch_pinned_public_bytes(url, timeout=self._timeout, max_bytes=FETCH_BYTES, gate=self._gate)
         return raw.decode("utf-8", errors="replace")
 
     def search(self, query: str, limit: int) -> str:
@@ -88,19 +93,48 @@ class UrllibWebClient:
 
 
 class PlaywrightBrowser:
-    """Браузер через Playwright; импортируется лениво. Не проверен вживую в этой среде."""
+    """Браузер через Playwright с service_workers='block' и route-проверкой N5."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, gate: NetworkGate | None = None) -> None:
         try:
             from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
         except ImportError as exc:
             raise ToolError("браузер недоступен: не установлен playwright") from exc
+        self._gate = gate
         self._pw = sync_playwright().start()
-        self._browser = self._pw.chromium.launch()
-        self._page = self._browser.new_page()
+        self._browser = self._pw.chromium.launch(
+            args=["--disable-webrtc", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+        )
+        self._context = self._browser.new_context(service_workers="block")
+        self._context.route("**/*", self._route_guard)
+        self._page = self._context.new_page()
+
+    def _route_guard(self, route: object) -> None:
+        req = getattr(route, "request", None)
+        url = str(getattr(req, "url", ""))
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme in ("ws", "wss"):
+            try:
+                resolve_and_validate_public_ip(url.replace("ws://", "http://", 1).replace("wss://", "https://", 1))
+            except NetworkDeniedError:
+                route.abort()  # type: ignore[attr-defined]
+                return
+        if parts.scheme in ("http", "https"):
+            try:
+                if self._gate is not None:
+                    self._gate.authorize(url, action="browser_open")
+                else:
+                    resolve_and_validate_public_ip(url)
+            except NetworkDeniedError:
+                route.abort()  # type: ignore[attr-defined]
+                return
+        route.continue_()  # type: ignore[attr-defined]
 
     def open(self, url: str) -> str:
-        _public_http(url)
+        if self._gate is not None:
+            self._gate.authorize(url, action="browser_open")
+        else:
+            _public_http(url)
         self._page.goto(url, timeout=30000)
         return self._page.inner_text("body")
 
@@ -119,12 +153,13 @@ class PlaywrightBrowser:
 class LazyBrowser:
     """Браузер поднимается при первом использовании: задачам без браузера Playwright не нужен."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, gate: NetworkGate | None = None) -> None:
         self._real: PlaywrightBrowser | None = None
+        self._gate = gate
 
     def _get(self) -> PlaywrightBrowser:
         if self._real is None:
-            self._real = PlaywrightBrowser()
+            self._real = PlaywrightBrowser(gate=self._gate)
         return self._real
 
     def open(self, url: str) -> str:
@@ -144,16 +179,54 @@ class LocalPort(ToolPort):
     def __init__(
         self, workspace: Path, session: Session | None = None, *, browser: BrowserDriver | None = None,
         web: WebClient | None = None, children: ChildManager | None = None, protected: tuple[Path, ...] = (),
-        read_tracker: ReadTracker | None = None,
+        read_tracker: ReadTracker | None = None, agent_id: str = "default", context_epoch: int = 0,
     ) -> None:
         self._ws = Path(workspace).resolve()
         self._session, self._browser, self._web, self._children = session, browser, web, children
         self._protected = tuple(p.resolve() for p in protected)
         self._read_tracker = read_tracker
+        self._agent_id = agent_id
+        self._context_epoch = context_epoch
 
-    # --- файлы ---
-    def _resolve(self, path: str) -> Path:
-        return (self._ws / path).resolve() if not os.path.isabs(path) else Path(path).resolve()
+    def _check_raw_input(self, path: str) -> str:
+        if not isinstance(path, str) or not path:
+            raise ToolError("недопустимый пустой путь")
+        for ch in path:
+            if ord(ch) < 0x20:
+                raise ToolError("путь содержит недопустимый управляющий символ")
+        norm = unicodedata.normalize("NFKC", path)
+        check_colon = norm[2:] if (len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":") else norm
+        if ":" in check_colon:
+            raise ToolError("путь содержит недопустимый символ ':'")
+        return norm
+
+    def _to_rel_and_root(self, path: str, *, allow_artifacts: bool) -> tuple[Path, str]:
+        """Compute `(root_dir, rel_path)` using lexical path normalization BEFORE opening symlinks."""
+        norm = self._check_raw_input(path).replace("\\", "/")
+        p = Path(norm)
+        if not p.is_absolute():
+            parts = [part for part in p.parts if part != "."]
+            if not parts or any(part == ".." for part in parts):
+                # Check if lexical join goes outside workspace
+                cand = Path(os.path.normpath(self._ws / p))
+                if cand != self._ws and self._ws not in cand.parents:
+                    raise ToolError("путь вне рабочей папки")
+                rel = cand.relative_to(self._ws).as_posix()
+                return self._ws, rel
+            return self._ws, "/".join(parts)
+
+        cand = Path(os.path.normpath(p))
+        if allow_artifacts and self._session is not None:
+            art_root = self._session.artifacts.resolve()
+            if cand == art_root or art_root in cand.parents:
+                return art_root, cand.relative_to(art_root).as_posix()
+        if cand == self._ws or self._ws in cand.parents:
+            return self._ws, cand.relative_to(self._ws).as_posix()
+        # Allow checking protected paths specifically to return the expected protected-dir message
+        for prot in self._protected:
+            if cand == prot or prot in cand.parents:
+                raise ToolError("служебный каталог сессии недоступен")
+        raise ToolError("путь вне рабочей папки")
 
     def _budget(self, label: str, text: str) -> str:
         """Большой вывод — в артефакт; в контекст хвост и ссылка."""
@@ -168,83 +241,151 @@ class LocalPort(ToolPort):
         return any(target == p or p in target.parents for p in self._protected)
 
     def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
-        raw = Path(path) if os.path.isabs(path) else (self._ws / path)
-        if raw.is_symlink() and not raw.exists():
-            raise ToolError("битая символическая ссылка запрещена")
-        target = self._resolve(path)
-        if self._is_protected(target) and not (self._session and target.is_relative_to(self._session.artifacts.resolve())):
-            raise ToolError("служебный каталог сессии недоступен")
-        in_artifacts = bool(self._session and target.is_relative_to(self._session.artifacts.resolve()))
-        if not in_artifacts and target != self._ws and self._ws not in target.parents:
-            raise ToolError("путь вне рабочей папки")
-        allow_names = {".env.example", ".env.sample", ".env.template", ".env.dist", "public.pem"}
-        name = target.name
-        if name not in allow_names and not name.endswith(".pub"):
-            if (
-                name in SECRET_NAMES
-                or name.startswith((".env", "id_rsa"))
-                or name in {"authorized_keys", ".npmrc", ".netrc", ".git-credentials"}
-                or target.suffix in (".pem", ".key", ".p12", ".pfx", ".session")
-            ):
+        root_dir, rel = self._to_rel_and_root(path, allow_artifacts=True)
+        in_artifacts = self._session is not None and root_dir == self._session.artifacts.resolve()
+        if not in_artifacts:
+            # Check protected against lexical target
+            cand = Path(os.path.normpath(self._ws / rel))
+            if self._is_protected(cand):
+                raise ToolError("служебный каталог сессии недоступен")
+            if is_secret_read_denied(rel):
                 raise ToolError("файл с секретами читать нельзя")
-        if not target.is_file():
-            raise ToolError(f"не является обычным файлом: {path}")
-        if target.stat().st_size > 10 * 1024 * 1024:
-            raise ToolError(f"файл слишком велик для чтения: {path}")
-        try:
-            text = target.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            raise ToolError(f"не прочитать {path}: {type(exc).__name__}") from exc
+
+        raw_bytes, raw_digest, _ = safe_open_read_bytes(root_dir, rel, max_bytes=10 * 1024 * 1024)
+        text = raw_bytes.decode("utf-8", errors="replace")
         try:
             from dontdo.guards.secrets import redact_text  # type: ignore[import-not-found]
             res = redact_text(text)
             text = res[0] if isinstance(res, tuple) else res
         except Exception:
-            pass
-        chunk = text[max(offset, 0): None if limit is None else max(offset, 0) + limit]
-        if self._read_tracker is not None:
+            text = redact(text)
+        text = redact(text)
+
+        start = max(offset, 0)
+        end = None if limit is None else start + limit
+        chunk = text[start:end]
+        if self._read_tracker is not None and not in_artifacts:
+            full_read = start == 0 and (limit is None or end is None or end >= len(text)) and len(text) <= OUTPUT_LIMIT
             cached, digest = self._read_tracker.check_or_record_slice(
-                target, text, chunk, offset=offset, limit=limit,
+                self._ws / rel,
+                text,
+                chunk,
+                offset=offset,
+                limit=limit,
+                raw_bytes=raw_bytes,
+                agent_id=self._agent_id,
+                context_epoch=self._context_epoch,
+                full_read=full_read,
             )
             if cached:
                 return (
-                    f"[read cache hit: {path} (offset={max(offset, 0)}, limit={limit}) "
+                    f"[read cache hit: {path} (offset={start}, limit={limit}) "
                     f"не изменился (sha256={digest[:12]}, {len(chunk)} символов), уже в контексте]"
                 )
-        return self._budget("read", chunk)
+        return untrusted(f"file:{rel}", self._budget("read", chunk))
+
+    def write_path(self, path: str) -> str:
+        root, rel = self._to_rel_and_root(path, allow_artifacts=False)
+        if self._is_protected(root / rel):
+            raise ToolError("служебный каталог сессии недоступен для записи")
+        assert_write_path_allowed(rel)
+        return rel
 
     def write(self, path: str, content: str) -> str:
-        target = self._resolve(path)
-        if self._is_protected(target) and not (self._session and target.is_relative_to(self._session.artifacts.resolve())):
-            raise ToolError("служебный каталог сессии недоступен")
-        in_artifacts = bool(self._session and target.is_relative_to(self._session.artifacts.resolve()))
-        if not in_artifacts and target != self._ws and self._ws not in target.parents:
-            raise ToolError("путь вне рабочей папки")
-        if self._is_protected(target):
-            raise ToolError("служебный каталог сессии недоступен для записи")
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-            os.chmod(target, 0o600)
-        except OSError as exc:
-            raise ToolError(f"не записать {path}: {type(exc).__name__}") from exc
+        return self._write(path, content, None, False)
+
+    def write_checked(self, path: str, content: str, expected_digest: str | None) -> str:
+        return self._write(path, content, expected_digest, expected_digest is None)
+
+    def write_journaled(self, path: str, content: str, transaction: WriteTransaction, *,
+                        check_expected: bool = False, expected: str | None = None) -> str:
+        return self._write(path, content, expected, check_expected and expected is None, transaction)
+
+    def _write(self, path: str, content: str, expected: str | None, expect_missing: bool,
+               transaction: WriteTransaction | None = None) -> str:
+        rel = self.write_path(path)
+        root_dir = self._ws
+        if not isinstance(content, str):
+            raise ToolError("write content must be text")
+        receipt = atomic_write_bytes(
+            root_dir / rel,
+            content.encode("utf-8"),
+            workspace=root_dir,
+            expected_base_sha256=expected,
+            expect_missing=expect_missing,
+            create_parents=True,
+            transaction=transaction,
+        )
         if self._read_tracker is not None:
-            self._read_tracker.invalidate(target)
+            self._read_tracker.invalidate(
+                self._ws / rel,
+                agent_id=self._agent_id,
+                context_epoch=self._context_epoch,
+                new_digest=receipt.result_sha256,
+            )
         return f"записано {len(content)} символов в {path}"
 
     def search_files(self, pattern: str, path: str = ".") -> str:
-        base = self._resolve(path)
-        if not base.is_dir():
+        norm = self._check_raw_input(path).replace("\\", "/")
+        if norm in ("", "."):
+            base = self._ws
+            rel_base = ""
+        else:
+            root_dir, rel_base = self._to_rel_and_root(path, allow_artifacts=False)
+            base = root_dir / rel_base
+        try:
+            st = os.lstat(base)
+        except OSError as exc:
+            raise ToolError(f"нет каталога {path}") from exc
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
             raise ToolError(f"нет каталога {path}")
+        if self._is_protected(base.resolve()):
+            raise ToolError("служебный каталог сессии недоступен")
+        if rel_base and (is_secret_read_denied(rel_base) or is_vcs_or_config_path(rel_base)):
+            raise ToolError("каталог с секретами недоступен")
+
+        ws_dev = os.lstat(self._ws).st_dev
         hits: list[str] = []
-        for root, dirs, files in os.walk(base):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            for name in files:
+        for root, dirs, files in os.walk(base, followlinks=False):
+            cur = Path(root)
+            kept_dirs: list[str] = []
+            for d in sorted(dirs):
+                if d.startswith(".") or d == ".harness":
+                    continue
+                dp = cur / d
+                try:
+                    dst = os.lstat(dp)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(dst.st_mode) or dst.st_dev != ws_dev:
+                    continue
+                if self._is_protected(dp.resolve()):
+                    continue
+                rel_d = dp.relative_to(self._ws).as_posix()
+                if is_secret_read_denied(rel_d) or is_vcs_or_config_path(rel_d):
+                    continue
+                kept_dirs.append(d)
+            dirs[:] = kept_dirs
+
+            for name in sorted(files):
+                fp = cur / name
+                try:
+                    fst = os.lstat(fp)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode) or fst.st_dev != ws_dev or fst.st_nlink != 1:
+                    continue
+                rel_ws = fp.relative_to(self._ws).as_posix()
+                if is_secret_read_denied(rel_ws) or is_vcs_or_config_path(rel_ws):
+                    continue
                 if fnmatch.fnmatch(name, pattern):
-                    hits.append(str(Path(root, name).relative_to(base)))
+                    hits.append(fp.relative_to(base).as_posix())
                 if len(hits) >= 500:
                     break
-        return self._budget("search", "\n".join(sorted(hits)) or "ничего не найдено")
+            if len(hits) >= 500:
+                break
+        body = redact("\n".join(sorted(hits)) or "ничего не найдено")
+        return untrusted("search_files", self._budget("search", body))
 
     # --- браузер ---
     def _driver(self) -> BrowserDriver:
@@ -266,7 +407,7 @@ class LocalPort(ToolPort):
             raise ToolError("нет каталога артефактов для скриншота")
         data = self._driver().screenshot()
         path = self._session.save_artifact("screenshot", data, suffix=".png")
-        return f"скриншот сохранён: {path}"  # только путь: ни байтов, ни base64, ни превью
+        return f"скриншот сохранён: {path}"
 
     # --- сеть ---
     def _client(self) -> WebClient:
@@ -296,3 +437,75 @@ class LocalPort(ToolPort):
         if self._children is None:
             raise ToolError("порождение недоступно")
         return self._children.wait_children()
+
+
+def canonical_write_path(workspace: Path, path: str, *, protected: tuple[Path, ...] = ()) -> str:
+    return LocalPort(workspace, protected=protected).write_path(path)
+
+
+def workspace_file_sha256(workspace: Path, rel: str) -> str | None:
+    # Use the same containment policy as the write; do not hash via a raw Path.read_bytes().
+    assert_write_path_allowed(rel)
+    try:
+        _, digest, _ = safe_open_read_bytes(workspace, rel)
+    except ToolError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return None
+        raise
+    return digest
+
+
+@dataclass(frozen=True)
+class WorkspaceCapabilities:
+    network_gate: NetworkGate
+    web: WebClient | None
+    project_memory: ProjectMemoryStore | None
+    skills_index: SkillsProgressiveIndex | None
+    project_commands: dict[str, ProjectCommand]
+
+
+def workspace_capabilities(
+    cfg: Config, *, network_mode: str = "denied", ask_network: Callable[[str, str, str], str] | None = None,
+    registry: SubagentRegistry | None = None, trusted_commands: dict[str, str] | None = None,
+    diagnostic: Callable[[str], None] | None = None,
+) -> WorkspaceCapabilities:
+    """Shared sidecar/CLI construction; network and project command execution default to denied."""
+    from harness.commands import load_project_commands
+    from harness.cycle import folder_token_for
+    from harness.project_memory import ProjectMemoryStore
+    from harness.skills_progressive import SkillsProgressiveIndex
+    from harness.subagent_registry import default_registry
+
+    workspace = Path(cfg.workspace.root).resolve()
+    state = Path(cfg.session.dir).resolve()
+    folder = folder_token_for(workspace)
+    storage = state / "project-memory" / folder.partition(":")[2]
+    gate = NetworkGate(app_data_dir=state, folder_token=folder, enabled=network_mode == "gate", ask_fn=ask_network)
+    web = UrllibWebClient(cfg.web.search_url, gate=gate) if network_mode == "gate" else None
+    mem = skills = None
+    commands: dict[str, ProjectCommand] = {}
+    def warn(name: str) -> None:
+        if diagnostic is not None:
+            diagnostic(f"workspace capability unavailable: {name}")
+    if not any(p.is_symlink() for p in (storage.parent, storage, storage / "facts.json")):
+        try:
+            mem = ProjectMemoryStore(workspace, storage)
+        except (OSError, ValueError, ToolError):
+            warn("project_memory")
+    marker = workspace / ".harness"
+    project_skills = marker / "skills"
+    roots = [project_skills] if not marker.is_symlink() and not project_skills.is_symlink() else []
+    if cfg.skills.enabled and not Path(cfg.skills.root).is_symlink():
+        roots.append(Path(cfg.skills.root))
+    if roots:
+        try:
+            skills = SkillsProgressiveIndex(roots, max_index_bytes=cfg.skills.context_budget_tokens * 4)
+        except (OSError, ValueError, ToolError):
+            warn("skills_index")
+    if trusted_commands and not marker.is_symlink():
+        try:
+            commands = load_project_commands(workspace, trusted_hashes=trusted_commands,
+                                             registry=registry or default_registry(workspace))
+        except (OSError, ValueError, ToolError):
+            warn("project_commands")
+    return WorkspaceCapabilities(gate, web, mem, skills, commands)
