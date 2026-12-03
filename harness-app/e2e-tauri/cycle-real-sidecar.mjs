@@ -362,15 +362,15 @@ async function main() {
     await writeFile(join(workspace, file), initial);
     await writeFile(join(pauseWorkspace, file), initial);
     model = await localModel(join(root, "fixture-provider.key"));
-    const [port, nativePort] = await loopbackPorts(2);
-    const base = `http://127.0.0.1:${port}`;
     wm = startProcess("openbox", ["--sm-disable"], env);
-    driver = startProcess(driverBin, ["--port", String(port), "--native-port", String(nativePort),
-      ...(webkitBin ? ["--native-driver", webkitBin] : [])], env);
-    await readyDriver(base, driver);
-    wm.check();
 
     async function launch() {
+      const [port, nativePort] = await loopbackPorts(2);
+      const base = `http://127.0.0.1:${port}`;
+      driver = startProcess(driverBin, ["--port", String(port), "--native-port", String(nativePort),
+        ...(webkitBin ? ["--native-driver", webkitBin] : [])], env);
+      await readyDriver(base, driver);
+      wm.check();
       web = await WebDriverSession.open(base, binary);
       const window = new NativeWindow(env, python);
       await window.main(binary);
@@ -405,8 +405,9 @@ async function main() {
     assert.ok(closed.clean_close === true && closed.finished === false, "Window close must persist a clean, unfinished checkpoint");
     await disk(join(pauseWorkspace, file), initial, "after graceful close");
     console.log("Native Tauri: paused sidecar exited and persisted a clean checkpoint");
-    await web.close().catch(() => {}); // The application, not Delete Session, already closed the window.
-    web = undefined;
+    // The window manager already closed the app. Start a new driver for the fresh app.
+    await driver.close();
+    driver = undefined;
 
     stage = "restart and resume the same on-disk cycle";
     async function checkProfileEntry(path) {
