@@ -106,7 +106,7 @@ jobs:
       - name: Install WebKitGTK, native driver dependencies and Rust
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev webkit2gtk-driver libxdo-dev libayatana-appindicator3-dev librsvg2-dev libnss3 xauth xvfb openbox xdotool dbus-x11 at-spi2-core python3-pyatspi apparmor-utils
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev webkit2gtk-driver libxdo-dev libayatana-appindicator3-dev librsvg2-dev libnss3 xauth xvfb openbox xdotool dbus-x11 at-spi2-core python3-pyatspi apparmor-utils strace
           rustup toolchain install 1.93.1 --profile minimal
           cargo +1.93.1 install --locked tauri-driver --version 2.0.5
           python3 -m venv "$RUNNER_TEMP/sqwidix-engine-tests"
@@ -121,17 +121,6 @@ jobs:
           cargo check --locked
           cargo test --locked --lib --test parity --test cycle_runtime --test desktop_upgrade --test renderer_origin --test runner_security
           cargo build --locked
-      - name: Test the real Tauri WebView
-        working-directory: harness-app
-        env:
-          SQWIDIX_E2E_TAURI_APP: ${{ github.workspace }}/harness-app/src-tauri/target/debug/sqwidix-desktop
-        run: |
-          profile=$(mktemp)
-          sed "s|/usr/bin/sqwidix-desktop|$SQWIDIX_E2E_TAURI_APP|" packaging/sqwidix-tauri.apparmor > "$profile"
-          sudo apparmor_parser -r "$profile"
-          trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
-          # Keep native session shutdown isolated from the Actions worker.
-          setsid --wait pnpm test:e2e:tauri
       - name: Test Electron with Chromium sandbox enabled
         working-directory: harness-app
         run: |
@@ -143,6 +132,17 @@ jobs:
           sudo apparmor_parser -r "$profile"
           trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
           SQWIDIX_E2E_ELECTRON="$binary" HARNESS_E2E_ELECTRON="$binary" HARNESS_CLI="$SQWIDIX_CLI" xvfb-run -a pnpm test:e2e:electron
+      - name: Test the real Tauri WebView
+        working-directory: harness-app
+        env:
+          SQWIDIX_E2E_TAURI_APP: ${{ github.workspace }}/harness-app/src-tauri/target/debug/sqwidix-desktop
+        run: |
+          profile=$(mktemp)
+          sed "s|/usr/bin/sqwidix-desktop|$SQWIDIX_E2E_TAURI_APP|" packaging/sqwidix-tauri.apparmor > "$profile"
+          sudo apparmor_parser -r "$profile"
+          trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
+          # Trace only process-group setup and termination while diagnosing runner shutdown.
+          setsid --wait strace -f -qq -e trace=kill,setpgid,setsid,pidfd_send_signal -e signal=HUP,TERM,INT pnpm test:e2e:tauri
       - name: Hash native binary and renderer assets
         working-directory: harness-app
         run: |
