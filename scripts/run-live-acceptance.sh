@@ -11,5 +11,5 @@ python=${PYTHON:-python3}
 cd "$repo/harness"
 status=0
 "$python" -m pytest -q --tb=short -m live_eval tests/test_roles_eval_benchmark.py || status=$?
-printf 'utc=%s model=%s status=%s\n' "$(date -u +%FT%TZ)" 'mango367/deepseek-v4.1-flash-1017' "$status"
+printf 'utc=%s model=%s status=%s\n' "$(date -u +%FT%TZ)" 'free/deepseek/deepseek-v4.1-flash-1017:free' "$status"
 exit "$status"

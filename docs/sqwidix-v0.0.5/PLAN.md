@@ -43,7 +43,7 @@
 - Python offline: 2 362 passed, 0 skip (`v4-offline-python-r6.txt`).
 - Vitest 405 / Chromium 71 / typecheck+build; Electron sandboxed E2E 2/2; Tauri native E2E проходил на прежней сборке.
 - Чистая установка/удаление Tauri DEB в Ubuntu 26.04 (контейнер), CLI движка без системных Python/Node, сохранение проекта/профиля/сессии.
-- В гостевой VM: установка исходного DEB через **GNOME Software Install + polkit**; настройка реального провайдера через UI (`https://api.zakapi.tech/v1`, `mango367/deepseek-v4.1-flash-1017`, Test model → HTTP 200, Save); удаление через **GNOME Software + polkit** (`dpkg.log`: `remove sqwidix:amd64 0.0.4`, 11:42 UTC).
+- В гостевой VM: установка исходного DEB через **GNOME Software Install + polkit**; настройка реального провайдера через UI (`https://api.zakapi.tech/v1`, `free/deepseek/deepseek-v4.1-flash-1017:free`, Test model → HTTP 200, Save; до 2026-12-03 проверка шла на `mango367/deepseek-v4.1-flash-1017`, у которого провайдер ограничил маршрут HTTP 429); удаление через **GNOME Software + polkit** (`dpkg.log`: `remove sqwidix:amd64 0.0.4`, 11:42 UTC).
 - Установленный бинарник: `WebKitWebProcess` с `Seccomp=2`, `NoNewPrivs=1`, вложенный PID namespace.
 
 ### 1.4. Что осталось (гейты 0.0.4)
@@ -141,7 +141,7 @@ sudo grep -E '^(NSpid|NoNewPrivs|Seccomp):' /proc/<web_process_pid>/status
 ### Шаг 2. Запустить приложение и цикл
 
 1. Запустить Sqwidix из GNOME (значок приложения).
-2. Профиль уже содержит провайдера и ключ (проверить `shell.json`: `model=mango367/deepseek-v4.1-flash-1017`, `baseUrl=https://api.zakapi.tech/v1`). При необходимости повторить `Test model` → HTTP 200.
+2. Профиль уже содержит провайдера и ключ (проверить `shell.json`: `model=free/deepseek/deepseek-v4.1-flash-1017:free`, `baseUrl=https://api.zakapi.tech/v1`). При необходимости повторить `Test model` → HTTP 200.
 3. Включить **Use real cycles** (Settings → General), режим `ask`, **Plan before edit** включён.
 4. Цель (короткая, латиницей): «Change only message.txt by writing three separate revisions: first, second, third. Do not touch other files. Plan should list only message.txt.»
 5. Start → дождаться плана → **Approve edits** → ответить на вопрос (если появится) → три раза **Allow once** (по одному на запись).

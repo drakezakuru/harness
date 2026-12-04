@@ -97,6 +97,10 @@ def test_http_502_becomes_model_error_without_an_implicit_retry(tmp_path: Path) 
             thread.join(2)
 
 
+LIVE_MODEL = "free/deepseek/deepseek-v4.1-flash-1017:free"
+LIVE_BASE_URL = "https://api.zakapi.tech/v1"
+
+
 def _live_model_config(config_path: str) -> ModelConfig:
     checkout = LOCAL_ROLES_DIR.parents[1]
     try:
@@ -106,8 +110,7 @@ def _live_model_config(config_path: str) -> ModelConfig:
         model = load(path).model  # Ignore all non-model settings, including workspace and fallback routes.
         if not model.key_file:
             pytest.fail("Live eval requires [model].key_file", pytrace=False)
-        if (model.base_url.rstrip("/") != "https://api.zakapi.tech/v1"
-                or model.model != "mango367/deepseek-v4.1-flash-1017"):
+        if model.base_url.rstrip("/") != LIVE_BASE_URL or model.model != LIVE_MODEL:
             pytest.fail("Live eval requires the pinned HTTPS endpoint and model", pytrace=False)
         key_path = (path.parent / Path(model.key_file).expanduser()).resolve(strict=True)
         if key_path.is_relative_to(checkout) or not key_path.is_file() or stat.S_IMODE(key_path.stat().st_mode) != 0o600:
