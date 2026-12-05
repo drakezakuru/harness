@@ -71,7 +71,7 @@ Deny-imports доказывают, что `cycle export`/`rewind-points` не и
 
 ### Модули внутри пакетов (11:41 UTC)
 
-Проверено в трёх payload: Tauri DEB, Electron DEB, AppImage (`--appimage-extract`). В каждом:
+Проверено в трёх payload: Tauri DEB, Electron DEB и **релизном** AppImage из `out/` (`--appimage-extract`). В каждом:
 
 - `cli.py`, `_cycle_entry.py`, `exit_codes.py`, `cycle_cli.py`, `live_provider.py` присутствуют и **байт-идентичны** исходникам (`cmp`);
 - `python3 -I -B -c 'import sqwidix._cycle_entry, sqwidix.exit_codes, sqwidix.live_provider'` не импортирует `client_session`/`loop`/`tui`;
@@ -209,7 +209,9 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 | `Sqwidix-Electron-arm64-deb.spdx.json` | `4d9f342572807ac3002c8bee9f6990d9a649102d964a8caffd2f03d484ec6d36` |
 | `Sqwidix-arm64-appimage.spdx.json` | `f3e9b74194beb7c29b329c21fb6d55777fbbcb41757d7b2507d7061bbcda6807` |
 
-Подпись: `cosign 2.6.1 sign-blob --key` → bundle `SHA256SUMS.sigstore.json` (tlog index `4273548173`), `cosign verify-blob --key` → **Verified OK**. Это **key-based**, не keyless: keyless требует OIDC-идентичность (GitHub Actions) и поэтому остаётся открытым до разрешения владельца на push.
+Подпись: `cosign 2.6.1 sign-blob --key` → bundle `SHA256SUMS.sigstore.json`, `cosign verify-blob --key` → **Verified OK**.
+
+Запись в публичном Rekor transparency log: `hashedrekord`, logIndex **`4273548173`**; хэш в записи `ed6b59648932dd784841c15829e4b19a0ff405532efcd1951154e10aa53f41ac` совпадает с SHA-256 файла `SHA256SUMS`. Это **key-based** подпись, не keyless: keyless требует OIDC-идентичность (GitHub Actions) и поэтому остаётся открытым до разрешения владельца на push.
 
 ### Установленный GUI в госте (16:37 UTC)
 
