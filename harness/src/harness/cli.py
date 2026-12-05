@@ -30,6 +30,13 @@ from __future__ import annotations
 
 import sys
 
+if __name__ == "__main__" and sys.argv[1:3] in (["cycle", "export"], ["cycle", "rewind-points"]):
+    from ._cycle_entry import try_cycle_entry
+
+    result = try_cycle_entry(sys.argv[1:])
+    if result is not None:
+        raise SystemExit(result)
+
 import argparse
 import dataclasses
 import json

@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -250,3 +252,84 @@ def test_cli_lists_and_requests_cooperative_stop_without_os_kill(tmp_path: Path,
     finally:
         global_registry.unregister(token.cycle_id, owner_nonce=token.owner_nonce)
         reg.release(token)
+
+
+_REJECT_HEAVY_IMPORTS = """
+import runpy
+import sys
+
+class RejectHeavyImports:
+    def find_spec(self, fullname, path=None, target=None):
+        for namespace in ("harness", "sqwidix"):
+            for module in ("client_session", "owner_client", "loop", "tui"):
+                prefix = namespace + "." + module
+                if fullname == prefix or fullname.startswith(prefix + "."):
+                    raise AssertionError(f"unexpected import: {fullname}")
+
+sys.meta_path.insert(0, RejectHeavyImports())
+module = sys.argv.pop(1)
+runpy.run_module(module, run_name="__main__", alter_sys=True)
+"""
+
+
+def _module_cli(tmp_path: Path, *args: str, module: str = "sqwidix.cli", deny_heavy=False, full=False):
+    source = Path(__file__).resolve().parents[1] / "src"
+    if deny_heavy:
+        entry = ["-c", _REJECT_HEAVY_IMPORTS, module]
+    elif full:
+        entry = ["-c", "from sqwidix.cli import main; raise SystemExit(main())"]
+    else:
+        entry = ["-m", module]
+    env = {**os.environ, "PYTHONPATH": str(source), "HOME": str(tmp_path)}
+    env.pop("PYTHONHOME", None)
+    return subprocess.run([sys.executable, "-B", "-s", *entry, *args], cwd=tmp_path, env=env,
+                          input=b"", capture_output=True, timeout=20)
+
+
+@pytest.mark.parametrize("module", ["sqwidix.cli", "harness.cli"])
+def test_module_cycle_artifacts_do_not_import_owner_or_loop(tmp_path: Path, module: str) -> None:
+    workspace, state = tmp_path / "project", tmp_path / "state"
+    workspace.mkdir()
+    target = workspace / "story.txt"
+    target.write_bytes(b"before")
+    opts = locations(workspace, state)
+    assert command("cycle", "snapshot", *opts)[0] == 0
+    registry = CycleRegistry(workspace, state_dir=state)
+    cycle_dir = registry.cycle_dir("c1")
+    journal = WriteJournal(cycle_dir, authority=registry.write_authority("c1"))
+    atomic_write_bytes(Path("story.txt"), b"after", workspace=workspace,
+                       transaction=lambda rel, raw, mode, result, result_mode, identity:
+                       journal.transaction(rel, raw, mode, result, result_mode, identity, step=1))
+    ledger = EventLedger(cycle_dir)
+    ledger.emit({"event": "finished", "cycle": "c1", "summary": "fixture"})
+    for fmt in ("json", "markdown"):
+        expected = _module_cli(tmp_path, "cycle", "export", *opts, "--format", fmt, "--json", full=True)
+        dest = state / f"cycle.{fmt}"
+        actual = _module_cli(tmp_path, "cycle", "export", *opts, "--format", fmt, "--json", "-o", str(dest),
+                             module=module, deny_heavy=True)
+        assert actual.returncode == expected.returncode == 0, actual.stderr
+        assert actual.stdout == expected.stdout
+        assert dest.read_bytes() == json.loads(actual.stdout)["content"].encode()
+        assert dest.stat().st_mode & 0o777 == 0o600
+        if fmt == "markdown":
+            plain = _module_cli(tmp_path, "cycle", "export", *opts, module=module, deny_heavy=True)
+            assert plain.returncode == 0 and plain.stdout == dest.read_bytes()
+    result = _module_cli(tmp_path, "cycle", "rewind-points", *opts, "--json", module=module, deny_heavy=True)
+    assert result.returncode == 0, result.stderr
+    assert [p["targetWriteSeq"] for p in json.loads(result.stdout)["points"]] == [0, 1]
+    assert target.read_bytes() == b"after"
+    missing = _module_cli(tmp_path, "cycle", "export", *locations(workspace, state, "missing"), "--json",
+                          module=module, deny_heavy=True)
+    assert missing.returncode == 2, missing.stderr
+    assert json.loads(missing.stdout)["code"] == "cycle_not_found"
+
+
+@pytest.mark.parametrize("args", [
+    ("cycle", "export", "--help"), ("cycle", "rewind-points", "--help"), ("cycle", "--help"),
+    ("cycle", "export"), ("cycle", "export", "--cycle", "x", "--format", "unknown"),
+    ("cycle", "rewind-points", "--cycle", "x", "--unknown"),
+])
+def test_module_cycle_help_and_usage_match_full_cli(tmp_path: Path, args) -> None:
+    expected = _module_cli(tmp_path, *args, full=True)
+    actual = _module_cli(tmp_path, *args)
+    assert (actual.returncode, actual.stdout, actual.stderr) == (expected.returncode, expected.stdout, expected.stderr)
