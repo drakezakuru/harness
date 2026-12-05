@@ -13,6 +13,7 @@
 - [REVIEWS.md](./REVIEWS.md) — независимые ревью плана: критик-архитектор и клиент-приёмщик.
 - [USER-GUIDE.md](./USER-GUIDE.md) — установка, обновление, первый цикл, rewind, экспорт и удаление.
 - [SESSION-HANDOFF.md](./SESSION-HANDOFF.md) — хост, live-профиль, окружение и следующий запуск.
+- [REMAINING.md](./REMAINING.md) — что осталось доделать до релиза: P0-гейты, решения владельца, команды.
 - [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md) — фактические проверки 0.0.5 и открытые гейты.
 
 ---
