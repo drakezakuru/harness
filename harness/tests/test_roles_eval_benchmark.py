@@ -17,6 +17,7 @@ import pytest
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
 from harness._env import getenv
 from harness.config import ConfigError, ModelConfig, load, read_secret_file
+from sqwidix import live_provider
 from harness.loop import Deps, run_task
 from harness.model import HttpModel
 from harness.subagent_registry import SubagentRegistry
@@ -97,8 +98,8 @@ def test_http_502_becomes_model_error_without_an_implicit_retry(tmp_path: Path) 
             thread.join(2)
 
 
-LIVE_MODEL = "free/deepseek/deepseek-v4.1-flash-1017:free"
-LIVE_BASE_URL = "https://api.zakapi.tech/v1"
+LIVE_MODEL = live_provider.LIVE_MODEL
+LIVE_BASE_URL = live_provider.LIVE_BASE_URL
 
 
 def _live_model_config(config_path: str) -> ModelConfig:

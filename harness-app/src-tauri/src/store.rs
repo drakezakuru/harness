@@ -365,4 +365,36 @@ mod tests {
         assert!(reloaded.folders().is_empty());
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    // WS2/WS3: 0.0.2-0.0.4 shells must keep loading, and a saved profile beats the default.
+    #[test]
+    fn keeps_legacy_profile_with_extra_fields() {
+        let tmp = std::env::temp_dir().join(format!("harness-store-legacy-{}", Uuid::new_v4()));
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&tmp).unwrap();
+        let file = tmp.join("shell.json");
+        let legacy = r#"{"folders":[],"tasks":{},"rollbacks":{},"modelProfile":{"baseUrl":"https://api.zakapi.tech/v1","model":"free/deepseek/deepseek-v4.1-flash-1017:free","keyFile":"/home/user/.config/sqwidix/provider.key","temperature":0.2}}"#;
+        write_private_file(&file, legacy.as_bytes()).unwrap();
+        let store = ShellStore::new(&file);
+        assert!(store.has_saved_model_profile());
+        let profile = store.model_profile();
+        assert_eq!(profile.base_url, "https://api.zakapi.tech/v1");
+        assert_eq!(profile.model, "free/deepseek/deepseek-v4.1-flash-1017:free");
+        assert_eq!(profile.key_file.as_deref(), Some(std::path::Path::new("/home/user/.config/sqwidix/provider.key")));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn defaults_apply_only_without_a_saved_profile() {
+        let tmp = std::env::temp_dir().join(format!("harness-store-default-{}", Uuid::new_v4()));
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&tmp).unwrap();
+        let file = tmp.join("shell.json");
+        write_private_file(&file, br#"{"folders":[],"tasks":{},"rollbacks":{}}"#).unwrap();
+        let store = ShellStore::new(&file);
+        assert!(!store.has_saved_model_profile());
+        let default = store.model_profile();
+        assert_eq!(default.base_url, "http://127.0.0.1:12040/v1");
+        assert_eq!(default.model, "deepseek-v4.1-flash-1017");
+        assert!(default.key_file.is_none());
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

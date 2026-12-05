@@ -8,8 +8,12 @@ if [[ -z "$config" || ! -f "$config" ]]; then
 fi
 export SQWIDIX_LIVE_CONFIG="$config"
 python=${PYTHON:-python3}
+# Endpoint and model come from sqwidix.live_provider; the environment only names the profile.
+# The checkout path keeps this working before `pip install -e ./harness`.
+export PYTHONPATH="$repo/harness/src${PYTHONPATH:+:$PYTHONPATH}"
+read -r base_url model <<<"$("$python" -c 'from sqwidix.live_provider import LIVE_BASE_URL, LIVE_MODEL; print(LIVE_BASE_URL, LIVE_MODEL)')"
 cd "$repo/harness"
 status=0
 "$python" -m pytest -q --tb=short -m live_eval tests/test_roles_eval_benchmark.py || status=$?
-printf 'utc=%s model=%s status=%s\n' "$(date -u +%FT%TZ)" 'free/deepseek/deepseek-v4.1-flash-1017:free' "$status"
+printf 'utc=%s base_url=%s model=%s status=%s\n' "$(date -u +%FT%TZ)" "$base_url" "$model" "$status"
 exit "$status"

@@ -41,7 +41,8 @@ jobs:
           test -n "$SQWIDIX_LIVE_PROVIDER_KEY"
           printf '%s=%s\n' HARNESS_API_KEY "$SQWIDIX_LIVE_PROVIDER_KEY" > "$profile_dir/provider.key"
           unset SQWIDIX_LIVE_PROVIDER_KEY
-          printf '[model]\nbase_url = "https://api.zakapi.tech/v1"\nmodel = "free/deepseek/deepseek-v4.1-flash-1017:free"\nkey_file = "%s"\n' "$profile_dir/provider.key" > "$profile_dir/profile.toml"
+          read -r base_url model <<<"$(python3 -c 'from sqwidix.live_provider import LIVE_BASE_URL, LIVE_MODEL; print(LIVE_BASE_URL, LIVE_MODEL)')"
+          printf '[model]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\n' "$base_url" "$model" "$profile_dir/provider.key" > "$profile_dir/profile.toml"
           SQWIDIX_LIVE_CONFIG="$profile_dir/profile.toml" bash scripts/run-live-acceptance.sh | tee "$RUNNER_TEMP/sqwidix-live-evidence.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         name: Attach live evidence already recorded in the workflow log
