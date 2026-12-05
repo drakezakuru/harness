@@ -215,7 +215,11 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 
 ### Установленный GUI в госте (16:37 UTC)
 
-`dpkg -i Sqwidix-0.0.5.deb` в Ubuntu 26.04 (QEMU TCG) → `sqwidix 0.0.5`, `/usr/bin/sqwidix-desktop` 14 803 480 байт; запуск под Xvfb: процесс живёт >25 с и создаёт полноценный WebKit-профиль `/home/tester/.local/share/com.drakuru.sqwidix/{sessions,storage,CacheStorage,WebKitCache}`. Это техническая проверка запуска, **не** WS6.
+`dpkg -i Sqwidix-0.0.5.deb` в Ubuntu 26.04 (QEMU TCG) → `sqwidix 0.0.5`, `/usr/bin/sqwidix-desktop` 14 803 480 байт.
+
+Запуск под Xvfb (`:78`): процесс живёт, создан полноценный WebKit-профиль `/home/tester/.local/share/com.drakuru.sqwidix/{sessions,storage,CacheStorage,WebKitCache,localstorage}`, и X-сервер видит окна приложения — `xdotool search --name Sqwidix` вернул `2097153` и `2097168`.
+
+Гость подготовлен к человеческому проходу: установлен 0.0.5, создан проект `/home/tester/Documents/Sqwidix-demo` (`message.txt`), ключ доступен только как read-only 9p-файл `/mnt/provider/zakapi.key` (`0600`). Это подготовка, **не** WS6.
 
 ### Расположение подписанного набора
 
