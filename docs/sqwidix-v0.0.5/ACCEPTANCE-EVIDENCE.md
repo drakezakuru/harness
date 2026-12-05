@@ -45,7 +45,7 @@
 | Целевые CLI, набор 42 | `pytest tests/test_cycle_artifacts_cli.py tests/test_sqwidix_identity.py tests/test_terminal_entrypoints.py tests/test_atomic_write.py tests/test_cycle_snapshot.py -q` | **42 passed**, 4.87 с (17:12 UTC) — 18+7+3+9+5 |
 | Целевые CLI, ядро | `pytest tests/test_cycle_artifacts_cli.py tests/test_sqwidix_identity.py tests/test_terminal_entrypoints.py -q` | **28 passed**, 11.08 с (14:20 UTC) |
 | Deny-imports + parity | `pytest tests/test_cycle_artifacts_cli.py -k "module_cycle or help_and_usage" -v` | **8 passed**: 2 deny-import (`sqwidix.cli`, `harness.cli`) + 6 help/argv parity, 4.78 с |
-| Wheel | `PYTHON=…/venv/bin/python bash scripts/test-installed-wheel.sh` | **5 passed, 0 skip**, 25.71 с (`logs/wheel.txt`) |
+| Wheel | `PYTHON=…/venv/bin/python bash scripts/test-installed-wheel.sh` | **5 passed, 0 skip**, 25.71 с, 11:37 UTC (`logs/wheel.txt`) |
 | Полный offline Python | `pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q` | **2393 passed, 1 skipped, 59 deselected**, 145.89 с |
 
 Deny-imports доказывают, что `cycle export`/`rewind-points` не импортируют `client_session`, `owner_client`, `loop`, `tui`. Byte-parity: экспорт в файл совпадает с `content` квитанции байт-в-байт, права `0600`. Help/argv parity: `--help` и невалидный argv дают тот же stdout/stderr и код, что полный CLI.
@@ -69,7 +69,7 @@ Deny-imports доказывают, что `cycle export`/`rewind-points` не и
 
 **Дедлайн 30 с не менялся.** Худший GUI-релевантный прогон — 4.132 с (QEMU TCG под нагрузкой), запас ≈7×.
 
-### Модули внутри пакетов (14:05 UTC)
+### Модули внутри пакетов (11:41 UTC)
 
 Проверено в трёх payload: Tauri DEB, Electron DEB, AppImage (`--appimage-extract`). В каждом:
 
@@ -129,7 +129,7 @@ Deny-imports доказывают, что `cycle export`/`rewind-points` не и
 
 SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом документе.
 
-### AppImage smoke (11:45–11:52 UTC)
+### AppImage smoke (11:41–11:47 UTC)
 
 | Сценарий | Результат |
 |---|---|
@@ -239,12 +239,12 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 | CLI: пакетный движок из DEB | amazon-kokoleka | 2026-12-05 16:23 | `Sqwidix-0.0.5-linux-x64.deb` `ea0a91c3…` | <1 с на операцию | snapshot/rewind `[0,1,2]`/export `0600`, `harness.__version__=0.0.5` |
 | Desktop: typecheck | amazon-kokoleka | 2026-12-05 11:34 | `ba0ea72` | — | OK |
 | Desktop: Vitest | amazon-kokoleka | 2026-12-05 12:23 | `ba0ea72` | 42.64 с | 78 файлов, 411 passed |
-| Desktop: Rust (lib+5 наборов) | amazon-kokoleka | 2026-12-05 12:27 | `ba0ea72` | ~18 с | 27 passed |
+| Desktop: Rust (lib+5 наборов) | amazon-kokoleka | 2026-12-05 12:26 | `ba0ea72` | ~18 с | 27 passed |
 | Desktop: установленный GUI | гость QEMU TCG | 2026-12-05 16:37 | `sqwidix 0.0.5` | >25 с жизни процесса | окно/профиль WebKit создан |
 | Desktop: upgrade 0.0.4→0.0.5 | гость QEMU TCG | 2026-12-05 12:19 | 0.0.4→0.0.5 | ~3 мин (TCG) | профиль/цикл прочитаны, rewind #1 восстановлен, данные целы |
 | Desktop: удаление | гость QEMU TCG | 2026-12-05 12:22 | `dpkg -r sqwidix` | — | пакет absent, проект/профиль/журнал целы |
-| AppImage: FUSE / no-FUSE | amazon-kokoleka | 2026-12-05 11:45–11:52 | `715ef754…` | 20–25 с (timeout) | окно живо, WebKit-профиль создан |
-| AppImage: `--no-sandbox` + 2 env | amazon-kokoleka | 2026-12-05 11:52 | `715ef754…` | <2 с | exit 1 ×3 |
+| AppImage: FUSE / no-FUSE | amazon-kokoleka | 2026-12-05 11:44–11:47 | `715ef754…` | 20–25 с (timeout) | окно живо, WebKit-профиль создан |
+| AppImage: `--no-sandbox` + 2 env | amazon-kokoleka | 2026-12-05 11:43 | `715ef754…` | <2 с | exit 1 ×3 |
 | API: live benchmark | amazon-kokoleka | 2026-12-05 15:41:33 | `free/deepseek/deepseek-v4.1-flash-1017:free` | 80.34 с | 1 passed, status=0 |
 | API: контролируемый HTTP 502 | amazon-kokoleka | 2026-12-05 12:00 | в составе offline-прогона | — | `model_error`/`partial`, 1 запрос |
 | Пакеты: x64 DEB+AppImage+Electron+run.sh+3 SPDX | amazon-kokoleka | 2026-12-05 11:39–11:51 | см. SHA256SUMS | — | 7 файлов |
