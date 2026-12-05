@@ -90,8 +90,10 @@ jobs:
               cmp "$site/$module" "harness/src/harness/$module"
             done
             # The lightweight cycle entry must not pull the owner client, loop or TUI.
-            env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" PYTHONPATH="$(dirname "$engine")/python/lib/python3.14/site-packages" \
-              "$engine" -c 'import sys, harness._cycle_entry, harness.exit_codes; assert not {"harness.client_session", "harness.loop", "harness.tui"} & set(sys.modules), sorted(sys.modules)'
+            # Note: `engine` is the shell launcher for `-m sqwidix.cli`, so the check
+            # must call the bundled interpreter directly.
+            env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" \
+              "$(dirname "$engine")/python/bin/python3" -I -B -c 'import sys, harness._cycle_entry, harness.exit_codes; assert not {"harness.client_session", "harness.loop", "harness.tui"} & set(sys.modules), sorted(sys.modules)'
             env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$engine" --help
           }
           verify_engine "$RUNNER_TEMP/sqwidix-deb"

@@ -2,7 +2,7 @@ name: Sqwidix opt-in live acceptance
 
 on:
   push:
-    branches: [ui/sqwidix-v004-acceptance]
+    branches: [v0.0.5-work]
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
