@@ -148,6 +148,23 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 | `pnpm typecheck` | OK |
 | `pnpm test` (Vitest) | **78 файлов, 411 passed**, 42.64 с |
 | `cargo test --locked --lib --test parity --test cycle_runtime --test desktop_upgrade --test renderer_origin --test runner_security` | **27 passed**: 10 lib + 5 parity + 3 cycle_runtime + 5 desktop_upgrade + 2 renderer_origin + 2 runner_security |
+| `scripts/test-e2e-tauri.mjs` на извлечённом `Sqwidix-0.0.5-linux-x64.deb` (`19:27 UTC`) | **passed** (~46 с): sandbox, выбор папки, отказ/согласие, 3 записи, rewind #2, экспорт, диагностика, закрытие + resume |
+
+### GUI: 10+10 export/rewind, холодный старт и сбои провайдера (amazon-kokoleka, 19:30 UTC)
+
+Проверено на реальной машине (`amazon-kokoleka`, не TCG) на бинарнике и движке из `Sqwidix-0.0.5-linux-x64.deb` через `tauri-driver` + `WebKitWebDriver` + `Xvfb` с локальным loopback mock-провайдером (лог `~/sqwidix-v005/logs/gui-gates-005.txt`):
+
+- **Холодный старт:** **352 мс** до готовности моста IPC, `sidecar unavailable` не возникало, WebKit-процесс в sandbox.
+- **Стресс 10+10 без `CLI exceeded its deadline`:**
+  - 10× GUI-экспорт JSON: min **581 мс**, p50 **619 мс**, max **704 мс**, ошибок **0**.
+  - 10× GUI-экспорт Markdown: min **575 мс**, p50 **639 мс**, max **665 мс**, ошибок **0**.
+  - 10× загрузка `rewind-points` в UI: min **469 мс**, p50 **500 мс**, max **687 мс**, ошибок **0**.
+- **Сбои провайдера в GUI** (во всех 5 сценариях SHA-256 проекта `message.txt` `f2fd5b40…` не изменился, ложного «успеха» нет):
+  - `HTTP 429`: `Test model` → `Provider connection failed (HTTP 429). The provider is rate limited. Check its limits before retrying.` (1 запрос); `Cycle` → `Model error after retries` (3 запроса).
+  - `HTTP 502`: `Test model` → `Provider connection failed (HTTP 502). Check the provider’s status and API settings before retrying.` (1 запрос); `Cycle` → `Model error after retries` (1 запрос).
+  - `HTTP 401` (отозванный ключ): `Test model` → `Provider connection failed (HTTP 401). Check whether the API key is valid for this provider.` (1 запрос); `Cycle` → `Model error after retries` (1 запрос).
+  - `Timeout`: `Test model` → `Provider connection failed. Check the URL, network connection, and provider availability.` (1 запрос).
+  - Отсутствующий ключ: `Test model` → `Choose a readable, private key file (0600), or paste the API key instead.` (0 запросов); `Cycle` не стартует (0 запросов).
 
 ## API / live (amazon-kokoleka, 2026-12-05)
 
@@ -229,10 +246,10 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 
 ## Открытые гейты
 
-1. **Keyless Sigstore** — требует OIDC-идентичность GitHub Actions; без push недоступен. Есть key-based подпись с `Verified OK`.
-2. **nightly dispatch на ветке 0.0.5** — требует push, не выполнялся.
-3. **arm64 установка/запуск** — только сборка, упаковка и проверка имён/SPDX; на arm-хосте не устанавливалось.
-4. **WS6 человеческий проход** — named-оператор на чистой Ubuntu не привлекался; агентский прогон его не заменяет. Технически проверены установка, upgrade, rewind, удаление, запуск GUI, sandbox-негативы. Не выполнены глазами пользователя: install → ключ → Test/Save → план → 3 подтверждения → rewind #2 → экспорт → диагностика → удаление, сбои 429/502/timeout/ключа, 10+10 GUI export/rewind на реальной машине, холодный старт.
+1. **Keyless Sigstore** — требует OIDC-идентичность GitHub Actions; без push `v0.0.5-work` недоступен. Есть key-based подпись с `Verified OK`.
+2. **release-desktop.yml и nightly dispatch на ветке `v0.0.5-work`** — требуют разрешения владельца на push.
+3. **arm64 установка/запуск** — только сборка, упаковка и проверка имён/SPDX; на arm-хосте не устанавливалось (в release notes: «собран, не установлен»).
+4. **WS6 человеческий проход (P0)** — named-оператор на чистой Ubuntu не привлекался; агентский прогон его не заменяет. Автоматизированно на реальной машине (`amazon-kokoleka`, 19:30 UTC) уже закрыты 10+10 GUI export/rewind, холодный старт и UI-сбои 429/502/401/timeout/отсутствующего ключа. Гость `sqwidix-p3-manual-wdYUSYq1` поднят (`sqwidix 0.0.5` установлен, `/mnt/provider/zakapi.key` `0600`), но сам человеческий проход (`install → папка → ключ → Test/Save → план → 3 подтверждения → rewind #2 → экспорт → диагностика → удаление`) остаётся **открытым**.
 
 ## WS5 — матрица по поверхностям
 
@@ -247,6 +264,9 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 | Desktop: Vitest | amazon-kokoleka | 2026-12-05 12:23 | `ba0ea72` | 42.64 с | 78 файлов, 411 passed |
 | Desktop: Rust (lib+5 наборов) | amazon-kokoleka | 2026-12-05 12:26 | `ba0ea72` | ~18 с | 27 passed |
 | Desktop: установленный GUI | гость QEMU TCG | 2026-12-05 16:37 | `sqwidix 0.0.5` | >25 с жизни процесса | окно/профиль WebKit создан |
+| Desktop: 0.0.5 DEB E2E + resume | amazon-kokoleka | 2026-12-05 19:27 | `ea0a91c3…` | ~46 с | passed (3 записи, rewind #2, экспорт, диагностика, resume) |
+| Desktop: 10+10 GUI export/rewind + cold start | amazon-kokoleka | 2026-12-05 19:30 | `ea0a91c3…` | cold 352 мс; p50 619/639/500 мс | 0 `CLI exceeded its deadline` |
+| Desktop: UI-сбои 429/502/401/timeout/key | amazon-kokoleka | 2026-12-05 19:30 | `ea0a91c3…` | ~45 с | понятный текст, проект не изменён, нет ложного успеха |
 | Desktop: upgrade 0.0.4→0.0.5 | гость QEMU TCG | 2026-12-05 12:19 | 0.0.4→0.0.5 | ~3 мин (TCG) | профиль/цикл прочитаны, rewind #1 восстановлен, данные целы |
 | Desktop: удаление | гость QEMU TCG | 2026-12-05 12:22 | `dpkg -r sqwidix` | — | пакет absent, проект/профиль/журнал целы |
 | AppImage: FUSE / no-FUSE | amazon-kokoleka | 2026-12-05 11:44–11:47 | `715ef754…` | 20–25 с (timeout) | окно живо, WebKit-профиль создан |
