@@ -372,13 +372,13 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("harness-store-legacy-{}", Uuid::new_v4()));
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&tmp).unwrap();
         let file = tmp.join("shell.json");
-        let legacy = r#"{"folders":[],"tasks":{},"rollbacks":{},"modelProfile":{"baseUrl":"https://api.zakapi.tech/v1","model":"free/deepseek/deepseek-v4.1-flash-1017:free","keyFile":"/home/user/.config/sqwidix/provider.key","temperature":0.2}}"#;
+        let legacy = r#"{"folders":[],"tasks":{},"rollbacks":{},"modelProfile":{"baseUrl":"https://legacy.example/v1","model":"legacy-large","keyFile":"/home/user/.config/sqwidix/provider.key","temperature":0.2}}"#;
         write_private_file(&file, legacy.as_bytes()).unwrap();
         let store = ShellStore::new(&file);
         assert!(store.has_saved_model_profile());
         let profile = store.model_profile();
-        assert_eq!(profile.base_url, "https://api.zakapi.tech/v1");
-        assert_eq!(profile.model, "free/deepseek/deepseek-v4.1-flash-1017:free");
+        assert_eq!(profile.base_url, "https://legacy.example/v1");
+        assert_eq!(profile.model, "legacy-large");
         assert_eq!(profile.key_file.as_deref(), Some(std::path::Path::new("/home/user/.config/sqwidix/provider.key")));
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -85,9 +85,13 @@ jobs:
             engine=$(find "$root" -path '*/sqwidix-engine/sqwidix' -type f)
             test -x "$engine"
             site="$(dirname "$engine")/python/lib/python3.14/site-packages/harness"
-            for module in sidecar.py snapshot.py write_journal.py rewind.py mcp.py; do
+            for module in sidecar.py snapshot.py write_journal.py rewind.py mcp.py \
+                          cli.py _cycle_entry.py exit_codes.py cycle_cli.py; do
               cmp "$site/$module" "harness/src/harness/$module"
             done
+            # The lightweight cycle entry must not pull the owner client, loop or TUI.
+            env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" PYTHONPATH="$(dirname "$engine")/python/lib/python3.14/site-packages" \
+              "$engine" -c 'import sys, harness._cycle_entry, harness.exit_codes; assert not {"harness.client_session", "harness.loop", "harness.tui"} & set(sys.modules), sorted(sys.modules)'
             env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$engine" --help
           }
           verify_engine "$RUNNER_TEMP/sqwidix-deb"

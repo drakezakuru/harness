@@ -1,6 +1,6 @@
 [project]
 name = "sqwidix"
-version = "0.0.4"
+version = "0.0.5"
 description = "Агентское ядро, CLI и клиенты swarmdeck со встроенным JEV"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"

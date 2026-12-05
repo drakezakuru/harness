@@ -25,8 +25,8 @@ it("falls back to the built-in model profile only when nothing was saved", () =>
 
 it("keeps an old profile that carries extra fields", () => {
   const saved = {
-    baseUrl: "https://api.zakapi.tech/v1",
-    model: "free/deepseek/deepseek-v4.1-flash-1017:free",
+    baseUrl: "https://legacy.example/v1",
+    model: "legacy-large",
     keyFile: "/home/user/.config/sqwidix/provider.key",
     temperature: 0.2, // field from a future/older build
     provider: "zakapi",
@@ -35,8 +35,8 @@ it("keeps an old profile that carries extra fields", () => {
   try {
     expect(store.hasSavedModelProfile()).toBe(true);
     expect(store.modelProfile()).toEqual({
-      baseUrl: "https://api.zakapi.tech/v1",
-      model: "free/deepseek/deepseek-v4.1-flash-1017:free",
+      baseUrl: "https://legacy.example/v1",
+      model: "legacy-large",
       keyFile: "/home/user/.config/sqwidix/provider.key",
     });
     // Unknown fields are dropped on read, not carried into the live profile.
@@ -62,10 +62,10 @@ it("keeps an old profile without keyFile and does not invent one", () => {
 it("replaces the built-in default with the saved profile, never the other way round", () => {
   const { root, store } = withStore({
     folders: [], tasks: {}, rollbacks: {},
-    modelProfile: { baseUrl: "https://api.zakapi.tech/v1", model: "free/deepseek/deepseek-v4.1-flash-1017:free" },
+    modelProfile: { baseUrl: "https://legacy.example/v1", model: "legacy-large" },
   });
   try {
-    expect(store.modelProfile().model).toBe("free/deepseek/deepseek-v4.1-flash-1017:free");
+    expect(store.modelProfile().model).toBe("legacy-large");
     expect(store.modelProfile().model).not.toBe("deepseek-v4.1-flash-1017");
   } finally {
     rmSync(root, { recursive: true, force: true });
