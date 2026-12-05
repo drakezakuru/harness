@@ -28,13 +28,14 @@ by the server), 5 auth (401/403), 6 unknown (effect of a mutation not establishe
 
 from __future__ import annotations
 
+import sys
+
 import argparse
 import dataclasses
 import json
 import os
 import re
 import subprocess
-import sys
 import uuid
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -125,6 +126,7 @@ from harness.tui.chat_repl import (
     run_chat_repl,
     run_server_repl,
 )
+from ._cycle_entry import add_cycle_parsers as _add_cycle_parsers, run_artifact_command
 
 
 def _add_ssh(sp: argparse.ArgumentParser) -> None:
@@ -157,40 +159,6 @@ def _add_review_parser(sub) -> None:
     rev_session.add_argument("--config")
     rev_session.add_argument("-o", "--output", metavar="FILE", help="Сохранить отчёт в файл")
     rev_session.add_argument("--json", action="store_true", help="один JSON-объект в stdout (state + report)")
-
-
-def _add_cycle_parsers(sub) -> None:
-    def location_options(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--workspace", "--workdir", metavar="DIR")
-        parser.add_argument("--state-dir", metavar="DIR")
-        parser.add_argument("--config")
-        parser.add_argument("--json", action="store_true", help="одна JSON-квитанция в stdout")
-
-    cycle = sub.add_parser("cycle", help="Артефакты и управление локальными циклами")
-    commands = cycle.add_subparsers(dest="cycle_cmd", required=True)
-    for name in ("snapshot", "diff", "rollback", "rewind-points", "ls", "stop-all", "export"):
-        command = commands.add_parser(name)
-        location_options(command)
-        if name in {"snapshot", "diff", "rollback", "rewind-points", "export"}:
-            command.add_argument("--cycle", required=True, metavar="ID")
-        if name == "snapshot":
-            command.add_argument("--read-only", action="store_true")
-        elif name == "rollback":
-            command.add_argument("--apply", action="store_true", help="без флага — только предварительный просмотр")
-            command.add_argument("--resolutions-json", metavar="OBJECT")
-            command.add_argument("--expected-current-json", metavar="OBJECT")
-            command.add_argument("--path", action="append", metavar="REL_PATH")
-            command.add_argument("--target-write-seq", metavar="SEQ")
-            command.add_argument("--preview-token", metavar="TOKEN")
-        elif name == "stop-all":
-            command.add_argument("--reason", default="global_stop")
-        elif name == "export":
-            command.add_argument("--format", choices=("markdown", "json"), default="markdown")
-            command.add_argument("--output", "-o", metavar="FILE")
-    diagnostics = sub.add_parser("diagnostics", help="Сохранить очищенные локальные диагностические данные")
-    location_options(diagnostics)
-    diagnostics.add_argument("--cycle", metavar="ID")
-    diagnostics.add_argument("--output", "-o", metavar="FILE")
 
 
 def _add_local_capability_options(parser: argparse.ArgumentParser) -> None:
@@ -2117,15 +2085,7 @@ def main(
     stderr = sys.stderr if stderr is None else stderr
 
     if args.cmd in {"cycle", "diagnostics"}:
-        from harness.cycle_cli import run_cycle_command
-
-        try:
-            return run_cycle_command(args, stdout, stderr)
-        except KeyboardInterrupt:
-            print("прервано", file=stderr)
-            return EXIT_INTERRUPTED
-        except BrokenPipeError:
-            return EXIT_OK
+        return run_artifact_command(args, stdout, stderr)
 
     config_free_handlers = {"surfaces": _cmd_surfaces}
     if local_handler := config_free_handlers.get(args.cmd):

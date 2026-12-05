@@ -25,19 +25,17 @@ from harness.config import Config, ConfigError, read_secret_file
 from harness.owner_client import HttpSwarmdeckClient, OwnerClientError, RunResult, UnsupportedOwnerOperation
 from harness.safety import redact
 
-EXIT_OK = 0
-EXIT_PARTIAL = 1       # task finished partially / failed / cancelled, check failed, apply partial
-EXIT_USAGE = 2         # configuration, arguments, unknown id
-EXIT_CONFLICT = 3      # stale revision / state or idempotency conflict / local diff conflicts / expired cursor
-EXIT_UNAVAILABLE = 4   # network, server dependency, rate limit, unsupported by the server (no emulation)
-EXIT_AUTH = 5          # 401 / 403: login required or refused
-EXIT_UNKNOWN = 6       # effect of a mutation could not be established, or an unclassified failure
-EXIT_INTERRUPTED = 130  # 128 + SIGINT
-
-EXIT_CODES: Mapping[str, int] = {
-    "success": EXIT_OK, "partial": EXIT_PARTIAL, "usage": EXIT_USAGE, "conflict": EXIT_CONFLICT,
-    "unavailable": EXIT_UNAVAILABLE, "auth": EXIT_AUTH, "unknown": EXIT_UNKNOWN, "interrupted": EXIT_INTERRUPTED,
-}
+from .exit_codes import (
+    EXIT_AUTH as EXIT_AUTH,
+    EXIT_CODES as EXIT_CODES,
+    EXIT_CONFLICT as EXIT_CONFLICT,
+    EXIT_INTERRUPTED as EXIT_INTERRUPTED,
+    EXIT_OK as EXIT_OK,
+    EXIT_PARTIAL as EXIT_PARTIAL,
+    EXIT_UNAVAILABLE as EXIT_UNAVAILABLE,
+    EXIT_UNKNOWN as EXIT_UNKNOWN,
+    EXIT_USAGE as EXIT_USAGE,
+)
 
 _CONFLICT_CODES = {"stale_revision", "state_conflict", "idempotency_conflict", "cursor_expired", "stale_run",
                    "approval_required"}

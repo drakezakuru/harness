@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from harness.client_session import EXIT_CONFLICT, EXIT_OK, EXIT_PARTIAL, EXIT_USAGE
+from .exit_codes import EXIT_CONFLICT, EXIT_OK, EXIT_PARTIAL, EXIT_USAGE
 from harness.config import ConfigError, load
 from harness.cycle import (
     CycleBusy,
