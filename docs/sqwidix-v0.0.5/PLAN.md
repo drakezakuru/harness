@@ -1,267 +1,169 @@
-# Sqwidix v0.0.5 — закрытие v0.0.4 и стабилизация
+# Sqwidix v0.0.5 — стабилизация, совместимость и выпуск
 
-**Статус:** план. Решение владельца 2026-12-03: сначала закрыть v0.0.4, затем выпускать 0.0.5.
-**Цель:** довести релиз v0.0.4 до полной приёмки (ручной клиентский путь, hosted CI, arm64, подпись) и вынести в 0.0.5 только то, что останется после этого. Этот документ самодостаточен: исполнитель не должен опираться на переписку или память сессии.
+**Статус на 2026-12-04.** v0.0.4 закрыта на финальном SHA `16c7a211621bd773bdc912dca7b2b3b0297fcf5f`: acceptance 4/4, nightly (live + HTTP 502) success, подписанный релиз `47325253736` success. Подписанный набор: 14 строк `SHA256SUMS`, `sha256sum -c` 14/14, `cosign verify-blob` — Verified OK. Репозиторий `drakezakuru/harness` переведён в public по решению владельца. Закреплённый live-маршрут — `free/deepseek/deepseek-v4.1-flash-1017:free` (маршрут `mango367/...` отдаёт HTTP 429).
+
+**Цель v0.0.5.** Влить измеренное ускорение локальных артефактов (`cycle export`, `cycle rewind-points`), убрать дублирование публичных параметров провайдера, подтвердить совместимость старых данных и выпустить подписанный набор 0.0.5 x64/arm64 с полной матрицей проверок.
 
 **Связанные документы:** [v0.0.4 PLAN](../sqwidix-v0.0.4/PLAN.md), [v0.0.4 ACCEPTANCE-EVIDENCE](../sqwidix-v0.0.4/ACCEPTANCE-EVIDENCE.md), [v0.0.4 USER-GUIDE](../sqwidix-v0.0.4/USER-GUIDE.md), [SESSION-HANDOFF](../sqwidix-v0.0.4/SESSION-HANDOFF.md).
 
 ---
 
-## 0. Инварианты (не нарушать)
+## 0. Инварианты
 
-1. **Секреты:** ключи/пароли только в файлах `0600` вне git; значения не печатать в чат, логи, отчёты. Живой ключ провайдера — только внешний профиль на тестовом VPS; в гостевую VM он попадает лишь как read-only 9p-файл и выбирается в UI Sqwidix.
-2. **Публикация:** push/tag/release — только по отдельному разрешению владельца. Hosted CI можно проверить push-ем ветки лишь если владелец это разрешил в текущей сессии.
+1. **Секреты:** только `0600` вне git; значения не печатать в чат, логи, отчёты. Живой ключ — внешний профиль на VPS; в гостевую VM только read-only 9p и выбор в UI.
+2. **Публикация:** push/tag/release — только по отдельному разрешению владельца. Репозиторий сейчас public; это не разрешение на тег/релиз.
 3. **Замороженный IPC:** `harness:rpc`, `harness:event`, `window.harnessDesktop`, `harness_rpc` не переименовывать.
 4. **Sandbox:** `--no-sandbox`, `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS`, `WEBKIT_ENABLE_DEBUG_PERMISSIONS_IN_SANDBOX` запрещены; отсутствие sandbox = отказ запуска.
 5. **Тесты:** полные прогоны только на `amazon-kokoleka`; локально — быстрые точечные проверки.
-6. **Гейт:** зелёные тесты не заменяют ручной клиентский путь; mock/live не подменяют друг друга; `HTTP 502` = FAILED.
-7. **Документы:** `./scripts/check-docs`, `python3 -I -B scripts/secret_scan.py`, `python3 -I -B scripts/rename_guard.py`, `python3 -I -B scripts/gen_secret_paths.py --check` должны быть зелёными до любых «готово».
+6. **Гейт:** ручной путь, mock и live — отдельные результаты. HTTP 502 проваливает положительный live; контрольный 502 проходит только с `model_error`, `partial=true`, один запрос.
+7. **Документы:** `./scripts/check-docs`, `secret_scan.py`, `rename_guard.py`, `gen_secret_paths.py --check` зелёные до любого «готово».
+8. **Грязное дерево и источник истины:** ветка `ui/harness-studio-redesign` содержит чужие правки. Перед стартом создать ветку `v0.0.5-work` из `16c7a21`, перенести в неё `docs/sqwidix-v0.0.5/` и route-патч (`scripts/run-live-acceptance.sh`, `harness/tests/test_roles_eval_benchmark.py`, `.github/workflows/nightly-v004.yml`) и закоммитить. Исполнитель работает только в этой ветке; основное дерево не перезаписывать.
 
 ---
 
-## 1. Входное состояние (факты на 2026-12-03)
+## 1. Входное состояние
 
-### 1.1. Код и исправления
+### 1.1. Закрытые гейты v0.0.4
 
-- Ветка `ui/harness-studio-redesign`, HEAD `6cb7182`. Рабочее дерево сильно изменено — не перезаписывать чужие правки.
-- Исправлен блокер медленного старта: `harness-app/src-tauri/src/cycle/process.rs`, константа `START_ACK = 60s` для команды `start` (общий дедлайн остаётся 15s).
-- Регрессия `harness-app/src-tauri/tests/cycle_runtime.rs::slow_cold_start_is_accepted_within_the_start_deadline` (sidecar отвечает через 17s).
-- Результаты: `cycle_runtime` 5/5 (включая slow-start), `parity` 5/5; лог `/home/ubuntu/sqwidix-v004.K8CshT/logs/v4-cycle-timeout-test-r3.txt`.
+| Гейт | Доказательство |
+|---|---|
+| Hosted acceptance | `47290986860` на `16c7a21`: 4/4 success |
+| Hosted live + 502 | `47291542242`: live success, http-502 success |
+| Установленный GUI-цикл | цикл `c-c082fcee-...`: план, 3 записи, rewind #2, экспорт, диагностика, удаление; данные сохранены |
+| Подписанный манифест | `47325253736`: x64/arm64/sign success; 14/14 checksums; Sigstore Verified OK |
+| Квота | 110 старых артефактов `swarmdeck` (6,9 ГБ) удалены; репозиторий public |
 
-### 1.2. Артефакты (актуальные для проверки исправления)
+### 1.2. Измеренный fast-path (кандидат в v0.0.5)
 
-| Артефакт | Байт | SHA-256 |
-|---|---:|---|
-| `Sqwidix-0.0.4-linux-x64.deb` (новый, START_ACK) | 179 815 258 | `3668bc844eb5bbc52662e43af93c177edd164137079bed54930ebcfd75ddaa31` |
-| `Sqwidix-0.0.4-linux-x64.AppImage` (новый) | 77 220 344 | `149cbc57c7b48925362529d64b35f358e014ec10e45d9051d0d62934152fb1be` |
-| `Sqwidix-Electron-0.0.4-linux-amd64.deb` (не менялся) | 162 260 340 | `17f76e662de25cef7716fdb72ad8d14736a029af2054768b2e46ec6540d49b43` |
+Патч `artifact-fast-r3.patch`, SHA-256 `c12731dda53b11a0689daa58d7486cad20cd70b76a6c7700f65add66c684492d`. Ранняя диспетчеризация только для `python -m ...cli cycle export` и `cycle rewind-points`; console scripts, `cli.main`, IPC и дедлайн не менялись. A/B на одной копии журнала в QEMU TCG: export 14,22–17,26 → 8,26–9,56 с; rewind 13,98–15,16 → 7,88–8,80 с. GUI: 21,66 с чистый экспорт. Тесты: 42/42 целевых, 5/5 wheel, deny-imports `client_session`/`loop`/`tui`. Патч пока не влит в продукт.
 
-Путь сборки: `/home/ubuntu/sqwidix-v004.K8CshT/v004-startack.7P2gtQCq/art/`. Старый манифест `release-manifest.8VkrOiRY/` содержит прежние Tauri SHA — **устарел**, его нельзя публиковать.
+Известное ограничение: под параллельной нагрузкой один GUI-прогон всё ещё упирался в 30 с; менять дедлайн без отдельного замера нельзя.
 
-### 1.3. Что уже доказано
+### 1.3. Текущие параметры провайдера
 
-- Python offline: 2 362 passed, 0 skip (`v4-offline-python-r6.txt`).
-- Vitest 405 / Chromium 71 / typecheck+build; Electron sandboxed E2E 2/2; Tauri native E2E проходил на прежней сборке.
-- Чистая установка/удаление Tauri DEB в Ubuntu 26.04 (контейнер), CLI движка без системных Python/Node, сохранение проекта/профиля/сессии.
-- В гостевой VM: установка исходного DEB через **GNOME Software Install + polkit**; настройка реального провайдера через UI (`https://api.zakapi.tech/v1`, `free/deepseek/deepseek-v4.1-flash-1017:free`, Test model → HTTP 200, Save; до 2026-12-03 проверка шла на `mango367/deepseek-v4.1-flash-1017`, у которого провайдер ограничил маршрут HTTP 429); удаление через **GNOME Software + polkit** (`dpkg.log`: `remove sqwidix:amd64 0.0.4`, 11:42 UTC).
-- Установленный бинарник: `WebKitWebProcess` с `Seccomp=2`, `NoNewPrivs=1`, вложенный PID namespace.
-
-### 1.4. Что осталось (гейты 0.0.4)
-
-1. Установить **исправленную** сборку и пройти полный GUI-цикл с реальным провайдером: план → три записи → rewind #2 → экспорт → диагностика.
-2. Удаление после этого прогона с проверкой сохранности проекта/профиля/артефактов (snapshots до/после).
-3. Hosted CI (`acceptance-v004.yml`) — зелёный прогон.
-4. Release pipeline: arm64 (ubuntu-22.04-arm), Sigstore keyless подпись, SPDX в workflow, финальный `SHA256SUMS`, проверка имён `Sqwidix-*`.
-5. Nightly live: успешный и провальный (502 → `model_error`) след в hosted-среде.
-6. Обновить таблицу ACCEPTANCE-EVIDENCE и зафиксировать финальные SHA/логи.
+- Endpoint: `https://api.zakapi.tech/v1`.
+- Модель: `free/deepseek/deepseek-v4.1-flash-1017:free` (закреплена в `scripts/run-live-acceptance.sh`, `harness/tests/test_roles_eval_benchmark.py`, `.github/workflows/nightly-v004.yml`, `docs/sqwidix-v0.0.5/PLAN.md`; GUI — в `shell.json`).
+- Дублирование endpoint/model — задача §3.2.
 
 ---
 
-## 2. Среда для ручного пути
+## 2. Рабочие пакеты
 
-### 2.1. VPS и каталоги
+### 2.1. WS1 — влить fast-path
 
-- Хост: `amazon-kokoleka` (Ubuntu 26.04, 8 vCPU, без KVM).
-- Рабочий каталог: `/home/ubuntu/sqwidix-v004.K8CshT/` (repo, venv, rust, cargo, logs, артефакты).
-- Инструменты: `~/sqwidix-v003.dpoBqc/tools/{node,python,browsers}`, Rust `1.93.1` в `$d/rust/bin`.
-- Живой профиль: `~/.harness/smoke-zakapi.toml` и `~/.harness/keys/zakapi.key` (`0600`); значение не читать.
+1. Переприменить патч на ветку v0.0.5 из `16c7a21` (продуктовые файлы `cli.py`/`cycle_cli.py`/`client_session.py`/тест идентичны `106b8bf`, конфликтов нет), разбив на два коммита: общий вынос парсера/exit codes и ранний вход. После применения прогнать тесты заново на `16c7a21`.
+2. Проверить, что `sqwidix`/`harness` console scripts, `python -m sqwidix.cli`, `python -m harness.cli`, `cli.main` и wheel-identity не изменились.
+3. Тесты: `harness/tests/test_cycle_artifacts_cli.py` (JSON/Markdown, output `0600`, rewind с реальными версиями, missing cycle, help/argv parity), `test_sqwidix_identity.py`, `test_terminal_entrypoints.py`, `test_installed_package.py`/wheel.
+4. A/B на VPS: direct CLI export/rewind до/после на одной копии; записать p50/диапазон, коды, байты, `0600`.
+5. GUI: промежуточная сборка `0.0.5-dev` (тот же код, отдельная версия), экспорт JSON и Markdown, rewind #2. Явно указать среду: guest QEMU TCG и native раздельно; entrypoint — комплектный `-m` launcher; N=10 чистых прогонов и 10 под нагрузкой (последние — informational). Наличие новых модулей (`cli.py`, `_cycle_entry.py`, `exit_codes.py`, `cycle_cli.py`) проверить внутри DEB/AppImage.
+6. Критерий: цель <30 с на согласованной среде (QEMU TCG и native указывать отдельно) с прежним дедлайном; ни один существующий тест не ослаблен; нет изменения видимого поведения кроме скорости. Дедлайн не менять.
 
-### 2.2. Гостевая VM (уже создана)
+### 2.2. WS2 — один источник публичных параметров провайдера
 
-- Каталог: `/home/ubuntu/sqwidix-v004.K8CshT/p3-manual-desktop.wdYUSYq1/` (vm, seed, proof, download).
-- Контейнер: `sqwidix-p3-manual-wdYUSYq1` (QEMU TCG, `-m 8G -smp 4`, VNC 127.0.0.1:5900 → порт 16080, SSH 16081).
-- База: официальный Ubuntu 26.04 cloud image, SHA `7b90593f…`; cloud-init поставил `ubuntu-desktop-minimal`, GDM, GDebi, Synaptic, Nautilus.
-- Гостевые учётки: `tester` (пароль в `guest-login.pass`, `0600`) и `proof` (ключ `guest-proof`, `0600`).
-- Файл `vnc.pass` (`0600`) хранит пароль VNC; команда `set_password` доступна через QMP-сокет `vm/qmp.sock`.
-- Профиль Sqwidix в госте: `~/.local/share/com.drakuru.sqwidix/` (shell.json, sessions/desktop.toml), ключ провайдера монтируется в `/home/tester/provider-input/zakapi.key` через read-only 9p.
-- Проверенный DEB лежит на `~/Desktop/Acceptance/` внутри гостя.
+1. Инвентаризация: `scripts/run-live-acceptance.sh`, `harness/tests/test_roles_eval_benchmark.py`, `.github/workflows/nightly-v004.yml`, docs, GUI defaults.
+2. Ввести один публичный data-only источник: модуль `harness/src/harness/live_provider.py` с константами `LIVE_BASE_URL` и `LIVE_MODEL` (без секретов). Shell-скрипт и workflow читают их через `python -c`, тест импортирует напрямую. Env может задавать только путь к внешнему профилю, но не значения. Явная проверка закреплённого endpoint/model сохраняется.
+3. GUI оставить с ручным вводом и штатным выбором key-file; старые профили читаются как раньше. **Не менять схему и дефолты `ModelProfile`** (`store.rs`, `main/store.ts`, `config.py`); лишние поля в `shell.json` игнорируются, как сейчас. Сохранённый профиль важнее нового дефолта; смена endpoint/модели — только с подтверждением. Тесты: старый `shell.json` без полей и с лишними полями; env-override значений отвергается.
+4. Проверки: изменение одного источника меняет все три потребителя; drift-тест; `secret_scan`/`rename_guard` зелёные.
+5. Критерий: нет дублирования endpoint/model в скрипте, тесте и workflow; smoke на VPS и hosted проходит без правок кода.
 
-Команда монтирования ключа (в госте, повторять после ребута):
+### 2.3. WS3 — совместимость старых данных и upgrade
 
-```bash
-sudo install -d -m 0700 -o tester -g tester /home/tester/provider-input
-sudo mount -t 9p -o trans=virtio,version=9p2000.L,ro,nosuid,nodev,noexec,access=1000 sqwidix-provider /home/tester/provider-input
-```
+1. Фикстуры/копии 0.0.2–0.0.4: профили, JSONL, сессии, контрольные точки. Проверить CLI-запуск, чтение истории, rewind, `--mode careful|ultra`, JSON/JSONL, MCP HTTP connectivity vs stdio execution.
+2. Upgrade: установленная 0.0.4 → DEB 0.0.5 в гостевой VM; открыть прежнюю сессию/проект, экспорт, rewind, удаление; SHA данных до/после.
+3. Alias: `sqwidix` и `harness` — одинаковый help, коды, ключевые операции; версия wheel.
+4. Критерий: старые данные открываются без потери; при отсутствии поля UI объясняет доступные действия.
 
-### 2.3. Доступ к консоли (локально)
+### 2.4. WS4 — версия, пакеты, подпись
 
-Фоновые процессы между ходами умирают: туннель и сервер консоли нужно поднимать **в том же ходе**, где идёт браузерная работа.
+1. Поднять версию 0.0.5 во всех местах: `harness-app/package.json`, `src-tauri/Cargo.toml`/`tauri.conf.json`, `harness/pyproject.toml`, `harness/src/harness/__init__.py`, `harness-app/src-tauri/Cargo.lock`, docs.
+2. Собрать x64/arm64, SPDX, `run.sh`, AppImage; 14-строчный `SHA256SUMS`; keyless Sigstore + verify. В release workflow расширить `verify_engine` на новые модули (`cli.py`, `_cycle_entry.py`, `exit_codes.py`, `cycle_cli.py`).
+3. Установить/проверить x64 на чистой Ubuntu; arm64 — минимум сборка и проверка имён/SPDX, установку на arm-хосте отметить отдельно. Добавить AppImage smoke с коротким temp path, FUSE/no-FUSE и негатив `--no-sandbox` → exit 1. Привязать nightly к ветке 0.0.5 через `workflow_dispatch`; после rsync — `touch` изменённых файлов.
+4. Критерий: манифест соответствует финальным артефактам, подпись проверена, имена `Sqwidix-*` и версия 0.0.5.
 
-```bash
-# 1) SSH-туннель только на loopback
-ssh -N -T -L 127.0.0.1:16080:127.0.0.1:16080 amazon-kokoleka &
+### 2.5. WS5 — матрица приёмки
 
-# 2) приватная копия noVNC (H.264-предчек отключён: IAB не имеет WebCodecs)
-python3 -I -B /home/deck/.cache/sqwidix-v004-manual.a7pEYIxV/serve-console.py \
-  /home/deck/.cache/sqwidix-v004-manual.a7pEYIxV &
+| Поверхность | Что запустить | Что приложить |
+|---|---|---|
+| CLI / wheel | offline Python, wheel/self-install, fast-path, старые профили, alias, exit codes | SHA, коды, JSON/JSONL, замеры |
+| Desktop | typecheck/build, Vitest/Chromium, Electron/Tauri E2E, установленный GUI (guest QEMU TCG), upgrade, AppImage smoke (FUSE/no-FUSE, короткий temp path) | три записи, rewind, restart/resume, сохранность, sandbox; для uninstall указать фактический путь (GUI или dpkg fallback) |
+| API | loopback негативы, VPS live, hosted nightly both | UTC, профиль, модель, стадии, коды, число запросов |
+| Пакеты | x64/arm64, SPDX, общий manifest, Sigstore verify; arm64 — build/SPDX only | SHA-256, bundle, лог проверки; установка arm64 отдельной строкой |
+| Документация | 4 guard, USER-GUIDE, evidence | ссылки на логи и итоги |
 
-# 3) страница-консоль (передаёт пароль VNC и, по кнопке, пароль tester)
-#    http://127.0.0.1:16086/operator.html
-```
+### 2.6. WS6 — клиентская приёмка (человеческий проход)
 
-Особенности:
-
-- Вкладка IAB живёт только пока жив сервер; после падения создать новую через `agent.browsers.open(...)`.
-- Сон экрана: `gsettings set org.gnome.desktop.session idle-delay 0` и `lock-enabled false` уже применены; при блокировке — разбудить вводом и ввести пароль кнопкой `Enter guest password and submit`.
-- VNC-пароль и пароль tester не печатать; они читаются страницей из `access.txt` (`0600`) через закрытые маршруты `/operator-vnc`, `/operator-guest`.
-
-### 2.4. Управление GUI через AT-SPI (надёжнее координат)
-
-В гостя установлен `python3-pyatspi`. Скрипт `/tmp/ui.py` (создаётся заново, если VM перезапускалась):
-
-- `list|click <pid> <role> <name-prefix>` — список/нажатие кнопок (`role=button`, `check box`…).
-- `get <pid> entry <name>` — прочитать текст поля.
-- `setv <pid> entry <name> <text>` — ввод с проверкой; известен дефект: первый символ/часть строки могут теряться при быстрой инъекции. Если `MISMATCH`, повторить; текст держать коротким, латиницей.
-
-Полезные имена: `Start` (после нажатия становится `Starting…`), `Approve edits`, `Allow once`, `Preview rollback`, `Apply rollback`, `Export cycle`, `Uninstall`.
-
-Проверка процессов установленного приложения (без GUI):
-
-```bash
-pgrep -u tester -x sqwidix-desktop
-sudo grep -E '^(NSpid|NoNewPrivs|Seccomp):' /proc/<web_process_pid>/status
-```
+1. **P0: человеческий гейт.** Один named-оператор на чистой Ubuntu 26.04, DEB (и AppImage smoke), без терминала: установка → папка → ключ → Test/Save → план → три подтверждения → rewind #2 → экспорт → диагностика → удаление. Подписанный чек-лист с UTC, ID цикла, SHA проекта/экспорта/диагностики. Релиз блокируется без этого прохода; агентский прогон его не заменяет.
+2. **P0: сбои провайдера глазами пользователя.** В установленном GUI проверить 429, 502, timeout, отсутствующий и отозванный ключ. Требования: человеческий текст, понятное действие, проект не изменён, запрос один, нет ложного «успеха». Приложить текст сообщения и SHA файлов до/после.
+3. **P0: стресс экспорта и rewind.** На реальной машине (не TCG) 10 подряд GUI-экспортов JSON и Markdown и 10 загрузок rewind-points без `CLI exceeded its deadline`; либо явный retry/fallback и запись в release notes. Заявление «ускорение без изменения поведения» без этого не принимается.
+4. **P1: обновление без повторного ввода.** Копия реального профиля 0.0.4 → 0.0.5: ключ, история, отчёты читаются; USER-GUIDE 0.0.5 опубликован и доступен с релизной страницы; строка про arm64 честная («собран, не установлен»).
+5. **P1: холодный старт на реальном железе.** Установленный 0.0.5 на медленной машине: прогресс в UI, нет `sidecar unavailable`, resume после закрытия.
+6. **P1: старый профиль важнее нового дефолта.** Сохранённый `shell.json` не перезаписывается новым источником; смена endpoint/модели — только с подтверждением.
+7. **P2: evidence вместе с релизом.** Ссылка на ACCEPTANCE-EVIDENCE из release notes, раздел «проверено / не проверено» и известные ограничения.
 
 ---
 
-## 3. Runbook: закрыть клиентский путь 0.0.4
+## 3. Порядок и зависимости
 
-### Шаг 1. Поставить исправленную сборку
+0. Ветка `v0.0.5-work` из `16c7a21`, перенос docs и route-патча, коммит.
+1. WS1 + тесты на `0.0.5-dev` сборке (быстро, изолированно).
+2. WS2 (после WS1, чтобы не конфликтовать в parser/imports).
+3. WS3 (параллельно с WS2 на копиях данных, upgrade — на `0.0.5-dev`).
+4. WS4 — финальная версия 0.0.5 и пакеты после зелёных WS1–WS3 и полного offline-прогона.
+5. WS5 — на точных финальных артефактах 0.0.5.
+6. WS6 — человеческий проход и стресс-проверки до тега/релиза; без него релиз заблокирован.
 
-Пакет `sqwidix-0.0.4-startack.deb` уже доставлен в `~/Desktop/Acceptance/` гостя (SHA `3668bc84…`). Если его нет — скопировать scp-ем и `install -o tester -g tester -m 0644`.
-
-Предпочтительный GUI-путь:
-
-1. `Files → Desktop/Acceptance → двойной клик по sqwidix-0.0.4-startack.deb`.
-2. GNOME Software → **Install** → polkit-пароль tester.
-3. Проверить: `dpkg-query -W -f='${db:Status-Abbrev} ${Version}\n' sqwidix` → `ii 0.0.4`; `/usr/bin/sqwidix-desktop` существует; профиль `sqwidix-tauri` загружен.
-
-Если Software показывает «Unable to Show App Details» или не даёт Install (та же версия), допустимый запасной путь: удалить пакет через Software («Uninstall» + polkit), затем снова открыть локальный DEB и нажать Install. CLI `dpkg -i` — только как последнее средство, с пометкой в приёмке.
-
-### Шаг 2. Запустить приложение и цикл
-
-1. Запустить Sqwidix из GNOME (значок приложения).
-2. Профиль уже содержит провайдера и ключ (проверить `shell.json`: `model=free/deepseek/deepseek-v4.1-flash-1017:free`, `baseUrl=https://api.zakapi.tech/v1`). При необходимости повторить `Test model` → HTTP 200.
-3. Включить **Use real cycles** (Settings → General), режим `ask`, **Plan before edit** включён.
-4. Цель (короткая, латиницей): «Change only message.txt by writing three separate revisions: first, second, third. Do not touch other files. Plan should list only message.txt.»
-5. Start → дождаться плана → **Approve edits** → ответить на вопрос (если появится) → три раза **Allow once** (по одному на запись).
-
-Ожидаемо: три `write` в `message.txt`, без других изменений.
-
-### Шаг 3. Rewind #2, экспорт, диагностика
-
-1. Rewind → выбрать **After write #2** → **Preview rollback** → **Apply rollback** → нативное подтверждение.
-2. Проверить содержимое файла: ровно `second\n`.
-3. Export → формат `json` → **Export cycle** → подтверждение; Diagnostics → **Create diagnostics bundle** → подтверждение.
-4. Артефакты: `…/sessions/exports/*.json`, `…/sessions/diagnostics/*.json` — `0600`, без секретов.
-
-### Шаг 4. Снимки и удаление
-
-```bash
-# до удаления
-proof-collector before-remove   # см. collector в p3-manual-desktop.../proof/collect-after-ui.sh
-# удалить пакет через GNOME Software (Uninstall + polkit)
-proof-collector after-remove
-verify-uninstall                 # diff SHA проекта/профиля/ключей и артефактов
-```
-
-Проект `~/Documents/Sqwidix-demo/message.txt` должен остаться с содержимым второй записи; профиль, ключ, экспорт и диагностика — на месте.
-
-### Шаг 5. Записать доказательства
-
-В [ACCEPTANCE-EVIDENCE v0.0.4](../sqwidix-v0.0.4/ACCEPTANCE-EVIDENCE.md):
-
-- время UTC, точный SHA установленного DEB, модель, `HTTP 200`;
-- ID цикла, три `write_seq`, SHA второй записи, факт применения отката;
-- пути и права артефактов; SHA проекта до/после удаления;
-- пометка «проход выполнен агентом/человеком» — честно.
+Минимальный порядок коммитов: fast-path → config source → версия/доки → релизные артефакты.
 
 ---
 
-## 4. Автоматические проверки перед финалом
-
-На VPS (в порядке дешевизны):
+## 4. Проверки и команды
 
 ```bash
+# VPS
 d=$HOME/sqwidix-v004.K8CshT; cd $d/repo/harness-app/src-tauri
 export PATH="$d/rust/bin:$PATH" CARGO_HOME="$d/cargo"
 cargo check --locked
-cargo test --locked --lib --test parity --test cycle_runtime \
-  --test desktop_upgrade --test renderer_origin --test runner_security
+cargo test --locked --lib --test parity --test cycle_runtime --test desktop_upgrade --test renderer_origin --test runner_security
 
 cd $d/repo/harness-app
 export PATH="$d/venv/bin:$HOME/sqwidix-v003.dpoBqc/tools/node/node_modules/.bin:$PATH"
 pnpm typecheck && pnpm test && pnpm build
 
 cd $d/repo/harness
-python -m pytest -m 'not server_deps and not live_eval' \
-  --ignore=tests/test_installed_package.py -q
+python -m pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q
 ```
 
-Дополнительно: `scripts/test-installed-wheel.sh` (5 passed, 0 skip), Electron E2E (2 passed), Tauri E2E (полный цикл, включая закрытие/резюм), `scripts/run-live-acceptance.sh` на закреплённом профиле.
-
-**Внимание:** `rsync -a` сохраняет старый mtime — после синхронизации исходников на VPS делать `touch` изменённых файлов, иначе cargo/pytest пропустят пересборку (уже случалось).
+Дополнительно: `scripts/test-installed-wheel.sh`, Electron E2E, Tauri E2E, `scripts/run-live-acceptance.sh`, `release-desktop.yml`, `nightly-v004.yml` (both). После rsync на VPS — `touch` изменённых файлов, иначе cargo/pytest пропустят пересборку. Для секретов — `tests/test_secrets_guard.py` и review изменённой фикстуры аттестации.
 
 ---
 
-## 5. Оставшиеся релизные гейты (P5)
+## 5. Риски и откаты
 
-### 5.1. Hosted CI
-
-- Workflow `acceptance-v004.yml` (docs/guards, offline+wheels, renderer/Chromium, desktop-native с Tauri E2E).
-- Запустить можно только с разрешения владельца: push ветки или `workflow_dispatch` из его репозитория.
-- Проверить отсутствие skip в установочных/Rust-тестах (JUnit scope уже используется).
-
-### 5.2. Release pipeline
-
-- `release-desktop.yml`: x64 и arm64, `--frozen-lockfile`, `--locked`, `Sqwidix-*`, SPDX, `SHA256SUMS` (сейчас ожидается 14 строк: 2 arch × (deb+electron deb+AppImage+run.sh+3 SPDX) — пересчитать при изменении состава).
-- arm64 собирать на `ubuntu-22.04-arm`; проверить, что `freeze-engine.py` берёт aarch64-архив (пин уже есть).
-- Sigstore: keyless `cosign sign-blob` + `verify-blob` с `--certificate-identity` workflow.
-- Локальный манифест пересобрать из **финальных** артефактов; старый `release-manifest.8VkrOiRY` не публиковать.
-
-### 5.3. Nightly live
-
-- `nightly-v004.yml` требует `vars.SQWIDIX_ENABLE_LIVE=1` и секрет `SQWIDIX_LIVE_PROVIDER_KEY`.
-- Успешный прогон и отдельный негативный (502 → `model_error`) должны быть в hosted-логах.
-
-### 5.4. Документация
-
-- Обновить SHA/даты/логи во всех таблицах, USER-GUIDE при изменении поведения.
-- `ACCEPTANCE-EVIDENCE` не помечать завершённой, пока ручной путь и hosted-гейты не закрыты.
+| Риск | Мера |
+|---|---|
+| Free-маршрут нестабилен (429/503) | Не хардкодить альтернативы; при сбое фиксировать код/стадию; смена маршрута — решение владельца |
+| Fast-path меняет порядок импортов | Fallback на полный CLI для help/ошибок; deny-imports; byte-parity; откат — удалить ранний вход |
+| Дублирование конфигурации | Один источник + drift-тест; откат — вернуть локальные константы |
+| arm64 не установлен нативно | Отметить отдельно; не заявлять установку без проверки |
+| Квота/хранилище | Репозиторий public; retention; старые артефакты чистить по разрешению |
+| Грязное дерево | Только отдельные worktree; не коммитить чужие изменения |
+| Тег/релиз | Только по явному разрешению владельца |
 
 ---
 
-## 6. Известные ловушки и решения
+## 6. Критерии готовности v0.0.5
 
-| Симптом | Причина | Решение |
-|---|---|---|
-| `sidecar exited before acknowledging start` | холодный старт >15s (TCG/медленный диск) | исправлено `START_ACK=60s`; не откатывать |
-| Cargo/pytest не видят правок после rsync | сохранён mtime | `touch` файлов на VPS |
-| noVNC не инициализируется в IAB | нет `WebCodecs H.264` | приватная копия viewer с `supportsWebCodecsH264Decode=false` |
-| Экран VM чёрный | DPMS Off + блокировка | разбудить вводом; ввести пароль tester; idle-delay уже 0 |
-| `gdebi`/`pkexec` из SSH падают с «textual authentication agent» | нет controlling tty | запускать GUI-установку из сессии (Files/Software); pkexec из SSH не использовать |
-| Software не предлагает Install для той же версии | version equality | удалить пакет через Software и установить заново |
-| AT-SPI ввод теряет символы | быстрая инъекция | короткий текст, `setv` с проверкой и повтором |
-| AppImage падает `bwrap not found` | GTK-плагин Tauri переписал пути WebKit | собирать AppImage скриптом `packaging/repack-appimage.sh` (системный WebKit, без библиотеки внутри) |
-| Фоновые туннели умирают | процессы живы только в рамках хода | поднимать туннель+консоль в том же ходе, где идёт браузер |
+1. Fast-path влит, A/B подтверждает ускорение, все тесты и guard зелёные; дедлайн и IPC не менялись.
+2. Публичные параметры провайдера в одном источнике; GUI-профиль и старые данные совместимы.
+3. Upgrade 0.0.4→0.0.5 и открытие старых сессий/проектов проверены; удаление сохраняет данные.
+4. Полная матрица §2.5 пройдена на точных артефактах 0.0.5; live и hosted привязаны к SHA.
+5. Подписанный `SHA256SUMS` на 14 позиций проверен `cosign verify-blob`; SPDX и имена совпадают.
+6. `ACCEPTANCE-EVIDENCE` v0.0.5 заполнен фактами (хост, UTC, версии, SHA, длительности, ссылки).
+7. **Человеческий проход WS6 закрыт:** named-оператор на чистой Ubuntu прошёл путь install → цикл → rewind → экспорт → диагностика → удаление; сбои провайдера и стресс экспорта проверены глазами пользователя.
+8. Тег, публикация и release notes — после отдельного решения владельца; evidence приложен к релизу.
 
 ---
 
-## 7. Definition of done
+## 7. Что не входит в v0.0.5
 
-1. Ручной путь (или явно помеченный агентский) на установленной исправленной сборке: install → real provider HTTP 200 → plan/grants → 3 writes → rewind #2 → export/diagnostics `0600` → uninstall; проект/профиль целы.
-2. `cargo` (все наборы, включая slow-start), Python offline, Vitest/Chromium, Electron E2E, Tauri E2E — зелёные, без skip.
-3. Hosted CI зелёный; arm64-пакеты собраны; Sigstore-подпись проверена; SPDX и `SHA256SUMS` приложены.
-4. `ACCEPTANCE-EVIDENCE.md` содержит команды, хост, UTC, числа, SHA и пути логов; `check-docs`/`secret_scan`/`rename_guard`/`gen_secret_paths --check` зелёные.
-5. Только после этого — решение владельца о теге/публикации.
-
----
-
-## 8. Порядок выполнения
-
-1. Пересобрать и зафиксировать финальные артефакты (после любых правок кода): Tauri deb+AppImage, Electron deb; пересчитать SHA/размеры; сгенерировать SPDX локально.
-2. Прогнать автоматические наборы (раздел 4).
-3. Пройти runbook (раздел 3) в VM; записать доказательства.
-4. Закрыть hosted CI/arm64/подпись/nightly (с разрешения владельца на push).
-5. Обновить документы и только затем обсуждать тег v0.0.4.
-6. Всё, что останется после этого (новые функции, улучшения UX) — отдельный скоуп v0.0.5 поверх закрытого 0.0.4.
+Новые UX-возможности, смена провайдера по умолчанию, изменение IPC-контракта, переписывание rewind/snapshot, отказ от keyless Sigstore без решения владельца.
