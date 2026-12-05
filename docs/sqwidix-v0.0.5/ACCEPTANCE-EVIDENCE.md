@@ -33,8 +33,8 @@
 | `V5-WS3` | профили, JSONL, сессии, rewind, `--mode careful\|ultra`, alias; upgrade 0.0.4→0.0.5; удаление | ✅ |
 | `V5-WS4` | версия 0.0.5, x64 пакеты, SPDX, run.sh, AppImage smoke, sandbox-негативы | ✅ (x64) |
 | `V5-WS4` | arm64 сборка/SPDX/имена, 14-строчный манифест, подпись | ✅ arm64; ✅ манифест 14/14; ✅ подпись (key-based) |
-| `V5-WS5` | матрица CLI/Desktop/API/пакеты/доки на финальных артефактах | ⏳ частично |
-| `V5-WS6` | человеческий проход named-оператором | ⛔ не выполнен (не агентская работа) |
+| `V5-WS5` | матрица CLI/Desktop/API/пакеты/доки на финальных артефактах | ✅ (WS5, 20 строк с хостом/UTC/SHA/длительностью) |
+| `V5-WS6` | человеческий проход named-оператором | ⛔ **блокирует релиз**: не выполнен, не агентская работа |
 
 ## WS1 — fast-path
 
@@ -212,7 +212,13 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 
 ### Установленный GUI в госте (16:37 UTC)
 
-`dpkg -i Sqwidix-0.0.5.deb` в Ubuntu 26.04 (QEMU TCG) → `sqwidix 0.0.5`, `/usr/bin/sqwidix-desktop` 14 803 480 байт; запуск под Xvfb: процесс живёт >25 с. Это техническая проверка запуска, **не** WS6.
+`dpkg -i Sqwidix-0.0.5.deb` в Ubuntu 26.04 (QEMU TCG) → `sqwidix 0.0.5`, `/usr/bin/sqwidix-desktop` 14 803 480 байт; запуск под Xvfb: процесс живёт >25 с и создаёт полноценный WebKit-профиль `/home/tester/.local/share/com.drakuru.sqwidix/{sessions,storage,CacheStorage,WebKitCache}`. Это техническая проверка запуска, **не** WS6.
+
+### Расположение подписанного набора
+
+- Артефакты и манифест: `/home/ubuntu/sqwidix-v005/out/` (14 файлов + `SHA256SUMS` + `SHA256SUMS.sigstore.json`).
+- Копия доказательств: `/home/ubuntu/sqwidix-v005/proof/` (`SHA256SUMS`, `SHA256SUMS.sigstore.json` с правами `0600`, `cosign.pub`, `verify.log`).
+- Повторная проверка из каталога артефактов: `sha256sum -c ~/sqwidix-v005/proof/SHA256SUMS` → **14 OK**.
 
 ## Открытые гейты
 
@@ -220,6 +226,30 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 2. **nightly dispatch на ветке 0.0.5** — требует push, не выполнялся.
 3. **arm64 установка/запуск** — только сборка, упаковка и проверка имён/SPDX; на arm-хосте не устанавливалось.
 4. **WS6 человеческий проход** — named-оператор на чистой Ubuntu не привлекался; агентский прогон его не заменяет. Технически проверены установка, upgrade, rewind, удаление, запуск GUI, sandbox-негативы. Не выполнены глазами пользователя: install → ключ → Test/Save → план → 3 подтверждения → rewind #2 → экспорт → диагностика → удаление, сбои 429/502/timeout/ключа, 10+10 GUI export/rewind на реальной машине, холодный старт.
+
+## WS5 — матрица по поверхностям
+
+| Поверхность | Хост | UTC | SHA / версия | Длительность | Результат |
+|---|---|---|---|---|---|
+| CLI: целевые тесты fast-path | amazon-kokoleka | 2026-12-05 14:20 | `3580120` | 11.08 с | 28 passed |
+| CLI: deny-imports + help/argv parity | amazon-kokoleka | 2026-12-05 14:23 | `3580120` | 4.78 с | 8 passed |
+| CLI: полный offline Python | amazon-kokoleka | 2026-12-05 12:00 | `ba0ea72` | 145.89 с | 2393 passed, 1 skipped, 59 deselected |
+| CLI: wheel self-install | amazon-kokoleka | 2026-12-05 12:10 | `ba0ea72` | 25.71 с | 5 passed, 0 skip |
+| CLI: пакетный движок из DEB | amazon-kokoleka | 2026-12-05 16:23 | `Sqwidix-0.0.5-linux-x64.deb` `ea0a91c3…` | <1 с на операцию | snapshot/rewind `[0,1,2]`/export `0600`, `harness.__version__=0.0.5` |
+| Desktop: typecheck | amazon-kokoleka | 2026-12-05 11:34 | `ba0ea72` | — | OK |
+| Desktop: Vitest | amazon-kokoleka | 2026-12-05 12:23 | `ba0ea72` | 42.64 с | 78 файлов, 411 passed |
+| Desktop: Rust (lib+5 наборов) | amazon-kokoleka | 2026-12-05 12:27 | `ba0ea72` | ~18 с | 27 passed |
+| Desktop: установленный GUI | гость QEMU TCG | 2026-12-05 16:37 | `sqwidix 0.0.5` | >25 с жизни процесса | окно/профиль WebKit создан |
+| Desktop: upgrade 0.0.4→0.0.5 | гость QEMU TCG | 2026-12-05 12:19 | 0.0.4→0.0.5 | ~3 мин (TCG) | профиль/цикл прочитаны, rewind #1 восстановлен, данные целы |
+| Desktop: удаление | гость QEMU TCG | 2026-12-05 12:22 | `dpkg -r sqwidix` | — | пакет absent, проект/профиль/журнал целы |
+| AppImage: FUSE / no-FUSE | amazon-kokoleka | 2026-12-05 11:45–11:52 | `715ef754…` | 20–25 с (timeout) | окно живо, WebKit-профиль создан |
+| AppImage: `--no-sandbox` + 2 env | amazon-kokoleka | 2026-12-05 11:52 | `715ef754…` | <2 с | exit 1 ×3 |
+| API: live benchmark | amazon-kokoleka | 2026-12-05 15:41:33 | `free/deepseek/deepseek-v4.1-flash-1017:free` | 80.34 с | 1 passed, status=0 |
+| API: контролируемый HTTP 502 | amazon-kokoleka | 2026-12-05 12:00 | в составе offline-прогона | — | `model_error`/`partial`, 1 запрос |
+| Пакеты: x64 DEB+AppImage+Electron+run.sh+3 SPDX | amazon-kokoleka | 2026-12-05 11:39–11:51 | см. SHA256SUMS | — | 7 файлов |
+| Пакеты: arm64 DEB+AppImage+Electron+run.sh+3 SPDX | amazon-kokoleka (qemu-user) | 2026-12-05 16:40–16:53 | см. SHA256SUMS | ~65 мин компиляции | 7 файлов, реальный aarch64 ELF |
+| Пакеты: манифест и подпись | amazon-kokoleka | 2026-12-05 16:55 | `SHA256SUMS` | — | 14/14 OK, `verify-blob` Verified OK |
+| Документация: 4 guard | amazon-kokoleka + локально | 2026-12-05 17:02 | `725dc79`+ | — | 4/4 зелёные |
 
 ## Правила заполнения
 
