@@ -42,7 +42,8 @@
 
 | Прогон | Команда | Результат |
 |---|---|---|
-| Целевые CLI | `pytest tests/test_cycle_artifacts_cli.py tests/test_sqwidix_identity.py tests/test_terminal_entrypoints.py -q` | **28 passed**, 11.08 с (14:20 UTC) |
+| Целевые CLI, набор 42 | `pytest tests/test_cycle_artifacts_cli.py tests/test_sqwidix_identity.py tests/test_terminal_entrypoints.py tests/test_atomic_write.py tests/test_cycle_snapshot.py -q` | **42 passed**, 4.87 с (17:12 UTC) — 18+7+3+9+5 |
+| Целевые CLI, ядро | `pytest tests/test_cycle_artifacts_cli.py tests/test_sqwidix_identity.py tests/test_terminal_entrypoints.py -q` | **28 passed**, 11.08 с (14:20 UTC) |
 | Deny-imports + parity | `pytest tests/test_cycle_artifacts_cli.py -k "module_cycle or help_and_usage" -v` | **8 passed**: 2 deny-import (`sqwidix.cli`, `harness.cli`) + 6 help/argv parity, 4.78 с |
 | Wheel | `PYTHON=…/venv/bin/python bash scripts/test-installed-wheel.sh` | **5 passed, 0 skip**, 25.71 с (`logs/wheel.txt`) |
 | Полный offline Python | `pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q` | **2393 passed, 1 skipped, 59 deselected**, 145.89 с |
