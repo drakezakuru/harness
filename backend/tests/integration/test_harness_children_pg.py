@@ -369,6 +369,7 @@ def scripted(replies):
 async def in_thread(_unused, **kw):
     from harness.server_runtime import run_server_task
 
+    kw.setdefault("approval_mode", "ultra")
     return await asyncio.to_thread(run_server_task, **kw)
 
 
@@ -481,3 +482,33 @@ async def test_tree_read_api_sums_each_node_once_and_hides_other_owners(sessionm
         with pytest.raises(SwarmError) as foreign:
             await hc.tree(session, owner_id=uuid.uuid4(), root_task_id=uuid.UUID(run.task_id))
     assert foreign.value.code is ErrorCode.not_found
+
+
+async def test_child_bridge_propagates_usage_metrics_and_cancel_v007(sessionmaker, owner_sessionmaker, node_id):
+    from sqwidix.workspace_manifest import ManifestEntry
+
+    parent = await harness_parent(sessionmaker, owner_sessionmaker)
+    c1 = await spawn(sessionmaker, parent, "root.1")
+    c2 = await spawn(sessionmaker, parent, "root.2")
+    run1 = await run_child(sessionmaker, owner_sessionmaker, c1.child_task_id, summary="done 1")
+    file = ManifestEntry("out.txt", 2, "c" * 64, 0o644)
+    async with transaction(sessionmaker) as session:
+        await harness_results.record_result(
+            session, owner_id=parent.owner_id, node_id=node_id, task_id=c1.child_task_id, run_id=run1,
+            input_revision="registry:synthetic", input_digest="d" * 64, files=(file,), deleted=(), evidence={},
+            tokens_in=120, tokens_out=45, unknown_usage=False, usd=0.02, elapsed_s=1.5, model_profile="mini",
+        )
+    async with owner_sessionmaker.begin() as session:
+        await session.execute(text("UPDATE agent_runs SET adapter = :adapter WHERE run_id = :id"),
+                              {"adapter": json.dumps({harness_bindings.NAMESPACE: {"state": "quiescent"}}), "id": run1})
+
+    bridge = hc.ChildBridge(sessionmaker, asyncio.get_running_loop(), task_id=uuid.UUID(parent.task_id),
+                            run_id=uuid.UUID(parent.run_id), run_token=parent.run_token)
+    (out1,) = await asyncio.to_thread(bridge.collect, [str(c1.child_task_id)])
+    assert out1.tokens_in == 120 and out1.tokens_out == 45
+    assert out1.unknown_usage is False and out1.usd == 0.02
+    assert out1.elapsed_s == 1.5 and out1.model_profile == "mini"
+
+    await asyncio.to_thread(bridge.cancel, str(c2.child_task_id))
+    cancelled_row = await task_row(sessionmaker, c2.child_task_id)
+    assert cancelled_row.state == "cancelled"

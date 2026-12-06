@@ -55,3 +55,57 @@ def test_server_children_cancel_propagates_to_transport() -> None:
     cancelled = sc.cancel_children()
     assert cancelled == ["c-root.1"]
     assert t.cancelled == ["c-root.1"]
+    assert sc.last_cancel_errors == {}
+
+
+def test_server_children_cancel_records_errors_instead_of_swallowing() -> None:
+    from sqwidix.breakage_report import BreakageReporter
+
+    class _FlakyCancelTransport(_Transport):
+        def cancel(self, child_id: str) -> None:
+            if child_id == "c-root.1":
+                raise RuntimeError("transport down")
+            super().cancel(child_id)
+
+    events: list[dict] = []
+    t = _FlakyCancelTransport()
+    sc = ServerChildren(
+        t, Limits(), depth=0, parent_rights=frozenset({"read"}),
+        breakage=BreakageReporter(None, events.append),
+    )
+    sc.spawn("researcher", "read 1")
+    sc.spawn("coder", "edit 2")
+    cancelled = sc.cancel_children()
+    assert cancelled == ["c-root.2"]
+    assert t.cancelled == ["c-root.2"]
+    assert "c-root.1" in sc.last_cancel_errors
+    assert "RuntimeError" in sc.last_cancel_errors["c-root.1"]
+    assert any("ошибка отмены серверных детей" in str(e.get("detail", "")) for e in events)
+
+
+def test_agent_loop_stopped_cancels_server_children(tmp_path) -> None:
+    from conftest import FakeModel, act, make_config
+    from sqwidix.loop import Deps, run_task
+
+    t = _Transport()
+    cfg = make_config(tmp_path / "srv-stop")
+    stop_flag = {"calls": 0, "stop": False}
+
+    def model_fn(_messages):
+        stop_flag["calls"] += 1
+        if stop_flag["calls"] == 1:
+            return act("spawn", role="researcher", goal="read files")
+        stop_flag["stop"] = True
+        return act("finish", summary="unreachable")
+
+    deps = Deps(
+        model=FakeModel(model_fn),
+        out=lambda _line: None,
+        children=t,
+        approval_mode="ultra",
+        stop_after_model=True,
+        should_stop=lambda: stop_flag["stop"],
+    )
+    report = run_task(cfg, deps, "spawn then stop", "srv-stop-1")
+    assert report.stop_reason == "stopped"
+    assert t.cancelled == ["c-root.1"]

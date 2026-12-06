@@ -16,6 +16,7 @@ import hashlib
 import os
 import shutil
 import stat
+import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,6 +58,10 @@ class ServerRunReport:
     model_calls: int
     unknown_usage_calls: int
     session: str
+    tokens_in: int = 0
+    tokens_out: int = 0
+    elapsed_s: float = 0.0
+    model_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -371,6 +376,7 @@ def run_server_task(
         workspace=WorkspaceConfig(str(workdir)), session=SessionConfig(str(session_dir)),
     )
     model = ServerModel(chat, bounded_chat=bounded_chat)
+    started_at = time.monotonic()
     try:
         with WorkspaceTools(workdir) as workspace:
             deps = Deps(model=model, bridge=None, notifier=None, out=lambda _line: None,
@@ -388,5 +394,6 @@ def run_server_task(
     return ServerRunReport(
         summary=report.summary, partial=report.partial, stop_reason=report.stop_reason, steps=report.steps,
         limitations=report.limitations, model_calls=model.calls, unknown_usage_calls=model.unknown_usage_calls,
-        session=report.session,
+        session=report.session, tokens_in=model.tokens_in_total, tokens_out=model.tokens_out_total,
+        elapsed_s=round(max(0.0, time.monotonic() - started_at), 3),
     )

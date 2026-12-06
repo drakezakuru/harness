@@ -63,6 +63,12 @@ class ChildView:
     attempt_no: int | None
     result_id: uuid.UUID | None  # строка harness_results именно этого запуска
     status: delegate_safety.ChildStatus
+    tokens_in: int = 0
+    tokens_out: int = 0
+    unknown_usage: bool = False
+    usd: float | None = None
+    elapsed_s: float = 0.0
+    model_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -145,15 +151,51 @@ async def _views(session: AsyncSession, parent_id: uuid.UUID, child_ids: list[uu
         summary = ""
         limits = ()
         result_id = None
+        tokens_in = 0
+        tokens_out = 0
+        unknown_usage = False
+        usd: float | None = None
+        elapsed_s = 0.0
+        model_profile: str | None = None
         if terminal:
             outcome = "cancelled" if task.state == "cancelled" else (task.result_outcome or "failed")
             result = task.result if isinstance(task.result, dict) else {}
             summary = str(result.get("summary") or result.get("reason") or "")
             limits = tuple(str(x) for x in result.get("limitations") or ())
             if run is not None:
-                result_id = await session.scalar(select(HarnessResult.result_id).where(HarnessResult.run_id == run.run_id))
+                res = await session.scalar(select(HarnessResult).where(HarnessResult.run_id == run.run_id))
+                if res is not None:
+                    result_id = res.result_id
+                    tokens_in = int(res.tokens_in or 0)
+                    tokens_out = int(res.tokens_out or 0)
+                    unknown_usage = bool(res.unknown_usage)
+                    usd = res.usd
+                    elapsed_s = float(res.elapsed_s or 0.0)
+                    model_profile = res.model_profile
+                else:
+                    usage_row = await session.execute(
+                        select(
+                            func.coalesce(func.sum(UsageEventRow.tokens_in), 0),
+                            func.coalesce(func.sum(UsageEventRow.tokens_out), 0),
+                            func.max(UsageEventRow.model),
+                        ).where(UsageEventRow.run_id == run.run_id, UsageEventRow.entry_kind == "attempt_final")
+                    )
+                    tin, tout, mod = usage_row.one()
+                    tokens_in = int(tin or 0)
+                    tokens_out = int(tout or 0)
+                    model_profile = mod
+                    settled = await session.scalar(
+                        select(func.sum(UsageSettlement.effective_cost_usd))
+                        .join(UsageEventRow, UsageSettlement.attempt_id == UsageEventRow.attempt_id)
+                        .where(UsageEventRow.run_id == run.run_id, UsageEventRow.entry_kind == "attempt_final")
+                    )
+                    usd = float(settled) if settled is not None else None
+                    if tokens_in == 0 and tokens_out == 0 and usd is None:
+                        unknown_usage = True
         out.append(ChildView(cid, receipts[cid].spawn_key, task.role, task.state, terminal, outcome, summary, limits,
-                              None if run is None else run.run_id, None if run is None else run.attempt_no, result_id, status))
+                              None if run is None else run.run_id, None if run is None else run.attempt_no, result_id, status,
+                              tokens_in=tokens_in, tokens_out=tokens_out, unknown_usage=unknown_usage,
+                              usd=usd, elapsed_s=elapsed_s, model_profile=model_profile))
     return tuple(out)
 
 
@@ -218,6 +260,30 @@ async def wait(session: AsyncSession, *, task_id: uuid.UUID, run_id: uuid.UUID, 
         session, task_id, run_id=run_id, run_token=run_token, expected_revision=int_to_rev(parent.revision),
         child_task_ids=children, checkpoint_artifact_id=uuid.uuid5(SPAWN_NAMESPACE, f"wait:{run_id}:{sorted(map(str, children))}"))
     return WaitView(True, views)
+
+
+@database_errors
+async def cancel_child(session: AsyncSession, *, task_id: uuid.UUID, run_id: uuid.UUID, run_token: str,
+                       child_id: uuid.UUID, reason: str = "Отменено родителем.") -> bool:
+    """Отменить дочернюю задачу (с поддеревом) от имени действующего запуска родителя."""
+    control = await tasks._lock_control(session)
+    _, rows = await tasks._lock_task_tree(session, task_id, [child_id])
+    parent = rows[task_id]
+    await _authorize(session, control, parent, run_id, run_token)
+    receipt = await session.scalar(select(HarnessChild).where(
+        HarnessChild.parent_task_id == task_id, HarnessChild.child_task_id == child_id,
+    ))
+    if receipt is None:
+        raise SwarmError(ErrorCode.forbidden)
+    child = rows[child_id]
+    if child.state in _TERMINAL:
+        return False
+    stop = await delegate_safety.stop_subtree(
+        session, owner_id=parent.created_by, root_task_id=child_id,
+        reason=reason, request_id=uuid.uuid5(SPAWN_NAMESPACE, f"cancel:{run_id}:{child_id}"),
+        expected_revision=int_to_rev(child.revision),
+    )
+    return stop.cancelled_now > 0
 
 
 # --- общее дерево -------------------------------------------------------------------------------------
@@ -367,8 +433,12 @@ class ChildBridge:
     def _outcome(v: ChildView):
         from harness.server_children import ChildOutcome
 
-        return ChildOutcome(str(v.child_task_id), v.key, v.role, v.terminal, v.outcome, v.summary, v.limitations,
-                            None if v.result_id is None else str(v.result_id), v.attempt_no, v.status.value)
+        return ChildOutcome(
+            str(v.child_task_id), v.key, v.role, v.terminal, v.outcome, v.summary, v.limitations,
+            None if v.result_id is None else str(v.result_id), v.attempt_no, v.status.value,
+            tokens_in=v.tokens_in, tokens_out=v.tokens_out, unknown_usage=v.unknown_usage,
+            usd=v.usd, elapsed_s=v.elapsed_s, model_profile=v.model_profile,
+        )
 
     def spawn(self, key: str, role: str, goal: str):
         from harness.server_children import SpawnReceipt
@@ -421,3 +491,13 @@ class ChildBridge:
                                      child_ids=ids, handles=await self._request_handles(session, ids, handles))
 
         return tuple(self._outcome(v) for v in self._call(go()))
+
+    def cancel(self, child_id: str) -> None:
+        from swarmdeck.core.db import transaction
+
+        async def go():
+            async with transaction(self._sm) as session:
+                await cancel_child(session, task_id=self._task, run_id=self._run, run_token=self._token,
+                                   child_id=uuid.UUID(child_id))
+
+        self._call(go())

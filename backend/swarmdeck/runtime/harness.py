@@ -38,12 +38,13 @@ from harness.server_runtime import (
     run_server_task,
     tree_manifest,
 )
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from swarmdeck.api.auth import AuthContext
 from swarmdeck.core.db import transaction
 from swarmdeck.core.models.core import AgentRun, Task
+from swarmdeck.core.models.usage import UsageEventRow, UsageSettlement
 from swarmdeck.gateway import chat as gateway_chat
 from swarmdeck.gateway.relay import JsonResult
 from swarmdeck.services import (
@@ -86,6 +87,7 @@ class _Live:
     task: asyncio.Task | None = None
     worker: asyncio.Future | None = None
     exited: bool = False
+    model_profile: str | None = None
 
 
 async def _settle_worker(future: asyncio.Future, stop: threading.Event) -> object:
@@ -507,6 +509,9 @@ class HarnessActuator:
         async with transaction(self._sm) as session:
             await harness_runtime.owner_budget_gate(session, prepared.owner_id)
         model = prepared.model_override or await self._resolver.resolve(prepared.role, prepared.important)
+        live = self._live.get(str(prepared.run_id))
+        if live is not None and not live.model_profile:
+            live.model_profile = model
         body = json.dumps({"model": model, "messages": messages, "max_tokens": self._max_tokens}, ensure_ascii=False).encode()
         result = await self._gateway.chat(
             auth=auth, run_token=token, raw_body=body, idempotency_key=uuid.uuid5(prepared.run_id, f"model:{n}"),
@@ -554,10 +559,23 @@ class HarnessActuator:
                 evidence["merge"] = merge_evidence
             async with transaction(self._sm) as session:
                 revision = (await tasks.get_task_snapshot(session, prepared.task_id)).revision
+                settled_usd = await session.scalar(
+                    select(func.sum(UsageSettlement.effective_cost_usd))
+                    .join(UsageEventRow, UsageSettlement.attempt_id == UsageEventRow.attempt_id)
+                    .where(UsageEventRow.run_id == prepared.run_id, UsageEventRow.entry_kind == "attempt_final")
+                )
+                usd_val = float(settled_usd) if settled_usd is not None else None
+                tokens_in = int(getattr(report, "tokens_in", 0) or 0)
+                tokens_out = int(getattr(report, "tokens_out", 0) or 0)
+                unknown_usage = bool(getattr(report, "unknown_usage_calls", 0) > 0)
+                elapsed_s = float(getattr(report, "elapsed_s", 0.0) or 0.0)
+                model_profile = (live.model_profile if live is not None else None) or getattr(report, "model_profile", None)
                 await harness_results.record_result(
                     session, owner_id=prepared.owner_id, node_id=prepared.node_id, task_id=prepared.task_id,
                     run_id=prepared.run_id, input_revision=prepared.revision_ref, input_digest=prepared.input_digest,
-                    files=files, deleted=deleted, evidence=evidence)
+                    files=files, deleted=deleted, evidence=evidence,
+                    tokens_in=tokens_in, tokens_out=tokens_out, unknown_usage=unknown_usage,
+                    usd=usd_val, elapsed_s=elapsed_s, model_profile=model_profile)
                 await tasks.finish_task(
                     session, prepared.task_id, run_id=prepared.run_id, run_token=started.run_token, expected_revision=revision,
                     outcome=outcome, summary=(report.summary or "Результат без текста.")[:16000], reason=reason,

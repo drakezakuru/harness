@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import threading
@@ -37,6 +38,7 @@ _STATUS_FOR_OUTCOME = {"completed": "SUCCEEDED", "partial": "SUCCEEDED", "failed
 _NONTERMINAL_STATUSES = frozenset({"PENDING", "STARTING", "RUNNING", "INTERRUPTED", "CANCEL_REQUESTED", "UNKNOWN"})
 SUMMARY_LIMIT = 2000
 QUIET_OUTCOMES = ("completed", "cancelled")  # успех и намеренная остановка — не поломки; partial/failed — поломки
+LOGGER = logging.getLogger(__name__)
 
 
 # --- транспорт ----------------------------------------------------------------------------------------
@@ -128,6 +130,7 @@ class ServerChildren:
         self._pending: dict[str, int | None] = {}      # child_id -> последняя известная попытка (ждали, не потребили)
         self._handles: dict[str, str] = {}             # only in memory; never part of state()
         self._waiting: list[str] = []
+        self.last_cancel_errors: dict[str, str] = {}
         self._lock = threading.Lock()
 
     # --- порождение ---
@@ -315,12 +318,23 @@ class ServerChildren:
                 self._observed[label]["child_id"] for label in self._queue if label in self._observed
             ]
         cancelled: list[str] = []
+        errors: dict[str, str] = {}
         for cid in targets:
             try:
                 cancel_fn(cid)
                 cancelled.append(cid)
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 — не скрываем сбой отмены; продолжаем отменять остальных
+                err = f"{type(exc).__name__}: {exc}"
+                errors[cid] = err
+                LOGGER.warning("Не удалось отменить серверного ребёнка %s: %s", cid, err)
+        self.last_cancel_errors = errors
+        if errors and self._breakage is not None:
+            summary = "; ".join(f"{cid}: {msg}" for cid, msg in errors.items())
+            self._breakage.report(
+                WATCHDOG, "failed", f"ошибка отмены серверных детей: {summary}",
+                "проверьте статус дочерних задач на сервере", agent=self._owner,
+                key=f"cancel_children:{','.join(sorted(errors))}",
+            )
         return cancelled
 
     # --- чекпоинт ---

@@ -643,6 +643,8 @@ class AgentLoop:
 
     def _stopped(self) -> Report:
         self._line("остановка: запрошена снаружи")
+        if self.is_root and isinstance(self.children, ServerChildren):
+            self.children.cancel_children()
         cancel = self.s.cancel
         aborted = bool(cancel is not None and cancel.is_interrupt)
         effect = cancel.effect if cancel is not None else "none"

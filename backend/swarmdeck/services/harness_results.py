@@ -40,6 +40,8 @@ async def record_result(
     session: AsyncSession, *, owner_id: uuid.UUID, node_id: uuid.UUID, task_id: uuid.UUID, run_id: uuid.UUID,
     input_revision: str, input_digest: str, files: tuple[ManifestEntry, ...], deleted: tuple[str, ...],
     evidence: dict[str, Any],
+    tokens_in: int = 0, tokens_out: int = 0, unknown_usage: bool = False,
+    usd: float | None = None, elapsed_s: float = 0.0, model_profile: str | None = None,
 ) -> HarnessResult:
     """Идемпотентно по run_id: повтор с теми же данными возвращает строку, иные данные — state_conflict."""
     data = canonical_bytes(files)
@@ -50,6 +52,9 @@ async def record_result(
         deleted=sorted(set(deleted)), files_count=len(files), total_bytes=sum(f.size for f in files),
         remote_path=remote_path(owner_id, node_id, run_id), publication_marker=marker_for(run_id, digest),
         evidence=evidence,
+        tokens_in=max(0, int(tokens_in)), tokens_out=max(0, int(tokens_out)),
+        unknown_usage=bool(unknown_usage), usd=usd, elapsed_s=max(0.0, float(elapsed_s)),
+        model_profile=model_profile,
     )
     await session.execute(pg_insert(HarnessResult).values(**values).on_conflict_do_nothing(index_elements=["run_id"]))
     row = await session.scalar(
