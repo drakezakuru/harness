@@ -101,6 +101,7 @@ pub(crate) fn prepare_data_dir(current: &Path) -> io::Result<PathBuf> {
     Ok(current)
 }
 
+#[allow(dead_code)]
 pub(crate) fn desktop_env(current: &str, legacy: &str) -> Option<String> {
     let value = |key| std::env::var(key).ok().filter(|value| !value.is_empty());
     value(current).or_else(|| value(legacy))

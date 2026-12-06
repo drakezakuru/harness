@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.drakuru.sqwidix</id>
+  <name>Sqwidix</name>
+  <summary>Local-first coding agent workspace and cycle manager</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      Sqwidix is a desktop workspace and CLI runtime for running bounded,
+      checkpointed coding agent cycles with atomic writes, deterministic rewind,
+      and inspectable diagnostic exports.
+    </p>
+  </description>
+  <launchable type="desktop-id">Sqwidix.desktop</launchable>
+  <url type="homepage">https://github.com/drakezakuru/harness</url>
+  <provides>
+    <binary>sqwidix-desktop</binary>
+  </provides>
+</component>

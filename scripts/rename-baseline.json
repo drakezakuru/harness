@@ -1,6 +1,6 @@
 {
   "files": {
-    ".github/workflows/acceptance-v004.yml": {
+    ".github/workflows/acceptance.yml": {
       "env:HARNESS_CLI": 1,
       "env:HARNESS_E2E_ELECTRON": 1
     },

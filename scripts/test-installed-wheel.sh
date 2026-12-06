@@ -27,8 +27,8 @@ test "${#wheel[@]}:${#backend[@]}:${#dontdo[@]}" = '1:1:1'
 "$python" -m venv "$work/full"
 "$work/full/bin/python" -m pip install "${wheel[0]}[dev,backend-test]" "${backend[0]}[dev]" "${dontdo[0]}"
 
-export HARNESS_INSTALLED_PYTHON="$work/core/bin/python"
-export HARNESS_BACKEND_INSTALLED_PYTHON="$work/full/bin/python"
+export SQWIDIX_INSTALLED_PYTHON="$work/core/bin/python"
+export SQWIDIX_BACKEND_INSTALLED_PYTHON="$work/full/bin/python"
 cd "$repo/harness"
 "$work/full/bin/python" -m pytest -q --junitxml="$work/install.xml" \
   tests/test_installed_package.py tests/test_installed_server_cli.py

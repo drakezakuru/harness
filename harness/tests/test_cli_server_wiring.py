@@ -639,7 +639,7 @@ def test_password_comes_from_environment_or_0600_file_only(tmp_path):
     from harness.config import ConfigError, load
 
     cfg = load(cfg_path)
-    assert client_session.read_password(cfg, {"HARNESS_OWNER_PASSWORD": "from-env"}) == "from-env"
+    assert client_session.read_password(cfg, {"SQWIDIX_OWNER_PASSWORD": "from-env"}) == "from-env"
     with pytest.raises(ConfigError):
         client_session.read_password(cfg, {})
     secret = tmp_path / "owner.key"
@@ -661,7 +661,7 @@ def test_http_origin_is_refused_for_the_owner_client(tmp_path):
     from harness.config import ConfigError, load
 
     with pytest.raises(ConfigError):
-        client_session.open_owner_client(load(cfg_path), environ={"HARNESS_OWNER_PASSWORD": "x"})
+        client_session.open_owner_client(load(cfg_path), environ={"SQWIDIX_OWNER_PASSWORD": "x"})
 
 
 # ---- offline mode stays separate and explicit -------------------------------------------------------------------------
@@ -709,6 +709,8 @@ def test_server_group_maps_login_and_network_failures_to_exit_codes_without_trac
 
 def test_server_status_without_owner_password_is_a_usage_error(tmp_path, monkeypatch):
     cfg, _, _ = write_cfg(tmp_path)
+    monkeypatch.delenv("SQWIDIX_OWNER_PASSWORD", raising=False)
+    monkeypatch.delenv("SQWIDIX_OWNER_PASSWORD_FILE", raising=False)
     monkeypatch.delenv("HARNESS_OWNER_PASSWORD", raising=False)
     monkeypatch.delenv("HARNESS_OWNER_PASSWORD_FILE", raising=False)
     out, err = io.StringIO(), io.StringIO()

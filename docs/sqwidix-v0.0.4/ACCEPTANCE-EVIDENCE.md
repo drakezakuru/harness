@@ -11,7 +11,7 @@
 |---|---|---|
 | `V4-P0-01` | `./scripts/check-docs`; `python3 -I -B tests/test_check_docs.py -v` | Локально, 2026-12-02: 24 + 7 + 8 документов, 0 ошибок; 11 тестов, в том числе 24 случая с повреждениями в отдельных копиях. |
 | `V4-P0-02` | баннеры снимков; правки README; поправка `--check` | Пять баннеров; переходные CLI/UI-аудиты находятся в v0.0.3, ссылки в плане исправлены. Имена колёс сверены с метаданными; поправка v0.0.3 уже была. |
-| `V4-P0-03` | [CI docs/guards](../../.github/workflows/acceptance-v004.yml) | Джоб добавлен; его shell-проверки выполнены локально: активные документы, генератор, `server_mode.py` отсутствует, хеш `roles/manifest.json` совпал. Удалённый GitHub Actions run не запускался. |
+| `V4-P0-03` | [CI docs/guards](../../.github/workflows/acceptance.yml) | Джоб добавлен; его shell-проверки выполнены локально: активные документы, генератор, `server_mode.py` отсутствует, хеш `roles/manifest.json` совпал. Удалённый GitHub Actions run не запускался. |
 | `V4-P0-04` | `gen_secret_paths --check`: дрейф → 1, чисто → 0, без записи | Локально: 9 новых CLI-тестов, 34 проверки Python-путей и 3 TS/NFKC passed; исходные хеши и timestamps обоих файлов неизменны. |
 | `V4-P0-05` | `python3 -I -B scripts/secret_scan.py`; тесты сканера и точной аттестации | Локально: 4 375 текстовых файлов, 183 точных аттестации, 0 неаттестованных; 17 сфокусированных тестов прошли в раннем прогоне. Новое совпадение или дрейф аттестованного файла дают exit 1. Проверка офлайн. |
 
@@ -69,7 +69,7 @@
 | Пункт | Доказательство | Результат |
 |---|---|---|
 | `V4-P5-01` | решение `V4-O1`, Python + renderer | stdio — единственный исполняемый транспорт. HTTP — только отдельная проверка connectivity, без исполнения инструментов. MCP/desktop-workspace входят в зелёную Python-регрессию; UI/bridge — в 405 Vitest. |
-| `V4-P5-02` | [CI v0.0.4](../../.github/workflows/acceptance-v004.yml); wheel/Rust без skip | На VPS прошли Python, wheel, Vitest/Chromium, Rust и нативные E2E; self-install/Rust JUnit — 36 passed, 0 skip (`v4-self-install-rust-final.txt`). `roles/manifest.json` неизменён. **Hosted GitHub Actions не запускался**; локальный x64 SPDX-набор проверен, общая подпись и arm64 не подтверждены. |
+| `V4-P5-02` | [CI v0.0.4](../../.github/workflows/acceptance.yml); wheel/Rust без skip | На VPS прошли Python, wheel, Vitest/Chromium, Rust и нативные E2E; self-install/Rust JUnit — 36 passed, 0 skip (`v4-self-install-rust-final.txt`). `roles/manifest.json` неизменён. **Hosted GitHub Actions не запускался**; локальный x64 SPDX-набор проверен, общая подпись и arm64 не подтверждены. |
 | `V4-P5-03` | `bash scripts/run-live-acceptance.sh`, закреплённый `mango367/deepseek-v4.1-flash-1017`; контролируемый HTTP 502 | `v4-live-r2.txt`: 1 passed, 2 deselected, 112.66 с, статус 0 в 21:05; обе live-fixture проверки прошли. Контролируемый loopback HTTP 502: один запрос, затем `model_error`/partial (`v4-rewind-guards-final.txt`); это не 502 реального провайдера. Первый реальный прогон (`p5-live.txt`, 17:58) не сформировал полный отчёт `clean_repo` и остаётся failed. Hosted nightly не запускался. |
 
 ## Клиентский путь (обязателен для релиза)

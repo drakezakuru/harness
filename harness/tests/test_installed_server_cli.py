@@ -104,7 +104,7 @@ def tls(tmp_path):
 
 
 def installed_env(server):
-    return {"SSL_CERT_FILE": str(server.cert), "HARNESS_OWNER_PASSWORD": "synthetic-owner-password"}
+    return {"SSL_CERT_FILE": str(server.cert), "SQWIDIX_OWNER_PASSWORD": "synthetic-owner-password"}
 
 
 def config(tmp_path, server):
@@ -142,7 +142,7 @@ def scenario(python, tls, tmp_path):
     res = run(python, ["server", "worker", "restart", "--config", cfg], cwd=cwd, env_extra=env)
     assert res.returncode == 4 and "unsupported_by_server" in res.stderr
     # wrong password -> auth exit code
-    res = run(python, ["sessions", "list", "--config", cfg], cwd=cwd, env_extra={**env, "HARNESS_OWNER_PASSWORD": "wrong"})
+    res = run(python, ["sessions", "list", "--config", cfg], cwd=cwd, env_extra={**env, "SQWIDIX_OWNER_PASSWORD": "wrong"})
     assert res.returncode == 5
     # steer a child by label through the real task tree
     res = run(python, ["sessions", "steer", ROOT, "не трогай README", "--agent", "root.1", "--config", cfg, "--json"],

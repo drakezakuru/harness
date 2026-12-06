@@ -100,7 +100,7 @@ def tls(tmp_path, monkeypatch):
     fake = FakeOwnerServer()
     server = TlsOwnerServer(fake, tmp_path)
     monkeypatch.setenv("SSL_CERT_FILE", str(server.cert))
-    monkeypatch.setenv("HARNESS_OWNER_PASSWORD", "synthetic-owner-password")
+    monkeypatch.setenv("SQWIDIX_OWNER_PASSWORD", "synthetic-owner-password")
     monkeypatch.setattr(chat_repl, "POLL_SECONDS", 0.05)
     yield server
     server.close()
@@ -139,7 +139,7 @@ def test_untrusted_certificate_is_a_network_failure_not_a_silent_downgrade(tls, 
 
 def test_wrong_password_is_auth_exit_and_does_not_print_it(tls, tmp_path, monkeypatch):
     cfg, key, hosts = cfg_for(tmp_path, tls)
-    monkeypatch.setenv("HARNESS_OWNER_PASSWORD", "wrong-password-value")
+    monkeypatch.setenv("SQWIDIX_OWNER_PASSWORD", "wrong-password-value")
     code, out, err = call(["doctor", "--json", "--config", cfg])
     assert code == EXIT_AUTH and "wrong-password-value" not in out + err
     assert json.loads(out)["checks"]["server.auth"]["status"] == "fail"

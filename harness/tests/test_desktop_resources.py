@@ -13,7 +13,7 @@ from harness import cli
 def settings_tls(tmp_path, monkeypatch):
     server = SettingsTLS(tmp_path / "tls")
     monkeypatch.setenv("SSL_CERT_FILE", str(server.cert))
-    monkeypatch.setenv("HARNESS_OWNER_PASSWORD", PASSWORD)
+    monkeypatch.setenv("SQWIDIX_OWNER_PASSWORD", PASSWORD)
     cfg = server.config(tmp_path)
     yield server, cfg
     server.close()
