@@ -828,10 +828,16 @@ def _cmd_run(env: _Env) -> int:
             env.err(f"intake прерван: {exc}")
             return EXIT_USAGE
     elif getattr(args, "auto_mode", False):
+        from harness.atomic_write import atomic_write_text
         from harness.intake import assess_prompt_completeness
 
-        complete, questions = assess_prompt_completeness(prompt, project=str(cfg.workspace.root))
+        explicit_project = bool(getattr(args, "workdir", None) or getattr(args, "config", None))
+        complete, questions = assess_prompt_completeness(
+            prompt, project=str(cfg.workspace.root), explicit_project=explicit_project,
+        )
         answers: dict[str, str] = {}
+        defaults_used = False
+        is_tty = bool(getattr(env.stdin, "isatty", lambda: False)()) if env.stdin is not None else False
         if not complete:
             ask_msg = "Уточните перед стартом:\n" + "\n".join(f"- {q.text}" for q in questions)
             if json_mode:
@@ -840,7 +846,14 @@ def _cmd_run(env: _Env) -> int:
                 env.out(ask_msg)
             for q in questions:
                 line = env.stdin.readline().strip() if env.stdin is not None else ""
-                answers[q.id] = line or q.default
+                if not line:
+                    answers[q.id] = q.default
+                    if not is_tty:
+                        defaults_used = True
+                else:
+                    answers[q.id] = line
+            if defaults_used:
+                env.err("предупреждение: non-TTY stdin пуст/EOF, использованы значения по умолчанию для контракта задачи")
         acceptance = answers.get("acceptance") or "выполнить задачу и подтвердить проверками"
         constraints = answers.get("constraints") or "без лишних зависимостей, секретов и обхода проверок"
         contract = {
@@ -850,10 +863,14 @@ def _cmd_run(env: _Env) -> int:
             "dod": acceptance,
             "constraints": constraints,
             "questions_asked": len(questions),
+            "defaults_used": defaults_used,
         }
         session_dir.mkdir(parents=True, exist_ok=True)
-        (session_dir / "task_contract.json").write_text(
-            json.dumps(contract, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        atomic_write_text(
+            session_dir / "task_contract.json",
+            json.dumps(contract, ensure_ascii=False, indent=2) + "\n",
+            mode=0o600,
+            create_parents=True,
         )
         prompt = (
             f"{prompt}\n\n[Проект: {contract['project']}]\n"

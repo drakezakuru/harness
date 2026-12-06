@@ -76,11 +76,17 @@ class Question:
                    str(raw["default"]), bool(raw["required"]))
 
 
-def assess_prompt_completeness(prompt: str, project: str | None = None) -> tuple[bool, list[Question]]:
+def assess_prompt_completeness(
+    prompt: str,
+    project: str | None = None,
+    *,
+    explicit_project: bool = True,
+) -> tuple[bool, list[Question]]:
     """Determine if a free-form prompt needs blocking clarification questions (P2-2)."""
     clean = " ".join(prompt.split())
+    low = clean.lower()
     questions: list[Question] = []
-    if len(clean) < 25 or not any(tok in clean.lower() for tok in ("тест", "провер", "test", "accept", "критер", "фай", "file", "cli", "игр", "game")):
+    if len(clean) < 25 or not any(tok in low for tok in ("тест", "провер", "test", "accept", "критер", "фай", "file", "cli", "игр", "game")):
         questions.append(
             Question(
                 id="acceptance",
@@ -89,13 +95,22 @@ def assess_prompt_completeness(prompt: str, project: str | None = None) -> tuple
                 default="автотесты зелёные",
             )
         )
-    if not project and len(clean) < 25:
+    if (len(clean) < 25 or questions) and not any(tok in low for tok in ("огранич", "constraint", "нельзя", "без ", "scope", "limit", "только")):
+        questions.append(
+            Question(
+                id="constraints",
+                text="Какие ограничения и запреты нужно соблюсти при выполнении задачи?",
+                why="ограничения фиксируются в контракте задачи и предотвращают лишние правки",
+                default="без лишних зависимостей, секретов и обхода проверок",
+            )
+        )
+    if (not project or not explicit_project) and len(clean) < 25:
         questions.append(
             Question(
                 id="project",
                 text="Какой проект/каталог является целевым?",
                 why="нужно привязать изменения к конкретному проекту",
-                default=".",
+                default=project or ".",
             )
         )
     return (len(questions) == 0), questions
