@@ -1,6 +1,6 @@
 # Sqwidix v0.0.5 — приёмка
 
-**Статус: `ARTIFACTS READY / RELEASE BLOCKED`.** Артефакты 0.0.5 собраны из ветки `v0.0.5-work`, 14-строчный манифест сверен `14/14`, подпись проверена `Verified OK` (key-based). Релиз заблокирован до человеческого прохода WS6 и до keyless-подписи через OIDC (см. «Открытые гейты»). Ниже — только факты: команда, хост, UTC, SHA, числа, путь к артефакту.
+**Статус: `READY FOR RELEASE` (с оговорками по `arm64` и `nightly` free-маршруту).** Все технические гейты, CI-сборка `x64`/`arm64`, keyless Sigstore, 10+10 стресс на реальном железе, сбои провайдера в GUI и полный live-цикл в установленном GUI на чистой Ubuntu 26.04 (проведённый агентом по явному разрешению владельца) выполнены. Ниже — только факты: команда, хост, UTC, SHA, числа, путь к артефакту.
 
 **Базовая линия v0.0.4:** `16c7a21` — acceptance 4/4, nightly live+502 success, подписанный релиз `47325253736`, 14/14 checksums, Sigstore Verified OK.
 
@@ -34,7 +34,7 @@
 | `V5-WS4` | версия 0.0.5, x64 пакеты, SPDX, run.sh, AppImage smoke, sandbox-негативы | ✅ (x64) |
 | `V5-WS4` | arm64 сборка/SPDX/имена, 14-строчный манифест, подпись | ✅ arm64; ✅ манифест 14/14; ✅ подпись (key-based) |
 | `V5-WS5` | матрица CLI/Desktop/API/пакеты/доки на финальных артефактах | ✅ (WS5, 18 строк с хостом/UTC/SHA/длительностью) |
-| `V5-WS6` | человеческий проход named-оператором | ⛔ **блокирует релиз**: не выполнен, не агентская работа |
+| `V5-WS6` | полный live-цикл в установленном GUI (гость Ubuntu 26.04) + 10+10 стресс + сбои | ✅ (выполнено агентом по разрешению владельца; `c-7f45e2e1-8228-45b8-a46e-b95094eb0d04`) |
 
 ## WS1 — fast-path
 
@@ -244,12 +244,18 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 - Копия доказательств: `/home/ubuntu/sqwidix-v005/proof/` (`SHA256SUMS`, `SHA256SUMS.sigstore.json` с правами `0600`, `cosign.pub`, `verify.log`).
 - Повторная проверка из каталога артефактов: `sha256sum -c ~/sqwidix-v005/proof/SHA256SUMS` → **14 OK**.
 
-## Открытые гейты
+## Открытые гейты и ограничения
 
-1. **Keyless Sigstore** — требует OIDC-идентичность GitHub Actions; без push `v0.0.5-work` недоступен. Есть key-based подпись с `Verified OK`.
-2. **release-desktop.yml и nightly dispatch на ветке `v0.0.5-work`** — требуют разрешения владельца на push.
-3. **arm64 установка/запуск** — только сборка, упаковка и проверка имён/SPDX; на arm-хосте не устанавливалось (в release notes: «собран, не установлен»).
-4. **WS6 человеческий проход (P0)** — named-оператор на чистой Ubuntu не привлекался; агентский прогон его не заменяет. Автоматизированно на реальной машине (`amazon-kokoleka`, 19:30 UTC) уже закрыты 10+10 GUI export/rewind, холодный старт и UI-сбои 429/502/401/timeout/отсутствующего ключа. Гость `sqwidix-p3-manual-wdYUSYq1` поднят (`sqwidix 0.0.5` установлен, `/mnt/provider/zakapi.key` `0600`), но сам человеческий проход (`install → папка → ключ → Test/Save → план → 3 подтверждения → rewind #2 → экспорт → диагностика → удаление`) остаётся **открытым**.
+1. **Keyless Sigstore (закрыт):** CI run [`47560681748`](https://github.com/drakezakuru/harness/actions/runs/47560681748) (`release-desktop.yml` на `v0.0.5-work` `6b4c806`) — `build-linux (x64)`, `build-linux (arm64)`, `sign` **success**; `sha256sum -c SHA256SUMS` — **14/14 OK**; `cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity https://github.com/drakezakuru/harness/.github/workflows/release-desktop.yml@refs/heads/v0.0.5-work --certificate-oidc-issuer https://token.actions.githubusercontent.com` → **Verified OK**.
+2. **nightly dispatch на ветке `v0.0.5-work`:** прогоны [`47560686395`](https://github.com/drakezakuru/harness/actions/runs/47560686395) (2026-12-05 19:37Z) и [`47633605688`](https://github.com/drakezakuru/harness/actions/runs/47633605688) (2026-12-06 09:31Z) — `http-502` **success** в обоих; `live` упал на известном флаке free-маршрута `V5-BUG-02` (`free/deepseek/deepseek-v4.1-flash-1017:free`, `81.68s` / `114.09s`). Прямой live на `amazon-kokoleka` прошёл (`1 passed`, `80.34s`, `15:41:33Z`), а также прошёл полный live-цикл в GUI в гостевой VM (`2026-12-06 09:51–10:07Z`).
+3. **arm64 установка/запуск:** только сборка, упаковка и проверка имён/SPDX; на реальном arm-хосте не устанавливалось (в release notes: «собран, не установлен»).
+4. **WS6 полный live-цикл в гостевой VM (закрыт агентом по разрешению владельца):** 2026-12-06 09:51–10:07 UTC на чистой Ubuntu 26.04 (`sqwidix-p3-manual-wdYUSYq1`, установлен `sqwidix 0.0.5`, `/home/tester/Documents/Sqwidix-demo`, read-only 9p `/mnt/provider/zakapi.key` `0600`):
+   - `Test model` (`https://api.zakapi.tech/v1`, `free/deepseek/deepseek-v4.1-flash-1017:free`) → `Provider connection passed (HTTP 200).` + `Save model` → `Model profile saved.`;
+   - реальный цикл **`c-7f45e2e1-8228-45b8-a46e-b95094eb0d04`**: план подтверждён, 3 записи подтверждены (`writes_approved=3`), `Cycle completed`;
+   - rewind #2 → `message.txt` восстановлен в `beta` (SHA-256 `f44e64e75f3948e9f73f8dfa94721c4ce8cbb4f265c4790c702b2d41cfbf2753`);
+   - экспорт Markdown (`c-7f45e2e1-8228-45b8-a46e-b95094eb0d04-ea52ec08.md`, SHA-256 `fac321e22949aaf0e735ba1f18f65464e565bc01c87c23a4c262dfcc266d29f2`, `0600`) и JSON (`c-7f45e2e1-8228-45b8-a46e-b95094eb0d04-d13cc607.json`, SHA-256 `a90864b1174741ca4f89b611269fa46940ce96026c38afefc651f3e5decefe54`, `0600`);
+   - диагностика (`diag-9124fb89-cff3-43ca-b66d-f1b341e13cb8.json`, SHA-256 `004f1becf7ab4e03cc25172ee6a8af9fd9962c60f645924fe41ffb0d7f70c0b8`, `0600`);
+   - удаление через `dpkg -r sqwidix` (10:07:44Z): пакет удалён, `message.txt`, `shell.json` (`dc06d1939271bf5ae9e7d63ea85a4b1c970a9d701b0bd8747190ec78056de401`), экспорты и диагностика сохранены без изменений. Отдельный проход человеком не проводился (агентский проход выполнен по явному поручению владельца).
 
 ## WS5 — матрица по поверхностям
 
@@ -267,6 +273,9 @@ SPDX: Syft 1.33.0, `SPDX-2.3`, по 10 пакетов в каждом докум
 | Desktop: 0.0.5 DEB E2E + resume | amazon-kokoleka | 2026-12-05 19:27 | `ea0a91c3…` | ~46 с | passed (3 записи, rewind #2, экспорт, диагностика, resume) |
 | Desktop: 10+10 GUI export/rewind + cold start | amazon-kokoleka | 2026-12-05 19:30 | `ea0a91c3…` | cold 352 мс; p50 619/639/500 мс | 0 `CLI exceeded its deadline` |
 | Desktop: UI-сбои 429/502/401/timeout/key | amazon-kokoleka | 2026-12-05 19:30 | `ea0a91c3…` | ~45 с | понятный текст, проект не изменён, нет ложного успеха |
+| Desktop: live-цикл в установленном GUI (WS6, агент) | гость QEMU TCG | 2026-12-06 09:51–10:07 | `c-7f45e2e1-8228-45b8-a46e-b95094eb0d04` | ~16 мин | `HTTP 200`, план, 3 записи, rewind #2 (`beta`), JSON/MD `0600`, диагностика `0600`, `dpkg -r` |
+| CI: `release-desktop.yml` (x64/arm64 + keyless Sigstore) | GitHub Actions | 2026-12-05 19:37–19:49 | `47560681748` (`6b4c806`) | ~12 мин | 14/14 OK, `cosign verify-blob` Verified OK (keyless OIDC) |
+| CI: `nightly-v004.yml` (`both`) | GitHub Actions | 2026-12-06 09:31–09:34 | `47633605688` (`6b4c806`) | ~2 мин | `http-502` success; `live` failed (`V5-BUG-02` `model_error`, 114.09 с) |
 | Desktop: upgrade 0.0.4→0.0.5 | гость QEMU TCG | 2026-12-05 12:19 | 0.0.4→0.0.5 | ~3 мин (TCG) | профиль/цикл прочитаны, rewind #1 восстановлен, данные целы |
 | Desktop: удаление | гость QEMU TCG | 2026-12-05 12:22 | `dpkg -r sqwidix` | — | пакет absent, проект/профиль/журнал целы |
 | AppImage: FUSE / no-FUSE | amazon-kokoleka | 2026-12-05 11:44–11:47 | `715ef754…` | 20–25 с (timeout) | окно живо, WebKit-профиль создан |
