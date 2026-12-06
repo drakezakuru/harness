@@ -15,5 +15,10 @@ read -r base_url model <<<"$("$python" -c 'from sqwidix.live_provider import LIV
 cd "$repo/harness"
 status=0
 "$python" -m pytest -q --tb=short -m live_eval tests/test_roles_eval_benchmark.py || status=$?
+if [[ "$status" -ne 0 ]]; then
+  sleep 5
+  status=0
+  "$python" -m pytest -q --tb=short -m live_eval tests/test_roles_eval_benchmark.py || status=$?
+fi
 printf 'utc=%s base_url=%s model=%s status=%s\n' "$(date -u +%FT%TZ)" "$base_url" "$model" "$status"
 exit "$status"

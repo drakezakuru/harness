@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LIVE_CONSUMERS = (
     ROOT / "scripts/run-live-acceptance.sh",
     ROOT / "harness/tests/test_roles_eval_benchmark.py",
-    ROOT / ".github/workflows/nightly-v004.yml",
+    ROOT / ".github/workflows/nightly.yml",
 )
 
 

@@ -4,7 +4,7 @@
       "env:HARNESS_CLI": 1,
       "env:HARNESS_E2E_ELECTRON": 1
     },
-    ".github/workflows/nightly-v004.yml": {
+    ".github/workflows/nightly.yml": {
       "env:HARNESS_API_KEY": 1
     },
     ".github/workflows/release-desktop.yml": {
