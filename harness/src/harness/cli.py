@@ -209,6 +209,8 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="off — без интервью; careful — глубокий опрос и одобрение feature-идей перед задачей; ultra — то же без вопросов")
     run_p.add_argument("--auto-mode", action="store_true",
                        help="универсальный автономный режим: сам определяет нужен ли intake и сохраняет контракт задачи")
+    run_p.add_argument("--wait-window", type=float, default=0.0, metavar="SECONDS",
+                       help="окно ожидания (сек) при временном сбое обеих моделей (primary + fallback)")
     _add_ssh(run_p)
 
     # 2. harness chat
@@ -512,9 +514,9 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _local_model(cfg: Config) -> HttpModel | FallbackModel:
+def _local_model(cfg: Config, *, wait_window_s: float = 0.0, retry_delay_s: float = 1.0) -> HttpModel | FallbackModel:
     if cfg.fallback_model is not None:
-        return FallbackModel(cfg.model, cfg.fallback_model)
+        return FallbackModel(cfg.model, cfg.fallback_model, wait_window_s=wait_window_s, retry_delay_s=retry_delay_s)
     return HttpModel(cfg.model)
 
 
@@ -733,6 +735,8 @@ def _cmd_run(env: _Env) -> int:
         selected_mode = explicit_mode
     elif intake_mode in APPROVAL_MODES:
         selected_mode = intake_mode
+    elif getattr(args, "auto_mode", False):
+        selected_mode = "careful"
     else:
         msg = "ошибка: для локального запуска обязателен --mode careful|ultra"
         if not json_mode:
@@ -746,6 +750,9 @@ def _cmd_run(env: _Env) -> int:
     except ConfigError as exc:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
     deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto)
+    wait_window_s = max(0.0, float(getattr(args, "wait_window", 0.0) or 0.0))
+    if wait_window_s > 0 and cfg.fallback_model is not None and isinstance(deps.model, FallbackModel):
+        deps = dataclasses.replace(deps, model=_local_model(cfg, wait_window_s=wait_window_s))
     if deps.mcp_call is not None and deps.confirm is None and not unsafe_auto:
         def confirm(action: str, reason: str) -> bool:
             if not getattr(env.stdin, "isatty", lambda: False)():
@@ -794,21 +801,34 @@ def _cmd_run(env: _Env) -> int:
         complete, questions = assess_prompt_completeness(prompt, project=str(cfg.workspace.root))
         answers: dict[str, str] = {}
         if not complete:
-            env.out("Уточните перед стартом:\n" + "\n".join(f"- {q.text}" for q in questions))
+            ask_msg = "Уточните перед стартом:\n" + "\n".join(f"- {q.text}" for q in questions)
+            if json_mode:
+                env.err(ask_msg)
+            else:
+                env.out(ask_msg)
             for q in questions:
                 line = env.stdin.readline().strip() if env.stdin is not None else ""
                 answers[q.id] = line or q.default
+        acceptance = answers.get("acceptance") or "выполнить задачу и подтвердить проверками"
+        constraints = answers.get("constraints") or "без лишних зависимостей, секретов и обхода проверок"
         contract = {
             "project": answers.get("project") or str(cfg.workspace.root),
             "prompt": prompt,
-            "acceptance": answers.get("acceptance") or "выполнить задачу и подтвердить проверками",
+            "acceptance": acceptance,
+            "dod": acceptance,
+            "constraints": constraints,
             "questions_asked": len(questions),
         }
         session_dir.mkdir(parents=True, exist_ok=True)
         (session_dir / "task_contract.json").write_text(
             json.dumps(contract, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
-        prompt = f"{prompt}\n\n[Проект: {contract['project']}]\n[Критерии приёмки: {contract['acceptance']}]"
+        prompt = (
+            f"{prompt}\n\n[Проект: {contract['project']}]\n"
+            f"[Критерии приёмки: {contract['acceptance']}]\n"
+            f"[Ограничения: {contract['constraints']}]\n"
+            "[Порядок: план -> делегирование при необходимости -> проверка]"
+        )
     prior_stop = deps.should_stop
     deps = dataclasses.replace(deps, stop_after_model=True, should_stop=lambda: (
         read_cancel_marker(session_dir) is not None or (prior_stop is not None and prior_stop())

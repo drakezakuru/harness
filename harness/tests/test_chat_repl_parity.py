@@ -67,8 +67,11 @@ def test_worker_progress_indicator_non_blocking() -> None:
     updates: list[str] = []
     ind = WorkerProgressIndicator(updates.append, interval_s=0.02)
     ind.start("тестирование")
+    time.sleep(0.07)
     ind.update(3, "сборка")
-    time.sleep(0.06)
+    time.sleep(0.07)
     ind.stop()
     assert updates
     assert any("шаг 3: сборка" in u for u in updates)
+    # Deduplicated: at most 2 emissions (initial state + updated state), no per-tick spam
+    assert len(updates) <= 2

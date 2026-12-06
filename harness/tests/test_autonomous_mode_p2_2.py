@@ -35,4 +35,18 @@ def test_auto_mode_incomplete_prompt_asks_one_consolidated_set(tmp_path: Path, c
     out = capsys.readouterr().out
     assert "Уточните перед стартом:" in out
     contracts = list(ws.rglob("task_contract.json"))
-    assert any(json.loads(c.read_text(encoding="utf-8"))["acceptance"] == "прогнать vitest и build" for c in contracts)
+    data = [json.loads(c.read_text(encoding="utf-8")) for c in contracts]
+    assert any(d["acceptance"] == "прогнать vitest и build" and d["dod"] == "прогнать vitest и build" and d["constraints"] for d in data)
+
+
+def test_auto_mode_defaults_mode_and_keeps_json_stdout_clean(tmp_path: Path, capsys):
+    ws = tmp_path / "json-proj"
+    ws.mkdir()
+    deps, _ = make_deps(FakeModel([act("finish", summary="done json")]), FakeBridge())
+    stdin = io.StringIO("проверить pytest\n")
+    rc = cli_main(["run", "--offline", "--auto-mode", "--json", "--workdir", str(ws), "почини"], deps=deps, stdin=stdin)
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "Уточните перед стартом:" in captured.err
+    events = [json.loads(line) for line in captured.out.splitlines() if line.strip()]
+    assert any(e.get("type") == "thread.started" for e in events)

@@ -64,3 +64,66 @@ def test_wait_window_stops_on_auth_error_cancel_and_strict_budget(monkeypatch: p
     monkeypatch.setattr(fm._routes[0][0], "check", lambda: False)
     monkeypatch.setattr(fm._routes[1][0], "check", lambda: False)
     assert fm.wait_until_ready(cancelled=lambda: True) is False
+
+
+def test_cli_wait_window_flag_recovers_when_both_http_routes_recover(tmp_path):
+    import json
+    import subprocess
+    import sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    calls = {"primary": 0, "backup": 0}
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/jev/v1/classify":
+                payload = b'{"results":[{"scores":{"\xd0\xbd\xd0\xb5\xd1\x82":0}}]}'
+            else:
+                route = self.path.split("/")[1]
+                calls[route] += 1
+                if route == "primary" or calls["backup"] < 2:
+                    self.send_error(503)
+                    return
+                content = json.dumps({"action": "finish", "params": {"summary": "recovered in wait window"}})
+                payload = json.dumps({
+                    "choices": [{"message": {"content": content}}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+                }).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(payload)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        work = tmp_path / "work"
+        work.mkdir()
+        cfg = tmp_path / "harness.toml"
+        cfg.write_text(
+            f'[workspace]\nroot = "{work}"\n[session]\ndir = "{tmp_path / "sessions"}"\n'
+            f'[model]\nbase_url = "{base}/primary/v1"\nmodel = "primary"\n'
+            f'[model.fallback]\nbase_url = "{base}/backup/v1"\nmodel = "backup"\n'
+            f'[jev]\nurl = "{base}/jev"\n',
+            encoding="utf-8",
+        )
+        t = Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "harness.cli", "run", "--offline", "--mode", "ultra",
+                 "--wait-window", "4.0", "--json", "--config", str(cfg), "test recovery"],
+                capture_output=True, text=True, timeout=15,
+            )
+            assert proc.returncode == 0, (proc.stdout, proc.stderr)
+            assert calls["backup"] >= 2
+        finally:
+            server.shutdown()
+            t.join()

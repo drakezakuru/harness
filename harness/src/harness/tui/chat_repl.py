@@ -129,10 +129,12 @@ class WorkerProgressIndicator:
         self._step = 0
         self._label = "idle"
         self._tick = 0
+        self._last_emitted: tuple[int, str] | None = None
 
     def start(self, label: str = "выполнение") -> None:
         with self._lock:
             self._label = label
+            self._last_emitted = None
             self._stop.clear()
             if self._thread is not None and self._thread.is_alive():
                 return
@@ -151,10 +153,16 @@ class WorkerProgressIndicator:
 
     def _run(self) -> None:
         while not self._stop.wait(self._interval):
+            emit: str | None = None
             with self._lock:
                 self._tick += 1
-            if self._out is not None:
-                self._out(self.snapshot())
+                state = (self._step, self._label)
+                if state != self._last_emitted and self._out is not None:
+                    self._last_emitted = state
+                    glyph = self._FRAMES[self._tick % len(self._FRAMES)]
+                    emit = f"[{glyph}] шаг {self._step}: {self._label}"
+            if emit is not None:
+                self._out(emit)
 
     def stop(self) -> None:
         self._stop.set()

@@ -501,7 +501,7 @@ class AgentLoop:
         beat = self.s.heartbeat
         if self.is_root and beat is not None and not self._heartbeat_stop.is_set():
             what, goal, step = self._activity
-            beat.maybe_emit(what, f"цель: {goal}", step=step, elapsed_s=self.s.budget.elapsed_s(), repeat=True)
+            beat.maybe_emit(what, f"цель: {goal}", step=step, elapsed_s=self.s.budget.elapsed_s(), repeat=False)
 
     def _start_heartbeat(self) -> None:
         beat = self.s.heartbeat
