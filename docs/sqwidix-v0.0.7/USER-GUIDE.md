@@ -1,4 +1,4 @@
-# Sqwidix 0.0.7 — установка, обновление и первый цикл (черновик)
+# Sqwidix 0.0.7 — установка, обновление и первый цикл
 
 ## Установка
 
@@ -9,19 +9,25 @@
 ```bash
 sha256sum --check SHA256SUMS
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/<owner>/<repo>/.github/workflows/release-desktop.yml@refs/tags/v0.0.7" \
+  --certificate-identity "https://github.com/drakezakuru/harness/.github/workflows/release-desktop.yml@refs/tags/v0.0.7" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 ```
 
 ## Обновление с 0.0.5 / 0.0.6
 
-*(Публичный GitHub Release `v0.0.6` пропускается; актуальный переход для пользователей публичных релизов — `0.0.5 → 0.0.7`, а также поддерживается обновление поверх тестовых сборок `0.0.6`.)*
+*(Публичный GitHub Release `v0.0.6` пропущен; актуальный переход для пользователей публичных релизов — `0.0.5 → 0.0.7`, а также поддерживается обновление поверх внутренних сборок `0.0.6`.)*
 
 1. Закройте Sqwidix.
 2. Установите `.deb` 0.0.7 поверх 0.0.5 или 0.0.6 либо удалите старый пакет и установите новый.
 3. Откройте приложение: проект, профиль модели и выбранный ключ `0600` должны сохраниться.
 4. Откройте прежнюю сессию, выполните rewind и экспорт — данные не должны измениться.
 
+## Что нового в 0.0.7 для CLI и конфигурации
+
+- **Ожидание временных лимитов модели (`--wait-window` и `[model].wait_window_s`):** теперь работает как с `[model.fallback]`, так и в single-model режиме; проверка готовности при старте уважает отмену (`cancelled`), а попытки ожидания транслируются в события прогресса `waiting_model`.
+- **Автономный контракт задачи (`--auto-mode`):** при неполном запросе задаёт уточнения по критериям приёмки, ограничениям (`constraints`) и неявному проекту, сохраняет `task_contract.json` атомарно с правами `0600`, читает piped `stdin`, а при пустом non-TTY `stdin`/EOF выставляет `"defaults_used": true` и предупреждает в `stderr`.
+- **Единый формат 5 состояний прогресса:** `question`, `child_running`, `waiting_model`, `cancelled` (с причиной и `resume`-подсказкой) и `completed` (со ссылками на директорию сессии/артефакты) в CLI (`--json` и текст) и TUI-индикаторе.
+
 ## Настройка модели и цикл
 
-См. инструкции из [USER-GUIDE v0.0.6](../sqwidix-v0.0.6/USER-GUIDE.md) — контракт профиля, `0600`-ключей, `--wait-window`, `--auto-mode`, rewind и экспорта сохраняется.
+Базовые инструкции профиля, `0600`-ключей, `--wait-window`, `--auto-mode`, rewind и экспорта см. в [USER-GUIDE v0.0.6](../sqwidix-v0.0.6/USER-GUIDE.md).
