@@ -717,8 +717,8 @@ class AgentLoop:
                     rem = self.limits.seconds - b.elapsed_s()
                     if rem <= 0:
                         raise ModelDeadline("бюджет времени исчерпан до вызова")
-                if isinstance(model, FallbackModel):
-                    return model.complete_step(
+                if callable(getattr(model, "complete_step", None)):
+                    return model.complete_step(  # type: ignore[attr-defined]
                         msgs, remaining=rem, cancelled=self._stop_requested,
                         require_known_usage=any(value is not None for value in
                                                 (self.limits.tokens, self.limits.hard_usd, self.limits.usd)),

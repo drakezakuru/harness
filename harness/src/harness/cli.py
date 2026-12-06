@@ -514,10 +514,19 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _local_model(cfg: Config, *, wait_window_s: float = 0.0, retry_delay_s: float = 1.0) -> HttpModel | FallbackModel:
+def _local_model(
+    cfg: Config,
+    *,
+    wait_window_s: float = 0.0,
+    retry_delay_s: float = 1.0,
+    on_wait: Callable[[int, float, str], None] | None = None,
+) -> HttpModel | FallbackModel:
     if cfg.fallback_model is not None:
-        return FallbackModel(cfg.model, cfg.fallback_model, wait_window_s=wait_window_s, retry_delay_s=retry_delay_s)
-    return HttpModel(cfg.model)
+        return FallbackModel(
+            cfg.model, cfg.fallback_model,
+            wait_window_s=wait_window_s, retry_delay_s=retry_delay_s, on_wait=on_wait,
+        )
+    return HttpModel(cfg.model, wait_window_s=wait_window_s, retry_delay_s=retry_delay_s, on_wait=on_wait)
 
 
 def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None,
@@ -749,8 +758,25 @@ def _cmd_run(env: _Env) -> int:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
     deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto)
     wait_window_s = max(0.0, float(getattr(args, "wait_window", 0.0) or 0.0))
-    if wait_window_s > 0 and cfg.fallback_model is not None and isinstance(deps.model, FallbackModel):
-        deps = dataclasses.replace(deps, model=_local_model(cfg, wait_window_s=wait_window_s))
+    if wait_window_s <= 0.0:
+        wait_window_s = max(0.0, float(getattr(cfg, "model_wait_window_s", 0.0) or 0.0))
+    wait_seq = 0
+    orig_obs = deps.observer
+
+    def _on_model_wait(attempt: int, delay_s: float, reason: str) -> None:
+        nonlocal wait_seq
+        wait_seq += 1
+        msg = f"ожидание модели ({reason}, попытка {attempt}, пауза {delay_s:.1f}с)"
+        if json_mode:
+            sink.event({"type": "progress", "phase": "waiting_model", "attempt": attempt,
+                        "delay_s": round(delay_s, 3), "reason": reason, "detail": msg})
+        else:
+            env.err(msg)
+        if orig_obs is not None:
+            orig_obs(wait_seq, "waiting_model", msg)
+
+    if wait_window_s > 0 and isinstance(deps.model, (HttpModel, FallbackModel)):
+        deps = dataclasses.replace(deps, model=_local_model(cfg, wait_window_s=wait_window_s, on_wait=_on_model_wait))
     if deps.mcp_call is not None and deps.confirm is None and not unsafe_auto:
         def confirm(action: str, reason: str) -> bool:
             if not getattr(env.stdin, "isatty", lambda: False)():
@@ -780,8 +806,16 @@ def _cmd_run(env: _Env) -> int:
             return _project_error(env, "invalid_session", f"недопустимое имя сессии: {sid!r}")
         if read_cancel_marker(session_dir) is not None:
             return _project_error(env, "session_cancelled", f"сессия {sid} отменена")
+    prior_stop = deps.should_stop
+    cancel_fn = lambda: read_cancel_marker(session_dir) is not None or (prior_stop is not None and prior_stop())
     wait_ready = getattr(deps.model, "wait_until_ready", None)
-    model_ok = wait_ready() if callable(wait_ready) else deps.model.check()
+    if callable(wait_ready):
+        try:
+            model_ok = wait_ready(cancelled=cancel_fn)
+        except TypeError:
+            model_ok = wait_ready()
+    else:
+        model_ok = deps.model.check()
     if not model_ok:
         env.err("модель недоступна: задача не начата")
         if json_mode:
@@ -827,10 +861,7 @@ def _cmd_run(env: _Env) -> int:
             f"[Ограничения: {contract['constraints']}]\n"
             "[Порядок: план -> делегирование при необходимости -> проверка]"
         )
-    prior_stop = deps.should_stop
-    deps = dataclasses.replace(deps, stop_after_model=True, should_stop=lambda: (
-        read_cancel_marker(session_dir) is not None or (prior_stop is not None and prior_stop())
-    ))
+    deps = dataclasses.replace(deps, stop_after_model=True, should_stop=cancel_fn)
     if json_mode:
         sink.event({"type": "thread.started", "thread_id": sid})
         sink.event({"type": "turn.started"})

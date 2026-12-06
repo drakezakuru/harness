@@ -54,13 +54,36 @@ def cost_usd(cfg: ModelConfig, reply: ModelReply) -> float:
 
 
 class HttpModel:
-    """OpenAI-compatible HTTP transport."""
+    """OpenAI-compatible HTTP transport, with optional bounded wait window."""
 
-    def __init__(self, cfg: ModelConfig) -> None:
+    def __init__(
+        self,
+        cfg: ModelConfig,
+        *,
+        wait_window_s: float = 0.0,
+        retry_delay_s: float = 1.0,
+        sleep: Callable[[float], None] | None = None,
+        clock: Callable[[], float] | None = None,
+        on_wait: Callable[[int, float, str], None] | None = None,
+    ) -> None:
         self._cfg = cfg
         self._key = ""
         if cfg.key_file:
             self._key = read_secret_file(cfg.key_file, required_key="HARNESS_API_KEY")["HARNESS_API_KEY"]
+        self._wait_window_s = max(0.0, float(wait_window_s))
+        self._retry_delay_s = max(0.0, float(retry_delay_s))
+        self._sleep_fn = sleep
+        self._clock_fn = clock
+        self._on_wait = on_wait
+
+    def _now(self) -> float:
+        return self._clock_fn() if self._clock_fn is not None else time.monotonic()
+
+    def _pause(self, dt: float) -> None:
+        if self._sleep_fn is not None:
+            self._sleep_fn(dt)
+        else:
+            time.sleep(dt)
 
     @staticmethod
     def _open(req: urllib.request.Request, timeout: float):
@@ -130,6 +153,69 @@ class HttpModel:
         except (urllib.error.URLError, OSError):
             return False
 
+    def wait_until_ready(
+        self,
+        *,
+        wait_window_s: float | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Wait up to wait_window_s for the endpoint to become reachable."""
+        window = self._wait_window_s if wait_window_s is None else max(0.0, float(wait_window_s))
+        end_at = self._now() + window
+        attempt = 0
+        while True:
+            if cancelled is not None and cancelled():
+                return False
+            if self.check():
+                return True
+            now = self._now()
+            if now >= end_at:
+                return False
+            attempt += 1
+            delay = min(self._retry_delay_s, end_at - now)
+            if self._on_wait is not None:
+                self._on_wait(attempt, delay, "startup_wait")
+            self._pause(delay)
+
+    def complete_step(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        remaining: float | None,
+        require_known_usage: bool,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> ModelReply:
+        deadline = None if remaining is None else self._now() + remaining
+        wait_end = self._now() + self._wait_window_s
+        if deadline is not None:
+            wait_end = min(wait_end, deadline)
+        attempt = 0
+
+        def request() -> ModelReply:
+            if deadline is None:
+                return self.complete(messages)
+            left = deadline - self._now()
+            if left <= 0:
+                raise ModelDeadline("нет времени на запрос к модели")
+            return self.complete_with_timeout(messages, left)
+
+        while True:
+            try:
+                reply = request()
+                break
+            except ModelUnavailable as exc:
+                if (exc.usage_uncertain and require_known_usage) or (cancelled is not None and cancelled()):
+                    raise
+                now = self._now()
+                if now >= wait_end:
+                    raise
+                attempt += 1
+                delay = min(self._retry_delay_s, wait_end - now)
+                if self._on_wait is not None:
+                    self._on_wait(attempt, delay, "model_unavailable")
+                self._pause(delay)
+        return replace(reply, model_cost_usd=cost_usd(self._cfg, reply))
+
 
 class FallbackModel:
     """One retry on an explicitly configured second local CLI route, plus bounded wait window."""
@@ -143,6 +229,7 @@ class FallbackModel:
         retry_delay_s: float = 1.0,
         sleep: Callable[[float], None] | None = None,
         clock: Callable[[], float] | None = None,
+        on_wait: Callable[[int, float, str], None] | None = None,
     ) -> None:
         self._routes = ((HttpModel(primary), primary), (HttpModel(fallback), fallback))
         self._active = 0
@@ -150,6 +237,7 @@ class FallbackModel:
         self._retry_delay_s = max(0.0, float(retry_delay_s))
         self._sleep_fn = sleep
         self._clock_fn = clock
+        self._on_wait = on_wait
 
     def _now(self) -> float:
         return self._clock_fn() if self._clock_fn is not None else time.monotonic()
@@ -172,6 +260,7 @@ class FallbackModel:
         """Wait up to wait_window_s for either route to become reachable."""
         window = self._wait_window_s if wait_window_s is None else max(0.0, float(wait_window_s))
         end_at = self._now() + window
+        attempt = 0
         while True:
             if cancelled is not None and cancelled():
                 return False
@@ -180,7 +269,11 @@ class FallbackModel:
             now = self._now()
             if now >= end_at:
                 return False
-            self._pause(min(self._retry_delay_s, end_at - now))
+            attempt += 1
+            delay = min(self._retry_delay_s, end_at - now)
+            if self._on_wait is not None:
+                self._on_wait(attempt, delay, "startup_wait")
+            self._pause(delay)
 
     def complete(self, messages: list[dict[str, str]]) -> ModelReply:
         return self.complete_step(messages, remaining=None, require_known_usage=False)
@@ -191,6 +284,7 @@ class FallbackModel:
         wait_end = self._now() + self._wait_window_s
         if deadline is not None:
             wait_end = min(wait_end, deadline)
+        attempt = 0
 
         def request(model: HttpModel) -> ModelReply:
             if deadline is None:
@@ -222,7 +316,11 @@ class FallbackModel:
                     now = self._now()
                     if now >= wait_end:
                         raise
-                    self._pause(min(self._retry_delay_s, wait_end - now))
+                    attempt += 1
+                    delay = min(self._retry_delay_s, wait_end - now)
+                    if self._on_wait is not None:
+                        self._on_wait(attempt, delay, "model_unavailable")
+                    self._pause(delay)
         return replace(reply, usage_known=reply.usage_known and not usage_uncertain,
                        model_cost_usd=cost_usd(self._routes[active][1], reply), used_fallback=active == 1)
 
