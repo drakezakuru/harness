@@ -51,6 +51,7 @@ from typing import Any
 
 from harness import plan_ingest
 from harness._env import getenv
+from .observability import ProgressPhase, format_progress, render_progress_line
 from harness.check_catalog import CHECK_PRESETS
 from harness.client_session import (
     EXIT_AUTH,
@@ -766,14 +767,23 @@ def _cmd_run(env: _Env) -> int:
     def _on_model_wait(attempt: int, delay_s: float, reason: str) -> None:
         nonlocal wait_seq
         wait_seq += 1
-        msg = f"ожидание модели ({reason}, попытка {attempt}, пауза {delay_s:.1f}с)"
+        label = f"попытка {attempt}, пауза {delay_s:.1f}с"
+        detail = f"ожидание модели ({reason}, {label})"
+        payload = format_progress(
+            ProgressPhase.WAITING_MODEL,
+            label=label,
+            detail=detail,
+            reason=reason,
+        )
+        payload["attempt"] = attempt
+        payload["delay_s"] = round(delay_s, 3)
+        line = render_progress_line(payload)
         if json_mode:
-            sink.event({"type": "progress", "phase": "waiting_model", "attempt": attempt,
-                        "delay_s": round(delay_s, 3), "reason": reason, "detail": msg})
+            sink.event(payload)
         else:
-            env.err(msg)
+            env.err(line)
         if orig_obs is not None:
-            orig_obs(wait_seq, "waiting_model", msg)
+            orig_obs(wait_seq, "waiting_model", line)
 
     if wait_window_s > 0 and isinstance(deps.model, (HttpModel, FallbackModel)):
         deps = dataclasses.replace(deps, model=_local_model(cfg, wait_window_s=wait_window_s, on_wait=_on_model_wait))
@@ -795,6 +805,10 @@ def _cmd_run(env: _Env) -> int:
         def observe(seq: int, kind: str, text: str) -> None:
             for obj in map_event({"kind": kind, "summary": text, "cursor": seq, "task_id": None, "run_id": None}, ""):
                 sink.event(obj)
+            if kind in ("child_running", "child_started", "child_step") or (
+                kind == "step_done" and ("spawn" in text or "delegate" in text)
+            ):
+                sink.event(format_progress(ProgressPhase.CHILD_RUNNING, step=seq, label=text))
             if base_obs is not None:
                 base_obs(seq, kind, text)
 
@@ -839,8 +853,15 @@ def _cmd_run(env: _Env) -> int:
         defaults_used = False
         is_tty = bool(getattr(env.stdin, "isatty", lambda: False)()) if env.stdin is not None else False
         if not complete:
-            ask_msg = "Уточните перед стартом:\n" + "\n".join(f"- {q.text}" for q in questions)
+            question_payload = format_progress(
+                ProgressPhase.QUESTION,
+                label="Уточните перед стартом:",
+                detail="; ".join(q.text for q in questions),
+                next_action="ответ через stdin",
+            )
+            ask_msg = f"{render_progress_line(question_payload)}\n" + "\n".join(f"- {q.text}" for q in questions)
             if json_mode:
+                sink.event(question_payload)
                 env.err(ask_msg)
             else:
                 env.out(ask_msg)
@@ -901,15 +922,45 @@ def _cmd_run(env: _Env) -> int:
             _emit({"type": "turn.failed", "error": {"message": str(exc)}, "exit_code": EXIT_USAGE}, env.stdout)
         return EXIT_USAGE
     except KeyboardInterrupt:
-        env.err(f"прервано; локальная сессия {sid} сохранена (harness run --resume {sid})")
+        cancel_payload = format_progress(
+            ProgressPhase.CANCELLED,
+            label="выполнение прервано пользователем",
+            reason="interrupted",
+            session_id=sid,
+            next_action=f"sqwidix run --resume {sid}",
+        )
+        env.err(render_progress_line(cancel_payload))
         if json_mode:
+            sink.event(cancel_payload)
             _emit({"type": "turn.failed", "error": {"message": "interrupted"}, "exit_code": EXIT_INTERRUPTED}, env.stdout)
         return EXIT_INTERRUPTED
     usage = {"input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0,
              "reasoning_output_tokens": 0, "usage_known": False, "usd": round(report.usd, 6), "steps": report.steps}
     if args.output_last_message:
         write_last_message(args.output_last_message, report.summary, sink)
+    terminal_links: dict[str, str] = {"session_dir": str(session_dir)}
+    if args.output_last_message:
+        terminal_links["output"] = str(args.output_last_message)
+    if (session_dir / "task_contract.json").exists():
+        terminal_links["contract"] = str(session_dir / "task_contract.json")
+    report_md = session_dir / "report.md"
+    report_path_str = (
+        str(report_md) if report_md.exists()
+        else (str(args.output_last_message) if args.output_last_message else "")
+    )
+    is_cancelled = report.aborted or report.stop_reason in ("stopped", "cancelled", "user_cancel", "interrupted")
+    terminal_payload = format_progress(
+        ProgressPhase.CANCELLED if is_cancelled else ProgressPhase.COMPLETED,
+        step=report.steps,
+        label=report.summary,
+        reason=report.stop_reason if is_cancelled else "",
+        session_id=report.session,
+        report_path=report_path_str,
+        links=terminal_links,
+        next_action=f"sqwidix run --offline --resume {report.session}" if (report.partial or report.exit_code != 0) else "",
+    )
     if json_mode:
+        sink.event(terminal_payload)
         resumable = bool(report.partial or report.exit_code != 0)
         item_payload: dict[str, Any] = {
             "id": "final", "type": "agent_message", "text": report.summary,
@@ -931,7 +982,8 @@ def _cmd_run(env: _Env) -> int:
         if (report.partial or report.exit_code != 0) else ""
     )
     env.out(
-        f"\nитог: {report.summary}\nпричина={report.stop_reason}  exit={report.exit_code}  "
+        f"\n{render_progress_line(terminal_payload)}\n"
+        f"итог: {report.summary}\nпричина={report.stop_reason}  exit={report.exit_code}  "
         f"сессия: {report.session}  шагов: {report.steps}  потрачено: {report.usd:.4f} USD"
         f"{'  [partial]' if report.partial else ''}{resume_hint}"
     )

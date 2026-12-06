@@ -20,6 +20,8 @@ from harness.intake import INTAKE_MODES, IntakeError, IntakeSkill, conduct, is_a
 from harness.owner_client import OwnerClientError
 from harness.loop import Deps, Report, resume_task, run_task
 from harness.observability import agent_events, agent_summaries
+
+from ..observability import ProgressPhase, render_progress_line
 from harness.project_intake import ProjectIntake
 from harness.safety import redact
 from harness.session import SESSION_ID, SessionError, new_session_id
@@ -128,12 +130,20 @@ class WorkerProgressIndicator:
         self._thread: threading.Thread | None = None
         self._step = 0
         self._label = "idle"
+        self._phase: ProgressPhase | None = None
+        self._detail = ""
+        self._reason = ""
+        self._next_action = ""
+        self._session_id = ""
+        self._report_path = ""
         self._tick = 0
-        self._last_emitted: tuple[int, str] | None = None
+        self._last_emitted: tuple[Any, ...] | None = None
 
-    def start(self, label: str = "выполнение") -> None:
+    def start(self, label: str = "выполнение", *, phase: ProgressPhase | str | None = None) -> None:
+        resolved = (phase if isinstance(phase, ProgressPhase) else ProgressPhase(str(phase))) if phase is not None else None
         with self._lock:
             self._label = label
+            self._phase = resolved
             self._last_emitted = None
             self._stop.clear()
             if self._thread is not None and self._thread.is_alive():
@@ -141,26 +151,68 @@ class WorkerProgressIndicator:
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
 
-    def update(self, step: int, label: str) -> None:
+    def update(
+        self,
+        step: int,
+        label: str,
+        *,
+        phase: ProgressPhase | str | None = None,
+        detail: str = "",
+        reason: str = "",
+        next_action: str = "",
+        session_id: str = "",
+        report_path: str = "",
+    ) -> None:
+        resolved = (phase if isinstance(phase, ProgressPhase) else ProgressPhase(str(phase))) if phase is not None else None
         with self._lock:
             self._step = step
             self._label = label
+            self._phase = resolved
+            self._detail = detail
+            self._reason = reason
+            self._next_action = next_action
+            self._session_id = session_id
+            self._report_path = report_path
+
+    def _format_locked(self, glyph: str) -> str:
+        if self._phase is None:
+            return f"[{glyph}] шаг {self._step}: {self._label}"
+        line = render_progress_line(
+            self._phase,
+            step=self._step,
+            label=self._label,
+            detail=self._detail,
+            reason=self._reason,
+            next_action=self._next_action,
+            session_id=self._session_id,
+            report_path=self._report_path,
+        )
+        return f"[{glyph}] {line}"
 
     def snapshot(self) -> str:
         with self._lock:
             glyph = self._FRAMES[self._tick % len(self._FRAMES)]
-            return f"[{glyph}] шаг {self._step}: {self._label}"
+            return self._format_locked(glyph)
 
     def _run(self) -> None:
         while not self._stop.wait(self._interval):
             emit: str | None = None
             with self._lock:
                 self._tick += 1
-                state = (self._step, self._label)
+                state = (
+                    self._step,
+                    self._phase,
+                    self._label,
+                    self._detail,
+                    self._reason,
+                    self._next_action,
+                    self._session_id,
+                    self._report_path,
+                )
                 if state != self._last_emitted and self._out is not None:
                     self._last_emitted = state
                     glyph = self._FRAMES[self._tick % len(self._FRAMES)]
-                    emit = f"[{glyph}] шаг {self._step}: {self._label}"
+                    emit = self._format_locked(glyph)
             if emit is not None:
                 self._out(emit)
 
@@ -673,7 +725,15 @@ class ServerChat:
     def _finish_notice(self, task_id: str, res: FollowResult) -> None:
         try:
             summary = self.client.task_result(task_id) or {}
-            self.say(f"задача завершена ({res.logical}): {summary.get('summary', '')}")
+            phase = ProgressPhase.CANCELLED if str(res.logical) in ("cancelled", "canceled") else ProgressPhase.COMPLETED
+            line = render_progress_line(
+                phase,
+                label=f"задача завершена ({res.logical}): {summary.get('summary', '')}",
+                reason=str(summary.get("stop_reason") or res.logical) if phase is ProgressPhase.CANCELLED else "",
+                session_id=task_id,
+                links={"command": "/diff"} if res.run_ids else None,
+            )
+            self.say(line)
             state = self.store.load(task_id)
             rc, info = fetch_run_outputs(self.cfg, self.client, res.run_ids, key_resolver=self.key_resolver,
                                          known_hosts_lines=self.known_hosts_lines, runner=self.runner,
@@ -693,8 +753,13 @@ class ServerChat:
         if self.question is None or self.question.get("question_id") != q.get("question_id"):
             self.question = q
             choices = "; ".join(f"{i}) {c.get('label')}" for i, c in enumerate(q.get("choices") or [], 1))
-            self.say(f"вопрос агента [{self.mode}]: {q.get('question')}" + (f"\n  варианты: {choices}" if choices else "")
-                     + "\n  ответ: /answer <номер|текст>")
+            header = render_progress_line(
+                ProgressPhase.QUESTION,
+                label=f"вопрос агента [{self.mode}]: {q.get('question')}",
+                session_id=task_id,
+                next_action="/answer <номер|текст>",
+            )
+            self.say(header + (f"\n  варианты: {choices}" if choices else "") + "\n  ответ: /answer <номер|текст>")
 
     # -- commands ---------------------------------------------------------------------------------------------------
     def new_turn(self, text: str, *, force_project: bool = False) -> None:

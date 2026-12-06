@@ -75,3 +75,27 @@ def test_worker_progress_indicator_non_blocking() -> None:
     assert any("шаг 3: сборка" in u for u in updates)
     # Deduplicated: at most 2 emissions (initial state + updated state), no per-tick spam
     assert len(updates) <= 2
+
+
+def test_worker_progress_indicator_unified_phases() -> None:
+    from sqwidix.observability import ProgressPhase
+
+    updates: list[str] = []
+    ind = WorkerProgressIndicator(updates.append, interval_s=0.02)
+    ind.start("сборка", phase=ProgressPhase.CHILD_RUNNING)
+    time.sleep(0.06)
+    ind.update(
+        2,
+        "готово",
+        phase=ProgressPhase.COMPLETED,
+        session_id="s-1",
+        report_path="/tmp/report.md",
+    )
+    time.sleep(0.06)
+    ind.update(2, "остановлено", phase=ProgressPhase.CANCELLED, reason="user_cancel")
+    time.sleep(0.06)
+    ind.stop()
+
+    assert any("[дочерний агент]" in u and "сборка" in u for u in updates)
+    assert any("[завершено]" in u and "отчёт: /tmp/report.md" in u for u in updates)
+    assert any("[отменено]" in u and "причина: user_cancel" in u for u in updates)
