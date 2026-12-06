@@ -63,6 +63,12 @@ class ChildOutcome:
     result_id: str | None = None
     attempt_no: int | None = None
     status: str | None = None
+    tokens_in: int = 0
+    tokens_out: int = 0
+    unknown_usage: bool = False
+    usd: float | None = None
+    elapsed_s: float = 0.0
+    model_profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -269,7 +275,13 @@ class ServerChildren:
                 if reporter is not None and o.outcome not in QUIET_OUTCOMES:
                     bad.append((info["role"], o))
                 tag = {"completed": "", "partial": " [partial]", "cancelled": " [cancelled]"}.get(o.outcome or "", " [failed]")
-                text = f"{label} ({info['role']}){tag}: {o.summary[:SUMMARY_LIMIT]}"
+                profile_note = f" [{o.model_profile}]" if o.model_profile else ""
+                usage_note = (
+                    f" ({o.tokens_in + o.tokens_out} tok)"
+                    if (o.tokens_in or o.tokens_out)
+                    else (" (расход неизвестен)" if o.unknown_usage else "")
+                )
+                text = f"{label} ({info['role']}){profile_note}{tag}{usage_note}: {o.summary[:SUMMARY_LIMIT]}"
                 if o.limitations:
                     text += f" (ограничения: {'; '.join(o.limitations)})"
                 done.append(text)
@@ -278,6 +290,13 @@ class ServerChildren:
             else:
                 if self._budget is not None:
                     self._budget.add_cycle()  # один потреблённый итог детей = цикл review→fix
+                    for o in taken:
+                        if o.tokens_in > 0 or o.tokens_out > 0:
+                            self._budget.add_tokens(o.tokens_in, o.tokens_out)
+                        if o.unknown_usage:
+                            self._budget.note_unknown()
+                        if o.usd is not None and o.usd > 0:
+                            self._budget.add_usd(o.usd)
                 result = "\n".join(done + pending + [f"итог детей: {_aggregate(taken)}"])
         if reporter is not None:
             for role, o in bad:
@@ -285,6 +304,24 @@ class ServerChildren:
                 reporter.report(source, o.outcome or "failed", o.summary, action_for(o.outcome or ""),
                                 agent=self._owner, key=consumption_id(o))
         return result
+
+    def cancel_children(self, child_ids: Sequence[str] | None = None) -> list[str]:
+        """Отменить активных серверных детей (если транспорт поддерживает `cancel`)."""
+        cancel_fn = getattr(self._t, "cancel", None)
+        if not callable(cancel_fn):
+            return []
+        with self._lock:
+            targets = list(child_ids) if child_ids is not None else [
+                self._observed[label]["child_id"] for label in self._queue if label in self._observed
+            ]
+        cancelled: list[str] = []
+        for cid in targets:
+            try:
+                cancel_fn(cid)
+                cancelled.append(cid)
+            except Exception:
+                pass
+        return cancelled
 
     # --- чекпоинт ---
     def state(self) -> dict[str, Any]:
