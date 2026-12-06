@@ -39,12 +39,12 @@ def test_auto_mode_incomplete_prompt_asks_one_consolidated_set(tmp_path: Path, c
     assert any(d["acceptance"] == "прогнать vitest и build" and d["dod"] == "прогнать vitest и build" and d["constraints"] for d in data)
 
 
-def test_auto_mode_defaults_mode_and_keeps_json_stdout_clean(tmp_path: Path, capsys):
+def test_auto_mode_keeps_json_stdout_clean(tmp_path: Path, capsys):
     ws = tmp_path / "json-proj"
     ws.mkdir()
     deps, _ = make_deps(FakeModel([act("finish", summary="done json")]), FakeBridge())
     stdin = io.StringIO("проверить pytest\n")
-    rc = cli_main(["run", "--offline", "--auto-mode", "--json", "--workdir", str(ws), "почини"], deps=deps, stdin=stdin)
+    rc = cli_main(["run", "--offline", "--auto-mode", "--mode", "ultra", "--json", "--workdir", str(ws), "почини"], deps=deps, stdin=stdin)
     assert rc == 0
     captured = capsys.readouterr()
     assert "Уточните перед стартом:" in captured.err

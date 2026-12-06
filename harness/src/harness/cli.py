@@ -735,8 +735,6 @@ def _cmd_run(env: _Env) -> int:
         selected_mode = explicit_mode
     elif intake_mode in APPROVAL_MODES:
         selected_mode = intake_mode
-    elif getattr(args, "auto_mode", False):
-        selected_mode = "careful"
     else:
         msg = "ошибка: для локального запуска обязателен --mode careful|ultra"
         if not json_mode:

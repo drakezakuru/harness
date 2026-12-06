@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from harness.limits import Budget, Limits
-from harness.server_children import ChildOutcome, ServerChildren, SpawnReceipt, WaitResult
+from sqwidix.limits import Budget, Limits
+from sqwidix.server_children import ChildOutcome, ServerChildren, SpawnReceipt, WaitResult
 
 
 class _Transport:

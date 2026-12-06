@@ -8,7 +8,7 @@
 ## 0. Инварианты и база
 
 1. **Секреты:** только `0600` вне git; значения не печатать в логи, отчёты и UI-диагностику.
-2. **IPC и sandbox:** `harness:rpc`, `harness:event`, `window.harnessDesktop`, `harness_rpc` не переименовывать; `--no-sandbox` и опасные WebKit-env запрещены.
+2. **IPC и sandbox:** замороженный IPC-контракт (см. `docs/sqwidix-v0.0.5/PLAN.md`) не переименовывать; `--no-sandbox` и опасные WebKit-env запрещены.
 3. **Полные прогоны:** только на `amazon-kokoleka` (после `rsync` — `touch` изменённых файлов); локально — точечные проверки.
 4. **Guards:** `./scripts/check-docs`, `secret_scan.py`, `rename_guard.py`, `gen_secret_paths.py --check` зелёные после каждой правки.
 5. **Публикация:** push/tag/release — только по отдельному разрешению владельца.
