@@ -522,12 +522,12 @@ def _local_model(
     retry_delay_s: float = 1.0,
     on_wait: Callable[[int, float, str], None] | None = None,
 ) -> HttpModel | FallbackModel:
+    kw: dict[str, Any] = {}
+    if wait_window_s > 0.0 or on_wait is not None or retry_delay_s != 1.0:
+        kw = {"wait_window_s": wait_window_s, "retry_delay_s": retry_delay_s, "on_wait": on_wait}
     if cfg.fallback_model is not None:
-        return FallbackModel(
-            cfg.model, cfg.fallback_model,
-            wait_window_s=wait_window_s, retry_delay_s=retry_delay_s, on_wait=on_wait,
-        )
-    return HttpModel(cfg.model, wait_window_s=wait_window_s, retry_delay_s=retry_delay_s, on_wait=on_wait)
+        return FallbackModel(cfg.model, cfg.fallback_model, **kw)
+    return HttpModel(cfg.model, **kw)
 
 
 def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None,

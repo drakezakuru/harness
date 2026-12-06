@@ -22,7 +22,8 @@ def test_license_is_mit():
 
 def test_pyproject_declares_mit_license_file():
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert data["project"]["license"] == {"file": "LICENSE"}
+    assert data["project"]["license"] == "MIT"
+    assert "LICENSE" in data["project"]["license-files"]
     assert (ROOT / "LICENSE").is_file()
     assert (ROOT / "NOTICE").is_file()
 

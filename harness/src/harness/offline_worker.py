@@ -256,7 +256,7 @@ class FakeRuntime:
 
         self.calls += 1
         self.configs.append(cfg)
-        return run_task(cfg, Deps(model=Model(), out=lambda _: None, approval_mode="careful"), a.task.goal, a.session_id)
+        return run_task(cfg, Deps(model=Model(), out=lambda _: None, approval_mode="ultra"), a.task.goal, a.session_id)
 
 
 class OfflineWorker:
