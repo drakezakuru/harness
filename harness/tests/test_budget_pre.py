@@ -22,16 +22,16 @@ from conftest import (
     make_deps,
 )
 
-from harness.children import ChildManager, ChildReport
-from harness.config import ConfigError, parse
-from harness.limits import Budget, Limits, bad_limit, check, child_limits, decide
-from harness.loop import FATAL_REASONS, _budget_prior, _build, resume_task, run_task
-from harness.model import ModelReply
-from harness.port import ToolError
-from harness.server_children import ServerChildren
-from harness.server_model import ServerChatReply, ServerModel
-from harness.server_runtime import ServerRuntimeError, run_server_task
-from harness.session import Session, SessionError
+from sqwidix.children import ChildManager, ChildReport
+from sqwidix.config import ConfigError, parse
+from sqwidix.limits import Budget, Limits, bad_limit, check, child_limits, decide
+from sqwidix.loop import FATAL_REASONS, _budget_prior, _build, resume_task, run_task
+from sqwidix.model import ModelReply
+from sqwidix.port import ToolError
+from sqwidix.server_children import ServerChildren
+from sqwidix.server_model import ServerChatReply, ServerModel
+from sqwidix.server_runtime import ServerRuntimeError, run_server_task
+from sqwidix.session import Session, SessionError
 
 # --- decide: чистая проверка до вызова ------------------------------------------------------------------
 
@@ -497,8 +497,8 @@ def test_modelreply_tokens_feed_budget_directly():
 
 
 def test_child_limits_propagate_down_the_tree(monkeypatch, tmp_path):
-    import harness.loop as loop_mod
-    from harness.loop import AgentLoop, Report
+    import sqwidix.loop as loop_mod
+    from sqwidix.loop import AgentLoop, Report
 
     cfg = make_config(tmp_path, limits={"tokens": 10000})
     deps, _ = make_deps(FakeModel([]), FakeBridge(), RecordingNotifier())
@@ -550,7 +550,7 @@ def test_injected_non_finite_limit_refuses_before_model_call(tmp_path):
 
 
 def test_child_checkpoint_rejects_non_finite_or_negative_limits():
-    from harness.children import _parse_child_limits
+    from sqwidix.children import _parse_child_limits
 
     corrupt = (float("nan"), float("inf"), float("-inf"), -1, 0)
     for value in corrupt:
@@ -565,7 +565,7 @@ def test_child_checkpoint_rejects_non_finite_or_negative_limits():
 
 def test_child_non_finite_limit_in_checkpoint_refuses_before_model_call(tmp_path):
     # Повреждённый снимок детей игнорируется целиком: строгий бюджет дерева не размывается.
-    from harness.children import ChildManager
+    from sqwidix.children import ChildManager
 
     cfg = make_config(tmp_path, limits={"tokens": 30})
     mgr = ChildManager(lambda *a, **k: None, Limits(), depth=0, parent_rights=frozenset({"spawn"}))
@@ -616,7 +616,7 @@ def test_huge_int_tokens_limit_does_not_crash_worker_before_call(tmp_path):
 
 
 def test_child_checkpoint_accepts_huge_int_limit_without_overflow():
-    from harness.children import _parse_child_limits
+    from sqwidix.children import _parse_child_limits
 
     parsed = _parse_child_limits({"root.1": {"tokens": BIG_INT, "cycles": BIG_INT}}, {"root.1"})
     assert parsed["root.1"].tokens == BIG_INT and parsed["root.1"].cycles == BIG_INT

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.project_memory import ProjectMemoryStore
+from sqwidix.project_memory import ProjectMemoryStore
 
 
 def test_quote_verified_fact_lifecycle_prune_and_secret_rejections(tmp_path: Path) -> None:

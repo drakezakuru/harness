@@ -17,16 +17,16 @@ from conftest import (
     make_config,
     make_deps,
 )
-from harness.actions import validate
-from harness.config import Config, ConfigError, HeartbeatConfig, parse
-from harness.loop import HEARTBEAT_DRAIN_TIMEOUT_S, AgentLoop, run_task
-from harness.progress_heartbeat import (
+from sqwidix.actions import validate
+from sqwidix.config import Config, ConfigError, HeartbeatConfig, parse
+from sqwidix.loop import HEARTBEAT_DRAIN_TIMEOUT_S, AgentLoop, run_task
+from sqwidix.progress_heartbeat import (
     DEFAULT_INTERVAL_S,
     MAX_WHAT_CHARS,
     Heartbeat,
     ProgressHeartbeat,
 )
-from harness.session import describe_step
+from sqwidix.session import describe_step
 
 
 class Clock:

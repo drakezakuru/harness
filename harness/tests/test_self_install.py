@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli import main
-from harness.self_install import (
+from sqwidix.cli import main
+from sqwidix.self_install import (
     MODE_SELF_INSTALL,
     InstallTarget,
     ManagedFile,
@@ -25,7 +25,7 @@ from harness.self_install import (
     contains_cloud_key,
     default_manifest,
 )
-from harness.sync_transport import TransportError
+from sqwidix.sync_transport import TransportError
 
 WS = "/srv/harness-worker"
 

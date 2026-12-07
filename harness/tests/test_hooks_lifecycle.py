@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.hooks import CLOSE_HOOK_BUDGET_MS, VALID_HOOK_EVENTS, HookEngine, verify_hook_trust
+from sqwidix.hooks import CLOSE_HOOK_BUDGET_MS, VALID_HOOK_EVENTS, HookEngine, verify_hook_trust
 
 
 def test_all_12_events_registered_and_http_hooks_rejected_per_d28() -> None:

@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from conftest import FakeBridge, FakeModel, act, make_deps
 
-import harness.cli as cli_module
-from harness.cli import main
-from harness.loop import Report
-from harness.tui import chat_repl
+import sqwidix.cli as cli_module
+from sqwidix.cli import main
+from sqwidix.loop import Report
+from sqwidix.tui import chat_repl
 
 
 def write_cfg(tmp_path: Path) -> str:
@@ -180,8 +180,8 @@ def test_local_resume_uses_current_mode_and_the_same_confirmation_prompt(cfg, mo
 @pytest.mark.parametrize("mode", ["careful", "ultra"])
 def test_intake_modes_keep_hard_safety_floor(mode):
     """§8: жёсткий пол SAFETY одинаково подтверждается в careful и ultra."""
-    from harness.actions import Action
-    from harness.safety import needs_confirmation
+    from sqwidix.actions import Action
+    from sqwidix.safety import needs_confirmation
 
     destructive = Action("write", {"path": "run.sh", "content": "rm -rf /tmp/x"})
     assert needs_confirmation(mode, destructive, "опасная команда в исполняемом файле") == "опасная команда в исполняемом файле"
@@ -191,8 +191,8 @@ def test_intake_modes_keep_hard_safety_floor(mode):
 
 def test_careful_confirms_every_write_ultra_only_guards():
     """Интеграция с approval-gate: careful спрашивает каждое изменение, ultra — только пол SAFETY."""
-    from harness.actions import Action
-    from harness.safety import needs_confirmation
+    from sqwidix.actions import Action
+    from sqwidix.safety import needs_confirmation
 
     write = Action("write", {"path": "note.txt", "content": "привет"})
     read = Action("read", {"path": "note.txt"})

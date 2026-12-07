@@ -15,7 +15,7 @@ from urllib.response import addinfourl
 
 import pytest
 
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError, UnsupportedOwnerOperation
+from sqwidix.owner_client import HttpSwarmdeckClient, OwnerClientError, UnsupportedOwnerOperation
 
 
 NODE = "00000000-0000-0000-0000-000000000049"
@@ -499,8 +499,8 @@ def test_http_test_switch_requires_literal_loopback(origin):
 
 
 def test_default_https_bearer_incompatibility_and_compatible_reexports():
-    from harness.tui import HttpSwarmdeckClient as Reexport, SwarmdeckClient
-    from harness.owner_client import SwarmdeckClient as OriginalProtocol
+    from sqwidix.tui import HttpSwarmdeckClient as Reexport, SwarmdeckClient
+    from sqwidix.owner_client import SwarmdeckClient as OriginalProtocol
 
     assert HttpSwarmdeckClient().api_base.startswith("https://")
     assert Reexport is HttpSwarmdeckClient and SwarmdeckClient is OriginalProtocol

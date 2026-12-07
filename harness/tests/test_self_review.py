@@ -7,11 +7,11 @@ from threading import Barrier
 
 import pytest
 
-from harness.config import ConfigError, parse
-from harness.memory import MemoryDB
-from harness.self_review import SelfReview
-from harness.skills import Skill, SkillBook
-from harness.soul import Persona, PersonaError
+from sqwidix.config import ConfigError, parse
+from sqwidix.memory import MemoryDB
+from sqwidix.self_review import SelfReview
+from sqwidix.skills import Skill, SkillBook
+from sqwidix.soul import Persona, PersonaError
 
 
 def _setup(tmp_path, *, interval_hours=1.0, every_n_tasks=20, max_facts=5, clock=None):

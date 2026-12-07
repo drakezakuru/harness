@@ -7,14 +7,14 @@ import threading
 import urllib.request
 from pathlib import Path
 
-from harness.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, VerificationConfig, WorkspaceConfig
-from harness.cycle_protocol import validate_event
-from harness.findings import parse_findings_envelope
-from harness.limits import Limits
-from harness.loop import Deps
-from harness.model import ModelReply
-from harness.sidecar import SidecarServer
-from harness.verification import compute_allowlist_sha256
+from sqwidix.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, VerificationConfig, WorkspaceConfig
+from sqwidix.cycle_protocol import validate_event
+from sqwidix.findings import parse_findings_envelope
+from sqwidix.limits import Limits
+from sqwidix.loop import Deps
+from sqwidix.model import ModelReply
+from sqwidix.sidecar import SidecarServer
+from sqwidix.verification import compute_allowlist_sha256
 
 
 def test_real_sidecar_full_cycle_integration_with_fake_model(tmp_path: Path, monkeypatch) -> None:

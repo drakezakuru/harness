@@ -24,9 +24,9 @@ from test_cli_server_wiring import (
     CHILD1, CHILD2, CSRF, HOST_LINE, NODE, ROOT, FakeOwnerServer, Stdin, fake_upload, local_runner, ssh_args, write_cfg,
 )
 
-from harness import cli
-from harness.client_session import EXIT_AUTH, EXIT_OK, EXIT_UNAVAILABLE
-from harness.tui import chat_repl
+from sqwidix import cli
+from sqwidix.client_session import EXIT_AUTH, EXIT_OK, EXIT_UNAVAILABLE
+from sqwidix.tui import chat_repl
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl CLI is needed for the loopback TLS certificate")
 
@@ -267,7 +267,7 @@ def test_eof_and_double_ctrl_c_never_cancel_the_server_run(tls, tmp_path, monkey
 
 
 def test_detach_tolerates_a_watcher_assigned_before_it_was_started(tmp_path):
-    from harness.config import load
+    from sqwidix.config import load
 
     cfg_path, _, _ = write_cfg(tmp_path)
     chat = chat_repl.ServerChat(load(cfg_path), object(), lambda text: None, key_resolver=None,

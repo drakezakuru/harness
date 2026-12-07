@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from harness.oss_manifest import (
+from sqwidix.oss_manifest import (
     BOUNDARY_MARKER,
     MANIFEST_FORMAT,
     PUBLIC_CORE_MANIFEST,

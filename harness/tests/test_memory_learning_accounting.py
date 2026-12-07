@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness.loop import run_task
-from harness.memory import MemoryDB, MemorySkill
-from harness.memory_runtime import MemoryRuntime
+from sqwidix.loop import run_task
+from sqwidix.memory import MemoryDB, MemorySkill
+from sqwidix.memory_runtime import MemoryRuntime
 
 
 def test_observe_marks_only_genuinely_new_facts(tmp_path):

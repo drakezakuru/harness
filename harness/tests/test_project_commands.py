@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.commands import CommandError, load_project_commands, render_command_preview
+from sqwidix.commands import CommandError, load_project_commands, render_command_preview
 
 
 def test_single_pass_substitution_tag_escape_and_permission_narrowing(tmp_path: Path) -> None:

@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from harness.loop import SteerItem
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError
-from harness.server_model import ServerChatReply
-from harness.server_runtime import run_server_task
+from sqwidix.loop import SteerItem
+from sqwidix.owner_client import HttpSwarmdeckClient, OwnerClientError
+from sqwidix.server_model import ServerChatReply
+from sqwidix.server_runtime import run_server_task
 
 
 def act(name, **params):

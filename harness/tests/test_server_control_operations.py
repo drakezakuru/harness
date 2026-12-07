@@ -12,11 +12,11 @@ import json
 import uuid
 
 import pytest
-from harness.check_catalog import CHECK_PRESETS
-from harness.client_session import EXIT_CONFLICT, EXIT_OK, EXIT_UNKNOWN, EXIT_USAGE
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError
-from harness.safety import APPROVAL_MODES as SAFETY_APPROVAL_MODES
-from harness.tui import ALLOWED_PRESETS, APPROVAL_MODES
+from sqwidix.check_catalog import CHECK_PRESETS
+from sqwidix.client_session import EXIT_CONFLICT, EXIT_OK, EXIT_UNKNOWN, EXIT_USAGE
+from sqwidix.owner_client import HttpSwarmdeckClient, OwnerClientError
+from sqwidix.safety import APPROVAL_MODES as SAFETY_APPROVAL_MODES
+from sqwidix.tui import ALLOWED_PRESETS, APPROVAL_MODES
 from test_cli_server_wiring import NODE, FakeOwnerServer, make_owner, wire_error
 from test_server_operations_cli import DIGEST, REVISION, OpsServer, cfg_of, posts, run
 

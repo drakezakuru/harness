@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.cycle import CycleProtocolError, EventLedger
+from sqwidix.cycle import CycleProtocolError, EventLedger
 
 
 def test_ledger_monotonic_replay_and_dedup(tmp_path: Path) -> None:

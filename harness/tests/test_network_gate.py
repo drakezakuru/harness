@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from harness.network_gate import (
+from sqwidix.network_gate import (
     NetworkDeniedError,
     NetworkGate,
     fetch_pinned_public_bytes,
     resolve_and_validate_public_ip,
 )
-from harness.skills_kb import SkillIndexError, SkillKnowledgeBase, SkillManifest, SkillRecord
-from harness.skills_marketplace import MarketplaceError, install_marketplace_skill, search_marketplace
+from sqwidix.skills_kb import SkillIndexError, SkillKnowledgeBase, SkillManifest, SkillRecord
+from sqwidix.skills_marketplace import MarketplaceError, install_marketplace_skill, search_marketplace
 
 
 @pytest.mark.parametrize("url", [
@@ -49,7 +49,7 @@ def test_ssrf_and_metadata_blocked(url: str) -> None:
 
 def test_network_gate_default_deny_and_scopes(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
-        "harness.network_gate.socket.getaddrinfo",
+        "sqwidix.network_gate.socket.getaddrinfo",
         lambda host, port, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
     )
     gate = NetworkGate(app_data_dir=tmp_path, folder_token="sha256:abc")
@@ -87,7 +87,7 @@ def test_redirect_to_loopback_and_rebinding_blocked(monkeypatch) -> None:
             return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
 
-    monkeypatch.setattr("harness.network_gate.socket.getaddrinfo", resolver)
+    monkeypatch.setattr("sqwidix.network_gate.socket.getaddrinfo", resolver)
 
     class FakeResp:
         status = 302
@@ -106,7 +106,7 @@ def test_redirect_to_loopback_and_rebinding_blocked(monkeypatch) -> None:
         def close(self):
             pass
 
-    monkeypatch.setattr("harness.network_gate._PinnedHTTPSConnection", FakeConn)
+    monkeypatch.setattr("sqwidix.network_gate._PinnedHTTPSConnection", FakeConn)
     with pytest.raises(NetworkDeniedError):
         fetch_pinned_public_bytes("https://public.example/start")
 
@@ -119,7 +119,7 @@ def test_skills_marketplace_ssrf_blocked(tmp_path: Path) -> None:
 
 
 def test_skills_kb_blocks_traversal_and_symlinks(tmp_path: Path) -> None:
-    from harness.skills_kb import SkillLoader
+    from sqwidix.skills_kb import SkillLoader
 
     root = tmp_path / "skills"
     root.mkdir()

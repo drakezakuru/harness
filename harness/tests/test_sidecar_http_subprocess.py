@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from harness.cycle_protocol import validate_event
+from sqwidix.cycle_protocol import validate_event
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = "sidecar-http-fixture"
@@ -156,7 +156,7 @@ def _launch(config: Path, cwd: Path, home: Path) -> Iterator[_Sidecar]:
         PYTHONDONTWRITEBYTECODE="1",
     )
     with subprocess.Popen(
-        [sys.executable, "-m", "harness.cli", "sidecar", "--json", "--config", str(config)],
+        [sys.executable, "-m", "sqwidix.cli", "sidecar", "--json", "--config", str(config)],
         cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         text=True, encoding="utf-8", bufsize=1,
     ) as proc:

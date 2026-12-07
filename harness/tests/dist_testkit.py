@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from harness.distributed.model import ExecutionResult, NodeObservation, TaskContext
+from sqwidix.distributed.model import ExecutionResult, NodeObservation, TaskContext
 
 DEFAULT_ROLES = frozenset({"coder", "lead"})
 

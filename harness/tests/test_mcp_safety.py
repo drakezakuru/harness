@@ -7,8 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from harness.mcp import McpError, McpGate, McpServerConfig, clean_mcp_env
-from harness.network_gate import NetworkGate
+from sqwidix.mcp import McpError, McpGate, McpServerConfig, clean_mcp_env
+from sqwidix.network_gate import NetworkGate
 
 
 def test_config_rejects_unknown_fields_and_masks_secrets() -> None:

@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from harness.anti_lazy import (
+from sqwidix.anti_lazy import (
     ANTI_LAZY_PLACEHOLDER,
     ANTI_LAZY_TEXT,
     ANTI_LAZY_VERSION,
     materialize_anti_lazy,
     with_anti_lazy,
 )
-from harness.loop import system_prompt
-from harness.validation_policy import VALIDATION_POLICY_TEXT, roy_prompt
+from sqwidix.loop import system_prompt
+from sqwidix.validation_policy import VALIDATION_POLICY_TEXT, roy_prompt
 
 
 def test_version_and_text_shape():

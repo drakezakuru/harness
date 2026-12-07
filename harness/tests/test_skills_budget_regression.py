@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from harness.memory import MemoryDB
-from harness.skills import Skill, SkillBook
+from sqwidix.memory import MemoryDB
+from sqwidix.skills import Skill, SkillBook
 
 _INDEX_PREFIX = "Индекс навыков (полный текст подгружается по запросу):\n"
 

@@ -8,10 +8,10 @@ from threading import Barrier
 import pytest
 
 from dist_testkit import FakeClock
-from harness.distributed.errors import DuplicateTaskError, LeaseError, StoreError
-from harness.distributed.leases import LeaseManager, LeasePolicy
-from harness.distributed.model import LeaseState, TaskSpec, TaskState
-from harness.distributed.store import SqliteStore
+from sqwidix.distributed.errors import DuplicateTaskError, LeaseError, StoreError
+from sqwidix.distributed.leases import LeaseManager, LeasePolicy
+from sqwidix.distributed.model import LeaseState, TaskSpec, TaskState
+from sqwidix.distributed.store import SqliteStore
 
 
 def spec(task_id: str = "t1", **kwargs) -> TaskSpec:

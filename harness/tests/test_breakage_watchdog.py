@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from conftest import FakeModel, act, make_deps
 
-from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReporter
-from harness.jev import Verdict
-from harness.loop import run_task
+from sqwidix.breakage_report import REVIEWER, WATCHDOG, BreakageReporter
+from sqwidix.jev import Verdict
+from sqwidix.loop import run_task
 
 
 @pytest.mark.parametrize("operation", ["ask", "scheduled", "dangerous"])

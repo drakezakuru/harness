@@ -1,6 +1,6 @@
 import pytest
 
-from harness.project_intake import ProjectIntake
+from sqwidix.project_intake import ProjectIntake
 
 
 @pytest.mark.parametrize("text", [

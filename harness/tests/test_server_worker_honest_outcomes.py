@@ -7,11 +7,11 @@
 
 from __future__ import annotations
 
-from harness.check_presets import CheckResult
-from harness.server_runtime import ServerRunReport
+from sqwidix.check_presets import CheckResult
+from sqwidix.server_runtime import ServerRunReport
 from test_server_worker import FakeQueue, GatedChat, make_assignment, make_worker
 
-from harness import worker_adapter
+from sqwidix import worker_adapter
 
 
 def test_protocol_errors_are_failed_not_partial(tmp_path):

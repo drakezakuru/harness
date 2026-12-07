@@ -7,14 +7,14 @@ import time
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, make_deps
-from harness.breakage_report import BreakageReporter
-from harness.cli import main as cli_main
-from harness.loop import run_task
-from harness.model import ModelError
-from harness.progress_heartbeat import Heartbeat
-from harness.project import session_state
-from harness.tui import ProgressDeduplicator, format_progress_state, format_step_line
-from harness.tui.chat_repl import read_session_records_with_skips
+from sqwidix.breakage_report import BreakageReporter
+from sqwidix.cli import main as cli_main
+from sqwidix.loop import run_task
+from sqwidix.model import ModelError
+from sqwidix.progress_heartbeat import Heartbeat
+from sqwidix.project import session_state
+from sqwidix.tui import ProgressDeduplicator, format_progress_state, format_step_line
+from sqwidix.tui.chat_repl import read_session_records_with_skips
 
 
 def test_u1_u8_run_model_error_and_offline_simulated(cfg, capsys):

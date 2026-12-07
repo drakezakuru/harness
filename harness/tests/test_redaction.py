@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from harness import cli
-from harness.actions import Action
-from harness.loop import AgentLoop, _build
-from harness.safety import redact
-from harness.session import Session
-from harness.tui.chat_repl import export_session_markdown
+from sqwidix import cli
+from sqwidix.actions import Action
+from sqwidix.loop import AgentLoop, _build
+from sqwidix.safety import redact
+from sqwidix.session import Session
+from sqwidix.tui.chat_repl import export_session_markdown
 from conftest import FakeBridge, FakeModel, act, make_deps
 
 

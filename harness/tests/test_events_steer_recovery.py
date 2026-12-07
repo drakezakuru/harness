@@ -23,8 +23,8 @@ from conftest import (
     make_config,
     make_deps,
 )
-from harness.children import ChildManager
-from harness.client_session import (
+from sqwidix.children import ChildManager
+from sqwidix.client_session import (
     EXIT_PARTIAL,
     RunOptions,
     Sink,
@@ -32,8 +32,8 @@ from harness.client_session import (
     follow,
     watch_and_finish,
 )
-from harness.loop import SteerItem, resume_task, run_task
-from harness.owner_client import OwnerClientError
+from sqwidix.loop import SteerItem, resume_task, run_task
+from sqwidix.owner_client import OwnerClientError
 
 TASK = "00000000-0000-0000-0000-000000000201"
 RUN = "00000000-0000-0000-0000-000000000202"

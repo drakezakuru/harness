@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.sqlite_store import (
+from sqwidix.sqlite_store import (
     NODE_ID,
     PRIVATE_FLEET_BRIDGES,
     SCHEMA_VERSION,

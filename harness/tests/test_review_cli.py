@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from harness.cli import main
+from sqwidix.cli import main
 
 CODE = 'def fmt(name):\n    return "Hello, " + name  # old-style\n'
 

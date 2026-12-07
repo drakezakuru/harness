@@ -7,11 +7,11 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness.loop import Report
-from harness.model import ModelError
-from harness.session import SessionError
-from harness.tui import LocalOfflineSwarmdeckClient
-from harness.tui import chat_repl
+from sqwidix.loop import Report
+from sqwidix.model import ModelError
+from sqwidix.session import SessionError
+from sqwidix.tui import LocalOfflineSwarmdeckClient
+from sqwidix.tui import chat_repl
 
 
 def run_commands(cfg, deps, commands, **kwargs):

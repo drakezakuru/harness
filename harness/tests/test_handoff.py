@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 from conftest import FakeBridge, FakeModel, act, make_deps
 
-from harness import handoff
-from harness.cli import main
-from harness.handoff import (
+from sqwidix import handoff
+from sqwidix.cli import main
+from sqwidix.handoff import (
     TERMINAL_LOG,
     TERMINAL_STATE,
     HandoffError,
@@ -29,10 +29,10 @@ from harness.handoff import (
     load_handoff,
     new_receipt,
 )
-from harness.loop import resume_task, run_task
-from harness.model import ModelError
-from harness.observability import agent_summaries
-from harness.session import Session
+from sqwidix.loop import resume_task, run_task
+from sqwidix.model import ModelError
+from sqwidix.observability import agent_summaries
+from sqwidix.session import Session
 
 
 class Interrupt(BaseException):
@@ -450,7 +450,7 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
                        f'checkpoint_every = {checkpoint_every}\n', encoding="utf-8")
         (tmp_path / "input.txt").write_text("fixture", encoding="utf-8")
         session = tmp_path / "sessions" / "existing"
-        command = [sys.executable, "-m", "harness.cli"]
+        command = [sys.executable, "-m", "sqwidix.cli"]
         env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
 
         def cli(*args):
@@ -493,8 +493,8 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
 
 
 def test_aborted_effect_fields_and_waiting_user_non_terminal():
-    from harness.cycle_protocol import TERMINAL_CYCLE_STATES
-    from harness.loop import Report
+    from sqwidix.cycle_protocol import TERMINAL_CYCLE_STATES
+    from sqwidix.loop import Report
 
     assert "waiting_user" not in TERMINAL_CYCLE_STATES
     assert "waiting_user" not in {s.value for s in TerminalStatus}

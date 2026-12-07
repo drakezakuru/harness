@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pytest
 
-from harness.profile import ServerProfile
+from sqwidix.profile import ServerProfile
 
 pytestmark = pytest.mark.server_deps
 
@@ -363,8 +363,8 @@ def test_old_unknown_blocks_new_attempt(run, orphan):
 def test_driver_runtime_session_and_restart_no_reexecution(run, tmp_path):
     from swarmdeck.wire.c02_commands import CreateTaskPayload
 
-    from harness.offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker
-    from harness.persistent_worker import PersistentOfflineWorker
+    from sqwidix.offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker
+    from sqwidix.persistent_worker import PersistentOfflineWorker
 
     async def scenario(f):
         profile = ServerProfile(uid(1), uid(2), "example.invalid", "worker", str(tmp_path / "server"),
@@ -389,8 +389,8 @@ def test_driver_runtime_session_and_restart_no_reexecution(run, tmp_path):
 def test_driver_unknown_after_crash_does_not_repeat(run, tmp_path):
     from swarmdeck.wire.c02_commands import CreateTaskPayload
 
-    from harness.offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker
-    from harness.persistent_worker import PersistentOfflineWorker
+    from sqwidix.offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker
+    from sqwidix.persistent_worker import PersistentOfflineWorker
 
     async def scenario(f):
         r, _ = await f.begin()  # crash after commit, before/during unknown runtime effects

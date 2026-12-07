@@ -8,9 +8,9 @@ import time
 from pathlib import Path
 
 from conftest import FakeModel, act
-from harness.config import parse
-from harness.loop import Deps
-from harness.sidecar import SidecarServer
+from sqwidix.config import parse
+from sqwidix.loop import Deps
+from sqwidix.sidecar import SidecarServer
 
 
 def test_plan_before_edit_holds_readonly_until_plan_approve(tmp_path: Path) -> None:

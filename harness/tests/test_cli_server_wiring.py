@@ -21,14 +21,14 @@ from urllib.response import addinfourl
 
 import pytest
 
-from harness import cli, client_session, upload_client
-from harness.client_session import (
+from sqwidix import cli, client_session, upload_client
+from sqwidix.client_session import (
     EXIT_AUTH, EXIT_CODES, EXIT_CONFLICT, EXIT_OK, EXIT_PARTIAL, EXIT_UNAVAILABLE, EXIT_UNKNOWN, EXIT_USAGE, StateStore, classify,
 )
-from harness.config import load
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError, UnsupportedOwnerOperation
-from harness.sync_transport import TransportError
-from harness.workspace_manifest import canonical_bytes, digest_of_bytes, make_entry
+from sqwidix.config import load
+from sqwidix.owner_client import HttpSwarmdeckClient, OwnerClientError, UnsupportedOwnerOperation
+from sqwidix.sync_transport import TransportError
+from sqwidix.workspace_manifest import canonical_bytes, digest_of_bytes, make_entry
 
 OWNER = "00000000-0000-0000-0000-000000000047"
 NODE = "00000000-0000-0000-0000-000000000049"
@@ -636,7 +636,7 @@ def test_sync_download_run_retry_uses_matching_input_revision_for_diff(tmp_path)
 
 def test_password_comes_from_environment_or_0600_file_only(tmp_path):
     cfg_path, _, _ = write_cfg(tmp_path)
-    from harness.config import ConfigError, load
+    from sqwidix.config import ConfigError, load
 
     cfg = load(cfg_path)
     assert client_session.read_password(cfg, {"SQWIDIX_OWNER_PASSWORD": "from-env"}) == "from-env"
@@ -658,7 +658,7 @@ def test_http_origin_is_refused_for_the_owner_client(tmp_path):
     cfg_path, _, _ = write_cfg(tmp_path)
     text = Path(cfg_path).read_text().replace("https://owner.invalid", "http://owner.invalid")
     Path(cfg_path).write_text(text)
-    from harness.config import ConfigError, load
+    from sqwidix.config import ConfigError, load
 
     with pytest.raises(ConfigError):
         client_session.open_owner_client(load(cfg_path), environ={"SQWIDIX_OWNER_PASSWORD": "x"})

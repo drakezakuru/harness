@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from harness.distributed.errors import ValidationError
-from harness.distributed.model import TaskSpec
-from harness.distributed.store import SqliteStore
-from harness.distributed.worktree import WorktreeManager
+from sqwidix.distributed.errors import ValidationError
+from sqwidix.distributed.model import TaskSpec
+from sqwidix.distributed.store import SqliteStore
+from sqwidix.distributed.worktree import WorktreeManager
 
 
 def make_store(tmp_path) -> SqliteStore:

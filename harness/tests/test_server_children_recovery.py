@@ -12,19 +12,19 @@ from pathlib import Path
 
 import pytest
 
-import harness.children as children_mod
+import sqwidix.children as children_mod
 from conftest import FakeBridge, FakeModel, RecordingNotifier, act, make_deps
-from harness.children import ChildManager
-from harness.limits import Budget, Limits
-from harness.loop import resume_task
-from harness.port import ToolError
-from harness.server_children import (
+from sqwidix.children import ChildManager
+from sqwidix.limits import Budget, Limits
+from sqwidix.loop import resume_task
+from sqwidix.port import ToolError
+from sqwidix.server_children import (
     ChildOutcome, MergeConflict, PartResult, ServerChildren, SpawnReceipt, WaitResult, WaitSuspended, materialize_merge,
     merge_results,
 )
-from harness.server_model import ServerChatReply
-from harness.server_runtime import ServerRuntimeError, compute_result, copy_tree, run_server_task, tree_manifest
-from harness.session import SessionError
+from sqwidix.server_model import ServerChatReply
+from sqwidix.server_runtime import ServerRuntimeError, compute_result, copy_tree, run_server_task, tree_manifest
+from sqwidix.session import SessionError
 
 
 class FakeTransport:
@@ -233,7 +233,7 @@ def start_waiting(tmp_path, t, extra=()):
 
 
 def test_wait_suspended_stops_run_without_notification_and_not_success(tmp_path, monkeypatch):
-    from harness import loop
+    from sqwidix import loop
     sent = RecordingNotifier()
     monkeypatch.setattr(loop, "NullNotifier", lambda: sent)
     t = FakeTransport()
@@ -478,7 +478,7 @@ def test_v1_checkpoint_without_children_still_resumes(tmp_path):
 
 
 def test_local_resume_task_unchanged_for_v1(cfg):
-    from harness.session import Session
+    from sqwidix.session import Session
     s = Session(Path(cfg.session.dir), "old").create()
     s.checkpoint_path.write_text(json.dumps({"version": 1, "role": "lead", "goal": "т", "step": 0, "protocol_errors": 0,
                                              "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "Задача: т"}],
@@ -491,7 +491,7 @@ def test_local_resume_task_unchanged_for_v1(cfg):
 
 
 def test_loop_level_waiting_children_is_not_fatal_not_success_and_exit_code_1(cfg):
-    from harness.loop import FATAL_REASONS, Deps, run_task
+    from sqwidix.loop import FATAL_REASONS, Deps, run_task
     t = FakeTransport()
     t.suspend_on_wait = True
     notifier = RecordingNotifier()
@@ -551,7 +551,7 @@ def test_server_children_restore_ignores_foreign():
 
 def ent(path, data=b"x", mode=0o644):
     import hashlib
-    from harness.workspace_manifest import make_entry
+    from sqwidix.workspace_manifest import make_entry
     return make_entry(path, len(data), hashlib.sha256(data).hexdigest(), mode)
 
 
@@ -599,7 +599,7 @@ def test_merge_rejects_bad_input():
         merge_results([], [PartResult("a", (ent("x"),), ("x",))])
     with pytest.raises(ValueError, match="merged_paths_invalid"):   # файл a у одного и каталог a/ у другого
         merge_results([], [PartResult("a", (ent("a"),)), PartResult("b", (ent("a/b"),))])
-    from harness.workspace_manifest import ManifestError
+    from sqwidix.workspace_manifest import ManifestError
     with pytest.raises(ManifestError):
         merge_results([], [PartResult("a", (), ("../x",))])
 

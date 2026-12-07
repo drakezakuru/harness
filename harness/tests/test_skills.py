@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from harness.actions import ACTIONS
-from harness.memory import MemoryDB, MemoryError
-from harness.skills import Skill, SkillBook, curated_defaults, install_defaults
+from sqwidix.actions import ACTIONS
+from sqwidix.memory import MemoryDB, MemoryError
+from sqwidix.skills import Skill, SkillBook, curated_defaults, install_defaults
 
 
 def _book(tmp_path, clock=None):

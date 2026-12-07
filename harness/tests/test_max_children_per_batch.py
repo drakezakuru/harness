@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from harness.children import ChildManager, ChildReport, ROLES
-from harness.limits import Limits
-from harness.port import ToolError
+from sqwidix.children import ChildManager, ChildReport, ROLES
+from sqwidix.limits import Limits
+from sqwidix.port import ToolError
 
 
 def test_max_children_enforced_per_batch_and_allows_subsequent_batch() -> None:

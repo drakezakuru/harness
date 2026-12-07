@@ -9,9 +9,9 @@
 from __future__ import annotations
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness.config import parse
-from harness.loop import run_task
-from harness.session import Session
+from sqwidix.config import parse
+from sqwidix.loop import run_task
+from sqwidix.session import Session
 
 
 def test_config_accepts_both_skills_and_memory_sections(tmp_path):

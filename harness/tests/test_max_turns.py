@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness.limits import parse_physical_limits
-from harness.loop import run_task
+from sqwidix.limits import parse_physical_limits
+from sqwidix.loop import run_task
 
 
 def test_parse_physical_limits_accepts_steps_and_enforces_partial_finish(tmp_path: Path) -> None:

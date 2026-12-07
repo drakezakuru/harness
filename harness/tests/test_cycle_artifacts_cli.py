@@ -12,11 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness.atomic_write import atomic_write_bytes, sha256_bytes
-from harness.cli import main
-from harness.cycle import CycleRegistry, EventLedger, GlobalCycleRegistry
+from sqwidix.atomic_write import atomic_write_bytes, sha256_bytes
+from sqwidix.cli import main
+from sqwidix.cycle import CycleRegistry, EventLedger, GlobalCycleRegistry
 from sqwidix.port import ToolError
-from harness.write_journal import WriteHook, WriteJournal
+from sqwidix.write_journal import WriteHook, WriteJournal
 
 
 def command(*args: str) -> tuple[int, dict]:

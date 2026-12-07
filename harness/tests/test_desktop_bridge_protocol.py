@@ -20,9 +20,9 @@ from test_cli_server_wiring import (
     CHILD1, NODE, ROOT, FakeOwnerServer, Stdin, fake_upload, local_runner, make_owner, ssh_args, write_cfg,
 )
 
-from harness import cli
-from harness.client_session import EXIT_CODES, EXIT_OK, StateStore
-from harness.config import load
+from sqwidix import cli
+from sqwidix.client_session import EXIT_CODES, EXIT_OK, StateStore
+from sqwidix.config import load
 
 CONTRACT_PATH = Path(__file__).resolve().parents[2] / "harness-app" / "src" / "shared" / "bridge-contract.json"
 CONTRACT = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
@@ -94,7 +94,7 @@ def test_every_template_parses_with_the_production_argparse_parser(op):
 
 
 def test_desktop_parity_fixture_matches_the_production_catalog():
-    from harness.parity_client import catalog_frame
+    from sqwidix.parity_client import catalog_frame
 
     fixture = CONTRACT_PATH.parents[2] / "tests" / "fixtures" / "parity-catalog.json"
     assert json.loads(fixture.read_text(encoding="utf-8")) == catalog_frame()
@@ -232,7 +232,7 @@ def test_wrong_password_is_exit_5_and_a_json_error_frame_without_the_password(tm
     monkeypatch.setenv("HARNESS_OWNER_PASSWORD", "wrong-password-value")
     out, err = io.StringIO(), io.StringIO()
     from test_cli_server_wiring import Transport
-    from harness.owner_client import HttpSwarmdeckClient
+    from sqwidix.owner_client import HttpSwarmdeckClient
 
     def factory(cfg_):
         client = HttpSwarmdeckClient("https://owner.invalid")
@@ -294,7 +294,7 @@ def test_cursor_state_path_and_name_rule_match_the_desktop():
 
 def test_workspace_folder_and_session_dir_are_the_only_config_keys_the_desktop_overrides(tmp_path):
     """The desktop derives a per-folder config by replacing `[workspace]` and `[session]`; both must stay valid CLI config sections."""
-    from harness.config import ConfigError, parse
+    from sqwidix.config import ConfigError, parse
 
     cfg = parse({"workspace": {"root": "/w"}, "session": {"dir": "/s"}, "owner": {"api_base": "https://x"}})
     assert cfg.workspace.root == "/w" and cfg.session.dir == "/s"
@@ -315,7 +315,7 @@ def test_parity_catalog_operation_emits_the_real_catalog_frame_without_network(t
     assert code == EXIT_OK, err
     (frame,) = frames(out)
     assert frame["type"] == "parity.catalog" and OPS["parity.catalog"]["emits"] == ["parity.catalog"]
-    from harness.parity_client import CATALOG
+    from sqwidix.parity_client import CATALOG
 
     assert [a["id"] for a in frame["actions"]] == [a.id for a in CATALOG]
     assert all(p.startswith("/api/auth/") for m, p, _ in server.calls)  # only the test factory's login; the catalog itself is local
@@ -323,7 +323,7 @@ def test_parity_catalog_operation_emits_the_real_catalog_frame_without_network(t
 
 def test_parity_catalog_fixture_matches_the_production_catalog():
     """The vitest suite drives the UI mapping from this fixture; it must stay byte-equal to the real catalog."""
-    from harness.parity_client import catalog_frame
+    from sqwidix.parity_client import catalog_frame
 
     assert json.loads(PARITY_FIXTURE.read_text(encoding="utf-8")) == catalog_frame()
 
@@ -386,7 +386,7 @@ def test_parity_templates_carry_no_raw_path_and_match_their_confirmation_shape(o
 
 def test_every_catalog_action_has_a_desktop_template_matching_its_style():
     """The mapping mirrors harness-app/src/renderer/api/parityApi.ts::operationFor (pinned there against the same catalog fixture)."""
-    from harness.parity_client import CATALOG
+    from sqwidix.parity_client import CATALOG
 
     for a in CATALOG:
         if not a.mutation:
@@ -407,7 +407,7 @@ def test_every_catalog_action_has_a_desktop_template_matching_its_style():
 # ---- Phase 3b host security, grant enforcement, Tauri surface & contract parity --------------------------------------------------
 
 def test_granted_op_requires_folder():
-    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+    from sqwidix.desktop_contract import DesktopContractError, validate_rpc_request
 
     for op in ("sync.upload", "sync.apply", "sync.rollback", "desktop.resources.set"):
         params = (
@@ -426,7 +426,7 @@ def test_granted_op_requires_folder():
 
 
 def test_workspace_op_requires_folder():
-    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+    from sqwidix.desktop_contract import DesktopContractError, validate_rpc_request
 
     with pytest.raises(DesktopContractError) as exc:
         validate_rpc_request({"type": "invoke", "op": "code.search", "params": {"text": "AgentLoop"}})
@@ -435,7 +435,7 @@ def test_workspace_op_requires_folder():
 
 
 def test_cycle_start_requires_grant():
-    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+    from sqwidix.desktop_contract import DesktopContractError, validate_rpc_request
 
     with pytest.raises(DesktopContractError) as exc:
         validate_rpc_request(
@@ -459,7 +459,7 @@ def test_cycle_stop_wrong_folder():
 
 @pytest.mark.parametrize("bad_perm", ["never", "smart", "always", "Local", "Локально", ""])
 def test_unknown_permission_rejected(bad_perm: str):
-    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+    from sqwidix.desktop_contract import DesktopContractError, validate_rpc_request
 
     with pytest.raises(DesktopContractError) as exc:
         validate_rpc_request(
@@ -476,7 +476,7 @@ def test_unknown_permission_rejected(bad_perm: str):
 
 
 def test_direct_invoke_mutation_forbidden():
-    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+    from sqwidix.desktop_contract import DesktopContractError, validate_rpc_request
 
     with pytest.raises(DesktopContractError) as exc:
         validate_rpc_request(
@@ -491,7 +491,7 @@ def test_direct_invoke_mutation_forbidden():
 
 
 def test_owner_password_never_from_renderer():
-    from harness.desktop_contract import DesktopContractError, validate_rpc_request
+    from sqwidix.desktop_contract import DesktopContractError, validate_rpc_request
 
     with pytest.raises(DesktopContractError) as exc:
         validate_rpc_request({"type": "auth.set", "password": "secret"})
@@ -499,7 +499,7 @@ def test_owner_password_never_from_renderer():
 
 
 def test_contract_rules_parity_and_electron_tauri_parity():
-    from harness.desktop_contract import load_rules, DesktopContractError, validate_rpc_request
+    from sqwidix.desktop_contract import load_rules, DesktopContractError, validate_rpc_request
 
     rules = load_rules()
     assert rules["version"] == 2

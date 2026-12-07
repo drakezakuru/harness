@@ -12,11 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import sync_transport
-from harness.config import Config, SessionConfig, WorkspaceConfig
-from harness.profile import ServerProfile
-from harness.sync_preview import offline_upload_preview
-from harness.sync_transport import (
+from sqwidix import sync_transport
+from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.profile import ServerProfile
+from sqwidix.sync_preview import offline_upload_preview
+from sqwidix.sync_transport import (
     TransportError,
     _pick_snapshot_temp_base,
     apply_local_diff,

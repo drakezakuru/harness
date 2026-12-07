@@ -6,10 +6,10 @@ import io
 import pytest
 
 from desktop_resource_fixture import CATALOG, POLICY, SETTINGS, run
-from harness.execution_policy import settings, settings_json
+from sqwidix.execution_policy import settings, settings_json
 from test_desktop_resources import settings_tls
 from test_cli_server_wiring import PASSWORD
-from harness import cli
+from sqwidix import cli
 
 
 def args(value=None, identifier=None, revision="1"):

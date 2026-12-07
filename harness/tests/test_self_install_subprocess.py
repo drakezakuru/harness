@@ -63,7 +63,7 @@ def test_both_modes_through_subprocess(tmp_path):
     env.pop("XDG_STATE_HOME", None)
 
     def cli(*args, rc=0):
-        result = subprocess.run([sys.executable, "-m", "harness.cli", *args], env=env, cwd=tmp_path,
+        result = subprocess.run([sys.executable, "-m", "sqwidix.cli", *args], env=env, cwd=tmp_path,
                                 capture_output=True, text=True, timeout=20)
         assert result.returncode == rc, (result.stdout, result.stderr)
         return result.stdout

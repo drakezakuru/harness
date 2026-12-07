@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, act, make_deps
-from harness.actions import Action
-from harness.loop import Deps, run_task
-from harness.safety import danger_reason, needs_confirmation
+from sqwidix.actions import Action
+from sqwidix.loop import Deps, run_task
+from sqwidix.safety import danger_reason, needs_confirmation
 
 DESTRUCTIVE = act("write", path="run.sh", content="rm -rf /tmp/x")
 SAFE = act("write", path="note.txt", content="привет")

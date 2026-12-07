@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from harness.ideas import IdeaPermissionError, IdeaPipeline, IdeaSelectionRequiredError
-from harness.safety import READ_ONLY_TOOLS
+from sqwidix.ideas import IdeaPermissionError, IdeaPipeline, IdeaSelectionRequiredError
+from sqwidix.safety import READ_ONLY_TOOLS
 
 
 def test_ideas_research_read_only_and_requires_selection_before_impl() -> None:

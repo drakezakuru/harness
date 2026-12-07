@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from harness.atomic_write import atomic_write_text
-from harness.rollback import apply_rollback, preview_rollback
-from harness.snapshot import create_snapshot
+from sqwidix.atomic_write import atomic_write_text
+from sqwidix.rollback import apply_rollback, preview_rollback
+from sqwidix.snapshot import create_snapshot
 
 
 def test_cycle_rollback_conflicts_and_created_deleted(tmp_path: Path) -> None:

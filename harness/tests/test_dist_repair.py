@@ -2,19 +2,19 @@ from dataclasses import replace
 
 import pytest
 
-from harness.distributed import (
+from sqwidix.distributed import (
     DistributedOrchestrator, ExecutionResult, LeaseError, LeasePolicy, ManualExecutor,
     NodeRegistry, Placer, PullExecutor, SqliteStore, TaskSpec, TaskState, TaskView,
     ValidationError, measure_linux_node,
 )
-from harness.distributed.__main__ import FakeClock, _git_fixture, node, scenario_process_scaling
-from harness.distributed.model import MAX_PRIORITY
+from sqwidix.distributed.__main__ import FakeClock, _git_fixture, node, scenario_process_scaling
+from sqwidix.distributed.model import MAX_PRIORITY
 
 
 def test_real_processes_follow_budget_and_cancel(tmp_path, monkeypatch):
     # Keep the pytest case deterministic; the CLI gate uses uncapped host load.
     measured = measure_linux_node("process-node", roles=frozenset({"coder"}), zone="zone-a", max_agents=2)
-    monkeypatch.setattr("harness.distributed.__main__.measure_linux_node",
+    monkeypatch.setattr("sqwidix.distributed.__main__.measure_linux_node",
                         lambda *_a, **_kw: replace(measured, load1=0))
     result = scenario_process_scaling(tmp_path)
     assert result["ok"], result

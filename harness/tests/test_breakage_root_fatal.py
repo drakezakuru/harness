@@ -8,16 +8,16 @@ from pathlib import Path
 import pytest
 from conftest import FakeModel, RecordingNotifier, act, make_deps
 
-from harness.breakage_report import (
+from sqwidix.breakage_report import (
     MAX_TEXT_CHARS,
     REVIEWER,
     WATCHDOG,
     BreakageReport,
     action_for,
 )
-from harness.loop import _build, run_task
-from harness.model import ModelError
-from harness.session import Session
+from sqwidix.loop import _build, run_task
+from sqwidix.model import ModelError
+from sqwidix.session import Session
 
 
 def _journal(cfg, sid="s1"):

@@ -14,18 +14,18 @@ from pathlib import Path
 
 import pytest
 
-from harness.config import Config, SessionConfig, WorkspaceConfig
-from harness.owner_client import (
+from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.owner_client import (
     HttpSwarmdeckClient, OwnerClientError, UploadRegistration, UploadStatus, _upload_status,
 )
-from harness.profile import ProfileError, ServerProfile
-from harness.sync_preview import EXCLUDES
-from harness.sync_transport import (
+from sqwidix.profile import ProfileError, ServerProfile
+from sqwidix.sync_preview import EXCLUDES
+from sqwidix.sync_transport import (
     SourceChanged, TransportError, build_rsync_upload_argv, download_verified_result, resolve_transport_descriptor,
     snapshot_source,
 )
-from harness.upload_client import Journal, UploadError, run_upload
-from harness.workspace_manifest import ManifestEntry, manifest_digest
+from sqwidix.upload_client import Journal, UploadError, run_upload
+from sqwidix.workspace_manifest import ManifestEntry, manifest_digest
 
 OWNER = "owner-1"
 OWNER_UUID = "00000000-0000-4000-8000-00000000b001"
@@ -333,7 +333,7 @@ def test_terminal_failed_operation_is_never_reused(tmp_path):
 def test_concurrent_run_of_the_same_snapshot_is_refused_by_journal_lock(tmp_path):
     cfg, work, registry, log, args = start(tmp_path)
     snap = snapshot_source(cfg, owner_id=OWNER, staging_id="lbl")
-    from harness.upload_client import journal_path
+    from sqwidix.upload_client import journal_path
     path = journal_path(cfg, NODE, snap.manifest_sha256)
     try:
         with Journal(path):
@@ -362,7 +362,7 @@ def entries_of(files):
 
 
 def test_download_publishes_for_diff_only_after_manifest_match(tmp_path):
-    from harness.sync_transport import compute_local_diff
+    from sqwidix.sync_transport import compute_local_diff
     cfg, work, line, key = go(tmp_path)
     write(work, "a.py", b"local\n")
     files = {"a.py": b"remote\n", "new/b.txt": b"b"}
@@ -451,7 +451,7 @@ def test_verified_download_does_not_replace_concurrently_published_empty_staging
 
 
 def test_snapshot_temp_base_falls_back_when_default_has_no_space(tmp_path, monkeypatch):
-    from harness import sync_transport
+    from sqwidix import sync_transport
 
     default, alternate = tmp_path / "primary", tmp_path / "alternate"
     default.mkdir()
@@ -523,8 +523,8 @@ def test_profile_node_mapping_does_not_change_the_config_shape():
 
 
 def test_ipv6_profile_descriptor_passes_the_transfer_policy_and_builds_a_confined_argv(tmp_path):
-    from harness.sync_preview import OfflinePreview
-    from harness.sync_transport import _check_transfer_policy
+    from sqwidix.sync_preview import OfflinePreview
+    from sqwidix.sync_transport import _check_transfer_policy
 
     cfg, _ = make_cfg(tmp_path, host="::1")
     locator = f"{OWNER_UUID}/{NODE}/stg-{uuid.uuid4().hex}"

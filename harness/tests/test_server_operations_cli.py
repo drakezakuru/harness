@@ -16,9 +16,9 @@ from test_cli_server_wiring import (
     COOKIE, CSRF, NODE, PASSWORD, FakeOwnerServer, Stdin, Transport, make_owner, run_cli, wire_error, write_cfg,
 )
 
-from harness import cli
-from harness.client_session import EXIT_AUTH, EXIT_OK, EXIT_PARTIAL, EXIT_UNAVAILABLE, EXIT_UNKNOWN, EXIT_USAGE
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError, UnsupportedOwnerOperation
+from sqwidix import cli
+from sqwidix.client_session import EXIT_AUTH, EXIT_OK, EXIT_PARTIAL, EXIT_UNAVAILABLE, EXIT_UNKNOWN, EXIT_USAGE
+from sqwidix.owner_client import HttpSwarmdeckClient, OwnerClientError, UnsupportedOwnerOperation
 
 DIGEST = "d" * 64
 REVISION = "rev-" + "a" * 32 + "-g1"

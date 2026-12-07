@@ -13,8 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, act, make_deps
-from harness.loop import run_task, system_prompt
-from harness.session import Session
+from sqwidix.loop import run_task, system_prompt
+from sqwidix.session import Session
 
 SECRET = act("write", path=".env", content="API_KEY=sk-abcdefghijklmnop")
 ROUTINE = act("write", path="note.txt", content="привет")

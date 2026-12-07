@@ -10,9 +10,9 @@ import subprocess
 
 import pytest
 
-from harness.config import Config, ConfigError, ModelConfig, SessionConfig, WorkspaceConfig, load, parse
-from harness.profile import ProfileError, ServerProfile
-from harness.sync_preview import PreviewError, offline_upload_preview
+from sqwidix.config import Config, ConfigError, ModelConfig, SessionConfig, WorkspaceConfig, load, parse
+from sqwidix.profile import ProfileError, ServerProfile
+from sqwidix.sync_preview import PreviewError, offline_upload_preview
 
 
 FP = "SHA256:" + base64.b64encode(bytes(32)).decode().rstrip("=")
@@ -195,7 +195,7 @@ def test_no_io_contents_network_subprocess_or_key_resolution(tmp_path, monkeypat
 
 
 def test_cli_profile_never_falls_back_to_local_model(tmp_path, monkeypatch, capsys):
-    from harness import cli
+    from sqwidix import cli
     monkeypatch.setattr(cli, "load", lambda path: config(tmp_path))
     monkeypatch.setattr(cli, "HttpModel", lambda *a: pytest.fail("model must not be constructed"))
     assert cli.main(["run", "--task", "fixture"]) == 2

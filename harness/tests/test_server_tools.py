@@ -4,12 +4,12 @@ from pathlib import Path
 import pytest
 from conftest import FakeModel, act
 from dontdo.guards.harness_tools import WorkspaceTools
-from harness.children import ROLES
-from harness.loop import Deps, _build
-from harness.port import ToolError, ToolPort
-from harness.server_tools import ServerToolPort
-from harness.session import Session
-from harness.tools import LocalPort
+from sqwidix.children import ROLES
+from sqwidix.loop import Deps, _build
+from sqwidix.port import ToolError, ToolPort
+from sqwidix.server_tools import ServerToolPort
+from sqwidix.session import Session
+from sqwidix.tools import LocalPort
 
 
 def test_port_covers_actual_tool_surface(tmp_path):

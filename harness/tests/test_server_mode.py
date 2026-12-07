@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.actions import Action
-from harness.remote_mode import RemoteModeConfig, RemoteModeController, RemoteModeError
+from sqwidix.actions import Action
+from sqwidix.remote_mode import RemoteModeConfig, RemoteModeController, RemoteModeError
 
 
 def test_remote_mode_opt_in_confirmation_and_zero_permission_bypass(tmp_path: Path) -> None:

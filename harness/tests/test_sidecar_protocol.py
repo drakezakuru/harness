@@ -9,10 +9,10 @@ import time
 from pathlib import Path
 
 from conftest import FakeModel, act
-from harness.config import parse
-from harness.cycle_protocol import validate_event
-from harness.loop import Deps
-from harness.sidecar import SidecarServer
+from sqwidix.config import parse
+from sqwidix.cycle_protocol import validate_event
+from sqwidix.loop import Deps
+from sqwidix.sidecar import SidecarServer
 
 
 def test_ready_handshake_outside_seq_start_status_permission_and_unknown_command(tmp_path: Path) -> None:

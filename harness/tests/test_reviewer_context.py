@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import sys
 
-from harness.reviewer import ReviewerSession
-from harness.safety import READ_ONLY_TOOLS
-from harness.verification import VerificationPolicy, VerificationRunner, compute_allowlist_sha256
+from sqwidix.reviewer import ReviewerSession
+from sqwidix.safety import READ_ONLY_TOOLS
+from sqwidix.verification import VerificationPolicy, VerificationRunner, compute_allowlist_sha256
 
 
 def test_reviewer_runs_in_isolated_read_only_context(tmp_path):

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli import main as cli_main
+from sqwidix.cli import main as cli_main
 
 
 def test_cli_sidecar_argv_rejects_detach_and_ssh_and_runs_json(tmp_path: Path) -> None:

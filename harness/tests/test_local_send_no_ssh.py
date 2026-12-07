@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.desktop_contract import DesktopContractError, load_contract, validate_rpc_request
+from sqwidix.desktop_contract import DesktopContractError, load_contract, validate_rpc_request
 
 
 ROOT = Path(__file__).resolve().parents[2]

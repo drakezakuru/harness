@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.questions import QuestionError, QuestionStore
-from harness.subagent_registry import default_registry
+from sqwidix.questions import QuestionError, QuestionStore
+from sqwidix.subagent_registry import default_registry
 
 
 def test_ask_user_root_only_contract_and_idempotent_answer(tmp_path: Path) -> None:

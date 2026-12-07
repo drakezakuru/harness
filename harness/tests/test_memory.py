@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from harness.memory import (
+from sqwidix.memory import (
     MemoryDB,
     MemoryError,
     MemorySkill,

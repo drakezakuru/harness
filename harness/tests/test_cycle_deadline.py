@@ -4,11 +4,11 @@ import io
 import json
 from pathlib import Path
 
-from harness.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
-from harness.limits import Limits
-from harness.loop import Deps
-from harness.model import ModelReply
-from harness.sidecar import SidecarServer
+from sqwidix.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
+from sqwidix.limits import Limits
+from sqwidix.loop import Deps
+from sqwidix.model import ModelReply
+from sqwidix.sidecar import SidecarServer
 
 
 class _TimedFakeModel:

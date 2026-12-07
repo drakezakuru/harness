@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import rust_profile as prof
+from sqwidix import rust_profile as prof
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="нужны /proc и PR_SET_CHILD_SUBREAPER")
 
@@ -330,7 +330,7 @@ def test_profiler_runs_as_real_cli_and_writes_json(tmp_path: Path):
     out = tmp_path / "bench.json"
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(prof.HARNESS_ROOT / "src"), str(prof.backend_root())])}
     result = subprocess.run(
-        [sys.executable, "-m", "harness.rust_profile", "--no-rust", "--cold-rounds", "2",
+        [sys.executable, "-m", "sqwidix.rust_profile", "--no-rust", "--cold-rounds", "2",
          "--throughput-jobs", "1", "--json", str(out)],
         cwd=str(prof._work_cwd()), env=env, capture_output=True, text=True, timeout=120, check=False,
     )

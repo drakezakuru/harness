@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from harness.worker_adapter import WorkerError
+from sqwidix.worker_adapter import WorkerError
 from test_server_worker import (
     FakeQueue, GatedChat, finish_action, join, make_assignment, make_worker, published_input, run_threaded,
 )

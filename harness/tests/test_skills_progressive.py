@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness.loop import run_task
-from harness.skills_progressive import MAX_INDEX_BYTES, SkillsProgressiveIndex
+from sqwidix.loop import run_task
+from sqwidix.skills_progressive import MAX_INDEX_BYTES, SkillsProgressiveIndex
 
 
 def test_progressive_index_budget_containment_and_skill_view_cache(tmp_path: Path) -> None:

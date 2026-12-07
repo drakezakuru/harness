@@ -10,9 +10,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from harness import cli
-from harness.desktop_resources import profile, update
-from harness.execution_policy import policy, update as policy_update
+from sqwidix import cli
+from sqwidix.desktop_resources import profile, update
+from sqwidix.execution_policy import policy, update as policy_update
 COOKIE, CSRF, PASSWORD = "synthetic-cookie", "synthetic-csrf", "synthetic-owner-password"
 
 

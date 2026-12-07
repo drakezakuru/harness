@@ -6,9 +6,9 @@ import threading
 import time
 from pathlib import Path
 
-from harness.code_search import ReadTracker
-from harness.stop import CancelToken
-from harness.tool_passport import BatchBarrierScheduler, get_passport
+from sqwidix.code_search import ReadTracker
+from sqwidix.stop import CancelToken
+from sqwidix.tool_passport import BatchBarrierScheduler, get_passport
 
 
 def test_passport_host_metadata_hidden_and_fail_closed_default() -> None:

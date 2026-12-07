@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from harness.compaction import compact_messages
-from harness.patch import TurnCheckpointStore, apply_search_replace, apply_unified_diff
-from harness.port import ToolError
-from harness.ui_cards import CardAction, InteractiveCard
+from sqwidix.compaction import compact_messages
+from sqwidix.patch import TurnCheckpointStore, apply_search_replace, apply_unified_diff
+from sqwidix.port import ToolError
+from sqwidix.ui_cards import CardAction, InteractiveCard
 
 
 def test_search_replace_and_unified_diff_and_turn_undo(tmp_path: Path) -> None:

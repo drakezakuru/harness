@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.diagnostics import build_diagnostic_bundle
+from sqwidix.diagnostics import build_diagnostic_bundle
 
 
 def test_diagnostic_bundle_redacted_0600_and_outside_workspace(tmp_path: Path) -> None:

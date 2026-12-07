@@ -9,15 +9,15 @@ import threading
 import pytest
 
 from dist_testkit import FakeClock, obs, ok_runner
-from harness.distributed.__main__ import scenario_process_restart
-from harness.distributed.errors import DuplicateTaskError, LeaseError
-from harness.distributed.executor import ManualExecutor, ThreadedExecutor
-from harness.distributed.leases import LeasePolicy
-from harness.distributed.model import ExecutionResult, RejectReason, TaskContext, TaskSpec, TaskState
-from harness.distributed.orchestrator import DistributedOrchestrator
-from harness.distributed.registry import NodeRegistry
-from harness.distributed.scaling import AutoScaleConfig
-from harness.distributed.store import SqliteStore
+from sqwidix.distributed.__main__ import scenario_process_restart
+from sqwidix.distributed.errors import DuplicateTaskError, LeaseError
+from sqwidix.distributed.executor import ManualExecutor, ThreadedExecutor
+from sqwidix.distributed.leases import LeasePolicy
+from sqwidix.distributed.model import ExecutionResult, RejectReason, TaskContext, TaskSpec, TaskState
+from sqwidix.distributed.orchestrator import DistributedOrchestrator
+from sqwidix.distributed.registry import NodeRegistry
+from sqwidix.distributed.scaling import AutoScaleConfig
+from sqwidix.distributed.store import SqliteStore
 
 
 class SimulatedCrash(RuntimeError):

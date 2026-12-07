@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.intake import (
+from sqwidix.intake import (
     Decision,
     FeatureIdea,
     IntakeError,

@@ -11,10 +11,10 @@ from typing import Any
 import pytest
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
 
-from harness.loop import resume_task, run_task
-from harness.model import ModelError
-from harness.session import SessionError
-from harness.sqlite_store import (
+from sqwidix.loop import resume_task, run_task
+from sqwidix.model import ModelError
+from sqwidix.session import SessionError
+from sqwidix.sqlite_store import (
     SQLiteStore,
     SyncError,
     SyncPeer,

@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from harness.code_search import (
+from sqwidix.code_search import (
     ReadTracker,
     enclosing_symbol_for_line,
     extract_code_symbols,
     sniper_search,
     split_identifier,
 )
-from harness.tools import LocalPort
+from sqwidix.tools import LocalPort
 
 
 def test_split_identifier_and_extract_python_symbols() -> None:

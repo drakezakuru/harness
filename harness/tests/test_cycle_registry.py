@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.cycle import CycleBusy, CycleProtocolError, CycleRegistry, folder_token_for
-from harness.limits import Budget
+from sqwidix.cycle import CycleBusy, CycleProtocolError, CycleRegistry, folder_token_for
+from sqwidix.limits import Budget
 
 
 def test_second_claim_raises_cycle_busy_across_permissions(tmp_path: Path) -> None:

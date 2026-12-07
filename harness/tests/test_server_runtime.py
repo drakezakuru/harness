@@ -17,17 +17,17 @@ from pathlib import Path
 
 import pytest
 
-import harness.server_runtime as sr
+import sqwidix.server_runtime as sr
 from conftest import act
-from harness.config import Config, SessionConfig, WorkspaceConfig
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError, RunResult
-from harness.profile import ServerProfile
-from harness.server_model import ServerChatReply
-from harness.server_runtime import (
+from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.owner_client import HttpSwarmdeckClient, OwnerClientError, RunResult
+from sqwidix.profile import ServerProfile
+from sqwidix.server_model import ServerChatReply
+from sqwidix.server_runtime import (
     ResultSet, ServerRunReport, ServerRuntimeError, compute_result, copy_tree, run_server_task, tree_manifest,
 )
-from harness.sync_transport import RunResultDownload, TransportError, download_run_result
-from harness.workspace_manifest import ManifestEntry, canonical_bytes, digest_of_bytes
+from sqwidix.sync_transport import RunResultDownload, TransportError, download_run_result
+from sqwidix.workspace_manifest import ManifestEntry, canonical_bytes, digest_of_bytes
 
 
 def sha(data: bytes) -> str:
@@ -155,7 +155,7 @@ def test_max_steps_soft_limit_gives_partial_without_money_limits(tmp_path):
 
 
 def test_model_refusal_in_runtime_is_model_error(tmp_path):
-    from harness.server_model import ServerModelRefused
+    from sqwidix.server_model import ServerModelRefused
     work, sessions = dirs(tmp_path)
 
     def chat(messages):

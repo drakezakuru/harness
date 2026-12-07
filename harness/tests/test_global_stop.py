@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from harness.cycle import CycleRegistry, GlobalCycleRegistry
+from sqwidix.cycle import CycleRegistry, GlobalCycleRegistry
 
 
 def test_cross_folder_global_stop_and_stop_all(tmp_path: Path) -> None:

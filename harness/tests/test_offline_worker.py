@@ -6,15 +6,15 @@ from uuid import uuid4
 
 import pytest
 
-from harness.config import Config, ModelConfig, WorkspaceConfig
-from harness.profile import ServerProfile
+from sqwidix.config import Config, ModelConfig, WorkspaceConfig
+from sqwidix.profile import ServerProfile
 
 pytestmark = pytest.mark.server_deps
 
 
 @pytest.fixture(scope="module")
 def offline():
-    from harness import offline_worker
+    from sqwidix import offline_worker
 
     return offline_worker
 
@@ -48,8 +48,8 @@ def test_core_children_server_paths_events_and_reconnect(offline, setup, tmp_pat
     p, a, t, runtime = setup
     import socket
     import subprocess
-    import harness.model
-    import harness.notify
+    import sqwidix.model
+    import sqwidix.notify
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("network"))
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("DNS"))
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("subprocess"))

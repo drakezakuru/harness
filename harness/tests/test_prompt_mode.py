@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, act, make_deps
-from harness.actions import Action
-from harness.cli import _build_parser
-from harness.loop import run_task, system_prompt
-from harness.safety import (
+from sqwidix.actions import Action
+from sqwidix.cli import _build_parser
+from sqwidix.loop import run_task, system_prompt
+from sqwidix.safety import (
     APPROVAL_MODES,
     contains_secret,
     danger_reason,
@@ -23,7 +23,7 @@ from harness.safety import (
     needs_confirmation,
     secret_reason,
 )
-from harness.tui import APPROVAL_MODES as TUI_APPROVAL_MODES
+from sqwidix.tui import APPROVAL_MODES as TUI_APPROVAL_MODES
 
 ROUTINE = act("write", path="note.txt", content="привет")
 DESTRUCTIVE = act("write", path="run.sh", content="rm -rf /tmp/x")

@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.patch import TurnCheckpointStore
-from harness.port import ToolError
+from sqwidix.patch import TurnCheckpointStore
+from sqwidix.port import ToolError
 
 
 def test_rollback_path_traversal_rejected(tmp_path: Path) -> None:

@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeModel, act, make_config, make_deps
-from harness.loop import run_task
-from harness.model import ModelError, ModelReply, cost_usd
-from harness.server_model import ServerChatReply, ServerModel, ServerModelRefused
+from sqwidix.loop import run_task
+from sqwidix.model import ModelError, ModelReply, cost_usd
+from sqwidix.server_model import ServerChatReply, ServerModel, ServerModelRefused
 
 
 class ScriptChat:
@@ -141,7 +141,7 @@ def test_offline_default_path_still_adds_local_cost(tmp_path):
 
 
 def test_http_model_has_no_server_accounting_marker():
-    from harness.model import HttpModel
+    from sqwidix.model import HttpModel
     assert not getattr(HttpModel, "accounted_by_server", False)
 
 

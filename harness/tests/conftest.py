@@ -11,10 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harness.config import Config, parse
-from harness.jev import Verdict
-from harness.loop import Deps
-from harness.model import ModelReply
+from sqwidix.config import Config, parse
+from sqwidix.jev import Verdict
+from sqwidix.loop import Deps
+from sqwidix.model import ModelReply
 
 DISK_TEMP_ROOT = Path("/srv/work/pytest-disk-l10-small-model")
 try:

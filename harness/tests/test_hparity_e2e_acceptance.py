@@ -43,9 +43,9 @@ from test_cli_server_wiring import (
     write_cfg,
 )
 
-from harness import cli
-from harness.client_session import EXIT_CONFLICT, EXIT_OK
-from harness.parity_client import BY_ID, CATALOG
+from sqwidix import cli
+from sqwidix.client_session import EXIT_CONFLICT, EXIT_OK
+from sqwidix.parity_client import BY_ID, CATALOG
 
 REPO = Path(__file__).resolve().parents[2]
 BRIDGE_CONTRACT = REPO / "harness-app" / "src" / "shared" / "bridge-contract.json"
@@ -316,7 +316,7 @@ def test_live_e2e_cli_process_over_real_tls(tmp_path):
         ]
         outputs = []
         for argv in steps:
-            result = subprocess.run([str(PYTHON), "-m", "harness.cli", *argv], cwd=tmp_path, env=env,
+            result = subprocess.run([str(PYTHON), "-m", "sqwidix.cli", *argv], cwd=tmp_path, env=env,
                                     capture_output=True, text=True, timeout=120)
             assert result.returncode == 0, (argv, result.stderr)
             outputs.append(result.stdout)

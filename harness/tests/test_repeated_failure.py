@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from harness.verification import RepeatedFailureGuard, normalize_failure_signature
+from sqwidix.verification import RepeatedFailureGuard, normalize_failure_signature
 
 
 def test_repeated_failure_guard_blocks_after_two_identical_failures_without_edit() -> None:

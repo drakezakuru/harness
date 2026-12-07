@@ -7,16 +7,16 @@ from pathlib import Path
 
 from conftest import FakeModel, RecordingNotifier, act, make_config, make_deps
 
-from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReporter, action_for
-from harness.limits import Limits
-from harness.loop import _build, run_task
-from harness.server_children import (
+from sqwidix.breakage_report import REVIEWER, WATCHDOG, BreakageReporter, action_for
+from sqwidix.limits import Limits
+from sqwidix.loop import _build, run_task
+from sqwidix.server_children import (
     ChildOutcome,
     ServerChildren,
     SpawnReceipt,
     WaitResult,
 )
-from harness.session import Session
+from sqwidix.session import Session
 
 
 class FakeTransport:

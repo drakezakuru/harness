@@ -8,11 +8,11 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, RecordingNotifier, act, jev_events, make_config, make_deps
-from harness.actions import ACTIONS, ProtocolError, validate
-from harness.children import ROLES, ChildManager, ChildReport
-from harness.config import ConfigError, parse
-from harness.limits import Limits
-from harness.loop import parse_action, run_task
+from sqwidix.actions import ACTIONS, ProtocolError, validate
+from sqwidix.children import ROLES, ChildManager, ChildReport
+from sqwidix.config import ConfigError, parse
+from sqwidix.limits import Limits
+from sqwidix.loop import parse_action, run_task
 
 
 def sdir(cfg, sid="s1") -> Path:
@@ -77,12 +77,12 @@ def test_valid_action_resets_protocol_error_counter(cfg):
 
 def test_action_not_allowed_to_role_is_observation_and_skips_jev(cfg):
     import dataclasses
-    from harness.loop import _build, Deps
-    from harness.children import ROLES
+    from sqwidix.loop import _build, Deps
+    from sqwidix.children import ROLES
     model = FakeModel([act("write", path="x.txt", content="1"), act("finish", summary="ok")])
     bridge = FakeBridge()
     deps, _ = make_deps(model, bridge)
-    from harness.session import Session
+    from sqwidix.session import Session
     session = Session(Path(cfg.session.dir), "s1").create()
     loop = _build(cfg, deps, session)
     loop.allowed = ROLES["researcher"]
@@ -102,7 +102,7 @@ def test_tool_error_becomes_observation_and_step_counts(cfg):
 
 
 def test_model_error_stops_with_report_and_notification(cfg):
-    from harness.model import ModelError
+    from sqwidix.model import ModelError
     model = FakeModel([ModelError("boom")])
     notifier = RecordingNotifier()
     deps, _ = make_deps(model, FakeBridge(), notifier)
@@ -169,7 +169,7 @@ def test_child_writes_are_barriers_between_parallel_readers(monkeypatch):
         events.append(f"run {goal}")
         return ChildReport(child_id, role, goal, False, "finish")
 
-    monkeypatch.setattr("harness.children.threading.Thread", ScheduledThread)
+    monkeypatch.setattr("sqwidix.children.threading.Thread", ScheduledThread)
     manager = ChildManager(run, Limits(), depth=0, parent_rights=ROLES["lead"])
     for role, goal in [("researcher", "R1"), ("researcher", "R2"), ("coder", "W1"),
                        ("coder", "W2"), ("researcher", "R3")]:

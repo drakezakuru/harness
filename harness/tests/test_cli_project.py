@@ -35,7 +35,7 @@ def _cli_env() -> dict[str, str]:
 def cli(*args: str, timeout: int = 180, cwd: Path = HARNESS_ROOT) -> subprocess.CompletedProcess[str]:
     """Run the real CLI entry point (`python -m harness.cli`) in a child process."""
     return subprocess.run(
-        [sys.executable, "-m", "harness.cli", *args],
+        [sys.executable, "-m", "sqwidix.cli", *args],
         cwd=cwd,
         env=_cli_env(),
         stdin=subprocess.DEVNULL,
@@ -527,10 +527,10 @@ def test_prompt_and_deps_keep_both_contracts_after_merge() -> None:
     """Ревизия конфликта: новая политика доделки и прежние контракты сосуществуют."""
     from dataclasses import fields
 
-    from harness.anti_lazy import ANTI_LAZY_TEXT
-    from harness.loop import Deps, system_prompt
-    from harness.safety import MODE_PROMPT_HINT, secret_reason
-    from harness.validation_policy import VALIDATION_POLICY_TEXT
+    from sqwidix.anti_lazy import ANTI_LAZY_TEXT
+    from sqwidix.loop import Deps, system_prompt
+    from sqwidix.safety import MODE_PROMPT_HINT, secret_reason
+    from sqwidix.validation_policy import VALIDATION_POLICY_TEXT
 
     prompt = system_prompt("coder", frozenset({"finish"}), "careful")
     assert prompt.count(ANTI_LAZY_TEXT) == 1

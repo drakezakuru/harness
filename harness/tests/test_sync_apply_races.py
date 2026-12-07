@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from harness import cli, sync_transport as sync
-from harness.config import ModelConfig, SessionConfig
+from sqwidix import cli, sync_transport as sync
+from sqwidix.config import ModelConfig, SessionConfig
 from test_sync_diff_three_way import env, put, digest, diff, apply, rollback
 
 
@@ -28,7 +28,7 @@ def standalone(name, *args, **kwargs):
         raise ModuleNotFoundError(name)
     return original(name, *args, **kwargs)
 builtins.__import__ = standalone
-from harness import sync_transport, cli
+from sqwidix import sync_transport, cli
 cli.main(['--help'])
 """
     result = subprocess.run([sys.executable, "-I", "-c", script,
@@ -74,7 +74,7 @@ def test_cfg_boundary_filters_union_before_any_image_read(env, monkeypatch, kind
     if kind == "model":
         cfg = replace(cfg, model=ModelConfig(key_file=str(root / rel)))
     elif kind == "notify":
-        from harness.config import NotifyConfig
+        from sqwidix.config import NotifyConfig
         cfg = replace(cfg, notify=NotifyConfig(key_file=str(root / rel)))
     elif kind == "session":
         cfg = replace(cfg, session=SessionConfig(str(root / "scratch")))

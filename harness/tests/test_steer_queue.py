@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness.loop import STEER_HEADER, resume_task, run_task
-from harness.port import ToolPort
-from harness.steer import LocalSteerTransport, SteerConflictError, SteerQueueFullError, SteerStore
+from sqwidix.loop import STEER_HEADER, resume_task, run_task
+from sqwidix.port import ToolPort
+from sqwidix.steer import LocalSteerTransport, SteerConflictError, SteerQueueFullError, SteerStore
 
 
 def test_steer_store_idempotency_conflict_and_cap(tmp_path: Path) -> None:

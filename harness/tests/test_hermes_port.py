@@ -3,9 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from harness.config import Config
-from harness.skills_kb import PromptTiers, attach_skills
-from harness.tool_registry import ToolRegistry
+from sqwidix.config import Config
+from sqwidix.skills_kb import PromptTiers, attach_skills
+from sqwidix.tool_registry import ToolRegistry
 
 
 def test_prompt_tiers_and_attach_skills_preserves_stable_prefix(tmp_path: Path) -> None:

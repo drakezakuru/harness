@@ -9,17 +9,17 @@ from pathlib import Path
 import pytest
 
 from dontdo.guards.harness_tools import HarnessToolDenied, WorkspaceTools
-from harness.patch import apply_search_replace, apply_unified_diff
-from harness.port import ToolError
-from harness.secret_paths import (
+from sqwidix.patch import apply_search_replace, apply_unified_diff
+from sqwidix.port import ToolError
+from sqwidix.secret_paths import (
     POLICY,
     assert_write_path_allowed,
     is_secret_path,
     is_secret_read_denied,
     is_vcs_or_config_path,
 )
-from harness.snapshot import create_snapshot
-from harness.tools import LocalPort
+from sqwidix.snapshot import create_snapshot
+from sqwidix.tools import LocalPort
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TS_GEN = REPO_ROOT / "harness-app" / "src" / "shared" / "secretPaths.generated.ts"

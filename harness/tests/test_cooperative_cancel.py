@@ -14,8 +14,8 @@ import time
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, RecordingNotifier, act, make_deps
-from harness.loop import run_task
-from harness.tools import LocalPort
+from sqwidix.loop import run_task
+from sqwidix.tools import LocalPort
 
 
 def _root_script(child_call):

@@ -1,5 +1,5 @@
-from harness.memory_runtime import MemoryRuntime
-from harness.skills import Skill, install_defaults
+from sqwidix.memory_runtime import MemoryRuntime
+from sqwidix.skills import Skill, install_defaults
 
 
 def test_review_snapshot_skills_and_schedule_are_user_scoped(tmp_path):

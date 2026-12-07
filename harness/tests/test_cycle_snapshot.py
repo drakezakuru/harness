@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.port import ToolError
-from harness.snapshot import create_snapshot, load_snapshot_manifest, prune_snapshots
+from sqwidix.port import ToolError
+from sqwidix.snapshot import create_snapshot, load_snapshot_manifest, prune_snapshots
 
 
 def test_snapshot_excludes_and_marks_incomplete(tmp_path: Path) -> None:

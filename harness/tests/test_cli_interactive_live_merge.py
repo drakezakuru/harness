@@ -12,12 +12,12 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, make_deps
-from harness.actions import Action
-from harness.cli import _build_parser
-from harness.loop import Report
-from harness.safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, guard_reason, needs_confirmation, secret_reason
-from harness.tui import APPROVAL_MODES as TUI_APPROVAL_MODES
-from harness.tui import chat_repl
+from sqwidix.actions import Action
+from sqwidix.cli import _build_parser
+from sqwidix.loop import Report
+from sqwidix.safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, guard_reason, needs_confirmation, secret_reason
+from sqwidix.tui import APPROVAL_MODES as TUI_APPROVAL_MODES
+from sqwidix.tui import chat_repl
 
 EXTERNAL_MODES = {"ultra", "careful"}
 

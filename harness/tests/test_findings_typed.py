@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from harness.findings import (
+from sqwidix.findings import (
     FINDINGS_SCHEMA_V1,
     FindingsError,
     parse_findings_envelope,

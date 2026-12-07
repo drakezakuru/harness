@@ -17,9 +17,9 @@ from test_cli_server_wiring import (
     COOKIE, CSRF, NODE, ROOT, FakeOwnerServer, Stdin, make_owner, wire_error, write_cfg,
 )
 
-from harness import cli, parity_client
-from harness.client_session import EXIT_AUTH, EXIT_CONFLICT, EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE
-from harness.parity_client import BY_ID, CATALOG, ParityError, build_request, finance_view
+from sqwidix import cli, parity_client
+from sqwidix.client_session import EXIT_AUTH, EXIT_CONFLICT, EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE
+from sqwidix.parity_client import BY_ID, CATALOG, ParityError, build_request, finance_view
 
 APPROVAL = "00000000-0000-0000-0000-0000000000b1"
 OTHER = "00000000-0000-0000-0000-0000000000ff"

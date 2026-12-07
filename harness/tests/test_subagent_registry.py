@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.safety import READ_ONLY_TOOLS
-from harness.self_dev import DEFAULT_ROLES_DIR
-from harness.subagent_registry import (
+from sqwidix.safety import READ_ONLY_TOOLS
+from sqwidix.self_dev import DEFAULT_ROLES_DIR
+from sqwidix.subagent_registry import (
     RoleNotFoundError,
     RoleValidationError,
     SubagentRegistry,

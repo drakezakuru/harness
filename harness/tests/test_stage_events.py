@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from harness.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
-from harness.limits import Limits
-from harness.loop import Deps, resume_task, run_task
-from harness.model import ModelReply
-from harness.stages import StageTracker
+from sqwidix.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
+from sqwidix.limits import Limits
+from sqwidix.loop import Deps, resume_task, run_task
+from sqwidix.model import ModelReply
+from sqwidix.stages import StageTracker
 
 
 def test_stage_tracker_emits_and_roundtrips_checkpoint_v3(tmp_path: Path) -> None:

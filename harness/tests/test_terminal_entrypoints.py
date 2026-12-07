@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from harness import cli
+from sqwidix import cli
 
 
 @pytest.mark.parametrize("flags", [[], ["--json"]])
@@ -33,7 +33,7 @@ def test_real_terminal_chat_help_and_exit(tmp_path):
     config.write_text("[model]\nmodel = 'local-check'\nbase_url = 'http://127.0.0.1:1/v1'\n", encoding="utf-8")
     # No model request is needed to start the REPL or use these local slash commands.
     result = subprocess.run(
-        [sys.executable, "-m", "harness.cli", "chat", "--offline", "--config", str(config)],
+        [sys.executable, "-m", "sqwidix.cli", "chat", "--offline", "--config", str(config)],
         cwd=tmp_path,
         env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1]), "HOME": str(tmp_path)},
         input="/help\n/status\n/exit\n", encoding="utf-8", capture_output=True, timeout=15,

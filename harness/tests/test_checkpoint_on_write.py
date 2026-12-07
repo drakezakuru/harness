@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from harness.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
-from harness.limits import Limits
-from harness.loop import Deps, run_task
-from harness.model import ModelReply
-from harness.write_journal import WriteHook, WriteJournal
+from sqwidix.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
+from sqwidix.limits import Limits
+from sqwidix.loop import Deps, run_task
+from sqwidix.model import ModelReply
+from sqwidix.write_journal import WriteHook, WriteJournal
 
 
 def test_checkpoint_written_before_and_after_each_write_and_unpaired_warns(tmp_path: Path) -> None:

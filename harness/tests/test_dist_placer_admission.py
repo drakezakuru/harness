@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 from dist_testkit import obs
-from harness.distributed.admission import AdmissionConfig, AdmissionController
-from harness.distributed.model import RejectReason, TaskSpec, TaskState, TaskView
-from harness.distributed.placer import Placer, age_fair_score, dependency_state
+from sqwidix.distributed.admission import AdmissionConfig, AdmissionController
+from sqwidix.distributed.model import RejectReason, TaskSpec, TaskState, TaskView
+from sqwidix.distributed.placer import Placer, age_fair_score, dependency_state
 
 
 def spec(task_id: str = "t1", **kwargs) -> TaskSpec:

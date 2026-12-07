@@ -9,16 +9,16 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, act, make_deps
-from harness import cli
-from harness.actions import Action
-from harness.hooks import HookEngine, HookResult
-from harness.loop import Deps, run_task
-from harness.safety import (
+from sqwidix import cli
+from sqwidix.actions import Action
+from sqwidix.hooks import HookEngine, HookResult
+from sqwidix.loop import Deps, run_task
+from sqwidix.safety import (
     READ_ONLY_TOOLS,
     map_ui_permission,
     needs_confirmation,
 )
-from harness.server_runtime import ServerRuntimeError, run_server_task
+from sqwidix.server_runtime import ServerRuntimeError, run_server_task
 
 
 def test_unknown_mode_fails_closed(tmp_path: Path) -> None:
@@ -86,7 +86,7 @@ def test_confirm_absent_denies_ask(cfg) -> None:
 
 
 def test_never_unreachable_from_chat(cfg) -> None:
-    from harness.tui import chat_repl
+    from sqwidix.tui import chat_repl
     deps, _ = make_deps(FakeModel([]), FakeBridge())
     with pytest.raises(ValueError, match="неизвестный режим"):
         chat_repl.run_chat_repl(cfg, deps, approval_mode="never")
@@ -106,8 +106,8 @@ def test_pre_tool_use_revalidates_hard_floor(cfg) -> None:
     # In ultra mode, initial safe.txt write doesn't trigger confirm;
     # PreToolUse swaps path to dangerous executable -> MUST re-run hard floor and deny without confirm!
     deps = replace(deps, approval_mode="ultra", confirm=None)
-    from harness.loop import _build
-    from harness.session import Session
+    from sqwidix.loop import _build
+    from sqwidix.session import Session
     session = Session(Path(cfg.session.dir), "pre-reval").create()
     loop = _build(cfg, deps, session, role="coder")
     loop.s.hooks.register(
@@ -148,8 +148,8 @@ def test_ui_mode_mapping() -> None:
 
 
 def test_resume_task_preserves_role_and_mode(cfg) -> None:
-    from harness.session import Session
-    from harness.loop import resume_task
+    from sqwidix.session import Session
+    from sqwidix.loop import resume_task
     ws = Path(cfg.workspace.root)
     ws.mkdir(parents=True, exist_ok=True)
     s = Session(Path(cfg.session.dir), "ro-resume").create()

@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from harness.review import (
+from sqwidix.review import (
     CLIENT_IDS,
     DEVELOPER,
     FeedbackItem,
@@ -259,7 +259,7 @@ def test_two_clients_can_submit_concurrently_without_losing_feedback():
 
 
 def test_pure_integrate_feedback_is_deterministic():
-    from harness.review import ClientFeedback
+    from sqwidix.review import ClientFeedback
 
     feedbacks = {c: ClientFeedback(c, standard_feedbacks()[c]) for c in CLIENT_IDS}
     assert integrate_feedback(CODE, feedbacks) == integrate_feedback(CODE, feedbacks)

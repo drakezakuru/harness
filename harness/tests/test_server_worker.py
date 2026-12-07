@@ -16,17 +16,17 @@ from pathlib import Path
 import pytest
 
 from dontdo.guards.base import GuardViolation
-from harness.check_presets import CheckResult, plan_for, run_preset
-from harness.server_model import ServerChatReply
-from harness.server_runtime import tree_manifest
-from harness.worker_adapter import (
+from sqwidix.check_presets import CheckResult, plan_for, run_preset
+from sqwidix.server_model import ServerChatReply
+from sqwidix.server_runtime import tree_manifest
+from sqwidix.worker_adapter import (
     LeaseLost,
     ServerWorker,
     TaskResult,
     WorkerAssignment,
     WorkerError,
 )
-from harness.workspace_manifest import canonical_bytes, digest_of_bytes
+from sqwidix.workspace_manifest import canonical_bytes, digest_of_bytes
 
 OWNER = "00000000-0000-0000-0000-000000000001"
 SERVER = "00000000-0000-0000-0000-000000000002"

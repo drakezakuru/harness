@@ -8,10 +8,10 @@ import time
 from pathlib import Path
 
 from conftest import FakeModel, act
-from harness.config import parse
-from harness.loop import Deps
-from harness.model import ModelReply
-from harness.sidecar import SidecarServer
+from sqwidix.config import parse
+from sqwidix.loop import Deps
+from sqwidix.model import ModelReply
+from sqwidix.sidecar import SidecarServer
 
 
 def test_budget_warning_at_80_pct_and_hard_stop_at_100_pct(tmp_path: Path) -> None:

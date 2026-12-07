@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.port import ToolError
-from harness.verification import (
+from sqwidix.port import ToolError
+from sqwidix.verification import (
     RepeatedFailureGuard,
     VerificationPolicy,
     VerificationRunner,

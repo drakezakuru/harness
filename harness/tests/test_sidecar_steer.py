@@ -9,9 +9,9 @@ import time
 from pathlib import Path
 
 from conftest import FakeModel, act
-from harness.config import parse
-from harness.loop import STEER_HEADER, Deps
-from harness.sidecar import SidecarServer
+from sqwidix.config import parse
+from sqwidix.loop import STEER_HEADER, Deps
+from sqwidix.sidecar import SidecarServer
 
 
 def test_sidecar_steer_accepted_and_applied_at_step_boundary(tmp_path: Path) -> None:

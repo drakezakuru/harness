@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from harness import children
-from harness import oss_manifest as om
-from harness.oss_manifest import (
+from sqwidix import children
+from sqwidix import oss_manifest as om
+from sqwidix.oss_manifest import (
     KINDS,
     PRIVATE_KINDS,
     PUBLIC_CORE,

@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from conftest import FakeBridge, FakeModel, FakeWeb, act, make_deps
 
-from harness.cli import main
-from harness.config import load
-from harness.local_mode import (
+from sqwidix.cli import main
+from sqwidix.config import load
+from sqwidix.local_mode import (
     MODE_LOCAL,
     LocalModeError,
     init_local,
@@ -19,7 +19,7 @@ from harness.local_mode import (
     local_doctor,
     mode_of,
 )
-from harness.profile import ServerProfile
+from sqwidix.profile import ServerProfile
 
 
 def _init(tmp_path: Path, **overrides: object) -> Path:

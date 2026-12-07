@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from harness.parity_client import BY_ID, ParityError, build_request
+from sqwidix.parity_client import BY_ID, ParityError, build_request
 from test_parity_core_cli import ParityServer, run
 from test_cli_server_wiring import write_cfg
 

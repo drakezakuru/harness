@@ -6,13 +6,13 @@ import json
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness.children import ChildManager, ROLES
-from harness.limits import Limits
-from harness.loop import run_task
-from harness.model import ModelError
-from harness.project_memory import ProjectMemoryStore
-from harness.safety import READ_ONLY_TOOLS
-from harness.subagent_registry import SubagentRegistry
+from sqwidix.children import ChildManager, ROLES
+from sqwidix.limits import Limits
+from sqwidix.loop import run_task
+from sqwidix.model import ModelError
+from sqwidix.project_memory import ProjectMemoryStore
+from sqwidix.safety import READ_ONLY_TOOLS
+from sqwidix.subagent_registry import SubagentRegistry
 
 LOCAL_ROLES_DIR = Path(__file__).resolve().parents[2] / "roles" / "local"
 

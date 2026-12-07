@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from harness.reviewer import ReviewerSession
-from harness.safety import READ_ONLY_TOOLS, map_ui_permission
+from sqwidix.reviewer import ReviewerSession
+from sqwidix.safety import READ_ONLY_TOOLS, map_ui_permission
 
 
 def test_fake_core_and_read_only_reviewer_make_no_workspace_writes(tmp_path):

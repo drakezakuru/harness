@@ -7,9 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, act, make_deps
-from harness.loop import run_task, resume_task
-from harness.observability import agent_events, agent_summaries
-from harness.session import Session
+from sqwidix.loop import run_task, resume_task
+from sqwidix.observability import agent_events, agent_summaries
+from sqwidix.session import Session
 
 
 def records(cfg):
@@ -53,7 +53,7 @@ def test_queued_child_not_claimed_as_started(cfg):
 
 
 def test_partial_child_retains_model_error(cfg):
-    from harness.model import ModelError
+    from sqwidix.model import ModelError
 
     def script(messages):
         if "ролью lead" not in messages[0]["content"]:
@@ -73,7 +73,7 @@ def test_metadata_uses_existing_redaction(cfg):
     deps, _ = make_deps(FakeModel([act("finish", summary="done")]))
     run_task(cfg, deps, f"task {secret}", "s1")
     root = agent_summaries(records(cfg))[0]
-    from harness.safety import redact
+    from sqwidix.safety import redact
     assert secret not in root["goal"] and root["goal"] == redact(f"task {secret}")
 
 
@@ -98,7 +98,7 @@ def test_resume_clears_stale_report_without_live_status_claim():
 
 
 def test_actual_resume_preserves_root_identity(cfg):
-    from harness.model import ModelError
+    from sqwidix.model import ModelError
     deps, _ = make_deps(FakeModel([ModelError("offline failure")]))
     run_task(cfg, deps, "original", "s1")
     deps, _ = make_deps(FakeModel([act("finish", summary="resumed")]))

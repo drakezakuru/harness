@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 import pytest
-from harness._env import getenv
+from sqwidix._env import getenv
 
 
 def _python(suffix: str) -> Path:

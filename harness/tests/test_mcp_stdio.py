@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from harness import mcp_stdio as stdio
-from harness.mcp import McpError, McpGate, McpServerConfig
+from sqwidix import mcp_stdio as stdio
+from sqwidix.mcp import McpError, McpGate, McpServerConfig
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="trusted stdio requires Linux procfs")
 

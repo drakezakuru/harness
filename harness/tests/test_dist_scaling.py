@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from dist_testkit import obs
-from harness.distributed.errors import PoolError
-from harness.distributed.scaling import AutoScaleConfig, AutoScaler, WorkerPool
+from sqwidix.distributed.errors import PoolError
+from sqwidix.distributed.scaling import AutoScaleConfig, AutoScaler, WorkerPool
 
 
 def scaler(**kwargs) -> AutoScaler:

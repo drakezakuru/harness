@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.config import Config, SessionConfig, WorkspaceConfig
-from harness.profile import ServerProfile
-from harness import sync_transport as sync
+from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.profile import ServerProfile
+from sqwidix import sync_transport as sync
 
 
 def digest(data: bytes) -> str:

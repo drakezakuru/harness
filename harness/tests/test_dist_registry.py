@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from dist_testkit import obs
-from harness.distributed.errors import RegistryError
-from harness.distributed.model import NodeObservation
-from harness.distributed.registry import NodeRegistry, measure_linux_node
+from sqwidix.distributed.errors import RegistryError
+from sqwidix.distributed.model import NodeObservation
+from sqwidix.distributed.registry import NodeRegistry, measure_linux_node
 
 
 def test_heartbeat_stores_measured_facts_and_is_readable():

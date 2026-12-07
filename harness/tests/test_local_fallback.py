@@ -12,9 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import act
-from harness.cli import main
-from harness.config import ConfigError, ModelConfig, parse
-from harness.model import FallbackModel, ModelDeadline, ModelError, cost_usd
+from sqwidix.cli import main
+from sqwidix.config import ConfigError, ModelConfig, parse
+from sqwidix.model import FallbackModel, ModelDeadline, ModelError, cost_usd
 
 
 def response(action: str) -> io.BytesIO:
@@ -87,7 +87,7 @@ model = "backup"
         assert "Это действие тебе не разрешено." in body["messages"][-1]["content"]
         return response(act("finish", summary="Файл готов"))
 
-    monkeypatch.setattr("harness.model.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", urlopen)
     assert main(["run", "--offline", "--mode", "ultra", "--config", str(config), "Создать note.txt"]) == 0
     assert calls == ["primary", "primary", "backup", "backup"]
     assert (tmp_path / "work" / "note.txt").read_text() == "test fixture"
@@ -126,7 +126,7 @@ input_usd_per_mtok = 20
         assert "Это действие тебе не разрешено." in last_message
         return response(act("finish", summary="Чтение завершено"))
 
-    monkeypatch.setattr("harness.model.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", urlopen)
     assert main(["run", "--offline", "--mode", "ultra", "--config", str(config), "Проверить проект"]) == 0
     assert calls == ["primary", "primary", "mini", "mini", "primary"]
     assert not (tmp_path / "work" / "denied.txt").exists()
@@ -148,7 +148,7 @@ def test_only_eligible_errors_switch_routes(monkeypatch, status, known_usage, sw
             raise http_error(req.full_url, status)
         return response(act("finish", summary="ok"))
 
-    monkeypatch.setattr("harness.model.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", urlopen)
     model = routes()
     if switches:
         reply = model.complete_step([], remaining=None, require_known_usage=known_usage)
@@ -173,8 +173,8 @@ def test_fallback_reuses_remaining_deadline_and_reports_uncertain_usage(monkeypa
             raise TimeoutError()
         return response(act("finish", summary="ok"))
 
-    monkeypatch.setattr("harness.model.time", SimpleNamespace(monotonic=lambda: now))
-    monkeypatch.setattr("harness.model.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("sqwidix.model.time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", urlopen)
     model = routes()
     with pytest.raises(ModelDeadline):
         model.complete_step([], remaining=2, require_known_usage=False)
@@ -191,7 +191,7 @@ def test_cancel_after_failed_primary_prevents_retry(monkeypatch):
         calls.append(req.host)
         raise http_error(req.full_url, 429)
 
-    monkeypatch.setattr("harness.model.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", urlopen)
     with pytest.raises(ModelError):
         routes().complete_step([], remaining=None, require_known_usage=False, cancelled=lambda: True)
     assert calls == ["primary"]
@@ -236,7 +236,7 @@ model = "backup"
 [jev]
 url = "{base}/jev"
 """, primary_url=f"{base}/primary/v1")
-        cli = [sys.executable, "-m", "harness.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(cfg)]
+        cli = [sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(cfg)]
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:

@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from conftest import FakeModel
-from harness.config import ModelConfig
-from harness.model import (
+from sqwidix.config import ModelConfig
+from sqwidix.model import (
     CircuitBreaker,
     FallbackRoute,
     ModelError,

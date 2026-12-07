@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.hooks import HookEngine, HookResult
-from harness.memory_runtime import MemoryRuntime
-from harness.skills_marketplace import install_marketplace_skill, resolve_target_roots
+from sqwidix.hooks import HookEngine, HookResult
+from sqwidix.memory_runtime import MemoryRuntime
+from sqwidix.skills_marketplace import install_marketplace_skill, resolve_target_roots
 
 
 def test_hook_engine_four_events_and_zaebal_trigger() -> None:
@@ -75,7 +75,7 @@ def test_cross_harness_targets_and_sync_skills_index(tmp_path: Path, monkeypatch
     def fake_fetch(url: str, *, max_bytes: int, timeout: float = 10.0) -> bytes:
         return index_json if url.endswith("skills-index.json") else skill_md
 
-    monkeypatch.setattr("harness.skills_marketplace._fetch_bytes", fake_fetch)
+    monkeypatch.setattr("sqwidix.skills_marketplace._fetch_bytes", fake_fetch)
     res = install_marketplace_skill(
         "demo-skill",
         registry_url="https://example.com/skills/skills-index.json",

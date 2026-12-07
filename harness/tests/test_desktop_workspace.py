@@ -14,9 +14,9 @@ from typing import Any
 
 import pytest
 
-from harness import desktop_workspace as desktop
-from harness.cycle import folder_token_for
-from harness.project_memory import ProjectMemoryStore
+from sqwidix import desktop_workspace as desktop
+from sqwidix.cycle import folder_token_for
+from sqwidix.project_memory import ProjectMemoryStore
 
 
 def _write(root: Path, relative: str, text: str) -> Path:

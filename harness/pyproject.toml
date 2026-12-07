@@ -31,6 +31,7 @@ harness = ["rust_supervisor.rs", "secret_paths.json", "redaction-rules.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-p no:asyncio"
 # Offline workers reuse shared backend WIRE/services and checkout-local dontdo guards.
 pythonpath = ["src", "../backend", ".."]
 markers = [

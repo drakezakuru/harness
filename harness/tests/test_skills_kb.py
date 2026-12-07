@@ -12,9 +12,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from harness.actions import ACTIONS
-from harness.config import Config, ConfigError, load, parse
-from harness.skills_kb import (
+from sqwidix.actions import ACTIONS
+from sqwidix.config import Config, ConfigError, load, parse
+from sqwidix.skills_kb import (
     CURATED_SKILLS,
     ContextBudget,
     SkillAccessError,

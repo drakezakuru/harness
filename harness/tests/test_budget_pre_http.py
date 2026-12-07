@@ -41,7 +41,7 @@ def test_budget_survives_model_switch_over_http(tmp_path):
                     encoding="utf-8",
                 )
                 result = subprocess.run(
-                    [sys.executable, "-m", "harness.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(config), *args],
+                    [sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(config), *args],
                     check=False, capture_output=True, text=True, timeout=10,
                 )
                 assert result.returncode == 1, (result.stdout, result.stderr)
@@ -94,7 +94,7 @@ def test_slow_http_job_releases_window_for_next_job(tmp_path):
                     encoding="utf-8",
                 )
                 return subprocess.run(
-                    [sys.executable, "-m", "harness.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(config), "job"],
+                    [sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(config), "job"],
                     check=False, capture_output=True, text=True, timeout=8,
                 )
 

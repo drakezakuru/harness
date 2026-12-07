@@ -8,9 +8,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from harness.config import ModelConfig
-from harness.jev import HttpJevBridge
-from harness.model import HttpModel, ModelError
+from sqwidix.config import ModelConfig
+from sqwidix.jev import HttpJevBridge
+from sqwidix.model import HttpModel, ModelError
 
 
 def serve(handler_fn):

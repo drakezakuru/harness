@@ -4,9 +4,9 @@ import io
 import pytest
 
 from desktop_resource_fixture import LIMITS, RESOURCE, SettingsTLS, run
-from harness.desktop_resources import update
+from sqwidix.desktop_resources import update
 from test_cli_server_wiring import PASSWORD
-from harness import cli
+from sqwidix import cli
 
 
 @pytest.fixture

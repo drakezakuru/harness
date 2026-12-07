@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from harness.role_router import ROUTER_CANDIDATES, route_roles
+from sqwidix.role_router import ROUTER_CANDIDATES, route_roles
 
 
 def test_router_is_deterministic_capped_at_4_and_redacts_secrets() -> None:

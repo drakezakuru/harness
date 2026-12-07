@@ -4,12 +4,12 @@ import io
 import json
 from pathlib import Path
 
-from harness.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
-from harness.limits import Limits
-from harness.loop import Deps, run_task
-from harness.model import ModelReply
-from harness.sidecar import SidecarServer
-from harness.stop import CancelToken
+from sqwidix.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
+from sqwidix.limits import Limits
+from sqwidix.loop import Deps, run_task
+from sqwidix.model import ModelReply
+from sqwidix.sidecar import SidecarServer
+from sqwidix.stop import CancelToken
 
 
 def test_cancel_token_graceful_vs_interrupt_and_deferred() -> None:
@@ -70,7 +70,7 @@ def test_sidecar_stop_deferred_when_in_uninterruptible_boundary(tmp_path: Path) 
     srv.cycle_id = "c-def"
     srv.session_id = "s-def"
     srv.state = "running"
-    from harness.cycle import EventLedger
+    from sqwidix.cycle import EventLedger
 
     srv.ledger = EventLedger(sdir / "def_cycle")
     srv._in_uninterruptible = True

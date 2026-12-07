@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from harness.arbiter import ArbiterEscalator
-from harness.safety import READ_ONLY_TOOLS
-from harness.subagent_registry import default_registry
+from sqwidix.arbiter import ArbiterEscalator
+from sqwidix.safety import READ_ONLY_TOOLS
+from sqwidix.subagent_registry import default_registry
 
 
 def test_arbiter_role_read_only_foreground_and_triggers_on_two_disagreements() -> None:

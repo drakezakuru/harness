@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import pytest
 
-from harness.findings import FindingsError, build_safe_steer_payload, parse_findings_envelope
+from sqwidix.findings import FindingsError, build_safe_steer_payload, parse_findings_envelope
 
 
 def test_parses_structured_findings_and_deduplicates():

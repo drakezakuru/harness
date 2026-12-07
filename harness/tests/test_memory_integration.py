@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
 
-from harness.config import Config, ConfigError
-from harness.loop import run_task
-from harness.memory_runtime import MemoryRuntime
-from harness.safety import redact
+from sqwidix.config import Config, ConfigError
+from sqwidix.loop import run_task
+from sqwidix.memory_runtime import MemoryRuntime
+from sqwidix.safety import redact
 
 
 def _runtime(cfg, tmp_path):

@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, RecordingNotifier, act, make_config, make_deps
-from harness.config import ConfigError, read_secret_file
-from harness.loop import resume_task, run_task
-from harness.model import ModelError
-from harness.notify import TelegramNotifier, fatal_message
-from harness.session import Session, SessionError
+from sqwidix.config import ConfigError, read_secret_file
+from sqwidix.loop import resume_task, run_task
+from sqwidix.model import ModelError
+from sqwidix.notify import TelegramNotifier, fatal_message
+from sqwidix.session import Session, SessionError
 
 
 def cp(cfg, sid="s1"):

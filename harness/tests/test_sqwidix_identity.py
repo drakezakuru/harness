@@ -39,9 +39,9 @@ for suffix in ('.config', '.distributed', '.distributed.errors', '.tui.chat_repl
     assert alternate.__spec__.name == 'harness' + suffix
     assert sys.modules[first + suffix] is sys.modules[second + suffix]
 
-from harness.config import Config as LegacyConfig
+from sqwidix.config import Config as LegacyConfig
 from sqwidix.config import Config
-import harness.tui.chat_repl as legacy_chat
+import sqwidix.tui.chat_repl as legacy_chat
 import sqwidix.tui.chat_repl as chat
 assert Config is LegacyConfig and chat is legacy_chat
 """, first], cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(source)},

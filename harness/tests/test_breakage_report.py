@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from conftest import FakeModel, RecordingNotifier, act, make_config, make_deps
 
-from harness.breakage_report import (
+from sqwidix.breakage_report import (
     MAX_SEEN,
     PLACEHOLDER_ACTION,
     REVIEWER,
@@ -18,9 +18,9 @@ from harness.breakage_report import (
     action_for,
     wrap_exception,
 )
-from harness.loop import _build, run_task
-from harness.model import ModelError
-from harness.session import Session, describe_step
+from sqwidix.loop import _build, run_task
+from sqwidix.model import ModelError
+from sqwidix.session import Session, describe_step
 
 
 def sink():

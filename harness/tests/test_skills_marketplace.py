@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from harness.cli import main as cli_main
-from harness.skills_kb import SkillKnowledgeBase
-from harness.skills_marketplace import (
+from sqwidix.cli import main as cli_main
+from sqwidix.skills_kb import SkillKnowledgeBase
+from sqwidix.skills_marketplace import (
     MarketplaceError,
     install_marketplace_skill,
     list_installed_skills,
@@ -46,7 +46,7 @@ def _mock_https(monkeypatch, files: dict[str, bytes]) -> str:
 
     base = "https://skills.example.test"
     monkeypatch.setattr(
-        "harness.network_gate.socket.getaddrinfo",
+        "sqwidix.network_gate.socket.getaddrinfo",
         lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
     )
 
@@ -57,7 +57,7 @@ def _mock_https(monkeypatch, files: dict[str, bytes]) -> str:
             raise MarketplaceError(f"HTTP 404: {rel}")
         return files[rel][:max_bytes]
 
-    monkeypatch.setattr("harness.skills_marketplace._fetch_bytes", fake_fetch)
+    monkeypatch.setattr("sqwidix.skills_marketplace._fetch_bytes", fake_fetch)
     return base
 
 

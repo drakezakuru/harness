@@ -15,9 +15,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import cli
-from harness import plan_ingest as pi
-from harness.surfaces import surface_manifest
+from sqwidix import cli
+from sqwidix import plan_ingest as pi
+from sqwidix.surfaces import surface_manifest
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -61,7 +61,7 @@ def test_both_commands_work_in_a_real_subprocess(tmp_path: Path) -> None:
     env["PYTHONPATH"] = str(SRC)
     env.pop("PYTHONHOME", None)
     surface = subprocess.run(
-        [sys.executable, "-m", "harness.cli", "surfaces", "--json"],
+        [sys.executable, "-m", "sqwidix.cli", "surfaces", "--json"],
         cwd=SRC.parent, env=env, capture_output=True, text=True, timeout=30, check=False,
     )
     assert surface.returncode == 0, surface.stderr
@@ -69,7 +69,7 @@ def test_both_commands_work_in_a_real_subprocess(tmp_path: Path) -> None:
 
     (tmp_path / "plan.md").write_text("# План\n\n- [ ] Процессная задача\n", encoding="utf-8")
     plan = subprocess.run(
-        [sys.executable, "-m", "harness.cli", "plan", "ingest", "--root", str(tmp_path), "--json"],
+        [sys.executable, "-m", "sqwidix.cli", "plan", "ingest", "--root", str(tmp_path), "--json"],
         cwd=SRC.parent, env=env, capture_output=True, text=True, timeout=30, check=False,
     )
     assert plan.returncode == 0, plan.stderr

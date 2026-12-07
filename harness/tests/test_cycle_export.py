@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.cycle_export import export_cycle
+from sqwidix.cycle_export import export_cycle
 
 
 def test_cycle_export_redacts_excludes_secrets_escapes_xss_and_writes_outside_ws(tmp_path: Path) -> None:

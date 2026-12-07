@@ -15,16 +15,18 @@ from typing import Any
 
 import pytest
 
-import harness
-from harness.actions import ACTIONS, LOOP_ACTIONS, PORT_ACTIONS, validate
-from harness.port import JournalingPort, ToolPort, call
+import sqwidix
+from sqwidix.actions import ACTIONS, LOOP_ACTIONS, PORT_ACTIONS, validate
+from sqwidix.port import JournalingPort, ToolPort, call
 
 
 def _import_all_modules() -> None:
     # Optional ORM/WIRE workers do not implement ToolPort. Keep the reflection
     # tests (including ServerToolPort) runnable with the core dependencies.
-    worker_modules = {"harness.offline_worker", "harness.persistent_worker"}
-    for mod in pkgutil.walk_packages(harness.__path__, harness.__name__ + "."):
+    from pathlib import Path
+    pkg_dir = Path(sqwidix.port.__file__).resolve().parent
+    worker_modules = {"sqwidix.offline_worker", "sqwidix.persistent_worker"}
+    for mod in pkgutil.walk_packages([str(pkg_dir)], "sqwidix."):
         if mod.name not in worker_modules:
             importlib.import_module(mod.name)
 

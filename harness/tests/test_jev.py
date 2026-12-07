@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, act, jev_events, make_config, make_deps
-from harness.actions import Action
-from harness.jev import JevGate, JevLog, JevMetrics, StepRecord, build_request
-from harness.loop import run_task
+from sqwidix.actions import Action
+from sqwidix.jev import JevGate, JevLog, JevMetrics, StepRecord, build_request
+from sqwidix.loop import run_task
 
 
 def gate(bridge: FakeBridge | None, every: int = 15) -> JevGate:
@@ -155,11 +155,13 @@ def test_jev_ask_is_logged_and_counted_but_not_a_decision(cfg):
 
 
 def test_no_metrics_endpoint_exists():
-    import harness, pkgutil
-    names = {m.name for m in pkgutil.walk_packages(harness.__path__, "harness.")}
+    import pkgutil
+    import sqwidix.jev
+    pkg_dir = Path(sqwidix.jev.__file__).resolve().parent
+    names = {m.name for m in pkgutil.walk_packages([str(pkg_dir)], "sqwidix.")}
     # Намерение проверки: в пакете нет HTTP-сервера и эндпоинта метрик. Серверный рантайм B1 — клиентская
     # библиотека (запуск задачи в рабочем каталоге), не сервер; допущены ровно эти модули
     # (server_children — стратегия порождения детей через серверный транспорт, тоже без сетевого сервера).
-    allowed = {"harness.server_runtime", "harness.server_model", "harness.server_children", "harness.server_tools"}
+    allowed = {"sqwidix.server_runtime", "sqwidix.server_model", "sqwidix.server_children", "sqwidix.server_tools"}
     assert not any("metrics" in n or "http_server" in n or ("server" in n and n not in allowed) for n in names)
     assert allowed <= names

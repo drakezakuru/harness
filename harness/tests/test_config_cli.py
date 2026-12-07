@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, RecordingNotifier, act, make_deps
-from harness.cli import main
-from harness.config import Config, ConfigError, load, parse
+from sqwidix.cli import main
+from sqwidix.config import Config, ConfigError, load, parse
 
 
 def write_cfg(tmp_path: Path, extra: str = "") -> str:
@@ -98,7 +98,7 @@ def test_bad_config_and_missing_session_exit_2(tmp_path):
 
 def test_resume_via_cli(tmp_path, capsys):
     cfg = write_cfg(tmp_path)
-    from harness.model import ModelError
+    from sqwidix.model import ModelError
     deps, _ = make_deps(FakeModel([act("wait_children"), ModelError("обрыв")]), FakeBridge(), RecordingNotifier())
     assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 1
     sid = next((tmp_path / "sessions").iterdir()).name

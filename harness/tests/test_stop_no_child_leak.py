@@ -7,10 +7,10 @@ import time
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness.children import ChildManager, ChildReport, ROLES
-from harness.limits import Limits
-from harness.loop import run_task
-from harness.stop import CancelToken
+from sqwidix.children import ChildManager, ChildReport, ROLES
+from sqwidix.limits import Limits
+from sqwidix.loop import run_task
+from sqwidix.stop import CancelToken
 
 
 def test_cancel_token_prevents_unstarted_children_and_leaves_zero_alive_threads() -> None:

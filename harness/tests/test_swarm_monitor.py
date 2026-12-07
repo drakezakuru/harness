@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from harness.swarm_monitor import BoardPost, MemberState, SwarmMonitor, SwarmNarrator
+from sqwidix.swarm_monitor import BoardPost, MemberState, SwarmMonitor, SwarmNarrator
 
 
 def test_swarm_monitor_detects_worker_stuck_and_unanswered_mention() -> None:

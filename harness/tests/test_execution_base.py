@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Self
 
 import pytest
-from harness.execution_base import (
+from sqwidix.execution_base import (
     BASE_FORMAT,
     CACHED_SOURCE,
     LIVE_SOURCE,
@@ -46,7 +46,7 @@ H_A = sha256_text(b"a")
 
 
 def entry(path: str, size: int = 1, sha: str = H_A, mode: int = 0o644):
-    from harness.workspace_manifest import ManifestEntry
+    from sqwidix.workspace_manifest import ManifestEntry
 
     return ManifestEntry(path, size, sha, mode)
 

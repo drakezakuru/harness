@@ -29,12 +29,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from harness.cli import main
+from sqwidix.cli import main
 
-from harness.config import Config, SessionConfig, WorkspaceConfig
-from harness.profile import ServerProfile
-from harness.server_runtime import compute_result
-from harness.sync_transport import (
+from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.profile import ServerProfile
+from sqwidix.server_runtime import compute_result
+from sqwidix.sync_transport import (
     SourceChanged,
     TransportError,
     apply_local_diff,
@@ -49,7 +49,7 @@ from harness.sync_transport import (
     upload_snapshot,
     upload_staging,
 )
-from harness.workspace_manifest import ManifestEntry
+from sqwidix.workspace_manifest import ManifestEntry
 from swarmdeck.services.harness_workspace_store import WorkspaceStore
 
 SSHD = "/usr/sbin/sshd"

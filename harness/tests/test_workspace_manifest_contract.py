@@ -8,13 +8,13 @@ import os
 from pathlib import Path
 
 import pytest
-from harness.sync_transport import (
+from sqwidix.sync_transport import (
     TransportError,
     WorkspaceRevision,
     compute_manifest_digest,
     compute_manifest_entries,
 )
-from harness.workspace_manifest import (
+from sqwidix.workspace_manifest import (
     ManifestError,
     canonical_bytes,
     manifest_digest,

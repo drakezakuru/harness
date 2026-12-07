@@ -8,8 +8,8 @@ import time
 from pathlib import Path
 
 from conftest import FakeBridge, FakeBrowser, FakeModel, FakeWeb, act, make_config, make_deps
-from harness.loop import run_task
-from harness.session import DAY_S, Session, purge_artifacts
+from sqwidix.loop import run_task
+from sqwidix.session import DAY_S, Session, purge_artifacts
 
 
 def test_screenshot_goes_to_artifacts_and_only_path_reaches_context_and_logs(cfg):

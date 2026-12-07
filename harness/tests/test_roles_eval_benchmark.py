@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from harness._env import getenv
-from harness.config import ConfigError, ModelConfig, load, read_secret_file
+from sqwidix._env import getenv
+from sqwidix.config import ConfigError, ModelConfig, load, read_secret_file
 from sqwidix import live_provider
-from harness.loop import Deps, run_task
-from harness.model import HttpModel
-from harness.subagent_registry import SubagentRegistry
+from sqwidix.loop import Deps, run_task
+from sqwidix.model import HttpModel
+from sqwidix.subagent_registry import SubagentRegistry
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "local_roles"
 LOCAL_ROLES_DIR = Path(__file__).resolve().parents[2] / "roles" / "local"

@@ -7,11 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from harness.atomic_write import ConflictError, atomic_write_bytes, atomic_write_text, sha256_bytes
-from harness.patch import apply_search_replace, apply_unified_diff
-from harness.port import ToolError
-from harness.snapshot import create_snapshot
-from harness.tools import LocalPort
+from sqwidix.atomic_write import ConflictError, atomic_write_bytes, atomic_write_text, sha256_bytes
+from sqwidix.patch import apply_search_replace, apply_unified_diff
+from sqwidix.port import ToolError
+from sqwidix.snapshot import create_snapshot
+from sqwidix.tools import LocalPort
 
 
 def test_secret_path_write_denied(tmp_path: Path) -> None:
@@ -32,13 +32,13 @@ def test_patch_atomic_write(tmp_path: Path, monkeypatch) -> None:
     def boom_replace(src, dst, **kw):
         raise OSError("simulated crash before rename")
 
-    monkeypatch.setattr("harness.atomic_write.os.replace", boom_replace)
+    monkeypatch.setattr("sqwidix.atomic_write.os.replace", boom_replace)
     with pytest.raises(ToolError):
         apply_search_replace(tmp_path, "app.py", "return 1", "return 2")
     assert f.read_text(encoding="utf-8") == "def val():\n    return 1\n"
     assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
 
-    monkeypatch.setattr("harness.atomic_write.os.replace", orig_replace)
+    monkeypatch.setattr("sqwidix.atomic_write.os.replace", orig_replace)
     res = apply_search_replace(tmp_path, "app.py", "return 1", "return 2")
     assert res["base_sha256"] == sha256_bytes(b"def val():\n    return 1\n")
     assert res["result_sha256"] == sha256_bytes(b"def val():\n    return 2\n")
@@ -108,7 +108,7 @@ def test_hardlink_secret_read_and_snapshot_denied(tmp_path: Path) -> None:
 
 
 def test_search_files_and_code_search_exclude_secrets_and_symlinks(tmp_path: Path) -> None:
-    from harness.code_search import sniper_search
+    from sqwidix.code_search import sniper_search
 
     ws = tmp_path / "ws"
     ws.mkdir()

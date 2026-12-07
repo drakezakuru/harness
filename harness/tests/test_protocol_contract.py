@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.cycle_protocol import (
+from sqwidix.cycle_protocol import (
     ProtocolValidationError,
     normalize_host_input,
     reduce_cycle_state,

@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, FakeWeb, act, make_deps
-from harness import cli
-from harness.cli import main
-from harness.tui import format_file_ref, format_jev_badge
+from sqwidix import cli
+from sqwidix.cli import main
+from sqwidix.tui import format_file_ref, format_jev_badge
 
 
 def _make_known_hosts(host: str, raw_key: bytes) -> tuple[str, str]:

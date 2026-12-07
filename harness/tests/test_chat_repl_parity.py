@@ -3,11 +3,11 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from harness.config import Config, SessionConfig, WorkspaceConfig
-from harness.loop import Deps
-from harness.patch import TurnCheckpointStore
-from harness.tui import LocalOfflineSwarmdeckClient
-from harness.tui.chat_repl import ChatReplState, WorkerProgressIndicator, _handle_slash
+from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.loop import Deps
+from sqwidix.patch import TurnCheckpointStore
+from sqwidix.tui import LocalOfflineSwarmdeckClient
+from sqwidix.tui.chat_repl import ChatReplState, WorkerProgressIndicator, _handle_slash
 
 
 def _make_state(tmp_path: Path) -> ChatReplState:

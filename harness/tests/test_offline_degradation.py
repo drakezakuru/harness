@@ -7,15 +7,15 @@ import json
 from pathlib import Path
 
 from conftest import FakeModel, act
-from harness.config import ModelConfig
-from harness.loop import Deps
-from harness.sidecar import SidecarServer
+from sqwidix.config import ModelConfig
+from sqwidix.loop import Deps
+from sqwidix.sidecar import SidecarServer
 
 
 def test_sidecar_network_denied_excludes_web_tools_and_enforces_until_stop_fallback(tmp_path: Path) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
-    from harness.config import parse
+    from sqwidix.config import parse
 
     cfg = parse({
         "workspace": {"root": str(ws)},

@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeBridge, FakeModel, RecordingNotifier, act, make_config, make_deps
-from harness.config import ConfigError, parse
-from harness.limits import Budget, Limits, check
-from harness.loop import run_task
+from sqwidix.config import ConfigError, parse
+from sqwidix.limits import Budget, Limits, check
+from sqwidix.loop import run_task
 
 
 def test_defaults_have_no_limits_except_depth():
@@ -120,15 +120,15 @@ def test_max_depth_rejects_spawn_beyond_depth(tmp_path):
     deps, _ = make_deps(model, FakeBridge())
     assert run_task(cfg, deps, "t", "s1").stop_reason == "finish"
     cfg0 = make_config(tmp_path / "x", limits={"max_depth": 1})
-    from harness.children import ChildManager
-    from harness.port import ToolError
+    from sqwidix.children import ChildManager
+    from sqwidix.port import ToolError
     mgr = ChildManager(lambda *a: None, cfg0.limits, depth=1, parent_rights=frozenset({"spawn"}))
     with pytest.raises(ToolError, match="глубина"):
         mgr.spawn("researcher", "g")
 
 
 def test_child_cannot_exceed_parent_rights():
-    from harness.children import child_rights, ROLES
+    from sqwidix.children import child_rights, ROLES
     assert "write" not in child_rights("coder", ROLES["researcher"])
     assert "spawn" not in child_rights("researcher", ROLES["lead"])
     assert "finish" in child_rights("researcher", frozenset())

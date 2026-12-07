@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 from conftest import FakeBridge, FakeModel, make_config, make_deps
 
-from harness import cli, surfaces
-from harness.surfaces import (
+from sqwidix import cli, surfaces
+from sqwidix.surfaces import (
     CLI_SURFACE,
     PANEL_SURFACE,
     SURFACES,
@@ -42,7 +42,7 @@ from harness.surfaces import (
     surface_manifest,
     validate_surface,
 )
-from harness.tui import chat_repl, format_agent_tree, format_file_ref, format_step_line
+from sqwidix.tui import chat_repl, format_agent_tree, format_file_ref, format_step_line
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -56,7 +56,7 @@ def subprocess_env() -> dict[str, str]:
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "harness.cli", *args],
+        [sys.executable, "-m", "sqwidix.cli", *args],
         cwd=SRC.parent,
         env=subprocess_env(),
         capture_output=True,

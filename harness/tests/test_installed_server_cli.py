@@ -20,7 +20,7 @@ import venv
 from pathlib import Path
 
 import pytest
-from harness._env import getenv
+from sqwidix._env import getenv
 from test_cli_server_e2e import TlsOwnerServer
 from test_cli_server_wiring import NODE, ROOT, FakeOwnerServer, write_cfg
 

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from conftest import FakeBridge, FakeModel, act, make_deps
-from harness.cli import main as cli_main
+from sqwidix.cli import main as cli_main
 
 
 def test_auto_mode_complete_prompt_asks_no_questions_across_two_projects(tmp_path: Path):

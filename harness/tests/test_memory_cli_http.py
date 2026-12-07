@@ -51,7 +51,7 @@ def test_cli_http_memory_survives_process_restart_and_is_user_scoped(tmp_path):
                     f'[workspace]\nroot = "{tmp_path}"\n[session]\ndir = "{sessions}"\n'
                     f'[memory]\nenabled = true\nuser_id = "{user}"\ndb_path = "{db}"\n', encoding="utf-8",
                 )
-                run = subprocess.run([sys.executable, "-m", "harness.cli", "run", "--offline", "--mode", "ultra", "--config",
+                run = subprocess.run([sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra", "--config",
                                       str(config), goal], capture_output=True, text=True, timeout=15, check=False,
                                      env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
                                           "no_proxy": "127.0.0.1"})
