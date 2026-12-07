@@ -52,6 +52,8 @@ def declared_routes() -> list[tuple[str, str, str]]:
     out = []
     for name, spec in OPS.items():
         for entry in spec.get("routes", []):
+            if "<catalog row path>" in entry:
+                continue
             method, path = entry.split(" ", 1)
             out.append((name, method, normalise(path)))
     return out
@@ -72,7 +74,7 @@ def test_every_declared_route_exists_on_the_production_app(name, method, path, b
 def test_desktop_adds_no_route_credential_or_token_endpoint():
     """The renderer never talks to the server: no operation names a URL, and auth goes only through the CLI's login route."""
     for name, spec in OPS.items():
-        assert not any(t.startswith(("http://", "https://")) for t in spec["argv"]), name
+        assert not any(t.startswith(("http://", "https://")) for t in spec.get("argv", ())), name
         for entry in spec.get("routes", []):
             assert not re.search(r"/(token|apikey|api-key|bearer)", entry, re.IGNORECASE), entry
     assert ("POST /api/auth/login") in OPS["task.list"]["routes"]

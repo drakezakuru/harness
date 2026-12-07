@@ -121,6 +121,24 @@ jobs:
           out=$(xvfb-run -a env APPIMAGE_EXTRACT_AND_RUN=1 WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 "$image" 2>&1) || rc=$?
           test "$rc" -eq 1
           grep -q "without the WebKit renderer sandbox" <<<"$out"
+      - name: Native apt-get install and remove smoke for .deb packages
+        env:
+          SQWIDIX_ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(node -p 'require("./harness-app/package.json").version')
+          name="Sqwidix-$version-linux-$SQWIDIX_ARCH"
+          deb_pkg=$(dpkg-deb -f "dist-release/$name.deb" Package)
+          sudo apt-get install -y "./dist-release/$name.deb"
+          rc=0
+          out=$(xvfb-run -a /usr/bin/sqwidix-desktop --no-sandbox 2>&1) || rc=$?
+          test "$rc" -eq 1
+          grep -q "without the WebKit renderer sandbox" <<<"$out"
+          appstreamcli validate --no-net --strict /usr/share/metainfo/Sqwidix.appdata.xml
+          sudo apt-get remove -y "$deb_pkg"
+          el_deb="dist-release/Sqwidix-Electron-$version-linux-$SQWIDIX_ARCH.deb"
+          el_pkg=$(dpkg-deb -f "$el_deb" Package)
+          sudo apt-get install -y "./$el_deb"
+          sudo apt-get remove -y "$el_pkg"
       - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: ${{ runner.temp }}/sqwidix-electron-deb

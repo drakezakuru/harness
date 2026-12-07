@@ -950,6 +950,11 @@ async def test_waiting_children_resumes_from_checkpoint_while_worker_crash_start
     runs_w = await runs_of(sessionmaker, waiting_task)
     async with transaction(sessionmaker) as session:
         await leases.revoke_lease(session, runs_w[0].run_id)
+    async with owner_sessionmaker.begin() as session:
+        await session.execute(
+            text("UPDATE tasks SET state = 'failed', active_run_id = NULL, result_outcome = 'failed' WHERE id = :id"),
+            {"id": waiting_task},
+        )
     gate.set()
     for _ in range(60):
         await stack.worker.tick()

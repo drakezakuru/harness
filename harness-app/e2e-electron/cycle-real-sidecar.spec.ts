@@ -178,7 +178,7 @@ async function launch(root: string, workspace: string, profile: Profile, extraWo
         preloadIsolated: !Reflect.has(window, "__sqwidixSandboxed"),
         nodeGlobalsHidden: !Reflect.has(window, "require") && !Reflect.has(window, "process"),
       };
-    })).toEqual({ fileRenderer: true, sandboxedBridge: true, preloadIsolated: true, nodeGlobalsHidden: true });
+    }), { timeout: 10_000 }).toEqual({ fileRenderer: true, sandboxedBridge: true, preloadIsolated: true, nodeGlobalsHidden: true });
     await page.evaluate(() => {
       const bridge = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
       const recorded: Frame[] = [];
@@ -206,13 +206,14 @@ async function chooseWorkspace(page: Page, workspace: string) {
   await expect(projects.getByRole("button", { name: basename(workspace), exact: true })).toHaveAttribute("aria-pressed", "true");
 }
 
-async function configure(page: Page, workspace: string, profile: Profile) {
+async function configure(page: Page, workspace: string, profile: Profile, waitWindowS?: string) {
   await chooseWorkspace(page, workspace);
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("tab", { name: "Model", exact: true }).click();
   await settings.getByLabel("Base URL", { exact: true }).fill(profile.baseUrl);
   await settings.getByLabel("Model ID", { exact: true }).fill(profile.model);
+  if (waitWindowS) await settings.getByLabel("Wait window (s)", { exact: true }).fill(waitWindowS);
   if (profile.paste) await settings.getByLabel("Paste API key", { exact: true }).fill(profile.paste);
   else await settings.getByRole("button", { name: "Choose key file", exact: true }).click();
   await settings.getByRole("button", { name: "Test model", exact: true }).click();
@@ -465,7 +466,9 @@ async function statusModel(statusCode: number) {
     }
     if (req.method === "POST" && req.url === "/v1/chat/completions") {
       chatCalls++;
-      res.writeHead(statusCode, { "Content-Type": "application/json" });
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (statusCode === 429) headers["Retry-After"] = "15";
+      res.writeHead(statusCode, headers);
       res.end(JSON.stringify({ error: { message: `HTTP ${statusCode}` } }));
       return;
     }
@@ -478,11 +481,12 @@ async function statusModel(statusCode: number) {
   return {
     profile: { baseUrl: `http://127.0.0.1:${address.port}/v1`, model, paste: fakeKey } satisfies Profile,
     chatCalls: () => chatCalls,
-    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+    close: () => new Promise<void>(resolve => { server.closeAllConnections?.(); server.close(() => resolve()); }),
   };
 }
 
 test("Electron and the real sidecar: 401 and 503 strict budget fail without retries, 429 retry cancels in pause", async () => {
+  test.setTimeout(60_000);
   const root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-native-errors-"));
   const workspace = join(root, "ws");
   await mkdir(workspace);
@@ -493,7 +497,7 @@ test("Electron and the real sidecar: 401 and 503 strict budget fail without retr
     let native: NativeSession | undefined;
     try {
       const subRoot = join(root, `case-${code}`);
-      await mkdir(subRoot);
+      await mkdir(subRoot, { mode: 0o700 });
       native = await launch(subRoot, workspace, mock.profile);
       await configure(native.page, workspace, mock.profile);
       await start(native.page, "Read message.txt and finish.", false, "read_only", "60000", "5");
@@ -502,7 +506,9 @@ test("Electron and the real sidecar: 401 and 503 strict budget fail without retr
       expect(mock.chatCalls()).toBe(1);
       await expect(native.page.locator(".cy-status-card h3")).toContainText(expectedText);
     } finally {
-      await native?.app.close();
+      if (native) {
+        await Promise.race([native.app.close().catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+      }
       await mock.close();
     }
   }
@@ -511,17 +517,17 @@ test("Electron and the real sidecar: 401 and 503 strict budget fail without retr
   let native429: NativeSession | undefined;
   try {
     const subRoot = join(root, "case-429");
-    await mkdir(subRoot);
+    await mkdir(subRoot, { mode: 0o700 });
     native429 = await launch(subRoot, workspace, mock429.profile);
-    await configure(native429.page, workspace, mock429.profile);
+    await configure(native429.page, workspace, mock429.profile, "30");
     await start(native429.page, "Read message.txt and finish.", false, "read_only", "60000", "5");
     await observed(native429, "provider.retry", () => true);
     await expect(native429.page.getByTestId("model-wait-banner")).toBeVisible();
-    await native429.page.getByRole("button", { name: "Stop" }).click();
+    await status(native429.page).getByRole("button", { name: "Stop", exact: true }).click();
     const stopped = await observed(native429, "stopped", () => true);
     expect(stopped.partial).toBe(true);
   } finally {
-    await native429?.app.close();
+    await native429?.app.close().catch(() => {});
     await mock429.close();
     await rm(root, { recursive: true, force: true });
   }

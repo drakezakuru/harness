@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "sqwidix-desktop"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "chrono",
  "gtk",

@@ -53,7 +53,7 @@ def test_core_children_server_paths_events_and_reconnect(offline, setup, tmp_pat
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("network"))
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("DNS"))
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("subprocess"))
-    monkeypatch.setattr(harness.model.HttpModel, "complete", lambda *a, **k: pytest.fail("real model"))
+    monkeypatch.setattr(sqwidix.model.HttpModel, "complete", lambda *a, **k: pytest.fail("real model"))
     local = tmp_path / "client"
     cfg = Config(workspace=WorkspaceConfig(str(local)), model=ModelConfig(key_file="never-read"))
     state = offline.OfflineWorker(t, p, runtime, limits_config=cfg).execute(a)
