@@ -70,6 +70,52 @@ jobs:
       - name: Install ordinary wheels and exercise both CLI names
         run: bash scripts/test-installed-wheel.sh
 
+  server-and-pg:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.4'
+      - name: Install dontdo, harness, and backend[dev]
+        run: python3 -m pip install -e ./dontdo -e ./harness -e './backend[dev]'
+      - name: Run harness server_deps tests
+        working-directory: harness
+        run: python3 -m pytest -m server_deps -q
+      - name: Run backend harness tests and Alembic roundtrip on PostgreSQL
+        working-directory: backend
+        env:
+          SWARMDECK_TEST_PG_ADMIN_DSN: postgresql://postgres@127.0.0.1:5432/postgres
+          PYTEST_DEBUG_TEMPROOT: /srv/swarmdeck-pytest
+        run: |
+          sudo install -d -m 0700 -o "$USER" /srv/swarmdeck-pytest
+          mapfile -t target_tests < <(find tests -maxdepth 2 -type f \( -name 'test_harness_*.py' -o -name 'test_prune_harness_runtime.py' \) | sort)
+          test "${#target_tests[@]}" -eq 35
+          python3 -m pytest "${target_tests[@]}" -q
+          python3 -c 'import psycopg; c = psycopg.connect("postgresql://postgres@127.0.0.1:5432/postgres", autocommit=True); c.execute("DROP DATABASE IF EXISTS alembic_roundtrip"); c.execute("CREATE DATABASE alembic_roundtrip")'
+          SWARMDECK_MIGRATION_DSN=postgresql://postgres@127.0.0.1:5432/alembic_roundtrip \
+            python3 -m alembic -c alembic.ini upgrade head
+          SWARMDECK_MIGRATION_DSN=postgresql://postgres@127.0.0.1:5432/alembic_roundtrip \
+            python3 -m alembic -c alembic.ini downgrade 0103
+          SWARMDECK_MIGRATION_DSN=postgresql://postgres@127.0.0.1:5432/alembic_roundtrip \
+            python3 -m alembic -c alembic.ini upgrade head
+
   desktop-renderer:
     runs-on: ubuntu-24.04
     steps:

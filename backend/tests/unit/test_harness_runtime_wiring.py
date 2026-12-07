@@ -307,3 +307,59 @@ def test_worker_keeps_composite_sandbox_attribute_for_the_stop_participant():
     composite = CompositeActuator(Part("inproc"), None, Part("harness"))
     worker = Worker(object(), object(), composite)
     assert worker.stop_participant is not None
+
+
+async def test_harness_actuator_run_coder_passes_ultra_and_fail_closed_confirm(tmp_path, monkeypatch):
+    import swarmdeck.runtime.harness as hr
+    from swarmdeck.runtime.harness import HarnessActuator, _Live
+
+    actuator = HarnessActuator(object(), object(), SimpleNamespace(root=tmp_path / "store"), tmp_path / "runs", object())
+    run_id = uuid.uuid4()
+    task_id = uuid.uuid4()
+    started = SimpleNamespace(run_id=run_id, run_token="tok")
+    prepared = SimpleNamespace(
+        task_id=task_id,
+        run_id=run_id,
+        goal="write hello.py",
+        role="coder",
+        limits=SimpleNamespace(tokens=None, seconds=None, cycles=None),
+        bootstrap=SimpleNamespace(capabilities=("task.control", "files.write")),
+    )
+    run_dir = tmp_path / "runs" / str(task_id) / "attempt-1"
+    (run_dir / "work").mkdir(parents=True)
+    (run_dir / "session").mkdir(parents=True)
+    auth = SimpleNamespace(capability_refs=("task.control", "files.write"))
+
+    emitted = []
+    captured = {}
+
+    async def fake_beating(*_a, **_kw):
+        return None
+
+    async def fake_sync(*_a, **_kw):
+        return 0
+
+    async def fake_publish(*_a, **_kw):
+        return None
+
+    def fake_emit(self, seq, kind, summary, *, source="runtime"):
+        emitted.append((seq, kind, summary, source))
+
+    def fake_run_server_task(**kwargs):
+        captured.update(kwargs)
+        assert kwargs["approval_mode"] == "ultra"
+        assert kwargs["allow_write"] is True
+        assert callable(kwargs["confirm"])
+        assert kwargs["confirm"]("write", "outside workspace") is False
+        return SimpleNamespace(stop_reason="finished", partial=False, summary="ok")
+
+    monkeypatch.setattr(actuator, "_beating", fake_beating)
+    monkeypatch.setattr(actuator, "_publish", fake_publish)
+    monkeypatch.setattr(actuator, "_chat_bridge", lambda *_a, **_kw: lambda *_m: None)
+    monkeypatch.setattr(hr.harness_control, "sync_session_log", fake_sync)
+    monkeypatch.setattr(hr.harness_control.EventBridge, "emit", fake_emit)
+    monkeypatch.setattr(hr, "run_server_task", fake_run_server_task)
+
+    await actuator._run(started, prepared, _Live(run_id), auth, run_dir, resume=False)
+    assert captured["role"] == "coder"
+    assert emitted == [(None, "approval_denied", "write: outside workspace", "server")]

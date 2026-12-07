@@ -184,13 +184,17 @@ class EventBridge(_Bridge):
 
     Сбой одной записи не ломает запуск; `sync_log` после выхода потока дописывает всё недостающее (дедупликация по ключу)."""
 
-    def emit(self, seq: int, kind: str, summary: str) -> None:
+    def emit(self, seq: int | None, kind: str, summary: str, *, source: str = "runtime") -> None:
         from swarmdeck.core.db import transaction
         from swarmdeck.services import harness_events
 
         async def go():
             async with transaction(self._sm) as session:
-                await harness_events.project(session, run_id=self._run, kind=kind, summary=summary, source="runtime", source_seq=seq)
+                await harness_events.project(
+                    session, run_id=self._run, kind=kind,
+                    summary=summary[:harness_events.SUMMARY_MAX],
+                    source=source, source_seq=seq,
+                )
 
         try:
             self._call(go())

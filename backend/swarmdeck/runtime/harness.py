@@ -404,11 +404,19 @@ class HarnessActuator:
             children = (harness_children.ChildBridge(self._sm, loop, **bridge_args)
                         if spawn_capable(prepared) and "children.spawn" in caps else None)
             session_id = HARNESS_SESSION_ID
+
+            def _confirm_denied(label: str, reason: str) -> bool:
+                # Серверный запуск выполняется без интерактивного UI в режиме `ultra`:
+                # срабатывания `guard_reason` и явные запросы подтверждения отклоняются fail-closed.
+                events.emit(None, "approval_denied", f"{label}: {reason}", source="server")
+                return False
+
             try:
                 live.worker = loop.run_in_executor(None, partial(
                     run_server_task, goal=prepared.goal, role=prepared.role, workdir=run_dir / "work",
                     session_dir=run_dir / "session", session_id=session_id, chat=chat, bounded_chat=chat,
                     resume=resume, children=children, allow_write="files.write" in caps,
+                    approval_mode="ultra", confirm=_confirm_denied,
                     should_stop=lambda: live.stop.is_set() or self._closing(),
                     max_steps=self._max_steps, max_minutes=self._max_minutes,
                     max_tokens=prepared.limits.tokens, max_seconds=prepared.limits.seconds,

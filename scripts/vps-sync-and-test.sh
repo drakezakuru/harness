@@ -79,12 +79,23 @@ case "$mode" in
     ;;
   pg)
     export SWARMDECK_TEST_PG_ADMIN_DSN="${SWARMDECK_TEST_PG_ADMIN_DSN:-postgresql://$USER@/postgres?host=/var/run/postgresql}"
+    if [[ -z "${PYTEST_DEBUG_TEMPROOT:-}" ]]; then
+      if sudo -n true 2>/dev/null; then
+        sudo install -d -m 0700 -o "$USER" /srv/swarmdeck-pytest
+        export PYTEST_DEBUG_TEMPROOT=/srv/swarmdeck-pytest
+      else
+        mkdir -m 0700 -p "$HOME/.pytest_safe"
+        export PYTEST_DEBUG_TEMPROOT="$HOME/.pytest_safe"
+      fi
+    fi
     cd "$vps_dir/repo/backend"
-    "$py" -m alembic upgrade head
-    "$py" -m alembic downgrade 0103
-    "$py" -m alembic upgrade head
-    mapfile -t target_tests < <(find tests/unit tests/integration -maxdepth 1 -type f \( -name 'test_harness_*.py' -o -name 'test_harness_keeper.py' -o -name 'test_prune_harness_runtime.py' \) | sort)
+    mapfile -t target_tests < <(find tests -maxdepth 2 -type f \( -name 'test_harness_*.py' -o -name 'test_prune_harness_runtime.py' \) | sort)
     "$py" -m pytest "${target_tests[@]}" -q
+    "$py" -c "import os, psycopg; c = psycopg.connect(os.environ['SWARMDECK_TEST_PG_ADMIN_DSN'], autocommit=True); c.execute('DROP DATABASE IF EXISTS alembic_roundtrip'); c.execute('CREATE DATABASE alembic_roundtrip')"
+    rt_dsn=$(echo "$SWARMDECK_TEST_PG_ADMIN_DSN" | sed 's|/postgres|/alembic_roundtrip|')
+    SWARMDECK_MIGRATION_DSN="$rt_dsn" "$py" -m alembic -c alembic.ini upgrade head
+    SWARMDECK_MIGRATION_DSN="$rt_dsn" "$py" -m alembic -c alembic.ini downgrade 0103
+    SWARMDECK_MIGRATION_DSN="$rt_dsn" "$py" -m alembic -c alembic.ini upgrade head
     ;;
   wheel)
     cd "$vps_dir/repo"

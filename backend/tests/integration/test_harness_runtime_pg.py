@@ -890,3 +890,93 @@ def test_migration_0083_upgrades_grants_runtime_and_downgrade_refuses_non_empty_
             assert one(conn, "SELECT count(*) FROM harness_results") == 1
     finally:
         _drop(admin, name)
+
+
+async def test_waiting_children_resumes_from_checkpoint_while_worker_crash_starts_clean_attempt_2(
+    make_stack, ready, app_client, node_id, chat_id, sessionmaker, owner_sessionmaker
+):
+    """Текущая семантика crash-recovery: `waiting_children` переносит work/session в attempt-2,
+    а крэш воркера без `waiting_children` запускает attempt-2 с чистого входа без повторного коммита."""
+    from swarmdeck.services import tasks
+
+    headers, ref = ready
+    stack = await make_stack([act("finish", summary="attempt-2 clean")])
+    crashed_task = await new_task(app_client, headers, node_id, chat_id, ref)
+    started, _ = await start_one(stack, crashed_task)
+    attempt1_work = stack.tmp / "runs" / str(crashed_task) / "attempt-1" / "work"
+    attempt1_work.mkdir(parents=True, exist_ok=True)
+    (attempt1_work / "stale_dirty.txt").write_text("from crashed attempt-1\n", encoding="utf-8")
+    async with transaction(sessionmaker) as session:
+        await leases.revoke_lease(session, started.run_id)
+        snap = await tasks.get_task_snapshot(session, crashed_task)
+        await leases.confirm_run_stopped(session, started.run_id, expected_revision=snap.revision)
+    async with owner_sessionmaker.begin() as session:
+        await session.execute(text("UPDATE tasks SET state = 'queued', active_run_id = NULL WHERE id = :id"),
+                              {"id": crashed_task})
+    await settle(stack.worker, done(sessionmaker, crashed_task, "done"))
+
+    async def attempt2_quiescent():
+        rs = await runs_of(sessionmaker, crashed_task)
+        return (
+            len(rs) == 2
+            and harness_bindings.NAMESPACE in (rs[1].adapter or {})
+            and harness_bindings.Receipt.model_validate(rs[1].adapter[harness_bindings.NAMESPACE]).state == "quiescent"
+        )
+
+    await settle(stack.worker, attempt2_quiescent)
+    runs = await runs_of(sessionmaker, crashed_task)
+    assert len(runs) == 2
+    assert not (stack.tmp / "runs" / str(crashed_task) / "attempt-2" / "work" / "stale_dirty.txt").exists()
+    async with transaction(sessionmaker) as session:
+        res_rows = (await session.scalars(select(HarnessResult).where(HarnessResult.task_id == crashed_task))).all()
+    assert len(res_rows) == 1 and res_rows[0].run_id == runs[1].run_id
+
+    # Ветка 2: waiting_children с quiescent квитанцией переносит work/session в attempt-2
+    gate = asyncio.Event()
+    calls_before = stack.model.entered
+    orig_call = stack.model.__call__
+
+    async def gated_call(request):
+        if stack.model.entered - calls_before >= 1:
+            stack.model.gate = gate
+        return await orig_call(request)
+
+    stack.model.replies = [act("write", path="src/part1.py", content="p1=1\n")]
+    stack.model.__call__ = gated_call
+    waiting_task = await new_task(app_client, headers, node_id, chat_id, ref)
+    while stack.model.entered - calls_before < 2:
+        await stack.worker.tick()
+        await asyncio.sleep(0.05)
+    runs_w = await runs_of(sessionmaker, waiting_task)
+    async with transaction(sessionmaker) as session:
+        await leases.revoke_lease(session, runs_w[0].run_id)
+    gate.set()
+    for _ in range(60):
+        await stack.worker.tick()
+        if not stack.harness.live_run_ids():
+            break
+        await asyncio.sleep(0.05)
+    await stack.harness.reap()
+    await settle(stack.worker, all_quiescent(sessionmaker, waiting_task))
+    stack.model.__call__ = orig_call
+    stack.model.gate = None
+    stack.model.replies = [act("write", path="src/part2.py", content="p2=2\n"), act("finish", summary="resumed")]
+
+    sess_root = stack.tmp / "runs" / str(waiting_task) / "attempt-1" / "session"
+    cp_path = next(sess_root.glob("*/checkpoint.json"))
+    assert (stack.tmp / "runs" / str(waiting_task) / "attempt-1" / "work" / "src" / "part1.py").is_file()
+    cp_data = json.loads(cp_path.read_text(encoding="utf-8"))
+    cp_data["stop_reason"] = "waiting_children"
+    cp_data["finished"] = False
+    cp_path.write_text(json.dumps(cp_data), encoding="utf-8")
+
+    async with owner_sessionmaker.begin() as session:
+        await session.execute(
+            text("UPDATE tasks SET state = 'queued', active_run_id = NULL, result_outcome = NULL WHERE id = :id"),
+            {"id": waiting_task},
+        )
+    await settle(stack.worker, done(sessionmaker, waiting_task, "done"))
+    await settle(stack.worker, all_quiescent(sessionmaker, waiting_task))
+    assert len(await runs_of(sessionmaker, waiting_task)) == 2
+    assert (stack.tmp / "runs" / str(waiting_task) / "attempt-2" / "work" / "src" / "part1.py").is_file()
+    assert (stack.tmp / "runs" / str(waiting_task) / "attempt-2" / "work" / "src" / "part2.py").is_file()

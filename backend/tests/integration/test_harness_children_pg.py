@@ -512,3 +512,40 @@ async def test_child_bridge_propagates_usage_metrics_and_cancel_v007(sessionmake
     await asyncio.to_thread(bridge.cancel, str(c2.child_task_id))
     cancelled_row = await task_row(sessionmaker, c2.child_task_id)
     assert cancelled_row.state == "cancelled"
+
+
+async def test_child_bridge_partial_cancel_error_records_last_cancel_errors_and_breakage(
+    sessionmaker, owner_sessionmaker, monkeypatch
+):
+    from sqwidix.breakage_report import BreakageReporter
+    from sqwidix.config import Limits
+    from sqwidix.server_children import ServerChildren
+
+    parent = await harness_parent(sessionmaker, owner_sessionmaker)
+    bridge = hc.ChildBridge(
+        sessionmaker, asyncio.get_running_loop(),
+        task_id=uuid.UUID(parent.task_id), run_id=uuid.UUID(parent.run_id), run_token=parent.run_token,
+    )
+    events: list[dict] = []
+    sc = ServerChildren(
+        bridge, Limits(), depth=0, parent_rights=frozenset({"read"}),
+        breakage=BreakageReporter(None, events.append),
+    )
+    k1 = await asyncio.to_thread(sc.spawn, "coder", "child 1")
+    k2 = await asyncio.to_thread(sc.spawn, "coder", "child 2")
+    id1 = k1.split("id ", 1)[1].split(";", 1)[0]
+    id2 = k2.split("id ", 1)[1].split(";", 1)[0]
+    real_cancel = bridge.cancel
+
+    def flaky_cancel(child_id: str) -> None:
+        if child_id == id1:
+            raise RuntimeError("pg cancel failed")
+        real_cancel(child_id)
+
+    monkeypatch.setattr(bridge, "cancel", flaky_cancel)
+    cancelled = await asyncio.to_thread(sc.cancel_children)
+    assert cancelled == [id2]
+    assert id1 in sc.last_cancel_errors
+    assert "RuntimeError" in sc.last_cancel_errors[id1]
+    assert any("ошибка отмены серверных детей" in str(e.get("detail", "")) for e in events)
+    assert (await task_row(sessionmaker, uuid.UUID(id2))).state == "cancelled"
