@@ -48,7 +48,8 @@ class ToolPort(abc.ABC):
     def web_fetch(self, url: str) -> str: ...
 
     @abc.abstractmethod
-    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None) -> str: ...
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False) -> str: ...
 
     @abc.abstractmethod
     def wait_children(self) -> str: ...
@@ -103,10 +104,16 @@ class JournalingPort(ToolPort):
     def web_fetch(self, url: str) -> str:
         return self._run("web_fetch", url=url)
 
-    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None) -> str:
-        if limits is None:
-            return self._run("spawn", role=role, goal=goal)
-        return self._run("spawn", role=role, goal=goal, limits=limits)
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False) -> str:
+        kwargs: dict[str, Any] = {"role": role, "goal": goal}
+        if limits is not None:
+            kwargs["limits"] = limits
+        if model is not None:
+            kwargs["model"] = model
+        if worktree:
+            kwargs["worktree"] = True
+        return self._run("spawn", **kwargs)
 
     def wait_children(self) -> str:
         return self._run("wait_children")

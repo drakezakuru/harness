@@ -39,6 +39,7 @@ if __name__ == "__main__" and sys.argv[1:3] in (["cycle", "export"], ["cycle", "
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
 import re

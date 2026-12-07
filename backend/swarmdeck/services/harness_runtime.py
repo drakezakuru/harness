@@ -100,13 +100,22 @@ def require_supported_tree_budget(*tasks: Task) -> None:
             raise InvalidLaunch("physical_tree_budget_unavailable")
 
 
+_CAPABILITY_BASE_ROLE = {
+    "implementer": "coder",
+    "qa-engineer": "researcher",
+    "security-auditor": "researcher",
+    "finder": "researcher",
+}
+
+
 def harness_capabilities(role: str, *, important: bool, ceiling: Any) -> tuple[str, ...] | None:
     """Права harness-запуска: матрица роли ∩ потолок минус то, что на сервере недоступно. None — исполнить нечем."""
     resolved = capabilities.resolve_role(role)
     if resolved not in SERVER_ROLES:
         return None
+    cap_role = _CAPABILITY_BASE_ROLE.get(resolved, resolved)
     try:
-        caps = capabilities.grant_for(resolved, important=important,
+        caps = capabilities.grant_for(cap_role, important=important,
                                       parent_capabilities=ceiling if isinstance(ceiling, list) else None)
     except SwarmError:
         return None

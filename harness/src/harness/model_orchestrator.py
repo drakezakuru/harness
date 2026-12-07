@@ -25,9 +25,9 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
-from sqwidix.config import ModelConfig
-from sqwidix.limits import Budget
-from sqwidix.model import Model, ModelError, ModelReply, cost_usd
+from .config import ModelConfig
+from .limits import Budget
+from .model import Model, ModelError, ModelReply, cost_usd
 
 
 class Tier(str, Enum):

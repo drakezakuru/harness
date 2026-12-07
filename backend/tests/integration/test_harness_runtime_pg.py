@@ -33,7 +33,7 @@ from swarmdeck.core.models.roy_control import RoyNode
 from swarmdeck.core.models.royal import ChatSession
 from swarmdeck.gateway.models import StaticSources
 from swarmdeck.gateway.relay import Gateway
-from swarmdeck.runtime import sqwidix as harness_module
+from swarmdeck.runtime import harness as harness_module
 from swarmdeck.runtime.actuator import InProcessActuator
 from swarmdeck.runtime.composite import CompositeActuator
 from swarmdeck.runtime.harness import HarnessActuator

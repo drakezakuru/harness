@@ -168,10 +168,15 @@ def _bounded_score(value: int, name: str) -> int:
     return value
 
 
+def _has_secret_or_path(text: str) -> bool:
+    tokens = (word.strip("`'\".,;():") for word in text.split())
+    return contains_secret(text) or any(looks_like_secret_path(tok) for tok in tokens if tok)
+
+
 def _guarded_text(text: str, what: str) -> str:
     if not isinstance(text, str) or not text.strip():
         raise SelfDevError(f"{what} не может быть пустым")
-    if contains_secret(text) or looks_like_secret_path(text):
+    if _has_secret_or_path(text):
         raise SelfDevError(f"{what} содержит секрет или путь к секрету")
     return text
 
@@ -642,7 +647,7 @@ class SelfDevCycle:
 
     def _guard(self, cycle_id: str, text: str, what: str) -> None:
         reason = None
-        if contains_secret(text) or looks_like_secret_path(text):
+        if _has_secret_or_path(text):
             reason = "секрет или путь к секрету"
         elif DANGEROUS_TEXT.search(text):
             reason = "разрушительное действие"

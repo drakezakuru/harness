@@ -985,7 +985,7 @@ class ServerChat:
         elif cmd == "/model":
             self.say("модель выбирает и оплачивает сервер (шлюз моделей); выбор из клиента недоступен")
         elif cmd == "/skills":
-            from sqwidix.skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
+            from ..skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
 
             if not args or args[0] == "list":
                 installed = list_installed_skills()

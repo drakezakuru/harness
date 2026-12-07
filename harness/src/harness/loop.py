@@ -65,7 +65,7 @@ from harness.tools import BrowserDriver, LocalPort, WebClient
 from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
-from sqwidix.model_orchestrator import Complexity, estimate_complexity
+from .model_orchestrator import Complexity, estimate_complexity
 
 MAX_PROTOCOL_ERRORS = 5
 HEARTBEAT_DRAIN_TIMEOUT_S = 2.0
@@ -411,7 +411,7 @@ class AgentLoop:
             import copy
             import subprocess
             from dataclasses import replace as dc_replace
-            from sqwidix.execution_base import BaseDescriptor, plan_worktree
+            from .execution_base import BaseDescriptor, plan_worktree
 
             try:
                 head_sha = subprocess.check_output(

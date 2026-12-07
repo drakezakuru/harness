@@ -154,7 +154,7 @@ def fetch_marketplace_index(
     *,
     timeout: float = 10.0,
 ) -> list[MarketplaceSkill]:
-    url = registry_url or default_registry_url()
+    url = _validate_url(registry_url or default_registry_url())
     raw = _fetch_bytes(url, max_bytes=MAX_INDEX_BYTES, timeout=timeout)
     try:
         payload = json.loads(raw.decode("utf-8"))

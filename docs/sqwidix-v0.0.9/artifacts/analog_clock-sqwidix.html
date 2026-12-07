@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analog Clock</title>
+<style>
+  :root {
+    --bg: #0e1116;
+    --fg: #e6edf3;
+    --muted: #8b949e;
+    --accent: #f0883e;
+    --rim: #30363d;
+    --tick: #6e7681;
+    --hour-hand: #e6edf3;
+    --min-hand: #c9d1d9;
+    --sec-hand: #f0883e;
+    --center: #f0883e;
+    --face: #11151b;
+    --btn-bg: #21262d;
+    --btn-fg: #e6edf3;
+    --btn-border: #30363d;
+  }
+  html[data-theme="light"] {
+    --bg: #f3f4f6;
+    --fg: #1f2328;
+    --muted: #656d76;
+    --accent: #d1541a;
+    --rim: #d0d7de;
+    --tick: #8c959f;
+    --hour-hand: #1f2328;
+    --min-hand: #32383f;
+    --sec-hand: #d1541a;
+    --center: #d1541a;
+    --face: #ffffff;
+    --btn-bg: #ffffff;
+    --btn-fg: #1f2328;
+    --btn-border: #d0d7de;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    padding: 24px;
+    transition: background-color .25s ease, color .25s ease;
+  }
+  .clock-wrap {
+    position: relative;
+    width: min(78vmin, 520px);
+    aspect-ratio: 1 / 1;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    background: var(--face);
+    box-shadow: 0 0 0 1px var(--rim), 0 18px 40px -18px rgba(0,0,0,.6);
+    transition: background-color .25s ease, box-shadow .25s ease;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .digital {
+    font-variant-numeric: tabular-nums;
+    font-size: 15px;
+    letter-spacing: .04em;
+    color: var(--muted);
+    min-width: 8ch;
+  }
+  button {
+    font: inherit;
+    font-size: 14px;
+    padding: 8px 16px;
+    border-radius: 999px;
+    border: 1px solid var(--btn-border);
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    cursor: pointer;
+    transition: background-color .2s ease, color .2s ease, border-color .2s ease, transform .1s ease;
+  }
+  button:hover { border-color: var(--accent); }
+  button:active { transform: scale(.97); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+  <div class="clock-wrap">
+    <canvas id="clock" role="img" aria-label="Analog clock"></canvas>
+  </div>
+  <div class="bar">
+    <span class="digital" id="digital">--:--:--</span>
+    <button id="theme-toggle" type="button" aria-pressed="true">Light theme</button>
+  </div>
+
+<script>
+(function () {
+  'use strict';
+
+  var canvas = document.getElementById('clock');
+  var ctx = canvas.getContext('2d');
+  var toggleBtn = document.getElementById('theme-toggle');
+  var digitalEl = document.getElementById('digital');
+  var root = document.documentElement;
+
+  var TAU = Math.PI * 2;
+  var size = 0;
+  var dpr = 1;
+
+  /* ---------------------------- theme ---------------------------- */
+
+  var STORAGE_KEY = 'analog-clock-theme';
+
+  function readStoredTheme() {
+    try {
+      var v = localStorage.getItem(STORAGE_KEY);
+      return (v === 'light' || v === 'dark') ? v : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function storeTheme(theme) {
+    try { localStorage.setItem(STORAGE_KEY, theme); } catch (e) { /* storage unavailable */ }
+  }
+
+  function systemTheme() {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
+      return 'light';
+    }
+    return 'dark';
+  }
+
+  function cssVar(name) {
+    return getComputedStyle(root).getPropertyValue(name).trim();
+  }
+
+  function applyTheme(theme) {
+    root.setAttribute('data-theme', theme);
+    var isDark = theme === 'dark';
+    toggleBtn.textContent = isDark ? 'Light theme' : 'Dark theme';
+    toggleBtn.setAttribute('aria-pressed', String(isDark));
+    toggleBtn.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
+    canvas.setAttribute('aria-label', 'Analog clock, ' + theme + ' theme');
+  }
+
+  var currentTheme = readStoredTheme() || systemTheme();
+  applyTheme(currentTheme);
+
+  toggleBtn.addEventListener('click', function () {
+    currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+    applyTheme(currentTheme);
+    storeTheme(currentTheme);
+  });
+
+  /* ---------------------------- sizing --------------------------- */
+
+  function resize() {
+    var rect = canvas.getBoundingClientRect();
+    size = Math.max(1, Math.round(Math.min(rect.width, rect.height)) || 320);
+    dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(resize).observe(canvas);
+  }
+  window.addEventListener('resize', resize);
+
+  /* ---------------------------- drawing -------------------------- */
+
+  var ZERO = -Math.PI / 2;
+
+  function angleFor(fraction) {
+    return ZERO + fraction * TAU;
+  }
+
+  function drawFace(r, colors) {
+    var cx = size / 2;
+    var cy = size / 2;
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TAU);
+    ctx.fillStyle = colors.face;
+    ctx.fill();
+
+    ctx.lineWidth = Math.max(1, r * 0.012);
+    ctx.strokeStyle = colors.rim;
+    ctx.stroke();
+
+    for (var i = 0; i < 60; i++) {
+      var isMajor = i % 5 === 0;
+      var outer = r * 0.965;
+      var inner = r * (isMajor ? 0.895 : 0.935);
+      var a = angleFor(i / 60);
+
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+      ctx.lineTo(cx + Math.cos(a) * outer, cy + Math.sin(a) * outer);
+      ctx.lineWidth = isMajor ? Math.max(2, r * 0.014) : Math.max(1, r * 0.006);
+      ctx.strokeStyle = isMajor ? colors.tickMajor : colors.tick;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 ' + (r * 0.155).toFixed(2) + 'px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    ctx.fillStyle = colors.fg;
+
+    var numR = r * 0.755;
+    for (var n = 1; n <= 12; n++) {
+      var a2 = angleFor(n / 12);
+      ctx.fillText(String(n), cx + Math.cos(a2) * numR, cy + Math.sin(a2) * numR);
+    }
+  }
+
+  function drawHand(cx, cy, angle, length, tail, width, color, cap) {
+    ctx.beginPath();
+    ctx.lineCap = cap || 'round';
+    ctx.lineWidth = width;
+    ctx.strokeStyle = color;
+    ctx.moveTo(cx - Math.cos(angle) * tail, cy - Math.sin(angle) * tail);
+    ctx.lineTo(cx + Math.cos(angle) * length, cy + Math.sin(angle) * length);
+    ctx.stroke();
+  }
+
+  function draw(now) {
+    var colors = {
+      face: cssVar('--face') || '#11151b',
+      rim: cssVar('--rim') || '#30363d',
+      tick: cssVar('--tick') || '#6e7681',
+      tickMajor: cssVar('--tick') || '#8b949e',
+      fg: cssVar('--fg') || '#e6edf3',
+      hour: cssVar('--hour-hand') || '#e6edf3',
+      minute: cssVar('--min-hand') || '#c9d1d9',
+      second: cssVar('--sec-hand') || '#f0883e',
+      center: cssVar('--center') || '#f0883e'
+    };
+
+    var r = size / 2;
+    var cx = r;
+    var cy = r;
+
+    ctx.clearRect(0, 0, size, size);
+    drawFace(r, colors);
+
+    var ms = now.getMilliseconds();
+    var sec = now.getSeconds() + ms / 1000;
+    var min = now.getMinutes() + sec / 60;
+    var hr = (now.getHours() % 12) + min / 60;
+
+    drawHand(cx, cy, angleFor(hr / 12), r * 0.50, r * 0.05, Math.max(3, r * 0.038), colors.hour);
+    drawHand(cx, cy, angleFor(min / 60), r * 0.74, r * 0.07, Math.max(2, r * 0.026), colors.minute);
+    drawHand(cx, cy, angleFor(sec / 60), r * 0.83, r * 0.20, Math.max(1, r * 0.010), colors.second, 'round');
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(3, r * 0.030), 0, TAU);
+    ctx.fillStyle = colors.center;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(1.5, r * 0.013), 0, TAU);
+    ctx.fillStyle = colors.face;
+    ctx.fill();
+
+    digitalEl.textContent =
+      pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+  }
+
+  function pad(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  function frame() {
+    draw(new Date());
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  frame();
+})();
+</script>
+</body>
+</html>

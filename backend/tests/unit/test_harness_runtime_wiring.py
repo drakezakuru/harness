@@ -105,11 +105,11 @@ def test_harness_settings_without_opt_in_change_nothing(tmp_path):
 # ---- планировщик ------------------------------------------------------------------------------------------------
 
 def test_harness_capabilities_grant_spawn_but_never_sandbox_or_patches():
-    for role in ("coder", "researcher", "auto"):
+    for role in ("coder", "researcher", "reviewer", "implementer", "qa-engineer", "security-auditor", "finder", "auto"):
         caps = harness_runtime.harness_capabilities(role, important=True, ceiling=None)
         assert caps is not None and "task.control" in caps and "llm.paid" in caps
         assert not set(caps) & harness_runtime.WITHHELD
-    for role in ("browser", "reviewer", "claim", "verify", "nonexistent"):
+    for role in ("browser", "claim", "verify", "nonexistent"):
         assert harness_runtime.harness_capabilities(role, important=False, ceiling=None) is None
     assert harness_runtime.harness_capabilities("coder", important=False, ceiling=["llm.free"]) is None  # потолок без task.control
 

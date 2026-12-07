@@ -1,12 +1,12 @@
 # Sqwidix v0.0.9 — приёмка
 
-**Статус: `PLANNED` (ожидает выполнения `V9-P0` .. `V9-P5`).** База: `v0.0.8` (`cebfb33`). Ветка: `v0.0.9-work`.
+**Статус: `READY FOR CI` (матрица на `amazon-kokoleka` и 4 локальных guard пройдены; ожидание GitHub Actions `acceptance.yml` / `nightly.yml` / `release-desktop.yml`).** База: `v0.0.8` (`cebfb33`). Ветка: `v0.0.9-work`.
 
 | Фаза | Что проверяется | Статус | Доказательство |
 |---|---|---|---|
-| `V9-P0` | Сквозной проход по харнессу + устранение `7` исключений в `server-and-pg` (`0` deselected) | ⏳ запланировано | — |
-| `V9-P1` | Устойчивость к `protocol_errors`, честный `usage` при `turn.failed`, лимиты reasoning-моделей | ⏳ запланировано | — |
-| `V9-P2` | Тиринг `spawn(model/tier/worktree)`, `model_orchestrator`, child handle API, роли `finder`/`browser` | ⏳ запланировано | — |
-| `V9-P3` | Реальный бенчмарк (`Pelican SVG`, `Ogre`, `checks/*.py`) через `sqwidix` + Hermes (`BENCHMARK-RESULTS.md`) | ⏳ запланировано | — |
-| `V9-P4` | Перевод `backend/`/`checks/` на `sqwidix.*`, снижение `rename-baseline.json` и warnings | ⏳ запланировано | — |
-| `V9-P5` | Bump `0.0.9`, полная матрица на `amazon-kokoleka`, 4 guards, CI + Sigstore + релиз `v0.0.9` | ⏳ запланировано | — |
+| `V9-P0` | Сквозной проход по харнессу + устранение `7` исключений в `server-and-pg` (`0` deselected) | ✅ пройдено | Все 21 группа команд CLI проверены на `amazon-kokoleka`; фикс `local init` (`--sessions` вне workspace); `bridge.rs` (`executeFlow`, `model_revision`, pre-write validation, `model_probe`); `-k` фильтр удалён из `acceptance.yml`; `744/744` в `backend` `35/35` PG-файлов (`0` deselected, `0` skips) |
+| `V9-P1` | Устойчивость к `protocol_errors`, честный `usage` при `turn.failed`, лимиты reasoning-моделей | ✅ пройдено | `parse_action` (`<think>` + fenced JSON), `Report`/`cli.py`/`client_session.py` (`usage`), `HttpModel._complete` (`max_tokens=8192` + `reasoning` fallback), `chat_repl.py`, `project_intake.py`, `review_cli.py`/`review.py`, `StatusCard.tsx` (`132 passed`) |
+| `V9-P2` | Тиринг `spawn(model/tier/worktree)`, `model_orchestrator`, child handle API, роли `finder`/`browser` | ✅ пройдено | `model_orchestrator.py` + `test_model_orchestrator.py`, `AgentLoop` tiering, `spawn(model, worktree)` + `plan_worktree`, `ChildStrategy` (`child_status`/`cancel_child`/`wait_child`), `ROLES = BUILTIN_CORE_TOOLS`, `SERVER_ROLES` + `_CAPABILITY_BASE_ROLE` (`137 passed` + `26 passed` `test_harness_runtime_wiring.py`) |
+| `V9-P3` | Реальный бенчмарк (`Pelican SVG`, `Ogre`, `analog_clock`, `checks/*.py`) через `sqwidix` + Hermes | ✅ пройдено | [BENCHMARK-RESULTS.md](BENCHMARK-RESULTS.md) + 7 артефактов в `artifacts/`; `CAN-03` PASS (`rc=0`), `CAN-01` валидный SVG/PNG (`4804` Б / `69193` Б), `REPO-02` PASS (`8/8`), `REPO-03` PASS (`12/12`, фикс `self_dev.py`) |
+| `V9-P4` | Перевод `backend/`/`checks/` на `sqwidix.*`, снижение `rename-baseline.json` и warnings | ✅ пройдено | 38 файлов мигрированы (`509` → `474` файлов в `rename-baseline.json`); `skills_progressive.py`, `skills_marketplace.py`, `code_search.py`, `ModelConnectionForm.tsx`, `ModelsPolicySection.tsx`, `CycleArtifacts.tsx`, `real_scenario_patch.py` (`tempfile`); `harness-app` `pnpm typecheck && pnpm test` (`78/78` файлов, `412/412` тестов) |
+| `V9-P5` | Bump `0.0.9`, полная матрица на `amazon-kokoleka`, 4 guards, CI + Sigstore + Draft Release `v0.0.9` | 🔄 в процессе | Версия `0.0.9` в 6 файлах; 4 guards OK (`0 unapproved_findings`); `harness` offline `2433 passed`, `server_deps` `58 passed`, `backend` `743+26` (после фикса `test_harness_runtime_wiring`), `cargo test` `27 passed`. Ожидание CI. |

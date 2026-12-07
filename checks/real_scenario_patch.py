@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -19,7 +20,8 @@ from swarmdeck.agents.service_port import ServicePort
 
 ROOT = Path(__file__).resolve().parent.parent
 EVIDENCE = ROOT / "evidence" / "l8-patch-scenario.json"
-BASE = Path("/srv/swarm-tmp/harness/opencode/l8-patch-scenario")
+_TMP_ROOT = Path(tempfile.mkdtemp(prefix="l8-patch-scenario-"))
+BASE = _TMP_ROOT / "ws"
 
 
 async def chat(_messages):
@@ -119,7 +121,7 @@ async def main() -> int:
     assert idem.read_bytes() == written == b"value = 2\n"
     steps.append({"name": "already_applied", "file": "idem.txt", "message": last})
 
-    outside = Path("/srv/swarm-tmp/harness/opencode/l8-patch-scenario-outside.txt")
+    outside = _TMP_ROOT / "l8-patch-scenario-outside.txt"
     outside.write_text("private\n", encoding="utf-8")
     last = await act({"action": "patch", "path": "../l8-patch-scenario-outside.txt", "hunks": [
         {"old": "private", "new": "stolen"},

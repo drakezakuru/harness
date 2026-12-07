@@ -68,7 +68,8 @@ export function ResourcesSection() {
     <h4 className="ss-subtitle">{t("Profile settings", "Параметры профиля")}</h4>
     {resources !== null
       ? <ResourceForm key={`${resources.tasksMax}/${resources.memoryMaxMib}/${resources.cpuQuotaPercent}`} saved={resources} onReview={requestResources} />
-      : <div className="ss-empty"><p role={loadError ? "alert" : "status"}>{waiting ? t("Reading the local profile…", "Читаем локальный профиль…") : loadError ? `${t("Could not read the local profile.", "Не удалось прочитать локальный профиль.")} (${loadError})` : t("Could not read the local profile.", "Не удалось прочитать локальный профиль.")}</p>
+      : <div className="ss-empty"><p role="status">{waiting ? t("Reading the local profile…", "Читаем локальный профиль…") : t("Could not read the local profile.", "Не удалось прочитать локальный профиль.")}</p>
+          {!waiting && loadError && <p role="alert" className="ss-detail">{loadError}</p>}
           {!waiting && <button type="button" className="ss-button" onClick={() => setAttempt(n => n + 1)}>{t("Try again", "Повторить чтение")}</button>}
         </div>}
   </>;

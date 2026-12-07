@@ -179,30 +179,19 @@ export default function StatusCard() {
 
       {activeCycle.subagents.length > 0 && (
         <div className="cy-subagents">
-          {activeCycle.subagents.map((sa) => {
-            const stateLabel =
-              sa.state === "running"
-                ? t("Running", "Работает")
-                : sa.state === "completed"
-                  ? t("Completed", "Завершён")
-                  : sa.state === "partial"
-                    ? t("Partial", "Частично")
-                    : sa.state === "failed"
-                      ? t("Failed", "Ошибка")
-                      : t("Stopped", "Остановлен");
-            return (
-              <div key={sa.child_id} className="cy-subagent-row" style={{ minHeight: "44px" }}>
-                <div>
-                  <strong>{sa.role}</strong> ({sa.child_id})
-                  {sa.background && <span className="badge">{t("bg", "фон")}</span>}
-                </div>
-                <small>
-                  {stateLabel} · {sa.goal}
-                  {sa.summary ? ` — ${sa.summary}` : ""}
-                </small>
+          {activeCycle.subagents.map((sa) => (
+            <div key={sa.child_id} className="cy-subagent-row" style={{ minHeight: "44px" }}>
+              <div>
+                <strong>{sa.role}</strong> ({sa.child_id})
+                {sa.state !== "running" && <span className="badge" data-chip={sa.state}>{sa.state}</span>}
+                {sa.background && <span className="badge">{t("bg", "фон")}</span>}
               </div>
-            );
-          })}
+              <small>
+                {sa.state === "running" ? t("Running", "Работает") : t("Ended", "Завершён")} · {sa.goal}
+                {sa.summary ? ` — ${sa.summary}` : ""}
+              </small>
+            </div>
+          ))}
         </div>
       )}
 

@@ -102,8 +102,9 @@ class RecordingPort(ToolPort):
     def web_fetch(self, url: str) -> str:
         return self._rec("web_fetch", url=url)
 
-    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None) -> str:
-        return self._rec("spawn", role=role, goal=goal, limits=limits)
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False) -> str:
+        return self._rec("spawn", role=role, goal=goal, limits=limits, model=model, worktree=worktree)
 
     def wait_children(self) -> str:
         return self._rec("wait_children")

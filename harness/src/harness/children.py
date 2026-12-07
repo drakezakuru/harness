@@ -191,11 +191,13 @@ class ChildManager:
         with self._lock:
             if not self._pending:
                 return "детей нет"
+            if self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
+                raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
             batch, self._pending = self._pending, []
             limits_by_id, self._child_limits = self._child_limits, {}
             models_by_id, self._child_models = self._child_models, {}
             worktrees_by_id, self._child_worktrees = self._child_worktrees, {}
-        return self._run_batch(batch, limits_by_id, models_by_id, worktrees_by_id)
+        return self._run_batch(batch, limits_by_id, models_by_id, worktrees_by_id, cycle_reserved=True)
 
     def _run_batch(
         self,
@@ -203,8 +205,10 @@ class ChildManager:
         limits_by_id: dict[str, Limits],
         models_by_id: dict[str, str],
         worktrees_by_id: dict[str, bool],
+        *,
+        cycle_reserved: bool = False,
     ) -> str:
-        if self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
+        if not cycle_reserved and self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
             raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
         results: dict[str, ChildReport] = {}
 

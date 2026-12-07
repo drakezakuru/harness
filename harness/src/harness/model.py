@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import time
 import urllib.error
 import urllib.request
@@ -120,7 +121,7 @@ class HttpModel:
                               budget_limited=remaining <= self._cfg.timeout)
 
     def _complete(self, messages: list[dict[str, str]], timeout: float, *, budget_limited: bool) -> ModelReply:
-        req = self._request("/chat/completions", {"model": self._cfg.model, "messages": messages})
+        req = self._request("/chat/completions", {"model": self._cfg.model, "messages": messages, "max_tokens": 8192})
         try:
             with self._open(req, timeout) as resp:
                 data = json.load(resp)
@@ -130,8 +131,16 @@ class HttpModel:
             tin, tout = usage.get("prompt_tokens"), usage.get("completion_tokens")
             known_in = type(tin) is int and tin >= 0
             known_out = type(tout) is int and tout >= 0
+            msg = data["choices"][0]["message"]
+            content = msg.get("content") or ""
+            if not content.strip():
+                reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+                if isinstance(reasoning, str) and reasoning.strip():
+                    m_json = re.search(r"(\{\s*\"action\"\s*:.*\})\s*$", reasoning.strip(), re.DOTALL)
+                    if m_json:
+                        content = m_json.group(1)
             return ModelReply(
-                data["choices"][0]["message"]["content"] or "",
+                content,
                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,
             )
         except urllib.error.HTTPError as exc:

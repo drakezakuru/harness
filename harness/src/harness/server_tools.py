@@ -58,12 +58,13 @@ class ServerToolPort(ToolPort):
     def web_fetch(self, url: str) -> str:
         return self._call(unavailable)
 
-    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None) -> str:
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False) -> str:
         if limits is not None:
             raise ToolError("physical_tree_budget_unavailable")
         if self._children is None:
             return self._call(unavailable)
-        return self._children.spawn(role, goal)
+        return self._children.spawn(role, goal, model=model, worktree=worktree)
 
     def wait_children(self) -> str:
         if self._children is None:
