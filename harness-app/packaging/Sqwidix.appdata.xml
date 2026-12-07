@@ -3,8 +3,12 @@
   <id>com.drakuru.sqwidix</id>
   <name>Sqwidix</name>
   <summary>Local-first coding agent workspace and cycle manager</summary>
+  <developer id="com.drakuru">
+    <name>Drakuru</name>
+  </developer>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-or-later</project_license>
+  <content_rating type="oars-1.1"/>
   <description>
     <p>
       Sqwidix is a desktop workspace and CLI runtime for running bounded,
@@ -17,4 +21,7 @@
   <provides>
     <binary>sqwidix-desktop</binary>
   </provides>
+  <releases>
+    <release version="0.0.8" date="2026-12-07"/>
+  </releases>
 </component>

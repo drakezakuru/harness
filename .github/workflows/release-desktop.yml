@@ -39,7 +39,7 @@ jobs:
           RUST_TARGET: ${{ matrix.target }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf squashfs-tools libfuse2 xvfb xauth
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf squashfs-tools libfuse2 xvfb xauth appstream
           rustup toolchain install 1.93.1 --profile minimal --target "$RUST_TARGET"
       - name: Stage verified engine
         run: python3 -I scripts/freeze-engine.py
@@ -99,10 +99,12 @@ jobs:
           verify_engine "$RUNNER_TEMP/sqwidix-deb"
           verify_engine "$RUNNER_TEMP/sqwidix-electron-deb"
           test -r "$RUNNER_TEMP/sqwidix-deb/usr/share/metainfo/Sqwidix.appdata.xml"
+          appstreamcli validate --no-net --strict "$RUNNER_TEMP/sqwidix-deb/usr/share/metainfo/Sqwidix.appdata.xml"
           mkdir "$RUNNER_TEMP/sqwidix-image"
           image="$PWD/dist-release/$name.AppImage"
           (cd "$RUNNER_TEMP/sqwidix-image"; "$image" --appimage-extract >/dev/null)
           test -r "$RUNNER_TEMP/sqwidix-image/squashfs-root/usr/share/metainfo/Sqwidix.appdata.xml"
+          appstreamcli validate --no-net --strict "$RUNNER_TEMP/sqwidix-image/squashfs-root/usr/share/metainfo/Sqwidix.appdata.xml"
           test -z "$(find "$RUNNER_TEMP/sqwidix-image/squashfs-root" -name 'libwebkit*' -print -quit)"
           test -z "$(find "$RUNNER_TEMP/sqwidix-image/squashfs-root" -type f -perm /6000 -print -quit)"
           verify_engine "$RUNNER_TEMP/sqwidix-image/squashfs-root"
@@ -177,3 +179,38 @@ jobs:
           name: Sqwidix-signed-linux-installers
           path: dist-release/*
           if-no-files-found: error
+
+  publish-release:
+    needs: sign
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Sqwidix-signed-linux-installers
+          path: dist-release
+      - name: Verify checksums and asset count
+        working-directory: dist-release
+        run: |
+          test "$(wc -l < SHA256SUMS)" -eq 14
+          sha256sum --check SHA256SUMS
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 16
+      - name: Create Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docs_dir="docs/sqwidix-${GITHUB_REF_NAME}"
+          test -r "$docs_dir/ACCEPTANCE-EVIDENCE.md"
+          test -r "$docs_dir/USER-GUIDE.md"
+          gh release create "$GITHUB_REF_NAME" \
+            --draft \
+            --title "Sqwidix $GITHUB_REF_NAME" \
+            --notes "Automated draft release for $GITHUB_REF_NAME. Verify acceptance evidence and signatures before publishing." \
+            dist-release/* \
+            "$docs_dir/ACCEPTANCE-EVIDENCE.md" \
+            "$docs_dir/USER-GUIDE.md"

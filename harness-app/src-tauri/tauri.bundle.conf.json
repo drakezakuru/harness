@@ -7,7 +7,7 @@
     "linux": {
       "deb": {
         "files": {
-          "/etc/apparmor.d/sqwidix-tauri": "../packaging/sqwidix-tauri.apparmor",
+          "/usr/share/sqwidix/sqwidix-tauri.apparmor": "../packaging/sqwidix-tauri.apparmor",
           "/usr/share/metainfo/Sqwidix.appdata.xml": "../packaging/Sqwidix.appdata.xml"
         },
         "postInstallScript": "../packaging/tauri-deb-postinst.sh",

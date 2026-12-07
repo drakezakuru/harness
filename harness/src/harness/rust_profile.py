@@ -110,9 +110,9 @@ class DirectLauncher:
 def rust_binary_path() -> Path | None:
     """Где лежит готовый targeted Rust супервизор за адаптером.
 
-    Порядок: явное переопределение, собранный рядом с модулем бинарник, затем
-    артефакт прототипа из этого же пакета (``backend/scripts/h_rust_supervisor``),
-    если он есть в рабочем дереве. Возвращает ``None``, если ничего нет.
+    Порядок: явное переопределение (``SQWIDIX_RUST_SUPERVISOR_BIN`` или
+    ``H_RUST_SUPERVISOR_BIN``) или собранный рядом с модулем бинарник.
+    Возвращает ``None``, если ничего нет.
     """
     override = getenv("RUST_SUPERVISOR_BIN")
     if not override and "SQWIDIX_RUST_SUPERVISOR_BIN" not in os.environ:
@@ -121,7 +121,6 @@ def rust_binary_path() -> Path | None:
     if override:
         candidates.append(Path(override))
     candidates.append(RUST_BINARY)
-    candidates.append(backend_root() / "scripts" / "h_rust_supervisor")
     for candidate in candidates:
         if candidate.is_file():
             return candidate

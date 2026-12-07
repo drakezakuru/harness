@@ -3,7 +3,7 @@ name: Sqwidix Acceptance Gate
 on:
   pull_request:
   push:
-    branches: [main, 'v0.0.7-work', 'ui/**']
+    branches: [main, 'v*-work', 'ui/**']
   workflow_dispatch:
 
 permissions:
@@ -44,13 +44,17 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14.4'
-      - name: Install Rust for the core supervisor tests
+      - name: Install Rust and loopback shim dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server rsync build-essential
           rustup toolchain install 1.93.1 --profile minimal
           rustup default 1.93.1
           rustc --version
       - name: Core regression and self-install
         working-directory: harness
+        env:
+          SWARMDECK_SHIM_REQUIRED: '1'
         run: |
           # Trusted stdio MCP verifies every executable path component. Copy the
           # interpreter out of the runner's shared tool cache.

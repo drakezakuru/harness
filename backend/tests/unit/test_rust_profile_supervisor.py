@@ -36,6 +36,22 @@ prof = _load("hrust_profile", ROOT / "scripts" / "rust_profile_supervisor.py")
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="нужны /proc и PR_SET_CHILD_SUBREAPER")
 
 
+@pytest.fixture(scope="module", autouse=True)
+def build_rust_supervisor(tmp_path_factory: pytest.TempPathFactory):
+    """Собрать Rust-прототип во временный каталог, чтобы тесты не зависели от бинарника в git."""
+    if prof.rust_binary_path() is not None or shutil.which("rustc") is None:
+        yield
+        return
+    dest = tmp_path_factory.mktemp("rust_supervisor") / "h_rust_supervisor"
+    built = prof.build_rust_supervisor(dest)
+    if built is None:
+        yield
+        return
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("SQWIDIX_RUST_SUPERVISOR_BIN", str(built))
+        yield
+
+
 def _report(**over) -> prof.ProfileReport:
     few = prof.Timing.from_samples([10.0, 11.0, 12.0])
     params = dict(
