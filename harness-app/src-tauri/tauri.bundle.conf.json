@@ -8,7 +8,7 @@
       "deb": {
         "files": {
           "/usr/share/sqwidix/sqwidix-tauri.apparmor": "../packaging/sqwidix-tauri.apparmor",
-          "/usr/share/metainfo/Sqwidix.appdata.xml": "../packaging/Sqwidix.appdata.xml"
+          "/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml": "../packaging/Sqwidix.appdata.xml"
         },
         "postInstallScript": "../packaging/tauri-deb-postinst.sh",
         "preRemoveScript": "../packaging/tauri-deb-prerm.sh"
