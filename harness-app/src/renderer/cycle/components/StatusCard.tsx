@@ -155,11 +155,16 @@ export default function StatusCard() {
         )}
         <span data-testid="usage-summary">
           {engineMode === "fake" ? "Fake · " : ""}
-          {activeCycle.usage.tokens_in + activeCycle.usage.tokens_out} tok ·{" "}
+          {activeCycle.usage.tokens_in + activeCycle.usage.tokens_out} tok (in {activeCycle.usage.tokens_in} / out {activeCycle.usage.tokens_out}) ·{" "}
           {activeCycle.usage.tracked && activeCycle.usage.usd !== null
             ? `$${activeCycle.usage.usd.toFixed(3)} (estimated)`
             : "Not tracked"} · cache hit: n/a
         </span>
+        {activeCycle.modelsUsed.length > 0 && (
+          <span data-testid="models-used">
+            {t("Models", "Модели")}: {activeCycle.modelsUsed.join(", ")}
+          </span>
+        )}
       </div>
 
       {activeCycle.evidence.length > 0 && (
@@ -174,16 +179,30 @@ export default function StatusCard() {
 
       {activeCycle.subagents.length > 0 && (
         <div className="cy-subagents">
-          {activeCycle.subagents.map((sa) => (
-            <div key={sa.child_id} className="cy-subagent-row" style={{ minHeight: "44px" }}>
-              <div>
-                <strong>{sa.role}</strong> ({sa.child_id})
+          {activeCycle.subagents.map((sa) => {
+            const stateLabel =
+              sa.state === "running"
+                ? t("Running", "Работает")
+                : sa.state === "completed"
+                  ? t("Completed", "Завершён")
+                  : sa.state === "partial"
+                    ? t("Partial", "Частично")
+                    : sa.state === "failed"
+                      ? t("Failed", "Ошибка")
+                      : t("Stopped", "Остановлен");
+            return (
+              <div key={sa.child_id} className="cy-subagent-row" style={{ minHeight: "44px" }}>
+                <div>
+                  <strong>{sa.role}</strong> ({sa.child_id})
+                  {sa.background && <span className="badge">{t("bg", "фон")}</span>}
+                </div>
+                <small>
+                  {stateLabel} · {sa.goal}
+                  {sa.summary ? ` — ${sa.summary}` : ""}
+                </small>
               </div>
-              <small>
-                {sa.state === "running" ? t("Running", "Работает") : t("Ended", "Завершён")} · {sa.goal}
-              </small>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

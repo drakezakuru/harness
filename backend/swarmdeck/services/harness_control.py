@@ -185,6 +185,8 @@ class EventBridge(_Bridge):
     Сбой одной записи не ломает запуск; `sync_log` после выхода потока дописывает всё недостающее (дедупликация по ключу)."""
 
     def emit(self, seq: int | None, kind: str, summary: str, *, source: str = "runtime") -> None:
+        if kind == "steer_applied":  # единая проекция steer_applied идёт из acknowledge_applied (source="server")
+            return
         from swarmdeck.core.db import transaction
         from swarmdeck.services import harness_events
 
@@ -228,6 +230,8 @@ async def sync_session_log(sessionmaker, run_id: uuid.UUID, session_jsonl) -> in
         except ValueError:
             continue
         kind, text = describe_step(record if isinstance(record, dict) else {})
+        if kind == "steer_applied":
+            continue
         try:  # одна непроецируемая строка не должна терять все последующие (транзакция — на строку)
             async with transaction(sessionmaker) as session:
                 created += (await harness_events.project(session, run_id=run_id, kind=kind, summary=text, source="runtime",

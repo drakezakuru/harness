@@ -252,6 +252,11 @@ class ChatReplState:
         self.last_steps += report.steps - previous_steps
         self.session_totals[report.session] = (report.usd, report.steps)
 
+    def effective_cfg(self) -> Config:
+        if self.model_override:
+            return replace(self.cfg, model=replace(self.cfg.model, model=self.model_override))
+        return self.cfg
+
     def turn_deps(self) -> Deps:
         """Deps for every task turn (new or resumed): the current approval mode governs real confirmations.
 
@@ -275,7 +280,12 @@ def intake_turn(
         out_fn(f"  зачем: {question.why}")
         if question.options:
             out_fn("  варианты: " + "; ".join(question.options))
-        return input_fn("ответ: ")
+        default = getattr(question, "default", None)
+        prompt = f"ответ [{default}]: " if default else "ответ: "
+        ans = input_fn(prompt)
+        if not ans.strip() and default:
+            return str(default)
+        return ans
 
     def approve(idea) -> bool:
         out_fn(f"feature-идея [{idea.id}]: {idea.title} — {idea.why}")
@@ -346,14 +356,15 @@ def run_chat_repl(
         state.active_session_id = sid
         state.history.append(line)
         task = line
+        effective = state.effective_cfg()
         if state.approval_mode in INTAKE_MODES:
             try:
-                task = intake_turn(cfg, state, line, sid, input_fn, out_fn)
+                task = intake_turn(effective, state, line, sid, input_fn, out_fn)
             except (IntakeError, EOFError) as exc:
                 out_fn(f"intake прерван: {exc}")
                 continue
         try:
-            report = run_task(cfg, state.turn_deps(), task, sid)
+            report = run_task(effective, state.turn_deps(), task, sid)
         except KeyboardInterrupt:
             # Ctrl-C interrupts the turn (the session stays resumable); a second consecutive one leaves the REPL.
             state.interrupts += 1
@@ -430,7 +441,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/skills":
-        from harness.skills_marketplace import list_installed_skills, search_marketplace
+        from harness.skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
 
         if not args or args[0] == "list":
             installed = list_installed_skills()
@@ -438,6 +449,13 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
                 out_fn("установленных скиллов нет. Используйте /skills <запрос> для поиска.")
             else:
                 out_fn("установленные скиллы: " + ", ".join(str(s.get("name", "?")) for s in installed))
+            return False, 0
+        if args[0] == "install" and len(args) >= 2:
+            try:
+                res = install_marketplace_skill(args[1])
+                out_fn(f"скилл установлен: {res.name} ({res.target})")
+            except Exception as exc:  # noqa: BLE001
+                out_fn(f"ошибка установки скилла: {redact(str(exc))}")
             return False, 0
         query = " ".join(args)
         try:
@@ -613,13 +631,16 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             return False, 0
         sid = args[0]
         try:
-            report = resume_task(state.cfg, state.turn_deps(), sid)
+            report = resume_task(state.effective_cfg(), state.turn_deps(), sid)
             state.active_session_id = sid
             state.account_report(report)
+            state.last_report = report
             out_fn(
                 f"возобновлено ({sid}): {report.summary} [шагов={report.steps}, usd={report.usd:.4f}]"
                 f"{'  [partial]' if report.partial else ''}"
             )
+        except KeyboardInterrupt:
+            out_fn(f"\nвозобновление {sid} прервано.")
         except SessionError as exc:
             out_fn(f"ошибка сессии: {exc}")
         return False, 0
@@ -724,7 +745,7 @@ class ServerChat:
                     disconnected = True
                     self.say(f"связь потеряна ({describe(exc)}); задача на сервере продолжается, ввод доступен, повтор через {self.poll:g} с")
             except Exception as exc:  # noqa: BLE001 — the watcher must never take the input loop down
-                self.say(f"наблюдение остановлено: {type(exc).__name__}")
+                self.say(f"наблюдение остановлено: {type(exc).__name__}: {redact(str(exc))[:200]}")
                 return
             stop.wait(self.poll)
 
@@ -820,7 +841,8 @@ class ServerChat:
         self._launch(goal=goal)
 
     def _launch(self, *, goal: str = "", command_id: str | None = None) -> None:
-        self._starting = True
+        with self._lifecycle_lock:
+            self._starting = True
 
         def go() -> None:
             try:
@@ -834,14 +856,18 @@ class ServerChat:
                     record = self._prepare_launch(cid, goal, profile)
                     if record is None:
                         return
-                self._retry_id = cid
+                with self._lifecycle_lock:
+                    self._retry_id = cid
                 self._submit_launch(cid, record)
             except Exception as exc:  # noqa: BLE001
                 self.say(f"ошибка запуска: {describe(exc) if isinstance(exc, OwnerClientError) else type(exc).__name__ + ': ' + redact(str(exc))[:200]}")
-                if self._retry_id:
-                    self.say(f"сохранён тот же запуск: /retry {self._retry_id}")
+                with self._lifecycle_lock:
+                    retry_id = self._retry_id
+                if retry_id:
+                    self.say(f"сохранён тот же запуск: /retry {retry_id}")
             finally:
-                self._starting = False
+                with self._lifecycle_lock:
+                    self._starting = False
 
         threading.Thread(target=go, daemon=True, name="harness-start").start()
 
@@ -958,6 +984,28 @@ class ServerChat:
             self.say("новая сессия: следующая строка начнёт новую серверную задачу (прежняя продолжается)")
         elif cmd == "/model":
             self.say("модель выбирает и оплачивает сервер (шлюз моделей); выбор из клиента недоступен")
+        elif cmd == "/skills":
+            from sqwidix.skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
+
+            if not args or args[0] == "list":
+                installed = list_installed_skills()
+                self.say(
+                    "установленные скиллы: " + ", ".join(str(s.get("name", "?")) for s in installed)
+                    if installed else "установленных скиллов нет. Используйте /skills <запрос> для поиска."
+                )
+            elif args[0] == "install" and len(args) >= 2:
+                try:
+                    res = install_marketplace_skill(args[1])
+                    self.say(f"скилл установлен: {res.name} ({res.target})")
+                except Exception as exc:  # noqa: BLE001
+                    self.say(f"ошибка установки скилла: {redact(str(exc))}")
+            else:
+                query = " ".join(args)
+                try:
+                    found = search_marketplace(query, limit=5)
+                    self.say("\n".join(f"- {s.name}: {s.description}" for s in found) if found else f"по запросу {query!r} скиллы не найдены.")
+                except Exception as exc:  # noqa: BLE001
+                    self.say(f"ошибка поиска скиллов: {redact(str(exc))}")
         elif cmd == "/compact":
             self.say("compact недоступен: у серверного контракта нет такой операции (контекст сжимает runtime сам)")
         elif cmd == "/diff":

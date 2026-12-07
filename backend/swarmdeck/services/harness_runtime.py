@@ -45,7 +45,7 @@ ADAPTER_VERSION = "1"
 ADAPTER_DIGEST = "sha256:" + hashlib.sha256(b"swarmdeck-harness-adapter-" + ADAPTER_VERSION.encode()).hexdigest()
 # Роли, которые harness исполняет на сервере. Корневая задача получает `children.spawn` (дети — настоящие задачи C01 через
 # `tasks.spawn_child`, см. `harness_children`); у ребёнка потолок прав spawn не содержит, так что порождать он не может.
-SERVER_ROLES = frozenset({"coder", "researcher"})
+SERVER_ROLES = frozenset({"coder", "researcher", "reviewer", "implementer", "qa-engineer", "security-auditor", "finder"})
 # Не выдаются harness-запуску: shell/песочницы в LocalPort нет (T-32), патчи идут другим путём.
 WITHHELD = frozenset({"sandbox.exec", "patch.propose"})
 _ENDED = (RunStatus.finished.value, RunStatus.failed.value, RunStatus.cancelled.value, RunStatus.lost.value)

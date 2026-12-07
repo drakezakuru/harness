@@ -34,7 +34,7 @@ ACTIONS: dict[str, ActionSpec] = {
         ActionSpec("browser_screenshot", ()),
         ActionSpec("web_search", ("query",), ("limit",)),
         ActionSpec("web_fetch", ("url",)),
-        ActionSpec("spawn", ("role", "goal"), ("limits",)),
+        ActionSpec("spawn", ("role", "goal"), ("limits", "model", "worktree")),
         ActionSpec("wait_children", ()),
         ActionSpec("jev_ask", ("question",), handler="loop"),
         ActionSpec("skill_view", ("name",), handler="loop"),

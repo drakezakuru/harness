@@ -111,8 +111,7 @@ jobs:
           sudo install -d -m 0700 -o "$USER" /srv/swarmdeck-pytest
           mapfile -t target_tests < <(find tests -maxdepth 2 -type f \( -name 'test_harness_*.py' -o -name 'test_prune_harness_runtime.py' \) | sort)
           test "${#target_tests[@]}" -eq 35
-          # Deselect 7 pre-existing failures predating v0.0.8 (missing deploy/harness-autopilot-status, steer_applied x2, sync staging reuse, budget reservation timing).
-          python3 -m pytest "${target_tests[@]}" -k "not (test_publisher_builds_stage_rows_and_hides_secrets or test_publisher_ignores_attempt_dir_outside_root or test_publish_is_atomic_and_world_readable or test_run_upload_events_result_then_conflict_apply_rollback_with_real_backend or test_detach_disconnect_reconnect_steer_is_applied_and_events_are_not_duplicated or test_live_runtime_applies_a_steer_once_acks_it_and_projects_events or test_concurrent_runs_cannot_both_reserve_past_the_shared_paid_limit)" -q
+          python3 -m pytest "${target_tests[@]}" -q
           python3 -c 'import psycopg; c = psycopg.connect("postgresql://postgres@127.0.0.1:5432/postgres", autocommit=True); c.execute("DROP DATABASE IF EXISTS alembic_roundtrip"); c.execute("CREATE DATABASE alembic_roundtrip")'
           SWARMDECK_MIGRATION_DSN=postgresql://postgres@127.0.0.1:5432/alembic_roundtrip \
             python3 -m alembic -c alembic.ini upgrade head

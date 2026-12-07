@@ -65,6 +65,7 @@ from harness.tools import BrowserDriver, LocalPort, WebClient
 from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
+from sqwidix.model_orchestrator import Complexity, estimate_complexity
 
 MAX_PROTOCOL_ERRORS = 5
 HEARTBEAT_DRAIN_TIMEOUT_S = 2.0
@@ -73,6 +74,8 @@ STEER_HEADER = "[УКАЗАНИЯ ВЛАДЕЛЬЦА]"
 MAX_APPLIED_IDS = 500
 CLEARED = "[Old tool result content cleared]"
 FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
+_INNER_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.IGNORECASE | re.DOTALL)
+_THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 FATAL_REASONS = {"protocol_errors": "5 ошибок протокола подряд", "hard_usd": "превышен жёсткий потолок расхода",
                  "steps": "исчерпан лимит шагов", "minutes": "исчерпан лимит времени", "usd": "исчерпан лимит денег",
                  "cycles_exhausted": "исчерпан потолок циклов review→fix", "tokens_exhausted": "исчерпан бюджет токенов",
@@ -86,11 +89,22 @@ QUIET_REASONS = {"finish", "stopped", "waiting_children"}
 
 def parse_action(text: str) -> Action:
     """Ответ модели — ровно один JSON-объект `{"action": ..., "params": {...}}`; всё остальное — ошибка протокола."""
-    body = FENCE.sub("", text.strip()).strip()
+    cleaned = _THINK_RE.sub("", text).strip()
+    body = FENCE.sub("", cleaned).strip()
+    data: Any = None
     try:
         data = json.loads(body)
     except ValueError as exc:
-        raise ProtocolError("ответ не JSON") from exc
+        fenced = _INNER_FENCE.findall(cleaned)
+        if len(fenced) > 1:
+            raise ProtocolError("несколько JSON-объектов в ответе") from exc
+        if len(fenced) == 1:
+            try:
+                data = json.loads(fenced[0])
+            except ValueError as inner_exc:
+                raise ProtocolError("ответ не JSON") from inner_exc
+        else:
+            raise ProtocolError("ответ не JSON") from exc
     if not isinstance(data, dict) or not isinstance(data.get("action"), str):
         raise ProtocolError("нужен объект с полем action")
     params = data.get("params", {})
@@ -144,6 +158,10 @@ class Report:
     abort_effect: str = "none"
     aborted_step: int | None = None
     report: str | dict[str, Any] = ""
+    tokens_in: int = 0
+    tokens_out: int = 0
+    unknown_usage_calls: int = 0
+    usage_known: bool = False
 
     @property
     def exit_code(self) -> int:
@@ -278,8 +296,10 @@ class AgentLoop:
         explicit_role_or_inv = per_invocation_model or shared.model_override or self.role_spec.model
         if explicit_role_or_inv and chosen_model_id and shared.role_model_factory is not None:
             self.model, self.model_config = shared.role_model_factory(chosen_model_id)
-        elif depth > 0 and role == "researcher" and shared.mini_route is not None and not explicit_role_or_inv:
-            self.model, self.model_config = shared.mini_route
+        elif depth > 0 and shared.mini_route is not None and not explicit_role_or_inv:
+            complexity = estimate_complexity(goal)
+            if role in ("researcher", "finder") or complexity == Complexity.TRIVIAL:
+                self.model, self.model_config = shared.mini_route
 
         self.gate = JevGate(shared.bridge, shared.log, shared.metrics, every_n_steps=shared.cfg.jev.every_n_steps,
                             agent=agent_id, on_failure=self._report_jev_failure)
@@ -379,12 +399,39 @@ class AgentLoop:
         return JournalingPort(inner, lambda e: s.session.append_step({"agent": self.agent_id, "step": self.step, **e}))
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
-                   *, limits: Limits | None = None, per_invocation_model: str | None = None) -> ChildReport:
+                   *, limits: Limits | None = None, per_invocation_model: str | None = None,
+                   worktree: bool = False) -> ChildReport:
         if self.s.child_observer is not None:
             self.s.child_observer("child.started", {
                 "child_id": child_id, "parent": self.agent_id, "role": role, "goal": goal, "background": False,
             })
-        child = AgentLoop(self.s, agent_id=child_id, role=role, goal=goal, depth=depth, allowed=rights,
+        child_shared = self.s
+        worktree_dir: Path | None = None
+        if worktree and (self.s.workspace / ".git").exists():
+            import copy
+            import subprocess
+            from dataclasses import replace as dc_replace
+            from sqwidix.execution_base import BaseDescriptor, plan_worktree
+
+            try:
+                head_sha = subprocess.check_output(
+                    ["git", "-C", str(self.s.workspace), "rev-parse", "HEAD"],
+                    text=True, stderr=subprocess.DEVNULL,
+                ).strip()
+                wt_root = self.s.session.dir / "worktrees"
+                wt_root.mkdir(parents=True, exist_ok=True)
+                base = BaseDescriptor(base_id=head_sha, base_sha=head_sha, repo=str(self.s.workspace))
+                plan = plan_worktree(base, child_id.replace(".", "-"), self.s.session.id, wt_root)
+                for cmd in plan.commands:
+                    subprocess.run(cmd, cwd=str(self.s.workspace), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                worktree_dir = wt_root / plan.directory
+                child_shared = copy.copy(self.s)
+                child_shared.workspace = worktree_dir
+                child_shared.cfg = dc_replace(self.s.cfg, workspace=dc_replace(self.s.cfg.workspace, root=str(worktree_dir)))
+            except Exception as exc:  # noqa: BLE001 — fallback to shared workspace if git worktree creation fails
+                LOGGER.warning("worktree isolation failed for %s: %s", child_id, type(exc).__name__)
+                worktree_dir = None
+        child = AgentLoop(child_shared, agent_id=child_id, role=role, goal=goal, depth=depth, allowed=rights,
                           limits=child_limits(self.limits, limits), per_invocation_model=per_invocation_model)
         try:
             report = child.run()
@@ -395,6 +442,14 @@ class AgentLoop:
                     "summary": f"ребёнок упал: {type(exc).__name__}", "stop_reason": "crash", "partial": True,
                 })
             raise
+        finally:
+            if worktree_dir is not None and worktree_dir.exists():
+                import subprocess
+
+                subprocess.run(
+                    ["git", "-C", str(self.s.workspace), "worktree", "remove", "--force", str(worktree_dir)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
         if self.s.breakage is not None and report.stop_reason not in QUIET_REASONS:
             source = REVIEWER if role == "reviewer" else WATCHDOG
             self.s.breakage.report(source, report.stop_reason, report.summary,
@@ -588,11 +643,16 @@ class AgentLoop:
         """Смерть без штатного отчёта: терминальный статус ``died`` и исход ``unknown``."""
         if self._handoff_attempted:
             return
+        b = self.s.budget
+        tokens_in, tokens_out, unknown_calls = b.tokens_in, b.tokens_out, b.unknown_calls
+        usage_known = (tokens_in > 0 or tokens_out > 0) and unknown_calls == 0
         report = Report(
             summary=f"агент завершился без штатного отчёта: {type(exc).__name__}",
-            partial=True, stop_reason="died", steps=self.step, usd=self.s.budget.usd,
+            partial=True, stop_reason="died", steps=self.step, usd=b.usd,
             session=self.s.session.id,
             limitations="терминальный статус записан страховкой handoff; продолжить по чекпоинту/журналу сессии",
+            tokens_in=tokens_in, tokens_out=tokens_out,
+            unknown_usage_calls=unknown_calls, usage_known=usage_known,
         )
         self.report = report
         self._record_terminal(report, checkpoint_finished=False)
@@ -605,8 +665,13 @@ class AgentLoop:
         self._stop_heartbeat()  # drain an in-flight report before writing the terminal event
         self._aborted = bool(aborted)
         self._abort_effect = abort_effect
-        report = Report(summary, partial, reason, self.step, self.s.budget.usd, self.s.session.id, limitations,
-                        aborted=bool(aborted), abort_effect=abort_effect, aborted_step=aborted_step, report=rich_report)
+        b = self.s.budget
+        tokens_in, tokens_out, unknown_calls = b.tokens_in, b.tokens_out, b.unknown_calls
+        usage_known = (tokens_in > 0 or tokens_out > 0) and unknown_calls == 0
+        report = Report(summary, partial, reason, self.step, b.usd, self.s.session.id, limitations,
+                        aborted=bool(aborted), abort_effect=abort_effect, aborted_step=aborted_step, report=rich_report,
+                        tokens_in=tokens_in, tokens_out=tokens_out,
+                        unknown_usage_calls=unknown_calls, usage_known=usage_known)
         self.report = report
         self.s.session.append_step({"agent": self.agent_id, "kind": "report", **report.__dict__})
         if self.is_root:

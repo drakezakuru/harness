@@ -19,7 +19,7 @@ from harness.safety import READ_ONLY_TOOLS, redact
 ALWAYS = frozenset({"jev_ask", "finish"})
 VALID_ROLE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 VALID_OUTPUTS = frozenset({"summary", "findings"})
-_SERVER_ROLES = ("coder", "researcher")
+_SERVER_ROLES = ("coder", "researcher", "reviewer", "implementer", "qa-engineer", "security-auditor", "finder")
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 # Never resolve an installed wheel's roles relative to cwd or an adjacent unrelated checkout.
@@ -310,6 +310,24 @@ def _builtin_specs() -> dict[str, RoleSpec]:
             model=None,
             tags=("builtin", "lead"),
             tools=BUILTIN_CORE_TOOLS["lead"],
+            source_path="builtin",
+            builtin=True,
+        ),
+        "finder": RoleSpec(
+            name="finder",
+            title="Code Finder",
+            description="Built-in fast read-only search and symbol-locator agent.",
+            prompt="Быстро находи файлы, символы и определения в проекте с помощью code_search/search_files/read и возвращай точные пути и строки.",
+            license="MIT",
+            read_only=True,
+            can_ask_user=False,
+            can_spawn=False,
+            spawnable=True,
+            output="summary",
+            max_turns=None,
+            model=None,
+            tags=("builtin", "read-only", "finder"),
+            tools=READ_ONLY_TOOLS | frozenset({"code_search", "skill_view"}) | ALWAYS,
             source_path="builtin",
             builtin=True,
         ),

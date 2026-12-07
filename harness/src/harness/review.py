@@ -313,7 +313,10 @@ def integrate_feedback(code: str, feedbacks: Mapping[str, ClientFeedback]) -> In
         if target not in working:
             skipped.append(Conflict(target, "цель перекрыта более ранней заменой", clients))
             continue
-        after = working.replace(target, replacement)
+        if working.count(target) > 1:
+            skipped.append(Conflict(target, "неоднозначная цель: найдено несколько вхождений", clients))
+            continue
+        after = working.replace(target, replacement, 1)
         if target in after:
             raise ReviewError(f"интеграция не убрала нежелательный фрагмент: {target[:60]!r}")
         working = after

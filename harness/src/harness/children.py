@@ -10,23 +10,18 @@ from typing import Any, Protocol
 from harness.limits import Budget, Limits, finite_limit
 from harness.port import ToolError
 from harness.stop import CancelToken
-from harness.subagent_registry import RoleNotFoundError, SubagentRegistry, default_registry
+from harness.subagent_registry import BUILTIN_CORE_TOOLS, RoleNotFoundError, SubagentRegistry, default_registry
 
 ALWAYS = frozenset({"jev_ask", "finish"})
-READ_ONLY = frozenset({"read", "search_files", "browser_open", "browser_screenshot", "web_search", "web_fetch"})
-ROLES: dict[str, frozenset[str]] = {
-    "researcher": READ_ONLY | ALWAYS,
-    "browser": frozenset({"browser_open", "browser_click", "browser_type", "browser_screenshot", "web_fetch"}) | ALWAYS,
-    "coder": frozenset({"read", "write", "search_files", "web_search", "web_fetch"}) | ALWAYS,
-    "lead": frozenset({"read", "write", "search_files", "browser_open", "browser_click", "browser_type", "browser_screenshot",
-                       "web_search", "web_fetch", "spawn", "wait_children"}) | ALWAYS,
-}
+ROLES = BUILTIN_CORE_TOOLS
 
 
 def child_rights(role: str, parent_allowed: frozenset[str], *, registry: SubagentRegistry | None = None) -> frozenset[str]:
     """Права ребёнка — пересечение роли и прав родителя, не расширение. Порождать дети не могут."""
-    base = ROLES[role] if role in ROLES else (registry or default_registry()).get(role).tools
-    return ((base & parent_allowed) - {"spawn", "wait_children", "ask_user"}) | ALWAYS
+    reg = registry or default_registry()
+    if reg.has(role):
+        return reg.allowed_tools(role, parent_allowed, is_root=False)
+    return ((parent_allowed) - {"spawn", "wait_children", "ask_user"}) | ALWAYS
 
 
 @dataclass(frozen=True)
@@ -45,6 +40,12 @@ class ChildStrategy(Protocol):
     def spawn(self, role: str, goal: str) -> str: ...
 
     def wait_children(self) -> str: ...
+
+    def child_status(self, child_id: str) -> dict[str, Any]: ...
+
+    def cancel_child(self, child_id: str) -> bool: ...
+
+    def wait_child(self, child_id: str) -> str: ...
 
     def state(self) -> dict[str, Any]: ...
 
@@ -68,11 +69,17 @@ class ChildManager:
         self._registry = registry or default_registry()
         self._pending: list[tuple[str, str, str]] = []
         self._child_limits: dict[str, Limits] = {}
+        self._child_models: dict[str, str] = {}
+        self._child_worktrees: dict[str, bool] = {}
+        self._results: dict[str, ChildReport] = {}
+        self._cancelled_ids: set[str] = set()
         self._counter = 0
         self._spawn_attempts = 0
         self._lock = threading.Lock()
 
-    def _is_stopped(self) -> bool:
+    def _is_stopped(self, child_id: str | None = None) -> bool:
+        if child_id is not None and child_id in self._cancelled_ids:
+            return True
         if self._cancel is not None and self._cancel.is_set:
             return True
         if self._should_stop is not None:
@@ -82,7 +89,8 @@ class ChildManager:
                 return True
         return False
 
-    def spawn(self, role: str, goal: str, *, limits: Limits | None = None) -> str:
+    def spawn(self, role: str, goal: str, *, limits: Limits | None = None,
+              model: str | None = None, worktree: bool = False) -> str:
         try:
             spec = self._registry.get(role)
         except RoleNotFoundError:
@@ -102,7 +110,51 @@ class ChildManager:
             self._pending.append((child_id, role, goal))
             if limits is not None:
                 self._child_limits[child_id] = limits
+            if model is not None:
+                self._child_models[child_id] = model
+            if worktree:
+                self._child_worktrees[child_id] = True
         return f"ребёнок {child_id} ({role}) создан; результат — после wait_children"
+
+    def child_status(self, child_id: str) -> dict[str, Any]:
+        with self._lock:
+            if child_id in self._results:
+                r = self._results[child_id]
+                state = "completed" if r.stop_reason == "finish" and not r.partial else (
+                    "stopped" if r.stop_reason == "stopped" else ("partial" if r.partial else "failed")
+                )
+                return {"child_id": child_id, "role": r.role, "state": state, "summary": r.summary, "stop_reason": r.stop_reason}
+            for cid, role, goal in self._pending:
+                if cid == child_id:
+                    return {"child_id": cid, "role": role, "state": "pending", "goal": goal}
+        return {"child_id": child_id, "state": "unknown"}
+
+    def cancel_child(self, child_id: str) -> bool:
+        with self._lock:
+            for idx, (cid, role, _) in enumerate(self._pending):
+                if cid == child_id:
+                    self._pending.pop(idx)
+                    self._child_limits.pop(cid, None)
+                    self._child_models.pop(cid, None)
+                    self._child_worktrees.pop(cid, None)
+                    self._cancelled_ids.add(cid)
+                    self._results[cid] = ChildReport(cid, role, "отменено родителем", True, "stopped")
+                    return True
+        return False
+
+    def wait_child(self, child_id: str) -> str:
+        with self._lock:
+            if child_id in self._results:
+                r = self._results[child_id]
+                return f"{r.child_id} ({r.role}){' [partial]' if r.partial else ''}: {r.summary}"
+            idx = next((i for i, (cid, _, _) in enumerate(self._pending) if cid == child_id), None)
+            if idx is None:
+                return f"ребёнок {child_id} не найден"
+            item = self._pending.pop(idx)
+            lim = self._child_limits.pop(child_id, None)
+            model = self._child_models.pop(child_id, None)
+            wt = self._child_worktrees.pop(child_id, False)
+        return self._run_batch([item], {child_id: lim} if lim else {}, {child_id: model} if model else {}, {child_id: wt} if wt else {})
 
     def state(self) -> dict[str, Any]:
         """Снимок для чекпоинта: счётчик меток и очередь ещё не запущенных детей."""
@@ -139,18 +191,34 @@ class ChildManager:
         with self._lock:
             if not self._pending:
                 return "детей нет"
-            if self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
-                raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
             batch, self._pending = self._pending, []
             limits_by_id, self._child_limits = self._child_limits, {}
+            models_by_id, self._child_models = self._child_models, {}
+            worktrees_by_id, self._child_worktrees = self._child_worktrees, {}
+        return self._run_batch(batch, limits_by_id, models_by_id, worktrees_by_id)
+
+    def _run_batch(
+        self,
+        batch: list[tuple[str, str, str]],
+        limits_by_id: dict[str, Limits],
+        models_by_id: dict[str, str],
+        worktrees_by_id: dict[str, bool],
+    ) -> str:
+        if self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
+            raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
         results: dict[str, ChildReport] = {}
 
         def work(child_id: str, role: str, goal: str) -> None:
             try:
+                kwargs: dict[str, Any] = {"limits": limits_by_id.get(child_id)}
+                if child_id in models_by_id:
+                    kwargs["per_invocation_model"] = models_by_id[child_id]
+                if worktrees_by_id.get(child_id):
+                    kwargs["worktree"] = True
                 results[child_id] = self._runner(
                     child_id, role, goal, self._depth + 1,
                     child_rights(role, self._rights, registry=self._registry),
-                    limits=limits_by_id.get(child_id),
+                    **kwargs,
                 )
             except Exception as exc:  # noqa: BLE001 — падение ребёнка не валит родителя
                 results[child_id] = ChildReport(child_id, role, f"ребёнок упал: {type(exc).__name__}", True, "crash")
@@ -164,14 +232,15 @@ class ChildManager:
 
         try:
             for idx, item in enumerate(batch):
-                if self._is_stopped():
+                if self._is_stopped(item[0]):
                     for rem_id, rem_role, _ in batch[idx:]:
                         results[rem_id] = ChildReport(rem_id, rem_role, "остановлено до запуска", True, "stopped")
                     break
-                if "write" in child_rights(item[1], self._rights, registry=self._registry):
-                    # A writer's whole read/modify/write sequence owns the shared workspace.
+                is_writer = "write" in child_rights(item[1], self._rights, registry=self._registry)
+                if is_writer and not worktrees_by_id.get(item[0]):
+                    # A writer's whole read/modify/write sequence owns the shared workspace unless isolated in a worktree.
                     join_readers()
-                    if self._is_stopped():
+                    if self._is_stopped(item[0]):
                         for rem_id, rem_role, _ in batch[idx:]:
                             results[rem_id] = ChildReport(rem_id, rem_role, "остановлено до запуска", True, "stopped")
                         break
@@ -184,6 +253,8 @@ class ChildManager:
             join_readers()
             if self._budget is not None:
                 self._budget.settle_cycle()
+        with self._lock:
+            self._results.update(results)
         lines = []
         for child_id, role, _ in batch:
             r = results.get(child_id) or ChildReport(child_id, role, "остановлено", True, "stopped")

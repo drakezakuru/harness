@@ -422,16 +422,28 @@ class LocalPort(ToolPort):
         return untrusted(url, self._budget("fetch", self._client().fetch(url)))
 
     # --- порождение ---
-    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None) -> str:
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False) -> str:
         if self._children is None:
             raise ToolError("порождение недоступно")
-        if limits is None:
-            return self._children.spawn(role, goal)
-        try:
-            parsed = parse_physical_limits(limits)
-        except ValueError as exc:
-            raise ToolError(str(exc)) from None
-        return self._children.spawn(role, goal, limits=parsed)
+        if model is not None and (not isinstance(model, str) or not model.strip()):
+            raise ToolError("model должен быть непустой строкой")
+        if not isinstance(worktree, bool):
+            raise ToolError("worktree должен быть булевым значением")
+        parsed = None
+        if limits is not None:
+            try:
+                parsed = parse_physical_limits(limits)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
+        kwargs: dict[str, Any] = {}
+        if parsed is not None:
+            kwargs["limits"] = parsed
+        if model is not None:
+            kwargs["model"] = model.strip()
+        if worktree:
+            kwargs["worktree"] = True
+        return self._children.spawn(role, goal, **kwargs)
 
     def wait_children(self) -> str:
         if self._children is None:

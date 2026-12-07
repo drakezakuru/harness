@@ -351,7 +351,7 @@ def _build_parser() -> argparse.ArgumentParser:
     loc_init = loc_sub.add_parser("init", help="Создать автономный локальный профиль (идемпотентно)")
     loc_init.add_argument("--config", default=DEFAULT_CONFIG_NAME, help="путь создаваемого TOML-профиля")
     loc_init.add_argument("--workspace", default="./work")
-    loc_init.add_argument("--sessions", default="./sessions")
+    loc_init.add_argument("--sessions", default=None)
     loc_init.add_argument("--model", default="local")
     loc_init.add_argument("--model-url", default="http://127.0.0.1:12040/v1")
     loc_init.add_argument("--jev-url", default="http://127.0.0.1:12043")
@@ -934,8 +934,17 @@ def _cmd_run(env: _Env) -> int:
             sink.event(cancel_payload)
             _emit({"type": "turn.failed", "error": {"message": "interrupted"}, "exit_code": EXIT_INTERRUPTED}, env.stdout)
         return EXIT_INTERRUPTED
-    usage = {"input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0, "output_tokens": 0,
-             "reasoning_output_tokens": 0, "usage_known": False, "usd": round(report.usd, 6), "steps": report.steps}
+    usage = {
+        "input_tokens": int(getattr(report, "tokens_in", 0)),
+        "cached_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "output_tokens": int(getattr(report, "tokens_out", 0)),
+        "reasoning_output_tokens": 0,
+        "unknown_usage_calls": int(getattr(report, "unknown_usage_calls", 0)),
+        "usage_known": bool(getattr(report, "usage_known", False)),
+        "usd": round(report.usd, 6),
+        "steps": report.steps,
+    }
     if args.output_last_message:
         write_last_message(args.output_last_message, report.summary, sink)
     terminal_links: dict[str, str] = {"session_dir": str(session_dir)}
@@ -974,7 +983,7 @@ def _cmd_run(env: _Env) -> int:
             sink.event({"type": "turn.completed", "usage": usage, "session": report.session, "simulated": bool(args.offline)})
         else:
             sink.event({"type": "turn.failed", "error": {"message": f"{report.stop_reason}: {report.summary}"},
-                        "stop_reason": report.stop_reason, "exit_code": report.exit_code,
+                        "usage": usage, "stop_reason": report.stop_reason, "exit_code": report.exit_code,
                         "simulated": bool(args.offline)})
         return report.exit_code
     resume_hint = (
@@ -1145,7 +1154,7 @@ def _cmd_sync(env: _Env) -> int:
                     return EXIT_USAGE
                 result = env.owner().run_result(args.run)
                 dl = download_run_result(cfg, owner_id=owner_id, result=result, staging_id=staging_id,
-                                         key_resolver=kr, known_hosts_lines=kh, runner=env.runner)
+                                         key_resolver=kr, known_hosts_lines=kh, runner=env.runner, reuse_existing=True)
                 if json_mode:
                     _emit({"type": "sync.download", "staging_id": staging_id, "run_id": result.run_id,
                            "files": list(dl.download.files), "deleted": list(dl.deleted),
@@ -2089,9 +2098,14 @@ def _cmd_local(env: _Env) -> int:
     args = env.args
     command = args.local_cmd
     if command == "init":
+        sessions_dir = args.sessions
+        if sessions_dir is None:
+            ws_abs = os.path.abspath(args.workspace)
+            ws_tag = hashlib.sha256(ws_abs.encode("utf-8")).hexdigest()[:12]
+            sessions_dir = str(Path.home() / ".sqwidix" / "local-sessions" / ws_tag)
         try:
             res = init_local(
-                config_path=args.config, workspace=args.workspace, sessions=args.sessions,
+                config_path=args.config, workspace=args.workspace, sessions=sessions_dir,
                 model=args.model, model_url=args.model_url, jev_url=args.jev_url, force=args.force,
             )
         except LocalModeError as exc:

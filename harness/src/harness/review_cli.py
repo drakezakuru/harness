@@ -1,6 +1,8 @@
 """Local review command: file inputs and outputs, no server configuration."""
 
 import json
+import os
+import tempfile
 from argparse import Namespace
 from pathlib import Path
 from typing import TextIO
@@ -16,7 +18,17 @@ def _export_code(path: Path, code: str) -> None:
     except FileNotFoundError:
         existing = None
     if existing != expected:
-        path.write_bytes(expected)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-review-")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(expected)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def run_review(args: Namespace, stdout: TextIO, stderr: TextIO) -> int:
@@ -28,6 +40,8 @@ def run_review(args: Namespace, stdout: TextIO, stderr: TextIO) -> int:
             code = Path(args.code_file).read_bytes().decode("utf-8")
             flow.start(args.review_id, code)
         elif args.review_cmd == "feedback":
+            if not client:
+                raise ReviewError("для feedback укажите --client")
             raw = json.loads(Path(args.items_file).read_text(encoding="utf-8"))
             items = raw.get("items") if isinstance(raw, dict) else raw
             if not isinstance(items, list):

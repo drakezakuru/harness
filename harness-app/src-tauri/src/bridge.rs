@@ -333,6 +333,7 @@ impl LocalFolderBridge {
             let mut st = self.state.lock().unwrap();
             Self::check_open(&st)?;
             let id = Uuid::new_v4().to_string();
+            st.model_revision = st.model_revision.wrapping_add(1);
             st.model_pick = Some(ModelPick { id: id.clone(), source: ModelKeySource::Staged(secret.into()), expires_at: Instant::now() + MODEL_KEY_PICK_TTL });
             return Ok(native_frame(op, json!({ "modelKeyId": id, "keyFileName": null })));
         }
@@ -349,6 +350,7 @@ impl LocalFolderBridge {
             let key = verify_model_key(Path::new(&path))?;
             let id = Uuid::new_v4().to_string();
             let summary = json!({ "modelKeyId": id, "keyFileName": key.path.file_name().and_then(|s| s.to_str()) });
+            st.model_revision = st.model_revision.wrapping_add(1);
             st.model_pick = Some(ModelPick { id, source: ModelKeySource::File { path: key.path, device: key.device, inode: key.inode }, expires_at: Instant::now() + MODEL_KEY_PICK_TTL });
             return Ok(native_frame(op, summary));
         }
@@ -398,9 +400,6 @@ impl LocalFolderBridge {
                 }
             }
             if op == "model.save" {
-                let managed = staged.map(|value| crate::store::write_managed_model_key(&self.session_dir, value)).transpose()
-                    .map_err(|_| BridgeError::protocol("model_key_write_failed", "failed to save the API key privately"))?;
-                target.key_file = managed.clone().or_else(|| key.map(|key| key.path));
                 let fb_url = param_str(params, "fallbackBaseUrl").trim();
                 let fb_model = param_str(params, "fallbackModel").trim();
                 if !fb_url.is_empty() || !fb_model.is_empty() {
@@ -420,6 +419,9 @@ impl LocalFolderBridge {
                         target.wait_window_s = Some(wait);
                     }
                 }
+                let managed = staged.map(|value| crate::store::write_managed_model_key(&self.session_dir, value)).transpose()
+                    .map_err(|_| BridgeError::protocol("model_key_write_failed", "failed to save the API key privately"))?;
+                target.key_file = managed.clone().or_else(|| key.map(|key| key.path));
                 // Never bind a staged credential to a durable profile until native consent succeeded.
                 if let Err(error) = self.write_config(None, &target) {
                     if let Some(path) = managed { let _ = fs::remove_file(path); }
@@ -1179,24 +1181,17 @@ impl LocalFolderBridge {
                 }
             }
             RpcRequest::FlowUpload { folder_id } => {
-                let fid = Uuid::new_v4().to_string();
-                let preview = self
-                    .run_op("sync.preview", &Map::new(), Some(&folder_id), None, None, None)
-                    .await;
-                let _ = preview;
-                Ok(json!({ "flowId": fid, "flow": FlowName::Upload, "step": "started", "state": FlowStepState::Running }))
+                self.start_flow(FlowStart::Upload { folder_id })
             }
             RpcRequest::FlowDownload { folder_id, staging_id, run_id } => {
-                let fid = Uuid::new_v4().to_string();
-                let mut p = Map::new();
-                p.insert("stagingId".into(), Value::String(staging_id));
-                p.insert("runId".into(), Value::String(run_id));
-                let _ = self.run_op("sync.diff", &p, Some(&folder_id), None, None, None).await;
-                Ok(json!({ "flowId": fid, "flow": FlowName::Download }))
+                self.start_flow(FlowStart::Download { folder_id, staging_id, run_id })
             }
-            RpcRequest::FlowRun { .. } => {
-                let fid = Uuid::new_v4().to_string();
-                Ok(json!({ "flowId": fid, "flow": FlowName::Run }))
+            RpcRequest::FlowRun { folder_id, command_id, prompt } => {
+                self.start_flow(FlowStart::Run {
+                    folder_id,
+                    command_id: (!command_id.is_empty()).then_some(command_id),
+                    prompt: (!prompt.is_empty()).then_some(prompt),
+                })
             }
         }
     }
@@ -1213,6 +1208,186 @@ impl LocalFolderBridge {
                 err.message = redact_with_env(&err.message, &HashMap::new());
                 json!({ "ok": false, "error": err })
             }
+        }
+    }
+
+    fn start_flow(self: &Arc<Self>, spec: FlowStart) -> Result<Value, BridgeError> {
+        let folder_id = match &spec {
+            FlowStart::Upload { folder_id }
+            | FlowStart::Download { folder_id, .. }
+            | FlowStart::Run { folder_id, .. } => folder_id.clone(),
+        };
+        {
+            let st = self.state.lock().unwrap();
+            Self::check_open(&st)?;
+            if st.store.folder(&folder_id).is_none() {
+                return Err(BridgeError::forbidden("unknown_folder", "folder is not bound to this shell"));
+            }
+        }
+        let flow_id = Uuid::new_v4().to_string();
+        let bridge = Arc::clone(self);
+        let fid = flow_id.clone();
+        tokio::spawn(async move {
+            bridge.execute_flow(&fid, spec).await;
+        });
+        Ok(json!({ "flowId": flow_id }))
+    }
+
+    fn flow_progress(
+        &self,
+        flow_id: &str,
+        flow: FlowName,
+        step: &str,
+        state: FlowStepState,
+        frame: Option<Value>,
+        error: Option<BridgeError>,
+    ) {
+        self.emit_event(BridgeEvent::Progress {
+            flow_id: flow_id.to_string(),
+            flow,
+            step: step.to_string(),
+            state,
+            frame,
+            error,
+        });
+    }
+
+    async fn flow_step(
+        &self,
+        flow_id: &str,
+        flow: FlowName,
+        op: &str,
+        params: &Map<String, Value>,
+        folder_id: &str,
+        confirmation_id: Option<&str>,
+    ) -> Result<InvokeResult, BridgeError> {
+        self.flow_progress(flow_id, flow.clone(), op, FlowStepState::Running, None, None);
+        let result = self.run_op(op, params, Some(folder_id), confirmation_id, None, None).await?;
+        let state = if result.ok { FlowStepState::Done } else { FlowStepState::Failed };
+        self.flow_progress(
+            flow_id,
+            flow,
+            op,
+            state,
+            result.frames.first().cloned(),
+            result.error.clone(),
+        );
+        Ok(result)
+    }
+
+    async fn execute_flow(&self, flow_id: &str, spec: FlowStart) {
+        let flow = spec.flow_name();
+        let fail = |error: Option<BridgeError>| {
+            let err = error.unwrap_or_else(|| BridgeError::protocol("flow_failed", "flow did not complete"));
+            self.flow_progress(flow_id, flow.clone(), "complete", FlowStepState::Failed, None, Some(err));
+        };
+        let outcome: Result<(), BridgeError> = async {
+            match spec {
+                FlowStart::Upload { folder_id } => {
+                    let preview = self.flow_step(flow_id, flow.clone(), "sync.preview", &Map::new(), &folder_id, None).await?;
+                    if !preview.ok {
+                        return Err(preview.error.unwrap_or_else(|| BridgeError::protocol("flow_failed", "flow did not complete")));
+                    }
+                    if !Self::has_grant_locked(&self.state.lock().unwrap(), "preview", &folder_id, None) {
+                        return Err(BridgeError::forbidden("grant_missing", "preview did not issue a grant"));
+                    }
+                    let upload = self.flow_step(flow_id, flow.clone(), "sync.upload", &Map::new(), &folder_id, None).await?;
+                    if !upload.ok {
+                        return Err(upload.error.unwrap_or_else(|| BridgeError::protocol("flow_failed", "flow did not complete")));
+                    }
+                }
+                FlowStart::Run { folder_id, command_id, prompt } => {
+                    let preview = self.flow_step(flow_id, flow.clone(), "sync.preview", &Map::new(), &folder_id, None).await?;
+                    if !preview.ok {
+                        return Err(preview.error.unwrap_or_else(|| BridgeError::protocol("flow_failed", "flow did not complete")));
+                    }
+                    if !Self::has_grant_locked(&self.state.lock().unwrap(), "preview", &folder_id, None) {
+                        return Err(BridgeError::forbidden("grant_missing", "preview did not issue a grant"));
+                    }
+                    let mut params = Map::new();
+                    if let Some(cid) = command_id {
+                        params.insert("commandId".into(), Value::String(cid));
+                    }
+                    if let Some(p) = prompt {
+                        params.insert("prompt".into(), Value::String(p));
+                    }
+                    let run = self.flow_step(flow_id, flow.clone(), "task.run", &params, &folder_id, None).await?;
+                    if !run.ok {
+                        return Err(run.error.unwrap_or_else(|| BridgeError::protocol("flow_failed", "flow did not complete")));
+                    }
+                }
+                FlowStart::Download { folder_id, staging_id, run_id } => {
+                    let mut download_params = Map::new();
+                    download_params.insert("stagingId".into(), Value::String(staging_id.clone()));
+                    download_params.insert("runId".into(), Value::String(run_id));
+                    let needs_confirm = get_contract()
+                        .operations
+                        .get("sync.download")
+                        .and_then(|s| s.confirmation.as_deref())
+                        == Some("native");
+                    let conf_id = if needs_confirm {
+                        let summary = format!("Download staging {staging_id}");
+                        let confirmed = match &self.confirm {
+                            Some(confirm_fn) => confirm_fn("sync.download".into(), summary).await,
+                            None => false,
+                        };
+                        if !confirmed {
+                            return Err(BridgeError::forbidden("confirmation_required", "owner declined download"));
+                        }
+                        let cid = Uuid::new_v4().to_string();
+                        let mut st = self.state.lock().unwrap();
+                        Self::check_open(&st)?;
+                        st.confirmations.retain(|_, r| r.expires_at > Instant::now());
+                        st.confirmations.insert(
+                            cid.clone(),
+                            ConfirmationRecord {
+                                op: "sync.download".into(),
+                                folder_id: Some(folder_id.clone()),
+                                params_json: Self::canonical_json(&download_params),
+                                expires_at: Instant::now() + Duration::from_secs(120),
+                                used: false,
+                            },
+                        );
+                        Some(cid)
+                    } else {
+                        None
+                    };
+                    let dl = self
+                        .flow_step(flow_id, flow.clone(), "sync.download", &download_params, &folder_id, conf_id.as_deref())
+                        .await?;
+                    if !dl.ok {
+                        return Err(dl.error.unwrap_or_else(|| BridgeError::protocol("flow_failed", "flow did not complete")));
+                    }
+                    let mut diff_params = Map::new();
+                    diff_params.insert("stagingId".into(), Value::String(staging_id));
+                    let diff = self.flow_step(flow_id, flow.clone(), "sync.diff", &diff_params, &folder_id, None).await?;
+                    if !diff.ok {
+                        return Err(diff.error.unwrap_or_else(|| BridgeError::protocol("flow_failed", "flow did not complete")));
+                    }
+                }
+            }
+            Ok(())
+        }
+        .await;
+        match outcome {
+            Ok(()) => self.flow_progress(flow_id, flow, "complete", FlowStepState::Done, None, None),
+            Err(err) => fail(Some(err)),
+        }
+    }
+}
+
+enum FlowStart {
+    Upload { folder_id: String },
+    Download { folder_id: String, staging_id: String, run_id: String },
+    Run { folder_id: String, command_id: Option<String>, prompt: Option<String> },
+}
+
+impl FlowStart {
+    fn flow_name(&self) -> FlowName {
+        match self {
+            Self::Upload { .. } => FlowName::Upload,
+            Self::Download { .. } => FlowName::Download,
+            Self::Run { .. } => FlowName::Run,
         }
     }
 }
@@ -1389,6 +1564,34 @@ async fn model_probe(url: String, secret: Option<String>, mut shutdown: watch::R
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn model_probe(_url: String, _secret: Option<String>, _shutdown: watch::Receiver<bool>) -> Option<u32> {
-    None
+async fn model_probe(url: String, secret: Option<String>, mut shutdown: watch::Receiver<bool>) -> Option<u32> {
+    use tokio::io::AsyncWriteExt;
+    if *shutdown.borrow() {
+        return None;
+    }
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args(["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10", "-K", "-", &url])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Some(key) = secret.as_deref() {
+            let line = format!("header = \"Authorization: Bearer {}\"\n", key.replace('\\', "\\\\").replace('"', "\\\""));
+            let _ = stdin.write_all(line.as_bytes()).await;
+        }
+        let _ = stdin.shutdown().await;
+    }
+    tokio::select! {
+        biased;
+        _ = async { let _ = shutdown.wait_for(|v| *v).await; } => { let _ = child.kill().await; None }
+        _ = tokio::time::sleep(MODEL_TEST_TIMEOUT) => { let _ = child.kill().await; None }
+        out = child.wait_with_output() => {
+            let output = out.ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            String::from_utf8_lossy(&output.stdout).trim().parse::<u32>().ok().filter(|&c| c > 0)
+        }
+    }
 }

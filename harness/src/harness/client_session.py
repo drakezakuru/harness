@@ -586,10 +586,33 @@ def watch_and_finish(cfg: Config, client: Any, task_id: str, opts: RunOptions, s
     if followed.physical not in QUIET:
         sink.diag(f"физическое состояние запуска: {followed.physical or 'unknown'} (остановка не подтверждена)")
     write_last_message(opts.output_last_message, last, sink)
+    usage = _usage_from_server(summary, snapshot)
     if code in (EXIT_OK, EXIT_CONFLICT) or outcome in ("completed", "partial"):
-        sink.event({"type": "turn.completed", "usage": dict(ZERO_USAGE), "outcome": outcome, "exit_code": code})
+        sink.event({"type": "turn.completed", "usage": usage, "outcome": outcome, "exit_code": code})
     else:
         sink.event({"type": "turn.failed", "error": {"message": f"task {followed.logical}: {outcome or 'no outcome'}"},
-                    "exit_code": code})
+                    "usage": usage, "exit_code": code})
     sink.final(last or "")
     return code
+
+
+def _usage_from_server(summary: Any, snapshot: Any) -> dict[str, Any]:
+    usage = dict(ZERO_USAGE)
+    for src in (summary, snapshot):
+        if not isinstance(src, dict):
+            continue
+        raw = src.get("usage") if isinstance(src.get("usage"), dict) else src
+        ti = raw.get("input_tokens", raw.get("tokens_in"))
+        to = raw.get("output_tokens", raw.get("tokens_out"))
+        if isinstance(ti, int) and isinstance(to, int):
+            usage["input_tokens"] = ti
+            usage["output_tokens"] = to
+            usage["usage_known"] = bool(raw.get("usage_known", True))
+        for key in ("cached_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens"):
+            if isinstance(raw.get(key), int):
+                usage[key] = raw[key]
+        if isinstance(raw.get("usd", raw.get("cost_usd")), (int, float)):
+            usage["usd"] = round(float(raw.get("usd", raw.get("cost_usd"))), 6)
+        if usage["usage_known"]:
+            break
+    return usage

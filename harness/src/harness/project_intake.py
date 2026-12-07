@@ -53,9 +53,12 @@ class ProjectIntake:
         if len(self.questions) > 1:
             # A bundled reply uses one numbered answer per question: do not clear several blockers on a single value.
             expected = tuple(str(i) for i in range(1, len(self.questions) + 1))
-            matches = re.findall(r"(?m)^[ \t]*(\d+)[.)][ \t]*([^\n]+)", answer)
+            matches = [
+                (m.group(1), m.group(2).strip())
+                for m in re.finditer(r"(?ms)^[ \t]*(\d+)[.)][ \t]*(.*?)(?=^[ \t]*\d+[.)][ \t]|\Z)", answer)
+            ]
             if (tuple(i for i, _ in matches) != expected
-                    or any(not value.strip() or value.strip().casefold().rstrip(".! ") in _NON_ANSWER for _, value in matches)):
+                    or any(not value or value.casefold().rstrip(".! ") in _NON_ANSWER for _, value in matches)):
                 raise ValueError("ответьте по всем пунктам отдельными строками: 1) …, 2) … (или /answer с разделителем ;)")
         return replace(self, answer=answer)
 

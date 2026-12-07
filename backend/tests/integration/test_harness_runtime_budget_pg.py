@@ -185,7 +185,7 @@ async def test_concurrent_runs_cannot_both_reserve_past_the_shared_paid_limit(
     make_stack, ready, app_client, node_id, chat_id, sessionmaker
 ):
     headers, ref = ready
-    await policy(sessionmaker, "0.03")  # верхняя граница одного вызова около 0.0205: влезает ровно один
+    await policy(sessionmaker, "0.06")  # верхняя граница одного вызова ~0.0363: влезает ровно один
     stack = await make_stack(SCRIPT * 2, paid_spec())
     stack.model.gate = asyncio.Event()
     first = await new_task(app_client, headers, node_id, chat_id, ref, important=True, goal="первая")

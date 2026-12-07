@@ -134,7 +134,7 @@ class ServerChildren:
         self._lock = threading.Lock()
 
     # --- порождение ---
-    def spawn(self, role: str, goal: str) -> str:
+    def spawn(self, role: str, goal: str, *, model: str | None = None, worktree: bool = False) -> str:
         if any(value is not None for value in (self._limits.tokens, self._limits.seconds, self._limits.cycles)):
             raise ToolError("physical_tree_budget_unavailable")
         if not self._registry.has(role) or not self._registry.get(role).spawnable:
@@ -161,6 +161,40 @@ class ServerChildren:
         if receipt.existing and receipt.goal != goal:
             text += "; задача с этим ключом уже была создана раньше — прежняя цель остаётся в силе"
         return text
+
+    def child_status(self, child_id: str) -> dict[str, Any]:
+        with self._lock:
+            handle_args = self._handle_args([child_id]) if child_id in self._handles else {}
+        try:
+            outcomes = self._t.collect((child_id,), **handle_args)
+        except Exception:  # noqa: BLE001
+            return {"child_id": child_id, "state": "unknown"}
+        if not outcomes:
+            return {"child_id": child_id, "state": "unknown"}
+        o = outcomes[0]
+        return {
+            "child_id": o.child_id,
+            "role": o.role,
+            "state": o.outcome or (o.status or "unknown").lower(),
+            "terminal": o.terminal,
+            "summary": o.summary,
+        }
+
+    def cancel_child(self, child_id: str) -> bool:
+        cancel_fn = getattr(self._t, "cancel", None)
+        if not callable(cancel_fn):
+            return False
+        with self._lock:
+            handle_args = self._handle_args([child_id]) if child_id in self._handles else {}
+        try:
+            cancel_fn((child_id,), **handle_args)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.last_cancel_errors[child_id] = type(exc).__name__
+            return False
+
+    def wait_child(self, child_id: str) -> str:
+        return self._wait([child_id])
 
     # --- ожидание ---
     def _unconsumed_ids(self) -> list[str]:
