@@ -401,6 +401,25 @@ impl LocalFolderBridge {
                 let managed = staged.map(|value| crate::store::write_managed_model_key(&self.session_dir, value)).transpose()
                     .map_err(|_| BridgeError::protocol("model_key_write_failed", "failed to save the API key privately"))?;
                 target.key_file = managed.clone().or_else(|| key.map(|key| key.path));
+                let fb_url = param_str(params, "fallbackBaseUrl").trim();
+                let fb_model = param_str(params, "fallbackModel").trim();
+                if !fb_url.is_empty() || !fb_model.is_empty() {
+                    let fb = model_target(fb_url, fb_model)?;
+                    target.fallback_base_url = Some(fb.base_url);
+                    target.fallback_model = Some(fb.model);
+                }
+                let fb_key = param_str(params, "fallbackKeyFile").trim();
+                if !fb_key.is_empty() {
+                    target.fallback_key_file = Some(verify_model_key(Path::new(fb_key))?.path);
+                }
+                if let Some(wait_val) = params.get("waitWindowS") {
+                    let Some(wait) = wait_val.as_f64().filter(|w| w.is_finite() && (0.0..=600.0).contains(w)) else {
+                        return Err(BridgeError::invalid_request("invalid_wait_window", "Wait window must be between 0 and 600 seconds"));
+                    };
+                    if wait > 0.0 {
+                        target.wait_window_s = Some(wait);
+                    }
+                }
                 // Never bind a staged credential to a durable profile until native consent succeeded.
                 if let Err(error) = self.write_config(None, &target) {
                     if let Some(path) = managed { let _ = fs::remove_file(path); }
@@ -1216,12 +1235,25 @@ fn native_frame(op: &str, mut fields: Value) -> InvokeResult {
 }
 
 fn model_summary(profile: &ModelProfile, configured: bool, session_dir: &Path) -> Value {
-    json!({
-        "baseUrl": profile.base_url, "model": profile.model,
-        "hasKeyFile": profile.key_file.is_some(),
-        "configured": configured,
-        "keyFileName": profile.key_file.as_deref().filter(|path| !path.starts_with(session_dir.join("model-credentials"))).and_then(Path::file_name).and_then(|s| s.to_str()),
-    })
+    let mut map = serde_json::Map::new();
+    map.insert("baseUrl".into(), json!(profile.base_url));
+    map.insert("model".into(), json!(profile.model));
+    map.insert("hasKeyFile".into(), json!(profile.key_file.is_some()));
+    map.insert("configured".into(), json!(configured));
+    map.insert("keyFileName".into(), json!(profile.key_file.as_deref().filter(|path| !path.starts_with(session_dir.join("model-credentials"))).and_then(Path::file_name).and_then(|s| s.to_str())));
+    if let Some(fb_url) = &profile.fallback_base_url {
+        map.insert("fallbackBaseUrl".into(), json!(fb_url));
+    }
+    if let Some(fb_model) = &profile.fallback_model {
+        map.insert("fallbackModel".into(), json!(fb_model));
+    }
+    if let Some(fb_key) = &profile.fallback_key_file {
+        map.insert("fallbackKeyFile".into(), json!(fb_key.to_string_lossy()));
+    }
+    if let Some(wait) = profile.wait_window_s {
+        map.insert("waitWindowS".into(), json!(wait));
+    }
+    Value::Object(map)
 }
 
 fn param_str<'a>(params: &'a Map<String, Value>, name: &str) -> &'a str {

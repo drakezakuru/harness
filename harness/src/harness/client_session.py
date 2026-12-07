@@ -181,7 +181,15 @@ def human_line(ev: Mapping[str, Any]) -> str:
     if kind.startswith("item.") and item.get("type") == "error" or kind in ("error", "turn.failed"):
         return f"ошибка: {item.get('message') or ev.get('message') or (ev.get('error') or {}).get('message', '')}"
     if kind == "server.event":
-        return f"· {ev.get('kind')}: {ev.get('summary', '')}"
+        ev_kind = str(ev.get("kind") or "")
+        summary = str(ev.get("summary") or "")
+        if ev_kind in ("child.started", "child_started", "waiting_children"):
+            from .observability import ProgressPhase, render_progress_line
+            return render_progress_line(ProgressPhase.CHILD_RUNNING, label=f"{ev_kind}: {summary}" if summary else ev_kind)
+        if ev_kind in ("provider.retry", "provider_retry", "waiting_model"):
+            from .observability import ProgressPhase, render_progress_line
+            return render_progress_line(ProgressPhase.WAITING_MODEL, label=f"{ev_kind}: {summary}" if summary else ev_kind)
+        return f"· {ev_kind}: {summary}"
     if kind == "thread.started":
         return f"задача {ev.get('thread_id')}"
     return kind

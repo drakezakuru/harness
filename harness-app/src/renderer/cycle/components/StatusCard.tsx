@@ -13,7 +13,13 @@ export function formatStageLabel(stage: CycleStage, language: "en" | "ru"): stri
   return `${withTotal}: ${stage.title} (${statusLabel})`;
 }
 
-export function formatTerminalHeadline(state: CycleState, partial: boolean, stopReason: string | undefined, language: "en" | "ru"): string {
+export function formatTerminalHeadline(
+  state: CycleState,
+  partial: boolean,
+  stopReason: string | undefined,
+  language: "en" | "ru",
+  detail?: string | null,
+): string {
   if (state === "completed" && !partial && stopReason === "finish") {
     return language === "ru" ? "Цикл завершён" : "Cycle completed";
   }
@@ -26,8 +32,22 @@ export function formatTerminalHeadline(state: CycleState, partial: boolean, stop
   if (stopReason === "verification_failed") {
     return language === "ru" ? "Проверки не пройдены" : "Verification failed";
   }
-  if (stopReason === "model_error" || stopReason === "provider_circuit_open") {
+  if (stopReason === "provider_circuit_open") {
     return language === "ru" ? "Ошибка модели после повторов" : "Model error after retries";
+  }
+  if (stopReason === "model_error") {
+    const text = detail ?? "";
+    if (text.includes("503") || text.includes("usage_uncertain")) {
+      return language === "ru"
+        ? "Модель вернула 503 (расход неизвестен — повтор запрещён бюджетом)"
+        : "Model returned 503 (usage uncertain — retry disabled by strict budget)";
+    }
+    if (text.includes("HTTP 401") || text.includes("HTTP 403")) {
+      return language === "ru"
+        ? "Ошибка доступа к модели (401/403 — без повторов)"
+        : "Model access error (401/403 — no retries)";
+    }
+    return language === "ru" ? "Ошибка модели" : "Model error";
   }
   if (state === "crashed") {
     return language === "ru" ? "Связь потеряна (crashed)" : "Crashed — checkpoint recovery";
@@ -59,13 +79,49 @@ export default function StatusCard() {
       aria-label={t("Cycle status", "Статус цикла")}
     >
       <header className="cy-card-head">
-        <h3>{formatTerminalHeadline(activeCycle.state, activeCycle.partial, activeCycle.stopReason, language)}</h3>
+        <h3>
+          {formatTerminalHeadline(
+            activeCycle.state,
+            activeCycle.partial,
+            activeCycle.stopReason,
+            language,
+            activeCycle.summary ?? activeCycle.errorMessage,
+          )}
+        </h3>
         <span className="badge" data-state={activeCycle.state}>
           {activeCycle.state}
         </span>
       </header>
 
       {activeCycle.errorMessage && <p className="cy-warning" role="alert">{activeCycle.errorMessage}</p>}
+
+      {activeCycle.summary && (
+        <p className="cy-summary" data-testid="cycle-summary">
+          {activeCycle.summary}
+        </p>
+      )}
+
+      {activeCycle.limitations && activeCycle.limitations.length > 0 && (
+        <ul className="cy-limitations" data-testid="cycle-limitations">
+          {activeCycle.limitations.map((item, idx) => (
+            <li key={idx}>{item}</li>
+          ))}
+        </ul>
+      )}
+
+      {activeCycle.modelWait && !isTerminal && (
+        <div className="cy-banner cy-model-wait" role="status" data-testid="model-wait-banner">
+          {activeCycle.modelWait.fallbackTo
+            ? t(
+                `Switched to fallback model: ${activeCycle.modelWait.fallbackTo}`,
+                `Переключено на резервную модель: ${activeCycle.modelWait.fallbackTo}`,
+              )
+            : t(
+                `Waiting for model (attempt ${activeCycle.modelWait.attempt}/${activeCycle.modelWait.maxAttempts}, ${activeCycle.modelWait.delayMs}ms)…`,
+                `Ожидание модели (попытка ${activeCycle.modelWait.attempt}/${activeCycle.modelWait.maxAttempts}, ${activeCycle.modelWait.delayMs}мс)…`,
+              )}
+        </div>
+      )}
 
       {activeCycle.recoveredWarning && (
         <div className="cy-banner cy-recovery" role="status" data-testid="recovery-banner">

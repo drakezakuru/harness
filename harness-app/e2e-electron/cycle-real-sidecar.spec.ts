@@ -453,6 +453,80 @@ print(json.dumps({'baseUrl': url, 'model': model, 'keyFile': str(key)}))`;
   }
 }
 
+async function statusModel(statusCode: number) {
+  const fakeKey = `fixture-model-${randomUUID()}`;
+  const model = "native-status-model";
+  let chatCalls = 0;
+  const server = createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data: [{ id: model, object: "model" }] }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      chatCalls++;
+      res.writeHead(statusCode, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: `HTTP ${statusCode}` } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Mock server did not bind");
+  return {
+    profile: { baseUrl: `http://127.0.0.1:${address.port}/v1`, model, paste: fakeKey } satisfies Profile,
+    chatCalls: () => chatCalls,
+    close: () => new Promise<void>(resolve => server.close(() => resolve())),
+  };
+}
+
+test("Electron and the real sidecar: 401 and 503 strict budget fail without retries, 429 retry cancels in pause", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-native-errors-"));
+  const workspace = join(root, "ws");
+  await mkdir(workspace);
+  await writeFile(join(workspace, file), initial);
+
+  for (const [code, expectedText] of [[401, "401/403"], [503, "503"]] as const) {
+    const mock = await statusModel(code);
+    let native: NativeSession | undefined;
+    try {
+      const subRoot = join(root, `case-${code}`);
+      await mkdir(subRoot);
+      native = await launch(subRoot, workspace, mock.profile);
+      await configure(native.page, workspace, mock.profile);
+      await start(native.page, "Read message.txt and finish.", false, "read_only", "60000", "5");
+      const fin = await observed(native, "finished", () => true);
+      expect(fin.stop_reason).toBe("model_error");
+      expect(mock.chatCalls()).toBe(1);
+      await expect(native.page.locator(".cy-status-card h3")).toContainText(expectedText);
+    } finally {
+      await native?.app.close();
+      await mock.close();
+    }
+  }
+
+  const mock429 = await statusModel(429);
+  let native429: NativeSession | undefined;
+  try {
+    const subRoot = join(root, "case-429");
+    await mkdir(subRoot);
+    native429 = await launch(subRoot, workspace, mock429.profile);
+    await configure(native429.page, workspace, mock429.profile);
+    await start(native429.page, "Read message.txt and finish.", false, "read_only", "60000", "5");
+    await observed(native429, "provider.retry", () => true);
+    await expect(native429.page.getByTestId("model-wait-banner")).toBeVisible();
+    await native429.page.getByRole("button", { name: "Stop" }).click();
+    const stopped = await observed(native429, "stopped", () => true);
+    expect(stopped.partial).toBe(true);
+  } finally {
+    await native429?.app.close();
+    await mock429.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("Electron opt-in provider smoke: bounded edit, artifacts, and read-only resume @live", async () => {
   test.setTimeout(420_000);
   const providerTimeout = 120_000;

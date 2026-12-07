@@ -106,6 +106,7 @@ export const EVENT_SPECIFIC_FIELDS: Record<string, ReadonlySet<string>> = {
   "step.aborted": new Set(["step", "action", "effect", "reason"]),
   "child.started": new Set(["child_id", "parent", "role", "goal", "background", "max_turns"]),
   "child.finished": new Set(["child_id", "status", "summary", "stop_reason", "partial"]),
+  waiting_children: new Set(),
   "permission.request": new Set(["permission_id", "action", "reason", "risk", "files", "expires_at"]),
   "permission.resolved": new Set(["permission_id", "decision", "by"]),
   question: new Set(["question_id", "text", "options", "default", "why", "step", "stage_id", "branch", "source"]),

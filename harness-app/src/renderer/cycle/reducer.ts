@@ -96,6 +96,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       addEvidence(r, w); break;
     }
     case "step": case "step.aborted": {
+      r.modelWait = null;
       const phase = w.event === "step.aborted" ? "aborted" : w.phase;
       if (phase === "started" || phase === "completed" || phase === "failed" || phase === "aborted") {
         const action = str(w.action);
@@ -115,7 +116,27 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       break;
     }
     case "waiting_children": r.state = "waiting_children"; break;
-    case "usage": r.usage = { tokens_in: num(w.tokens_in), tokens_out: num(w.tokens_out), tracked: w.tracked === true, usd: typeof w.usd === "number" ? w.usd : null }; break;
+    case "provider.retry":
+      r.modelWait = {
+        attempt: num(w.attempt),
+        maxAttempts: num(w.max_attempts),
+        delayMs: num(w.delay_ms),
+        reason: str(w.reason),
+        provider: str(w.provider) || undefined,
+        model: str(w.model) || undefined,
+      };
+      break;
+    case "provider.fallback":
+      r.modelWait = {
+        attempt: 0,
+        maxAttempts: 0,
+        delayMs: 0,
+        reason: str(w.reason),
+        model: str(w.from_model) || undefined,
+        fallbackTo: str(w.to_model) || undefined,
+      };
+      break;
+    case "usage": r.modelWait = null; r.usage = { tokens_in: num(w.tokens_in), tokens_out: num(w.tokens_out), tracked: w.tracked === true, usd: typeof w.usd === "number" ? w.usd : null }; break;
     case "budget.warning": r.budgetWarning = { pct: num(w.pct), limit_kind: str(w.limit_kind), threshold: num(w.threshold) }; break;
     case "checkpoint":
       // Resume durability does not imply the file versions needed for rewind still exist.
@@ -136,15 +157,19 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
     }
     case "stopping": if (!isTerminalCycle(r.state)) r.state = "stopping"; break;
     case "stopped": {
+      r.modelWait = null;
       const reason = str(w.reason, "unknown");
       const normal = ["user", "global_stop", "deadline", "budget_exceeded", "seconds_exhausted", "shutdown", "stopped", "interrupt", "graceful", "user_interrupt", "verification_failed", "dispute_unresolved", "window_close", "disconnect"].includes(reason);
       end(reason === "crash" ? "crashed" : normal ? "stopped" : "error", reason, true);
       r.isPausedWithCheckpoint = hasCheckpoint(w, r.isPausedWithCheckpoint); r.modelsUsed = strings(w.models_used); break;
     }
     case "finished": {
+      r.modelWait = null;
       const reason = str(w.stop_reason, "unknown");
       const partial = w.partial !== false || reason !== "finish" || (typeof w.exit_code === "number" && w.exit_code !== 0);
       end(!partial ? "completed" : ["finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed", "dispute_unresolved"].includes(reason) ? "stopped" : "error", reason, partial);
+      r.summary = str(w.summary) || null;
+      r.limitations = strings(w.limitations);
       r.modelsUsed = strings(w.models_used); addEvidence(r, w); break;
     }
     case "error":
@@ -180,6 +205,8 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
         permission: isPermissionMode(w.permission) ? w.permission : r.permission, network: w.network === "gate" || w.network === "denied" ? w.network : r.network,
         role: str(w.role) || r.role, planBeforeEdit: typeof w.plan_before_edit === "boolean" ? w.plan_before_edit : r.planBeforeEdit, pendingQuestions: objects(w.pending_questions).map(question).filter(q => q.question_id),
         pendingPermission: pending ? permission(pending) : null, pendingPlan: pendingPlan ? plan(pendingPlan) : null,
+        summary: str(w.summary) || r.summary,
+        limitations: Array.isArray(w.limitations) ? strings(w.limitations) : r.limitations,
         isPausedWithCheckpoint: hasCheckpoint(w, r.isPausedWithCheckpoint) };
       return upsert(list, next, item => item.cycle === w.cycle);
     }, runs);

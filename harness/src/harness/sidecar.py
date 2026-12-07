@@ -199,6 +199,7 @@ class SidecarServer:
         self._model_steps_used: int = 0
         self._warned_limits: set[str] = set()
         self._models_used: list[str] = []
+        self._children: dict[str, dict[str, Any]] = {}
         self._last_checkpoint: dict[str, Any] | None = None
         self._pending_permission: dict[str, Any] | None = None
         self._permission_deadline: float | None = None
@@ -372,7 +373,16 @@ class SidecarServer:
                 self._usd_used += usd
             self._emit_event("usage", {"tokens_in": tin, "tokens_out": tout, "usd": usd, "tracked": tracked}, step=self.step)
 
-    def _model_for_cycle(self, model: Any, cfg: ModelConfig, fallback: ModelConfig | None = None) -> _SidecarModelProxy:
+    def _interruptible_sleep(self, seconds: float) -> None:
+        deadline = self._clock() + max(0.0, float(seconds))
+        while not self._should_stop():
+            left = deadline - self._clock()
+            if left <= 0:
+                return
+            time.sleep(min(0.05, left))
+
+    def _model_for_cycle(self, model: Any, cfg: ModelConfig, fallback: ModelConfig | None = None,
+                         wait_window_s: float = 0.0) -> _SidecarModelProxy:
         def emit(event: dict[str, Any]) -> None:
             name = event.get("event")
             if name not in ("provider.retry", "provider.fallback"):
@@ -383,9 +393,20 @@ class SidecarServer:
             self._emit_event(name, payload, step=self.step)
 
         if not isinstance(model, ResilientModel):
-            routes = [FallbackRoute(HttpModel(fallback), fallback, fallback.model)] if fallback else []
+            routes = [
+                FallbackRoute(
+                    HttpModel(fallback, wait_window_s=wait_window_s, sleep=self._interruptible_sleep,
+                              clock=self._clock, on_wait=lambda a, d, r: emit({
+                                  "event": "provider.retry", "attempt": a, "max_attempts": max(1, int(wait_window_s)),
+                                  "delay_ms": int(round(d * 1000)), "reason": r,
+                                  "provider": fallback.base_url, "model": fallback.model,
+                              })),
+                    fallback, fallback.model,
+                )
+            ] if fallback else []
             breaker = self._breakers.setdefault((cfg.base_url, cfg.model), CircuitBreaker(clock=self._clock))
             model = ResilientModel(model, cfg, fallbacks=routes, circuit_breaker=breaker, on_event=emit,
+                                   sleep=self._interruptible_sleep,
                                    cancelled=self._should_stop, clock=self._clock,
                                    require_known_usage=any(self.limits_dict.get(key) is not None for key in ("tokens", "usd", "hard_usd")))
         return _SidecarModelProxy(model, self, cfg, fallback)
@@ -584,17 +605,36 @@ class SidecarServer:
                 else:
                     self._emit_event("step", {"step": self.step, "action": kind[:80], "phase": "completed", "note": redact(summary)[:200]}, step=self.step)
 
+            wait_window_s = float(getattr(effective_cfg, "model_wait_window_s", 0.0) or 0.0)
+
+            def _make_http_model(m_cfg: ModelConfig) -> HttpModel:
+                return HttpModel(
+                    m_cfg,
+                    wait_window_s=wait_window_s,
+                    sleep=self._interruptible_sleep,
+                    clock=self._clock,
+                    on_wait=lambda a, d, r: self._emit_event("provider.retry", {
+                        "attempt": a, "max_attempts": max(1, int(wait_window_s)),
+                        "delay_ms": int(round(d * 1000)), "reason": r,
+                        "provider": urlsplit(m_cfg.base_url).hostname or "configured-provider",
+                        "model": m_cfg.model,
+                    }, step=self.step),
+                )
+
             base_deps = (
                 self.deps_factory(effective_cfg, start_cmd)
                 if self.deps_factory is not None
                 else Deps(
-                    model=HttpModel(effective_cfg.model),
+                    model=_make_http_model(effective_cfg.model),
                     approval_mode=self.engine_approval,
                     out=self._log_err,
                 )
             )
-            proxied_model = self._model_for_cycle(base_deps.model, effective_cfg.model,
-                                                   effective_cfg.fallback_model if self.deps_factory is None else None)
+            proxied_model = self._model_for_cycle(
+                base_deps.model, effective_cfg.model,
+                effective_cfg.fallback_model if self.deps_factory is None else None,
+                wait_window_s=wait_window_s,
+            )
             role_routes: dict[str, tuple[Any, ModelConfig]] = {effective_cfg.model.model: (proxied_model, effective_cfg.model)}
 
             def role_model(model_id: str) -> tuple[Any, ModelConfig]:
@@ -603,11 +643,34 @@ class SidecarServer:
                         selected, cfg = base_deps.role_model_factory(model_id)
                     elif self.deps_factory is None and effective_cfg.mini_model is not None and model_id == effective_cfg.mini_model.model:
                         cfg = effective_cfg.mini_model
-                        selected = HttpModel(cfg)
+                        selected = _make_http_model(cfg)
                     else:
                         return proxied_model, effective_cfg.model
-                    role_routes[model_id] = self._model_for_cycle(selected, cfg), cfg
+                    role_routes[model_id] = self._model_for_cycle(selected, cfg, wait_window_s=wait_window_s), cfg
                 return role_routes[model_id]
+
+            def _child_observer(event_name: str, payload: dict[str, Any]) -> None:
+                cid = str(payload.get("child_id") or "")
+                with self._state_lock:
+                    if cid:
+                        prev = self._children.get(cid, {})
+                        if event_name == "child.started":
+                            self._children[cid] = {
+                                "child_id": cid,
+                                "parent": payload.get("parent", prev.get("parent", "root")),
+                                "role": payload.get("role", prev.get("role", "")),
+                                "goal": payload.get("goal", prev.get("goal", "")),
+                                "background": bool(payload.get("background", False)),
+                                "state": "running",
+                            }
+                        elif event_name == "child.finished":
+                            self._children[cid] = {
+                                **prev,
+                                "child_id": cid,
+                                "state": payload.get("status", "completed"),
+                                **({"summary": payload["summary"]} if payload.get("summary") else {}),
+                            }
+                self._emit_event(event_name, payload, step=self.step)
 
             def _make_run_deps(allowed_override: frozenset[str] | None, *, read_only_phase: bool) -> Deps:
                 allowed = (
@@ -658,6 +721,7 @@ class SidecarServer:
                     checkpoint_observer=checkpoint, write_observer=write_done, before_write=before_write,
                     allowed_tools=allowed,
                     hooks=self._hooks,
+                    child_observer=_child_observer,
                     stage_emitter=self._on_stage_event,
                     question_handler=self._question_handler,
                 )
@@ -1236,6 +1300,7 @@ class SidecarServer:
             self.step = max((ev.get("step", 0) or 0 for ev in previous_rows), default=0)
             self._warned_limits.clear()
             self._models_used.clear()
+            self._children.clear()
             self._failure_guard = RepeatedFailureGuard(max_identical=2)
             self._last_checkpoint = None
             self._findings = self._fix_request = self._triage_deadline = None
@@ -1489,7 +1554,7 @@ class SidecarServer:
                 "step": self.step,
                 "last_seq": self.ledger.last_seq() if self.ledger else 0,
                 "stage": dict(self._current_stage) if self._current_stage else None,
-                "children": [],
+                "children": list(self._children.values()),
                 "pending_questions": [q.to_public_dict() for q in self._question_store.pending()
                                       if q.question_id == self._active_question_id] if self._question_store else [],
                 "pending_permission": self._pending_permission,

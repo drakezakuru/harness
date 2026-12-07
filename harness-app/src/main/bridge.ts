@@ -232,6 +232,10 @@ export class LocalFolderBridge {
       configured: this.opts.store.hasSavedModelProfile(),
       hasKeyFile: profile.keyFile !== undefined,
       keyFileName: profile.keyFile && !isManagedModelKey(this.opts.sessionDir, profile.keyFile) ? basename(profile.keyFile) : null,
+      ...(profile.fallbackBaseUrl ? { fallbackBaseUrl: profile.fallbackBaseUrl } : {}),
+      ...(profile.fallbackModel ? { fallbackModel: profile.fallbackModel } : {}),
+      ...(profile.fallbackKeyFile ? { fallbackKeyFile: profile.fallbackKeyFile } : {}),
+      ...(profile.waitWindowS !== undefined ? { waitWindowS: profile.waitWindowS } : {}),
     };
   }
 
@@ -290,7 +294,26 @@ export class LocalFolderBridge {
     if (op === "model.save") {
       const managed = stagedSecret ? writeManagedModelKey(this.opts.sessionDir, stagedSecret) : undefined;
       const path = managed?.path ?? key?.path;
-      const profile = { ...target, ...(path ? { keyFile: path } : {}) };
+      const fbUrlRaw = typeof params["fallbackBaseUrl"] === "string" ? params["fallbackBaseUrl"].trim() : "";
+      const fbModelRaw = typeof params["fallbackModel"] === "string" ? params["fallbackModel"].trim() : "";
+      const fb = (fbUrlRaw || fbModelRaw) ? modelTarget(fbUrlRaw, fbModelRaw) : undefined;
+      const fbKeyRaw = typeof params["fallbackKeyFile"] === "string" ? params["fallbackKeyFile"].trim() : "";
+      const fbKey = fbKeyRaw ? verifyModelKey(fbKeyRaw).path : undefined;
+      const waitRaw = params["waitWindowS"];
+      let waitWindowS: number | undefined;
+      if (waitRaw !== undefined) {
+        if (typeof waitRaw !== "number" || !Number.isFinite(waitRaw) || waitRaw < 0 || waitRaw > 600) {
+          throw bridgeError("invalid_request", "invalid_wait_window", "Wait window must be between 0 and 600 seconds");
+        }
+        if (waitRaw > 0) waitWindowS = waitRaw;
+      }
+      const profile: ModelProfile = {
+        ...target,
+        ...(path ? { keyFile: path } : {}),
+        ...(fb ? { fallbackBaseUrl: fb.baseUrl, fallbackModel: fb.model } : {}),
+        ...(fbKey ? { fallbackKeyFile: fbKey } : {}),
+        ...(waitWindowS !== undefined ? { waitWindowS } : {}),
+      };
       try {
         this.opts.store.saveModelProfile(profile);
       } catch {
@@ -329,11 +352,17 @@ export class LocalFolderBridge {
     const profile = this.opts.store.modelProfile();
     // Reject a mode/format change before use, rather than silently falling back to a different route.
     const keyFile = profile.keyFile ? verifyModelKey(profile.keyFile).path : undefined;
+    const fbKeyFile = profile.fallbackKeyFile ? verifyModelKey(profile.fallbackKeyFile).path : undefined;
     const body = (folder ? `[workspace]\nroot = ${tomlString(assertBoundFolder(folder.path))}\n\n` : "") +
       `[session]\ndir = ${tomlString(this.opts.sessionDir)}\n\n` +
       `[owner]\napi_base = ${tomlString(this.opts.ownerApiBase)}\n\n` +
       `[model]\nbase_url = ${tomlString(profile.baseUrl)}\nmodel = ${tomlString(profile.model)}\n` +
-      (keyFile ? `key_file = ${tomlString(keyFile)}\n` : "");
+      (keyFile ? `key_file = ${tomlString(keyFile)}\n` : "") +
+      (profile.waitWindowS && profile.waitWindowS > 0 ? `wait_window_s = ${profile.waitWindowS}\n` : "") +
+      (profile.fallbackBaseUrl && profile.fallbackModel
+        ? `\n[model.fallback]\nbase_url = ${tomlString(profile.fallbackBaseUrl)}\nmodel = ${tomlString(profile.fallbackModel)}\n` +
+          (fbKeyFile ? `key_file = ${tomlString(fbKeyFile)}\n` : "")
+        : "");
     writePrivateFile(file, body);
     return file;
   }

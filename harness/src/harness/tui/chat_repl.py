@@ -705,10 +705,14 @@ class ServerChat:
 
     def _watch(self, task_id: str, stop: threading.Event) -> None:
         retired = False
+        disconnected = False
         while not stop.is_set():
             try:
                 res = follow(self.client, task_id, self._emit, self.store, stop=stop, poll=self.poll, sleep=self._sleep,
                              until_terminal=False)
+                if disconnected:
+                    disconnected = False
+                    self.say("связь с сервером восстановлена")
                 self.logical, self.physical = res.logical, res.physical
                 if res.run_ids and res.logical in TERMINAL and res.physical in QUIET and not retired:
                     retired = True
@@ -716,7 +720,9 @@ class ServerChat:
                 if res.logical not in TERMINAL:
                     self._check_question(task_id)
             except OwnerClientError as exc:
-                self.say(f"связь потеряна ({describe(exc)}); задача на сервере продолжается, ввод доступен, повтор через {self.poll:g} с")
+                if not disconnected:
+                    disconnected = True
+                    self.say(f"связь потеряна ({describe(exc)}); задача на сервере продолжается, ввод доступен, повтор через {self.poll:g} с")
             except Exception as exc:  # noqa: BLE001 — the watcher must never take the input loop down
                 self.say(f"наблюдение остановлено: {type(exc).__name__}")
                 return

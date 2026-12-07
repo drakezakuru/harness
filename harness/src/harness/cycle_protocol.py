@@ -58,6 +58,7 @@ EVENT_SPECIFIC_FIELDS: dict[str, frozenset[str]] = {
     "step.aborted": frozenset({"step", "action", "effect", "reason"}),
     "child.started": frozenset({"child_id", "parent", "role", "goal", "background", "max_turns"}),
     "child.finished": frozenset({"child_id", "status", "summary", "stop_reason", "partial"}),
+    "waiting_children": frozenset(),
     "permission.request": frozenset({"permission_id", "action", "reason", "risk", "files", "expires_at"}),
     "permission.resolved": frozenset({"permission_id", "decision", "by"}),
     "question": frozenset({"question_id", "text", "options", "default", "why", "step", "stage_id", "branch", "source"}),

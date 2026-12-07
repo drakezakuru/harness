@@ -53,7 +53,7 @@ fi
 cargo_home=$(discover_dir "${SQWIDIX_CARGO_HOME:-}" "$vps_dir/cargo" "$vps_dir/tools/cargo" "${rust_bin:+$(dirname "$rust_bin")/../cargo}" "$HOME/.cargo" || true)
 node_bin=$(discover_dir "${SQWIDIX_NODE_BIN:-}" "$vps_dir/node/bin" "$vps_dir/tools/node/node_modules/.bin" || true)
 if [[ -z "$node_bin" ]]; then
-  node_bin=$(find "$HOME" -maxdepth 4 -path '*/tools/node/node_modules/.bin' -type d -print -quit 2>/dev/null || true)
+  node_bin=$(find "$HOME" -maxdepth 5 -path '*/tools/node/node_modules/.bin' -type d -print -quit 2>/dev/null || true)
 fi
 driver_bin=$(discover_dir "${SQWIDIX_DRIVER_BIN:-}" "$vps_dir/driver/bin" "$vps_dir/tools/driver/bin" || true)
 if [[ -z "$driver_bin" ]]; then

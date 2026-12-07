@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LanguageProvider } from "../../src/renderer/i18n";
 import { CycleProvider } from "../../src/renderer/cycle/store";
 import StatusCard from "../../src/renderer/cycle/components/StatusCard";
+import { newRealRun, projectCycleEvent } from "../../src/renderer/cycle/reducer";
 import type { CycleRunSnapshot } from "../../src/renderer/cycle/types";
 
 afterEach(cleanup);
@@ -52,5 +53,62 @@ describe("Provider failover & circuit breaker surface", () => {
     );
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("Model error after retries");
     expect(screen.getByText("error")).toBeTruthy();
+  });
+
+  it("renders waiting_model banner on provider.retry/fallback, summary/limitations on finished, and honest 401/503 headlines", () => {
+    let snap = newRealRun("c-retry", "f-1", "repo");
+    snap = projectCycleEvent(snap, {
+      v: 1, event: "provider.retry", seq: 1, attempt: 1, max_attempts: 3, delay_ms: 500, reason: "rate_limit", model: "m1",
+    });
+    expect(snap.modelWait?.attempt).toBe(1);
+    const { rerender } = render(
+      <LanguageProvider>
+        <CycleProvider initialEngineMode="fake" initialRuns={[snap]}>
+          <StatusCard />
+        </CycleProvider>
+      </LanguageProvider>,
+    );
+    expect(screen.getByTestId("model-wait-banner").textContent).toContain("Waiting for model (attempt 1/3, 500ms)");
+
+    snap = projectCycleEvent(snap, {
+      v: 1, event: "provider.fallback", seq: 2, from_model: "m1", to_model: "m2", reason: "primary_unavailable", owner_approved: true,
+    });
+    rerender(
+      <LanguageProvider>
+        <CycleProvider initialEngineMode="fake" initialRuns={[snap]}>
+          <StatusCard />
+        </CycleProvider>
+      </LanguageProvider>,
+    );
+    expect(screen.getByTestId("model-wait-banner").textContent).toContain("Switched to fallback model: m2");
+
+    const err503 = projectCycleEvent(snap, {
+      v: 1, event: "finished", seq: 3, stop_reason: "model_error", partial: true, exit_code: 1,
+      summary: "модель не ответила: HTTP 503; usage_uncertain — повтор запрещён при строгом бюджете",
+      limitations: ["usage_uncertain"],
+    });
+    rerender(
+      <LanguageProvider>
+        <CycleProvider initialEngineMode="fake" initialRuns={[err503]}>
+          <StatusCard />
+        </CycleProvider>
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("503");
+    expect(screen.getByTestId("cycle-summary").textContent).toContain("usage_uncertain");
+    expect(screen.getByTestId("cycle-limitations").textContent).toContain("usage_uncertain");
+
+    const err401 = projectCycleEvent(newRealRun("c-401", "f-1", "repo"), {
+      v: 1, event: "finished", seq: 1, stop_reason: "model_error", partial: true, exit_code: 1,
+      summary: "модель не ответила: HTTP 401",
+    });
+    rerender(
+      <LanguageProvider>
+        <CycleProvider initialEngineMode="fake" initialRuns={[err401]}>
+          <StatusCard />
+        </CycleProvider>
+      </LanguageProvider>,
+    );
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("401/403");
   });
 });

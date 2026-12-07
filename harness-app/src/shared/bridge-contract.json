@@ -102,6 +102,10 @@
     "modelKeyId": "uuid",
     "modelKeyInput": "text:8192",
     "clearModelKey": "bool",
+    "fallbackBaseUrl": "text:2048",
+    "fallbackModel": "text:256",
+    "fallbackKeyFile": "text:1024",
+    "waitWindowS": "integer:0:600",
     "settingsSection": ["skills", "hooks", "mcp", "subagents", "data-memory"],
     "presetCycle": [
       "custom",
@@ -1325,7 +1329,7 @@
       "mutation": true,
       "confirmation": "native",
       "params": ["baseUrl", "model"],
-      "optionalParams": ["modelKeyId", "clearModelKey"]
+      "optionalParams": ["modelKeyId", "clearModelKey", "fallbackBaseUrl", "fallbackModel", "fallbackKeyFile", "waitWindowS"]
     },
     "model.test": {
       "transport": "host",

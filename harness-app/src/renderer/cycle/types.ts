@@ -157,6 +157,16 @@ export interface FollowupTask {
   createdAt: number;
 }
 
+export interface ModelWaitState {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  reason: string;
+  provider?: string;
+  model?: string;
+  fallbackTo?: string;
+}
+
 export interface CycleRunSnapshot {
   cycle: string;
   folderId: string;
@@ -192,5 +202,8 @@ export interface CycleRunSnapshot {
   recoveredWarning?: string | null;
   isPausedWithCheckpoint?: boolean;
   errorMessage?: string | null;
+  summary?: string | null;
+  limitations?: string[];
+  modelWait?: ModelWaitState | null;
   modelsUsed: string[];
 }

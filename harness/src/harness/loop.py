@@ -195,7 +195,8 @@ class Shared:
                  write_observer: Callable[[str], None] | None = None,
                  project_commands: dict[str, Any] | None = None,
                  mcp_call: Callable[[str, str], str] | None = None,
-                 folder_token: str | None = None) -> None:
+                 folder_token: str | None = None,
+                 child_observer: Callable[[str, dict[str, Any]], None] | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
@@ -211,6 +212,7 @@ class Shared:
         self.role_model_factory = role_model_factory
         self.model_override = model_override
         self.stop_after_model = stop_after_model
+        self.child_observer = child_observer
         self.memory: MemoryRuntime | None = None
         self.mini_route: tuple[Model, ModelConfig] | None = None
         self.port_factory = port_factory
@@ -378,9 +380,21 @@ class AgentLoop:
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
                    *, limits: Limits | None = None, per_invocation_model: str | None = None) -> ChildReport:
+        if self.s.child_observer is not None:
+            self.s.child_observer("child.started", {
+                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": goal, "background": False,
+            })
         child = AgentLoop(self.s, agent_id=child_id, role=role, goal=goal, depth=depth, allowed=rights,
                           limits=child_limits(self.limits, limits), per_invocation_model=per_invocation_model)
-        report = child.run()
+        try:
+            report = child.run()
+        except Exception as exc:
+            if self.s.child_observer is not None:
+                self.s.child_observer("child.finished", {
+                    "child_id": child_id, "status": "failed",
+                    "summary": f"ребёнок упал: {type(exc).__name__}", "stop_reason": "crash", "partial": True,
+                })
+            raise
         if self.s.breakage is not None and report.stop_reason not in QUIET_REASONS:
             source = REVIEWER if role == "reviewer" else WATCHDOG
             self.s.breakage.report(source, report.stop_reason, report.summary,
@@ -398,6 +412,17 @@ class AgentLoop:
                 atomic_write_bytes(Path(art_dir) / art_name, redact(serialized).encode("utf-8"), mode=0o600)
                 summary = f"{summary} [report_artifact: artifacts/{art_name}]".strip()
                 rich = {"artifact_id": art_name, "truncated": True}
+        if self.s.child_observer is not None:
+            status = (
+                "completed" if not report.partial and report.stop_reason == "finish"
+                else "stopped" if report.stop_reason in ("stopped", "cancelled", "user_cancel")
+                else "partial" if report.partial
+                else "failed"
+            )
+            self.s.child_observer("child.finished", {
+                "child_id": child_id, "status": status, "summary": summary,
+                "stop_reason": report.stop_reason, "partial": report.partial,
+            })
         return ChildReport(child_id, role, summary, report.partial, report.stop_reason, report=rich)
 
     # --- состояние для чекпоинта ---
@@ -1154,6 +1179,7 @@ class Deps:
     project_commands: dict[str, Any] | None = None
     mcp_call: Callable[[str, str], str] | None = None
     folder_token: str | None = None
+    child_observer: Callable[[str, dict[str, Any]], None] | None = None
 
 
 def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
@@ -1194,7 +1220,8 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     write_journal=deps.write_journal, confirm_action=deps.confirm_action, repair_target=deps.repair_target,
                     repair_digest=deps.repair_digest, checkpoint_observer=deps.checkpoint_observer,
                     before_write=deps.before_write, write_observer=deps.write_observer,
-                    project_commands=deps.project_commands, mcp_call=deps.mcp_call, folder_token=deps.folder_token)
+                    project_commands=deps.project_commands, mcp_call=deps.mcp_call, folder_token=deps.folder_token,
+                    child_observer=deps.child_observer)
     allowed = registry.allowed_tools(role, is_root=True) | {"stage_start", "stage_finish", "ask_user"}
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}

@@ -20,6 +20,14 @@ pub struct ModelProfile {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_key_file: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_window_s: Option<f64>,
 }
 
 impl Default for ModelProfile {
@@ -28,6 +36,10 @@ impl Default for ModelProfile {
             base_url: "http://127.0.0.1:12040/v1".into(),
             model: "deepseek-v4.1-flash-1017".into(),
             key_file: None,
+            fallback_base_url: None,
+            fallback_model: None,
+            fallback_key_file: None,
+            wait_window_s: None,
         }
     }
 }
@@ -58,7 +70,15 @@ pub fn model_target(base_url: &str, model: &str) -> Result<ModelProfile, BridgeE
         !(url.scheme() == "https" || (url.scheme() == "http" && matches!(host, "127.0.0.1" | "[::1]" | "localhost"))) {
         return Err(invalid_url());
     }
-    Ok(ModelProfile { base_url: url.as_str().trim_end_matches('/').into(), model: model_trimmed.into(), key_file: None })
+    Ok(ModelProfile {
+        base_url: url.as_str().trim_end_matches('/').into(),
+        model: model_trimmed.into(),
+        key_file: None,
+        fallback_base_url: None,
+        fallback_model: None,
+        fallback_key_file: None,
+        wait_window_s: None,
+    })
 }
 
 pub(crate) struct VerifiedModelKey {
@@ -154,6 +174,16 @@ pub(crate) fn config_bytes(workspace: Option<&Path>, session_dir: &Path, owner_a
     if let Some(path) = &model.key_file {
         body.push_str(&format!("key_file = {}\n", toml_string(&path.to_string_lossy())));
     }
+    if let Some(wait) = model.wait_window_s.filter(|w| w.is_finite() && *w > 0.0) {
+        body.push_str(&format!("wait_window_s = {wait}\n"));
+    }
+    if let (Some(fb_url), Some(fb_model)) = (&model.fallback_base_url, &model.fallback_model) {
+        body.push_str(&format!("\n[model.fallback]\nbase_url = {}\nmodel = {}\n",
+            toml_string(fb_url), toml_string(fb_model)));
+        if let Some(fb_key) = &model.fallback_key_file {
+            body.push_str(&format!("key_file = {}\n", toml_string(&fb_key.to_string_lossy())));
+        }
+    }
     body
 }
 
@@ -185,6 +215,22 @@ fn read_model_profile<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<M
             return Ok(None);
         }
         result.key_file = Some(key);
+    }
+    if let (Some(fb_url), Some(fb_model)) = (raw.fallback_base_url, raw.fallback_model) {
+        let Ok(fb) = model_target(&fb_url, &fb_model) else { return Ok(None) };
+        result.fallback_base_url = Some(fb.base_url);
+        result.fallback_model = Some(fb.model);
+    }
+    if let Some(fb_key) = raw.fallback_key_file {
+        if !fb_key.is_absolute() || fb_key.to_string_lossy().contains('\0') {
+            return Ok(None);
+        }
+        result.fallback_key_file = Some(fb_key);
+    }
+    if let Some(wait) = raw.wait_window_s {
+        if wait.is_finite() && (0.0..=600.0).contains(&wait) {
+            result.wait_window_s = Some(wait);
+        }
     }
     Ok(Some(result))
 }

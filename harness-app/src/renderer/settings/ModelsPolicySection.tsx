@@ -76,9 +76,15 @@ export default function ModelsPolicySection({ section }: { section: "models" | "
   const { language, t } = useI18n();
   const id = useId();
   const modeId = useId();
-  if (section === "plan") return <div className="ss-note"><ListTree size={19} aria-hidden="true" /><div>
-    <h4>{t("No planner connected", "Исполнение не подключено")}</h4><p>{t("This studio does not have a connected scheduler. It does not load or run plans.", "В этой студии нет подключённого планировщика. Планы не загружаются и не запускаются.")}</p>
-  </div></div>;
+  if (section === "plan") {
+    const planRequired = cycle?.activeCycle?.planBeforeEdit ?? cycle?.draft?.planBeforeEdit ?? false;
+    return <div className="ss-note"><ListTree size={19} aria-hidden="true" /><div>
+      <h4>{planRequired ? t("Plan before edit enabled", "План перед правкой включён") : t("Direct edit mode", "Прямой режим правок")}</h4>
+      <p>{planRequired
+        ? t("The active cycle policy requires an approved plan before editing workspace files (planBeforeEdit = true).", "Политика активного цикла требует утверждения плана перед изменением файлов (planBeforeEdit = true).")
+        : t("Edits run without a separate pre-edit plan gate unless enabled in the cycle launch card (planBeforeEdit = false).", "Изменения выполняются без отдельного этапа утверждения плана, если он не включён в карточке запуска (planBeforeEdit = false).")}</p>
+    </div></div>;
+  }
   if (section === "approvals") return <div className="ss-note"><ShieldCheck size={19} aria-hidden="true" /><div>
     <h4>{t("Confirmation in the conversation", "Подтверждение в диалоге")}</h4><p>{t("When you review changes in Desktop Resources, a card shows the proposed values. Your saved profile stays the same until you confirm.", "После проверки изменений в разделе «Ресурсы приложения» появится карточка с предложенными значениями. Пока вы их не подтвердите, сохранённый профиль не изменится.")}</p>
   </div></div>;

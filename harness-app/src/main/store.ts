@@ -15,6 +15,10 @@ export interface ModelProfile {
   baseUrl: string;
   model: string;
   keyFile?: string;
+  fallbackBaseUrl?: string;
+  fallbackModel?: string;
+  fallbackKeyFile?: string;
+  waitWindowS?: number;
 }
 
 // Keep the unconfigured desktop aligned with Python's ModelConfig defaults.
@@ -54,10 +58,22 @@ export function modelTarget(baseUrl: unknown, model: unknown): Omit<ModelProfile
 function storedProfile(value: Partial<ModelProfile> | undefined): ModelProfile | undefined {
   if (!value) return undefined;
   try {
-    const profile = modelTarget(value.baseUrl, value.model);
+    const profile: ModelProfile = modelTarget(value.baseUrl, value.model);
     if (value.keyFile !== undefined) {
       if (typeof value.keyFile !== "string" || !isAbsolute(value.keyFile) || value.keyFile.includes("\0")) return undefined;
-      return { ...profile, keyFile: value.keyFile };
+      profile.keyFile = value.keyFile;
+    }
+    if (value.fallbackBaseUrl !== undefined && value.fallbackModel !== undefined) {
+      const fb = modelTarget(value.fallbackBaseUrl, value.fallbackModel);
+      profile.fallbackBaseUrl = fb.baseUrl;
+      profile.fallbackModel = fb.model;
+    }
+    if (value.fallbackKeyFile !== undefined) {
+      if (typeof value.fallbackKeyFile !== "string" || !isAbsolute(value.fallbackKeyFile) || value.fallbackKeyFile.includes("\0")) return undefined;
+      profile.fallbackKeyFile = value.fallbackKeyFile;
+    }
+    if (typeof value.waitWindowS === "number" && Number.isFinite(value.waitWindowS) && value.waitWindowS >= 0 && value.waitWindowS <= 600) {
+      profile.waitWindowS = value.waitWindowS;
     }
     return profile;
   } catch {
