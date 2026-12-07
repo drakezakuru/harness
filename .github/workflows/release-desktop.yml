@@ -98,13 +98,21 @@ jobs:
           }
           verify_engine "$RUNNER_TEMP/sqwidix-deb"
           verify_engine "$RUNNER_TEMP/sqwidix-electron-deb"
+          validate_appstream() {
+            local xml=$1
+            if appstreamcli validate --help 2>&1 | grep -q -- '--strict'; then
+              appstreamcli validate --no-net --strict --override=unknown-tag=pedantic "$xml"
+            else
+              appstreamcli validate --no-net "$xml"
+            fi
+          }
           test -r "$RUNNER_TEMP/sqwidix-deb/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
-          appstreamcli validate --no-net --strict --override=unknown-tag=pedantic "$RUNNER_TEMP/sqwidix-deb/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
+          validate_appstream "$RUNNER_TEMP/sqwidix-deb/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
           mkdir "$RUNNER_TEMP/sqwidix-image"
           image="$PWD/dist-release/$name.AppImage"
           (cd "$RUNNER_TEMP/sqwidix-image"; "$image" --appimage-extract >/dev/null)
           test -r "$RUNNER_TEMP/sqwidix-image/squashfs-root/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
-          appstreamcli validate --no-net --strict --override=unknown-tag=pedantic "$RUNNER_TEMP/sqwidix-image/squashfs-root/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
+          validate_appstream "$RUNNER_TEMP/sqwidix-image/squashfs-root/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
           test -z "$(find "$RUNNER_TEMP/sqwidix-image/squashfs-root" -name 'libwebkit*' -print -quit)"
           test -z "$(find "$RUNNER_TEMP/sqwidix-image/squashfs-root" -type f -perm /6000 -print -quit)"
           verify_engine "$RUNNER_TEMP/sqwidix-image/squashfs-root"
@@ -133,7 +141,11 @@ jobs:
           out=$(xvfb-run -a /usr/bin/sqwidix-desktop --no-sandbox 2>&1) || rc=$?
           test "$rc" -eq 1
           grep -q "without the WebKit renderer sandbox" <<<"$out"
-          appstreamcli validate --no-net --strict --override=unknown-tag=pedantic /usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml
+          if appstreamcli validate --help 2>&1 | grep -q -- '--strict'; then
+            appstreamcli validate --no-net --strict --override=unknown-tag=pedantic /usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml
+          else
+            appstreamcli validate --no-net /usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml
+          fi
           sudo apt-get remove -y "$deb_pkg"
           el_deb="dist-release/Sqwidix-Electron-$version-linux-$SQWIDIX_ARCH.deb"
           el_pkg=$(dpkg-deb -f "$el_deb" Package)
