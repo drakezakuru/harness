@@ -424,8 +424,9 @@ def test_cancel_acks_only_after_executor_exit_and_never_completes(tmp_path):
     thread, box = run_threaded(worker)
     try:
         assert chat.entered.wait(10)
+        beats_before = len(queue.beats)
         queue.cancel.add(a.run_id)
-        wait_for(lambda: len(queue.beats) >= 1)
+        wait_for(lambda: len(queue.beats) >= beats_before + 2)
     finally:
         chat.release.set()
     view = join(thread, box)

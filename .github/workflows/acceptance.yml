@@ -98,7 +98,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y openssh-server rsync
       - name: Install dontdo, harness, and backend[dev]
-        run: python3 -m pip install -e ./dontdo -e ./harness -e './backend[dev]'
+        run: python3 -m pip install -e ./dontdo -e ./harness -e './backend[dev]' aiosqlite
       - name: Run harness server_deps tests
         working-directory: harness
         run: python3 -m pytest -m server_deps -q
