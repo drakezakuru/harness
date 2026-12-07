@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from harness.config import ModelConfig
-from harness.model import FallbackModel, ModelError, ModelReply, ModelUnavailable
+from sqwidix.config import ModelConfig
+from sqwidix.model import FallbackModel, ModelError, ModelReply, ModelUnavailable
 
 
 def _cfg(name: str) -> ModelConfig:
@@ -120,7 +120,7 @@ def test_cli_wait_window_flag_recovers_when_both_http_routes_recover(tmp_path):
         t.start()
         try:
             proc = subprocess.run(
-                [sys.executable, "-m", "harness.cli", "run", "--offline", "--mode", "ultra",
+                [sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra",
                  "--wait-window", "4.0", "--json", "--config", str(cfg), "test recovery"],
                 capture_output=True, text=True, timeout=15,
             )
@@ -300,3 +300,50 @@ def test_wait_window_recovery_writes_file_once_in_loop(tmp_path: Path, monkeypat
     journal = (Path(cfg.session.dir) / "idem-1" / "session.jsonl").read_text(encoding="utf-8").splitlines()
     write_records = [json.loads(line) for line in journal if json.loads(line).get("tool") == "write"]
     assert len(write_records) == 1
+
+
+def test_http_503_strict_budget_explains_reason_in_cli_json_and_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import json
+    import urllib.error
+    from conftest import FakeBridge
+    from sqwidix.cli import main as cli_main
+    from sqwidix.config import Limits, ModelConfig
+    from sqwidix.loop import Deps
+    from sqwidix.model import HttpModel
+
+    calls = {"n": 0}
+
+    def fake_open(*_a, **_kw):
+        calls["n"] += 1
+        raise urllib.error.HTTPError("https://model.invalid/chat/completions", 503, "Service Unavailable", {}, None)
+
+    cfg_file = tmp_path / "sqwidix.toml"
+    cfg_file.write_text(
+        f'[workspace]\nroot = "{tmp_path / "ws"}"\n[session]\ndir = "{tmp_path / "sess"}"\n'
+        '[limits]\nusd = 1.0\n[model]\nbase_url = "https://model.invalid"\nmodel = "m"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "ws").mkdir()
+    hm = HttpModel(ModelConfig(base_url="https://model.invalid", model="m"), wait_window_s=30.0, retry_delay_s=0.1)
+    monkeypatch.setattr(hm, "_open", fake_open)
+    monkeypatch.setattr(hm, "check", lambda: True)
+    deps = Deps(model=hm, bridge=FakeBridge(), out=lambda _: None)
+
+    out_json, err_json = io.StringIO(), io.StringIO()
+    rc_json = cli_main(["run", "--offline", "--mode", "ultra", "--json", "--config", str(cfg_file), "x"],
+                       deps=deps, stdout=out_json, stderr=err_json)
+    assert rc_json != 0
+    assert calls["n"] == 1
+    events = [json.loads(line) for line in out_json.getvalue().splitlines() if line.strip()]
+    failed = [ev for ev in events if ev.get("type") == "turn.failed"]
+    assert failed
+    msg = failed[-1]["error"]["message"]
+    assert "503" in msg and "usage_uncertain" in msg
+
+    out_txt, err_txt = io.StringIO(), io.StringIO()
+    rc_txt = cli_main(["run", "--offline", "--mode", "ultra", "--config", str(cfg_file), "x"],
+                      deps=deps, stdout=out_txt, stderr=err_txt)
+    assert rc_txt != 0
+    assert calls["n"] == 2  # 1 запрос на прогон, без retry
+    assert "503" in out_txt.getvalue() and "usage_uncertain" in out_txt.getvalue()

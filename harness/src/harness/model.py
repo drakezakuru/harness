@@ -23,9 +23,17 @@ class ModelDeadline(ModelError):
 
 
 class ModelUnavailable(ModelError):
-    def __init__(self, *, usage_uncertain: bool) -> None:
-        super().__init__("модель временно недоступна")
+    def __init__(self, *, usage_uncertain: bool, status: int | None = None, reason: str = "") -> None:
+        parts = []
+        if status is not None:
+            parts.append(f"HTTP {status}")
+        if reason:
+            parts.append(reason)
+        detail = "; ".join(parts)
+        msg = f"модель временно недоступна ({detail})" if detail else "модель временно недоступна"
+        super().__init__(msg)
         self.usage_uncertain = usage_uncertain
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -129,7 +137,7 @@ class HttpModel:
         except urllib.error.HTTPError as exc:
             exc.close()
             if exc.code in {429, 500, 502, 503, 504}:
-                raise ModelUnavailable(usage_uncertain=exc.code != 429) from None
+                raise ModelUnavailable(usage_uncertain=exc.code != 429, status=exc.code) from None
             raise ModelError(f"модель не ответила: HTTP {exc.code}") from None
         except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
@@ -204,7 +212,13 @@ class HttpModel:
                 reply = request()
                 break
             except ModelUnavailable as exc:
-                if (exc.usage_uncertain and require_known_usage) or (cancelled is not None and cancelled()):
+                if exc.usage_uncertain and require_known_usage:
+                    raise ModelUnavailable(
+                        usage_uncertain=True,
+                        status=exc.status,
+                        reason="usage_uncertain — повтор запрещён при строгом бюджете",
+                    ) from None
+                if cancelled is not None and cancelled():
                     raise
                 now = self._now()
                 if now >= wait_end:
@@ -301,7 +315,13 @@ class FallbackModel:
                 reply = request(self._routes[active][0])
                 break
             except ModelUnavailable as exc:
-                if (exc.usage_uncertain and require_known_usage) or (cancelled is not None and cancelled()):
+                if exc.usage_uncertain and require_known_usage:
+                    raise ModelUnavailable(
+                        usage_uncertain=True,
+                        status=exc.status,
+                        reason="usage_uncertain — повтор запрещён при строгом бюджете",
+                    ) from None
+                if cancelled is not None and cancelled():
                     raise
                 usage_uncertain = exc.usage_uncertain
                 alt = 1 - active
@@ -311,7 +331,13 @@ class FallbackModel:
                     self._active = active
                     break
                 except ModelUnavailable as exc2:
-                    if (exc2.usage_uncertain and require_known_usage) or (cancelled is not None and cancelled()):
+                    if exc2.usage_uncertain and require_known_usage:
+                        raise ModelUnavailable(
+                            usage_uncertain=True,
+                            status=exc2.status,
+                            reason="usage_uncertain — повтор запрещён при строгом бюджете",
+                        ) from None
+                    if cancelled is not None and cancelled():
                         raise
                     now = self._now()
                     if now >= wait_end:
@@ -464,7 +490,11 @@ class ResilientModel:
                     usage_uncertain |= exc.usage_uncertain
                     self.circuit_breaker.record_failure()
                     if usage_uncertain and self._require_known_usage:
-                        raise
+                        raise ModelUnavailable(
+                            usage_uncertain=True,
+                            status=exc.status,
+                            reason="usage_uncertain — повтор запрещён при строгом бюджете",
+                        ) from None
                     if attempt == self.max_retries or self.circuit_breaker.is_open:
                         break
                     delay = self._rand() * (self.base_delay_s * (2 ** attempt))
@@ -489,7 +519,11 @@ class ResilientModel:
                 usage_uncertain |= exc.usage_uncertain
                 last_exc = exc
                 if usage_uncertain and self._require_known_usage:
-                    raise
+                    raise ModelUnavailable(
+                        usage_uncertain=True,
+                        status=exc.status,
+                        reason="usage_uncertain — повтор запрещён при строгом бюджете",
+                    ) from None
                 continue
             self._emit({"event": "provider.fallback", "from_model": self.primary_cfg.model, "to_model": route.name,
                         "reason": "circuit_open" if circuit_open else "primary_unavailable", "owner_approved": True})
