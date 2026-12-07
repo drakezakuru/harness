@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from harness import parity_client as pc
+from sqwidix import parity_client as pc
 from pydantic import ValidationError
 
 from swarmdeck.api.app import create_app

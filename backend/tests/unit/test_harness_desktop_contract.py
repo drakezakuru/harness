@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from harness.owner_client import HttpSwarmdeckClient
+from sqwidix.owner_client import HttpSwarmdeckClient
 
 from swarmdeck.api.app import create_app
 from swarmdeck.api.auth import AuthContext
@@ -137,8 +137,8 @@ def test_steer_request_is_the_idempotent_override_form_the_desktop_always_uses()
 
 
 def test_exit_code_classification_the_desktop_relies_on_is_stable():
-    from harness.client_session import classify
-    from harness.owner_client import OwnerClientError
+    from sqwidix.client_session import classify
+    from sqwidix.owner_client import OwnerClientError
 
     table = {int(k): v for k, v in CONTRACT["exitCodes"].items()}
     cases = {

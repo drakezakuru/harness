@@ -13,8 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from harness.server_runtime import tree_manifest
-from harness.workspace_manifest import canonical_bytes, digest_of_bytes
+from sqwidix.server_runtime import tree_manifest
+from sqwidix.workspace_manifest import canonical_bytes, digest_of_bytes
 from pydantic import ValidationError
 
 from dontdo.guards.base import GuardViolation

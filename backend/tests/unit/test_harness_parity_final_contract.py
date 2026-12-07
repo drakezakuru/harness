@@ -1,6 +1,6 @@
 """Remaining catalog bodies checked against actual route DTOs, without network."""
 import pytest
-from harness.parity_client import BY_ID, ParityError, build_request
+from sqwidix.parity_client import BY_ID, ParityError, build_request
 from pydantic import ValidationError
 
 from swarmdeck.api.routes import features, notifications, posts

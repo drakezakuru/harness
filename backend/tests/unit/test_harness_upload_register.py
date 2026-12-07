@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from harness.sync_transport import compute_manifest_digest
-from harness.workspace_manifest import canonical_bytes, register_payload
+from sqwidix.sync_transport import compute_manifest_digest
+from sqwidix.workspace_manifest import canonical_bytes, register_payload
 from pydantic import ValidationError
 
 from swarmdeck.api.app import create_app
@@ -85,7 +85,7 @@ def test_server_digest_is_the_single_client_implementation(tmp_path):
     (tmp_path / "d" / "b.txt").write_bytes(b"world!")
     (tmp_path / "d" / "b.txt").chmod(0o600)
     client_digest, _, total = compute_manifest_digest(tmp_path, ["d/b.txt", "a.txt"])
-    from harness.sync_transport import compute_manifest_entries
+    from sqwidix.sync_transport import compute_manifest_entries
 
     entries = [entry.as_dict() for entry in compute_manifest_entries(tmp_path, ["a.txt", "d/b.txt"])]
     body = register_payload(str(NODE), entries)

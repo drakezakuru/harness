@@ -23,8 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.server_runtime import ServerRuntimeError
-from harness.workspace_manifest import parse_canonical_bytes
+from sqwidix.server_runtime import ServerRuntimeError
+from sqwidix.workspace_manifest import parse_canonical_bytes
 from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from harness.workspace_manifest import MAX_ENTRIES, ManifestError, parse_entries
+from sqwidix.workspace_manifest import MAX_ENTRIES, ManifestError, parse_entries
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr, field_validator
 
 from swarmdeck.wire.types import ID, Revision

@@ -154,7 +154,7 @@ def fetch_marketplace_index(
     *,
     timeout: float = 10.0,
 ) -> list[MarketplaceSkill]:
-    url = _validate_url(registry_url or default_registry_url())
+    url = registry_url or default_registry_url()
     raw = _fetch_bytes(url, max_bytes=MAX_INDEX_BYTES, timeout=timeout)
     try:
         payload = json.loads(raw.decode("utf-8"))
@@ -255,7 +255,7 @@ def install_marketplace_skill(
         target_names.append(tgt_name)
 
         index_file = root / "skills-index.json"
-        if tgt_name == "harness" or len(targets) == 1:
+        if tgt_name == "harness" or target == "all" or len(targets) == 1:
             existing: list[dict[str, Any]] = []
             if index_file.exists():
                 try:

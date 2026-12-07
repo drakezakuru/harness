@@ -10,7 +10,7 @@ import hashlib
 import uuid
 from typing import Any
 
-from harness.workspace_manifest import (
+from sqwidix.workspace_manifest import (
     ManifestEntry,
     ManifestError,
     canonical_bytes,

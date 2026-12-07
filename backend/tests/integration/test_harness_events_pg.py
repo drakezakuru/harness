@@ -385,7 +385,7 @@ async def test_cookie_auth_owner_scope_and_csrf_for_steer_and_foreign_streams(cl
 # ---- резервная проекция session.jsonl: нумерация как у писателя и устойчивость к одной плохой строке -------------------------------
 
 async def test_sync_session_log_numbers_by_newline_only_and_does_not_duplicate_live_events(sessionmaker, owner_sessionmaker, tmp_path):
-    from harness.session import Session
+    from sqwidix.session import Session
 
     run = await parent(sessionmaker, owner_sessionmaker)
     sess = Session(tmp_path, "20260101-000000-abcdef").create()

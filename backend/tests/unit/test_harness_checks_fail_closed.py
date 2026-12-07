@@ -11,8 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from harness.server_runtime import tree_manifest
-from harness.workspace_manifest import canonical_bytes, digest_of_bytes
+from sqwidix.server_runtime import tree_manifest
+from sqwidix.workspace_manifest import canonical_bytes, digest_of_bytes
 
 from swarmdeck.runtime import harness_checks
 from swarmdeck.services import harness_operations as ops

@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from harness.server_runtime import ServerRuntimeError, compute_result, copy_tree, tree_manifest
-from harness.workspace_manifest import ManifestEntry, canonical_bytes, digest_of_bytes
+from sqwidix.server_runtime import ServerRuntimeError, compute_result, copy_tree, tree_manifest
+from sqwidix.workspace_manifest import ManifestEntry, canonical_bytes, digest_of_bytes
 
 from dontdo.guards import harness_operations as guard
 from dontdo.guards.secrets import redact_text

@@ -76,7 +76,7 @@ async def counts(sessionmaker, root):
 
 
 async def test_missing_capability_key_rolls_back_spawn(sessionmaker, owner_sessionmaker, monkeypatch):
-    from harness.port import ToolError
+    from sqwidix.port import ToolError
 
     monkeypatch.delenv("SWARMDECK_HMAC_KEY_FILE")
     run = await harness_parent(sessionmaker, owner_sessionmaker)
@@ -88,7 +88,7 @@ async def test_missing_capability_key_rolls_back_spawn(sessionmaker, owner_sessi
 
 
 async def test_bridge_requires_capability_key_on_resume(sessionmaker, owner_sessionmaker, monkeypatch):
-    from harness.port import ToolError
+    from sqwidix.port import ToolError
 
     run = await harness_parent(sessionmaker, owner_sessionmaker)
     child = await spawn(sessionmaker, run, "root.1")
@@ -210,7 +210,7 @@ async def wait_view(sessionmaker, run, ids):
 async def test_result_parts_requires_confirmed_success_of_published_attempt(
     sessionmaker, owner_sessionmaker, node_id,  # noqa: F811 — imported fixture
 ):
-    from harness.workspace_manifest import ManifestEntry
+    from sqwidix.workspace_manifest import ManifestEntry
 
     parent = await harness_parent(sessionmaker, owner_sessionmaker)
     child = await spawn(sessionmaker, parent, "root.1")
@@ -358,7 +358,7 @@ def scripted(replies):
     seen = []
 
     def chat(messages):
-        from harness.server_model import ServerChatReply
+        from sqwidix.server_model import ServerChatReply
 
         seen.append(messages)
         return ServerChatReply(seq.pop(0) if seq else act("finish", summary="конец", partial=True), 10, 5)
@@ -367,7 +367,7 @@ def scripted(replies):
 
 
 async def in_thread(_unused, **kw):
-    from harness.server_runtime import run_server_task
+    from sqwidix.server_runtime import run_server_task
 
     kw.setdefault("approval_mode", "ultra")
     return await asyncio.to_thread(run_server_task, **kw)
@@ -411,7 +411,7 @@ async def test_root_with_two_live_children_waits_is_suspended_resumes_and_sees_e
     assert again.capability_handle and again.capability_handle.startswith("dh1.")
     collected = await asyncio.to_thread(bridge2.collect, [again.child_id], handles={again.child_id: again.capability_handle})
     assert collected[0].status == "SUCCEEDED"
-    from harness.port import ToolError
+    from sqwidix.port import ToolError
 
     with pytest.raises(ToolError, match="forbidden"):
         await asyncio.to_thread(bridge2.collect, [str(kids[1].child_task_id)],
@@ -428,7 +428,7 @@ async def test_root_with_two_live_children_waits_is_suspended_resumes_and_sees_e
         deliveries = (await session.scalars(select(HarnessChildDelivery))).all()
     assert len(deliveries) == 2 and {d.parent_run_id for d in deliveries} == {uuid.UUID(second.run_id)}
     # повторное возобновление из того же (уже завершённого) чекпоинта не проецирует итоги заново
-    from harness.server_runtime import ServerRuntimeError, run_server_task
+    from sqwidix.server_runtime import ServerRuntimeError, run_server_task
     chat3, seen3 = scripted([])
     with pytest.raises(ServerRuntimeError):  # сессия завершена штатно: возобновлять нечего, модель не вызывалась
         await asyncio.to_thread(run_server_task, goal="корень", role="coder", workdir=work, session_dir=sess, session_id="s",

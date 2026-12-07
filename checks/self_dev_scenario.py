@@ -13,9 +13,9 @@ import json
 import tempfile
 from pathlib import Path
 
-from harness.memory import MemoryDB
-from harness.review import digest
-from harness.self_dev import (
+from sqwidix.memory import MemoryDB
+from sqwidix.review import digest
+from sqwidix.self_dev import (
     CLIENT_ROLES,
     DEFAULT_ROLES_DIR,
     MAX_ROUNDS,
@@ -28,9 +28,9 @@ from harness.self_dev import (
     SelfDevHooks,
     load_self_dev,
 )
-from harness.self_review import SelfReview
-from harness.skills import SkillBook
-from harness.soul import Persona
+from sqwidix.self_review import SelfReview
+from sqwidix.skills import SkillBook
+from sqwidix.soul import Persona
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "evidence" / "h-self-dev-scenario.json"
@@ -44,7 +44,7 @@ OBSERVATIONS = (
 
 
 def _build_ideas():
-    from harness.self_dev import Idea
+    from sqwidix.self_dev import Idea
     return tuple(
         Idea(f"idea-{i:02d}", f"Идея {i}", OBSERVATIONS[i % len(OBSERVATIONS)],
              f"line-{i}\ntarget-{i}\ntail", 4, 2, 1)

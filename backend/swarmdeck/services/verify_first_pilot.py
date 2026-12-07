@@ -319,7 +319,7 @@ class HttpPilotExecutor:
                 f"pilot: модель не ответила для {task.task_id}/{mode}: {type(exc).__name__}"
             ) from exc
         wall = time.monotonic() - started
-        from harness.model import cost_usd  # локальный импорт: харнесс — опциональная зависимость
+        from sqwidix.model import cost_usd  # локальный импорт: харнесс — опциональная зависимость
 
         cost = Decimal(str(cost_usd(self._price, reply))) if reply.usage_known else None
         solved = all(marker in reply.text for marker in task.expected_markers)
@@ -339,8 +339,8 @@ class HttpPilotExecutor:
 def build_http_executor(config_path: str | None = None) -> HttpPilotExecutor:
     """Собрать реального исполнителя из конфигурации харнесса; нет модели — честный отказ."""
     try:
-        from harness.config import load
-        from harness.model import HttpModel
+        from sqwidix.config import load
+        from sqwidix.model import HttpModel
     except ImportError as exc:
         raise PilotUnavailable("pilot: харнесс-клиент не установлен") from exc
     config = load(config_path)

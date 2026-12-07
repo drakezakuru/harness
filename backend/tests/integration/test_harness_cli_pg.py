@@ -24,8 +24,8 @@ from pathlib import Path
 
 import pytest
 import uvicorn
-from harness import cli
-from harness.client_session import EXIT_AUTH, EXIT_CONFLICT, EXIT_OK, EXIT_UNAVAILABLE
+from sqwidix import cli
+from sqwidix.client_session import EXIT_AUTH, EXIT_CONFLICT, EXIT_OK, EXIT_UNAVAILABLE
 from sqlalchemy import select
 
 from swarmdeck.core.db import transaction
@@ -90,7 +90,7 @@ async def https(app_client, tmp_path, monkeypatch):
     (shim / "ssh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim}:{os.environ['PATH']}")
     monkeypatch.setenv("SSL_CERT_FILE", str(cert))
-    monkeypatch.setenv("HARNESS_OWNER_PASSWORD", PASSWORD)
+    monkeypatch.setenv("SQWIDIX_OWNER_PASSWORD", PASSWORD)
     url = f"https://127.0.0.1:{sock.getsockname()[1]}"
     yield url
     server.should_exit = True
@@ -329,7 +329,7 @@ async def test_auth_and_unsupported_operations_map_to_distinct_exit_codes(worksp
     checks = json.loads(out)["checks"]
     assert checks["server.auth"]["status"] == "ok" and checks["server.node"]["status"] == "ok"
     assert checks["server.model"]["status"] == "warn" and checks["server.jev"]["status"] == "warn"
-    monkeypatch.setenv("HARNESS_OWNER_PASSWORD", "wrong-" + PASSWORD)
+    monkeypatch.setenv("SQWIDIX_OWNER_PASSWORD", "wrong-" + PASSWORD)
     code, out, err = await cli_run(["sessions", "list", *cfgarg])
     assert code == EXIT_AUTH and PASSWORD not in out + err
 

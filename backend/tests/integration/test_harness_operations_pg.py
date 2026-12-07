@@ -353,7 +353,7 @@ async def seed_result(owner_sessionmaker, store, node_id, ref, run_id, files, de
     """Результат прогона: байты в results/ и строка (как их оставляет B1-runtime). FK task/run обходятся только в тесте."""
     import hashlib
 
-    from harness.workspace_manifest import (
+    from sqwidix.workspace_manifest import (
         canonical_bytes,
         digest_of_bytes,
         make_entry,

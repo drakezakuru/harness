@@ -29,9 +29,9 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from harness.model import ModelDeadline
-from harness.server_model import ServerChatReply, ServerModelRefused
-from harness.server_runtime import (
+from sqwidix.model import ModelDeadline
+from sqwidix.server_model import ServerChatReply, ServerModelRefused
+from sqwidix.server_runtime import (
     ServerRuntimeError,
     compute_result,
     copy_tree,

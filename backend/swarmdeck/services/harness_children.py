@@ -17,9 +17,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from harness.server_children import PartResult, materialize_merge, merge_results
-from harness.server_runtime import ResultSet, ServerRuntimeError, tree_manifest
-from harness.workspace_manifest import ManifestEntry, parse_canonical_bytes
+from sqwidix.server_children import PartResult, materialize_merge, merge_results
+from sqwidix.server_runtime import ResultSet, ServerRuntimeError, tree_manifest
+from sqwidix.workspace_manifest import ManifestEntry, parse_canonical_bytes
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -422,7 +422,7 @@ class ChildBridge:
     def _call(self, coro):
         import asyncio
 
-        from harness.port import ToolError
+        from sqwidix.port import ToolError
 
         try:
             return asyncio.run_coroutine_threadsafe(coro, self._loop).result(self._timeout)
@@ -431,7 +431,7 @@ class ChildBridge:
 
     @staticmethod
     def _outcome(v: ChildView):
-        from harness.server_children import ChildOutcome
+        from sqwidix.server_children import ChildOutcome
 
         return ChildOutcome(
             str(v.child_task_id), v.key, v.role, v.terminal, v.outcome, v.summary, v.limitations,
@@ -441,7 +441,7 @@ class ChildBridge:
         )
 
     def spawn(self, key: str, role: str, goal: str):
-        from harness.server_children import SpawnReceipt
+        from sqwidix.server_children import SpawnReceipt
 
         from swarmdeck.core.db import transaction
 
@@ -468,7 +468,7 @@ class ChildBridge:
         ) for cid in dict.fromkeys(child_ids)}
 
     def wait(self, child_ids, *, handles=None):
-        from harness.server_children import WaitResult
+        from sqwidix.server_children import WaitResult
 
         from swarmdeck.core.db import transaction
 

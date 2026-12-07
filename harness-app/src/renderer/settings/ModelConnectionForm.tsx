@@ -149,7 +149,13 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
       case "model_key_file_changed": return t("Choose a readable, private key file (0600), or paste the API key instead.", "Выберите доступный приватный файл ключа (0600) или вставьте ключ API.");
       case "model_profile_load_failed": return t("Could not load the model profile. Retry or restart Sqwidix.", "Не удалось загрузить профиль модели. Повторите попытку или перезапустите Sqwidix.");
       case "model_key_storage_unavailable":
+      case "model_key_write_failed":
+      case "model_profile_write_failed":
+      case "config_write_failed":
       case "model_profile_save_failed": return t("Could not save the model settings. Check the Sqwidix data folder permissions and retry.", "Не удалось сохранить настройки модели. Проверьте права на папку данных Sqwidix и повторите попытку.");
+      case "invalid_wait_window": return t("Wait window must be between 0 and 600 seconds.", "Окно ожидания должно быть от 0 до 600 секунд.");
+      case "invalid_model": return t("Enter a valid model ID.", "Укажите корректный ID модели.");
+      case "invalid_model_url": return t("Enter a valid HTTPS provider URL (or HTTP for localhost).", "Укажите корректный HTTPS URL провайдера (или HTTP для localhost).");
       default: return t("The model action could not be completed. Check the provider settings or restart Sqwidix and retry.", "Действие не выполнено. Проверьте настройки провайдера или перезапустите Sqwidix и повторите попытку.");
     }
   }

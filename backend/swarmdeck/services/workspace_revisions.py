@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-from harness.workspace_manifest import (
+from sqwidix.workspace_manifest import (
     MANIFEST_FORMAT,
     ManifestError,
     canonical_bytes,

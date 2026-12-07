@@ -10,8 +10,8 @@ import uuid
 from pathlib import Path
 
 import pytest
-from harness.port import ToolError
-from harness.server_runtime import ServerRuntimeError, compute_result, copy_tree, tree_manifest
+from sqwidix.port import ToolError
+from sqwidix.server_runtime import ServerRuntimeError, compute_result, copy_tree, tree_manifest
 
 from swarmdeck.services import harness_children as hc
 from swarmdeck.services import harness_runtime, tasks

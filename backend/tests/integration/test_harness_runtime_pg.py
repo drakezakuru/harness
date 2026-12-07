@@ -19,9 +19,9 @@ from pathlib import Path
 
 import httpx
 import pytest
-from harness.owner_client import HttpSwarmdeckClient
-from harness.sync_transport import TransportError, download_run_result
-from harness.workspace_manifest import make_entry, parse_canonical_bytes
+from sqwidix.owner_client import HttpSwarmdeckClient
+from sqwidix.sync_transport import TransportError, download_run_result
+from sqwidix.workspace_manifest import make_entry, parse_canonical_bytes
 from sqlalchemy import func, select, text
 
 from swarmdeck.api.app import create_app
@@ -33,7 +33,7 @@ from swarmdeck.core.models.roy_control import RoyNode
 from swarmdeck.core.models.royal import ChatSession
 from swarmdeck.gateway.models import StaticSources
 from swarmdeck.gateway.relay import Gateway
-from swarmdeck.runtime import harness as harness_module
+from swarmdeck.runtime import sqwidix as harness_module
 from swarmdeck.runtime.actuator import InProcessActuator
 from swarmdeck.runtime.composite import CompositeActuator
 from swarmdeck.runtime.harness import HarnessActuator

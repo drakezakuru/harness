@@ -9,8 +9,8 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from harness import client_session
-from harness.client_session import (
+from sqwidix import client_session
+from sqwidix.client_session import (
     EXIT_AUTH,
     EXIT_CONFLICT,
     EXIT_UNAVAILABLE,
@@ -19,8 +19,8 @@ from harness.client_session import (
     classify,
     map_event,
 )
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError, _run_result
-from harness.workspace_manifest import make_entry
+from sqwidix.owner_client import HttpSwarmdeckClient, OwnerClientError, _run_result
+from sqwidix.workspace_manifest import make_entry
 
 from swarmdeck.wire.c02_commands import (
     AnswerPayload,
@@ -115,7 +115,7 @@ def test_every_backend_error_code_has_a_documented_cli_exit_code():
 
 def test_result_parser_accepts_exactly_what_the_production_dto_serialises():
     entries = [make_entry("src/a.py", 3, "1" * 64, 0o644)]
-    from harness.workspace_manifest import canonical_bytes, digest_of_bytes
+    from sqwidix.workspace_manifest import canonical_bytes, digest_of_bytes
 
     run, server = str(uuid.UUID(int=51)), str(uuid.UUID(int=52))
     view = RunResultView(

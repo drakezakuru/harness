@@ -821,7 +821,7 @@ def emit_swarm_overview(base_dir, state, packages):
  """Пишет атомарный view.json через SwarmNarrator и проверяет зависших воркеров через SwarmMonitor."""
  from pathlib import Path
  try:
-  from harness.swarm_monitor import MemberState, SwarmMonitor, SwarmNarrator
+  from sqwidix.swarm_monitor import MemberState, SwarmMonitor, SwarmNarrator
  except ImportError:
   return
  rmap = state.get('running') or {}

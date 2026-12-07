@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from harness.workspace_manifest import canonical_bytes, digest_of_bytes, parse_entries
+from sqwidix.workspace_manifest import canonical_bytes, digest_of_bytes, parse_entries
 
 from dontdo.guards import harness_workspace as guard
 from swarmdeck.services import harness_bindings, harness_context, workspace_revisions

@@ -48,13 +48,17 @@ export function ResourcesSection() {
   const { t } = useI18n();
   const [attempt, setAttempt] = useState(0);
   const [waiting, setWaiting] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const loader = useRef(loadResources);
   useEffect(() => { loader.current = loadResources; }, [loadResources]);
   useEffect(() => {
     if (resources !== null) return;
     let live = true;
     setWaiting(true);
-    void loader.current().catch(() => {}).finally(() => { if (live) setWaiting(false); });
+    setLoadError(null);
+    void loader.current().catch((err: unknown) => {
+      if (live) setLoadError(err instanceof Error ? err.message : String(err));
+    }).finally(() => { if (live) setWaiting(false); });
     return () => { live = false; };
   }, [resources, attempt]);
   return <>
@@ -64,7 +68,7 @@ export function ResourcesSection() {
     <h4 className="ss-subtitle">{t("Profile settings", "Параметры профиля")}</h4>
     {resources !== null
       ? <ResourceForm key={`${resources.tasksMax}/${resources.memoryMaxMib}/${resources.cpuQuotaPercent}`} saved={resources} onReview={requestResources} />
-      : <div className="ss-empty"><p role="status">{waiting ? t("Reading the local profile…", "Читаем локальный профиль…") : t("Could not read the local profile.", "Не удалось прочитать локальный профиль.")}</p>
+      : <div className="ss-empty"><p role={loadError ? "alert" : "status"}>{waiting ? t("Reading the local profile…", "Читаем локальный профиль…") : loadError ? `${t("Could not read the local profile.", "Не удалось прочитать локальный профиль.")} (${loadError})` : t("Could not read the local profile.", "Не удалось прочитать локальный профиль.")}</p>
           {!waiting && <button type="button" className="ss-button" onClick={() => setAttempt(n => n + 1)}>{t("Try again", "Повторить чтение")}</button>}
         </div>}
   </>;

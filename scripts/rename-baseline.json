@@ -11,132 +11,22 @@
       "env:HARNESS_PREFIX": 2
     },
     "backend/swarmdeck/runtime/harness.py": {
-      "env:HARNESS_SESSION_ID": 4,
-      "import:from harness": 3
-    },
-    "backend/swarmdeck/runtime/harness_checks.py": {
-      "import:from harness": 2
-    },
-    "backend/swarmdeck/services/harness_children.py": {
-      "import:from harness": 7
-    },
-    "backend/swarmdeck/services/harness_control.py": {
-      "import:from harness": 3
-    },
-    "backend/swarmdeck/services/harness_operations.py": {
-      "import:from harness": 2
-    },
-    "backend/swarmdeck/services/harness_results.py": {
-      "import:from harness": 1
-    },
-    "backend/swarmdeck/services/harness_runtime.py": {
-      "import:from harness": 2
-    },
-    "backend/swarmdeck/services/harness_workspace_store.py": {
-      "import:from harness": 1
-    },
-    "backend/swarmdeck/services/own_runtime_pilot.py": {
-      "import:from harness": 3
-    },
-    "backend/swarmdeck/services/verify_first_pilot.py": {
-      "import:from harness": 3
-    },
-    "backend/swarmdeck/services/workspace_revisions.py": {
-      "import:from harness": 1
-    },
-    "backend/swarmdeck/wire/harness_workspace.py": {
-      "import:from harness": 1
+      "env:HARNESS_SESSION_ID": 4
     },
     "backend/tests/fixtures/desktop_profile_runtime/staged/supervisor.py.txt": {
       "env:HARNESS_ELECTRON_DIST": 2
     },
-    "backend/tests/integration/test_harness_children_pg.py": {
-      "import:from harness": 7
-    },
-    "backend/tests/integration/test_harness_cli_pg.py": {
-      "env:HARNESS_OWNER_PASSWORD": 2,
-      "import:from harness": 2
-    },
     "backend/tests/integration/test_harness_control_pg.py": {
       "env:HARNESS_SESSION_ID": 1
     },
-    "backend/tests/integration/test_harness_events_pg.py": {
-      "import:from harness": 1
-    },
-    "backend/tests/integration/test_harness_final_acceptance_pg.py": {
-      "import:from harness": 1
-    },
-    "backend/tests/integration/test_harness_operations_pg.py": {
-      "import:from harness": 1
-    },
-    "backend/tests/integration/test_harness_parity_core_pg.py": {
-      "env:HARNESS_OWNER_PASSWORD": 1,
-      "import:from harness": 3
-    },
-    "backend/tests/integration/test_harness_runtime_pg.py": {
-      "import:from harness": 3,
-      "import:import harness": 1
-    },
-    "backend/tests/integration/test_harness_upload_register_pg.py": {
-      "import:from harness": 1
-    },
-    "backend/tests/integration/test_harness_upload_transport_pg.py": {
-      "import:from harness": 4
-    },
-    "backend/tests/integration/test_harness_workspace_activation_pg.py": {
-      "import:from harness": 2
-    },
     "backend/tests/unit/test_agent_loop_children.py": {
-      "env:HARNESS_SRC": 3,
-      "import:from harness": 3
-    },
-    "backend/tests/unit/test_harness_actuator_children.py": {
-      "import:from harness": 1
-    },
-    "backend/tests/unit/test_harness_budget_actuator_merge.py": {
-      "import:from harness": 2
-    },
-    "backend/tests/unit/test_harness_checks_fail_closed.py": {
-      "import:from harness": 2
-    },
-    "backend/tests/unit/test_harness_children.py": {
-      "import:from harness": 2
-    },
-    "backend/tests/unit/test_harness_cli_contract.py": {
-      "import:from harness": 5
-    },
-    "backend/tests/unit/test_harness_control.py": {
-      "import:from harness": 1
-    },
-    "backend/tests/unit/test_harness_desktop_contract.py": {
-      "import:from harness": 3
-    },
-    "backend/tests/unit/test_harness_operations.py": {
-      "import:from harness": 2
-    },
-    "backend/tests/unit/test_harness_parity_core_contract.py": {
-      "import:from harness": 1
-    },
-    "backend/tests/unit/test_harness_parity_final_contract.py": {
-      "import:from harness": 1
+      "env:HARNESS_SRC": 3
     },
     "backend/tests/unit/test_harness_resume.py": {
       "env:HARNESS_SESSION_ID": 4
     },
-    "backend/tests/unit/test_harness_transport_descriptor.py": {
-      "import:from harness": 4
-    },
-    "backend/tests/unit/test_harness_upload_register.py": {
-      "import:from harness": 3
-    },
-    "backend/tests/unit/test_harness_workspace_activation.py": {
-      "import:from harness": 1
-    },
     "backend/tests/unit/test_panel_watchdog_cli.py": {
       "env:HARNESS_WATCHDOG": 3
-    },
-    "checks/self_dev_scenario.py": {
-      "import:from harness": 7
     },
     "controller/autopilot.py": {
       "env:HARNESS_AGENT_GB": 2,
@@ -146,8 +36,7 @@
       "env:HARNESS_MEM_MAX": 1,
       "env:HARNESS_MODEL": 1,
       "env:HARNESS_RUN": 1,
-      "env:HARNESS_WORKTIMEOUT": 1,
-      "import:from harness": 1
+      "env:HARNESS_WORKTIMEOUT": 1
     },
     "deploy/harness-autopilot/backlog_gate.py": {
       "env:HARNESS_AUTOPILOT_BASE": 1

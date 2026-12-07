@@ -79,7 +79,7 @@ def owner_settings_authorities(app_client, tmp_path, monkeypatch):
 
 
 async def owner_settings_cli(cfg, *argv):
-    from harness import cli
+    from sqwidix import cli
     out, err = io.StringIO(), io.StringIO()
     code = await asyncio.to_thread(cli.main, [*argv, "--config", str(cfg), "--json"], stdout=out, stderr=err)
     return code, json.loads(out.getvalue()), err.getvalue()

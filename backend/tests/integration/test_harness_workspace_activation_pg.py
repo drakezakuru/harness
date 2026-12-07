@@ -14,7 +14,7 @@ import uuid
 
 import httpx
 import pytest
-from harness.workspace_manifest import register_payload
+from sqwidix.workspace_manifest import register_payload
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
@@ -163,7 +163,7 @@ async def upload_row(sessionmaker, upload_id):
 
 
 def parsed(row):
-    from harness.workspace_manifest import parse_canonical_bytes
+    from sqwidix.workspace_manifest import parse_canonical_bytes
     return parse_canonical_bytes(bytes(row.manifest))
 
 

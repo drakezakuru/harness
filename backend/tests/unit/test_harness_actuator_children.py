@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
-from harness.server_runtime import compute_result, copy_tree, tree_manifest
+from sqwidix.server_runtime import compute_result, copy_tree, tree_manifest
 
 from swarmdeck.runtime.harness import cleanup_published_result, produce_parent_result, spawn_capable
 from swarmdeck.services import harness_children as hc

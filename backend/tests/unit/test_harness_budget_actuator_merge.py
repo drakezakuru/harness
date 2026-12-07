@@ -3,8 +3,8 @@ import threading
 import uuid
 from types import SimpleNamespace
 
-from harness.server_model import ServerChatReply
-from harness.server_runtime import compute_result, run_server_task, tree_manifest
+from sqwidix.server_model import ServerChatReply
+from sqwidix.server_runtime import compute_result, run_server_task, tree_manifest
 
 from swarmdeck.runtime.harness import (
     HarnessActuator,

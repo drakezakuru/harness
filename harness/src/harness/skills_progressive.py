@@ -57,7 +57,10 @@ class SkillsProgressiveIndex:
                     continue
                 rel_dir = Path(dirpath).relative_to(root)
                 name = rel_dir.name if str(rel_dir) != "." else root.name
-                if not _SLUG.fullmatch(name) or name in self._entries:
+                if not _SLUG.fullmatch(name):
+                    continue
+                if name in self._entries:
+                    LOGGER.debug("duplicate skill %r skipped at %s", name, skill_file)
                     continue
                 rel_file = (rel_dir / "SKILL.md").as_posix() if str(rel_dir) != "." else "SKILL.md"
                 if is_secret_path(rel_file) or is_secret_read_denied(rel_file):
@@ -85,19 +88,23 @@ class SkillsProgressiveIndex:
         if not self._entries:
             return ""
         header = "[Доступные навыки (вызови skill_view с именем для загрузки)]:\n"
+        marker = "... (индекс усечён по лимиту размера)\n"
         lines: list[str] = []
         used = len(header.encode("utf-8")) + 64
+        truncated = False
         for name in sorted(self._entries):
             entry = self._entries[name]
             line = f"- {entry.name}: {entry.description}\n"
             b = len(line.encode("utf-8"))
-            if used + b > self.max_index_bytes:
+            if used + b + len(marker.encode("utf-8")) > self.max_index_bytes:
+                truncated = True
                 break
             lines.append(line)
             used += b
         if not lines:
             return ""
-        return untrusted("skills-index", header + "".join(lines).rstrip())
+        body = header + "".join(lines) + (marker if truncated else "")
+        return untrusted("skills-index", body.rstrip())
 
     def view(self, name: str) -> str:
         """Load one skill body safely on demand; caches verified result."""

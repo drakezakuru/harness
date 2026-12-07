@@ -18,7 +18,7 @@ import uuid
 import httpx
 import psycopg
 import pytest
-from harness.workspace_manifest import canonical_bytes, manifest_digest, register_payload
+from sqwidix.workspace_manifest import canonical_bytes, manifest_digest, register_payload
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 

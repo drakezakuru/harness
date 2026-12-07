@@ -125,6 +125,9 @@ def _detect_brace_symbol(line: str) -> tuple[str, str] | None:
     return None
 
 
+_BRACE_NOISE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*')
+
+
 def _extract_brace_symbols(source: str) -> list[CodeSymbol]:
     lines = source.splitlines()
     symbols: list[CodeSymbol] = []
@@ -139,7 +142,7 @@ def _extract_brace_symbols(source: str) -> list[CodeSymbol]:
         opened = False
         end = start
         for j in range(idx, min(n, idx + 400)):
-            cur = lines[j]
+            cur = _BRACE_NOISE.sub("", lines[j])
             opens = cur.count("{")
             closes = cur.count("}")
             if opens > 0:
@@ -274,9 +277,10 @@ def sniper_search(
         try:
             raw, _, _ = safe_open_read_bytes(base, rel, max_bytes=512_000)
             text = redact(raw.decode("utf-8", errors="replace"))
-        except Exception:
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.debug("code_search skipped %s: %s", rel, type(exc).__name__)
             continue
-        stem_tokens = split_identifier(file_path.stem)
+        stem_tokens = [t for t in split_identifier(file_path.stem) if t in q_terms]
         lines = text.splitlines()
         if not lines:
             continue

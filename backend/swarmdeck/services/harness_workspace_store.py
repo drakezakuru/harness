@@ -25,7 +25,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness.workspace_manifest import MAX_ENTRIES, ManifestEntry, canonical_bytes, digest_of_bytes
+from sqwidix.workspace_manifest import MAX_ENTRIES, ManifestEntry, canonical_bytes, digest_of_bytes
 
 from dontdo.guards import harness_workspace as guard
 

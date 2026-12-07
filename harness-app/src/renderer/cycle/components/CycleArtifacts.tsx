@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { RpcError } from "../../bridge/client";
 import { useI18n } from "../../i18n";
 import { useCycle } from "../store";
 import type { CycleRunSnapshot } from "../types";
@@ -14,11 +15,24 @@ export default function CycleArtifacts({ run }: { run: CycleRunSnapshot }) {
   const pending = useRef(false);
   if (!client) return null;
 
+  function formatArtifactError(err: unknown): string {
+    if (err instanceof RpcError) {
+      switch (err.code) {
+        case "confirmation_required": return t("Action was not confirmed.", "Действие не подтверждено.");
+        case "folder_required":
+        case "unknown_folder": return t("Choose a bound project folder first.", "Сначала выберите привязанную папку проекта.");
+        case "cycle_not_found": return t("Cycle data is no longer available.", "Данные цикла недоступны.");
+        default: return `${err.code}: ${err.message}`;
+      }
+    }
+    return err instanceof Error ? err.message : String(err);
+  }
+
   async function perform(work: () => Promise<void>) {
     if (pending.current) return;
     pending.current = true; setBusy(true); setError(null);
     try { await work(); }
-    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    catch (err) { setError(formatArtifactError(err)); }
     finally { pending.current = false; setBusy(false); }
   }
   return <div className="ss-stack">

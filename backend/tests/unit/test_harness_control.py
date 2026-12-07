@@ -99,7 +99,7 @@ def test_steering_add_still_validates_first(kind, text):
 
 
 def test_bridges_map_server_refusal_to_tool_error_and_never_keep_the_token_in_repr():
-    from harness.port import ToolError
+    from sqwidix.port import ToolError
 
     async def refuse():
         raise SwarmError(ErrorCode.stale_run)

@@ -24,10 +24,10 @@ from urllib.response import addinfourl
 
 import httpx
 import pytest
-from harness.config import Config, SessionConfig, WorkspaceConfig
-from harness.owner_client import HttpSwarmdeckClient
-from harness.profile import ServerProfile
-from harness.upload_client import UploadError, run_upload
+from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.owner_client import HttpSwarmdeckClient
+from sqwidix.profile import ServerProfile
+from sqwidix.upload_client import UploadError, run_upload
 from sqlalchemy import select
 
 from swarmdeck.api.app import create_app

@@ -146,7 +146,7 @@ class _Bridge:
     def _call(self, coro):
         import asyncio
 
-        from harness.port import ToolError
+        from sqwidix.port import ToolError
 
         try:
             return asyncio.run_coroutine_threadsafe(coro, self._loop).result(self._timeout)
@@ -158,7 +158,7 @@ class SteerBridge(_Bridge):
     """Реализация `harness.loop.SteerTransport`: fetch → `deliver`, applied → `acknowledge_applied` (каждый вызов — своя транзакция)."""
 
     def fetch(self):
-        from harness.loop import SteerItem
+        from sqwidix.loop import SteerItem
 
         from swarmdeck.core.db import transaction
 
@@ -210,7 +210,7 @@ async def sync_session_log(sessionmaker, run_id: uuid.UUID, session_jsonl) -> in
     import json
     from pathlib import Path
 
-    from harness.session import describe_step
+    from sqwidix.session import describe_step
 
     from swarmdeck.core.db import transaction
     from swarmdeck.services import harness_events

@@ -12,10 +12,10 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
-from harness.owner_client import OwnerClientError, _upload_status
-from harness.profile import ProfileError, ServerProfile
-from harness.sync_preview import EXCLUDES, OfflinePreview
-from harness.sync_transport import (
+from sqwidix.owner_client import OwnerClientError, _upload_status
+from sqwidix.profile import ProfileError, ServerProfile
+from sqwidix.sync_preview import EXCLUDES, OfflinePreview
+from sqwidix.sync_transport import (
     TransportError,
     build_rsync_upload_argv,
     resolve_transport_descriptor,

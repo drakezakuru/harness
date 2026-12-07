@@ -13,8 +13,8 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
-from harness.limits import Limits, parse_physical_limits
-from harness.workspace_manifest import ManifestEntry, ManifestError, parse_canonical_bytes
+from sqwidix.limits import Limits, parse_physical_limits
+from sqwidix.workspace_manifest import ManifestEntry, ManifestError, parse_canonical_bytes
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

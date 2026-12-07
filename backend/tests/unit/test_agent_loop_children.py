@@ -11,9 +11,9 @@ HARNESS_SRC = Path(__file__).resolve().parents[3] / "harness" / "src"
 if str(HARNESS_SRC) not in sys.path:
     sys.path.insert(0, str(HARNESS_SRC))
 
-from harness.children import ChildManager, ChildReport  # noqa: E402
-from harness.limits import Limits  # noqa: E402
-from harness.tools import ToolError  # noqa: E402
+from sqwidix.children import ChildManager, ChildReport  # noqa: E402
+from sqwidix.limits import Limits  # noqa: E402
+from sqwidix.tools import ToolError  # noqa: E402
 from swarmdeck.agents.loop import MAX_CHILDREN, _tools_note  # noqa: E402
 
 

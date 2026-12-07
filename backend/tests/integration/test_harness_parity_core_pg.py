@@ -16,8 +16,8 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from harness import cli
-from harness.client_session import (
+from sqwidix import cli
+from sqwidix.client_session import (
     EXIT_AUTH,
     EXIT_CONFLICT,
     EXIT_OK,
@@ -26,7 +26,7 @@ from harness.client_session import (
     EXIT_USAGE,
     open_owner_client,
 )
-from harness.config import load
+from sqwidix.config import load
 from sqlalchemy import func, select
 
 from swarmdeck.core.crypto import CryptoKeyRing
@@ -206,7 +206,7 @@ async def test_unknown_and_foreign_objects_are_usage_errors_and_change_nothing(c
 
 async def test_wrong_password_is_an_auth_failure_and_sends_no_command(cfg, app_client, headers, sessionmaker, monkeypatch):
     task = await new_task(app_client, headers)
-    monkeypatch.setenv("HARNESS_OWNER_PASSWORD", PASSWORD + "-wrong")
+    monkeypatch.setenv("SQWIDIX_OWNER_PASSWORD", PASSWORD + "-wrong")
     code, out, err = await parity(cfg, "task.pause", *p(task_id=task, reason="x"), "--revision", "1")
     assert code == EXIT_AUTH and PASSWORD not in out + err
     assert (await task_row(sessionmaker, task)).state == "queued" and await count(sessionmaker, TaskHold) == 0
