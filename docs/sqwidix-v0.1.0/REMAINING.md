@@ -8,4 +8,4 @@
 - **✓ `V10-P1` — Ограниченная конкурентность субагентов и фиксы `backend/swarmdeck/services/`**
 - **✓ `V10-P2` — `REPO-04` прошёл 7/7, `REPO-06` прошёл с `MiniMax-M4` на `amazon-kokoleka`, архив и чистка выполнены.**
 - **✓ `V10-P3` — Нативные E2E Electron и Tauri прошли на `amazon-kokoleka`.**
-- **⏳ `V10-P4` — Завершить `CAN-01..03` в Sqwidix и Hermes после сброса квоты MiniMax и провести проверки артефактов. Для Gemini решение владельца — приёмка без Gemini. Повторить `nightly.yml`; затем создать и проверить Draft Release. `[model] + [model.mini]` и `REPO-02..06` уже прошли на стенде.**
+- **⏳ `V10-P4` — Завершить `CAN-01..03` в Sqwidix и Hermes и провести проверки артефактов. Для Gemini решение владельца — приёмка без Gemini. `nightly.yml` прошёл на `8f1f069` (08.12.2026, 16:56 UTC); затем создать и проверить Draft Release. `[model] + [model.mini]` и `REPO-02..06` уже прошли на стенде.**

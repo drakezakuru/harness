@@ -6,6 +6,8 @@
 
 На маршруте `https://api.zakapi.tech/v1`, Model ID `opencode/deepseek-v4.1-flash-1017`, preflight генерации ответил HTTP 200. `scripts/run-live-acceptance.sh` на стенде (checkout `ca65e37`, venv v0.1.0) вернул `1 passed, 2 deselected in 35.18s`, `status=0` в 16:52 UTC. `REPO-06` прошёл на обоих фикстурах (`known_bug` и `clean_repo`). Ключ хранится в `/home/ubuntu/.harness/keys/zakapi.key` (`0600`).
 
+Повтор `nightly.yml` на `v0.1.0-work` (`8f1f069`) прошёл в 16:56 UTC: `1 passed, 2 deselected in 16.30s`, `status=0`. [GitHub Actions](https://github.com/drakezakuru/harness/actions/runs/48111932712)
+
 ## MiniMax-M4
 
 На `https://api.minimax.chat/v1` каталог вернул HTTP 200 с ID `MiniMax-M4`, а первый прямой запрос генерации вернул HTTP 200. В последующих прогонах провайдер вернул HTTP 429 с кодом `2056` и сообщением об исчерпании лимита Token Plan. На 13:16 UTC остаток текущего окна `general` составлял 0%, недельный остаток — 28%. API указал сброс окна 8 декабря в 16:00 UTC.
