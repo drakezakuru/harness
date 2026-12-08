@@ -8,4 +8,4 @@ external mode-0600 file that only the profile path points at.
 from __future__ import annotations
 
 LIVE_BASE_URL = "https://api.zakapi.tech/v1"
-LIVE_MODEL = "free/deepseek/deepseek-v4.1-flash-1017:free"
+LIVE_MODEL = "deepseek-bridge/deepseek-v4.1-flash:free"

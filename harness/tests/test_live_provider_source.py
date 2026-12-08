@@ -30,7 +30,7 @@ def _read(path: Path) -> str:
 
 def test_module_exposes_exactly_the_pinned_public_values() -> None:
     assert live_provider.LIVE_BASE_URL == "https://api.zakapi.tech/v1"
-    assert live_provider.LIVE_MODEL == "free/deepseek/deepseek-v4.1-flash-1017:free"
+    assert live_provider.LIVE_MODEL == "deepseek-bridge/deepseek-v4.1-flash:free"
 
 
 def test_module_is_data_only() -> None:
@@ -72,7 +72,7 @@ def test_environment_cannot_override_the_values(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("SQWIDIX_LIVE_MODEL", "attacker/model")
     monkeypatch.setenv("SQWIDIX_LIVE_MODEL_NAME", "attacker/model")
     assert live_provider.LIVE_BASE_URL == "https://api.zakapi.tech/v1"
-    assert live_provider.LIVE_MODEL == "free/deepseek/deepseek-v4.1-flash-1017:free"
+    assert live_provider.LIVE_MODEL == "deepseek-bridge/deepseek-v4.1-flash:free"
 
 
 def test_only_one_definition_across_the_repository() -> None:
@@ -107,13 +107,13 @@ def test_only_one_definition_across_the_repository() -> None:
     assert model_hits == [], model_hits
 
 
-def test_profile_schema_and_defaults_are_unchanged() -> None:
-    """WS2 must not touch ModelConfig, only the live-acceptance plumbing."""
+def test_default_profile_is_local_and_keyless() -> None:
+    """The live endpoint is opt-in and the default profile requires no key."""
     from sqwidix.config import ModelConfig
 
     fields = ModelConfig.__dataclass_fields__
     assert list(fields) == ["base_url", "model", "key_file", "input_usd_per_mtok", "output_usd_per_mtok", "timeout"]
     default = ModelConfig()
     assert default.base_url == "http://127.0.0.1:12040/v1"
-    assert default.model == "deepseek-v4.1-flash-1017"
+    assert default.model == "local"
     assert default.key_file is None

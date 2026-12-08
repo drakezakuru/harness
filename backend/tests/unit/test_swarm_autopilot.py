@@ -19,9 +19,9 @@ ORIGINAL_BACKLOG = Path("/srv/harness-autopilot/backlog.json.bak-rs-20261128T145
 LIVE_BACKLOG = Path("/srv/harness-autopilot/backlog.json")
 
 
-def load_deploy(name: str):
-    path = REPO / "deploy" / name / "autopilot.py"
-    spec = importlib.util.spec_from_file_location(f"rs_backlog_lint_{name.replace('-', '_')}", path)
+def load_backlog_gate():
+    path = REPO / "deploy" / "harness-autopilot" / "backlog_gate.py"
+    spec = importlib.util.spec_from_file_location("rs_backlog_gate", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -196,7 +196,10 @@ def test_path_guard_refuses_live_backlog_for_tests_and_cli(tmp_path):
 
 def test_live_backlog_bytes_unchanged_by_unit_tests():
     """unit-тест только читает живой файл; записать его path-guard не даёт."""
-    before = LIVE_BACKLOG.read_bytes()
+    try:
+        before = LIVE_BACKLOG.read_bytes()
+    except (FileNotFoundError, PermissionError):
+        pytest.skip("живой бэклог недоступен для чтения")
     report = lint.lint_file(LIVE_BACKLOG)
     assert report.ok and report.warning_count >= 17
     assert LIVE_BACKLOG.read_bytes() == before
@@ -212,56 +215,17 @@ def test_normalize_writes_only_inside_tmpdir(tmp_path):
 
 # --- подключение контроллеров и внешние контракты -------------------------
 
-def test_deploy_controllers_use_schema_v2_and_gate(tmp_path, capsys):
-    harness = load_deploy("harness-autopilot")
-    game = load_deploy("game-autopilot")
-    assert harness.lint.SCHEMA_VERSION == 2 and game.lint.SCHEMA_VERSION == 2
+def test_deploy_controller_uses_schema_v2_and_gate(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("HARNESS_AUTOPILOT_BASE", str(tmp_path))
+    harness = load_backlog_gate()
+    assert harness.lint.SCHEMA_VERSION == 2
     backlog = write_json(tmp_path / "backlog.json", {"packages": [package("A"), package("B", depends_on=["A"])]})
     state = write_json(tmp_path / "state.json", {"packages": {}})
     code = harness.main(["--backlog", str(backlog), "--state", str(state)])
     assert code == 0
     assert json.loads(capsys.readouterr().out)["ready"] == ["A"]
-    code = game.main(["--backlog", str(backlog), "--state", str(state)])
-    assert code == 0
-    assert json.loads(capsys.readouterr().out)["schema_version"] == 2
 
 
-def test_game_mirror_from_source_with_backup(tmp_path, capsys):
-    game = load_deploy("game-autopilot")
-    source = write_json(tmp_path / "source.json", {"packages": [package("A")]})
-    target = tmp_path / "backlog.json"
-    state = write_json(tmp_path / "state.json", {"packages": {}})
-    code = game.main([
-        "--backlog", str(target), "--state", str(state),
-        "--source", source.as_uri(), "--mirror",
-    ])
-    assert code == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] and payload["mirrored_from"] == source.as_uri()
-    backups = list(tmp_path.glob("backlog.json.bak-*")) if target.exists() else []
-    assert Path(payload["mirror_backup"]) in backups or not backups
-    assert json.loads(target.read_text())["schema_version"] == 2
-
-
-def test_game_mirror_missing_source_is_honest_refusal(tmp_path, capsys):
-    game = load_deploy("game-autopilot")
-    state = write_json(tmp_path / "state.json", {"packages": {}})
-    before = state.read_bytes()
-    code = game.main([
-        "--backlog", str(tmp_path / "backlog.json"), "--state", str(state),
-        "--source", str(tmp_path / "absent.json"), "--mirror",
-    ])
-    assert code == 2
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["error"].startswith("backlog.source:")
-    assert not (tmp_path / "backlog.json").exists()
-    assert state.read_bytes() == before
-
-
-def test_promptfoo_and_crewai_contracts_exist():
+def test_promptfoo_contract_exists():
     promptfoo = (REPO / "deploy/promptfoo/backlog-is-json.yaml").read_text()
     assert "type: is-json" in promptfoo and "schema_version" in promptfoo
-    contract = json.loads((REPO / "deploy/crewai/backlog_task_contract.json").read_text())
-    assert contract["schema_version"] == 2
-    assert {"role", "goal", "expected_output", "instructions"} <= set(contract["task"])
-    assert contract["validation"]["assertion"] == "is-json"

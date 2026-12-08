@@ -84,7 +84,7 @@ model = "backup"
         assert "test fixture" in json.dumps(body["messages"])
         if calls.count("backup") == 1:
             return response(act("web_fetch", url="https://example.invalid/"))
-        assert "Это действие тебе не разрешено." in body["messages"][-1]["content"]
+        assert "network=denied" in body["messages"][-1]["content"]
         return response(act("finish", summary="Файл готов"))
 
     monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", urlopen)
@@ -236,7 +236,7 @@ model = "backup"
 [jev]
 url = "{base}/jev"
 """, primary_url=f"{base}/primary/v1")
-        cli = [sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(cfg)]
+        cli = [sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra", "--json", "--wait-window", "0", "--config", str(cfg)]
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:

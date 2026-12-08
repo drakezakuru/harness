@@ -719,6 +719,7 @@ def _cmd_run(env: _Env) -> int:
         selected_mode = "never"
     else:
         selected_mode = explicit_mode or (intake_mode if intake_mode in APPROVAL_MODES else "careful")
+    owns_model = env.deps is None
     try:
         if env.deps is None:
             env.deps = _local_deps_for_env(env)
@@ -751,7 +752,7 @@ def _cmd_run(env: _Env) -> int:
         if orig_obs is not None:
             orig_obs(wait_seq, "waiting_model", line)
 
-    if wait_window_s > 0 and isinstance(deps.model, (HttpModel, FallbackModel)):
+    if owns_model and wait_window_s > 0:
         deps = dataclasses.replace(deps, model=_local_model(cfg, wait_window_s=wait_window_s, on_wait=_on_model_wait))
     if deps.confirm is None and not unsafe_auto:
         def confirm(action: str, reason: str) -> bool:

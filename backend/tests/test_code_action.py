@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -45,15 +46,37 @@ def test_execute_code_really_writes_file_and_returns_observation(tmp_path: Path)
     assert result.exit_code == 0 and result.stdout.strip() == "hello"
     assert (tmp_path / "made.txt").read_text(encoding="utf-8") == "done"
     report = result.to_dict()
-    assert report["status"] == "ok" and report["network_disabled"] is True
+    assert report["status"] == "ok" and report["network_disabled"] == report["network_namespace"]
     assert report["limits"]["memory_mb"] == CodeLimits().memory_mb
     assert "stdout" in json.loads(result.observation())
 
 
 def test_execute_code_denies_network(tmp_path: Path):
-    result = execute_code("import socket; socket.socket()", root=tmp_path)
+    result = execute_code("import socket; socket.socket()", root=tmp_path, use_namespace=False)
     assert result.exit_code != 0 and "network disabled" in result.stderr
-    assert result.network_disabled is True
+    assert result.network_disabled is False and result.network_namespace is False
+
+
+def test_unshare_denial_precedes_single_execution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from swarmdeck.runtime import code_action
+
+    probes = []
+
+    def failed_probe(argv, **kwargs):
+        probes.append(argv)
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        return subprocess.CompletedProcess(argv, 1)
+
+    monkeypatch.setattr(code_action.shutil, "which", lambda command, *, path: "/usr/bin/unshare")
+    monkeypatch.setattr(code_action.subprocess, "run", failed_probe)
+    result = execute_code(
+        "with open('history.txt', 'a') as f: f.write('once')", root=tmp_path,
+    )
+
+    assert probes == [["/usr/bin/unshare", "--net", "--", "true"]]
+    assert result.exit_code == 0
+    assert result.network_disabled is False
+    assert (tmp_path / "history.txt").read_text() == "once"
 
 
 def test_execute_code_enforces_timeout(tmp_path: Path):

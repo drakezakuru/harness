@@ -71,7 +71,7 @@ def run_scenario(root: Path) -> dict[str, object]:
     )
     steps.append({
         "name": "network_off", "exit_code": net.exit_code, "denied": "DENIED" in net.stdout,
-        "namespace": net.network_namespace, "limitations": list(net.limitations),
+        "namespace": net.network_namespace, "network_disabled": net.network_disabled, "limitations": list(net.limitations),
     })
 
     slow = execute_code("import time; time.sleep(5)", root=root, limits=CodeLimits(timeout_sec=0.5))
@@ -88,7 +88,7 @@ def run_scenario(root: Path) -> dict[str, object]:
         "symbol_found": bool(hits) and hits[0]["path"] == "target.py",
         "context_bounded": len(context) <= CONTEXT_LIMIT,
         "edit_done": edit.exit_code == 0 and "return x + 2" in target.read_text(encoding="utf-8"),
-        "network_off": "DENIED" in net.stdout,
+        "network_off": "DENIED" in net.stdout and net.network_disabled == net.network_namespace,
         "timeout_enforced": slow.timed_out and slow.exit_code == 124,
         "memory_enforced": heavy.memory_limited,
     }

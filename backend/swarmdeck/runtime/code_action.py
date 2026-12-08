@@ -1,8 +1,8 @@
 """Code-as-action: агент отдаёт один Python-блок, рантайм исполняет его в рабочем каталоге.
 
-Ограничения обязательны: время, память и сеть. Сеть выключается на уровне сетевого
-пространства имён (`unshare -n`), а при недостаточных правах — запретом сокетов в
-самом исполняемом блоке; фактический способ ограничения возвращается в наблюдении.
+Исполнение ограничено по времени и памяти. Сетевое пространство имён используется
+после успешного пробного запуска. Блок Python всегда ограничивает свой модуль socket;
+наблюдение отдельно сообщает о доступности изоляции на уровне ОС.
 Результат — наблюдение для агента (stdout/stderr, код выхода, лимиты, пометки усечения).
 """
 
@@ -107,6 +107,22 @@ def _env() -> dict[str, str]:
     return env
 
 
+def _network_namespace_command() -> list[str]:
+    unshare = shutil.which("unshare", path=os.defpath)
+    if unshare is None:
+        return []
+    prefix = [unshare, "--net", "--"]
+    try:
+        probe = subprocess.run(
+            [*prefix, "true"], cwd="/", env={"PATH": os.defpath, "LC_ALL": "C"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=2, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return prefix if probe.returncode == 0 else []
+
+
 def execute_code(
     code: str,
     *,
@@ -130,15 +146,12 @@ def execute_code(
         source=code,
     )
     interpreter = python or sys.executable
-    argv = [interpreter, "-I", "-B", "-c", wrapper]
-    namespace = False
+    prefix = _network_namespace_command() if use_namespace else []
+    namespace = bool(prefix)
+    argv = [*prefix, interpreter, "-I", "-B", "-c", wrapper]
     limitations: list[str] = []
-    unshare = shutil.which("unshare") if use_namespace else None
-    if unshare is not None:
-        argv = [unshare, "--net", "--", *argv]
-        namespace = True
-    else:
-        limitations.append("network_namespace=unavailable: сеть заперта запретом сокетов в Python")
+    if not namespace:
+        limitations.append("network_namespace=unavailable")
     proc = subprocess.Popen(
         argv, cwd=str(base), env=_env(), stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
@@ -167,7 +180,7 @@ def execute_code(
         stderr=stderr,
         timed_out=timed_out,
         memory_limited="MemoryError" in stderr,
-        network_disabled=True,
+        network_disabled=namespace,
         network_namespace=namespace,
         root=str(base),
         limits=bounds,

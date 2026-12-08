@@ -107,7 +107,7 @@ def _live_model_config(config_path: str) -> ModelConfig:
     try:
         path = Path(config_path).expanduser().resolve(strict=True)
         if path.is_relative_to(checkout):
-            pytest.fail("HARNESS_LIVE_CONFIG must point outside the checkout", pytrace=False)
+            pytest.fail("SQWIDIX_LIVE_CONFIG must point outside the checkout", pytrace=False)
         model = load(path).model  # Ignore all non-model settings, including workspace and fallback routes.
         if not model.key_file:
             pytest.fail("Live eval requires [model].key_file", pytrace=False)
@@ -121,7 +121,7 @@ def _live_model_config(config_path: str) -> ModelConfig:
         # benchmark still fails on any real model error or invalid report.
         return replace(model, key_file=str(key_path), timeout=90.0)
     except (ConfigError, OSError, TypeError, UnicodeError, AttributeError):
-        pytest.fail("Invalid HARNESS_LIVE_CONFIG or key_file", pytrace=False)
+        pytest.fail("Invalid SQWIDIX_LIVE_CONFIG or key_file", pytrace=False)
 
 
 @pytest.mark.live_eval
