@@ -28,4 +28,6 @@ Gemini CLI `0.72.1` завершил проверочный headless-запро�
 
 Исходный маршрут корпуса `free/deepseek-v4.1-flash:free` вернул HTTP 404. Новый ID присутствовал в `/models`. Он и два других маршрута каталога вернули HTTP 429 на `/chat/completions`.
 
+С другим предоставленным ключом `GET /models` вернул HTTP 200. Все три ID из каталога (`deepseek-bridge/deepseek-v4.1-flash:free`, `deepseek-bridge/deepseek-v4.1-flash`, `sbase/deepseek-flash`) вернули HTTP 429 с ошибкой квоты и `Retry-After: 5` на `POST /chat/completions`. Повторный `REPO-06` с паузами 5 и 15 секунд трижды завершился `model_error` на тесте `known_bug`.
+
 Сырые логи и артефакты прогонов находятся в закрытом каталоге `~/sqwidix-v010` на `amazon-kokoleka`.

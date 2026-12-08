@@ -8,4 +8,30 @@
 | `V10-P1` | `BoundedSemaphore` в `ChildManager._run_batch` + тест потолка/отмены; `model_orchestrator.py` очищен от неиспользуемого движка без поломки `loop.py`; фиксы `harness_runtime.py`, `harness_control.py`, `harness_autopilot_status.py` | Реализовано, точечные проверки прошли | 6 тестов сложности, конкурентности, отмены и барьера записи; 2 теста снимка автопилота. Четыре локальных guards прошли. |
 | `V10-P2` | `code_action.py` pre-probe `unshare --net -- true` + честный `network_disabled=False` (`REPO-04` `7/7`); `live_provider.py` + `test_roles_eval_benchmark.py` (`REPO-06` PASS); архивирован `checks/real_scenario.py`; удалены `controller/autopilot.py` и устаревшие `.patch`/Kokoleka-артефакты в `deploy/` | Частично подтверждено | `amazon-kokoleka`: `REPO-04` PASS (5 шагов, 7/7 проверок). `REPO-06` завершился `model_error`: актуальный бесплатный ID есть в `/models`, но пин и два других маршрута вернули HTTP 429 на `/chat/completions`. |
 | `V10-P3` | `ModelConnectionForm.tsx` (пресеты, спойлер, `fallbackModelKeyId`, проверка `Model ID` в `model.test`), `StatusCard.tsx` (`.cy-*` CSS `44px`, RU-локализация, ARIA), `e2e-tauri` (`401/503/429`) + `provider.fallback` + `child.started`/`finished` в обоих E2E; разбиение `cli.py` и `chat_repl.py`, убран `zaebal_*` в `hooks.py`, обновлены `surfaces.py` и `skills_marketplace.py` | Реализовано и подтверждено | `amazon-kokoleka` подтвердил 27 Rust-тестов, 3 Electron E2E и реальный Tauri E2E. Оба клиента подтвердили смену маршрута и жизненный цикл субагента. Tauri вне Linux возвращает `unlock_unavailable`, Linux использует нативный диалог. |
-| `V10-P4` | Бенчмарки (`CAN-01..03`, `REPO-02..06`, `Hermes`, `Gemini`) → `BENCHMARK-RESULTS.md`; bump `0.1.0`; матрица на `amazon-kokoleka`; 4 guards; зелёные CI + `release-desktop.yml` | Live-блок открыт | Версия `0.1.0` в шести файлах. На стенде прошли 745 backend-тестов, 58 `server_deps`, 5 тестов установки wheel без пропусков и PostgreSQL `upgrade head → downgrade 0103 → upgrade head`. `REPO-02..04` прошли. [Результаты бенчмарков](BENCHMARK-RESULTS.md) |
+| `V10-P4` | Бенчмарки (`CAN-01..03`, `REPO-02..06`, `Hermes`, `Gemini`) → `BENCHMARK-RESULTS.md`; версия `0.1.0`; матрица на `amazon-kokoleka`; четыре guard; три зелёных workflow; проверенный Draft Release | Live-приёмка открыта | Версия `0.1.0` в шести файлах. Четыре локальных guard и `REPO-02..04` прошли. [Результаты бенчмарков](BENCHMARK-RESULTS.md) |
+
+## Матрица на `amazon-kokoleka`
+
+| Проверка | Результат |
+|---|---|
+| Ядро без `server_deps` и `live_eval` | 2420 тестов прошли, 59 исключены по маркерам |
+| Self-install и Rust supervisor | 36 тестов прошли, 0 пропусков |
+| Установка wheel | 5 тестов прошли, 0 пропусков |
+| Harness `server_deps` и тесты бэкенда | 58 и 745 тестов прошли |
+| PostgreSQL | Alembic `upgrade head → downgrade 0103 → upgrade head` прошёл |
+| Desktop renderer | Typecheck и сборка прошли, 412 Vitest и 71 Chromium E2E прошли |
+| Нативный Desktop | 27 Rust-тестов, 3 Electron E2E и Tauri E2E прошли |
+
+На `2b2cdfc` повторно прошли 2420 тестов ядра и 36 тестов self-install. Electron и Tauri прошли нативные E2E с Python sidecar из `2b2cdfc`.
+
+## GitHub Actions
+
+В `acceptance.yml` прошли все пять задач, включая нативные Electron/Tauri E2E. [Запуск acceptance на `2b2cdfc`](https://github.com/drakezakuru/harness/actions/runs/48062543416)
+
+В `nightly.yml` сценарий HTTP 502 прошёл, live-eval завершился с `model_error`. [Запуск nightly на `3818df8`](https://github.com/drakezakuru/harness/actions/runs/48060901307)
+
+На `2b2cdfc` локально прошли 58 точечных тестов MCP, хуков, разрешений и ожидания модели. `nightly.yml` снова подтвердил HTTP 502, live-eval завершился с `model_error`. [Запуск nightly на `2b2cdfc`](https://github.com/drakezakuru/harness/actions/runs/48062543565)
+
+В `release-desktop.yml` пакеты ветки на `2b2cdfc` прошли сборку и проверку на x64 и arm64. `sha256sum --check` вернул 14/14 `OK`, `cosign verify-blob` вернул `Verified OK` для `refs/heads/v0.1.0-work`. [Журнал подписи](https://github.com/drakezakuru/harness/actions/runs/48062544107/job/147470558192)
+
+Тег и Draft Release `v0.1.0` ожидают успешной live-приёмки.
