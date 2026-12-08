@@ -7,5 +7,5 @@ external mode-0600 file that only the profile path points at.
 
 from __future__ import annotations
 
-LIVE_BASE_URL = "https://api.minimax.chat/v1"
-LIVE_MODEL = "MiniMax-M4"
+LIVE_BASE_URL = "https://api.zakapi.tech/v1"
+LIVE_MODEL = "opencode/deepseek-v4.1-flash-1017"
