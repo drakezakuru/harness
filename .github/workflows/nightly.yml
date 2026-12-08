@@ -35,14 +35,14 @@ jobs:
         run: python3 -m pip install -e './harness[dev]'
       - name: Verify the pinned provider without logging credentials
         env:
-          SQWIDIX_LIVE_PROVIDER_KEY: ${{ secrets.SQWIDIX_LIVE_PROVIDER_KEY }}
+          SQWIDIX_LIVE_PROVIDER_KEY: ${{ secrets.SQWIDIX_MINIMAX_LIVE_KEY }}
         run: |
           set -euo pipefail
           umask 077
           profile_dir=$(mktemp -d "$RUNNER_TEMP/sqwidix-live.XXXXXX")
           trap 'rm -f "$profile_dir/profile.toml" "$profile_dir/provider.key"; rmdir "$profile_dir"' EXIT
           test -n "$SQWIDIX_LIVE_PROVIDER_KEY"
-          printf '%s=%s\n' HARNESS_API_KEY "$SQWIDIX_LIVE_PROVIDER_KEY" > "$profile_dir/provider.key"
+          printf '%s=%s\n' SQWIDIX_API_KEY "$SQWIDIX_LIVE_PROVIDER_KEY" > "$profile_dir/provider.key"
           unset SQWIDIX_LIVE_PROVIDER_KEY
           read -r base_url model <<<"$(python3 -c 'from sqwidix.live_provider import LIVE_BASE_URL, LIVE_MODEL; print(LIVE_BASE_URL, LIVE_MODEL)')"
           printf '[model]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\n' "$base_url" "$model" "$profile_dir/provider.key" > "$profile_dir/profile.toml"

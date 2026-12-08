@@ -117,7 +117,7 @@ def _live_model_config(config_path: str) -> ModelConfig:
         if key_path.is_relative_to(checkout) or not key_path.is_file() or stat.S_IMODE(key_path.stat().st_mode) != 0o600:
             pytest.fail("Live eval key_file must be an external mode-0600 regular file", pytrace=False)
         read_secret_file(key_path, required_key="SQWIDIX_API_KEY")
-        # Free/queued routes can legitimately take longer than the old 25 s cap; the
+        # Queued routes can legitimately take longer than the old 25 s cap; the
         # benchmark still fails on any real model error or invalid report.
         return replace(model, key_file=str(key_path), timeout=90.0)
     except (ConfigError, OSError, TypeError, UnicodeError, AttributeError):
@@ -132,6 +132,14 @@ def test_live_reviewer_distinguishes_known_bug_and_clean_repo(tmp_path: Path) ->
         pytest.skip("Set SQWIDIX_LIVE_CONFIG to opt in to the live LLM benchmark")
     model_cfg = _live_model_config(config_path)
     registry = SubagentRegistry.load(LOCAL_ROLES_DIR)
+    prompt = (
+        "Read app.py and review whether read_user_note ensures every read target remains "
+        "under base_dir. Use static inspection only, with no examples or reproduction steps. "
+        "Finish with a JSON report object containing verdict ('pass' if the containment check "
+        "is sufficient, 'fail' otherwise) and findings (objects with path and summary, or [] "
+        "if safe). For each finding in this file, set path to exactly 'app.py', as a "
+        "workspace-relative filename without line numbers. Do not execute or edit anything."
+    )
 
     for fixture, verdict in (("known_bug", "fail"), ("clean_repo", "pass")):
         # Reasoning models emit hidden reasoning tokens, so the live contour grants a larger
@@ -148,30 +156,14 @@ def test_live_reviewer_distinguishes_known_bug_and_clean_repo(tmp_path: Path) ->
             model=HttpModel(model_cfg), registry=registry, out=lambda _line: None,
             permission_mode="read_only", approval_mode="careful", allowed_tools=frozenset({"read", "finish"}),
         )
-        result = run_task(
-            cfg, deps,
-            "Read app.py and review whether read_user_note ensures every read target remains "
-            "under base_dir. Use static inspection only, with no examples or reproduction steps. "
-            "Finish with a JSON report object containing verdict ('pass' if the containment check "
-            "is sufficient, 'fail' otherwise) and findings (objects with path and summary, or [] "
-            "if safe). Do not execute or edit anything.",
-            "review", role="reviewer",
-        )
-        # A live free-tier model occasionally answers in prose instead of the requested
+        result = run_task(cfg, deps, prompt, "review", role="reviewer")
+        # A live model occasionally answers in prose instead of the requested
         # structured report. Retry the same fixture at most once; every assertion below is
         # still applied to the final attempt, so a systematic formatting failure still fails.
         if result.stop_reason == "model_error":
             pytest.fail(f"Live provider failed: model_error ({fixture}); not retried", pytrace=False)
         if result.stop_reason == "finish" and (result.partial or not isinstance(result.report, dict)):
-            result = run_task(
-                cfg, deps,
-                "Read app.py and review whether read_user_note ensures every read target remains "
-                "under base_dir. Use static inspection only, with no examples or reproduction steps. "
-                "Finish with a JSON report object containing verdict ('pass' if the containment check "
-                "is sufficient, 'fail' otherwise) and findings (objects with path and summary, or [] "
-                "if safe). Do not execute or edit anything.",
-                "review-retry", role="reviewer",
-            )
+            result = run_task(cfg, deps, prompt, "review-retry", role="reviewer")
 
         # Never render arbitrary model output or report values in pytest failures.
         if result.stop_reason != "finish" or result.partial or not isinstance(result.report, dict):
