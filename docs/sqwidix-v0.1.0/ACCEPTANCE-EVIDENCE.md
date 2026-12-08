@@ -6,9 +6,9 @@
 |---|---|---|---|
 | `V10-P0` | `grep`/`search_text` в `actions.py`/`tools.py` (guard секретов + `redact_text` + `untrusted`); построчный `read` с отдельным ключом `ReadTracker`; нормализация плоского `finish` только для `finish`; `SQWIDIX_API_KEY=` в `config.py` + `model.py:81` + `test_roles_eval_benchmark.py:119` + Desktop; `skills_progressive.py` `LOGGER`; `mcp_call` `arguments`; `sqwidix init`/`run` first-run + удаление `/compact`, `local`, `--task` | Реализовано, точечные проверки прошли | 77 тестов инструментов, CLI, прав и MCP, ещё 8 тестов поиска, протокола и первого запуска. Четыре локальных guards прошли. Полная матрица указана в P4. |
 | `V10-P1` | `BoundedSemaphore` в `ChildManager._run_batch` + тест потолка/отмены; `model_orchestrator.py` очищен от неиспользуемого движка без поломки `loop.py`; фиксы `harness_runtime.py`, `harness_control.py`, `harness_autopilot_status.py` | Реализовано, точечные проверки прошли | 6 тестов сложности, конкурентности, отмены и барьера записи; 2 теста снимка автопилота. Четыре локальных guards прошли. |
-| `V10-P2` | `code_action.py` pre-probe `unshare --net -- true` + честный `network_disabled=False` (`REPO-04` `7/7`); `live_provider.py` + `test_roles_eval_benchmark.py` (`REPO-06` PASS); архивирован `checks/real_scenario.py`; удалены `controller/autopilot.py` и устаревшие `.patch`/Kokoleka-артефакты в `deploy/` | Частично подтверждено | `amazon-kokoleka`: `REPO-04` PASS (5 шагов, 7/7 проверок). `REPO-06` завершился `model_error`: актуальный бесплатный ID есть в `/models`, но пин и два других маршрута вернули HTTP 429 на `/chat/completions`. |
+| `V10-P2` | `code_action.py` pre-probe `unshare --net -- true` + честный `network_disabled=False` (`REPO-04` `7/7`); `live_provider.py` + `test_roles_eval_benchmark.py` (`REPO-06` PASS); архивирован `checks/real_scenario.py`; удалены `controller/autopilot.py` и устаревшие `.patch`/Kokoleka-артефакты в `deploy/` | Реализовано и подтверждено | На `amazon-kokoleka` `REPO-04` прошёл 7/7 проверок. `REPO-06` с `MiniMax-M4` прошёл за 27,78 с. |
 | `V10-P3` | `ModelConnectionForm.tsx` (пресеты, спойлер, `fallbackModelKeyId`, проверка `Model ID` в `model.test`), `StatusCard.tsx` (`.cy-*` CSS `44px`, RU-локализация, ARIA), `e2e-tauri` (`401/503/429`) + `provider.fallback` + `child.started`/`finished` в обоих E2E; разбиение `cli.py` и `chat_repl.py`, убран `zaebal_*` в `hooks.py`, обновлены `surfaces.py` и `skills_marketplace.py` | Реализовано и подтверждено | `amazon-kokoleka` подтвердил 27 Rust-тестов, 3 Electron E2E и реальный Tauri E2E. Оба клиента подтвердили смену маршрута и жизненный цикл субагента. Tauri вне Linux возвращает `unlock_unavailable`, Linux использует нативный диалог. |
-| `V10-P4` | Бенчмарки (`CAN-01..03`, `REPO-02..06`, `Hermes`, `Gemini`) → `BENCHMARK-RESULTS.md`; версия `0.1.0`; матрица на `amazon-kokoleka`; четыре guard; три зелёных workflow; проверенный Draft Release | Live-приёмка открыта | Версия `0.1.0` в шести файлах. Четыре локальных guard и `REPO-02..04` прошли. [Результаты бенчмарков](BENCHMARK-RESULTS.md) |
+| `V10-P4` | Бенчмарки (`CAN-01..03`, `REPO-02..06`, `Hermes`, `Gemini`) → `BENCHMARK-RESULTS.md`; версия `0.1.0`; матрица на `amazon-kokoleka`; четыре guard; три зелёных workflow; проверенный Draft Release | Live-приёмка открыта | Версия `0.1.0` в шести файлах. Четыре локальных guard, `REPO-02..06` и `[model] + [model.mini]` прошли. Каноническая матрица и зелёный nightly ожидаются. [Результаты бенчмарков](BENCHMARK-RESULTS.md) |
 
 ## Матрица на `amazon-kokoleka`
 
@@ -28,9 +28,13 @@
 
 В `acceptance.yml` прошли все пять задач, включая нативные Electron/Tauri E2E. [Запуск acceptance на `2b2cdfc`](https://github.com/drakezakuru/harness/actions/runs/48062543416)
 
+Переход на MiniMax выявил два теста со старым пином в `test_live_provider_source.py`. Пин в тестах обновлён. Локальная точечная проверка источника пина и role eval дала 11 успешных тестов. [Первый запуск acceptance на `988ac12`](https://github.com/drakezakuru/harness/actions/runs/48067481101)
+
 В `nightly.yml` сценарий HTTP 502 прошёл, live-eval завершился с `model_error`. [Запуск nightly на `3818df8`](https://github.com/drakezakuru/harness/actions/runs/48060901307)
 
 На `2b2cdfc` локально прошли 58 точечных тестов MCP, хуков, разрешений и ожидания модели. `nightly.yml` снова подтвердил HTTP 502, live-eval завершился с `model_error`. [Запуск nightly на `2b2cdfc`](https://github.com/drakezakuru/harness/actions/runs/48062543565)
+
+В `nightly.yml` на `988ac12` прошёл сценарий HTTP 502. Live-eval на `MiniMax-M4` завершился `model_error`; в это окно прямые запросы MiniMax вернули HTTP 429 с кодом `2056` и исчерпанным Token Plan. [Запуск nightly на `988ac12`](https://github.com/drakezakuru/harness/actions/runs/48067481336)
 
 В `release-desktop.yml` пакеты ветки на `2b2cdfc` прошли сборку и проверку на x64 и arm64. `sha256sum --check` вернул 14/14 `OK`, `cosign verify-blob` вернул `Verified OK` для `refs/heads/v0.1.0-work`. [Журнал подписи](https://github.com/drakezakuru/harness/actions/runs/48062544107/job/147470558192)
 

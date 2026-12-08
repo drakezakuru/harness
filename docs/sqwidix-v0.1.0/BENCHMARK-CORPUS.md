@@ -19,7 +19,7 @@
 | `REPO-02-real-patch` | `checks/real_scenario_patch.py` | Сохранить `SCENARIO PASS` (`8/8`) на `tempfile` |
 | `REPO-03-self-dev` | `checks/self_dev_scenario.py` | Сохранить `SCENARIO PASS` (`12/12`) |
 | `REPO-04-code-action` | `backend/scripts/code_action_scenario.py` | Довести до `SCENARIO PASS` (`7/7`) за счёт безопасного `unshare` pre-probe fallback в `code_action.py` |
-| `REPO-05-promptfoo-backlog` | `deploy/promptfoo/backlog-is-json.yaml` | Живой прогон против `free/deepseek-v4.1-flash:free` с валидацией по схеме v2 |
+| `REPO-05-promptfoo-backlog` | `deploy/promptfoo/backlog-is-json.yaml` | Живой прогон на маршруте из `live_provider.py` с валидацией текста ответа по схеме v2 |
 | `REPO-06-roles-eval-live` | `harness/tests/test_roles_eval_benchmark.py -m live_eval` | Обновить `LIVE_MODEL` и подтвердить `PASS` на `amazon-kokoleka` |
 
 *(Устаревший `REPO-01` `checks/real_scenario.py` с удалённым `hermesrooms` архивируется в `V10-P0`/`V10-P2`.)*
@@ -30,3 +30,5 @@
 2. `Sqwidix [model] + [model.mini]` (`spawn` + `BoundedSemaphore`)
 3. `Hermes CLI` (`hermes chat -q ... -Q --yolo`)
 4. `Gemini CLI` (при рабочем ключе/аккаунте)
+
+В живом прогоне Promptfoo используется OpenAI-совместимый маршрут из `live_provider.py` вместо `echo`. Для моделей с отдельным полем рассуждения параметр `showThinking: false` оставляет в проверке только текст ответа.
