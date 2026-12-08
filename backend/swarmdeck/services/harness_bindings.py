@@ -31,6 +31,10 @@ class BindingError(ValueError):
     """Fail closed; no identifiers, secrets or paths in errors."""
 
 
+class InvalidContextBinding(BindingError):
+    """The submitted owner, authority or context contradicts admission."""
+
+
 class Binding(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     owner_id: ID
@@ -82,7 +86,7 @@ async def _locked(session: AsyncSession, b: Binding, *, owner_id: str, server_id
     control = await _lock_control(session)
     root, rows = await _lock_task_tree(session, _uuid(b.task_id))
     if str(root.created_by) != owner_id:
-        raise BindingError("owner mismatch")
+        raise InvalidContextBinding("owner mismatch")
     task = rows[_uuid(b.task_id)]
     run = await session.scalar(select(AgentRun).where(AgentRun.run_id == _uuid(b.run_id))
                                .execution_options(populate_existing=True).with_for_update())
@@ -94,10 +98,10 @@ async def _locked(session: AsyncSession, b: Binding, *, owner_id: str, server_id
     chat = await session.scalar(select(ChatSession).where(ChatSession.id == _uuid(b.chat_session_id))
                                 .with_for_update(read=True))
     if chat is None or str(chat.created_by) != owner_id:
-        raise BindingError("chat owner mismatch")
+        raise InvalidContextBinding("chat owner mismatch")
     if b.workspace_ref != b.task_id:
         # Existing loop/sandbox bootstrap assigns task.id as workspace_ref.
-        raise BindingError("unsupported workspace authority")
+        raise InvalidContextBinding("unsupported workspace authority")
     _admitted_context(task, b)
     return control, task, run
 
@@ -113,10 +117,10 @@ def _admitted_context(task, b: Binding) -> bool:
         return False
     context = params["harness_v1"]
     if not isinstance(context, dict) or context.get("execution") != "harness":
-        raise BindingError("harness context missing")
+        raise InvalidContextBinding("harness context missing")
     if (context.get("server_id"), context.get("chat_session_id"), context.get("workspace_revision")) != (
             b.server_id, b.chat_session_id, b.workspace_revision):
-        raise BindingError("binding does not match admitted context")
+        raise InvalidContextBinding("binding does not match admitted context")
     return True
 
 

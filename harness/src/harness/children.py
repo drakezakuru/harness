@@ -14,6 +14,7 @@ from harness.subagent_registry import BUILTIN_CORE_TOOLS, RoleNotFoundError, Sub
 
 ALWAYS = frozenset({"jev_ask", "finish"})
 ROLES = BUILTIN_CORE_TOOLS
+MAX_PARALLEL_CHILDREN = 4
 
 
 def child_rights(role: str, parent_allowed: frozenset[str], *, registry: SubagentRegistry | None = None) -> frozenset[str]:
@@ -211,6 +212,7 @@ class ChildManager:
         if not cycle_reserved and self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
             raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
         results: dict[str, ChildReport] = {}
+        slots = threading.BoundedSemaphore(MAX_PARALLEL_CHILDREN)
 
         def work(child_id: str, role: str, goal: str) -> None:
             try:
@@ -234,34 +236,49 @@ class ChildManager:
                 thread.join()
             started.clear()
 
+        def run_in_slot(child_id: str, role: str, goal: str) -> None:
+            try:
+                if not self._is_stopped(child_id):
+                    work(child_id, role, goal)
+            finally:
+                slots.release()
+
         try:
-            for idx, item in enumerate(batch):
-                if self._is_stopped(item[0]):
-                    for rem_id, rem_role, _ in batch[idx:]:
-                        results[rem_id] = ChildReport(rem_id, rem_role, "остановлено до запуска", True, "stopped")
+            for item in batch:
+                child_id, _, _ = item
+                if self._is_stopped():
                     break
-                is_writer = "write" in child_rights(item[1], self._rights, registry=self._registry)
-                if is_writer and not worktrees_by_id.get(item[0]):
-                    # A writer's whole read/modify/write sequence owns the shared workspace unless isolated in a worktree.
-                    join_readers()
-                    if self._is_stopped(item[0]):
-                        for rem_id, rem_role, _ in batch[idx:]:
-                            results[rem_id] = ChildReport(rem_id, rem_role, "остановлено до запуска", True, "stopped")
-                        break
-                    work(*item)
+                if self._is_stopped(child_id):
                     continue
-                thread = threading.Thread(target=work, args=item, daemon=True)
-                thread.start()
-                started.append(thread)
+                is_writer = "write" in child_rights(item[1], self._rights, registry=self._registry)
+                if is_writer and not worktrees_by_id.get(child_id):
+                    # The full read/modify/write sequence owns the shared workspace.
+                    join_readers()
+                    if not self._is_stopped(child_id):
+                        work(*item)
+                    continue
+                while not self._is_stopped(child_id):
+                    if not slots.acquire(timeout=0.05):
+                        continue
+                    try:
+                        thread = threading.Thread(target=run_in_slot, args=item, daemon=True)
+                        thread.start()
+                    except BaseException:
+                        slots.release()
+                        raise
+                    started.append(thread)
+                    break
         finally:
             join_readers()
             if self._budget is not None:
                 self._budget.settle_cycle()
+        for child_id, role, _ in batch:
+            results.setdefault(child_id, ChildReport(child_id, role, "остановлено до запуска", True, "stopped"))
         with self._lock:
             self._results.update(results)
         lines = []
-        for child_id, role, _ in batch:
-            r = results.get(child_id) or ChildReport(child_id, role, "остановлено", True, "stopped")
+        for child_id, _, _ in batch:
+            r = results[child_id]
             lines.append(f"{r.child_id} ({r.role}){' [partial]' if r.partial else ''}: {r.summary}")
         return "\n".join(lines)
 

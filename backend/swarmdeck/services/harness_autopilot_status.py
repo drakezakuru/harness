@@ -1,12 +1,9 @@
-"""Состояние автопилота харнесса для панели.
-
-Сам автопилот живёт в закрытом каталоге root; бэкенд читает только снимок, который пишет
-`deploy/harness-autopilot-status` по таймеру. Модуль ничего не пишет.
-"""
+"""Чтение снимка состояния автопилота харнесса для панели."""
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -17,27 +14,43 @@ STALE_AFTER_SECONDS = 300
 MAX_BYTES = 2 * 1024 * 1024
 
 
-def _read(path: Path) -> dict[str, Any] | None:
-    try:
-        if path.stat().st_size > MAX_BYTES:
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+def _read(path: Path) -> dict[str, Any]:
+    with path.open("rb") as source:
+        raw = source.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("snapshot too large")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("snapshot must be an object")
+    return data
+
+
+def _seconds_between(left: object, right: object) -> int | None:
+    if not isinstance(left, (int, float)) or not isinstance(right, (int, float)):
         return None
-    return data if isinstance(data, dict) else None
+    if isinstance(left, bool) or isinstance(right, bool):
+        return None
+    try:
+        delta = left - right
+        return int(delta) if math.isfinite(delta) else None
+    except OverflowError:
+        return None
 
 
 def collect(path: Path | None = None, now: float | None = None) -> dict[str, Any]:
     target = path or STATUS_FILE
     current = time.time() if now is None else now
-    data = _read(target)
-    if data is None:
-        return {"available": False, "error": "снимок автопилота харнесса не найден или повреждён"}
-    generated = data.get("generated_at")
-    age = int(current - generated) if isinstance(generated, (int, float)) else None
-    deadline = data.get("deadline")
+    try:
+        data = _read(target)
+    except FileNotFoundError:
+        return {"available": False, "error": "снимок автопилота харнесса не найден"}
+    except OSError:
+        return {"available": False, "error": "снимок автопилота харнесса недоступен"}
+    except ValueError:
+        return {"available": False, "error": "снимок автопилота харнесса повреждён"}
+    age = _seconds_between(current, data.get("generated_at"))
     data["available"] = True
-    data["snapshot_age_s"] = age
+    data["snapshot_age_s"] = max(0, age) if age is not None else None
     data["stale"] = age is None or age > STALE_AFTER_SECONDS
-    data["seconds_to_deadline"] = int(deadline - current) if isinstance(deadline, (int, float)) else None
+    data["seconds_to_deadline"] = _seconds_between(data.get("deadline"), current)
     return data

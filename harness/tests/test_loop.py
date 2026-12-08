@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
 
 from conftest import FakeBridge, FakeModel, RecordingNotifier, act, jev_events, make_config, make_deps
 from sqwidix.actions import ACTIONS, ProtocolError, validate
-from sqwidix.children import ROLES, ChildManager, ChildReport
+from sqwidix.children import MAX_PARALLEL_CHILDREN, ROLES, ChildManager, ChildReport
 from sqwidix.config import ConfigError, parse
 from sqwidix.limits import Limits
 from sqwidix.loop import parse_action, run_task
+from sqwidix.stop import CancelToken
 
 
 def sdir(cfg, sid="s1") -> Path:
@@ -186,3 +188,53 @@ def test_flat_action_compatibility_applies_only_to_finish() -> None:
         parse_action('{"action":"read","path":"notes.txt"}')
     with pytest.raises(ProtocolError, match="лишние поля"):
         parse_action('{"action":"finish","summary":"flat","params":{"summary":"nested"}}')
+
+
+@pytest.mark.parametrize("cancel_waiters", [False, True])
+def test_child_reader_slots_are_bounded_and_released(cancel_waiters):
+    cancel = CancelToken()
+    lock = threading.Lock()
+    filled, release, extra_started = (threading.Event() for _ in range(3))
+    started = []
+    running = peak = 0
+
+    def run(child_id, role, goal, depth, rights, *, limits):
+        nonlocal running, peak
+        with lock:
+            started.append(goal)
+            running += 1
+            peak = max(peak, running)
+            if running == MAX_PARALLEL_CHILDREN:
+                filled.set()
+            if goal == "extra":
+                extra_started.set()
+        try:
+            assert release.wait(5)
+            if goal == "raise":
+                raise RuntimeError
+            return ChildReport(child_id, role, goal, False, "finish")
+        finally:
+            with lock:
+                running -= 1
+
+    manager = ChildManager(run, Limits(), depth=0, parent_rights=ROLES["lead"], cancel=cancel)
+    for goal in ["raise", *(str(i) for i in range(MAX_PARALLEL_CHILDREN - 1)), "extra"]:
+        manager.spawn("researcher", goal)
+
+    thread = threading.Thread(target=manager.wait_children, daemon=True)
+    thread.start()
+    try:
+        assert filled.wait(5)
+        assert not extra_started.wait(0.1)
+        if cancel_waiters:
+            cancel.request()
+    finally:
+        release.set()
+        thread.join(5)
+
+    assert not thread.is_alive()
+    assert peak == MAX_PARALLEL_CHILDREN
+    assert manager.child_status("root.1")["stop_reason"] == "crash"
+    assert manager.child_status(f"root.{MAX_PARALLEL_CHILDREN + 1}")["stop_reason"] == (
+        "stopped" if cancel_waiters else "finish"
+    )

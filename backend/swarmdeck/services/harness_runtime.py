@@ -174,7 +174,11 @@ async def prepare(session: AsyncSession, run_id: uuid.UUID, *, adapter_digest: s
     except ManifestError:
         raise InvalidLaunch("stored manifest invalid") from None
     input_digest = revision.manifest_sha256
-    bundle = await prompts.get_bundle(session, uuid.UUID(str((run.prompt_bundle or {})["prompt_bundle_id"])))
+    try:
+        bundle_id = uuid.UUID(str((run.prompt_bundle or {})["prompt_bundle_id"]))
+    except (KeyError, TypeError, ValueError):
+        raise InvalidLaunch("invalid prompt bundle id") from None
+    bundle = await prompts.get_bundle(session, bundle_id)
     expected = HarnessBootstrapContext(
         owner_id=str(task.created_by), server_id=str(node_id), chat_session_id=context["chat_session_id"],
         workspace_revision=context["workspace_revision"], input_digest="sha256:" + input_digest, run_id=str(run.run_id),
@@ -211,12 +215,10 @@ async def begin(session: AsyncSession, prepared: Prepared, run_token: str) -> tu
                                     never_entered_ok=True)
         return await harness_bindings.begin_execution(
             session, prepared.binding, owner_id=owner, server_id=server, run_token=run_token)
+    except harness_bindings.InvalidContextBinding as exc:
+        raise InvalidLaunch(str(exc)) from None
     except harness_bindings.BindingError as exc:
-        text = str(exc)
-        if text in ("binding does not match admitted context", "harness context missing", "unsupported workspace authority",
-                    "owner mismatch", "chat owner mismatch"):
-            raise InvalidLaunch(text) from None
-        raise NotStarted(text) from None
+        raise NotStarted(str(exc)) from None
     except SwarmError as exc:  # устаревший токен/эпохи/пауза: эффекта не было
         raise NotStarted(exc.code.value) from None
 

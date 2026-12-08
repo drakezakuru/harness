@@ -20,3 +20,18 @@ def test_collect_marks_fresh_stale_and_missing(tmp_path: Path) -> None:
     assert harness_autopilot_status.collect(path)["available"] is False
     path.write_text("{broken", encoding="utf-8")
     assert harness_autopilot_status.collect(path)["available"] is False
+
+
+def test_collect_distinguishes_corruption_and_clamps_clock_skew(tmp_path: Path) -> None:
+    path = tmp_path / "status.json"
+    missing = harness_autopilot_status.collect(path)
+    path.write_text("{broken", encoding="utf-8")
+    corrupt = harness_autopilot_status.collect(path)
+    assert not missing["available"] and not corrupt["available"]
+    assert missing["error"] != corrupt["error"]
+
+    path.write_text('{"generated_at": 1100.0, "deadline": 990.0}', encoding="utf-8")
+    skewed = harness_autopilot_status.collect(path, now=1000.0)
+    assert skewed["snapshot_age_s"] == 0
+    assert not skewed["stale"]
+    assert skewed["seconds_to_deadline"] == -10

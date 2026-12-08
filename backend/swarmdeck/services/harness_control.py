@@ -9,7 +9,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +27,7 @@ from swarmdeck.services import harness_bindings, harness_context, tasks
 from swarmdeck.services.common import database_errors
 from swarmdeck.wire.errors import ErrorCode, SwarmError
 
+LOGGER = logging.getLogger(__name__)
 MAX_ACK = 100
 _ENDED = ("finished", "failed", "cancelled", "lost")
 # Физическое состояние, после которого поток событий может закончиться (больше ничего не исполняется).
@@ -63,6 +67,8 @@ async def deliver(session: AsyncSession, *, task_id: uuid.UUID, run_id: uuid.UUI
                                   .order_by(TaskOverride.created_at, TaskOverride.id))).all()
     if rows:
         run = await session.get(AgentRun, run_id)
+        if run is None:
+            raise SwarmError(ErrorCode.stale_run)
         await session.execute(pg_insert(HarnessOverrideEvidence).values([
             dict(override_id=r.id, phase="delivered", task_id=task_id, run_id=run_id, attempt_no=run.attempt_no,
                  run_epoch=run.run_epoch) for r in rows]).on_conflict_do_nothing())
@@ -80,6 +86,8 @@ async def acknowledge_applied(session: AsyncSession, *, task_id: uuid.UUID, run_
         raise SwarmError(ErrorCode.validation_error)
     await _authorize(session, task_id, run_id, run_token)
     run = await session.get(AgentRun, run_id)
+    if run is None:
+        raise SwarmError(ErrorCode.stale_run)
     delivered = set((await session.scalars(select(HarnessOverrideEvidence.override_id).where(
         HarnessOverrideEvidence.override_id.in_(ids), HarnessOverrideEvidence.task_id == task_id,
         HarnessOverrideEvidence.phase == "delivered", HarnessOverrideEvidence.run_id == run_id))).all())
@@ -144,14 +152,20 @@ class _Bridge:
         self._sm, self._loop, self._task, self._run, self._token, self._timeout = sessionmaker, loop, task_id, run_id, run_token, timeout
 
     def _call(self, coro):
-        import asyncio
-
         from sqwidix.port import ToolError
 
         try:
-            return asyncio.run_coroutine_threadsafe(coro, self._loop).result(self._timeout)
+            future = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        except RuntimeError:
+            coro.close()
+            raise ToolError("управление запуском недоступно") from None
+        try:
+            return future.result(self._timeout)
         except SwarmError as exc:
             raise ToolError(f"сервер отказал: {exc.code.value}") from None
+        except (TimeoutError, CancelledError, RuntimeError) as exc:
+            future.cancel()
+            raise ToolError(f"сбой управления запуском: {type(exc).__name__}") from None
 
 
 class SteerBridge(_Bridge):
@@ -169,12 +183,16 @@ class SteerBridge(_Bridge):
         return tuple(SteerItem(str(d.override_id), d.kind, d.text) for d in self._call(go()))
 
     def applied(self, override_ids) -> None:
+        ids = [uuid.UUID(i) for i in override_ids]
+        if not ids:
+            return
+
         from swarmdeck.core.db import transaction
 
         async def go():
             async with transaction(self._sm) as session:
                 return await acknowledge_applied(session, task_id=self._task, run_id=self._run, run_token=self._token,
-                                                 override_ids=[uuid.UUID(i) for i in override_ids])
+                                                 override_ids=ids)
 
         self._call(go())
 
@@ -200,8 +218,8 @@ class EventBridge(_Bridge):
 
         try:
             self._call(go())
-        except Exception:  # noqa: BLE001 — журнал событий не роняет runtime; недостающее допишет sync_log
-            pass
+        except Exception as exc:  # noqa: BLE001 — недостающее допишет sync_log
+            LOGGER.debug("Runtime event projection failed for sequence %s (%s)", seq, type(exc).__name__)
 
 
 async def sync_session_log(sessionmaker, run_id: uuid.UUID, session_jsonl) -> int:
