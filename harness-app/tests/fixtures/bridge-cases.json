@@ -110,16 +110,16 @@
       {
         "op": "model.test", "effect": "model-probe",
         "params": { "baseUrl": "@BASE_URL@/", "model": " @MODEL_NAME@ ", "modelKeyId": "@MODEL_KEY_ID@" },
-        "frames": [{ "type": "model.test", "reachable": true, "statusCode": 202 }]
+        "frames": [{ "type": "model.test", "reachable": true, "statusCode": 202, "modelListed": true }]
       },
       {
         "op": "model.save", "effect": "private-config",
         "params": { "baseUrl": "@BASE_URL@/", "model": " @MODEL_NAME@ ", "modelKeyId": "@MODEL_KEY_ID@" },
-        "frames": [{ "type": "model.save", "baseUrl": "@BASE_URL@", "model": "@MODEL_NAME@", "configured": true, "hasKeyFile": true, "keyFileName": "@KEY_FILE_NAME@" }]
+        "frames": [{ "type": "model.save", "baseUrl": "@BASE_URL@", "model": "@MODEL_NAME@", "configured": true, "hasKeyFile": true, "keyFileName": "@KEY_FILE_NAME@", "hasFallbackKeyFile": false }]
       },
       {
         "op": "model.get", "effect": "persisted-model",
-        "frames": [{ "type": "model.get", "baseUrl": "@BASE_URL@", "model": "@MODEL_NAME@", "configured": true, "hasKeyFile": true, "keyFileName": "@KEY_FILE_NAME@" }]
+        "frames": [{ "type": "model.get", "baseUrl": "@BASE_URL@", "model": "@MODEL_NAME@", "configured": true, "hasKeyFile": true, "keyFileName": "@KEY_FILE_NAME@", "hasFallbackKeyFile": false }]
       },
       {
         "op": "cycle.grant", "folder": true, "effect": "start-cycle",

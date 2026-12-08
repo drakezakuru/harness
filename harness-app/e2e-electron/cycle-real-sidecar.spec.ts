@@ -56,6 +56,8 @@ async function localModel() {
   ];
   const calls: string[] = [];
   const problems: string[] = [];
+  const failures = { enabled: false };
+  const fallbackModel = "native-fallback-model";
   let foundModels = 0;
   const send = (res: ServerResponse, code: number, body: object) => {
     res.writeHead(code, { "Content-Type": "application/json" });
@@ -68,7 +70,8 @@ async function localModel() {
     });
   });
   async function handle(req: IncomingMessage, res: ServerResponse) {
-    if (req.headers.authorization !== `Bearer ${fakeKey}`) {
+    const fallback = req.url === "/fallback/v1/chat/completions";
+    if (!fallback && req.headers.authorization !== `Bearer ${fakeKey}`) {
       problems.push("Model request missing fixture authorization");
       send(res, 401, {});
       return;
@@ -78,7 +81,7 @@ async function localModel() {
       send(res, 200, { object: "list", data: [{ id: model, object: "model" }] });
       return;
     }
-    if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
+    if (req.method !== "POST" || (!fallback && req.url !== "/v1/chat/completions")) {
       problems.push("Unexpected mock provider route");
       send(res, 404, {});
       return;
@@ -89,8 +92,12 @@ async function localModel() {
       if (body.length > 1_000_000) throw new Error("Request too large");
     }
     const data = JSON.parse(body) as { model?: string; messages?: { content?: string }[] };
+    if (!fallback && failures.enabled) {
+      send(res, 429, { error: { message: "HTTP 429" } });
+      return;
+    }
     const next = replies.shift();
-    if (data.model !== model || !next || !Array.isArray(data.messages) ||
+    if (data.model !== (fallback ? fallbackModel : model) || !next || !Array.isArray(data.messages) ||
         (next.expects && !data.messages.some(message => message.content?.includes(next.expects!)))) {
       problems.push("Unexpected model, call count, or phase input");
       send(res, 400, {});
@@ -110,6 +117,7 @@ async function localModel() {
   if (!address || typeof address === "string") throw new Error("Missing mock provider address");
   return {
     profile: { baseUrl: `http://127.0.0.1:${address.port}/v1`, model, paste: fakeKey },
+    failures, fallbackModel, fallbackUrl: `http://127.0.0.1:${address.port}/fallback/v1`,
     fakeKey, calls, problems, replies, hasProbe: () => foundModels > 0,
     close: () => new Promise<void>((ok, reject) => {
       server.close(err => err ? reject(err) : ok());
@@ -213,7 +221,10 @@ async function configure(page: Page, workspace: string, profile: Profile, waitWi
   await settings.getByRole("tab", { name: "Model", exact: true }).click();
   await settings.getByLabel("Base URL", { exact: true }).fill(profile.baseUrl);
   await settings.getByLabel("Model ID", { exact: true }).fill(profile.model);
-  if (waitWindowS) await settings.getByLabel("Wait window (s)", { exact: true }).fill(waitWindowS);
+  if (waitWindowS) {
+    await settings.getByText("Advanced / Reliability", { exact: true }).click();
+    await settings.getByLabel("Wait window (s)", { exact: true }).fill(waitWindowS);
+  }
   if (profile.paste) await settings.getByLabel("Paste API key", { exact: true }).fill(profile.paste);
   else await settings.getByRole("button", { name: "Choose key file", exact: true }).click();
   await settings.getByRole("button", { name: "Test model", exact: true }).click();
@@ -247,6 +258,39 @@ async function observed(session: NativeSession, name: string, match: (e: Frame) 
     return found !== undefined;
   }, { timeout, message: `Expected ${name} from native preload` }).toBe(true);
   return found!;
+}
+
+async function verifyFallbackAndChildren(native: NativeSession, mock: Awaited<ReturnType<typeof localModel>>, previousCycle: unknown) {
+  const { page } = native;
+  await page.keyboard.press("Control+Comma");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Model", exact: true }).click();
+  await settings.getByText("Advanced / Reliability", { exact: true }).click();
+  await settings.getByLabel("Wait window (s)", { exact: true }).fill("0");
+  await settings.getByLabel("Fallback Base URL (optional)", { exact: true }).fill(mock.fallbackUrl);
+  await settings.getByLabel("Fallback Model ID (optional)", { exact: true }).fill(mock.fallbackModel);
+  await settings.getByRole("button", { name: "Save model", exact: true }).click();
+  await expect(settings.getByText("Model profile saved.")).toBeVisible();
+  await settings.getByRole("button", { name: "Close settings" }).click();
+  mock.failures.enabled = true;
+  mock.replies.push(
+    { action: "spawn", params: { role: "reviewer", goal: "Review the fixture wording." } },
+    { action: "wait_children", params: {} },
+    { action: "finish", params: { summary: "Fixture reviewer finished", report: { findings: [], verdict: "pass" } } },
+    finish("Fixture lead finished"),
+  );
+  const seen = new Set((await native.events()).map(e => e.cycle));
+  seen.add(previousCycle);
+  await start(page, "Review message.txt using the fallback provider.", false, "ask", "60000", "5");
+  const fallback = await observed(native, "provider.fallback", e => !seen.has(e.cycle));
+  expect(fallback.to_model).toBe(mock.fallbackModel);
+  await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
+  const child = await observed(native, "child.started", e => e.cycle === fallback.cycle);
+  const childDone = await observed(native, "child.finished", e => e.cycle === fallback.cycle && e.child_id === child.child_id);
+  expect(childDone.status).toBe("completed");
+  expect((await observed(native, "finished", e => e.cycle === fallback.cycle)).stop_reason).toBe("finish");
+  await expect(page.getByTestId("model-wait-banner")).toContainText(mock.fallbackModel);
+  await expect(page.getByRole("list", { name: "Subagents" }).getByRole("listitem")).toContainText("Fixture reviewer finished");
 }
 
 async function closePausedCycle(session: NativeSession, questionEvent: Frame) {
@@ -333,7 +377,7 @@ async function verifyArtifacts(session: NativeSession, target: string, cycle: un
     const content = await readFile(artifact, "utf8");
     expect((await stat(artifact)).mode & 0o077).toBe(0);
     expect(parseArtifact(content).version).toBe(1);
-    expect(content.includes("Authorization") || content.includes("HARNESS_API_KEY") || (fakeKey && content.includes(fakeKey))).toBeFalsy();
+    expect(/Authorization|(?:HARNESS|SQWIDIX)_API_KEY/.test(content) || (fakeKey && content.includes(fakeKey))).toBeFalsy();
   }
   await settings.getByRole("button", { name: "Close settings" }).click();
 }
@@ -412,6 +456,7 @@ test("Electron and the real sidecar: revise, approve, answer, edit, rollback, ex
     mock.replies.push(finish("Fixture resumed and completed"));
     native = await launch(root, pauseWorkspace, mock.profile);
     await resumePausedCycle(native, pauseWorkspace, paused);
+    await verifyFallbackAndChildren(native, mock, paused.cycle);
     expect(mock.problems).toEqual([]);
     expect(mock.replies).toHaveLength(0);
     expect(await readFile(target, "utf8")).toBe(interim);
@@ -442,7 +487,7 @@ url, model = m['base_url'].rstrip('/'), m['model'].strip()
 assert url == 'https://api.zakapi.tech/v1' and model
 key = (p.parent / Path(m['key_file']).expanduser()).resolve(strict=True)
 assert not key.is_relative_to(checkout) and key.is_file() and stat.S_IMODE(key.stat().st_mode) == 0o600
-assert any(k.strip() == 'HARNESS_API_KEY' and v.strip().strip(chr(34) + chr(39))
+assert any(k.strip() in {'HARNESS_API_KEY', 'SQWIDIX_API_KEY'} and v.strip().strip(chr(34) + chr(39))
            for line in key.read_text().splitlines() for k, eq, v in [line.partition('=')] if eq)
 print(json.dumps({'baseUrl': url, 'model': model, 'keyFile': str(key)}))`;
   try {

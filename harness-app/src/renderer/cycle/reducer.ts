@@ -96,7 +96,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       addEvidence(r, w); break;
     }
     case "step": case "step.aborted": {
-      r.modelWait = null;
+      if (!r.modelWait?.fallbackTo) r.modelWait = null;
       const phase = w.event === "step.aborted" ? "aborted" : w.phase;
       if (phase === "started" || phase === "completed" || phase === "failed" || phase === "aborted") {
         const action = str(w.action);
@@ -136,7 +136,10 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
         fallbackTo: str(w.to_model) || undefined,
       };
       break;
-    case "usage": r.modelWait = null; r.usage = { tokens_in: num(w.tokens_in), tokens_out: num(w.tokens_out), tracked: w.tracked === true, usd: typeof w.usd === "number" ? w.usd : null }; break;
+    case "usage":
+      if (!r.modelWait?.fallbackTo) r.modelWait = null;
+      r.usage = { tokens_in: num(w.tokens_in), tokens_out: num(w.tokens_out), tracked: w.tracked === true, usd: typeof w.usd === "number" ? w.usd : null };
+      break;
     case "budget.warning": r.budgetWarning = { pct: num(w.pct), limit_kind: str(w.limit_kind), threshold: num(w.threshold) }; break;
     case "checkpoint":
       // Resume durability does not imply the file versions needed for rewind still exist.
@@ -164,7 +167,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       r.isPausedWithCheckpoint = hasCheckpoint(w, r.isPausedWithCheckpoint); r.modelsUsed = strings(w.models_used); break;
     }
     case "finished": {
-      r.modelWait = null;
+      if (!r.modelWait?.fallbackTo) r.modelWait = null;
       const reason = str(w.stop_reason, "unknown");
       const partial = w.partial !== false || reason !== "finish" || (typeof w.exit_code === "number" && w.exit_code !== 0);
       end(!partial ? "completed" : ["finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed", "dispute_unresolved"].includes(reason) ? "stopped" : "error", reason, partial);

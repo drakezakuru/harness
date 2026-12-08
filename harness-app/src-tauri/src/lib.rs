@@ -247,9 +247,9 @@ fn native_confirm(app: AppHandle) -> ConfirmFn {
 }
 
 #[cfg(target_os = "linux")]
-fn native_unlock(app: AppHandle) -> UnlockFn {
+fn native_unlock(app: AppHandle) -> Option<UnlockFn> {
     let active = Arc::new(AtomicBool::new(false));
-    Arc::new(move || {
+    Some(Arc::new(move || {
         let handle = app.clone();
         let active = active.clone();
         Box::pin(async move {
@@ -301,12 +301,12 @@ fn native_unlock(app: AppHandle) -> UnlockFn {
             }
             rx.await.ok().flatten()
         })
-    })
+    }))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn native_unlock(_app: AppHandle) -> UnlockFn {
-    Arc::new(|| Box::pin(async { None }))
+fn native_unlock(_app: AppHandle) -> Option<UnlockFn> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -361,7 +361,7 @@ pub fn run() {
                 emit: Some(Arc::new(move |ev| {
                     let _ = emit_handle.emit_to(EventTarget::webview_window("main"), EVENT_CHANNEL, ev);
                 })),
-            }, Some(native_confirm(handle.clone())), Some(native_unlock(handle.clone())), Some(picker(handle.clone(), false)));
+            }, Some(native_confirm(handle.clone())), native_unlock(handle.clone()), Some(picker(handle.clone(), false)));
 
             let mut config = app.config().app.windows.iter().find(|window| window.label == "main")
                 .expect("configured main window").clone();

@@ -54,7 +54,7 @@ PYTHON = Path(sys.executable)
 
 # §4 of 04-ПЛАН-ФУЛЛ-ХАРНЕСС.md: category -> (catalog areas, CLI surfaces).
 MATRIX_4 = {
-    "chat.plan": ({"chat", "plans"}, ("harness chat", "harness run")),
+    "chat.plan": ({"chat", "plans"}, ("sqwidix chat", "sqwidix run")),
     "agents.tree": ({"tasks"}, ("harness sessions show --agent", "harness parity run task.tree")),
     "agents.control": ({"tasks"}, ("harness sessions steer", "harness sessions pause")),
     "workspace.sync": (set(), ("harness sync preview", "harness sync upload", "harness sync download",

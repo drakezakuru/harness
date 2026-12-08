@@ -1,0 +1,9 @@
+.cy-status-card button,
+.cy-subagent-row {
+  min-height: 44px;
+}
+
+.cy-status-card :is(button, a, input):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}

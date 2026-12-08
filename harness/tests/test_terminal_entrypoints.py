@@ -23,9 +23,9 @@ def test_surface_contract_does_not_load_configuration(monkeypatch, flags):
     assert err.getvalue() == ""
     if flags:
         manifest = json.loads(out.getvalue())
-        assert manifest["default_entrypoint"] == "harness chat"
+        assert manifest["default_entrypoint"] == "sqwidix chat"
     else:
-        assert "harness chat" in out.getvalue()
+        assert "sqwidix chat" in out.getvalue()
 
 
 def test_real_terminal_chat_help_and_exit(tmp_path):
@@ -40,5 +40,5 @@ def test_real_terminal_chat_help_and_exit(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "offline-режим (явно)" in result.stderr
-    for text in ("harness chat (model=local-check", "/steer", "/resume", "выход."):
+    for text in ("sqwidix chat (model=local-check", "/steer", "/resume", "выход."):
         assert text in result.stdout

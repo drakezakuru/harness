@@ -77,7 +77,7 @@ CLI_SURFACE = Surface(
     kind=SurfaceKind.CLI,
     name="harness-cli",
     tier=SurfaceTier.PRIMARY,
-    entrypoint="harness run",
+    entrypoint="sqwidix run",
     capabilities=PRIMARY_CAPABILITIES,
     in_oss=True,
 )
@@ -85,7 +85,7 @@ TUI_SURFACE = Surface(
     kind=SurfaceKind.TUI,
     name="harness-tui",
     tier=SurfaceTier.PRIMARY,
-    entrypoint="harness chat",
+    entrypoint="sqwidix chat",
     capabilities=PRIMARY_CAPABILITIES,
     in_oss=True,
 )

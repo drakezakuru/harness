@@ -84,7 +84,7 @@ model = "backup"
         assert "test fixture" in json.dumps(body["messages"])
         if calls.count("backup") == 1:
             return response(act("web_fetch", url="https://example.invalid/"))
-        assert "network=denied" in body["messages"][-1]["content"]
+        assert "сеть не подключена" in body["messages"][-1]["content"]
         return response(act("finish", summary="Файл готов"))
 
     monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", urlopen)

@@ -46,7 +46,7 @@ function setup() {
 
 it("stages only in memory, sends credentials only during an approved test, and creates a private file on approved save", async () => {
   const { opts, credentials, shellPath, store, confirm, emit, invoke, stage } = setup();
-  const fetch = vi.fn(async (_url: string, _options: RequestInit) => new Response(input, { status: 200 }));
+  const fetch = vi.fn(async (_url: string, _options: RequestInit) => new Response(JSON.stringify({ data: [{ id: target.model }], description: input }), { status: 200 }));
   vi.stubGlobal("fetch", fetch);
   expect(await invoke("model.get")).toMatchObject({ ok: true, data: { frames: [{ configured: false }] } });
   const modelKeyId = await stage();
@@ -61,6 +61,9 @@ it("stages only in memory, sends credentials only during an approved test, and c
   const tested = await invoke("model.test", params);
   expect(tested).toMatchObject({ ok: true, data: { frames: [{ reachable: true, statusCode: 200 }] } });
   expect(fetch).toHaveBeenCalledExactlyOnceWith(`${baseUrl}/models`, expect.objectContaining({ method: "GET", redirect: "manual", headers: { Authorization: `Bearer ${input}` } }));
+  expect(await invoke("model.test", { ...params, model: "missing" })).toMatchObject({
+    ok: true, data: { frames: [{ reachable: false, statusCode: 200, modelListed: false }] },
+  });
   expect(JSON.stringify(tested)).not.toContain(input);
   expect(existsSync(shellPath) || existsSync(credentials)).toBe(false);
 
@@ -70,12 +73,12 @@ it("stages only in memory, sends credentials only during an approved test, and c
   const saved = await invoke("model.save", params);
   expect(saved).toMatchObject({ ok: true, data: { frames: [{ ...target, configured: true, hasKeyFile: true, keyFileName: null }] } });
   expect(JSON.stringify([saved, confirm.mock.calls, emit.mock.calls])).not.toContain(input);
-  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
   const path = store.modelProfile().keyFile!;
   expect(dirname(path)).toBe(credentials);
   expect(statSync(credentials).mode & 0o777).toBe(0o700);
   expect(statSync(path).mode & 0o777).toBe(0o600);
-  expect(readFileSync(path, "utf8")).toBe(["HARNESS", "API", `KEY=${input}\n`].join("_"));
+  expect(readFileSync(path, "utf8")).toBe(["SQWIDIX", "API", `KEY=${input}\n`].join("_"));
   expect(readFileSync(shellPath, "utf8")).not.toContain(input);
   expect(new ShellStore(shellPath).modelProfile().keyFile).toBe(path);
   const restarted = new LocalFolderBridge({ ...opts, store: new ShellStore(shellPath) });

@@ -21,7 +21,7 @@ from harness._env import getenv
 from harness.atomic_write import atomic_write_text
 from harness.network_gate import NetworkDeniedError, NetworkGate, fetch_pinned_public_bytes, resolve_and_validate_public_ip
 
-DEFAULT_REGISTRY_URL = "https://raw.githubusercontent.com/drakezakuru/harness/main/skills/skills-index.json"
+DEFAULT_REGISTRY_URL = "https://raw.githubusercontent.com/drakezakuru/harness/refs/heads/main/skills/skills-index.json"
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 MAX_SKILL_BYTES = 512 * 1024
 VALID_TARGETS: tuple[str, ...] = ("harness", "claude", "codex", "antigravity", "hermes", "all")
@@ -94,7 +94,7 @@ def default_cache_root() -> Path:
     base = os.environ.get("XDG_CACHE_HOME")
     if base:
         return Path(base) / "harness" / "skills"
-    return Path.home() / ".cache" / "harness" / "skills"
+    return Path.home() / ".cache" / "sqwidix" / "skills"
 
 
 def default_registry_url() -> str:
@@ -123,7 +123,7 @@ def _fetch_bytes(url: str, *, max_bytes: int, timeout: float = 10.0, gate: Netwo
     try:
         data, _ = fetch_pinned_public_bytes(
             url,
-            headers={"User-Agent": "harness-skills-marketplace/1"},
+            headers={"User-Agent": "sqwidix-skills-marketplace/1"},
             timeout=timeout,
             max_bytes=max_bytes,
             gate=gate,

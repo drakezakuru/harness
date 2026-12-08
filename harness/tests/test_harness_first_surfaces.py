@@ -77,7 +77,7 @@ def test_primary_surfaces_are_cli_and_tui_in_oss() -> None:
     assert {item.kind for item in primary} == {SurfaceKind.CLI, SurfaceKind.TUI}
     assert all(item.tier is SurfaceTier.PRIMARY for item in primary)
     assert all(item.in_oss and item.origin == "core" for item in primary)
-    assert primary_entrypoints() == ("harness run", "harness chat")
+    assert primary_entrypoints() == ("sqwidix run", "sqwidix chat")
 
 
 def test_web_is_optional_thin_and_secondary() -> None:
@@ -101,7 +101,7 @@ def test_panel_is_private_external_and_outside_oss() -> None:
 
 def test_product_is_harness_and_default_is_interactive_tui() -> None:
     assert surfaces.PRODUCT == "harness"
-    assert default_entrypoint() == "harness chat"
+    assert default_entrypoint() == "sqwidix chat"
     assert surfaces.DEFAULT_SURFACE is TUI_SURFACE
 
 
@@ -238,7 +238,7 @@ def test_cli_surfaces_human_in_process() -> None:
     code = cli.main(["surfaces"], stdout=out, stderr=err, environ={})
     assert code == 0
     assert err.getvalue() == ""
-    assert "harness chat" in out.getvalue()
+    assert "sqwidix chat" in out.getvalue()
     assert "вне OSS" in out.getvalue()
 
 
@@ -247,7 +247,7 @@ def test_cli_subprocess_surfaces_json_from_this_checkout() -> None:
     assert result.returncode == 0, result.stderr
     manifest = json.loads(result.stdout)
     assert manifest["product"] == "harness"
-    assert manifest["default_entrypoint"] == "harness chat"
+    assert manifest["default_entrypoint"] == "sqwidix chat"
     panel = next(item for item in manifest["surfaces"] if item["kind"] == "panel")
     assert panel["in_oss"] is False and panel["origin"] == "external"
 
@@ -273,7 +273,7 @@ def test_tui_repl_is_a_working_headless_core(tmp_path, monkeypatch) -> None:
         cfg, deps, input_fn=lambda _: next(commands), out_fn=output.append,
     )
     assert code == 0
-    assert output[0].startswith("harness chat (")
+    assert output[0].startswith("sqwidix chat (")
     help_text = "\n".join(output)
     assert "/status" in help_text
     assert "/steer" in help_text

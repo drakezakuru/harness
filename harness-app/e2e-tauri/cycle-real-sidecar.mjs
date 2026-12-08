@@ -35,7 +35,7 @@ const question = (text, requires) => reply("ask_user", { text }, requires);
 async function localModel(keyPath) {
   const fakeKey = `fixture-model-${randomUUID()}`;
   const model = "native-fixture-model";
-  const keyContents = `HARNESS_API_KEY=${fakeKey}\n`;
+  const keyContents = `SQWIDIX_API_KEY=${fakeKey}\n`;
   await writeFile(keyPath, keyContents, { mode: 0o600, flag: "wx" });
   const replies = [
     finish("Fixture initial plan", [file], "Read-only planning phase"),
@@ -46,6 +46,8 @@ async function localModel(keyPath) {
   ];
   const calls = [];
   const errors = [];
+  const failures = { status: 0, calls: 0 };
+  const fallbackModel = "native-fallback-model";
   let probes = 0;
   function send(res, status, body) {
     res.writeHead(status, { "Content-Type": "application/json" });
@@ -59,20 +61,26 @@ async function localModel(keyPath) {
     void handle(req, res).catch(() => reject(res, "Malformed mock model request"));
   });
   async function handle(req, res) {
-    if (req.headers.authorization !== `Bearer ${fakeKey}`) return reject(res, "Missing fixture authorization", 401);
+    const fallback = req.url === "/fallback/v1/chat/completions";
+    if (!fallback && req.headers.authorization !== `Bearer ${fakeKey}`) return reject(res, "Missing fixture authorization", 401);
     if (req.method === "GET" && req.url === "/v1/models") {
       probes++;
       return send(res, 200, { object: "list", data: [{ id: model, object: "model" }] });
     }
-    if (req.method !== "POST" || req.url !== "/v1/chat/completions") return reject(res, "Unexpected route", 404);
+    if (req.method !== "POST" || (!fallback && req.url !== "/v1/chat/completions")) return reject(res, "Unexpected route", 404);
     let body = "";
     for await (const chunk of req) {
       body += String(chunk);
       if (body.length > 1_000_000) throw new Error("Fixture request too large");
     }
     const data = JSON.parse(body);
+    if (!fallback && failures.status) {
+      failures.calls++;
+      if (failures.status === 429) res.setHeader("Retry-After", "15");
+      return send(res, failures.status, { error: { message: `HTTP ${failures.status}` } });
+    }
     const next = replies[0];
-    if (data.model !== model || !next || !Array.isArray(data.messages) ||
+    if (data.model !== (fallback ? fallbackModel : model) || !next || !Array.isArray(data.messages) ||
         (next.requires && !data.messages.some(message => typeof message.content === "string" && message.content.includes(next.requires)))) {
       return reject(res, `Unexpected model, call count, or expected phase input at completion request ${calls.length + 1}`);
     }
@@ -86,6 +94,7 @@ async function localModel(keyPath) {
   await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
   return {
     fakeKey, keyContents, model, baseUrl: `http://127.0.0.1:${server.address().port}/v1`, keyPath,
+    failures, fallbackModel, fallbackUrl: `http://127.0.0.1:${server.address().port}/fallback/v1`,
     get probes() { return probes; }, replies, calls, errors,
     close: () => new Promise((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());
@@ -182,14 +191,14 @@ async function configure(web, native, workspace, model, dataDir) {
   await web.click(settings, "Close settings");
 }
 
-async function start(web, goal, plan, mode) {
+async function start(web, goal, plan, mode, minutes = "2", tokens = "10000") {
   await web.click("body", "Cycle");
   await web.input(launchCard, "Goal", goal);
   await web.input(launchCard, "Cycle permission mode", mode);
   await web.input(launchCard, "Network policy", "denied");
   await web.input(launchCard, "Deadline mode", "minutes");
-  await web.input(launchCard, "Minutes (1..1440)", "2");
-  await web.input(launchCard, "Token limit (optional)", "10000");
+  await web.input(launchCard, "Minutes (1..1440)", minutes);
+  await web.input(launchCard, "Token limit (optional)", tokens);
   const name = "Plan before edit (read-only first)";
   const check = await web.locate(launchCard, "input[type=checkbox]", name);
   if (await web.eval(el => el.checked, check) !== plan) await web.click(launchCard, name, "input[type=checkbox]");
@@ -224,6 +233,69 @@ async function observed(web, name, match = () => true) {
 function sameCycle(event) {
   assert.match(event.cycle, /^c-[0-9a-f-]+$/i);
   return e => e.cycle === event.cycle;
+}
+
+async function reliabilitySettings(web, native, wait, fallback) {
+  await web.click("body", "Settings");
+  await web.click(settings, "Model", "[role='tab']");
+  if (!await web.eval(sel => document.querySelector(`${sel} summary`)?.parentElement?.open, settings)) {
+    await web.click(settings, null, "summary");
+  }
+  await web.input(settings, "Wait window (s)", wait);
+  if (fallback) {
+    await web.input(settings, "Fallback Base URL (optional)", fallback.fallbackUrl);
+    await web.input(settings, "Fallback Model ID (optional)", fallback.fallbackModel);
+  }
+  await web.click(settings, "Save model");
+  await native.consent();
+  await web.content(settings, "Model profile saved.");
+  await web.click(settings, "Close settings");
+}
+
+async function verifyProviderParity(web, native, model) {
+  const goal = "Review message.txt using the fixture provider.";
+  await reliabilitySettings(web, native, "0");
+  const handled = new Set((await web.eval(() => window.__sqwidixNativeTestTrace)).map(e => e.cycle));
+  async function run(mode = "read_only") {
+    await start(web, goal, false, mode, "5", "60000");
+    const cycle = await observed(web, "cycle.started", e => !handled.has(e.cycle));
+    handled.add(cycle.cycle);
+    return sameCycle(cycle);
+  }
+  for (const [code, heading] of [[401, "401/403"], [503, "503"]]) {
+    Object.assign(model.failures, { status: code, calls: 0 });
+    const match = await run();
+    assert.equal((await observed(web, "finished", match)).stop_reason, "model_error");
+    assert.equal(model.failures.calls, 1, `HTTP ${code} retried in strict mode`);
+    await web.content(`${status} h3`, heading);
+  }
+  await reliabilitySettings(web, native, "30");
+  model.failures.status = 429;
+  const retrying = await run();
+  await observed(web, "provider.retry", retrying);
+  await web.content('[data-testid="model-wait-banner"]', "Waiting for model");
+  await web.click(status, "Stop");
+  assert.equal((await observed(web, "stopped", retrying)).partial, true);
+
+  await reliabilitySettings(web, native, "0", model);
+  model.replies.push(
+    reply("spawn", { role: "reviewer", goal: "Review the fixture wording." }),
+    reply("wait_children", {}),
+    reply("finish", { summary: "Fixture reviewer finished", report: { findings: [], verdict: "pass" } }),
+    finish("Fixture lead finished"),
+  );
+  const fallbackCycle = await run("ask");
+  await observed(web, "provider.fallback", e => fallbackCycle(e) && e.to_model === model.fallbackModel);
+  await web.click(permission, "Allow once");
+  await native.consent();
+  const child = await observed(web, "child.started", fallbackCycle);
+  const done = await observed(web, "child.finished", e => fallbackCycle(e) && e.child_id === child.child_id);
+  assert.equal(done.status, "completed");
+  assert.equal((await observed(web, "finished", fallbackCycle)).stop_reason, "finish");
+  await web.content('[data-testid="model-wait-banner"]', model.fallbackModel);
+  await web.content('[aria-label="Subagents"] [role="listitem"]', "Fixture reviewer finished");
+  assert.deepEqual(model.errors, []);
+  assert.equal(model.replies.length, 0);
 }
 
 async function disk(path, expected, stage) {
@@ -326,7 +398,7 @@ async function verifyArtifacts(web, native, workspace, sessions, cycle, fakeKey)
     const content = await readFile(path, "utf8");
     assert.equal((await stat(path)).mode & 0o077, 0, "Artifact must not be group/world-readable");
     assert.equal(artifact(content).version, 1);
-    assert.ok(!content.includes(fakeKey) && !/Authorization|HARNESS_API_KEY/.test(content), "Artifact contains unredacted credential material");
+    assert.ok(!content.includes(fakeKey) && !/Authorization|(?:HARNESS|SQWIDIX)_API_KEY/.test(content), "Artifact contains unredacted credential material");
   }
   await web.click(settings, "Close settings");
 }
@@ -437,6 +509,9 @@ async function main() {
     assert.deepEqual(model.calls, ["finish", "finish", "ask_user", "write", "write", "write", "finish", "ask_user", "finish"]);
     await disk(join(workspace, file), writes[1], "after app restart and resume");
     await disk(join(pauseWorkspace, file), initial, "after read-only resume");
+    stage = "provider status, retry cancellation, fallback, and child lifecycle";
+    await verifyProviderParity(web, native, model);
+    console.log("Native Tauri: HTTP 401/503/429, fallback, and child lifecycle verified");
     await native.closeFromWindowManager();
     console.log("Native Tauri: real native close stopped the sidecar, and a fresh app resumed its persisted cycle");
   } catch (error) {

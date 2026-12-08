@@ -99,7 +99,7 @@ describe("bridge corpus parity (Electron host)", () => {
     const httpReceipts: Fields[] = [];
     const server = createServer((req, res) => {
       httpReceipts.push({ method: req.method, path: req.url, authorization: req.headers.authorization });
-      res.writeHead(host.probe.status, { Connection: "close" }).end("provider body must not reach the renderer");
+      res.writeHead(host.probe.status, { Connection: "close" }).end(JSON.stringify({ data: [{ id: host.modelName }], description: "provider metadata" }));
     });
     const confirmations: string[] = [];
     let pickerCalls = 0;

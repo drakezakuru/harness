@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { RpcError, type DesktopClient } from "../api/client";
 import { useI18n } from "../i18n";
-import { useModelSetup } from "./modelSetup";
+import { profileFingerprint, useModelSetup } from "./modelSetup";
 
 function cleanBaseUrl(value: string) {
   try {
@@ -12,6 +12,13 @@ function cleanBaseUrl(value: string) {
       ? url.href.replace(/\/+$/, "") : null;
   } catch { return null; }
 }
+
+const PROVIDERS = [
+  { name: "Ollama", baseUrl: "http://localhost:11434/v1" },
+  { name: "LM Studio", baseUrl: "http://localhost:1234/v1" },
+  { name: "OpenAI", baseUrl: "https://api.openai.com/v1" },
+  { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1" },
+];
 
 type KeySelection = { id: string; name: string | null };
 type TestResult = { reachable: boolean; statusCode?: number };
@@ -25,7 +32,9 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
   const [model, setModel] = useState("");
   const [fallbackBaseUrl, setFallbackBaseUrl] = useState("");
   const [fallbackModel, setFallbackModel] = useState("");
-  const [fallbackKeyFile, setFallbackKeyFile] = useState("");
+  const [hasFallbackKeyFile, setHasFallbackKeyFile] = useState(false);
+  const [fallbackSelection, setFallbackSelection] = useState<KeySelection | null>(null);
+  const [clearFallbackKey, setClearFallbackKey] = useState(false);
   const [waitWindowS, setWaitWindowS] = useState("");
   const [configured, setConfigured] = useState(false);
   const [savedTarget, setSavedTarget] = useState("");
@@ -46,15 +55,16 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
     const name = typeof frame.model === "string" ? frame.model : "";
     const fbUrl = typeof frame.fallbackBaseUrl === "string" ? frame.fallbackBaseUrl : "";
     const fbModel = typeof frame.fallbackModel === "string" ? frame.fallbackModel : "";
-    const fbKey = typeof frame.fallbackKeyFile === "string" ? frame.fallbackKeyFile : "";
     const waitVal = typeof frame.waitWindowS === "number" && frame.waitWindowS > 0 ? String(frame.waitWindowS) : "";
     setBaseUrl(url);
     setModel(name);
     setFallbackBaseUrl(fbUrl);
     setFallbackModel(fbModel);
-    setFallbackKeyFile(fbKey);
+    setHasFallbackKeyFile(frame.hasFallbackKeyFile === true);
+    setFallbackSelection(null);
+    setClearFallbackKey(false);
     setWaitWindowS(waitVal);
-    setSavedTarget(JSON.stringify([url, name, fbUrl, fbModel, fbKey, waitVal]));
+    setSavedTarget(profileFingerprint(frame));
     setConfigured(frame.configured === true || (afterSave && frame.configured !== false));
     setKeyFile({ present: frame.hasKeyFile === true, name: typeof frame.keyFileName === "string" ? frame.keyFileName : null });
     setPendingKey(null); setClearKey(false);
@@ -78,7 +88,11 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
     try { await action(); }
     catch (error) {
       const code = error instanceof RpcError ? error.info.code : "failed";
-      if (code === "model_key_selection_expired" || code === "model_profile_changed") { setPendingKey(null); testedDraft.current = null; }
+      if (code === "model_key_selection_expired" || code === "model_profile_changed") {
+        setPendingKey(null);
+        setFallbackSelection(null);
+        testedDraft.current = null;
+      }
       setFeedback({ kind: "error", code });
     }
     finally { pending.current = false; setBusy(false); }
@@ -88,7 +102,9 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
   const name = model.trim();
   const fbUrlTrim = fallbackBaseUrl.trim();
   const fbModelTrim = fallbackModel.trim();
-  const fbValid = (!fbUrlTrim && !fbModelTrim) || (cleanBaseUrl(fbUrlTrim) !== null && fbModelTrim.length > 0);
+  const fbUrl = cleanBaseUrl(fbUrlTrim);
+  const fbTarget = fbUrl !== null && fbModelTrim.length > 0;
+  const fbValid = (!fbUrlTrim && !fbModelTrim) || fbTarget;
   const waitTrim = waitWindowS.trim();
   const waitNum = waitTrim === "" ? 0 : Number(waitTrim);
   const waitValid = waitTrim === "" || (Number.isFinite(waitNum) && waitNum >= 0 && waitNum <= 600);
@@ -108,22 +124,25 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
       setPendingKey(selection);
       setClearKey(false);
     }
-    const fbKeyTrim = fallbackKeyFile.trim();
-    const extraSave = save ? {
-      ...(fbUrlTrim && fbModelTrim ? { fallbackBaseUrl: cleanBaseUrl(fbUrlTrim)!, fallbackModel: fbModelTrim } : {}),
-      ...(fbKeyTrim ? { fallbackKeyFile: fbKeyTrim } : {}),
-      ...(waitNum > 0 ? { waitWindowS: waitNum } : {}),
-    } : {};
-    const params = { baseUrl: url, model: name, ...(selection ? { modelKeyId: selection.id } : clearKey ? { clearModelKey: true } : {}), ...extraSave };
+    const params = { baseUrl: url, model: name, ...(selection ? { modelKeyId: selection.id } : clearKey ? { clearModelKey: true } : {}) };
     const draftId = JSON.stringify(params);
+    const currentSnapshot = profileFingerprint({
+      ...params, fallbackBaseUrl: fbUrl, fallbackModel: fbModelTrim, hasFallbackKeyFile, waitWindowS: waitNum,
+    });
+    const unchanged = configured && !selection && !clearKey && !fallbackSelection && !clearFallbackKey && savedTarget === currentSnapshot;
     if (save) {
-      const currentSnapshot = JSON.stringify([url, name, fbUrlTrim, fbModelTrim, fbKeyTrim, waitTrim]);
-      const unchanged = configured && !selection && !clearKey && savedTarget === currentSnapshot;
       const passed = testedDraft.current === draftId || (unchanged && setup?.status?.tested === true);
-      const frame = await client.invokeFrame("model.save", params);
+      const frame = await client.invokeFrame("model.save", {
+        ...params,
+        ...(fbTarget ? {
+          fallbackBaseUrl: fbUrl, fallbackModel: fbModelTrim,
+          ...(fallbackSelection ? { fallbackModelKeyId: fallbackSelection.id } : clearFallbackKey ? { clearFallbackModelKey: true } : {}),
+        } : {}),
+        ...(waitNum > 0 ? { waitWindowS: waitNum } : {}),
+      });
       applyProfile(frame, true);
       testedDraft.current = null;
-      setup?.update({ configured: frame.configured !== false, tested: passed, fingerprint: currentSnapshot });
+      setup?.update({ configured: frame.configured !== false, tested: passed, fingerprint: profileFingerprint(frame) });
       setFeedback({ kind: "saved" });
     } else {
       testedDraft.current = null;
@@ -131,8 +150,7 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
       if (typeof frame.reachable !== "boolean") throw new Error("Invalid model test response");
       const statusCode = typeof frame.statusCode === "number" && Number.isInteger(frame.statusCode) && frame.statusCode >= 100 && frame.statusCode < 600 ? frame.statusCode : undefined;
       if (frame.reachable) testedDraft.current = draftId;
-      const currentSnapshot = JSON.stringify([url, name, fbUrlTrim, fbModelTrim, fbKeyTrim, waitTrim]);
-      if (configured && !selection && !clearKey && savedTarget === currentSnapshot) {
+      if (unchanged) {
         setup?.update({ configured: true, tested: frame.reachable, fingerprint: currentSnapshot });
       }
       setFeedback({ kind: "test", result: { reachable: frame.reachable, statusCode } });
@@ -163,7 +181,9 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
     const code = result.statusCode;
     const status = code === undefined ? "" : ` (HTTP ${code})`;
     if (result.reachable) return `${t("Provider connection passed", "Провайдер ответил на проверку")}${status}.`;
-    const reason = code === 401 || code === 403 ? t("Check whether the API key is valid for this provider.", "Проверьте, подходит ли ключ API этому провайдеру.")
+    const reason = code !== undefined && code >= 200 && code < 300
+      ? t("The provider did not list this exact Model ID.", "В списке провайдера нет модели с таким ID.")
+      : code === 401 || code === 403 ? t("Check whether the API key is valid for this provider.", "Проверьте, подходит ли ключ API этому провайдеру.")
       : code === 404 ? t("Check the provider’s base URL, including its version path.", "Проверьте базовый URL провайдера, включая путь к версии API.")
         : code === 429 ? t("The provider is rate limited. Check its limits before retrying.", "Провайдер ограничил частоту запросов. Проверьте лимиты перед повтором.")
           : code === undefined ? t("Check the URL, network connection, and provider availability.", "Проверьте URL, сеть и доступность провайдера.")
@@ -182,6 +202,18 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
       event.preventDefault(); if (valid) void perform(() => connection(true));
     }}>
       <p className="ss-detail">{configured ? t("Model configured", "Модель настроена") : t("No saved model yet", "Профиль модели ещё не сохранён")}</p>
+      <div className="ss-row"><label htmlFor={`${id}-provider`}>{t("Provider preset", "Шаблон провайдера")}</label><select id={`${id}-provider`} className="ss-input" disabled={busy} value={PROVIDERS.find(p => p.baseUrl === url)?.baseUrl ?? ""} onChange={e => {
+        const preset = e.currentTarget.value;
+        setBaseUrl(preset);
+        setModel("");
+        setPendingKey(null);
+        setClearKey(keyFile.present);
+        if (pastedKey.current) pastedKey.current.value = "";
+        dropDraftTest();
+      }}>
+        <option value="">{t("Custom", "Свой адрес")}</option>
+        {PROVIDERS.map(provider => <option key={provider.baseUrl} value={provider.baseUrl}>{provider.name}</option>)}
+      </select></div>
       <div className="ss-row"><label htmlFor={`${id}-url`}>{t("Base URL", "Базовый URL")}</label><input id={`${id}-url`} type="url" autoComplete="off" required maxLength={2048} className="ss-input" disabled={busy} aria-invalid={Boolean(baseUrl && !url) || undefined} value={baseUrl} onChange={e => { setBaseUrl(e.currentTarget.value); dropDraftTest(); }} /></div>
       {baseUrl && !url && <p className="ss-detail">{t("Use an HTTPS API URL, or HTTP for a provider running on this device. Do not include credentials or a query string.", "Используйте URL API с HTTPS или HTTP для провайдера на этом устройстве. Не включайте ключи и параметры запроса в URL.")}</p>}
       <div className="ss-row"><label htmlFor={`${id}-model`}>{t("Model ID", "ID модели")}</label><input id={`${id}-model`} type="text" autoComplete="off" required maxLength={256} className="ss-input" disabled={busy} value={model} onChange={e => { setModel(e.currentTarget.value); dropDraftTest(); }} /></div>
@@ -204,10 +236,29 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
         }}>{t("Remove key from profile", "Убрать ключ из профиля")}</button>}
         {clearKey && <button type="button" className="ss-button" disabled={busy} onClick={() => { setClearKey(false); dropDraftTest(); }}>{t("Keep saved key", "Оставить сохранённый ключ")}</button>}
       </div>
+      <details className="ss-stack">
+        <summary>{t("Advanced / Reliability", "Дополнительно / Надёжность")}</summary>
       <div className="ss-row"><label htmlFor={`${id}-wait`}>{t("Wait window (s)", "Окно ожидания (сек)")}</label><input id={`${id}-wait`} type="number" min={0} max={600} step={1} className="ss-input" disabled={busy} value={waitWindowS} placeholder="0" onChange={e => { setWaitWindowS(e.currentTarget.value); dropDraftTest(); }} /></div>
-      <div className="ss-row"><label htmlFor={`${id}-fb-url`}>{t("Fallback Base URL (optional)", "Резервный Base URL (опционально)")}</label><input id={`${id}-fb-url`} type="url" autoComplete="off" maxLength={2048} className="ss-input" disabled={busy} value={fallbackBaseUrl} onChange={e => { setFallbackBaseUrl(e.currentTarget.value); dropDraftTest(); }} /></div>
-      <div className="ss-row"><label htmlFor={`${id}-fb-model`}>{t("Fallback Model ID (optional)", "Резервный ID модели (опционально)")}</label><input id={`${id}-fb-model`} type="text" autoComplete="off" maxLength={256} className="ss-input" disabled={busy} value={fallbackModel} onChange={e => { setFallbackModel(e.currentTarget.value); dropDraftTest(); }} /></div>
-      <div className="ss-row"><label htmlFor={`${id}-fb-key`}>{t("Fallback key file (0600, optional)", "Файл ключа резерва (0600, опционально)")}</label><input id={`${id}-fb-key`} type="text" autoComplete="off" maxLength={1024} className="ss-input" disabled={busy} value={fallbackKeyFile} onChange={e => { setFallbackKeyFile(e.currentTarget.value); dropDraftTest(); }} /></div>
+      <div className="ss-row"><label htmlFor={`${id}-fb-url`}>{t("Fallback Base URL (optional)", "Резервный Base URL (опционально)")}</label><input id={`${id}-fb-url`} type="url" autoComplete="off" maxLength={2048} className="ss-input" disabled={busy} value={fallbackBaseUrl} onChange={e => { setFallbackBaseUrl(e.currentTarget.value); setFallbackSelection(null); dropDraftTest(); }} /></div>
+      <div className="ss-row"><label htmlFor={`${id}-fb-model`}>{t("Fallback Model ID (optional)", "Резервный ID модели (опционально)")}</label><input id={`${id}-fb-model`} type="text" autoComplete="off" maxLength={256} className="ss-input" disabled={busy} value={fallbackModel} onChange={e => { setFallbackModel(e.currentTarget.value); setFallbackSelection(null); dropDraftTest(); }} /></div>
+        <div className="ss-row">
+          <div><span>{t("Fallback API key", "Резервный ключ API")}</span><p className="ss-detail">{
+            fallbackSelection?.name ?? (!clearFallbackKey && hasFallbackKeyFile
+              ? t("Fallback key saved", "Резервный ключ сохранён") : t("No key selected", "Ключ не выбран"))
+          }</p></div>
+          <button type="button" className="ss-button" disabled={busy || !fbTarget} onClick={() => void perform(async () => {
+            const picked = await client.invokeFrame("model.pickKey", { pickFallbackKey: true });
+            if (typeof picked.modelKeyId === "string") {
+              setFallbackSelection({ id: picked.modelKeyId, name: typeof picked.keyFileName === "string" ? picked.keyFileName : null });
+              setClearFallbackKey(false);
+              setFeedback(null);
+            }
+          })}>{t("Choose fallback key file", "Выбрать файл резервного ключа")}</button>
+          {!clearFallbackKey && (hasFallbackKeyFile || fallbackSelection) && <button type="button" className="ss-button" disabled={busy} onClick={() => {
+            setFallbackSelection(null); setClearFallbackKey(hasFallbackKeyFile); setFeedback(null);
+          }}>{t("Remove fallback key", "Убрать резервный ключ")}</button>}
+        </div>
+      </details>
       <div className="ss-row">
         <button type="button" className="ss-button" disabled={busy || !valid} onClick={() => void perform(() => connection(false))}>{t("Test model", "Проверить модель")}</button>
         <button type="submit" className="ss-button ss-primary" disabled={busy || !valid}>{t("Save model", "Сохранить модель")}</button>

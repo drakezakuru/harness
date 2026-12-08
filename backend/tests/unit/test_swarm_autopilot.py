@@ -216,8 +216,8 @@ def test_normalize_writes_only_inside_tmpdir(tmp_path):
 # --- подключение контроллеров и внешние контракты -------------------------
 
 def test_deploy_controller_uses_schema_v2_and_gate(tmp_path, capsys, monkeypatch):
-    monkeypatch.setenv("HARNESS_AUTOPILOT_BASE", str(tmp_path))
     harness = load_backlog_gate()
+    monkeypatch.setattr(harness, "BASE", tmp_path)
     assert harness.lint.SCHEMA_VERSION == 2
     backlog = write_json(tmp_path / "backlog.json", {"packages": [package("A"), package("B", depends_on=["A"])]})
     state = write_json(tmp_path / "state.json", {"packages": {}})

@@ -3,224 +3,43 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from harness.client_session import (
+from ..client_session import (
     QUIET, TERMINAL, FollowResult, StateStore, describe, fetch_run_outputs, follow, human_line,
 )
-from harness.config import Config
-from harness.intake import INTAKE_MODES, IntakeError, IntakeSkill, conduct, is_approve
-from harness.owner_client import OwnerClientError
-from harness.loop import Deps, Report, resume_task, run_task
-from harness.observability import agent_events, agent_summaries
+from ..config import Config
+from ..intake import INTAKE_MODES, IntakeError, IntakeSkill, conduct, is_approve
+from ..owner_client import OwnerClientError
+from ..loop import Deps, Report, resume_task, run_task
 
 from ..observability import ProgressPhase, render_progress_line
-from harness.project_intake import ProjectIntake
-from harness.safety import redact
-from harness.session import SESSION_ID, SessionError, new_session_id
-from harness.sync_preview import offline_upload_preview
-from harness.tui import (
+from ..project_intake import ProjectIntake
+from ..safety import redact
+from ..session import SessionError, new_session_id
+from ..sync_preview import offline_upload_preview
+from . import (
     ALLOWED_PRESETS,
-    APPROVAL_MODES,
     SELECTABLE_CHAT_MODES,
     LocalOfflineSwarmdeckClient,
     SwarmdeckClient,
     format_agent_tree,
-    format_step_line,
 )
 
 
-def read_session_records_with_skips(base_dir: Path, session_id: str) -> tuple[list[dict[str, Any]], int]:
-    """Read session.jsonl line-by-line, skipping corrupt/truncated/non-dict lines."""
-    if not SESSION_ID.match(session_id):
-        raise SessionError(f"недопустимое имя сессии: {session_id!r}")
-    path = Path(base_dir) / session_id / "session.jsonl"
-    if not path.is_file():
-        raise SessionError(f"сессия {session_id} не найдена")
-    records: list[dict[str, Any]] = []
-    skipped = 0
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            skipped += 1
-            continue
-        if not isinstance(obj, dict):
-            skipped += 1
-            continue
-        records.append(obj)
-    return records, skipped
-
-
-def read_session_records(base_dir: Path, session_id: str) -> list[dict[str, Any]]:
-    records, _ = read_session_records_with_skips(base_dir, session_id)
-    return records
-
-
-def list_sessions(base_dir: Path) -> list[dict[str, Any]]:
-    base = Path(base_dir)
-    if not base.is_dir():
-        return []
-    items: list[dict[str, Any]] = []
-    for entry in sorted(base.iterdir(), key=lambda p: p.name):
-        if not entry.is_dir() or not SESSION_ID.match(entry.name):
-            continue
-        jsonl = entry / "session.jsonl"
-        if not jsonl.is_file():
-            continue
-        records = read_session_records(base, entry.name)
-        summaries = agent_summaries(records)
-        root_view = next((s for s in summaries if s["agent"] == "root"), summaries[0] if summaries else None)
-        reports = [r for r in records if r.get("kind") == "report" and r.get("agent") == "root"]
-        last_report = reports[-1] if reports else {}
-        items.append(
-            {
-                "session_id": entry.name,
-                "goal": (root_view or {}).get("goal") or next((r.get("task") for r in records if r.get("kind") == "start"), ""),
-                "phase": (root_view or {}).get("phase", "unknown"),
-                "steps": (root_view or {}).get("steps", 0),
-                "agents_count": len(summaries),
-                "usd": float(last_report.get("usd", 0.0)),
-                "stop_reason": last_report.get("stop_reason"),
-                "partial": last_report.get("partial"),
-            }
-        )
-    return items
-
-
-def export_session_markdown(base_dir: Path, session_id: str) -> str:
-    records = read_session_records(base_dir, session_id)
-    lines = [
-        f"# Отчёт сессии `{session_id}`",
-        "",
-        "## Дерево агентов",
-        "",
-        "```",
-        redact(format_agent_tree(records)),
-        "```",
-        "",
-        "## Ход выполнения",
-        "",
-    ]
-    for rec in records:
-        lines.append(f"- {redact(format_step_line(rec))}")
-    return redact("\n".join(lines) + "\n")
-
-
-class WorkerProgressIndicator:
-    """Неблокирующий индикатор прогресса фонового воркера для CLI/TUI."""
-
-    _FRAMES = ("|", "/", "-", "\\")
-
-    def __init__(self, out_fn: Callable[[str], None] | None = None, *, interval_s: float = 0.2) -> None:
-        self._out = out_fn
-        self._interval = interval_s
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._step = 0
-        self._label = "idle"
-        self._phase: ProgressPhase | None = None
-        self._detail = ""
-        self._reason = ""
-        self._next_action = ""
-        self._session_id = ""
-        self._report_path = ""
-        self._tick = 0
-        self._last_emitted: tuple[Any, ...] | None = None
-
-    def start(self, label: str = "выполнение", *, phase: ProgressPhase | str | None = None) -> None:
-        resolved = (phase if isinstance(phase, ProgressPhase) else ProgressPhase(str(phase))) if phase is not None else None
-        with self._lock:
-            self._label = label
-            self._phase = resolved
-            self._last_emitted = None
-            self._stop.clear()
-            if self._thread is not None and self._thread.is_alive():
-                return
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
-
-    def update(
-        self,
-        step: int,
-        label: str,
-        *,
-        phase: ProgressPhase | str | None = None,
-        detail: str = "",
-        reason: str = "",
-        next_action: str = "",
-        session_id: str = "",
-        report_path: str = "",
-    ) -> None:
-        resolved = (phase if isinstance(phase, ProgressPhase) else ProgressPhase(str(phase))) if phase is not None else None
-        with self._lock:
-            self._step = step
-            self._label = label
-            self._phase = resolved
-            self._detail = detail
-            self._reason = reason
-            self._next_action = next_action
-            self._session_id = session_id
-            self._report_path = report_path
-
-    def _format_locked(self, glyph: str) -> str:
-        if self._phase is None:
-            return f"[{glyph}] шаг {self._step}: {self._label}"
-        line = render_progress_line(
-            self._phase,
-            step=self._step,
-            label=self._label,
-            detail=self._detail,
-            reason=self._reason,
-            next_action=self._next_action,
-            session_id=self._session_id,
-            report_path=self._report_path,
-        )
-        return f"[{glyph}] {line}"
-
-    def snapshot(self) -> str:
-        with self._lock:
-            glyph = self._FRAMES[self._tick % len(self._FRAMES)]
-            return self._format_locked(glyph)
-
-    def _run(self) -> None:
-        while not self._stop.wait(self._interval):
-            emit: str | None = None
-            with self._lock:
-                self._tick += 1
-                state = (
-                    self._step,
-                    self._phase,
-                    self._label,
-                    self._detail,
-                    self._reason,
-                    self._next_action,
-                    self._session_id,
-                    self._report_path,
-                )
-                if state != self._last_emitted and self._out is not None:
-                    self._last_emitted = state
-                    glyph = self._FRAMES[self._tick % len(self._FRAMES)]
-                    emit = self._format_locked(glyph)
-            if emit is not None:
-                self._out(emit)
-
-    def stop(self) -> None:
-        self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=1.0)
-            self._thread = None
+from .chat_progress import WorkerProgressIndicator as WorkerProgressIndicator
+from .chat_sessions import (
+    export_session_markdown as export_session_markdown,
+    list_sessions as list_sessions,
+    read_session_records as read_session_records,
+    read_session_records_with_skips as read_session_records_with_skips,
+)
 
 
 @dataclass
@@ -440,7 +259,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/skills":
-        from harness.skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
+        from ..skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
 
         if not args or args[0] == "list":
             installed = list_installed_skills()
@@ -491,7 +310,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/undo":
-        from harness.patch import TurnCheckpointStore
+        from ..patch import TurnCheckpointStore
 
         try:
             store = TurnCheckpointStore(Path(state.cfg.session.dir), Path(state.cfg.workspace.root))
@@ -526,7 +345,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             return False, 0
         staging_id = args[0] if args else "chat-preview"
         try:
-            from harness.sync_transport import compute_local_diff
+            from ..sync_transport import compute_local_diff
 
             diff = compute_local_diff(state.cfg, owner_id=state.cfg.server.owner_id, staging_id=staging_id)
             out_fn(f"diff ({staging_id}): новых={len(diff.added)}, изменено={len(diff.modified)}, "
@@ -866,8 +685,8 @@ class ServerChat:
         threading.Thread(target=go, daemon=True, name="harness-start").start()
 
     def _prepare_launch(self, cid: str, goal: str, profile: dict[str, str]) -> dict[str, Any] | None:
-        from harness.sync_transport import snapshot_source
-        from harness.upload_client import run_upload
+        from ..sync_transport import snapshot_source
+        from ..upload_client import run_upload
 
         label = "run-" + cid.replace("-", "")[:24]
         owner_id = profile["owner_id"]

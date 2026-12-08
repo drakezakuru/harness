@@ -92,7 +92,7 @@ class HookRegistration:
         return bool(self._compiled.match(tool_name))
 
 
-def zaebal_user_prompt_hook(payload: dict[str, Any]) -> HookResult:
+def self_audit_user_prompt_hook(payload: dict[str, Any]) -> HookResult:
     """Авто-хук Z.A.E.B.A.L на `UserPromptSubmit`: при признаках зацикливания/раздражения
     требует обязательный self-audit шаг перед следующим действием.
     """
@@ -171,7 +171,7 @@ class HookEngine:
         self._stop_cap = stop_cap
         self._stop_blocks_by_agent: dict[str, int] = {}
         if install_zaebal:
-            self.register("UserPromptSubmit", "zaebal-self-audit", handler=zaebal_user_prompt_hook)
+            self.register("UserPromptSubmit", "prompt-self-audit", handler=self_audit_user_prompt_hook)
 
     def register(
         self,

@@ -39,7 +39,7 @@ async fn model_save_requires_native_consent_without_key_and_persists_exact_confi
     });
     let bridge = fixture(&scratch.0, Some(confirm), None);
     let saved = bridge.rpc(request).await;
-    assert_eq!(saved["data"]["frames"][0], json!({ "type":"model.save", "baseUrl":"https://example.invalid/v1", "model":"fixture-model", "configured":true, "hasKeyFile":false, "keyFileName":null }));
+    assert_eq!(saved["data"]["frames"][0], json!({ "type":"model.save", "baseUrl":"https://example.invalid/v1", "model":"fixture-model", "configured":true, "hasKeyFile":false, "hasFallbackKeyFile":false, "keyFileName":null }));
     let sessions = scratch.0.join("sessions");
     let expected = format!("[session]\ndir = {}\n\n[owner]\napi_base = \"https://owner.example.invalid\"\n\n[model]\nbase_url = \"https://example.invalid/v1\"\nmodel = \"fixture-model\"\n", serde_json::to_string(&sessions).unwrap());
     let config = sessions.join("desktop.toml");

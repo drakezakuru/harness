@@ -99,6 +99,7 @@ async fn each_host_operation_has_a_successful_behavioral_case() {
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let catalog = json!({"data":[{"id":host["modelName"]}]}).to_string();
     let (http_tx, http_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         if let Ok((mut socket, _)) = listener.accept() {
@@ -110,7 +111,7 @@ async fn each_host_operation_has_a_successful_behavioral_case() {
                 data.push(byte[0]);
             }
             let _ = http_tx.send(String::from_utf8_lossy(&data).into_owned());
-            let _ = socket.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = write!(socket, "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{catalog}", catalog.len());
         }
     });
     let events = Arc::new(Mutex::new(Vec::new()));

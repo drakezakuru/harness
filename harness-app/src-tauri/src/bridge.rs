@@ -26,6 +26,7 @@ use crate::store::{
 const MODEL_KEY_PICK_TTL: Duration = Duration::from_secs(300);
 const ROLLBACK_PREVIEW_TTL: Duration = Duration::from_secs(300);
 const MODEL_TEST_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_MODEL_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PASSWORD_BYTES: usize = 1024; // Shared contract-rules.json; never accept from the renderer.
 
 #[cfg(test)]
@@ -85,6 +86,7 @@ struct BridgeState {
     unlock_revision: u64,
     model_revision: u64,
     model_pick: Option<ModelPick>,
+    fallback_model_pick: Option<ModelPick>,
     streams: HashMap<String, watch::Sender<bool>>,
     grants: HashMap<String, Instant>,
     confirmations: HashMap<String, ConfirmationRecord>,
@@ -163,6 +165,7 @@ impl LocalFolderBridge {
                 unlock_revision: 0,
                 model_revision: 0,
                 model_pick: None,
+                fallback_model_pick: None,
                 streams: HashMap::new(),
                 grants: HashMap::new(),
                 confirmations: HashMap::new(),
@@ -341,9 +344,13 @@ impl LocalFolderBridge {
             let picker = self.model_key_picker.as_ref().ok_or_else(|| BridgeError::new(
                 ErrorCategory::Unavailable, "model_key_picker_unavailable", "Native model key picker is unavailable", None,
             ))?;
+            let revision = self.state.lock().unwrap().model_revision;
             let picked = picker().await;
             let mut st = self.state.lock().unwrap();
             Self::check_open(&st)?;
+            if st.model_revision != revision {
+                return Err(BridgeError::conflict("model_profile_changed", "Model settings changed; review the selection and retry"));
+            }
             let Some(path) = picked else {
                 return Ok(native_frame(op, json!({ "modelKeyId": null, "keyFileName": null })));
             };
@@ -351,7 +358,12 @@ impl LocalFolderBridge {
             let id = Uuid::new_v4().to_string();
             let summary = json!({ "modelKeyId": id, "keyFileName": key.path.file_name().and_then(|s| s.to_str()) });
             st.model_revision = st.model_revision.wrapping_add(1);
-            st.model_pick = Some(ModelPick { id, source: ModelKeySource::File { path: key.path, device: key.device, inode: key.inode }, expires_at: Instant::now() + MODEL_KEY_PICK_TTL });
+            let selection = ModelPick { id, source: ModelKeySource::File { path: key.path, device: key.device, inode: key.inode }, expires_at: Instant::now() + MODEL_KEY_PICK_TTL };
+            if params.get("pickFallbackKey").and_then(Value::as_bool) == Some(true) {
+                st.fallback_model_pick = Some(selection);
+            } else {
+                st.model_pick = Some(selection);
+            }
             return Ok(native_frame(op, summary));
         }
 
@@ -408,8 +420,28 @@ impl LocalFolderBridge {
                     target.fallback_model = Some(fb.model);
                 }
                 let fb_key = param_str(params, "fallbackKeyFile").trim();
-                if !fb_key.is_empty() {
+                let fb_pick_id = params.get("fallbackModelKeyId").and_then(Value::as_str);
+                let clear_fallback = params.get("clearFallbackModelKey").and_then(Value::as_bool) == Some(true);
+                let has_target = target.fallback_base_url.is_some();
+                let credential_options = usize::from(fb_pick_id.is_some()) + usize::from(!fb_key.is_empty()) + usize::from(clear_fallback);
+                if (!has_target && (fb_pick_id.is_some() || !fb_key.is_empty())) || credential_options > 1 {
+                    return Err(BridgeError::invalid_request("invalid_model_key_file", "Choose a fallback target and a single credential option"));
+                }
+                let saved = st.store.model_profile();
+                if let Some(id) = fb_pick_id {
+                    let selected = st.fallback_model_pick.as_ref().filter(|p| p.id == id && p.expires_at > Instant::now());
+                    let Some(ModelKeySource::File { path, device, inode }) = selected.map(|p| &p.source) else {
+                        return Err(BridgeError::forbidden("model_key_selection_expired", "Choose the fallback key file again in the native picker"));
+                    };
+                    let verified = verify_model_key(path)?;
+                    if verified.device != *device || verified.inode != *inode {
+                        return Err(BridgeError::forbidden("model_key_file_changed", "The key file changed; choose it again in the native picker"));
+                    }
+                    target.fallback_key_file = Some(verified.path);
+                } else if !fb_key.is_empty() {
                     target.fallback_key_file = Some(verify_model_key(Path::new(fb_key))?.path);
+                } else if !clear_fallback && has_target && target.fallback_base_url == saved.fallback_base_url && target.fallback_model == saved.fallback_model {
+                    target.fallback_key_file = saved.fallback_key_file;
                 }
                 if let Some(wait_val) = params.get("waitWindowS") {
                     let Some(wait) = wait_val.as_f64().filter(|w| w.is_finite() && (0.0..=600.0).contains(w)) else {
@@ -433,16 +465,16 @@ impl LocalFolderBridge {
                     return Err(BridgeError::protocol("model_profile_write_failed", "failed to save model profile"));
                 }
                 st.model_revision = st.model_revision.wrapping_add(1);
-                if pick.is_some() {
-                    st.model_pick = None;
-                }
+                st.model_pick = None;
+                st.fallback_model_pick = None;
                 return Ok(native_frame(op, model_summary(&target, true, &self.session_dir)));
             }
             staged.cloned().or_else(|| key.map(|key| key.secret))
         };
-        let status = model_probe(format!("{}/models", target.base_url), secret, self.lifetime.subscribe()).await;
+        let (status, listed) = model_probe(format!("{}/models", target.base_url), target.model, secret, self.lifetime.subscribe())
+            .await.map_or((None, false), |(status, listed)| (Some(status), listed));
         Self::check_open(&self.state.lock().unwrap())?;
-        Ok(native_frame(op, json!({ "reachable": status.is_some_and(|s| (200..300).contains(&s)), "statusCode": status })))
+        Ok(native_frame(op, json!({ "reachable": listed, "statusCode": status, "modelListed": listed })))
     }
 
     fn cycle_folders(&self) -> Vec<CycleFolder> {
@@ -942,6 +974,7 @@ impl LocalFolderBridge {
             let list = st.streams.values().cloned().collect();
             st.password = None;
             st.model_pick = None;
+            st.fallback_model_pick = None;
             st.grants.clear();
             st.confirmations.clear();
             st.rollback_previews.clear();
@@ -1422,9 +1455,7 @@ fn model_summary(profile: &ModelProfile, configured: bool, session_dir: &Path) -
     if let Some(fb_model) = &profile.fallback_model {
         map.insert("fallbackModel".into(), json!(fb_model));
     }
-    if let Some(fb_key) = &profile.fallback_key_file {
-        map.insert("fallbackKeyFile".into(), json!(fb_key.to_string_lossy()));
-    }
+    map.insert("hasFallbackKeyFile".into(), json!(profile.fallback_key_file.is_some()));
     if let Some(wait) = profile.wait_window_s {
         map.insert("waitWindowS".into(), json!(wait));
     }
@@ -1534,8 +1565,15 @@ fn rollback_expected(resolutions: &Map<String, Value>, preview: Option<&Rollback
     Ok(hashes)
 }
 
+fn catalog_contains_model(body: &[u8], model: &str) -> bool {
+    let Ok(catalog) = serde_json::from_slice::<Value>(body) else { return false };
+    catalog.get("data").and_then(Value::as_array).is_some_and(|entries| {
+        entries.iter().any(|entry| entry.get("id").and_then(Value::as_str) == Some(model))
+    })
+}
+
 #[cfg(target_os = "linux")]
-async fn model_probe(url: String, secret: Option<String>, mut shutdown: watch::Receiver<bool>) -> Option<u32> {
+async fn model_probe(url: String, model: String, secret: Option<String>, mut shutdown: watch::Receiver<bool>) -> Option<(u32, bool)> {
     use soup::prelude::*;
     if *shutdown.borrow() {
         return None;
@@ -1551,9 +1589,23 @@ async fn model_probe(url: String, secret: Option<String>, mut shutdown: watch::R
         if let Some(secret) = secret {
             message.request_headers()?.replace("Authorization", &format!("Bearer {secret}"));
         }
-        // `send` returns after headers; the response stream is never read nor rendered.
-        let _headers_only = session.send(&message, Some(&cancellation)).ok()?;
-        Some(message.property::<u32>("status-code"))
+        let stream = session.send(&message, Some(&cancellation)).ok()?;
+        let status = message.property::<u32>("status-code");
+        if !(200..300).contains(&status) {
+            return Some((status, false));
+        }
+        let mut body = Vec::new();
+        loop {
+            let Ok(chunk) = stream.read_bytes(16384, Some(&cancellation)) else { return Some((status, false)) };
+            if chunk.is_empty() {
+                break;
+            }
+            if body.len() + chunk.len() > MAX_MODEL_CATALOG_BYTES {
+                return Some((status, false));
+            }
+            body.extend_from_slice(chunk.as_ref());
+        }
+        Some((status, catalog_contains_model(&body, &model)))
     });
     tokio::select! {
         biased;
@@ -1564,13 +1616,14 @@ async fn model_probe(url: String, secret: Option<String>, mut shutdown: watch::R
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn model_probe(url: String, secret: Option<String>, mut shutdown: watch::Receiver<bool>) -> Option<u32> {
+async fn model_probe(url: String, model: String, secret: Option<String>, mut shutdown: watch::Receiver<bool>) -> Option<(u32, bool)> {
     use tokio::io::AsyncWriteExt;
     if *shutdown.borrow() {
         return None;
     }
     let mut cmd = tokio::process::Command::new("curl");
-    cmd.args(["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10", "-K", "-", &url])
+    cmd.args(["-q", "-sS", "-w", "%{http_code}", "--max-time", "10", "--max-filesize", "4194304", "-K", "-", &url])
+        .kill_on_drop(true)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
@@ -1584,14 +1637,18 @@ async fn model_probe(url: String, secret: Option<String>, mut shutdown: watch::R
     }
     tokio::select! {
         biased;
-        _ = async { let _ = shutdown.wait_for(|v| *v).await; } => { let _ = child.kill().await; None }
-        _ = tokio::time::sleep(MODEL_TEST_TIMEOUT) => { let _ = child.kill().await; None }
+        _ = async { let _ = shutdown.wait_for(|v| *v).await; } => None,
+        _ = tokio::time::sleep(MODEL_TEST_TIMEOUT) => None,
         out = child.wait_with_output() => {
             let output = out.ok()?;
             if !output.status.success() {
                 return None;
             }
-            String::from_utf8_lossy(&output.stdout).trim().parse::<u32>().ok().filter(|&c| c > 0)
+            let split = output.stdout.len().checked_sub(3)?;
+            let (body, code) = output.stdout.split_at(split);
+            let status = std::str::from_utf8(code).ok()?.parse::<u32>().ok().filter(|&c| c > 0)?;
+            let listed = (200..300).contains(&status) && body.len() <= MAX_MODEL_CATALOG_BYTES && catalog_contains_model(body, &model);
+            Some((status, listed))
         }
     }
 }

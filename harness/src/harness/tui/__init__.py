@@ -24,12 +24,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from harness.check_catalog import CHECK_PRESETS as ALLOWED_PRESETS
-from harness.config import Config, read_secret_file
-from harness.observability import agent_events, agent_summaries
-from harness.safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
+from ..check_catalog import CHECK_PRESETS as ALLOWED_PRESETS
+from ..config import Config, read_secret_file
+from ..observability import agent_events, agent_summaries
+from ..safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
 
-ALLOWED_PRESETS: frozenset[str] = frozenset({"pytest", "typecheck", "test", "build", "git-status", "git-diff"})
 _FILE_REF_RE = re.compile(r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})(?::(\d+))?")
 
 
@@ -147,7 +146,7 @@ def format_agent_tree(records: Iterable[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-from harness.owner_client import HttpSwarmdeckClient, SwarmdeckClient  # compatible re-export
+from ..owner_client import HttpSwarmdeckClient, SwarmdeckClient  # compatible re-export
 
 
 class LocalOfflineSwarmdeckClient:
@@ -306,7 +305,7 @@ def run_doctor(
 
     # 6. Server profile & pinned fingerprint
     if cfg.server is not None:
-        from harness.sync_transport import TransportError, select_pinned_known_hosts, verify_ssh_key_file
+        from ..sync_transport import TransportError, select_pinned_known_hosts, verify_ssh_key_file
 
         report.checks.append(
             DoctorCheck(
@@ -336,7 +335,7 @@ def run_doctor(
 def _operations_checks(report: DoctorReport, client: Any, node_id: str) -> None:
     """Server-measured sources kept apart: the observed worker service state (`unavailable` is NOT `stopped`) and the
     check/cleanup capabilities. Each line carries the server's own `observed_at`/`measured_at`, never the client's clock."""
-    from harness.owner_client import OwnerClientError, UnsupportedOwnerOperation
+    from ..owner_client import OwnerClientError, UnsupportedOwnerOperation
 
     probe = getattr(client, "node_operations", None)
     if probe is None:
@@ -382,10 +381,10 @@ def _server_checks(report: DoctorReport, cfg: Config, client: Any, *, now: Calla
     import time
     from datetime import datetime
 
-    from harness.owner_client import OwnerClientError
+    from ..owner_client import OwnerClientError
 
     def failed(name: str, exc: Exception, *, classified: bool = False) -> None:
-        from harness.client_session import classify
+        from ..client_session import classify
 
         code = getattr(exc, "code", type(exc).__name__)
         status = getattr(exc, "status", None)

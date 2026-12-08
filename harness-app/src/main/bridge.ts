@@ -122,11 +122,35 @@ function rollbackRequest(folderId: string, folderPath: string, params: Record<st
   };
 }
 
+async function containsListedModel(response: Response, model: string): Promise<boolean> {
+  const reader = response.body?.getReader();
+  if (!reader) return false;
+  try {
+    const decoder = new TextDecoder();
+    let body = "";
+    let size = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 4 * 1024 * 1024) return false;
+      body += decoder.decode(chunk.value, { stream: true });
+    }
+    const catalog: unknown = JSON.parse(body + decoder.decode());
+    if (!catalog || typeof catalog !== "object" || !("data" in catalog) || !Array.isArray(catalog.data)) return false;
+    return catalog.data.some(entry => entry?.id === model);
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export class LocalFolderBridge {
   private password: string | null = null;
   private unlockRevision = 0;
   private shutdownTask?: Promise<void>;
   private modelKeyPick?: ModelKeyPick;
+  private fallbackModelKeyPick?: ModelKeyPick;
   private readonly stagedModelKey = new StagedModelKey();
   private modelRevision = 0;
   private readonly lifetime = new AbortController();
@@ -175,6 +199,7 @@ export class LocalFolderBridge {
   clearModelKeySelection(): void {
     this.stagedModelKey.clear();
     this.modelKeyPick = undefined;
+    this.fallbackModelKeyPick = undefined;
     ++this.modelRevision;
   }
 
@@ -234,7 +259,7 @@ export class LocalFolderBridge {
       keyFileName: profile.keyFile && !isManagedModelKey(this.opts.sessionDir, profile.keyFile) ? basename(profile.keyFile) : null,
       ...(profile.fallbackBaseUrl ? { fallbackBaseUrl: profile.fallbackBaseUrl } : {}),
       ...(profile.fallbackModel ? { fallbackModel: profile.fallbackModel } : {}),
-      ...(profile.fallbackKeyFile ? { fallbackKeyFile: profile.fallbackKeyFile } : {}),
+      hasFallbackKeyFile: profile.fallbackKeyFile !== undefined,
       ...(profile.waitWindowS !== undefined ? { waitWindowS: profile.waitWindowS } : {}),
     };
   }
@@ -258,9 +283,15 @@ export class LocalFolderBridge {
       if (!file) return this.modelFrame(op, { modelKeyId: null, keyFileName: null });
       if (revision !== this.modelRevision) throw bridgeError("conflict", "model_profile_changed", "Model settings changed; review the selection and retry");
       const { path, dev, ino } = verifyModelKey(file);
-      this.clearModelKeySelection();
       const id = randomUUID();
-      this.modelKeyPick = { id, path, dev, ino, expiresAt: Date.now() + MODEL_KEY_PICK_TTL_MS };
+      const pick = { id, path, dev, ino, expiresAt: Date.now() + MODEL_KEY_PICK_TTL_MS };
+      if (params["pickFallbackKey"] === true) {
+        this.fallbackModelKeyPick = pick;
+      } else {
+        this.stagedModelKey.clear();
+        this.modelKeyPick = pick;
+      }
+      ++this.modelRevision;
       return this.modelFrame(op, { modelKeyId: id, keyFileName: basename(path) });
     }
 
@@ -292,13 +323,31 @@ export class LocalFolderBridge {
       throw bridgeError("forbidden", "model_key_file_changed", "The key file changed; choose it again in the native picker");
     }
     if (op === "model.save") {
-      const managed = stagedSecret ? writeManagedModelKey(this.opts.sessionDir, stagedSecret) : undefined;
-      const path = managed?.path ?? key?.path;
       const fbUrlRaw = typeof params["fallbackBaseUrl"] === "string" ? params["fallbackBaseUrl"].trim() : "";
       const fbModelRaw = typeof params["fallbackModel"] === "string" ? params["fallbackModel"].trim() : "";
       const fb = (fbUrlRaw || fbModelRaw) ? modelTarget(fbUrlRaw, fbModelRaw) : undefined;
       const fbKeyRaw = typeof params["fallbackKeyFile"] === "string" ? params["fallbackKeyFile"].trim() : "";
-      const fbKey = fbKeyRaw ? verifyModelKey(fbKeyRaw).path : undefined;
+      const fbPickId = params["fallbackModelKeyId"];
+      const clearFallback = params["clearFallbackModelKey"] === true;
+      if ((!fb && (fbPickId !== undefined || fbKeyRaw)) || (fbPickId !== undefined && (clearFallback || fbKeyRaw)) || (clearFallback && fbKeyRaw)) {
+        throw bridgeError("invalid_request", "invalid_model_key_file", "Choose a fallback target and a single credential option");
+      }
+      let fbKey: string | undefined;
+      if (fbPickId !== undefined) {
+        const selection = this.fallbackModelKeyPick;
+        if (!selection || selection.id !== fbPickId || selection.expiresAt <= Date.now()) {
+          throw bridgeError("forbidden", "model_key_selection_expired", "Choose the fallback key file again.");
+        }
+        const verified = verifyModelKey(selection.path);
+        if (verified.dev !== selection.dev || verified.ino !== selection.ino) {
+          throw bridgeError("forbidden", "model_key_file_changed", "The key file changed; choose it again in the native picker");
+        }
+        fbKey = verified.path;
+      } else if (fbKeyRaw) {
+        fbKey = verifyModelKey(fbKeyRaw).path;
+      } else if (!clearFallback && fb && fb.baseUrl === saved.fallbackBaseUrl && fb.model === saved.fallbackModel) {
+        fbKey = saved.fallbackKeyFile;
+      }
       const waitRaw = params["waitWindowS"];
       let waitWindowS: number | undefined;
       if (waitRaw !== undefined) {
@@ -307,6 +356,8 @@ export class LocalFolderBridge {
         }
         if (waitRaw > 0) waitWindowS = waitRaw;
       }
+      const managed = stagedSecret ? writeManagedModelKey(this.opts.sessionDir, stagedSecret) : undefined;
+      const path = managed?.path ?? key?.path;
       const profile: ModelProfile = {
         ...target,
         ...(path ? { keyFile: path } : {}),
@@ -327,6 +378,7 @@ export class LocalFolderBridge {
 
     // Model metadata probe only. Do not redirect credentials or surface remote output/error text.
     let statusCode: number | null = null;
+    let modelListed = false;
     const secret = stagedSecret ?? key?.secret;
     try {
       const response = await fetch(`${target.baseUrl}/models`, {
@@ -336,12 +388,13 @@ export class LocalFolderBridge {
         headers: secret ? { Authorization: `Bearer ${secret}` } : undefined,
       });
       statusCode = response.status;
-      if (response.body) void response.body.cancel().catch(() => {});
+      if (response.ok) modelListed = await containsListedModel(response, target.model);
+      else if (response.body) void response.body.cancel().catch(() => {});
     } catch {
       // Return a bounded connectivity verdict with no remote text.
     }
     this.requireOpen();
-    return this.modelFrame(op, { reachable: statusCode !== null && statusCode >= 200 && statusCode < 300, statusCode });
+    return this.modelFrame(op, { reachable: modelListed, statusCode, modelListed });
   }
 
   /** The CLI sees only a private main-generated config, for either a bound folder or desktop scope. */

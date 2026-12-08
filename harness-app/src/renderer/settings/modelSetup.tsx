@@ -9,13 +9,13 @@ interface SetupStatus {
   fingerprint?: string;
 }
 
-function profileFingerprint(frame: Record<string, unknown>): string {
+export function profileFingerprint(frame: Record<string, unknown>): string {
   return JSON.stringify([
     typeof frame.baseUrl === "string" ? frame.baseUrl : "",
     typeof frame.model === "string" ? frame.model : "",
     typeof frame.fallbackBaseUrl === "string" ? frame.fallbackBaseUrl : "",
     typeof frame.fallbackModel === "string" ? frame.fallbackModel : "",
-    typeof frame.fallbackKeyFile === "string" ? frame.fallbackKeyFile : "",
+    frame.hasFallbackKeyFile === true,
     typeof frame.waitWindowS === "number" && frame.waitWindowS > 0 ? String(frame.waitWindowS) : "",
   ]);
 }

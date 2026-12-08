@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ChevronDown, ChevronRight, Square } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { useCycle } from "../store";
@@ -6,10 +6,41 @@ import { isTerminalCycle } from "../reducer";
 import CycleArtifacts from "./CycleArtifacts";
 import type { CycleStage, CycleState } from "../types";
 
+import "./status-card.css";
+
+const stateLabelsRu: Record<CycleState, string> = {
+  idle: "Готов к запуску",
+  starting: "Запуск",
+  running: "Выполняется",
+  waiting_plan: "Ожидает плана",
+  waiting_user: "Ожидает ответа",
+  waiting_permission: "Ожидает разрешения",
+  waiting_children: "Ожидает субагентов",
+  waiting_review: "Ожидает проверки",
+  stopping: "Останавливается",
+  stopped: "Остановлен",
+  completed: "Завершён",
+  error: "Ошибка",
+  crashed: "Связь потеряна",
+  recovering: "Восстанавливается",
+};
+
+const detailsRu: Record<string, string> = {
+  pending: "ожидает", running: "выполняется", done: "пройден", failed: "ошибка",
+  partial: "частично", aborted: "прерван", skipped: "пропущен", stopped: "остановлен",
+  pass: "пройдена", real_fail: "не пройдена", timeout: "истекло время", infra: "сбой среды",
+  flaky: "нестабильна", started: "начат", completed: "завершён",
+  tokens: "токены", usd: "доллары", seconds: "секунды", steps: "шаги",
+};
+
+function detailLabel(value: string, language: "en" | "ru"): string {
+  return language === "ru" ? detailsRu[value] ?? value : value;
+}
+
 export function formatStageLabel(stage: CycleStage, language: "en" | "ru"): string {
   const base = language === "ru" ? `Этап ${stage.index}` : `Stage ${stage.index}`;
   const withTotal = stage.total !== null ? `${base}/${stage.total}` : base;
-  const statusLabel = stage.status === "done" ? "passed" : stage.status;
+  const statusLabel = language === "ru" ? detailLabel(stage.status, language) : stage.status === "done" ? "passed" : stage.status;
   return `${withTotal}: ${stage.title} (${statusLabel})`;
 }
 
@@ -50,7 +81,7 @@ export function formatTerminalHeadline(
     return language === "ru" ? "Ошибка модели" : "Model error";
   }
   if (state === "crashed") {
-    return language === "ru" ? "Связь потеряна (crashed)" : "Crashed — checkpoint recovery";
+    return language === "ru" ? "Связь потеряна" : "Crashed — checkpoint recovery";
   }
   if (state === "error") {
     return language === "ru" ? "Ошибка выполнения; итог неполный" : "Execution error (partial)";
@@ -58,13 +89,14 @@ export function formatTerminalHeadline(
   if (state === "stopped") {
     return language === "ru" ? "Остановлено" : "Stopped";
   }
-  return state;
+  return language === "ru" ? stateLabelsRu[state] : state;
 }
 
 export default function StatusCard() {
   const { activeCycle, engineMode, stopCycle, updateLimits, resumeCycle, busy, draftOpen } = useCycle();
   const { language, t } = useI18n();
   const [folded, setFolded] = useState(true);
+  const stepsId = useId();
 
   if (!activeCycle) return null;
   const activeStage = activeCycle.stages.find((s) => s.id === activeCycle.activeStageId) ?? activeCycle.stages.at(-1) ?? null;
@@ -89,7 +121,7 @@ export default function StatusCard() {
           )}
         </h3>
         <span className="badge" data-state={activeCycle.state}>
-          {activeCycle.state}
+          {language === "ru" ? stateLabelsRu[activeCycle.state] : activeCycle.state}
         </span>
       </header>
 
@@ -109,7 +141,7 @@ export default function StatusCard() {
         </ul>
       )}
 
-      {activeCycle.modelWait && !isTerminal && (
+      {activeCycle.modelWait && (!isTerminal || activeCycle.modelWait.fallbackTo) && (
         <div className="cy-banner cy-model-wait" role="status" data-testid="model-wait-banner">
           {activeCycle.modelWait.fallbackTo
             ? t(
@@ -134,7 +166,7 @@ export default function StatusCard() {
           <span>
             {t(
               `Budget reached ${activeCycle.budgetWarning.pct}% (${activeCycle.budgetWarning.limit_kind}).`,
-              `Бюджет достиг ${activeCycle.budgetWarning.pct}% (${activeCycle.budgetWarning.limit_kind}).`,
+              `Бюджет достиг ${activeCycle.budgetWarning.pct}% (${detailLabel(activeCycle.budgetWarning.limit_kind, language)}).`,
             )}
           </span>
           <button type="button" onClick={() => void updateLimits(activeCycle.cycle, 50_000)}>
@@ -154,11 +186,11 @@ export default function StatusCard() {
           <span data-testid="cycle-stage-label">{formatStageLabel(activeStage, language)}</span>
         )}
         <span data-testid="usage-summary">
-          {engineMode === "fake" ? "Fake · " : ""}
-          {activeCycle.usage.tokens_in + activeCycle.usage.tokens_out} tok (in {activeCycle.usage.tokens_in} / out {activeCycle.usage.tokens_out}) ·{" "}
+          {engineMode === "fake" ? t("Fake · ", "Демо · ") : ""}
+          {activeCycle.usage.tokens_in + activeCycle.usage.tokens_out} {t("tok", "токенов")} ({t("in", "вход")} {activeCycle.usage.tokens_in} / {t("out", "выход")} {activeCycle.usage.tokens_out}) ·{" "}
           {activeCycle.usage.tracked && activeCycle.usage.usd !== null
-            ? `$${activeCycle.usage.usd.toFixed(3)} (estimated)`
-            : "Not tracked"} · cache hit: n/a
+            ? `$${activeCycle.usage.usd.toFixed(3)} (${t("estimated", "оценка")})`
+            : t("Not tracked", "Расход не отслеживается")} · {t("cache hit: n/a", "Попадания в кэш: нет данных")}
         </span>
         {activeCycle.modelsUsed.length > 0 && (
           <span data-testid="models-used">
@@ -171,19 +203,19 @@ export default function StatusCard() {
         <div className="cy-evidence" aria-label={t("Verification evidence", "Результаты проверок")}>
           {activeCycle.evidence.map((ev) => (
             <span key={ev.check_id} className="badge" data-chip={ev.status}>
-              {ev.check_id}: {ev.status}
+              {ev.check_id}: {detailLabel(ev.status, language)}
             </span>
           ))}
         </div>
       )}
 
       {activeCycle.subagents.length > 0 && (
-        <div className="cy-subagents">
+        <div className="cy-subagents" role="list" aria-label={t("Subagents", "Субагенты")}>
           {activeCycle.subagents.map((sa) => (
-            <div key={sa.child_id} className="cy-subagent-row" style={{ minHeight: "44px" }}>
+            <div key={sa.child_id} className="cy-subagent-row" role="listitem">
               <div>
                 <strong>{sa.role}</strong> ({sa.child_id})
-                {sa.state !== "running" && <span className="badge" data-chip={sa.state}>{sa.state}</span>}
+                {sa.state !== "running" && <span className="badge" data-chip={sa.state}>{detailLabel(sa.state, language)}</span>}
                 {sa.background && <span className="badge">{t("bg", "фон")}</span>}
               </div>
               <small>
@@ -199,20 +231,19 @@ export default function StatusCard() {
         <button
           type="button"
           aria-expanded={!folded}
+          aria-controls={stepsId}
           onClick={() => setFolded((v) => !v)}
         >
           {folded ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
           {t(`Turn process (${activeCycle.steps.length})`, `Шаги хода (${activeCycle.steps.length})`)}
         </button>
-        {!folded && (
-          <ul>
-            {activeCycle.steps.map((st, idx) => (
-              <li key={`${st.step}-${idx}`}>
-                #{st.step} {st.action} ({st.phase}){st.note ? ` — ${st.note}` : ""}
-              </li>
-            ))}
-          </ul>
-        )}
+        <ul id={stepsId} role="list" hidden={folded}>
+          {activeCycle.steps.map((st, idx) => (
+            <li key={`${st.step}-${idx}`}>
+              #{st.step} {st.action} ({detailLabel(st.phase, language)}){st.note ? ` — ${st.note}` : ""}
+            </li>
+          ))}
+        </ul>
       </div>
 
       {canResume && <div className="cy-actions"><button type="button" disabled={busy || draftOpen} onClick={() => resumeCycle(activeCycle.cycle)}>{t("Resume", "Возобновить")}</button></div>}

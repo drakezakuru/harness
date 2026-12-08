@@ -105,6 +105,9 @@
     "fallbackBaseUrl": "text:2048",
     "fallbackModel": "text:256",
     "fallbackKeyFile": "text:1024",
+    "fallbackModelKeyId": "uuid",
+    "clearFallbackModelKey": "bool",
+    "pickFallbackKey": "bool",
     "waitWindowS": "integer:0:600",
     "settingsSection": ["skills", "hooks", "mcp", "subagents", "data-memory"],
     "presetCycle": [
@@ -1312,7 +1315,8 @@
       "kind": "json",
       "folder": "none",
       "mutation": false,
-      "params": []
+      "params": [],
+      "optionalParams": ["pickFallbackKey"]
     },
     "model.stageKey": {
       "transport": "host",
@@ -1329,7 +1333,7 @@
       "mutation": true,
       "confirmation": "native",
       "params": ["baseUrl", "model"],
-      "optionalParams": ["modelKeyId", "clearModelKey", "fallbackBaseUrl", "fallbackModel", "fallbackKeyFile", "waitWindowS"]
+      "optionalParams": ["modelKeyId", "clearModelKey", "fallbackBaseUrl", "fallbackModel", "fallbackKeyFile", "fallbackModelKeyId", "clearFallbackModelKey", "waitWindowS"]
     },
     "model.test": {
       "transport": "host",
