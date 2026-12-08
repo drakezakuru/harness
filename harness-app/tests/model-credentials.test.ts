@@ -122,7 +122,8 @@ it("refuses a symlink or permissive credentials directory and removes only the n
   expect(await invoke("model.save", params)).toMatchObject({ ok: false, error: { code: "model_key_storage_unavailable" } });
   expect(readdirSync(foreign)).toEqual([]);
   rmSync(credentials);
-  mkdirSync(credentials, { mode: 0o755 });
+  mkdirSync(credentials, { mode: 0o700 });
+  chmodSync(credentials, 0o755);
   expect(await invoke("model.save", params)).toMatchObject({ ok: false, error: { code: "model_key_storage_unavailable" } });
   chmodSync(credentials, 0o700);
   const save = vi.spyOn(store, "saveModelProfile").mockImplementationOnce(() => { throw new Error(input); });

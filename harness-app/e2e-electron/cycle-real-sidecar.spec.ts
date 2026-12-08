@@ -512,9 +512,13 @@ async function statusModel(statusCode: number) {
     if (req.method === "POST" && req.url === "/v1/chat/completions") {
       chatCalls++;
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (statusCode === 429) headers["Retry-After"] = "15";
-      res.writeHead(statusCode, headers);
-      res.end(JSON.stringify({ error: { message: `HTTP ${statusCode}` } }));
+      const send = () => {
+        res.writeHead(statusCode, headers);
+        res.end(JSON.stringify({ error: { message: `HTTP ${statusCode}` } }));
+      };
+      // Keep the cycle available to stop after the retry banner appears.
+      if (statusCode === 429 && chatCalls > 1) setTimeout(send, 3_000);
+      else send();
       return;
     }
     res.writeHead(404);

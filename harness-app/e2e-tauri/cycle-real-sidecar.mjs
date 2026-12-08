@@ -76,7 +76,7 @@ async function localModel(keyPath) {
     const data = JSON.parse(body);
     if (!fallback && failures.status) {
       failures.calls++;
-      if (failures.status === 429) res.setHeader("Retry-After", "15");
+      if (failures.pauseOnRetry && failures.calls > 1) await new Promise(resolve => setTimeout(resolve, 3_000));
       return send(res, failures.status, { error: { message: `HTTP ${failures.status}` } });
     }
     const next = replies[0];
@@ -270,12 +270,13 @@ async function verifyProviderParity(web, native, model) {
     await web.content(`${status} h3`, heading);
   }
   await reliabilitySettings(web, native, "30");
-  model.failures.status = 429;
+  Object.assign(model.failures, { status: 429, calls: 0, pauseOnRetry: true });
   const retrying = await run();
   await observed(web, "provider.retry", retrying);
   await web.content('[data-testid="model-wait-banner"]', "Waiting for model");
   await web.click(status, "Stop");
   assert.equal((await observed(web, "stopped", retrying)).partial, true);
+  model.failures.pauseOnRetry = false;
 
   await reliabilitySettings(web, native, "0", model);
   model.replies.push(
@@ -287,7 +288,6 @@ async function verifyProviderParity(web, native, model) {
   const fallbackCycle = await run("ask");
   await observed(web, "provider.fallback", e => fallbackCycle(e) && e.to_model === model.fallbackModel);
   await web.click(permission, "Allow once");
-  await native.consent();
   const child = await observed(web, "child.started", fallbackCycle);
   const done = await observed(web, "child.finished", e => fallbackCycle(e) && e.child_id === child.child_id);
   assert.equal(done.status, "completed");
