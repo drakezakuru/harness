@@ -109,13 +109,13 @@ def test_pre_tool_use_revalidates_hard_floor(cfg) -> None:
 
 
 def test_hook_failure_fails_closed(tmp_path: Path) -> None:
-    eng = HookEngine(install_zaebal=False)
+    eng = HookEngine(install_loop_guard=False)
     eng.register("PreToolUse", "missing-bin", command=["/nonexistent/binary/xyz"])
     res = eng.dispatch("PreToolUse", {"tool_name": "write", "tool_input": {"path": "a.txt"}, "agent_id": "root"}, cwd=tmp_path)
     assert res.allow is False
     assert res.decision == "deny"
 
-    eng2 = HookEngine(install_zaebal=False)
+    eng2 = HookEngine(install_loop_guard=False)
     eng2.register("PreToolUse", "slow", command=["python3", "-c", "import time; time.sleep(2)"], timeout_s=0.05)
     res2 = eng2.dispatch("PreToolUse", {"tool_name": "write", "tool_input": {"path": "a.txt"}, "agent_id": "root"}, cwd=tmp_path)
     assert res2.allow is False

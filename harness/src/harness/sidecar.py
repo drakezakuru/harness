@@ -125,7 +125,7 @@ class SidecarServer:
         hooks: HookEngine | None = None,
         trusted_project_commands: dict[str, str] | None = None,
         mcp_servers: tuple[McpServerConfig, ...] = (),
-        mcp_executor: Callable[[McpServerConfig, str], str] | None = None,
+        mcp_executor: Callable[..., str] | None = None,
         trusted_mcp_file: Path | None = None,
     ) -> None:
         self.cfg = cfg
@@ -689,12 +689,11 @@ class SidecarServer:
                 mcp_call = None
                 executor = self._cycle_mcp_executor
                 if not read_only_phase and self._cycle_mcp_servers and executor is not None:
-                    mcp = McpGate(self._cycle_mcp_servers, permission_mode=self.permission_mode, network_mode=net_mode,
-                                  network_gate=capabilities.network_gate,
+                    mcp = McpGate(self._cycle_mcp_servers, permission_mode=self.permission_mode,
                                   artifacts_dir=self._cycle_dir / "mcp-artifacts")
-                    def invoke(server: str, tool: str) -> str:
+                    def invoke(server: str, tool: str, arguments: dict[str, Any] | None = None) -> str:
                         try:
-                            return mcp.call_tool(server, tool, executor)
+                            return mcp.call_tool(server, tool, executor, arguments=arguments)
                         except McpError as exc:
                             raise ToolError(str(exc)) from None
                     mcp_call = invoke

@@ -12,7 +12,7 @@ from sqwidix.hooks import CLOSE_HOOK_BUDGET_MS, VALID_HOOK_EVENTS, HookEngine, v
 
 def test_all_12_events_registered_and_http_hooks_rejected_per_d28() -> None:
     assert len(VALID_HOOK_EVENTS) == 12
-    eng = HookEngine(install_zaebal=False)
+    eng = HookEngine(install_loop_guard=False)
     for ev in VALID_HOOK_EVENTS:
         eng.register(ev, f"h-{ev}", handler=lambda p, e=ev: {"additionalContext": f"seen:{e}"})
         res = eng.dispatch(ev, {"tool_name": "read", "agent_id": "root"})
@@ -29,7 +29,7 @@ def test_exit_2_block_sha256_trust_and_fail_closed(tmp_path: Path) -> None:
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
     assert verify_hook_trust(script, digest) == digest
 
-    eng = HookEngine(install_zaebal=False)
+    eng = HookEngine(install_loop_guard=False)
     eng.register(
         "PreToolUse",
         "exit2-blocker",
@@ -57,7 +57,7 @@ def test_exit_2_block_sha256_trust_and_fail_closed(tmp_path: Path) -> None:
             "import os, sys; sys.exit(2 if 'HARNESS_OWNER_PASSWORD' in os.environ else 0)\n",
             encoding="utf-8",
         )
-        eng2 = HookEngine(install_zaebal=False)
+        eng2 = HookEngine(install_loop_guard=False)
         eng2.register("SessionStart", "env-clean", command=[sys.executable, str(env_check)])
         assert eng2.dispatch("SessionStart", {}).allow is True
     finally:
@@ -65,7 +65,7 @@ def test_exit_2_block_sha256_trust_and_fail_closed(tmp_path: Path) -> None:
 
 
 def test_stop_cap_isolated_per_agent_and_5000ms_close_budget() -> None:
-    eng = HookEngine(install_zaebal=False, stop_cap=2)
+    eng = HookEngine(install_loop_guard=False, stop_cap=2)
     eng.register("Stop", "blocker", handler=lambda p: {"decision": "block", "reason": "keep checking"})
 
     assert eng.dispatch("Stop", {"agent_id": "child-a"}).allow is False
@@ -84,7 +84,7 @@ def test_stop_cap_isolated_per_agent_and_5000ms_close_budget() -> None:
         return val
 
     called: list[str] = []
-    eng_close = HookEngine(install_zaebal=False)
+    eng_close = HookEngine(install_loop_guard=False)
     eng_close.register("SessionEnd", "first", handler=lambda p: (called.append("first"), {"additionalContext": "first"})[1])
     eng_close.register("SessionEnd", "second", handler=lambda p: (called.append("second"), {"additionalContext": "second"})[1])
     res = eng_close.dispatch_with_budget("SessionEnd", {}, budget_ms=CLOSE_HOOK_BUDGET_MS, clock=fake_clock)

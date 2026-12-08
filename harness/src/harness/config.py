@@ -149,7 +149,7 @@ class Config:
     verification: VerificationConfig = field(default_factory=VerificationConfig)
     fallback_model: ModelConfig | None = None
     mini_model: ModelConfig | None = None
-    model_wait_window_s: float = 0.0
+    model_wait_window_s: float | None = None
 
 
 def _section(data: dict[str, Any], name: str, allowed: set[str]) -> dict[str, Any]:
@@ -215,10 +215,12 @@ def parse(data: dict[str, Any]) -> Config:
 
     m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini", "wait_window_s"})
     model = ModelConfig(**{key: value for key, value in m.items() if key in MODEL_FIELDS})
-    raw_wait = m.get("wait_window_s", 0.0)
-    if isinstance(raw_wait, bool) or not isinstance(raw_wait, int | float) or not isfinite(raw_wait) or raw_wait < 0:
-        raise ConfigError(f"[model].wait_window_s: нужно конечное неотрицательное число, получено {raw_wait!r}")
-    model_wait_window_s = float(raw_wait)
+    model_wait_window_s = None
+    if "wait_window_s" in m:
+        raw_wait = m["wait_window_s"]
+        if isinstance(raw_wait, bool) or not isinstance(raw_wait, int | float) or not isfinite(raw_wait) or raw_wait < 0:
+            raise ConfigError(f"[model].wait_window_s: нужно конечное неотрицательное число, получено {raw_wait!r}")
+        model_wait_window_s = float(raw_wait)
     j = _section(data, "jev", {"url", "timeout", "every_n_steps"})
     jev = JevConfig(**{k: j[k] for k in j})
     if jev.every_n_steps < 1:

@@ -7,8 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from sqwidix.mcp import McpError, McpGate, McpServerConfig, clean_mcp_env
-from sqwidix.network_gate import NetworkGate
+from sqwidix.mcp import McpError, McpGate, McpServerConfig
 
 
 def test_config_rejects_unknown_fields_and_masks_secrets() -> None:
@@ -40,13 +39,10 @@ def test_runnable_config_rejects_http_and_probe_fields(overrides: dict) -> None:
 
 def test_gate_rejects_http_even_if_parser_is_bypassed() -> None:
     executor = Mock()
-    network_gate = NetworkGate(enabled=True)
-    network_gate.authorize = Mock(return_value="93.184.216.34")
     config = McpServerConfig(name="remote", transport="stdio", command="local-docs", allowed_tools=frozenset({"lookup"}))
     object.__setattr__(config, "transport", "http")  # Simulate a non-stdio config bypassing construction validation.
     with pytest.raises(McpError, match="probe only"):
-        McpGate([config], network_mode="gate", network_gate=network_gate).call_tool("remote", "lookup", executor)
-    network_gate.authorize.assert_not_called()
+        McpGate([config]).call_tool("remote", "lookup", executor)
     executor.assert_not_called()
 
 
@@ -79,9 +75,3 @@ def test_mcp_denied_in_read_only_waiting_plan_and_subagents(tmp_path: Path) -> N
 
     out = active_gate.call_tool("local", "lookup", lambda *_: "sk-12345678901234567890 " + ("Z" * 20_000))
     assert "sk-1234" not in out and "artifact_id:" in out and "<untrusted_content" in out
-
-
-
-def test_clean_mcp_env_keeps_explicit_values_without_parent_credentials() -> None:
-    env = clean_mcp_env({"CUSTOM": "1"})
-    assert env["CUSTOM"] == "1" and "AWS_SECRET_ACCESS_KEY" not in env

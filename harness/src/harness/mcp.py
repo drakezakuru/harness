@@ -2,23 +2,18 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from harness.atomic_write import atomic_write_text
 from harness.safety import redact
 from harness.tools import untrusted
 
-if TYPE_CHECKING:
-    from harness.network_gate import NetworkGate
-
 _ALLOWED_CONFIG_KEYS = frozenset({"name", "transport", "command", "args", "env", "allowed_tools", "enabled"})
 _HTTP_PROBE_ONLY = "HTTP MCP is probe only; only stdio can run MCP tools."
-_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL")
 MAX_MCP_OUTPUT_BYTES = 16 * 1024
 
 
@@ -91,15 +86,6 @@ class McpServerConfig:
         }
 
 
-def clean_mcp_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Start from minimal allowlisted env, never leaking parent host credentials (`B4`)."""
-    env = {k: v for k in _ENV_ALLOWLIST if (v := os.environ.get(k)) is not None}
-    env.setdefault("PATH", "/usr/bin:/bin")
-    if extra:
-        env.update(extra)
-    return env
-
-
 class McpGate:
     """Enforces stdio transport, permissions, the tool allowlist and output redaction."""
 
@@ -110,16 +96,12 @@ class McpGate:
         permission_mode: str = "ask",
         waiting_plan: bool = False,
         is_read_only_subagent: bool = False,
-        network_mode: str = "denied",
-        network_gate: NetworkGate | None = None,
         artifacts_dir: Path | None = None,
     ) -> None:
         self._servers = {s.name: s for s in servers}
         self.permission_mode = permission_mode
         self.waiting_plan = bool(waiting_plan)
         self.is_read_only_subagent = bool(is_read_only_subagent)
-        self.network_mode = network_mode
-        self.network_gate = network_gate
         self.artifacts_dir = Path(artifacts_dir) if artifacts_dir is not None else None
 
     def _assert_callable(self, server_name: str, tool_name: str, *, read_only_hint: bool = False) -> McpServerConfig:

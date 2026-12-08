@@ -1,4 +1,8 @@
-"""Hook-движок уровня Claude Code / Codex + авто-хук Z.A.E.B.A.L. (fail-closed B1, per-agent isolation)."""
+"""Runtime hooks and automatic loop detection.
+
+The Desktop inspector reads .harness/hooks.json for display. Runtime hooks
+are registered explicitly through HookEngine and it does not load that file.
+"""
 
 from __future__ import annotations
 
@@ -46,7 +50,7 @@ STOP_HOOK_CONTINUATION_CAP = 8
 CLOSE_HOOK_BUDGET_MS = 5000
 _SAFE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "USER", "SYSTEMROOT")
 
-_ZAEBAL_PATTERNS = re.compile(
+_LOOP_GUARD_PATTERNS = re.compile(
     r"(заеб\w*|по кругу|опять та же|снова та же|одно и то же|зациклил\w*|не слушает|"
     r"going in circles|same error again|stuck in a loop|stop repeating|wtf|ffs)",
     re.IGNORECASE,
@@ -92,18 +96,18 @@ class HookRegistration:
         return bool(self._compiled.match(tool_name))
 
 
-def self_audit_user_prompt_hook(payload: dict[str, Any]) -> HookResult:
-    """Авто-хук Z.A.E.B.A.L на `UserPromptSubmit`: при признаках зацикливания/раздражения
+def loop_guard_user_prompt_hook(payload: dict[str, Any]) -> HookResult:
+    """Проверка зацикливания на `UserPromptSubmit`: при признаках зацикливания/раздражения
     требует обязательный self-audit шаг перед следующим действием.
     """
     prompt = str(payload.get("prompt") or "")
     repeated_errors = int(payload.get("repeated_errors") or 0)
-    if repeated_errors >= 2 or _ZAEBAL_PATTERNS.search(prompt):
+    if repeated_errors >= 2 or _LOOP_GUARD_PATTERNS.search(prompt):
         return HookResult(
             allow=True,
             decision="allow",
             additional_context=(
-                "[Z.A.E.B.A.L SELF-AUDIT TRIGGERED] Обнаружены признаки зацикливания или раздражения пользователя. "
+                "[LOOP GUARD TRIGGERED] Обнаружены признаки зацикливания или раздражения пользователя. "
                 "Остановись, кратко сформулируй: (1) какая гипотеза провалилась, (2) что именно ты не проверил фактом, "
                 "(3) какой принципиально иной шаг сделаешь сейчас."
             ),
@@ -165,13 +169,13 @@ def verify_hook_trust(config_path: Path, trusted_sha256: str | None) -> str:
 class HookEngine:
     """Движок хуков (12 событий, fail-closed command execution, per-agent_id stop cap)."""
 
-    def __init__(self, *, install_zaebal: bool = True, stop_cap: int = STOP_HOOK_CONTINUATION_CAP) -> None:
+    def __init__(self, *, install_loop_guard: bool = True, stop_cap: int = STOP_HOOK_CONTINUATION_CAP) -> None:
         self._hooks: dict[HookEvent, list[HookRegistration]] = {ev: [] for ev in VALID_HOOK_EVENTS}
         self._lock = threading.Lock()
         self._stop_cap = stop_cap
         self._stop_blocks_by_agent: dict[str, int] = {}
-        if install_zaebal:
-            self.register("UserPromptSubmit", "prompt-self-audit", handler=self_audit_user_prompt_hook)
+        if install_loop_guard:
+            self.register("UserPromptSubmit", "prompt-self-audit", handler=loop_guard_user_prompt_hook)
 
     def register(
         self,

@@ -76,7 +76,8 @@ if mode in ("bad-init", "wrong-init-id"):
 assert recv() == {"jsonrpc": "2.0", "method": "notifications/initialized"}
 call = recv()
 assert call["jsonrpc"] == "2.0" and call["id"] != init["id"]
-assert call["method"] == "tools/call" and call["params"] == {"name": "lookup", "arguments": {}}
+expected = {"query": "token budget", "options": {"limit": 2}} if mode == "with-arguments" else {}
+assert call["method"] == "tools/call" and call["params"] == {"name": "lookup", "arguments": expected}
 mark("called-once")
 if mode == "tool-error":
     send({"id": call["id"], "result": {"isError": True, "content": [{"type": "text", "text": "fixture-private-error"}]}})
@@ -149,6 +150,12 @@ def test_trusted_stdio_initializes_then_invokes_one_allowlisted_tool(fixture_std
     assert receipt.read_text(encoding="utf-8").splitlines() == ["started", "called-once"]
     assert len(reaped) == 1 and reaped[0].returncode == -signal.SIGKILL
     assert reaped[0].stdin.closed and reaped[0].stdout.closed
+
+
+def test_trusted_stdio_forwards_nested_tool_arguments(fixture_stdio: tuple) -> None:
+    arguments = {"query": "token budget", "options": {"limit": 2}}
+    result = _gate(fixture_stdio, "with-arguments").call_tool("docs", "lookup", stdio.execute_stdio_mcp, arguments=arguments)
+    assert "offline fixture result" in result
 
 
 def test_gate_owns_redaction_and_artifact_output(fixture_stdio: tuple) -> None:

@@ -163,7 +163,7 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
             trusted = load_trusted_mcp_file(Path(mcp_file), workspace=Path(cfg.workspace.root))
         except (McpError, OSError, ValueError) as exc:
             raise ConfigError("не удалось загрузить доверенный профиль MCP") from exc
-        gate = McpGate(trusted, permission_mode="ask", network_mode="denied", network_gate=capabilities.network_gate)
+        gate = McpGate(trusted, permission_mode="ask")
 
         def mcp_call(server: str, tool: str, arguments: dict[str, Any] | None = None) -> str:
             try:
@@ -368,8 +368,9 @@ def _cmd_run(env: _Env) -> int:
     except ConfigError as exc:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
     deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto)
-    configured_wait = cfg.model_wait_window_s or 15.0
-    wait_window_s = configured_wait if args.wait_window is None else max(0.0, args.wait_window)
+    wait_window_s = cfg.model_wait_window_s if args.wait_window is None else max(0.0, args.wait_window)
+    if wait_window_s is None:
+        wait_window_s = 15.0
     wait_seq = 0
     orig_obs = deps.observer
 

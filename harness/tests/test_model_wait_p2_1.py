@@ -177,7 +177,9 @@ def test_config_wait_window_s_parsed_and_validated() -> None:
 
     cfg = parse({"model": {"wait_window_s": 12.5}})
     assert cfg.model_wait_window_s == 12.5
-    for bad in (-1, True, float("inf")):
+    assert parse({}).model_wait_window_s is None
+    assert parse({"model": {"wait_window_s": 0}}).model_wait_window_s == 0.0
+    for bad in (-1, True, float("inf"), None):
         with pytest.raises(ConfigError, match="wait_window_s"):
             parse({"model": {"wait_window_s": bad}})
 

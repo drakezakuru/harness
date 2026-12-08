@@ -12,13 +12,13 @@ from sqwidix.memory_runtime import MemoryRuntime
 from sqwidix.skills_marketplace import install_marketplace_skill, resolve_target_roots
 
 
-def test_hook_engine_four_events_and_zaebal_trigger() -> None:
-    engine = HookEngine(install_zaebal=True)
+def test_hook_engine_four_events_and_loop_guard_trigger() -> None:
+    engine = HookEngine(install_loop_guard=True)
 
-    # 1. UserPromptSubmit -> Z.A.E.B.A.L срабатывает на признаки зацикливания
+    # 1. UserPromptSubmit -> loop guard срабатывает на признаки зацикливания
     ups = engine.dispatch("UserPromptSubmit", {"prompt": "опять та же ошибка, мы ходим по кругу"})
     assert ups.allow is True
-    assert "Z.A.E.B.A.L SELF-AUDIT TRIGGERED" in ups.additional_context
+    assert "LOOP GUARD TRIGGERED" in ups.additional_context
 
     # 2. PreToolUse -> блок и модификация параметров
     engine.register(
