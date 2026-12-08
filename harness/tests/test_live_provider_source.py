@@ -17,6 +17,7 @@ import pytest
 from sqwidix import live_provider
 
 ROOT = Path(__file__).resolve().parents[2]
+EXPECTED_LIVE_ENDPOINT = ("https://api.minimax.chat/v1", "MiniMax-M4")
 LIVE_CONSUMERS = (
     ROOT / "scripts/run-live-acceptance.sh",
     ROOT / "harness/tests/test_roles_eval_benchmark.py",
@@ -29,8 +30,7 @@ def _read(path: Path) -> str:
 
 
 def test_module_exposes_exactly_the_pinned_public_values() -> None:
-    assert live_provider.LIVE_BASE_URL == "https://api.zakapi.tech/v1"
-    assert live_provider.LIVE_MODEL == "deepseek-bridge/deepseek-v4.1-flash:free"
+    assert (live_provider.LIVE_BASE_URL, live_provider.LIVE_MODEL) == EXPECTED_LIVE_ENDPOINT
 
 
 def test_module_is_data_only() -> None:
@@ -71,8 +71,7 @@ def test_environment_cannot_override_the_values(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("SQWIDIX_LIVE_BASE_URL", "https://evil.example/v1")
     monkeypatch.setenv("SQWIDIX_LIVE_MODEL", "attacker/model")
     monkeypatch.setenv("SQWIDIX_LIVE_MODEL_NAME", "attacker/model")
-    assert live_provider.LIVE_BASE_URL == "https://api.zakapi.tech/v1"
-    assert live_provider.LIVE_MODEL == "deepseek-bridge/deepseek-v4.1-flash:free"
+    assert (live_provider.LIVE_BASE_URL, live_provider.LIVE_MODEL) == EXPECTED_LIVE_ENDPOINT
 
 
 def test_only_one_definition_across_the_repository() -> None:
