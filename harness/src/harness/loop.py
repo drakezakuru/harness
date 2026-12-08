@@ -111,6 +111,11 @@ def parse_action(text: str) -> Action:
     if not isinstance(params, dict):
         raise ProtocolError("params должен быть объектом")
     extra = set(data) - {"action", "params"}
+    if extra and data["action"] == "finish" and not params:
+        spec = ACTIONS["finish"]
+        if extra <= set(spec.required) | set(spec.optional):
+            params = {key: data[key] for key in extra}
+            extra = set()
     if extra:
         raise ProtocolError(f"лишние поля: {', '.join(sorted(extra))}")
     return validate(data["action"], params)
@@ -134,6 +139,10 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *, ro
     for name, spec in ACTIONS.items():
         if name in allowed:
             lines.append(f"- {name}: " + ", ".join(spec.required + tuple(f"[{o}]" for o in spec.optional)))
+    if "grep" in allowed or "search_text" in allowed:
+        lines.append("grep/search_text: поиск буквальной подстроки по содержимому, вывод путь:строка:текст.")
+    if "read" in allowed:
+        lines.append("read.start_line/read.end_line: номера строк с 1, обе границы включены; не совмещай с offset/limit.")
     if "spawn" in allowed:
         lines.append("spawn.limits (необязательно): объект с tokens, seconds, cycles; только для локальных детей.")
     lines += [
@@ -212,7 +221,7 @@ class Shared:
                  before_write: Callable[[str], None] | None = None,
                  write_observer: Callable[[str], None] | None = None,
                  project_commands: dict[str, Any] | None = None,
-                 mcp_call: Callable[[str, str], str] | None = None,
+                 mcp_call: Callable[..., str] | None = None,
                  folder_token: str | None = None,
                  child_observer: Callable[[str, dict[str, Any]], None] | None = None) -> None:
         if not approval_mode:
@@ -1124,7 +1133,8 @@ class AgentLoop:
             if action.type == "mcp_call":
                 if s.mcp_call is None or not self.is_root or self.role_spec.read_only:
                     raise ToolError("MCP unavailable in this phase")
-                result = s.mcp_call(str(action.params["server"]), str(action.params["tool"]))
+                args = (action.params["server"], action.params["tool"])
+                result = s.mcp_call(*args, action.params["arguments"]) if "arguments" in action.params else s.mcp_call(*args)
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
                 rel = self._local_port.write_path(str(action.params["path"]))
                 if s.repair_target is not None and rel != s.repair_target:
@@ -1242,7 +1252,7 @@ class Deps:
     before_write: Callable[[str], None] | None = None
     write_observer: Callable[[str], None] | None = None
     project_commands: dict[str, Any] | None = None
-    mcp_call: Callable[[str, str], str] | None = None
+    mcp_call: Callable[..., str] | None = None
     folder_token: str | None = None
     child_observer: Callable[[str, dict[str, Any]], None] | None = None
 

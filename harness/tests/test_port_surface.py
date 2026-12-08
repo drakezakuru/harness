@@ -43,7 +43,7 @@ def _all_subclasses(base: type) -> list[type]:
 
 
 def port_methods() -> list[str]:
-    return sorted(ToolPort.__abstractmethods__)
+    return sorted(name for name in vars(ToolPort) if not name.startswith("_"))
 
 
 def problems(cls: type) -> list[str]:
@@ -75,7 +75,8 @@ class RecordingPort(ToolPort):
         self.calls.append((name, kw))
         return f"ok:{name}"
 
-    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
         return self._rec("read", path=path, offset=offset, limit=limit)
 
     def write(self, path: str, content: str) -> str:
@@ -83,6 +84,12 @@ class RecordingPort(ToolPort):
 
     def search_files(self, pattern: str, path: str = ".") -> str:
         return self._rec("search_files", pattern=pattern, path=path)
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        return self._rec("grep", pattern=pattern, path=path)
+
+    def search_text(self, pattern: str, path: str = ".") -> str:
+        return self._rec("search_text", pattern=pattern, path=path)
 
     def browser_open(self, url: str) -> str:
         return self._rec("browser_open", url=url)
@@ -114,6 +121,8 @@ SAMPLE_PARAMS: dict[str, dict[str, Any]] = {
     "read": {"path": "a.txt"},
     "write": {"path": "a.txt", "content": "x"},
     "search_files": {"pattern": "*.md"},
+    "grep": {"pattern": "needle"},
+    "search_text": {"pattern": "needle"},
     "browser_open": {"url": "https://example.test"},
     "browser_click": {"selector": "#b", "label": "ok"},
     "browser_type": {"selector": "#i", "text": "hi"},
@@ -161,7 +170,8 @@ def test_checker_catches_a_wrapper_missing_a_method() -> None:
     """Страховка самого теста: класс без метода (как JournalingPort без save_key) ловится."""
 
     class Incomplete:  # намеренно не подкласс — проверяем только детектор
-        def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
+        def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
             return ""
 
     found = problems(Incomplete)

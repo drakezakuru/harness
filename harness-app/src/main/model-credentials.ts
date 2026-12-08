@@ -72,7 +72,7 @@ export function writeManagedModelKey(sessionDir: string, secret: string): { path
     created = path;
     try {
       fchmodSync(fd, 0o600);
-      writeFileSync(fd, `HARNESS_API_KEY=${secret}\n`, "utf8");
+      writeFileSync(fd, `SQWIDIX_API_KEY=${secret}\n`, "utf8");
     } finally {
       closeSync(fd);
     }

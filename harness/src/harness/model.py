@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 import re
 import time
@@ -12,7 +13,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from harness.config import ModelConfig, read_secret_file
+from harness.config import MODEL_KEY, ModelConfig, read_secret_file
+
+LOGGER = logging.getLogger(__name__)
 
 
 class ModelError(RuntimeError):
@@ -76,9 +79,10 @@ class HttpModel:
         on_wait: Callable[[int, float, str], None] | None = None,
     ) -> None:
         self._cfg = cfg
+        self.check_error: str | None = None
         self._key = ""
         if cfg.key_file:
-            self._key = read_secret_file(cfg.key_file, required_key="HARNESS_API_KEY")["HARNESS_API_KEY"]
+            self._key = read_secret_file(cfg.key_file, required_key=MODEL_KEY)[MODEL_KEY]
         self._wait_window_s = max(0.0, float(wait_window_s))
         self._retry_delay_s = max(0.0, float(retry_delay_s))
         self._sleep_fn = sleep
@@ -163,12 +167,21 @@ class HttpModel:
     def check(self) -> bool:
         try:
             with self._open(self._request("/models"), min(self._cfg.timeout, 10)):
+                self.check_error = None
                 return True
         except urllib.error.HTTPError as exc:
             exc.close()
-            return False
-        except (urllib.error.URLError, OSError):
-            return False
+            self.check_error = {
+                401: "HTTP 401: проверьте ключ модели",
+                404: "HTTP 404: проверьте base_url и маршрут /models",
+            }.get(exc.code, f"HTTP {exc.code}: маршрут /models недоступен")
+        except (urllib.error.URLError, OSError) as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            self.check_error = ("соединение отклонено: запустите сервер модели и проверьте base_url"
+                                if isinstance(reason, ConnectionRefusedError)
+                                else f"ошибка соединения: {type(reason).__name__}")
+        LOGGER.debug("Model check: %s", self.check_error)
+        return False
 
     def wait_until_ready(
         self,
@@ -270,6 +283,11 @@ class FallbackModel:
             self._sleep_fn(dt)
         else:
             time.sleep(dt)
+
+    @property
+    def check_error(self) -> str | None:
+        errors = [route.check_error for route, _ in self._routes if route.check_error]
+        return "; ".join(errors) or None
 
     def check(self) -> bool:
         return any(route.check() for route, _ in self._routes)

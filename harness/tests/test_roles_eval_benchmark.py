@@ -116,7 +116,7 @@ def _live_model_config(config_path: str) -> ModelConfig:
         key_path = (path.parent / Path(model.key_file).expanduser()).resolve(strict=True)
         if key_path.is_relative_to(checkout) or not key_path.is_file() or stat.S_IMODE(key_path.stat().st_mode) != 0o600:
             pytest.fail("Live eval key_file must be an external mode-0600 regular file", pytrace=False)
-        read_secret_file(key_path, required_key="HARNESS_API_KEY")
+        read_secret_file(key_path, required_key="SQWIDIX_API_KEY")
         # Free/queued routes can legitimately take longer than the old 25 s cap; the
         # benchmark still fails on any real model error or invalid report.
         return replace(model, key_file=str(key_path), timeout=90.0)

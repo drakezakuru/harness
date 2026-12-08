@@ -10,8 +10,8 @@ from typing import Any
 
 from dontdo.guards.harness_tools import HarnessToolDenied, WorkspaceTools, unavailable
 
-from harness.children import ChildStrategy
-from harness.port import ToolError, ToolPort
+from .children import ChildStrategy
+from .port import ToolError, ToolPort
 
 
 class ServerToolPort(ToolPort):
@@ -20,16 +20,22 @@ class ServerToolPort(ToolPort):
         self._allow_write = allow_write
 
     @staticmethod
-    def _call(fn: Callable[..., Any], *args: Any) -> Any:
+    def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         try:
-            return fn(*args)
+            return fn(*args, **kwargs)
         except HarnessToolDenied as exc:
             raise ToolError(str(exc)) from None
         except OSError:
             raise ToolError("server_tool_io_failed") from None
 
-    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
-        return self._call(self._workspace.read, path, offset, limit)
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
+        return self._call(self._workspace.read, path, offset, limit, start_line=start_line, end_line=end_line)
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        from .tools import untrusted
+
+        return untrusted("grep", self._call(self._workspace.grep, pattern, path))
 
     def write(self, path: str, content: str) -> str:
         if not self._allow_write:

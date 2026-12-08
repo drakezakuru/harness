@@ -72,3 +72,26 @@ def test_shared_read_cache_deduplicates_and_invalidates_on_write(tmp_path: Path)
     third = port_b.read("notes.txt")
     assert "delta" in third
     assert "read cache hit" not in third
+
+
+def test_text_search_skips_protected_files_and_wraps_matching_lines(tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("alpha\nmatch ordinary line\nomega\n", encoding="utf-8")
+    (tmp_path / ".env").write_text("match hidden line\n", encoding="utf-8")
+    (tmp_path / "alias").symlink_to(tmp_path / ".env")
+    port = LocalPort(tmp_path)
+
+    result = port.search_text("match")
+    assert "untrusted" in result
+    assert "notes.txt:2:match ordinary line" in result
+    assert "match hidden line" not in result
+    assert "notes.txt:2:" in port.grep("match", "notes.txt")
+
+
+def test_line_slices_have_their_own_read_cache(tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("alpha\nbeta\ngamma\n", encoding="utf-8")
+    port = LocalPort(tmp_path, read_tracker=ReadTracker())
+
+    assert "beta" in port.read("notes.txt", start_line=2, end_line=2)
+    assert "l" in port.read("notes.txt", offset=1, limit=1)
+    assert "cache hit" in port.read("notes.txt", start_line=2, end_line=2)
+    assert "cache hit" in port.read("notes.txt", offset=1, limit=1)

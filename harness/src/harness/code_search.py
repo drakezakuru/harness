@@ -355,13 +355,13 @@ def sniper_search(
 
 
 class ReadTracker:
-    """Scoped read cache keyed by `(agent_id, context_epoch, norm_path)` with raw-bytes sha256."""
+    """Scoped read cache keyed by `(agent_id, context_epoch, norm_path, unit)` with raw-bytes sha256."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._file_hashes: dict[tuple[str, int, str], str] = {}
-        self._full_reads: dict[tuple[str, int, str], bool] = {}
-        self._slice_hashes: dict[tuple[str, int, str, int, int | None], str] = {}
+        self._file_hashes: dict[tuple[str, int, str, str], str] = {}
+        self._full_reads: dict[tuple[str, int, str, str], bool] = {}
+        self._slice_hashes: dict[tuple[str, int, str, str, int, int | None], str] = {}
 
     @staticmethod
     def _norm(path: str | Path) -> str:
@@ -380,9 +380,10 @@ class ReadTracker:
         agent_id: str = "default",
         context_epoch: int = 0,
         full_read: bool = True,
+        unit: str = "chars",
     ) -> str:
         norm_p = self._norm(path)
-        f_key = (agent_id, context_epoch, norm_p)
+        f_key = (agent_id, context_epoch, norm_p, unit)
         digest = self._digest(content)
         with self._lock:
             prev = self._file_hashes.get(f_key)
@@ -404,17 +405,20 @@ class ReadTracker:
         agent_id: str = "default",
         context_epoch: int = 0,
         full_read: bool = True,
+        unit: str = "chars",
     ) -> tuple[bool, str]:
         """Вернуть `(True, digest)` если этот же файл и срез уже читались без изменений."""
         norm_p = self._norm(path)
-        f_key = (agent_id, context_epoch, norm_p)
+        f_key = (agent_id, context_epoch, norm_p, unit)
         full_digest = self._digest(raw_bytes if raw_bytes is not None else full_content)
         slice_digest = self._digest(slice_content)
-        slice_key = (agent_id, context_epoch, norm_p, max(0, offset), limit)
+        slice_key = (*f_key, max(0, offset), limit)
         with self._lock:
-            prev_file = self._file_hashes.get(f_key)
-            if prev_file is not None and prev_file != full_digest:
-                self._clear_slices_locked(f_key)
+            for key in tuple(self._file_hashes):
+                if key[:3] == f_key[:3] and self._file_hashes[key] != full_digest:
+                    self._clear_slices_locked(key)
+                    self._file_hashes.pop(key)
+                    self._full_reads.pop(key, None)
             self._file_hashes[f_key] = full_digest
             self._full_reads[f_key] = self._full_reads.get(f_key, False) or full_read
             prev_slice = self._slice_hashes.get(slice_key)
@@ -423,14 +427,13 @@ class ReadTracker:
             self._slice_hashes[slice_key] = slice_digest
             return False, full_digest
 
-    def _clear_slices_locked(self, f_key: tuple[str, int, str]) -> None:
-        a, e, p = f_key
-        stale = [k for k in self._slice_hashes if k[:3] == (a, e, p)]
+    def _clear_slices_locked(self, f_key: tuple[str, int, str, str]) -> None:
+        stale = [k for k in self._slice_hashes if k[:4] == f_key]
         for k in stale:
             del self._slice_hashes[k]
 
-    def get_base_sha256(self, path: str | Path, *, agent_id: str = "default", context_epoch: int = 0) -> tuple[str, bool] | None:
-        f_key = (agent_id, context_epoch, self._norm(path))
+    def get_base_sha256(self, path: str | Path, *, agent_id: str = "default", context_epoch: int = 0, unit: str = "chars") -> tuple[str, bool] | None:
+        f_key = (agent_id, context_epoch, self._norm(path), unit)
         with self._lock:
             digest = self._file_hashes.get(f_key)
             if digest is None:
@@ -455,7 +458,7 @@ class ReadTracker:
             ]
             for k in keys:
                 self._clear_slices_locked(k)
-                if new_digest is not None and agent_id is not None and context_epoch is not None and k == (agent_id, context_epoch, norm_p):
+                if new_digest is not None and agent_id is not None and context_epoch is not None:
                     self._file_hashes[k] = new_digest
                 else:
                     self._file_hashes.pop(k, None)

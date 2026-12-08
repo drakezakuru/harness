@@ -17,7 +17,7 @@ import stat
 import unicodedata
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -62,6 +62,14 @@ def untrusted(source: str, body: str) -> str:
     safe_source = source.replace('"', "'").replace("\n", " ").replace("\r", " ")
     safe_body = _UNTRUSTED_CLOSE_RE.sub("&lt;/untrusted_content&gt;", body)
     return f'<untrusted_content source="{safe_source}">\n{safe_body}\n</untrusted_content>'
+
+
+def _redact_file(text: str) -> str:
+    try:
+        from dontdo.guards.secrets import redact_text
+    except ImportError:
+        return redact(text)
+    return redact(redact_text(text)[0])
 
 
 def _public_http(url: str) -> str:
@@ -240,7 +248,17 @@ class LocalPort(ToolPort):
     def _is_protected(self, target: Path) -> bool:
         return any(target == p or p in target.parents for p in self._protected)
 
-    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
+        by_line = start_line is not None or end_line is not None
+        if by_line:
+            if offset != 0 or limit is not None:
+                raise ToolError("параметры строк нельзя совмещать с offset/limit")
+            for bound in (start_line, end_line):
+                if bound is not None and (type(bound) is not int or bound < 1):
+                    raise ToolError("номер строки должен быть целым числом от 1")
+            if end_line is not None and end_line < (start_line or 1):
+                raise ToolError("end_line меньше start_line")
         root_dir, rel = self._to_rel_and_root(path, allow_artifacts=True)
         in_artifacts = self._session is not None and root_dir == self._session.artifacts.resolve()
         if not in_artifacts:
@@ -251,27 +269,27 @@ class LocalPort(ToolPort):
             if is_secret_read_denied(rel):
                 raise ToolError("файл с секретами читать нельзя")
 
-        raw_bytes, raw_digest, _ = safe_open_read_bytes(root_dir, rel, max_bytes=10 * 1024 * 1024)
-        text = raw_bytes.decode("utf-8", errors="replace")
-        try:
-            from dontdo.guards.secrets import redact_text  # type: ignore[import-not-found]
-            res = redact_text(text)
-            text = res[0] if isinstance(res, tuple) else res
-        except Exception:
-            text = redact(text)
-        text = redact(text)
-
-        start = max(offset, 0)
-        end = None if limit is None else start + limit
-        chunk = text[start:end]
+        raw_bytes, _, _ = safe_open_read_bytes(root_dir, rel, max_bytes=10 * 1024 * 1024)
+        text = _redact_file(raw_bytes.decode("utf-8", errors="replace"))
+        if by_line:
+            start, end = (start_line or 1) - 1, end_line
+            lines = text.splitlines(keepends=True)
+            chunk = "".join(lines[start:end])
+            size = len(lines)
+        else:
+            start = max(offset, 0)
+            end = None if limit is None else start + limit
+            chunk = text[start:end]
+            size = len(text)
         if self._read_tracker is not None and not in_artifacts:
-            full_read = start == 0 and (limit is None or end is None or end >= len(text)) and len(text) <= OUTPUT_LIMIT
+            full_read = start == 0 and (end is None or end >= size) and len(text) <= OUTPUT_LIMIT
             cached, digest = self._read_tracker.check_or_record_slice(
                 self._ws / rel,
                 text,
                 chunk,
-                offset=offset,
-                limit=limit,
+                offset=start,
+                limit=None if end is None else end - start,
+                unit="lines" if by_line else "chars",
                 raw_bytes=raw_bytes,
                 agent_id=self._agent_id,
                 context_epoch=self._context_epoch,
@@ -279,7 +297,7 @@ class LocalPort(ToolPort):
             )
             if cached:
                 return (
-                    f"[read cache hit: {path} (offset={start}, limit={limit}) "
+                    f"[read cache hit: {path} ({'lines' if by_line else 'chars'} {start}:{end}) "
                     f"не изменился (sha256={digest[:12]}, {len(chunk)} символов), уже в контексте]"
                 )
         return untrusted(f"file:{rel}", self._budget("read", chunk))
@@ -325,7 +343,7 @@ class LocalPort(ToolPort):
             )
         return f"записано {len(content)} символов в {path}"
 
-    def search_files(self, pattern: str, path: str = ".") -> str:
+    def _search_base(self, path: str) -> Path:
         norm = self._check_raw_input(path).replace("\\", "/")
         if norm in ("", "."):
             base = self._ws
@@ -337,15 +355,20 @@ class LocalPort(ToolPort):
             st = os.lstat(base)
         except OSError as exc:
             raise ToolError(f"нет каталога {path}") from exc
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-            raise ToolError(f"нет каталога {path}")
+        if stat.S_ISLNK(st.st_mode) or base.resolve() != base:
+            raise ToolError(f"недопустимый путь поиска: {path}")
         if self._is_protected(base.resolve()):
             raise ToolError("служебный каталог сессии недоступен")
         if rel_base and (is_secret_read_denied(rel_base) or is_vcs_or_config_path(rel_base)):
             raise ToolError("каталог с секретами недоступен")
 
+        return base
+
+    def _search_candidates(self, base: Path) -> Iterator[Path]:
         ws_dev = os.lstat(self._ws).st_dev
-        hits: list[str] = []
+        if not base.is_dir():
+            yield base
+            return
         for root, dirs, files in os.walk(base, followlinks=False):
             cur = Path(root)
             kept_dirs: list[str] = []
@@ -378,14 +401,49 @@ class LocalPort(ToolPort):
                 rel_ws = fp.relative_to(self._ws).as_posix()
                 if is_secret_read_denied(rel_ws) or is_vcs_or_config_path(rel_ws):
                     continue
-                if fnmatch.fnmatch(name, pattern):
-                    hits.append(fp.relative_to(base).as_posix())
-                if len(hits) >= 500:
-                    break
+                if not self._is_protected(fp):
+                    yield fp
+
+    def search_files(self, pattern: str, path: str = ".") -> str:
+        base = self._search_base(path)
+        if not base.is_dir():
+            raise ToolError(f"нет каталога {path}")
+        hits = []
+        for file in self._search_candidates(base):
+            if fnmatch.fnmatch(file.name, pattern):
+                hits.append(file.relative_to(base).as_posix())
             if len(hits) >= 500:
                 break
         body = redact("\n".join(sorted(hits)) or "ничего не найдено")
         return untrusted("search_files", self._budget("search", body))
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        if not isinstance(pattern, str) or not pattern or "\n" in pattern or "\r" in pattern:
+            raise ToolError("нужна непустая подстрока в пределах одной строки")
+        base = self._search_base(path)
+        hits: list[str] = []
+        scanned_bytes = 0
+        for file in self._search_candidates(base):
+            rel = file.relative_to(self._ws).as_posix()
+            try:
+                raw, _, _ = safe_open_read_bytes(self._ws, rel, max_bytes=1024 * 1024)
+            except ToolError:
+                continue
+            scanned_bytes += len(raw)
+            if b"\0" not in raw:
+                text = _redact_file(raw.decode("utf-8", errors="replace"))
+                for number, line in enumerate(text.splitlines(), 1):
+                    pos = line.find(pattern)
+                    if pos >= 0:
+                        preview = line[max(0, pos - 120):pos + min(len(pattern), 300) + 120]
+                        hits.append(f"{rel}:{number}:{preview}")
+                    if len(hits) >= 100:
+                        break
+            if len(hits) >= 100 or scanned_bytes >= 32 * 1024 * 1024:
+                hits.append("[достигнут предел поиска]")
+                break
+        body = redact("\n".join(hits) or "ничего не найдено")
+        return untrusted("grep", self._budget("grep", body))
 
     # --- браузер ---
     def _driver(self) -> BrowserDriver:

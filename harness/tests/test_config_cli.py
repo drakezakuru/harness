@@ -19,7 +19,7 @@ def write_cfg(tmp_path: Path, extra: str = "") -> str:
 
 def test_defaults_match_the_contract():
     c = Config()
-    assert c.model.model == "deepseek-v4.1-flash-1017" and c.jev.timeout == 8.0 and c.jev.every_n_steps == 15
+    assert c.model.model == "local" and c.jev.timeout == 8.0 and c.jev.every_n_steps == 15
     assert c.session.checkpoint_every == 10 and c.artifacts.ttl_days == 7 and c.notify is None
 
 
@@ -74,25 +74,25 @@ def test_strict_config(data):
 def test_exit_codes(tmp_path):
     cfg = write_cfg(tmp_path)
     deps, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())
-    assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 0
+    assert main(["run", "--mode", "ultra", "t", "--config", cfg], deps) == 0
     deps, _ = make_deps(FakeModel([act("finish", summary="частично", partial=True)]), FakeBridge())
-    assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 1
+    assert main(["run", "--mode", "ultra", "t", "--config", cfg], deps) == 1
     deps, _ = make_deps(FakeModel(["мусор"] * 5), FakeBridge(), RecordingNotifier())
-    assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 1
+    assert main(["run", "--mode", "ultra", "t", "--config", cfg], deps) == 1
 
 
 def test_unavailable_model_exits_2_and_task_not_started(tmp_path, capsys):
     model = FakeModel([], available=False)
     deps, _ = make_deps(model, FakeBridge())
-    assert main(["run", "--mode", "ultra", "--task", "t", "--config", write_cfg(tmp_path)], deps) == 2
+    assert main(["run", "--mode", "ultra", "t", "--config", write_cfg(tmp_path)], deps) == 2
     assert model.calls == [] and "недоступна" in capsys.readouterr().err
     assert not (tmp_path / "sessions").exists()
 
 
 def test_bad_config_and_missing_session_exit_2(tmp_path):
     deps, _ = make_deps(FakeModel([]), FakeBridge())
-    assert main(["run", "--mode", "ultra", "--task", "t", "--config", str(tmp_path / "нет.toml")], deps) == 2
-    assert main(["run", "--mode", "ultra", "--task", "t", "--config", write_cfg(tmp_path, "[limits]\nshell = 1\n")], deps) == 2
+    assert main(["run", "--mode", "ultra", "t", "--config", str(tmp_path / "нет.toml")], deps) == 2
+    assert main(["run", "--mode", "ultra", "t", "--config", write_cfg(tmp_path, "[limits]\nshell = 1\n")], deps) == 2
     assert main(["run", "--mode", "ultra", "--resume", "no-such", "--config", write_cfg(tmp_path)], deps) == 2
 
 
@@ -100,7 +100,7 @@ def test_resume_via_cli(tmp_path, capsys):
     cfg = write_cfg(tmp_path)
     from sqwidix.model import ModelError
     deps, _ = make_deps(FakeModel([act("wait_children"), ModelError("обрыв")]), FakeBridge(), RecordingNotifier())
-    assert main(["run", "--mode", "ultra", "--task", "t", "--config", cfg], deps) == 1
+    assert main(["run", "--mode", "ultra", "t", "--config", cfg], deps) == 1
     sid = next((tmp_path / "sessions").iterdir()).name
     deps2, _ = make_deps(FakeModel([act("finish", summary="дошли")]), FakeBridge())
     assert main(["run", "--mode", "ultra", "--resume", sid, "--config", cfg], deps2) == 0
@@ -110,6 +110,6 @@ def test_resume_via_cli(tmp_path, capsys):
 
 def test_task_and_resume_are_mutually_exclusive(tmp_path):
     with pytest.raises(SystemExit):
-        main(["run", "--task", "t", "--resume", "x"])
+        main(["run", "t", "--resume", "x"])
     with pytest.raises(SystemExit):
         main(["run"])

@@ -1,6 +1,6 @@
 """CLI: `harness` with subcommands:
 - `harness init [--workdir DIR] [--force] [--json]` — создать структуру harness-проекта
-- `harness run [PROMPT|-] [--task T] [--workdir DIR] [--resume SESSION] [--json] [-o FILE] [--offline] [--intake careful|ultra] [--detach] [--command-id UUID]`
+- `harness run [PROMPT|-] [--workdir DIR] [--resume SESSION] [--json] [-o FILE] [--offline] [--intake careful|ultra] [--detach] [--command-id UUID]`
 - `harness status [SESSION] [--workdir DIR] [--all] [--json]` — активные сессии проекта
 - `harness review [SESSION] [--workdir DIR] [-o FILE] [--json]` — открыть отчёт сессии (Markdown)
 - `harness cancel [SESSION] [--workdir DIR] [--reason TEXT] [--last] [--json]` — отменить локальную сессию
@@ -75,15 +75,13 @@ from harness.client_session import (
     watch_and_finish,
     write_last_message,
 )
-from harness.config import Config, ConfigError, load
+from harness.config import Config, ConfigError, ModelConfig, load
 from harness.intake import INTAKE_MODES, IntakeError, IntakeMode, conduct, is_approve
 from harness.jev import HttpJevBridge
 from harness.local_mode import (
     DEFAULT_CONFIG_NAME,
     LocalModeError,
     init_local,
-    local_doctor,
-    mode_of,
 )
 from harness.loop import Deps, resume_task, run_task
 from harness.model import FallbackModel, HttpModel
@@ -186,12 +184,11 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
     _add_review_parser(sub)
     _add_cycle_parsers(sub)
-    sub.add_parser("desktop-workspace", help="Инвентарь и нативные действия Desktop для выбранной папки")
+    sub.add_parser("desktop-workspace")
 
     # 1. harness run
     run_p = sub.add_parser("run", help="Запустить или возобновить задачу (headless; `-` или пусто — промпт из stdin)")
     run_p.add_argument("prompt", nargs="?", help="Текст задачи; `-` или отсутствие — читать stdin")
-    run_p.add_argument("--task")
     run_p.add_argument("--resume", metavar="SESSION", help="Локальная сессия или UUID серверной задачи")
     run_p.add_argument("--config")
     run_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта: harness.toml и сессии берутся из неё")
@@ -203,16 +200,15 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS", help="период опроса журнала событий")
     run_p.add_argument("--role", default=None)
     run_p.add_argument("--mode", choices=sorted(APPROVAL_MODES), default=None,
-                       help="режим подтверждений (careful | ultra; обязателен для локального запуска)")
+                       help="режим подтверждений (по умолчанию careful)")
     run_p.add_argument("--unsafe-auto", action="store_true", help=argparse.SUPPRESS)
     run_p.add_argument("--important", action="store_true")
     _add_local_capability_options(run_p)
-    run_p.add_argument("--intake", choices=("off", *sorted(INTAKE_MODES)), default="off",
+    run_p.add_argument("--intake", choices=("off", "auto", *sorted(INTAKE_MODES)), default="off",
                        help="off — без интервью; careful — глубокий опрос и одобрение feature-идей перед задачей; ultra — то же без вопросов")
-    run_p.add_argument("--auto-mode", action="store_true",
-                       help="универсальный автономный режим: сам определяет нужен ли intake и сохраняет контракт задачи")
-    run_p.add_argument("--wait-window", type=float, default=0.0, metavar="SECONDS",
-                       help="окно ожидания (сек) при временном сбое обеих моделей (primary + fallback)")
+    run_p.add_argument("--auto-mode", action="store_const", const="auto", dest="intake", help=argparse.SUPPRESS)
+    run_p.add_argument("--wait-window", type=float, default=None, metavar="SECONDS",
+                       help="окно ожидания (сек) при временном сбое модели (по умолчанию 15)")
     _add_ssh(run_p)
 
     # 2. harness chat
@@ -224,7 +220,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_local_capability_options(chat_p)
     _add_ssh(chat_p)
 
-    surf_p = sub.add_parser("surfaces", help="CLI/TUI ядро, опциональный web и граница OSS")
+    surf_p = sub.add_parser("surfaces")
     surf_p.add_argument("--json", action="store_true", help="стабильный манифест поверхностей в stdout")
 
     # 3. harness sync
@@ -302,7 +298,7 @@ def _build_parser() -> argparse.ArgumentParser:
     handoff_p.add_argument("--finalize", action="store_true", help="совместимость: прерванные попытки закрываются при чтении")
 
     # 4c. harness sidecar — единый долгоживущий duplex stdio JSONL sidecar (SID-07)
-    sidecar_p = sub.add_parser("sidecar", help="Долгоживущий локальный duplex JSONL sidecar")
+    sidecar_p = sub.add_parser("sidecar")
     sidecar_p.add_argument("--config")
     sidecar_p.add_argument("--json", action="store_true", required=True, help="JSONL протокол (обязателен)")
     sidecar_p.add_argument("--trusted-command", action="append", default=[], metavar="NAME=SHA256")
@@ -346,36 +342,8 @@ def _build_parser() -> argparse.ArgumentParser:
     srv_clean.add_argument("--no-wait", action="store_true", help="не ждать итог исполнения")
     srv_clean.add_argument("--json", action="store_true")
 
-    # 5b. harness local — local-first standalone runtime (no server)
-    loc_p = sub.add_parser("local", help="Локальный standalone-режим: без сервера и облачных ключей")
-    loc_sub = loc_p.add_subparsers(dest="local_cmd", required=True)
-    loc_init = loc_sub.add_parser("init", help="Создать автономный локальный профиль (идемпотентно)")
-    loc_init.add_argument("--config", default=DEFAULT_CONFIG_NAME, help="путь создаваемого TOML-профиля")
-    loc_init.add_argument("--workspace", default="./work")
-    loc_init.add_argument("--sessions", default=None)
-    loc_init.add_argument("--model", default="local")
-    loc_init.add_argument("--model-url", default="http://127.0.0.1:12040/v1")
-    loc_init.add_argument("--jev-url", default="http://127.0.0.1:12043")
-    loc_init.add_argument("--force", action="store_true", help="перезаписать отличающийся профиль")
-    loc_init.add_argument("--json", action="store_true")
-    loc_doctor = loc_sub.add_parser("doctor", help="Проверить готовность локального режима")
-    loc_doctor.add_argument("--config")
-    loc_doctor.add_argument("--json", action="store_true")
-    loc_run = loc_sub.add_parser("run", help="Выполнить задачу целиком локально (offline)")
-    loc_run.add_argument("prompt", nargs="?")
-    loc_run.add_argument("--task")
-    loc_run.add_argument("--config")
-    loc_run.add_argument("--resume", metavar="SESSION")
-    loc_run.add_argument("--json", action="store_true")
-    loc_run.add_argument("-o", "--output-last-message", metavar="FILE")
-    loc_run.add_argument("--show-mode", action="store_true", help="показать выбранный режим и выйти")
-    loc_run.add_argument("--mode", choices=sorted(APPROVAL_MODES), default=None,
-                         help="режим подтверждений (careful | ultra)")
-    loc_run.add_argument("--unsafe-auto", action="store_true", help=argparse.SUPPRESS)
-    loc_run.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS")
-
     # 5c. harness self-install — install a worker on an existing server via SSH key+IP
-    sel_p = sub.add_parser("self-install", help="Установить воркер на существующий сервер по SSH-ключу и IP")
+    sel_p = sub.add_parser("self-install")
     sel_sub = sel_p.add_subparsers(dest="self_cmd", required=True)
 
     def add_install_target(sp: argparse.ArgumentParser) -> None:
@@ -404,7 +372,7 @@ def _build_parser() -> argparse.ArgumentParser:
     add_install_target(sel_doc)
 
     # 6. harness parity: typed owner actions (core/server/finance), the same catalog the desktop uses
-    par_p = sub.add_parser("parity", help="Типизированные действия владельца: чат, задачи, согласования, серверы, модели, ключи, финансы")
+    par_p = sub.add_parser("parity")
     par_sub = par_p.add_subparsers(dest="parity_cmd", required=True)
     par_list = par_sub.add_parser("list", help="каталог действий (без сети)")
     par_list.add_argument("--area")
@@ -420,7 +388,7 @@ def _build_parser() -> argparse.ArgumentParser:
     par_run.add_argument("--json", action="store_true")
 
     for group, actions in (("desktop-resources", ("show", "set")), ("execution-policy", ("show", "models", "set"))):
-        settings_p = sub.add_parser(group, help="Общие owner-настройки; изменения применяются к новой работе")
+        settings_p = sub.add_parser(group)
         settings_sub = settings_p.add_subparsers(dest="settings_cmd", required=True)
         for action in actions:
             sp = settings_sub.add_parser(action)
@@ -437,7 +405,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     sp.add_argument("--settings-json", required=True, help="полный settings из show с намеренными изменениями (JSON, не путь)")
 
     # 7. harness plan: plan docs -> backlog tasks (harness autopilot)
-    plan_p = sub.add_parser("plan", help="План-доки харнесса -> backlog-задачи (дедуп, схема, owner-гейт)")
+    plan_p = sub.add_parser("plan")
     plan_sub = plan_p.add_subparsers(dest="plan_cmd", required=True)
     plan_ingest_p = plan_sub.add_parser("ingest", help="Извлечь этапы/задачи из plan-доков в backlog")
     plan_ingest_p.add_argument("--root", action="append", default=[], metavar="DIR",
@@ -462,6 +430,14 @@ def _build_parser() -> argparse.ArgumentParser:
     # 8. harness init: проект (рабочая папка, harness.toml, каталог сессий)
     init_p = sub.add_parser("init", help="Инициализировать harness-проект в рабочей папке")
     init_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта (по умолчанию текущая)")
+    init_p.add_argument("--offline", action="store_true", help="создать автономный профиль с указанными каталогами")
+    init_p.add_argument("--config", default=None, help="путь создаваемого TOML-профиля (--offline)")
+    init_p.add_argument("--workspace", default=None, help="рабочая папка автономного профиля (--offline)")
+    init_p.add_argument("--sessions", default=None, help="каталог сессий автономного профиля (--offline)")
+    init_p.add_argument("--jev-url", default="http://127.0.0.1:12043")
+    init_p.add_argument("--model", default=ModelConfig.model, help="идентификатор модели")
+    init_p.add_argument("--model-url", default=ModelConfig.base_url, help="OpenAI-совместимый base URL")
+    init_p.add_argument("--model-key-file", help="внешний файл ключа с правами 0600")
     init_p.add_argument("--force", action="store_true", help="Перезаписать маркер проекта и harness.toml")
     init_p.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
@@ -533,11 +509,10 @@ def _local_model(
 
 def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None,
                   trusted_commands: dict[str, str] | None = None, mcp_file: str | None = None) -> Deps:
-    project_only = cfg.fallback_model is not None or cfg.mini_model is not None
-    capabilities = workspace_capabilities(cfg, network_mode="denied" if project_only else network_mode,
+    capabilities = workspace_capabilities(cfg, network_mode=network_mode,
                                          ask_network=ask_network, trusted_commands=trusted_commands)
     mcp_call = None
-    if mcp_file and not project_only:
+    if mcp_file:
         from harness.mcp import McpError, McpGate
         from harness.mcp_stdio import execute_stdio_mcp, load_trusted_mcp_file
         from harness.port import ToolError
@@ -548,9 +523,9 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
             raise ConfigError("не удалось загрузить доверенный профиль MCP") from exc
         gate = McpGate(trusted, permission_mode="ask", network_mode="denied", network_gate=capabilities.network_gate)
 
-        def mcp_call(server: str, tool: str) -> str:
+        def mcp_call(server: str, tool: str, arguments: dict[str, Any] | None = None) -> str:
             try:
-                return gate.call_tool(server, tool, execute_stdio_mcp)
+                return gate.call_tool(server, tool, execute_stdio_mcp, arguments=arguments)
             except McpError as exc:
                 raise ToolError(str(exc)) from None
 
@@ -563,7 +538,6 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
         skills_index=capabilities.skills_index,
         project_commands=capabilities.project_commands,
         mcp_call=mcp_call,
-        allowed_tools=frozenset({"read", "write", "search_files", "spawn", "wait_children"}) if project_only else None,
         mini_model=HttpModel(cfg.mini_model) if cfg.mini_model is not None else None,
         approval_mode="careful",
     )
@@ -603,17 +577,15 @@ def _is_uuid(value: str | None) -> bool:
 
 
 def _read_prompt(args: argparse.Namespace, stdin) -> str:
-    """Positional prompt, `--task`, or stdin (absent prompt or `-`), like `codex exec`."""
-    if args.task is not None and args.prompt not in (None, "-"):
-        raise ValueError("укажите задачу один раз: позиционно или через --task")
-    text = args.task if args.task is not None else args.prompt
+    """Read a positional prompt or stdin."""
+    text = args.prompt
     if text is None or text == "-":
         try:
             if getattr(stdin, "isatty", lambda: False)():
-                raise ValueError("нужна задача: аргумент, --task или stdin")
+                raise ValueError("нужна задача: аргумент или stdin")
             text = stdin.read()
         except (OSError, UnicodeError) as exc:
-            raise ValueError("нужна задача: аргумент, --task или stdin") from exc
+            raise ValueError("нужна задача: аргумент или stdin") from exc
     if not text or not text.strip():
         raise ValueError("пустая задача")
     return text
@@ -717,6 +689,9 @@ def _cmd_run(env: _Env) -> int:
     json_mode = args.json
     sink = Sink(json_mode, env.stdout, env.stderr)
     intake_mode = getattr(args, "intake", "off")
+    auto_mode = intake_mode == "auto"
+    if auto_mode:
+        intake_mode = "off"
     if intake_mode != "off" and cfg.server is not None and not args.offline:
         env.err("ошибка: --intake работает только в локальном режиме (--offline); серверный запуск не опрашивает владельца")
         return EXIT_USAGE
@@ -724,7 +699,7 @@ def _cmd_run(env: _Env) -> int:
         env.err("ошибка: --intake несовместим с --resume")
         return EXIT_USAGE
     try:
-        if args.resume and (args.task is not None or args.prompt is not None):
+        if args.resume and args.prompt is not None:
             raise ValueError("--resume несовместим с новой задачей")
         prompt = "" if args.resume else _read_prompt(args, env.stdin)
     except ValueError as exc:
@@ -742,26 +717,16 @@ def _cmd_run(env: _Env) -> int:
     if unsafe_auto:
         env.err("ПРЕДУПРЕЖДЕНИЕ: --unsafe-auto включает тестовый режим never (hard floor сохранён)")
         selected_mode = "never"
-    elif explicit_mode in APPROVAL_MODES:
-        selected_mode = explicit_mode
-    elif intake_mode in APPROVAL_MODES:
-        selected_mode = intake_mode
     else:
-        msg = "ошибка: для локального запуска обязателен --mode careful|ultra"
-        if not json_mode:
-            env.err(msg)
-        else:
-            _emit({"type": "error", "message": "explicit_mode_required", "detail": msg, "exit_code": EXIT_USAGE}, env.stdout)
-        return EXIT_USAGE
+        selected_mode = explicit_mode or (intake_mode if intake_mode in APPROVAL_MODES else "careful")
     try:
         if env.deps is None:
             env.deps = _local_deps_for_env(env)
     except ConfigError as exc:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
     deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto)
-    wait_window_s = max(0.0, float(getattr(args, "wait_window", 0.0) or 0.0))
-    if wait_window_s <= 0.0:
-        wait_window_s = max(0.0, float(getattr(cfg, "model_wait_window_s", 0.0) or 0.0))
+    configured_wait = cfg.model_wait_window_s or 15.0
+    wait_window_s = configured_wait if args.wait_window is None else max(0.0, args.wait_window)
     wait_seq = 0
     orig_obs = deps.observer
 
@@ -788,7 +753,7 @@ def _cmd_run(env: _Env) -> int:
 
     if wait_window_s > 0 and isinstance(deps.model, (HttpModel, FallbackModel)):
         deps = dataclasses.replace(deps, model=_local_model(cfg, wait_window_s=wait_window_s, on_wait=_on_model_wait))
-    if deps.mcp_call is not None and deps.confirm is None and not unsafe_auto:
+    if deps.confirm is None and not unsafe_auto:
         def confirm(action: str, reason: str) -> bool:
             if not getattr(env.stdin, "isatty", lambda: False)():
                 return False
@@ -832,7 +797,8 @@ def _cmd_run(env: _Env) -> int:
     else:
         model_ok = deps.model.check()
     if not model_ok:
-        env.err("модель недоступна: задача не начата")
+        detail = getattr(deps.model, "check_error", None)
+        env.err(f"модель недоступна: {detail}" if detail else "модель недоступна: задача не начата")
         if json_mode:
             _emit({"type": "error", "message": "model_unavailable", "exit_code": EXIT_USAGE}, env.stdout)
         return EXIT_USAGE
@@ -842,7 +808,7 @@ def _cmd_run(env: _Env) -> int:
         except (IntakeError, EOFError) as exc:
             env.err(f"intake прерван: {exc}")
             return EXIT_USAGE
-    elif getattr(args, "auto_mode", False):
+    elif auto_mode:
         from harness.atomic_write import atomic_write_text
         from harness.intake import assess_prompt_completeness
 
@@ -1961,8 +1927,12 @@ def _session_state_line(view: dict) -> str:
 def _cmd_init(env: _Env) -> int:
     args = env.args
     workdir = _project_workdir(args)
+    if args.offline:
+        return _init_offline(env)
     try:
-        result = init_project(workdir, force=args.force)
+        result = init_project(workdir, force=args.force, model=ModelConfig(
+            base_url=args.model_url, model=args.model, key_file=args.model_key_file,
+        ))
     except OSError as exc:
         env.err(f"ошибка инициализации: {exc}")
         if args.json:
@@ -2095,42 +2065,30 @@ def _cmd_surfaces(args: argparse.Namespace, stdout) -> int:
     return EXIT_OK
 
 
-def _cmd_local(env: _Env) -> int:
+def _init_offline(env: _Env) -> int:
     args = env.args
-    command = args.local_cmd
-    if command == "init":
-        sessions_dir = args.sessions
-        if sessions_dir is None:
-            ws_abs = os.path.abspath(args.workspace)
-            ws_tag = hashlib.sha256(ws_abs.encode("utf-8")).hexdigest()[:12]
-            sessions_dir = str(Path.home() / ".sqwidix" / "local-sessions" / ws_tag)
-        try:
-            res = init_local(
-                config_path=args.config, workspace=args.workspace, sessions=sessions_dir,
-                model=args.model, model_url=args.model_url, jev_url=args.jev_url, force=args.force,
-            )
-        except LocalModeError as exc:
-            env.err(f"ошибка локального режима: {exc}")
-            return EXIT_USAGE
-        if args.json:
-            _emit(res.to_dict(), env.stdout)
-        else:
-            env.out(f"локальный профиль: {res.status} | config={res.config} | workspace={res.workspace} | sessions={res.sessions}")
-        return EXIT_CONFLICT if res.status == "conflict" else EXIT_OK
-    if command == "doctor":
-        report = local_doctor(env.cfg)
-        if args.json:
-            _emit(report.to_dict(), env.stdout)
-        else:
-            env.out(report.format())
-        return EXIT_OK if report.ok else EXIT_PARTIAL
-    if command == "run":
-        if getattr(args, "show_mode", False):
-            _emit({"mode": mode_of(env.cfg), "config": getattr(args, "config", None)}, env.stdout)
-            return EXIT_OK
-        args.offline = True
-        return _cmd_run(env)
-    return EXIT_USAGE
+    workdir = _project_workdir(args)
+    workspace = args.workspace or str(workdir / "work")
+    sessions_dir = args.sessions
+    if sessions_dir is None:
+        ws_abs = os.path.abspath(workspace)
+        ws_tag = hashlib.sha256(ws_abs.encode("utf-8")).hexdigest()[:12]
+        sessions_dir = str(Path.home() / ".sqwidix" / "local-sessions" / ws_tag)
+    if args.model_key_file:
+        return _project_error(env, "invalid_config", "--model-key-file применяется без --offline")
+    try:
+        res = init_local(
+            config_path=args.config or str(workdir / DEFAULT_CONFIG_NAME), workspace=workspace, sessions=sessions_dir,
+            model=args.model, model_url=args.model_url, jev_url=args.jev_url, force=args.force,
+        )
+    except LocalModeError as exc:
+        env.err(f"ошибка локального режима: {exc}")
+        return EXIT_USAGE
+    if args.json:
+        _emit(res.to_dict(), env.stdout)
+    else:
+        env.out(f"локальный профиль: {res.status} | config={res.config_path} | workspace={res.workspace} | sessions={res.sessions}")
+    return EXIT_CONFLICT if res.status == "conflict" else EXIT_OK
 
 
 def _installer_from_env(env: _Env) -> SelfInstaller:
@@ -2330,7 +2288,7 @@ def main(
     try:
         cfg = _resolve_cli_config(args)
     except (ConfigError, OSError) as exc:
-        if (args.cmd == "local" and (args.local_cmd == "init" or (args.local_cmd == "run" and getattr(args, "mode", False)))):
+        if args.cmd == "init":
             cfg = Config()
         else:
             print(f"ошибка конфигурации: {exc}", file=stderr)
@@ -2348,7 +2306,6 @@ def main(
                 "server": _cmd_server, "parity": _cmd_parity, "plan": _cmd_plan, "doctor": _cmd_doctor,
                 "handoff": _cmd_handoff,
                 "desktop-resources": _cmd_owner_settings, "execution-policy": _cmd_owner_settings}
-    handlers["local"] = _cmd_local
     handlers["self-install"] = _cmd_self_install
 
     def _cmd_sidecar(e: _Env) -> int:

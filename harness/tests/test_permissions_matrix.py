@@ -36,7 +36,7 @@ def test_never_cannot_bypass_hard_floor(tmp_path: Path) -> None:
     assert needs_confirmation("never", secret_act, None, "секрет") == "секрет"
 
 
-def test_run_requires_explicit_mode(tmp_path: Path) -> None:
+def test_run_defaults_to_careful(tmp_path: Path) -> None:
     cfg_path = tmp_path / "harness.toml"
     work = tmp_path / "work"
     sessions = tmp_path / "sessions"
@@ -45,20 +45,8 @@ def test_run_requires_explicit_mode(tmp_path: Path) -> None:
     deps, _ = make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge())
     out, err = StringIO(), StringIO()
     code = cli.main(["run", "--offline", "--config", str(cfg_path), "do work"], deps, stdout=out, stderr=err)
-    assert code == 2
-    assert len(deps.model.calls) == 0
-
-
-def test_intake_and_local_run_require_explicit_mode(tmp_path: Path) -> None:
-    cfg_path = tmp_path / "harness.toml"
-    work = tmp_path / "work"
-    sessions = tmp_path / "sessions"
-    work.mkdir()
-    cfg_path.write_text(f'[workspace]\nroot = "{work}"\n[session]\ndir = "{sessions}"\n', encoding="utf-8")
-    deps, _ = make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge())
-    assert cli.main(["local", "run", "--config", str(cfg_path), "--task", "x"], deps, stdout=StringIO(), stderr=StringIO()) == 2
-    assert cli.main(["local", "run", "--show-mode", "--json"], stdout=StringIO(), stderr=StringIO()) == 0
-    assert cli.main(["run", "--offline", "--config", str(cfg_path), "--auto-mode", "x"], deps, stdout=StringIO(), stderr=StringIO()) == 2
+    assert code == 0
+    assert len(deps.model.calls) == 1
 
 
 def test_server_runtime_requires_explicit_mode(tmp_path: Path) -> None:

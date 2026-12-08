@@ -25,12 +25,15 @@ class ConfigError(ValueError):
 @dataclass(frozen=True)
 class ModelConfig:
     base_url: str = "http://127.0.0.1:12040/v1"
-    model: str = "deepseek-v4.1-flash-1017"
+    model: str = "local"
     key_file: str | None = None
     input_usd_per_mtok: float = 0.0
     output_usd_per_mtok: float = 0.0
     timeout: float = 120.0
 
+
+MODEL_KEY = "SQWIDIX_API_KEY"
+_MODEL_KEY_ALIASES = frozenset({MODEL_KEY, "HARNESS_API_KEY"})
 
 MODEL_FIELDS = set(ModelConfig.__dataclass_fields__)
 
@@ -361,6 +364,7 @@ def read_secret_file(path: str | os.PathLike[str], *, required_key: str | None =
         raise ConfigError(f"нет файла с ключами: {p}") from exc
     if mode & 0o077:
         raise ConfigError(f"у файла с ключами {p} права {oct(mode)}: нужны 600")
+    model_key = required_key in _MODEL_KEY_ALIASES
     out: dict[str, str] = {}
     for line in p.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -372,9 +376,15 @@ def read_secret_file(path: str | os.PathLike[str], *, required_key: str | None =
             continue
         key, _, value = line.partition("=")
         key = key.strip()
-        if required_key is not None and key == required_key and key in out:
+        if key in out and (key == required_key or key in _MODEL_KEY_ALIASES):
             raise ConfigError(f"повтор ключа {required_key} в файле модели")
         out[key] = value.strip().strip("\"'")
+    present = _MODEL_KEY_ALIASES & out.keys()
+    if len(present) > 1:
+        raise ConfigError("файл модели должен содержать только одну строку с ключом модели (SQWIDIX_API_KEY)")
+    if model_key and present:
+        assert required_key is not None
+        out[required_key] = out[next(iter(present))]
     if required_key is not None and not out.get(required_key):
         raise ConfigError(f"файл модели должен содержать {required_key}=VALUE")
     return out

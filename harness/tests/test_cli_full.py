@@ -82,7 +82,7 @@ def test_cli_sessions_list_show_and_export(tmp_path: Path, capsys):
         ][count]
 
     deps, _ = make_deps(FakeModel(script), FakeBridge(), web=FakeWeb())
-    assert main(["run", "--mode", "ultra", "--task", "build feature", "--config", cfg], deps) == 0
+    assert main(["run", "--mode", "ultra", "build feature", "--config", cfg], deps) == 0
     capsys.readouterr()
 
     assert main(["sessions", "list", "--config", cfg]) == 0

@@ -178,3 +178,11 @@ def test_child_writes_are_barriers_between_parallel_readers(monkeypatch):
     report = manager.wait_children()
     assert events == ["start R1", "start R2", "run R1", "run R2", "run W1", "run W2", "start R3", "run R3"]
     assert [line.rsplit(": ", 1)[1] for line in report.splitlines()] == ["R1", "R2", "W1", "W2", "R3"]
+
+
+def test_flat_action_compatibility_applies_only_to_finish() -> None:
+    assert parse_action('{"action":"finish","summary":"done"}').params == {"summary": "done"}
+    with pytest.raises(ProtocolError, match="лишние поля"):
+        parse_action('{"action":"read","path":"notes.txt"}')
+    with pytest.raises(ProtocolError, match="лишние поля"):
+        parse_action('{"action":"finish","summary":"flat","params":{"summary":"nested"}}')

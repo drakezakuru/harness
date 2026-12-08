@@ -54,11 +54,15 @@ class InitResult:
         }
 
 
-def _render_config(workspace_root: Path, sessions_dir: Path) -> str:
+def _render_config(workspace_root: Path, sessions_dir: Path, model: ModelConfig) -> str:
     # JSON-строки с неэкранированным Unicode совместимы с базовыми строками TOML.
     return (
-        "# Создано `harness init`. Правьте осторожно: неизвестные ключи — ошибка запуска.\n"
-        "[workspace]\n"
+        "# Создано `sqwidix init`. Правьте осторожно: неизвестные ключи — ошибка запуска.\n"
+        "[model]\n"
+        f'base_url = {json.dumps(model.base_url, ensure_ascii=False)}\n'
+        f'model = {json.dumps(model.model, ensure_ascii=False)}\n'
+        + (f'key_file = {json.dumps(model.key_file, ensure_ascii=False)}\n' if model.key_file else "")
+        + "\n[workspace]\n"
         f'root = {json.dumps(str(workspace_root), ensure_ascii=False)}\n'
         "\n"
         "[session]\n"
@@ -66,7 +70,7 @@ def _render_config(workspace_root: Path, sessions_dir: Path) -> str:
     )
 
 
-def init_project(workdir: Path, *, force: bool = False) -> InitResult:
+def init_project(workdir: Path, *, force: bool = False, model: ModelConfig = ModelConfig()) -> InitResult:
     """Создать структуру harness-проекта в `workdir` идемпотентно.
 
     Создаются: `<workdir>`, `<workdir>/.harness/sessions`, `<workdir>/work`, маркер
@@ -93,7 +97,7 @@ def init_project(workdir: Path, *, force: bool = False) -> InitResult:
              "sessions": str(sessions_dir)}, ensure_ascii=False, indent=2) + "\n")
         created = True
     if not config_path.is_file() or force:
-        _atomic_write(config_path, _render_config(workspace_root, sessions_dir))
+        _atomic_write(config_path, _render_config(workspace_root, sessions_dir, model))
         config_created = True
 
     return InitResult(

@@ -1255,6 +1255,7 @@
       "import:from harness": 3
     },
     "harness/src/harness/config.py": {
+      "env:HARNESS_API_KEY": 1,
       "env:HARNESS_OWNER_PASSWORD": 1,
       "import:from harness": 3
     },

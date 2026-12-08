@@ -159,7 +159,7 @@ export class SidecarProcess implements SidecarLike {
       this.addStderrDiagnostic(OMITTED_STDERR_LINE);
     } else if (raw) {
       const line = raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
-      const safe = this.redact(line.replace(/(?:\bauthorization\s*:\s*(?:bearer|basic)\s+|\bbearer\s+|\bHARNESS_API_KEY\s*=\s*)\S+/gi, "[credential omitted]"));
+      const safe = this.redact(line.replace(/(?:\bauthorization\s*:\s*(?:bearer|basic)\s+|\bbearer\s+|\b(?:SQWIDIX|HARNESS)_API_KEY\s*=\s*)\S+/gi, "[credential omitted]"));
       this.addStderrDiagnostic(safe.length <= STDERR_LINE_MAX_CHARS ? safe : OMITTED_STDERR_LINE);
     }
   }

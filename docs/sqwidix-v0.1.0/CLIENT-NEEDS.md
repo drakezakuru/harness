@@ -1,0 +1,7 @@
+# Sqwidix v0.1.0 — цели владельца и требования панелей (`client-*` / `critic-*`)
+
+1. **Первый запуск за 1 команду (`client-first-run`):** `sqwidix init` должен настраивать `[model]` с понятной диагностикой при недоступной модели; `sqwidix run` должен работать с дефолтным `--mode careful` без обязательного `--task` и лишнего дубля `local`.
+2. **Никаких тихих ожиданий и ложных ошибок (`client-impatient`):** `--wait-window` по умолчанию `15.0`с (устойчивость к 429/503), нормализация плоского `finish`, `grep`/`search_text` + построчный `read`, отсутствие скрытого урезания инструментов при добавлении fallback-модели.
+3. **Доступность и локализация UI (`client-accessibility`):** реальные CSS-стили `.cy-*` (`min-height: 44px`, `:focus-visible`), полный перевод `StatusCard.tsx` на RU/EN, `aria-controls` и `role="list"`, чистая выдача терминала без спама.
+4. **Поддерживаемость и чистота OSS (`client-maintainer`):** разбиение монолитных `cli.py` и `chat_repl.py`, удаление мёртвых команд (`/compact`, серверный `/model`), удаление нецензурного кода (`hooks.py`), очистка дублей и `.patch` в `deploy/`/`controller/`.
+5. **Безопасность и честная изоляция (`critic-general`, `critic-adversarial`):** никаких обходов `unshare` без `pre-probe` и честного `network_disabled=False`; раздельный кэш `ReadTracker` для байтового и строкового `read`; отказ от рискованной авто-эскалации по наивным ключевым словам (`HeuristicQualityGate`).

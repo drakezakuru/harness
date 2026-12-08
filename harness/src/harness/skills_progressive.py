@@ -6,6 +6,7 @@ checks, secret path exclusion, secret redaction, caching, and `<untrusted_conten
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from collections.abc import Sequence
@@ -16,6 +17,8 @@ from harness.atomic_write import safe_open_read_bytes
 from harness.safety import redact
 from harness.secret_paths import is_secret_path, is_secret_read_denied
 from harness.tools import untrusted
+
+LOGGER = logging.getLogger(__name__)
 
 MAX_INDEX_BYTES = 20 * 1024
 MAX_SKILL_BYTES = 64 * 1024

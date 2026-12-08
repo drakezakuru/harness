@@ -34,10 +34,10 @@ MAX_ROLE_BYTES = 64 * 1024
 BUILTIN_CORE_TOOLS: dict[str, frozenset[str]] = {
     "researcher": READ_ONLY_TOOLS | frozenset({"browser_open", "browser_screenshot", "web_search", "web_fetch"}) | ALWAYS,
     "browser": frozenset({"browser_open", "browser_click", "browser_type", "browser_screenshot", "web_fetch"}) | ALWAYS,
-    "coder": frozenset({"read", "write", "search_files", "skill_view", "code_search", "web_search", "web_fetch"}) | ALWAYS,
+    "coder": frozenset({"read", "write", "search_files", "grep", "search_text", "skill_view", "code_search", "web_search", "web_fetch"}) | ALWAYS,
     "lead": (
         frozenset({
-            "read", "write", "search_files", "skill_view", "code_search",
+            "read", "write", "search_files", "grep", "search_text", "skill_view", "code_search",
             "browser_open", "browser_click", "browser_type", "browser_screenshot",
             "web_search", "web_fetch", "spawn", "wait_children",
         })
@@ -188,7 +188,7 @@ def _role_from_meta(meta: dict[str, Any], prompt: str, *, source_path: str) -> R
         else (
             BUILTIN_CORE_TOOLS["lead"]
             if can_spawn
-            else (frozenset({"read", "write", "search_files", "skill_view", "code_search"}) | ALWAYS)
+            else (frozenset({"read", "write", "search_files", "grep", "search_text", "skill_view", "code_search"}) | ALWAYS)
         )
     )
     raw_tools = meta.get("tools")

@@ -163,9 +163,11 @@ def _has_playwright() -> bool:
 
 def _register_builtin_tools() -> None:
     builtins = (
-        ("read", "fs", "Прочитать файл из рабочей области", {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, "required": ["path"]}, None),
+        ("read", "fs", "Прочитать файл из рабочей области", {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}, None),
         ("write", "fs", "Записать файл в рабочую область", {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}, None),
         ("search_files", "fs", "Найти файлы по glob-маске", {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}, None),
+        ("grep", "fs", "Найти буквальную подстроку в файлах", {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}, None),
+        ("search_text", "fs", "Найти буквальную подстроку в файлах", {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}, None),
         ("code_search", "fs", "AST + BM25 поиск символов и функций в проекте", {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}, None),
         ("browser_open", "browser", "Открыть URL в браузере", {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}, _has_playwright),
         ("browser_click", "browser", "Кликнуть по CSS-селектору", {"type": "object", "properties": {"selector": {"type": "string"}}, "required": ["selector"]}, _has_playwright),

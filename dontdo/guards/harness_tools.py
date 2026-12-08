@@ -144,11 +144,29 @@ class WorkspaceTools:
             raise
         return fd
 
-    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
         parts = _parts(path)
         _integer(offset, MAX_FILE_BYTES)
         if limit is not None:
             _integer(limit, MAX_FILE_BYTES)
+        by_line = start_line is not None or end_line is not None
+        if by_line:
+            if offset or limit is not None:
+                raise HarnessToolDenied("mixed_read_ranges")
+            for bound in (start_line, end_line):
+                if bound is not None and (type(bound) is not int or bound < 1):
+                    raise HarnessToolDenied("invalid_line_number")
+            if end_line is not None and end_line < (start_line or 1):
+                raise HarnessToolDenied("invalid_line_range")
+        text = self._read_text(parts)
+        if by_line:
+            text = "".join(text.splitlines(keepends=True)[(start_line or 1) - 1:end_line])
+        else:
+            text = text[offset:None if limit is None else offset + limit]
+        return self.output(text)
+
+    def _read_text(self, parts: tuple[str, ...]) -> str:
         with self._directory(parts[:-1]) as parent:
             fd = self._regular(parent, parts[-1])
             try:
@@ -169,9 +187,7 @@ class WorkspaceTools:
                     raise HarnessToolDenied("entry_changed")
             finally:
                 os.close(fd)
-        text = raw.decode("utf-8", errors="replace")
-        text = text[offset:None if limit is None else offset + limit]
-        return self.output(text)
+        return raw.decode("utf-8", errors="replace")
 
     @staticmethod
     def output(text: str) -> str:
@@ -228,10 +244,53 @@ class WorkspaceTools:
         if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN:
             raise HarnessToolDenied("invalid_pattern")
         _parts(pattern)  # glob syntax is allowed; path escape syntax is not
+        hits = [rel for rel in self._search_paths(parts)
+                if fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], pattern) or fnmatch.fnmatchcase(rel, pattern)]
+        return self.output("\n".join(sorted(hits)) or "ничего не найдено")
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        from .secrets import redact_text
+
+        if not isinstance(pattern, str) or not pattern or len(pattern) > MAX_PATTERN or "\n" in pattern or "\r" in pattern:
+            raise HarnessToolDenied("invalid_pattern")
         hits: list[str] = []
+        byte_count = 0
+        parts = _parts(path, directory=True)
+        try:
+            with self._directory(parts[:-1]) as parent:
+                info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False) if parts else os.fstat(parent)
+        except OSError:
+            raise HarnessToolDenied("unsafe_entry") from None
+        is_directory = stat.S_ISDIR(info.st_mode)
+        self._check(info, directory=is_directory)
+        paths = self._search_paths(parts, skip_unsafe=True) if is_directory else ("",)
+        for rel in paths:
+            file_parts = (*parts, *_parts(rel)) if rel else parts
+            try:
+                text = self._read_text(file_parts)
+            except HarnessToolDenied as exc:
+                if str(exc) == "file_too_large":
+                    continue
+                raise
+            byte_count += len(text)
+            if "\0" not in text:
+                clean, _ = redact_text(text)
+                for number, line in enumerate(clean.splitlines(), 1):
+                    pos = line.find(pattern)
+                    if pos >= 0:
+                        hits.append(f"{'/'.join(file_parts)}:{number}:{line[max(0, pos - 120):pos + 420]}")
+                    if len(hits) >= 100:
+                        break
+            if len(hits) >= 100 or byte_count >= 32 * 1024 * 1024:
+                hits.append("[достигнут предел поиска]")
+                break
+        body, _ = redact_text("\n".join(hits) or "ничего не найдено")
+        return self.output(body)
+
+    def _search_paths(self, parts: tuple[str, ...], *, skip_unsafe: bool = False):
         count = 0
 
-        def visit(fd: int, prefix: str, depth: int) -> None:
+        def visit(fd: int, prefix: str, depth: int):
             nonlocal count
             if depth > MAX_DEPTH:
                 raise HarnessToolDenied("search_limit")
@@ -240,25 +299,28 @@ class WorkspaceTools:
                     count += 1
                     if count > MAX_ENTRIES:
                         raise HarnessToolDenied("search_limit")
-                    _parts(entry.name)
-                    info = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
                     rel = prefix + entry.name
-                    if stat.S_ISDIR(info.st_mode):
-                        self._check(info, directory=True)
+                    try:
+                        _parts("/".join((*parts, rel)))
+                        info = os.stat(entry.name, dir_fd=fd, follow_symlinks=False)
+                        is_directory = stat.S_ISDIR(info.st_mode)
+                        self._check(info, directory=is_directory)
+                    except (HarnessToolDenied, OSError):
+                        if skip_unsafe:
+                            continue
+                        raise
+                    if is_directory:
                         child = os.open(entry.name, self._dir_flags, dir_fd=fd)
                         try:
                             opened = os.fstat(child)
                             self._check(opened, directory=True)
                             if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
                                 raise HarnessToolDenied("entry_changed")
-                            visit(child, rel + "/", depth + 1)
+                            yield from visit(child, rel + "/", depth + 1)
                         finally:
                             os.close(child)
                     else:
-                        self._check(info)
-                        if fnmatch.fnmatchcase(entry.name, pattern) or fnmatch.fnmatchcase(rel, pattern):
-                            hits.append(rel)
+                        yield rel
 
         with self._directory(parts) as fd:
-            visit(fd, "", len(parts))
-        return self.output("\n".join(sorted(hits)) or "ничего не найдено")
+            yield from visit(fd, "", len(parts))

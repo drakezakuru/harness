@@ -90,7 +90,7 @@ function verifyModelKey(input: string): VerifiedModelKey {
       if (offset > MAX_MODEL_KEY_BYTES) throw new Error();
       const lines = bytes.toString("utf8", 0, offset).split(/\r?\n/).map((line) => line.trim())
         .filter((line) => line && !line.startsWith("#"));
-      const raw = lines.length === 1 ? /^HARNESS_API_KEY=(.*)$/.exec(lines[0]!)?.[1] : undefined;
+      const raw = lines.length === 1 ? /^(?:SQWIDIX|HARNESS)_API_KEY=(.*)$/.exec(lines[0]!)?.[1] : undefined;
       const secret = raw?.trim().replace(/^["']+|["']+$/g, "");
       if (!secret || !/^[\x21-\x7e]+$/.test(secret)) throw new Error();
       return { path, dev: stat.dev, ino: stat.ino, secret };
@@ -98,7 +98,7 @@ function verifyModelKey(input: string): VerifiedModelKey {
       closeSync(fd);
     }
   } catch {
-    throw bridgeError("forbidden", "invalid_model_key_file", "Choose a regular, owner-private 0600 file containing HARNESS_API_KEY=...");
+    throw bridgeError("forbidden", "invalid_model_key_file", "Choose a regular, owner-private 0600 file containing SQWIDIX_API_KEY=...");
   }
 }
 

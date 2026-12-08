@@ -95,18 +95,15 @@ def test_local_doctor_fails_for_server_mode_and_cloud_env(tmp_path: Path):
 
 def test_local_cli_init_doctor_run_and_mode(tmp_path: Path, capsys):
     config = tmp_path / "harness-local.toml"
-    assert main(["local", "init", "--config", str(config), "--workspace", str(tmp_path / "work"),
+    assert main(["init", "--offline", "--config", str(config), "--workspace", str(tmp_path / "work"),
                  "--sessions", str(tmp_path / "sessions"), "--json"]) == 0
     payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert payload["status"] == "created" and payload["mode"] == MODE_LOCAL
 
-    assert main(["local", "doctor", "--config", str(config), "--json"]) == 0
+    deps, _ = make_deps(FakeModel([act("finish", summary="локально готово")]), FakeBridge(), web=FakeWeb())
+    assert main(["doctor", "--offline", "--config", str(config), "--json"], deps) == 0
     doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert doc["ok"] and all(v["status"] == "ok" for v in doc["checks"].values())
 
-    deps, _ = make_deps(FakeModel([act("finish", summary="локально готово")]), FakeBridge(), web=FakeWeb())
-    assert main(["local", "run", "--mode", "ultra", "--task", "сделай локально", "--config", str(config)], deps) == 0
+    assert main(["run", "--offline", "--mode", "ultra", "сделай локально", "--config", str(config)], deps) == 0
     assert "локально готово" in capsys.readouterr().out
-
-    assert main(["local", "run", "--show-mode", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["mode"] == MODE_LOCAL

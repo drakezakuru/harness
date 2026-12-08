@@ -198,5 +198,5 @@ def test_cli_profile_never_falls_back_to_local_model(tmp_path, monkeypatch, caps
     from sqwidix import cli
     monkeypatch.setattr(cli, "load", lambda path: config(tmp_path))
     monkeypatch.setattr(cli, "HttpModel", lambda *a: pytest.fail("model must not be constructed"))
-    assert cli.main(["run", "--task", "fixture"]) == 2
+    assert cli.main(["run", "fixture"]) == 2
     assert "no local fallback" in capsys.readouterr().err

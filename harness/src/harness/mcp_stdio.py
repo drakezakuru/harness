@@ -256,9 +256,9 @@ def _initialize(transport: _Stdio) -> None:
     transport.send({"method": "notifications/initialized"})
 
 
-def _call(transport: _Stdio, tool_name: str) -> str:
+def _call(transport: _Stdio, tool_name: str, arguments: dict[str, Any] | None) -> str:
     request_id = secrets.token_hex(16)
-    transport.send({"id": request_id, "method": "tools/call", "params": {"name": tool_name, "arguments": {}}})
+    transport.send({"id": request_id, "method": "tools/call", "params": {"name": tool_name, "arguments": arguments if arguments is not None else {}}})
     result = transport.result(request_id)
     content = result.get("content")
     if (not isinstance(content, list) or not all(isinstance(item, dict) and isinstance(item.get("type"), str) for item in content)
@@ -290,7 +290,7 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
                     pipe.close()
 
 
-def execute_stdio_mcp(server: McpServerConfig, tool_name: str) -> str:
+def execute_stdio_mcp(server: McpServerConfig, tool_name: str, arguments: dict[str, Any] | None = None) -> str:
     """McpGate executor; only an approved tool name reaches one fresh server session."""
     _require_platform()
     _require_waitable_children()
@@ -313,7 +313,7 @@ def execute_stdio_mcp(server: McpServerConfig, tool_name: str) -> str:
             try:
                 transport = _Stdio(proc, deadline)
                 _initialize(transport)
-                return _call(transport, tool_name)
+                return _call(transport, tool_name, arguments)
             finally:
                 _stop(proc)
         finally:

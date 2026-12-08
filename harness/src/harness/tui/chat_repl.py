@@ -1,4 +1,4 @@
-"""Session inspection and interactive terminal REPL (`harness chat`) for `harness` CLI."""
+"""Session inspection and interactive terminal REPL (`sqwidix chat`) for `harness` CLI."""
 
 from __future__ import annotations
 
@@ -322,7 +322,7 @@ def run_chat_repl(
         confirm=_confirm_with(input_fn, out_fn),
     )
     out_fn(
-        f"harness chat (model={cfg.model.model}, mode={state.approval_mode}) — "
+        f"sqwidix chat (model={cfg.model.model}, mode={state.approval_mode}) — "
         "введите задачу или /help для списка команд."
     )
     if cfg.server is not None:
@@ -330,7 +330,7 @@ def run_chat_repl(
 
     while True:
         try:
-            raw = input_fn("harness> ")
+            raw = input_fn("sqwidix> ")
             line = raw.strip()
             if not line:
                 continue
@@ -420,7 +420,6 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /undo [checkpoint_id]      — откатить файлы к последнему чекпоинту\n"
             "  /dict [термин=описание]    — словарь терминов проекта\n"
             "  /diff [staging_id]         — сводка локального diff скачанного staging\n"
-            "  /compact                   — недоступно (контекст сжимает цикл)\n"
             "  /quit, /exit               — выход из чата"
         )
         return False, 0
@@ -519,10 +518,6 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
                 return False, 0
         val = state.dictionary.get(raw.strip())
         out_fn(f"{raw.strip()}: {val}" if val else f"термин {raw.strip()!r} не найден в словаре")
-        return False, 0
-
-    if cmd == "/compact":
-        out_fn("compact недоступен: сжатие контекста выполняет сам цикл (context.max_chars/keep_groups); ручной команды нет.")
         return False, 0
 
     if cmd == "/diff":
@@ -666,7 +661,6 @@ HELP = (
     "  /pause [причина] /unpause — пауза и снятие паузы корня\n"
     "  /cancel [tree]          — ЯВНАЯ отмена серверной задачи (закрытие чата её не отменяет)\n"
     "  /diff                   — сводка последнего результата (harness sync diff для подробностей)\n"
-    "  /model /compact         — сервер выбирает модель и сжимает контекст сам; управление недоступно\n"
     "  /new                    — отвязаться от задачи, сбросить черновик и начать новый чат (следующая строка начнёт новую)\n"
     "  /mode <ultra|careful|smart|always|never> /help /quit"
 )
@@ -890,7 +884,7 @@ class ServerChat:
             self.say(f"загрузка не активна (state={out.state}); задача не создана")
             return None
         if self._chat_session is None:
-            self._chat_session = self.client.create_chat_session("harness chat")
+            self._chat_session = self.client.create_chat_session("sqwidix chat")
         record = dict(kind="chat-launch", profile=profile, goal=goal, chat_session_id=self._chat_session,
                       workspace_revision=out.workspace_revision, base_hashes=base_hashes)
         self.store.save(cid, record)  # durable payload before the first POST; no retry can resnapshot
@@ -982,8 +976,6 @@ class ServerChat:
             self._draft, self._approval_goal = None, None
             self._chat_session, self._retry_id = None, None
             self.say("новая сессия: следующая строка начнёт новую серверную задачу (прежняя продолжается)")
-        elif cmd == "/model":
-            self.say("модель выбирает и оплачивает сервер (шлюз моделей); выбор из клиента недоступен")
         elif cmd == "/skills":
             from ..skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
 
@@ -1006,8 +998,6 @@ class ServerChat:
                     self.say("\n".join(f"- {s.name}: {s.description}" for s in found) if found else f"по запросу {query!r} скиллы не найдены.")
                 except Exception as exc:  # noqa: BLE001
                     self.say(f"ошибка поиска скиллов: {redact(str(exc))}")
-        elif cmd == "/compact":
-            self.say("compact недоступен: у серверного контракта нет такой операции (контекст сжимает runtime сам)")
         elif cmd == "/diff":
             if not self.last_diff:
                 self.say("результата пока нет")
@@ -1148,7 +1138,7 @@ def run_server_repl(cfg: Config, client: Any, *, input_fn: Callable[[str], str] 
     poll = POLL_SECONDS if poll is None else poll
     chat = ServerChat(cfg, client, out_fn, key_resolver=key_resolver, known_hosts_lines=known_hosts_lines,
                       runner=runner or subprocess.run, approval_mode=approval_mode, poll=poll)
-    chat.say(f"harness chat (сервер, mode={approval_mode}) — введите задачу или /help.")
+    chat.say(f"sqwidix chat (сервер, mode={approval_mode}) — введите задачу или /help.")
     if attach_task:
         chat.attach(attach_task)
         chat.say(f"присоединён к задаче {attach_task}")
@@ -1156,7 +1146,7 @@ def run_server_repl(cfg: Config, client: Any, *, input_fn: Callable[[str], str] 
     try:
         while True:
             try:
-                line = input_fn("harness> ").strip()
+                line = input_fn("sqwidix> ").strip()
                 interrupts = 0
                 if not line:
                     continue

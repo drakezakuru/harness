@@ -21,13 +21,20 @@ class ToolPort(abc.ABC):
     """Интерфейс инструментов. Все методы возвращают текст наблюдения."""
 
     @abc.abstractmethod
-    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str: ...
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str: ...
 
     @abc.abstractmethod
     def write(self, path: str, content: str) -> str: ...
 
     @abc.abstractmethod
     def search_files(self, pattern: str, path: str = ".") -> str: ...
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        raise ToolError("поиск по содержимому недоступен для этого порта")
+
+    def search_text(self, pattern: str, path: str = ".") -> str:
+        return self.grep(pattern, path)
 
     @abc.abstractmethod
     def browser_open(self, url: str) -> str: ...
@@ -77,7 +84,10 @@ class JournalingPort(ToolPort):
         self._sink({"tool": name, "ok": True, "chars": len(result)})
         return result
 
-    def read(self, path: str, offset: int = 0, limit: int | None = None) -> str:
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
+        if start_line is not None or end_line is not None:
+            return self._run("read", path=path, offset=offset, limit=limit, start_line=start_line, end_line=end_line)
         return self._run("read", path=path, offset=offset, limit=limit)
 
     def write(self, path: str, content: str) -> str:
@@ -85,6 +95,12 @@ class JournalingPort(ToolPort):
 
     def search_files(self, pattern: str, path: str = ".") -> str:
         return self._run("search_files", pattern=pattern, path=path)
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        return self._run("grep", pattern=pattern, path=path)
+
+    def search_text(self, pattern: str, path: str = ".") -> str:
+        return self._run("search_text", pattern=pattern, path=path)
 
     def browser_open(self, url: str) -> str:
         return self._run("browser_open", url=url)

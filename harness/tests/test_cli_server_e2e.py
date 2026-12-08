@@ -238,14 +238,12 @@ def test_chat_events_arrive_while_input_is_blocked_then_steer_status_resume_targ
     assert wait_for(lambda: "логически=done" in snapshot())
     script.lines.put(f"/resume {ROOT}")
     assert wait_for(lambda: "присоединён к задаче" in snapshot())
-    script.lines.put("/model")
-    script.lines.put("/compact")
     script.lines.put("/diff")
     script.lines.put("/quit")
     thread.join(20)
     assert box["code"] == 0
     text = snapshot()
-    assert "выбор из клиента недоступен" in text and "compact недоступен" in text and "конфликты" in text
+    assert "конфликты" in text
     assert not [c for c in tls.fake.calls if c[1].endswith("/cancel")]
 
 

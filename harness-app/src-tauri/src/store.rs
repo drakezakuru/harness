@@ -114,14 +114,15 @@ pub(crate) fn verify_model_key(input: &Path) -> Result<VerifiedModelKey, BridgeE
         }
         let text = String::from_utf8_lossy(&bytes);
         let mut lines = text.lines().map(|line| line.trim_matches(js_whitespace)).filter(|line| !line.is_empty() && !line.starts_with('#'));
-        let secret = lines.next()?.strip_prefix("HARNESS_API_KEY=")?.trim_matches(js_whitespace).trim_matches(['\'', '"']);
+        let line = lines.next()?;
+        let secret = line.strip_prefix("SQWIDIX_API_KEY=").or_else(|| line.strip_prefix("HARNESS_API_KEY="))?.trim_matches(js_whitespace).trim_matches(['\'', '"']);
         if lines.next().is_some() || secret.is_empty() || !secret.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
             return None;
         }
         Some(VerifiedModelKey { path, device: meta.dev(), inode: meta.ino(), secret: secret.into() })
     }
     open_key(input).ok_or_else(|| BridgeError::forbidden(
-        "invalid_model_key_file", "Choose a regular, owner-private 0600 file containing HARNESS_API_KEY=...",
+        "invalid_model_key_file", "Choose a regular, owner-private 0600 file containing SQWIDIX_API_KEY=...",
     ))
 }
 
@@ -159,7 +160,7 @@ pub(crate) fn write_managed_model_key(session_dir: &Path, secret: &str) -> io::R
     let path = dir.join(format!("provider-{}.key", Uuid::new_v4()));
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600)
         .custom_flags(libc::O_NOFOLLOW).open(&path)?;
-    let result = writeln!(file, "HARNESS_API_KEY={secret}").and_then(|()| file.sync_all());
+    let result = writeln!(file, "SQWIDIX_API_KEY={secret}").and_then(|()| file.sync_all());
     if result.is_err() { let _ = fs::remove_file(&path); }
     result.map(|()| path)
 }

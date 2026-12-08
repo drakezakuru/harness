@@ -39,6 +39,8 @@ class ToolPassport:
 PASSPORTS: dict[str, ToolPassport] = {
     "read": ToolPassport("read", read_only=True, destructive=False, concurrent_safe=True, risk_level="low"),
     "search_files": ToolPassport("search_files", read_only=True, destructive=False, concurrent_safe=True, risk_level="low"),
+    "grep": ToolPassport("grep", read_only=True, destructive=False, concurrent_safe=True, risk_level="low"),
+    "search_text": ToolPassport("search_text", read_only=True, destructive=False, concurrent_safe=True, risk_level="low"),
     "code_search": ToolPassport("code_search", read_only=True, destructive=False, concurrent_safe=True, risk_level="low"),
     "skill_view": ToolPassport("skill_view", read_only=True, destructive=False, concurrent_safe=True, risk_level="low"),
     "web_search": ToolPassport("web_search", read_only=True, destructive=False, concurrent_safe=True, risk_level="medium"),

@@ -27,7 +27,7 @@ TEST_ONLY_APPROVAL_MODES: frozenset[str] = frozenset({"never"})
 SELECTABLE_CHAT_MODES: frozenset[str] = APPROVAL_MODES | LEGACY_APPROVAL_MODES
 
 UI_PERMISSION_MODES: frozenset[str] = frozenset({"read_only", "ask", "full"})
-READ_ONLY_TOOLS: frozenset[str] = frozenset({"read", "search_files", "skill_view", "code_search", "wait_children"})
+READ_ONLY_TOOLS: frozenset[str] = frozenset({"read", "search_files", "grep", "search_text", "skill_view", "code_search", "wait_children"})
 
 MODE_PROMPT_HINT: dict[str, str] = {
     "ultra": "Режим ultra: действуй инициативно, рутину решай сам, не переспрашивай; разрушительные действия и работа с секретами всё равно требуют подтверждения владельца.",
@@ -127,7 +127,7 @@ def danger_reason(action: Action, workspace: Path) -> str | None:
 
 
 # Network actions (`web_search`, `web_fetch`, `browser_*`) are gated by network_gate, NOT READ_ONLY_ACTIONS.
-READ_ONLY_ACTIONS = frozenset({"read", "search_files", "skill_view", "code_search", "wait_children"})
+READ_ONLY_ACTIONS = frozenset({"read", "search_files", "grep", "search_text", "skill_view", "code_search", "wait_children"})
 
 
 def guard_reason(action: Action, workspace: Path) -> str | None:

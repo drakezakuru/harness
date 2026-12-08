@@ -144,12 +144,16 @@ class McpGate:
         self,
         server_name: str,
         tool_name: str,
-        executor: Callable[[McpServerConfig, str], str],
+        executor: Callable[..., str],
         *,
         read_only_hint: bool = False,
+        arguments: dict[str, Any] | None = None,
     ) -> str:
         srv = self._assert_callable(server_name, tool_name, read_only_hint=read_only_hint)
-        raw = redact(str(executor(srv, tool_name)))
+        if arguments is not None and not isinstance(arguments, dict):
+            raise McpError("MCP arguments must be an object.")
+        result = executor(srv, tool_name) if arguments is None else executor(srv, tool_name, arguments)
+        raw = redact(str(result))
         encoded = raw.encode("utf-8", errors="replace")
         if len(encoded) > MAX_MCP_OUTPUT_BYTES:
             preview = encoded[: MAX_MCP_OUTPUT_BYTES - 256].decode("utf-8", errors="ignore")

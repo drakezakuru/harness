@@ -25,8 +25,10 @@ class ActionSpec:
 ACTIONS: dict[str, ActionSpec] = {
     spec.name: spec
     for spec in (
-        ActionSpec("read", ("path",), ("offset", "limit")),
+        ActionSpec("read", ("path",), ("offset", "limit", "start_line", "end_line")),
         ActionSpec("write", ("path", "content")),
+        ActionSpec("grep", ("pattern",), ("path",)),
+        ActionSpec("search_text", ("pattern",), ("path",)),
         ActionSpec("search_files", ("pattern",), ("path",)),
         ActionSpec("browser_open", ("url",)),
         ActionSpec("browser_click", ("selector",), ("label",)),
@@ -41,7 +43,7 @@ ACTIONS: dict[str, ActionSpec] = {
         ActionSpec("stage_start", ("stage_id", "title"), ("total",), handler="loop"),
         ActionSpec("stage_finish", ("stage_id",), ("status", "summary"), handler="loop"),
         ActionSpec("ask_user", ("text",), ("options", "default", "why", "stage_id", "branch"), handler="loop"),
-        ActionSpec("mcp_call", ("server", "tool"), handler="loop"),
+        ActionSpec("mcp_call", ("server", "tool"), ("arguments",), handler="loop"),
         ActionSpec("finish", ("summary",), ("report", "limitations", "partial"), handler="loop"),
     )
 }
@@ -72,6 +74,8 @@ def validate(action_type: str, params: dict[str, Any]) -> Action:
     extra = [p for p in params if p not in spec.required and p not in spec.optional]
     if extra:
         raise ProtocolError(f"{action_type}: лишние параметры {', '.join(sorted(extra))}")
+    if action_type == "mcp_call" and not isinstance(params.get("arguments", {}), dict):
+        raise ProtocolError("mcp_call: arguments должен быть объектом")
     if action_type == "spawn" and "limits" in params:
         try:
             parse_physical_limits(params["limits"])

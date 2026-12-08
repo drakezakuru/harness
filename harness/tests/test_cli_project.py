@@ -199,7 +199,7 @@ def test_status_empty_and_review_without_sessions(tmp_path: Path) -> None:
 def test_run_status_review_end_to_end(tmp_path: Path, model_server: int) -> None:
     _, sessions = write_project_config(tmp_path, model_server)
 
-    run = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "--task", "реальный прогон")
+    run = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "реальный прогон")
     assert run.returncode == 0, run.stderr
     assert "итог:" in run.stdout
     assert "готово (fake model)" in run.stdout
@@ -269,7 +269,7 @@ def test_run_positional_task(tmp_path: Path, model_server: int) -> None:
 
 def test_run_json_emits_codex_compatible_events(tmp_path: Path, model_server: int) -> None:
     write_project_config(tmp_path, model_server)
-    run = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "--task", "json run", "--json")
+    run = cli("run", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "json run", "--json")
     assert run.returncode == 0, run.stderr
     frames = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
     kinds = [frame["type"] for frame in frames]
@@ -307,8 +307,7 @@ def test_run_without_task_is_usage_error(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("args, diagnostic, message", [
     ((), "пустая задача", "invalid_prompt"),
-    (("--task", ""), "пустая задача", "invalid_prompt"),
-    (("новая задача", "--task", "другая"), "укажите задачу один раз", "invalid_prompt"),
+    ((""), "пустая задача", "invalid_prompt"),
     (("новая задача", "--resume", "old"), "--resume несовместим", "invalid_prompt"),
     (("--resume", "../old"), "недопустимое имя сессии", "invalid_session"),
 ])
@@ -321,14 +320,13 @@ def test_run_json_usage_error(tmp_path: Path, args: tuple[str, ...], diagnostic:
     assert not sessions.exists()
 
 
-def test_local_run_without_mode_fails_closed(tmp_path: Path, model_server: int) -> None:
+def test_local_run_defaults_to_careful(tmp_path: Path, model_server: int) -> None:
     _, sessions = write_project_config(tmp_path, model_server)
     result = cli("run", "--offline", "--workdir", str(tmp_path), "task", "--json")
-    assert result.returncode == 2, result.stderr
-    error = json.loads(result.stdout)
-    assert (error["type"], error["message"], error["exit_code"]) == ("error", "explicit_mode_required", 2)
-    assert "--mode careful|ultra" in error["detail"]
-    assert not sessions.exists()
+    assert result.returncode == 0, result.stderr
+    frames = [json.loads(line) for line in result.stdout.splitlines()]
+    assert frames[-1]["type"] == "turn.completed"
+    assert sessions.is_dir()
 
 
 def test_run_json_reports_unavailable_model_without_starting_session(tmp_path: Path) -> None:
@@ -341,7 +339,7 @@ def test_run_json_reports_unavailable_model_without_starting_session(tmp_path: P
         thread.start()
         try:
             _, sessions = write_project_config(tmp_path, server.server_address[1])
-            result = cli("run", "пробный запуск", "--offline", "--mode", "ultra", "--workdir", str(tmp_path), "--json")
+            result = cli("run", "пробный запуск", "--offline", "--mode", "ultra", "--wait-window", "0", "--workdir", str(tmp_path), "--json")
             assert result.returncode == 2, result.stderr
             assert "модель недоступна" in result.stderr
             assert json.loads(result.stdout) == {"type": "error", "message": "model_unavailable", "exit_code": 2}
