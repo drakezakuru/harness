@@ -17,7 +17,7 @@ import pytest
 from sqwidix import live_provider
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPECTED_LIVE_ENDPOINT = ("https://api.minimax.chat/v1", "MiniMax-M4")
+EXPECTED_LIVE_ENDPOINT = ("https://api.zakapi.tech/v1", "opencode/deepseek-v4.1-flash-1017")
 LIVE_CONSUMERS = (
     ROOT / "scripts/run-live-acceptance.sh",
     ROOT / "harness/tests/test_roles_eval_benchmark.py",
