@@ -1,6 +1,6 @@
 [package]
 name = "sqwidix-desktop"
-version = "0.0.9"
+version = "0.1.0"
 description = "Sqwidix workspace (Tauri v2 Rust backend)"
 license = "AGPL-3.0-or-later"
 edition = "2021"
