@@ -10,9 +10,10 @@
 
 ## Preflight v0.1.1
 
-- 08.12.2026: маршрут ZakAPI (`opencode/deepseek-v4.1-flash-1017`) ответил HTTP 200 на минимальный запрос — 39 токенов, 2,5 с, `cost_usd` 2,22e-06, биллинг `go`. Ключ обновлён на стенде, `~/sqwidix-v010/p2-live.toml` переведён на этот Model ID. Живые прогоны корпуса ещё не выполнялись.
+- 08.12.2026: маршрут ZakAPI (`opencode/deepseek-v4.1-flash-1017`) ответил HTTP 200 на минимальный запрос — 39 токенов, 2,5 с, `cost_usd` 2,22e-06, биллинг `go`. Ключ обновлён на стенде, `~/sqwidix-v010/p2-live.toml` переведён на этот Model ID. Канонический корпус ещё не закрыт.
 - 08.12.2026, 16:52 UTC: `scripts/run-live-acceptance.sh` на стенде (`amazon-kokoleka`, checkout `ca65e37`, venv v0.1.0) — `1 passed, 2 deselected in 35.18s`, `status=0`, base_url `https://api.zakapi.tech/v1`, model `opencode/deepseek-v4.1-flash-1017`. `REPO-06` (known_bug + clean_repo) прошёл на новом маршруте.
 - 08.12.2026, 16:56 UTC: live-job `nightly.yml` на `v0.1.0-work` (`8f1f069`) — `1 passed, 2 deselected in 16.30s`, `status=0`. [GitHub Actions](https://github.com/drakezakuru/harness/actions/runs/48111932712)
+- 08.12.2026, CAN-01 на `ca65e37`: `--mode careful` — модель собрала SVG, но `write` остановлен запросом подтверждения `q-9742863191` (P0); `--mode ultra` — создан `pelican_bicycle.svg`, но прогон превысил 280 с (`exit 124`). Канонический `pelican.svg` не закрыт; это подтверждает необходимость `V11-P0`/`V11-P1`.
 
 ## Матрица v0.1.1
 
