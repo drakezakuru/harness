@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { LanguageProvider } from "../../src/renderer/i18n";
@@ -39,8 +41,9 @@ describe("Cycle Subagent rows", () => {
     );
 
     expect(screen.getByText(/Running · Analyze:/)).toBeTruthy();
-    const row = container.querySelector(".cy-subagent-row") as HTMLElement;
-    expect(row.style.minHeight).toBe("44px");
+    expect(container.querySelector(".cy-subagent-row")).toBeTruthy();
+    const stylesheet = resolve("src/renderer/cycle/components/status-card.css");
+    expect(readFileSync(stylesheet, "utf8")).toMatch(/\.cy-subagent-row\s*\{[^}]*min-height:\s*44px\b/);
 
     transport.stop("c-sa", "graceful");
     await waitFor(() => expect(screen.getByText(/Ended · Analyze:/)).toBeTruthy());

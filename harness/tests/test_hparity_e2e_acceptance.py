@@ -140,7 +140,7 @@ def test_every_matrix_category_has_all_three_client_surfaces():
         areas, cli_surfaces = MATRIX_4[category]
         for command in cli_surfaces:
             tokens = command.split()
-            first = tokens[1] if tokens[0] == "harness" else tokens[0]
+            first = tokens[1] if tokens[0] in {"sqwidix", "harness"} else tokens[0]
             assert first in subparsers.choices, f"{category}: CLI command {command!r} is unknown to the parser"
         if areas:
             assert areas & catalog_areas, f"{category}: no CLI catalog area for {sorted(areas)}"

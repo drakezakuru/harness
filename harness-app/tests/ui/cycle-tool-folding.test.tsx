@@ -39,11 +39,14 @@ describe("Turn Process Folding", () => {
     );
 
     const toggle = screen.getByRole("button", { name: /Turn process/ });
+    const steps = document.getElementById(toggle.getAttribute("aria-controls")!);
+    expect(steps).not.toBeNull();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByText(/Fake-core read workspace overview/)).toBeNull();
+    expect(steps?.hidden).toBe(true);
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(steps?.hidden).toBe(false);
     expect(screen.getByText(/Fake-core read workspace overview/)).toBeTruthy();
   });
 });
