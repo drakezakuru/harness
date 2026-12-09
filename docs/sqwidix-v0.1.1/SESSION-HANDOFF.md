@@ -7,7 +7,7 @@
 - **Стенд для v0.1.1:** `~/sqwidix-v011/repo` (checkout `8f1f069`), `~/sqwidix-v011/venv`, live-профиль `~/sqwidix-v011/live.toml` (`0600`), ключ `/home/ubuntu/.harness/keys/zakapi.key` (`0600`).
 - Прочитать [план v0.1.1](PLAN.md), [остаток v0.1.1](REMAINING.md) и [приёмку v0.1.0](../sqwidix-v0.1.0/ACCEPTANCE-EVIDENCE.md). Сверить состояние релиза и CI перед началом работ.
 - Полные прогоны идут на `amazon-kokoleka` и GitHub Actions. На стенде использовать выделенный checkout или worktree для текущего SHA. Пути к venv, Hermes, Chromium и тестовому PostgreSQL сверить с [handoff v0.1.0](../sqwidix-v0.1.0/SESSION-HANDOFF.md).
-- **Живой маршрут v0.1.1:** ZakAPI, `https://api.zakapi.tech/v1`, Model ID `opencode/deepseek-v4.1-flash-1017`, ключ `/home/ubuntu/.harness/keys/zakapi.key` (`0600`, строка `SQWIDIX_API_KEY=`), профиль `~/sqwidix-v010/p2-live.toml`. Preflight 08.12.2026 — HTTP 200, 2,5 с, расход 0.
+- **Живой маршрут v0.1.1:** ZakAPI, `https://api.zakapi.tech/v1`, Model ID `opencode/deepseek-v4.1-flash-1017`, ключ `/home/ubuntu/.harness/keys/zakapi.key` (`0600`, строка `SQWIDIX_API_KEY=`), профиль `~/sqwidix-v010/p2-live.toml`. Preflight 08.12.2026 — HTTP 200, 2,5 с.
 
 ## Процедура
 
