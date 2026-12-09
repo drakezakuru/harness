@@ -110,7 +110,17 @@ def test_reasoning_never_executes_when_final_content_is_empty(tmp_path, monkeypa
     ('{"action":"spawn","params":{"role":"coder","goal":"x","surprise":true}}', "surprise"),
     ('{"action":"mcp_call","params":{"server":"x","tool":"y","arguments":[]}}', "arguments"),
     ('{"action":"write","params":{"path":"a","path":"b","content":"x"}}', "path"),
+    ('{"ac<think>note</think>tion":"finish","params":{"summary":"x"}}', "action"),
+    ('{"action":"mcp_call","params":{"server":"x","tool":"y","arguments":{"n":NaN}}}', "NaN"),
 ])
 def test_action_fields_are_strict(message, field):
     with pytest.raises(ProtocolError, match=field):
         parse_action(message)
+
+
+def test_reasoning_prefix_preserves_literal_think_tags_in_final_action():
+    reasoning = '<think>{"action":"finish","summary":"ignore this"}</think>'
+    content = "<think>template text</think>"
+    action = parse_action(reasoning + " " + act("write", path="output.txt", content=content))
+    assert action.type == "write"
+    assert action.params["content"] == content

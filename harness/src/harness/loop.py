@@ -74,7 +74,7 @@ STEER_HEADER = "[УКАЗАНИЯ ВЛАДЕЛЬЦА]"
 MAX_APPLIED_IDS = 500
 CLEARED = "[Old tool result content cleared]"
 FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.IGNORECASE | re.DOTALL)
-_THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
+_THINK_PREFIX = re.compile(r"^(?:\s*<think>.*?</think>)+", re.IGNORECASE | re.DOTALL)
 FATAL_REASONS = {"protocol_errors": "5 ошибок протокола подряд", "hard_usd": "превышен жёсткий потолок расхода",
                  "steps": "исчерпан лимит шагов", "minutes": "исчерпан лимит времени", "usd": "исчерпан лимит денег",
                  "cycles_exhausted": "исчерпан потолок циклов review→fix", "tokens_exhausted": "исчерпан бюджет токенов",
@@ -88,7 +88,7 @@ QUIET_REASONS = {"finish", "stopped", "waiting_children", "permission_required",
 
 def parse_action(text: str) -> Action:
     """Ответ модели — ровно один JSON-объект `{"action": ..., "params": {...}}`; всё остальное — ошибка протокола."""
-    cleaned = _THINK_RE.sub("", text).strip()
+    cleaned = _THINK_PREFIX.sub("", text, count=1).strip()
     if not cleaned:
         raise ProtocolError("empty_final_content: поле финального ответа модели пусто")
     fenced = FENCE.fullmatch(cleaned)
@@ -102,8 +102,11 @@ def parse_action(text: str) -> Action:
             obj[key] = value
         return obj
 
+    def invalid_constant(value: str) -> None:
+        raise ProtocolError(f"недопустимая JSON-константа {value}")
+
     try:
-        data = json.loads(body, object_pairs_hook=unique_object)
+        data = json.loads(body, object_pairs_hook=unique_object, parse_constant=invalid_constant)
     except json.JSONDecodeError as exc:
         raise ProtocolError("финальный ответ должен содержать один JSON-объект") from exc
     if not isinstance(data, dict) or not isinstance(data.get("action"), str):
