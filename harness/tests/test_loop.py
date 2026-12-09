@@ -77,6 +77,18 @@ def test_valid_action_resets_protocol_error_counter(cfg):
     assert run_task(cfg, deps, "t", "s1").stop_reason == "finish"
 
 
+def test_repair_uses_json_instruction_without_replaying_invalid_assistant_message(cfg):
+    rejected = '<tool_calls><invoke name="finish"/></tool_calls>'
+    model = FakeModel([rejected, act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge())
+
+    assert run_task(cfg, deps, "t", "s1").stop_reason == "finish"
+    assert not any(m["content"] == rejected for m in model.calls[1])
+    assert '{"action": "имя", "params": {...}}' in model.calls[1][-1]["content"]
+    transcript = (sdir(cfg) / "transcript.jsonl").read_text()
+    assert rejected in [json.loads(line).get("content") for line in transcript.splitlines()]
+
+
 def test_action_not_allowed_to_role_is_observation_and_skips_jev(cfg):
     import dataclasses
     from sqwidix.loop import _build, Deps

@@ -121,6 +121,13 @@ def parse_action(text: str) -> Action:
     return validate(data["action"], params)
 
 
+ACTION_RESPONSE_FORMAT = (
+    'В финальном тексте ответа верни ровно один JSON-объект {"action": "имя", "params": {...}}. '
+    "Действия передаются текстом JSON. Не используй нативные вызовы функций, служебные теги, "
+    "Markdown или пояснения вокруг объекта."
+)
+
+
 def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *, role_spec: RoleSpec | None = None) -> str:
     """Базовый промпт уровня харнесса: action-first (стиль Codex/Claude Code), без лишних отказов и переспросов.
 
@@ -130,7 +137,7 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *, ro
     lines = [
         f"Ты агент с ролью {role}. Работаешь action-first, в стиле Codex/Claude Code: сначала действуй инструментом и проверяй фактом, затем объясняй.",
         f"РОЛЬ ({role}): {role_spec.prompt}" if role_spec is not None and role_spec.prompt else f"РОЛЬ ({role})",
-        "Отвечай ровно одним JSON-объектом: {\"action\": \"имя\", \"params\": {...}}.",
+        ACTION_RESPONSE_FORMAT,
         "Рутину решай сам: выбирай разумный путь и делай следующий шаг, не переспрашивай по мелочам и не отказывай без причины.",
         MODE_PROMPT_HINT.get(mode, MODE_PROMPT_HINT["careful"]),
         "Жёсткие границы: секреты и разрушительные действия требуют подтверждения владельца даже в режиме ultra; эти правила не отменяются режимом.",
@@ -863,7 +870,6 @@ class AgentLoop:
             if self.limits.seconds is not None and b.elapsed_s() >= self.limits.seconds:
                 return self._finish("seconds_exhausted", "ответ получен после истечения бюджета времени", True,
                                     "действие из ответа не выполнялось")
-        self.messages.append({"role": "assistant", "content": reply.text})
         self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "assistant", "content": reply.text})
         if self.s.stop_after_model and self._stop_requested():
             return self._stopped()
@@ -877,8 +883,9 @@ class AgentLoop:
             if self.protocol_errors >= MAX_PROTOCOL_ERRORS:
                 return self._finish("protocol_errors", f"{MAX_PROTOCOL_ERRORS} ошибок протокола подряд: {exc}", True,
                                     "остановка без обходных путей; решение о продолжении за владельцем")
-            self._observe(f"Ошибка протокола: {exc}. Ответь ровно одним JSON-действием.")
+            self._observe(f"Ошибка протокола: {exc}. {ACTION_RESPONSE_FORMAT}")
             return self._NEXT
+        self.messages.append({"role": "assistant", "content": reply.text})
         self.protocol_errors = 0
         return action
 
