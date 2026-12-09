@@ -408,6 +408,7 @@ class SidecarServer:
             model = ResilientModel(model, cfg, fallbacks=routes, circuit_breaker=breaker, on_event=emit,
                                    sleep=self._interruptible_sleep,
                                    cancelled=self._should_stop, clock=self._clock,
+                                   retry_window_s=wait_window_s or None,
                                    require_known_usage=any(self.limits_dict.get(key) is not None for key in ("tokens", "usd", "hard_usd")))
         return _SidecarModelProxy(model, self, cfg, fallback)
 

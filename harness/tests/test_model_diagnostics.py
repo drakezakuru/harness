@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+
+import pytest
+
+from sqwidix.cli import main
+from sqwidix.config import ModelConfig
+from sqwidix.model import FallbackRoute, HttpModel, ModelUnavailable, ResilientModel
+
+
+def _http_error(status, body=None, headers=None):
+    return urllib.error.HTTPError("https://models.invalid", status, "", headers or {},
+                                  io.BytesIO(json.dumps(body).encode()))
+
+
+def test_doctor_catalog_and_explicit_generation_are_independent(tmp_path, monkeypatch):
+    config = tmp_path / "sqwidix.toml"
+    config.write_text('[model]\nbase_url = "https://models.invalid/v1"\nmodel = "picked"\nwait_window_s = 20\n')
+    calls = []
+
+    def request(req, timeout):
+        calls.append(req.get_method())
+        if req.get_method() == "GET":
+            assert req.full_url.endswith("/models")
+            return io.BytesIO(b'{"data":[{"id":"picked"}]}')
+        assert req.full_url.endswith("/chat/completions")
+        data = json.loads(req.data)
+        assert data == {"model": "picked", "max_tokens": 64,
+                        "messages": [{"role": "user", "content": "Reply with OK."}]}
+        assert timeout <= 15
+        raise _http_error(429, {"base_resp": {"status_code": 2056, "status_msg": "private text"}})
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    monkeypatch.setattr("sqwidix.cli.HttpJevBridge.reachable", lambda self: True)
+    opts = ["doctor", "--json", "--config", str(config)]
+    out = io.StringIO()
+    main(opts, stdout=out, stderr=io.StringIO())
+    checks = json.loads(out.getvalue())["checks"]
+    assert checks["model"]["status"] == checks["model.id"]["status"] == "ok"
+    assert checks["model.generation"]["status"] == "warn"
+    assert calls == ["GET"]
+
+    out = io.StringIO()
+    assert main(opts + ["--test-generation"], stdout=out, stderr=io.StringIO()) == 1
+    checks = json.loads(out.getvalue())["checks"]
+    assert checks["model"]["status"] == checks["model.id"]["status"] == "ok"
+    assert checks["model.generation"]["status"] == "fail"
+    assert "quota_exhausted" in out.getvalue()
+    assert "private text" not in out.getvalue()
+    assert calls == ["GET", "GET", "POST"]
+
+
+@pytest.mark.parametrize(("body", "state"), [
+    (b"incomplete", "invalid_catalog"),
+    (b'{"data":[]}', "empty_catalog"),
+    (b'{"data":[{"id":"picked-other"}]}', "model_not_listed"),
+])
+def test_reachable_catalog_without_exact_id(monkeypatch, body, state):
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: io.BytesIO(body))
+    catalog = HttpModel(ModelConfig(model="picked")).diagnose_catalog()
+    assert catalog.reachable
+    assert catalog.state == state
+
+
+@pytest.mark.parametrize(("failure", "kind", "uncertain"), [
+    (_http_error(401), "access_denied", False),
+    (_http_error(403), "access_denied", False),
+    (_http_error(404), "not_found", False),
+    (_http_error(429), "http_429", False),
+    (_http_error(429, {"error": {"code": "rate_limit_exceeded"}}), "rate_limited", False),
+    (_http_error(429, {"error": {"code": "insufficient_quota"}}, {"Retry-After": "60"}), "quota_exhausted", False),
+    (_http_error(502), "server_error", True),
+    (_http_error(503), "server_error", True),
+    (TimeoutError(), "timeout", True),
+])
+def test_provider_failure_classification(monkeypatch, failure, kind, uncertain):
+    def request(req, timeout):
+        raise failure
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    with pytest.raises(ModelUnavailable) as exc:
+        HttpModel(ModelConfig(model="picked")).complete([])
+    assert exc.value.kind == kind
+    assert exc.value.usage_uncertain is uncertain
+
+
+@pytest.mark.parametrize(("remaining", "cancel_at", "expected"), [(4, None, [0, 3]), (2, None, [0]), (4, 0.5, [0])])
+def test_retry_after_respects_deadline_and_cancellation(monkeypatch, remaining, cancel_at, expected):
+    now = 0.0
+    calls = []
+
+    def sleep(delay):
+        nonlocal now
+        now += delay
+
+    def request(req, timeout):
+        calls.append(now)
+        if len(calls) == 1:
+            raise _http_error(429, headers={"Retry-After": "3"})
+        return io.BytesIO(b'{"choices":[{"message":{"content":"OK"}}]}')
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    model = HttpModel(ModelConfig(model="picked"), wait_window_s=10, clock=lambda: now, sleep=sleep)
+    cancelled = lambda: cancel_at is not None and now >= cancel_at
+    if len(expected) == 2:
+        assert not model.complete_step([], remaining=remaining, require_known_usage=False, cancelled=cancelled).usage_known
+    else:
+        with pytest.raises(ModelUnavailable, match="rate_limited"):
+            model.complete_step([], remaining=remaining, require_known_usage=False, cancelled=cancelled)
+    assert calls == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(("failure", "uncertain", "approved", "expected"), [
+    ("quota_exhausted", False, True, ["primary", "backup"]),
+    ("quota_exhausted", False, False, ["primary"]),
+    ("server_error", True, True, ["primary"]),
+])
+def test_fallback_obeys_approval_quota_and_strict_budget(monkeypatch, failure, uncertain, approved, expected):
+    calls = []
+    events = []
+    primary = ModelConfig(model="primary")
+    backup = ModelConfig(model="backup")
+
+    def request(req, timeout):
+        model = json.loads(req.data)["model"]
+        calls.append(model)
+        if model == "primary":
+            raise ModelUnavailable(kind=failure, usage_uncertain=uncertain)
+        return io.BytesIO(b'{"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":2,"completion_tokens":1}}')
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    model = ResilientModel(HttpModel(primary), primary, require_known_usage=True, on_event=events.append,
+                           fallbacks=[FallbackRoute(HttpModel(backup), backup, "backup", owner_approved=approved)])
+    if len(expected) == 2:
+        assert model.complete([]).used_fallback
+        assert events[0]["event"] == "provider.fallback"
+        assert events[0]["reason"] == "quota_exhausted"
+    else:
+        with pytest.raises(ModelUnavailable, match="usage_uncertain" if uncertain else failure):
+            model.complete([])
+        assert events == []
+    assert calls == expected

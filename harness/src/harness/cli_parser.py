@@ -301,6 +301,8 @@ def _build_parser() -> argparse.ArgumentParser:
     doc_p.add_argument("--json", action="store_true", help="стабильный словарь checks.<id> в stdout")
     doc_p.add_argument("--summary", action="store_true", help="только не-ok строки и итог")
     doc_p.add_argument("--offline", action="store_true")
+    doc_p.add_argument("--test-generation", action="store_true",
+                       help="один короткий запрос генерации к основной модели (может расходовать квоту)")
     doc_p.add_argument("--notify-test", action="store_true", help="проверить доставку уведомлений (не read-only)")
 
     # 8. harness init: проект (рабочая папка, harness.toml, каталог сессий)

@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from typing import Any, Protocol
 
 from harness.config import MODEL_KEY, ModelConfig, read_secret_file
@@ -27,17 +29,136 @@ class ModelDeadline(ModelError):
 
 
 class ModelUnavailable(ModelError):
-    def __init__(self, *, usage_uncertain: bool, status: int | None = None, reason: str = "") -> None:
-        parts = []
+    def __init__(
+        self, *, usage_uncertain: bool, status: int | None = None, reason: str = "",
+        kind: str = "model_unavailable", retry_after_s: float | None = None,
+    ) -> None:
+        parts = [kind]
         if status is not None:
             parts.append(f"HTTP {status}")
+        if retry_after_s is not None:
+            parts.append(f"Retry-After {retry_after_s:g}s")
         if reason:
             parts.append(reason)
-        detail = "; ".join(parts)
-        msg = f"модель временно недоступна ({detail})" if detail else "модель временно недоступна"
-        super().__init__(msg)
+        super().__init__(", ".join(parts))
         self.usage_uncertain = usage_uncertain
         self.status = status
+        self.kind = kind
+        self.retry_after_s = retry_after_s
+        self.reason = reason
+
+    @property
+    def fallback_allowed(self) -> bool:
+        return self.kind not in {"access_denied", "not_found", "http_error"}
+
+    @property
+    def retryable(self) -> bool:
+        return self.fallback_allowed and self.kind != "quota_exhausted"
+
+    def strict_budget_error(self) -> ModelUnavailable:
+        return ModelUnavailable(usage_uncertain=True, status=self.status, kind=self.kind,
+                                retry_after_s=self.retry_after_s,
+                                reason="usage_uncertain — повтор запрещён при строгом бюджете")
+
+    def with_usage_uncertainty(self, uncertain: bool) -> ModelUnavailable:
+        if uncertain and not self.usage_uncertain:
+            return ModelUnavailable(usage_uncertain=True, status=self.status, kind=self.kind,
+                                    retry_after_s=self.retry_after_s, reason=self.reason)
+        return self
+
+
+def _retry_after(value: str | None) -> float | None:
+    if not value or len(value) > 80:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+        if when.utcoffset() is not None:
+            return max(0.0, when.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _provider_code(payload: Any) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    for field, code in (("error", "code"), ("base_resp", "status_code")):
+        node = payload.get(field)
+        if isinstance(node, dict) and type(node.get(code)) in (str, int):
+            return str(node[code])
+    return ""
+
+
+def _provider_failure(error: urllib.error.HTTPError) -> ModelUnavailable:
+    status = error.code
+    retry_after = _retry_after(error.headers.get("Retry-After")) if error.headers else None
+    code = ""
+    try:
+        if status == 429 and error.fp is not None:
+            code = _provider_code(json.loads(error.read(16384)))
+    except (HTTPException, OSError, ValueError, TypeError):
+        pass
+    finally:
+        error.close()
+    if status in (401, 403):
+        kind = "access_denied"
+    elif status == 404:
+        kind = "not_found"
+    elif status == 429:
+        if code in {"2056", "insufficient_quota"}:
+            kind = "quota_exhausted"
+        elif code == "rate_limit_exceeded" or retry_after is not None:
+            kind = "rate_limited"
+        else:
+            kind = "http_429"
+    elif 500 <= status <= 599:
+        kind = "server_error"
+    else:
+        kind = "http_error"
+    return ModelUnavailable(usage_uncertain=status >= 500, status=status, kind=kind, retry_after_s=retry_after)
+
+
+def _retry_delay(failure: ModelUnavailable, delay: float, remaining: float) -> float | None:
+    if not failure.retryable or remaining <= 0:
+        return None
+    if failure.retry_after_s is not None:
+        delay = failure.retry_after_s
+    return delay if delay < remaining else None
+
+
+def _pause(delay: float, sleep: Callable[[float], None], clock: Callable[[], float],
+           cancelled: Callable[[], bool] | None) -> bool:
+    if cancelled is None:
+        sleep(delay)
+        return True
+    end = clock() + delay
+    while not cancelled():
+        remaining = end - clock()
+        if remaining <= 0:
+            return True
+        sleep(min(remaining, 0.1))
+    return False
+
+
+@dataclass(frozen=True)
+class ModelCatalog:
+    reachable: bool
+    state: str
+    detail: str
+    retry_after_s: float | None = None
+
+    @property
+    def retryable(self) -> bool:
+        return self.state not in {"access_denied", "not_found", "quota_exhausted", "http_error"}
+
+
+@dataclass(frozen=True)
+class GenerationProbe:
+    ok: bool
+    detail: str
 
 
 @dataclass(frozen=True)
@@ -80,6 +201,7 @@ class HttpModel:
     ) -> None:
         self._cfg = cfg
         self.check_error: str | None = None
+        self.catalog: ModelCatalog | None = None
         self._key = ""
         if cfg.key_file:
             self._key = read_secret_file(cfg.key_file, required_key=MODEL_KEY)[MODEL_KEY]
@@ -91,12 +213,6 @@ class HttpModel:
 
     def _now(self) -> float:
         return self._clock_fn() if self._clock_fn is not None else time.monotonic()
-
-    def _pause(self, dt: float) -> None:
-        if self._sleep_fn is not None:
-            self._sleep_fn(dt)
-        else:
-            time.sleep(dt)
 
     @staticmethod
     def _open(req: urllib.request.Request, timeout: float):
@@ -124,11 +240,20 @@ class HttpModel:
         return self._complete(messages, min(self._cfg.timeout, remaining),
                               budget_limited=remaining <= self._cfg.timeout)
 
-    def _complete(self, messages: list[dict[str, str]], timeout: float, *, budget_limited: bool) -> ModelReply:
-        req = self._request("/chat/completions", {"model": self._cfg.model, "messages": messages, "max_tokens": 8192})
+    def _complete(self, messages: list[dict[str, str]], timeout: float, *, budget_limited: bool,
+                  probe: bool = False) -> ModelReply:
+        req = self._request("/chat/completions",
+                            {"model": self._cfg.model, "messages": messages, "max_tokens": 64 if probe else 8192})
         try:
             with self._open(req, timeout) as resp:
                 data = json.load(resp)
+                if _provider_code(data) in {"2056", "insufficient_quota"}:
+                    headers = getattr(resp, "headers", None)
+                    raise ModelUnavailable(usage_uncertain=False, status=getattr(resp, "status", 200),
+                                           kind="quota_exhausted", retry_after_s=_retry_after(
+                                               headers.get("Retry-After") if headers else None))
+            if not isinstance(data, dict):
+                raise TypeError("invalid response")
             usage = data.get("usage") or {}
             if not isinstance(usage, dict):
                 raise TypeError("invalid usage")
@@ -136,8 +261,12 @@ class HttpModel:
             known_in = type(tin) is int and tin >= 0
             known_out = type(tout) is int and tout >= 0
             msg = data["choices"][0]["message"]
+            if not isinstance(msg, dict):
+                raise TypeError("invalid message")
             content = msg.get("content") or ""
-            if not content.strip():
+            if not isinstance(content, str):
+                raise TypeError("invalid final content")
+            if not probe and not content.strip():
                 reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
                 if isinstance(reasoning, str) and reasoning.strip():
                     m_json = re.search(r"(\{\s*\"action\"\s*:.*\})\s*$", reasoning.strip(), re.DOTALL)
@@ -148,40 +277,63 @@ class HttpModel:
                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,
             )
         except urllib.error.HTTPError as exc:
-            exc.close()
-            if exc.code in {429, 500, 502, 503, 504}:
-                raise ModelUnavailable(usage_uncertain=exc.code != 429, status=exc.code) from None
-            raise ModelError(f"модель не ответила: HTTP {exc.code}") from None
-        except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            raise _provider_failure(exc) from None
+        except (HTTPException, urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             if isinstance(reason, TimeoutError):
                 if budget_limited:
                     raise ModelDeadline("HTTP model request timed out") from None
-                raise ModelUnavailable(usage_uncertain=True) from None
+                raise ModelUnavailable(usage_uncertain=True, kind="timeout") from None
             if isinstance(reason, ConnectionRefusedError):
-                raise ModelUnavailable(usage_uncertain=False) from None
-            if isinstance(reason, (ConnectionResetError, BrokenPipeError)):
-                raise ModelUnavailable(usage_uncertain=True) from None
-            raise ModelError(f"модель не ответила: {type(exc).__name__}") from exc
+                raise ModelUnavailable(usage_uncertain=False, kind="connection_refused") from None
+            if isinstance(reason, (HTTPException, ConnectionResetError, BrokenPipeError)):
+                raise ModelUnavailable(usage_uncertain=True, kind="connection_lost") from None
+            raise ModelError(f"модель не ответила: {type(exc).__name__}") from None
 
-    def check(self) -> bool:
+    def probe_generation(self) -> GenerationProbe:
         try:
-            with self._open(self._request("/models"), min(self._cfg.timeout, 10)):
-                self.check_error = None
-                return True
+            reply = self._complete([{"role": "user", "content": "Reply with OK."}], min(self._cfg.timeout, 15),
+                                   budget_limited=False, probe=True)
+        except ModelUnavailable as exc:
+            suffix = ", usage_uncertain" if exc.usage_uncertain else ""
+            return GenerationProbe(False, f"{exc}{suffix}")
+        except ModelError as exc:
+            return GenerationProbe(False, str(exc))
+        if not reply.text.strip():
+            return GenerationProbe(False, "empty_final_content — модель не вернула финальный текст")
+        usage = "токены учтены" if reply.usage_known else "usage_uncertain"
+        return GenerationProbe(True, f"финальный текст получен ({usage})")
+
+    def diagnose_catalog(self, *, timeout: float = 10) -> ModelCatalog:
+        try:
+            with self._open(self._request("/models"), min(self._cfg.timeout, timeout)) as response:
+                try:
+                    catalog = json.load(response)
+                except (ValueError, TypeError, AttributeError):
+                    catalog = None
         except urllib.error.HTTPError as exc:
-            exc.close()
-            self.check_error = {
-                401: "HTTP 401: проверьте ключ модели",
-                404: "HTTP 404: проверьте base_url и маршрут /models",
-            }.get(exc.code, f"HTTP {exc.code}: маршрут /models недоступен")
-        except (urllib.error.URLError, OSError) as exc:
+            failure = _provider_failure(exc)
+            return ModelCatalog(False, failure.kind, f"{failure} (маршрут /models)", failure.retry_after_s)
+        except (HTTPException, urllib.error.URLError, OSError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-            self.check_error = ("соединение отклонено: запустите сервер модели и проверьте base_url"
-                                if isinstance(reason, ConnectionRefusedError)
-                                else f"ошибка соединения: {type(reason).__name__}")
-        LOGGER.debug("Model check: %s", self.check_error)
-        return False
+            state = "timeout" if isinstance(reason, TimeoutError) else "connection_error"
+            return ModelCatalog(False, state, f"{state} (маршрут /models)")
+        entries = catalog.get("data") if isinstance(catalog, dict) else None
+        if not isinstance(entries, list) or any(not isinstance(entry, dict) or not isinstance(entry.get("id"), str)
+                                                for entry in entries):
+            return ModelCatalog(True, "invalid_catalog", "маршрут /models вернул некорректный каталог")
+        if not entries:
+            return ModelCatalog(True, "empty_catalog", "маршрут /models вернул пустой каталог")
+        if not any(entry["id"] == self._cfg.model for entry in entries):
+            return ModelCatalog(True, "model_not_listed", "настроенный Model ID отсутствует в каталоге")
+        return ModelCatalog(True, "model_listed", "настроенный Model ID найден в каталоге")
+
+    def check(self, *, timeout: float = 10) -> bool:
+        self.catalog = self.diagnose_catalog(timeout=timeout)
+        self.check_error = None if self.catalog.reachable else self.catalog.detail
+        if self.check_error:
+            LOGGER.debug("Model check: %s", self.check_error)
+        return self.catalog.reachable
 
     def wait_until_ready(
         self,
@@ -196,16 +348,23 @@ class HttpModel:
         while True:
             if cancelled is not None and cancelled():
                 return False
-            if self.check():
+            left = end_at - self._now()
+            if window > 0 and left <= 0:
+                return False
+            if (self.check(timeout=left) if window > 0 else self.check()):
                 return True
             now = self._now()
-            if now >= end_at:
+            catalog = self.catalog
+            if now >= end_at or (catalog and not catalog.retryable):
                 return False
             attempt += 1
-            delay = min(self._retry_delay_s, end_at - now)
+            delay = catalog.retry_after_s if catalog and catalog.retry_after_s is not None else self._retry_delay_s
+            if delay >= end_at - now:
+                return False
             if self._on_wait is not None:
                 self._on_wait(attempt, delay, "startup_wait")
-            self._pause(delay)
+            if not _pause(delay, self._sleep_fn or time.sleep, self._now, cancelled):
+                return False
 
     def complete_step(
         self,
@@ -220,6 +379,7 @@ class HttpModel:
         if deadline is not None:
             wait_end = min(wait_end, deadline)
         attempt = 0
+        usage_uncertain = False
 
         def request() -> ModelReply:
             if deadline is None:
@@ -234,23 +394,21 @@ class HttpModel:
                 reply = request()
                 break
             except ModelUnavailable as exc:
+                usage_uncertain |= exc.usage_uncertain
                 if exc.usage_uncertain and require_known_usage:
-                    raise ModelUnavailable(
-                        usage_uncertain=True,
-                        status=exc.status,
-                        reason="usage_uncertain — повтор запрещён при строгом бюджете",
-                    ) from None
+                    raise exc.strict_budget_error() from None
                 if cancelled is not None and cancelled():
-                    raise
-                now = self._now()
-                if now >= wait_end:
-                    raise
+                    raise exc.with_usage_uncertainty(usage_uncertain) from None
+                delay = _retry_delay(exc, self._retry_delay_s, wait_end - self._now())
+                if delay is None:
+                    raise exc.with_usage_uncertainty(usage_uncertain) from None
                 attempt += 1
-                delay = min(self._retry_delay_s, wait_end - now)
                 if self._on_wait is not None:
-                    self._on_wait(attempt, delay, "model_unavailable")
-                self._pause(delay)
-        return replace(reply, model_cost_usd=cost_usd(self._cfg, reply))
+                    self._on_wait(attempt, delay, exc.kind)
+                if not _pause(delay, self._sleep_fn or time.sleep, self._now, cancelled) or self._now() >= wait_end:
+                    raise exc.with_usage_uncertainty(usage_uncertain) from None
+        return replace(reply, usage_known=reply.usage_known and not usage_uncertain,
+                       model_cost_usd=cost_usd(self._cfg, reply))
 
 
 class FallbackModel:
@@ -278,12 +436,6 @@ class FallbackModel:
     def _now(self) -> float:
         return self._clock_fn() if self._clock_fn is not None else time.monotonic()
 
-    def _pause(self, dt: float) -> None:
-        if self._sleep_fn is not None:
-            self._sleep_fn(dt)
-        else:
-            time.sleep(dt)
-
     @property
     def check_error(self) -> str | None:
         errors = [route.check_error for route, _ in self._routes if route.check_error]
@@ -291,6 +443,16 @@ class FallbackModel:
 
     def check(self) -> bool:
         return any(route.check() for route, _ in self._routes)
+
+    @property
+    def catalog(self) -> ModelCatalog | None:
+        return self._routes[0][0].catalog
+
+    def diagnose_catalog(self) -> ModelCatalog:
+        return self._routes[0][0].diagnose_catalog()
+
+    def probe_generation(self) -> GenerationProbe:
+        return self._routes[0][0].probe_generation()
 
     def wait_until_ready(
         self,
@@ -305,16 +467,29 @@ class FallbackModel:
         while True:
             if cancelled is not None and cancelled():
                 return False
-            if self.check():
-                return True
-            now = self._now()
-            if now >= end_at:
+            if window == 0:
+                return self.check()
+            possible = []
+            for route, _ in self._routes:
+                if (cancelled is not None and cancelled()) or self._now() >= end_at:
+                    return False
+                if route.catalog is not None and not route.catalog.retryable:
+                    continue
+                if route.check(timeout=min(10.0, max(0.001, end_at - self._now()))):
+                    return True
+                if route.catalog is None or route.catalog.retryable:
+                    possible.append(route.catalog)
+            if not possible:
                 return False
             attempt += 1
-            delay = min(self._retry_delay_s, end_at - now)
+            hints = [result.retry_after_s for result in possible if result is not None and result.retry_after_s is not None]
+            delay = max(hints, default=self._retry_delay_s)
+            if delay >= end_at - self._now():
+                return False
             if self._on_wait is not None:
                 self._on_wait(attempt, delay, "startup_wait")
-            self._pause(delay)
+            if not _pause(delay, self._sleep_fn or time.sleep, self._now, cancelled):
+                return False
 
     def complete(self, messages: list[dict[str, str]]) -> ModelReply:
         return self.complete_step(messages, remaining=None, require_known_usage=False)
@@ -326,6 +501,7 @@ class FallbackModel:
         if deadline is not None:
             wait_end = min(wait_end, deadline)
         attempt = 0
+        usage_uncertain = False
 
         def request(model: HttpModel) -> ModelReply:
             if deadline is None:
@@ -337,20 +513,15 @@ class FallbackModel:
 
         while True:
             active = self._active
-            usage_uncertain = False
             try:
                 reply = request(self._routes[active][0])
                 break
             except ModelUnavailable as exc:
                 if exc.usage_uncertain and require_known_usage:
-                    raise ModelUnavailable(
-                        usage_uncertain=True,
-                        status=exc.status,
-                        reason="usage_uncertain — повтор запрещён при строгом бюджете",
-                    ) from None
-                if cancelled is not None and cancelled():
-                    raise
-                usage_uncertain = exc.usage_uncertain
+                    raise exc.strict_budget_error() from None
+                usage_uncertain |= exc.usage_uncertain
+                if not exc.fallback_allowed or (cancelled is not None and cancelled()):
+                    raise exc.with_usage_uncertainty(usage_uncertain) from None
                 alt = 1 - active
                 try:
                     reply = request(self._routes[alt][0])
@@ -358,22 +529,23 @@ class FallbackModel:
                     self._active = active
                     break
                 except ModelUnavailable as exc2:
+                    usage_uncertain |= exc2.usage_uncertain
                     if exc2.usage_uncertain and require_known_usage:
-                        raise ModelUnavailable(
-                            usage_uncertain=True,
-                            status=exc2.status,
-                            reason="usage_uncertain — повтор запрещён при строгом бюджете",
-                        ) from None
+                        raise exc2.strict_budget_error() from None
                     if cancelled is not None and cancelled():
-                        raise
-                    now = self._now()
-                    if now >= wait_end:
-                        raise
+                        raise exc2.with_usage_uncertainty(usage_uncertain) from None
+                    remaining_wait = wait_end - self._now()
+                    primary_delay = _retry_delay(exc, self._retry_delay_s, remaining_wait)
+                    fallback_delay = _retry_delay(exc2, self._retry_delay_s, remaining_wait)
+                    if primary_delay is None or fallback_delay is None:
+                        failure = exc if exc.kind == "quota_exhausted" else exc2
+                        raise failure.with_usage_uncertainty(usage_uncertain) from None
                     attempt += 1
-                    delay = min(self._retry_delay_s, wait_end - now)
+                    delay = max(primary_delay, fallback_delay)
                     if self._on_wait is not None:
-                        self._on_wait(attempt, delay, "model_unavailable")
-                    self._pause(delay)
+                        self._on_wait(attempt, delay, exc2.kind)
+                    if not _pause(delay, self._sleep_fn or time.sleep, self._now, cancelled) or self._now() >= wait_end:
+                        raise exc2.with_usage_uncertainty(usage_uncertain) from None
         return replace(reply, usage_known=reply.usage_known and not usage_uncertain,
                        model_cost_usd=cost_usd(self._routes[active][1], reply), used_fallback=active == 1)
 
@@ -446,6 +618,7 @@ class ResilientModel:
         clock: Callable[[], float] = time.monotonic,
         cancelled: Callable[[], bool] | None = None,
         require_known_usage: bool = False,
+        retry_window_s: float | None = None,
     ) -> None:
         self.primary = primary
         self.primary_cfg = primary_cfg
@@ -459,6 +632,7 @@ class ResilientModel:
         self._clock = clock
         self._cancelled = cancelled
         self._require_known_usage = require_known_usage
+        self._retry_window_s = retry_window_s if retry_window_s is not None else primary_cfg.timeout
         self.models_used: list[str] = []
 
     def _emit(self, event: dict[str, Any]) -> None:
@@ -507,6 +681,7 @@ class ResilientModel:
             return replace(reply, model_cost_usd=computed_cost, used_fallback=fallback)
 
         left()
+        wait_end = self._clock() + self._retry_window_s
         circuit_open = self.circuit_breaker.is_open
         if not circuit_open:
             for attempt in range(self.max_retries + 1):
@@ -515,28 +690,33 @@ class ResilientModel:
                 except ModelUnavailable as exc:
                     last_exc = exc
                     usage_uncertain |= exc.usage_uncertain
-                    self.circuit_breaker.record_failure()
+                    if not exc.fallback_allowed:
+                        raise exc.with_usage_uncertainty(usage_uncertain) from None
+                    if exc.kind != "quota_exhausted":
+                        self.circuit_breaker.record_failure()
                     if usage_uncertain and self._require_known_usage:
-                        raise ModelUnavailable(
-                            usage_uncertain=True,
-                            status=exc.status,
-                            reason="usage_uncertain — повтор запрещён при строгом бюджете",
-                        ) from None
+                        raise exc.strict_budget_error() from None
                     if attempt == self.max_retries or self.circuit_breaker.is_open:
                         break
-                    delay = self._rand() * (self.base_delay_s * (2 ** attempt))
                     rem = left()
-                    if rem is not None and delay >= rem:
-                        raise ModelDeadline("not enough time for provider retry") from None
+                    wait_remaining = wait_end - self._clock()
+                    if rem is not None:
+                        wait_remaining = min(wait_remaining, rem)
+                    delay = _retry_delay(exc, self._rand() * (self.base_delay_s * (2 ** attempt)), wait_remaining)
+                    if delay is None:
+                        break
                     self._emit({"event": "provider.retry", "attempt": attempt + 1, "max_attempts": self.max_retries,
-                                "delay_ms": int(round(delay * 1000)), "reason": "unavailable",
+                                "delay_ms": int(round(delay * 1000)), "reason": exc.kind,
                                 "provider": self.primary_cfg.base_url, "model": self.primary_cfg.model})
                     if delay > 0:
                         self._sleep(delay)
+                    if self._clock() >= wait_end:
+                        break
                 else:
                     self.circuit_breaker.record_success()
                     return settle(reply, self.primary_cfg, self.primary_cfg.model, fallback=False)
 
+        primary_failure = last_exc
         for route in self.fallbacks:
             if not route.owner_approved:
                 continue
@@ -546,15 +726,18 @@ class ResilientModel:
                 usage_uncertain |= exc.usage_uncertain
                 last_exc = exc
                 if usage_uncertain and self._require_known_usage:
-                    raise ModelUnavailable(
-                        usage_uncertain=True,
-                        status=exc.status,
-                        reason="usage_uncertain — повтор запрещён при строгом бюджете",
-                    ) from None
+                    raise exc.strict_budget_error() from None
                 continue
             self._emit({"event": "provider.fallback", "from_model": self.primary_cfg.model, "to_model": route.name,
-                        "reason": "circuit_open" if circuit_open else "primary_unavailable", "owner_approved": True})
+                        "reason": ("circuit_open" if circuit_open else
+                                   primary_failure.kind if primary_failure else "primary_unavailable"),
+                        "owner_approved": True})
             return settle(reply, route.config, route.name, fallback=True)
+        if primary_failure is not None and primary_failure.kind == "quota_exhausted":
+            raise primary_failure.with_usage_uncertainty(usage_uncertain) from None
         if self.circuit_breaker.is_open:
-            raise ModelError("provider_circuit_open") from last_exc
-        raise ModelError(f"model_error: {last_exc or 'no usable provider'}") from last_exc
+            detail = f" ({last_exc})" if last_exc else ""
+            raise ModelError(f"provider_circuit_open{detail}") from None
+        if last_exc is not None:
+            raise last_exc.with_usage_uncertainty(usage_uncertain) from None
+        raise ModelError("no usable provider")

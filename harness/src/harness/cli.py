@@ -446,6 +446,10 @@ def _cmd_run(env: _Env) -> int:
         if json_mode:
             _emit({"type": "error", "message": "model_unavailable", "exit_code": EXIT_USAGE}, env.stdout)
         return EXIT_USAGE
+    catalog = getattr(deps.model, "catalog", None)
+    if catalog is not None:
+        state = "доступен" if catalog.reachable else "недоступен"
+        env.err(f"Основной каталог модели {state}. {catalog.detail}")
     if intake_mode != "off":
         try:
             prompt = _cli_intake(env, prompt, intake_mode, sid)
@@ -1466,7 +1470,7 @@ def _cmd_doctor(env: _Env) -> int:
     kh = env.known_hosts_lines
     if kh is None and args.known_hosts and Path(args.known_hosts).is_file():
         kh = Path(args.known_hosts).read_text(encoding="utf-8").splitlines()
-    model_check = (lambda: deps.model.check()) if deps is not None else None
+    model = deps.model if deps is not None else None
     jev_check = None
     local_model_error: ConfigError | None = None
     if deps is not None and hasattr(deps.bridge, "reachable"):
@@ -1474,7 +1478,7 @@ def _cmd_doctor(env: _Env) -> int:
     elif deps is None and not env.server_mode:
         # The real CLI has no injected deps: doctor still checks the LOCAL model and JEV (the server profile is separate).
         try:
-            model_check = _local_model(cfg).check
+            model = _local_model(cfg)
         except ConfigError as exc:
             local_model_error = exc
         jev_check = HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout).reachable
@@ -1485,8 +1489,28 @@ def _cmd_doctor(env: _Env) -> int:
             owner_client = env.owner()
         except (OwnerClientError, ConfigError, ValueError) as exc:
             auth_error = exc
+    diagnose_catalog = getattr(model, "diagnose_catalog", None)
+    probe_generation = getattr(model, "probe_generation", None)
+    model_check = model.check if model is not None and diagnose_catalog is None else None
     doc = run_doctor(cfg, model_check=model_check, jev_check=jev_check, key_resolver=kr, known_hosts_lines=kh,
                      owner_client=owner_client)
+
+    if diagnose_catalog is not None:
+        catalog = diagnose_catalog()
+        state = "маршрут /models доступен" if catalog.reachable else catalog.detail
+        # Retain the legacy model check ID for clients of the v1 report.
+        doc.checks.append(DoctorCheck("model", catalog.reachable, state))
+        found = catalog.state == "model_listed"
+        doc.checks.append(DoctorCheck("model.id", found, f"{catalog.state} — {catalog.detail}",
+                                      status=None if catalog.reachable else "warn"))
+    if args.test_generation:
+        if probe_generation is None:
+            doc.checks.append(DoctorCheck("model.generation", False, "проверка доступна для локального профиля"))
+        else:
+            probe = probe_generation()
+            doc.checks.append(DoctorCheck("model.generation", probe.ok, probe.detail))
+    elif diagnose_catalog is not None:
+        doc.checks.append(DoctorCheck("model.generation", True, "явная проверка: --test-generation", status="warn"))
 
     if local_model_error is not None:
         doc.checks.append(DoctorCheck("model", False, f"локальная модель не настроена: {local_model_error}"))

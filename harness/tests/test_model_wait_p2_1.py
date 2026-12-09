@@ -316,7 +316,9 @@ def test_http_503_strict_budget_explains_reason_in_cli_json_and_text(tmp_path: P
 
     calls = {"n": 0}
 
-    def fake_open(*_a, **_kw):
+    def fake_open(req, timeout):
+        if req.get_method() == "GET":
+            return io.BytesIO(b'{"data":[{"id":"m"}]}')
         calls["n"] += 1
         raise urllib.error.HTTPError("https://model.invalid/chat/completions", 503, "Service Unavailable", {}, None)
 
@@ -329,7 +331,6 @@ def test_http_503_strict_budget_explains_reason_in_cli_json_and_text(tmp_path: P
     (tmp_path / "ws").mkdir()
     hm = HttpModel(ModelConfig(base_url="https://model.invalid", model="m"), wait_window_s=30.0, retry_delay_s=0.1)
     monkeypatch.setattr(hm, "_open", fake_open)
-    monkeypatch.setattr(hm, "check", lambda: True)
     deps = Deps(model=hm, bridge=FakeBridge(), out=lambda _: None)
 
     out_json, err_json = io.StringIO(), io.StringIO()

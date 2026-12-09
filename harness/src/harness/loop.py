@@ -43,7 +43,7 @@ from harness.jev import (
     write_summary,
 )
 from harness.limits import Budget, Limits, check, child_limits, decide, finite_limit
-from harness.model import FallbackModel, Model, ModelDeadline, ModelError, cost_usd
+from harness.model import FallbackModel, Model, ModelDeadline, ModelError, ModelUnavailable, cost_usd
 from harness.notify import Notifier, NullNotifier, fatal_message
 from harness.port import JournalingPort, ToolError, ToolPort, call
 from harness.progress_heartbeat import Heartbeat, ProgressHeartbeat
@@ -853,7 +853,8 @@ class AgentLoop:
                 return self._finish("seconds_exhausted", "истёк бюджет ожидания модели", True,
                                     "расход прерванного запроса неизвестен")
             except ModelError as exc:
-                b.note_unknown()
+                if not isinstance(exc, ModelUnavailable) or exc.usage_uncertain:
+                    b.note_unknown()
                 if self.s.stop_after_model and self._stop_requested():
                     return self._stopped()
                 return self._finish("model_error", f"модель не ответила: {exc}", True)
