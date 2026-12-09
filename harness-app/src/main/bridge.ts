@@ -3,6 +3,7 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, type Stats } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { version as packageVersion } from "../../package.json";
 import { buildCommand, contract, contractRules, type GrantKind, type OperationName } from "../shared/contract";
 import {
   bridgeError,
@@ -180,7 +181,7 @@ export class LocalFolderBridge {
   /** Renderer never sees `cli` path (`B4`). */
   appInfo(): AppInfo {
     return {
-      version: this.opts.version ?? "0.1.0",
+      version: this.opts.version ?? packageVersion,
       platform: process.platform,
       profile: this.opts.keyFile && this.opts.knownHosts ? "configured" : "missing",
       operations: Object.keys(contract.operations),

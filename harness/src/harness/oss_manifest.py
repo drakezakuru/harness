@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from . import __version__
+
 MANIFEST_FORMAT = "harness-extension-v1"
 BOUNDARY_MARKER = "H-OSS-BOUNDARY"
 
@@ -450,7 +452,7 @@ PUBLIC_CORE_MANIFEST = ExtensionManifest(
     capabilities=tuple(sorted(PUBLIC_CORE)),
     skills=tuple(sorted(GENERIC_SKILLS)),
     entrypoint="harness",
-    version="0.1.0",
+    version=__version__,
 )
 
 __all__ = [
