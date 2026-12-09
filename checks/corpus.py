@@ -24,6 +24,8 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +34,6 @@ MANIFEST_PATH = Path(__file__).with_name("corpus") / "can-corpus.json"
 FIXTURES = Path(__file__).with_name("fixtures") / "corpus"
 
 SVG_NS = "http://www.w3.org/2000/svg"
-CLOCK_START = 1_768_000_000_000
 _SCENARIO_ALIASES = {"CAN-01": "CAN-01", "CAN-02": "CAN-02", "CAN-03": "CAN-03"}
 
 
@@ -116,29 +117,6 @@ def _playwright() -> Any:
     return sync_playwright
 
 
-_SEED_SCRIPT = """
-(() => {
-  let state = 0x5eed1234;
-  Math.random = function () {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 0x100000000;
-  };
-})();
-"""
-
-_RAF_SCRIPT = """
-(() => {
-  window.__sqwidixRaf = 0;
-  const original = window.requestAnimationFrame.bind(window);
-  window.requestAnimationFrame = function (callback) {
-    return original(function (timestamp) {
-      window.__sqwidixRaf = timestamp;
-      return callback(timestamp);
-    });
-  };
-})();
-"""
-
 _NUMERAL_SCRIPT = """
 (() => {
   window.__clockNumerals = new Set();
@@ -153,6 +131,45 @@ _NUMERAL_SCRIPT = """
 })();
 """
 
+_OGRE_POSITION_JS = r"""(el) => {
+  let x = null, y = null;
+  const attr = el.getAttribute('transform') || '';
+  const byAttr = attr.match(/translate\(\s*(-?[\d.]+)(?:[\s,]+(-?[\d.]+))?/);
+  if (byAttr) { x = parseFloat(byAttr[1]); y = byAttr[2] !== undefined ? parseFloat(byAttr[2]) : 0; }
+  if (x === null) {
+    const cs = getComputedStyle(el).transform;
+    if (cs && cs !== 'none') {
+      const m = cs.match(/matrix\(([^)]+)\)/);
+      if (m) { const parts = m[1].split(','); x = parseFloat(parts[4]); y = parseFloat(parts[5]); }
+    }
+  }
+  if (x === null) { const r = el.getBoundingClientRect(); x = r.x + r.width / 2; y = r.y + r.height / 2; }
+  return x.toFixed(2) + ',' + y.toFixed(2);
+}"""
+
+_TORCH_SIGNATURE_JS = r"""(el) => {
+  const cs = getComputedStyle(el);
+  let anims = '';
+  try {
+    anims = el.getAnimations().map((a) => [String(a.animationName || a.transitionProperty || ''),
+                                           String(a.currentTime)].join(':')).join(';');
+  } catch (_) {}
+  return [cs.transform, cs.opacity, cs.filter, el.getAttribute('d') || '',
+          el.getAttribute('r') || '', el.getAttribute('ry') || '', el.getAttribute('rx') || '',
+          anims].join('|');
+}"""
+
+_CANVAS_DOWNSAMPLE_JS = r"""(el) => {
+  const w = 48, h = 36;
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(el, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const out = [];
+  for (let i = 0; i < data.length; i += 4) out.push(data[i], data[i + 1], data[i + 2]);
+  return out;
+}"""
+
 
 def _page_issues(page: Any, issues: list[dict[str, str]], allowed: str) -> None:
     page.on("pageerror", lambda error: issues.append({"kind": "js", "text": str(error)[:500]}))
@@ -164,7 +181,7 @@ def _page_issues(page: Any, issues: list[dict[str, str]], allowed: str) -> None:
 
     def route_request(route: Any) -> None:
         parsed = urllib.parse.urlparse(route.request.url)
-        if route.request.url == allowed or parsed.scheme in {"data", "blob"}:
+        if route.request.url == allowed or parsed.scheme in {"data:", "blob:"}:
             route.continue_()
             return
         issues.append({"kind": "external_resource", "text": route.request.url[:500]})
@@ -178,24 +195,173 @@ def _new_page(browser: Any, url: str, issues: list[dict[str, str]], *,
     context = browser.new_context(viewport={"width": 960, "height": 720})
     page = context.new_page()
     _page_issues(page, issues, url)
-    page.clock.install(time=CLOCK_START)
-    page.clock.pause_at(CLOCK_START + 1_000)
-    page.add_init_script(_SEED_SCRIPT)
-    page.add_init_script(_RAF_SCRIPT)
     if numerals:
         page.add_init_script(_NUMERAL_SCRIPT)
     page.goto(url, wait_until="load")
-    page.bring_to_front()
-    _warm_frames(page)
     return page
 
 
-def _warm_frames(page: Any, *, limit: int = 10) -> None:
-    """Let the first animation frame run before sampling an initial state."""
-    for _ in range(limit):
-        if page.evaluate("() => window.__sqwidixRaf || 0"):
-            return
-        page.clock.run_for(16)
+def _toggle(page: Any, label: str) -> Any | None:
+    pattern = re.compile(label, re.IGNORECASE)
+    for role in ("button", "checkbox", "switch"):
+        locator = page.get_by_role(role, name=pattern)
+        if locator.count():
+            return locator.first
+    return None
+
+
+def _sample(page: Any, fn: Callable[[], Any], count: int, step_ms: int) -> list[Any]:
+    values: list[Any] = []
+    for index in range(count):
+        if index:
+            page.wait_for_timeout(step_ms)
+        values.append(fn())
+    return values
+
+
+def _position_range(samples: list[str]) -> tuple[float, float]:
+    xs = [float(value.split(",")[0]) for value in samples]
+    ys = [float(value.split(",")[1]) for value in samples]
+    return max(max(xs) - min(xs), max(ys) - min(ys))
+
+
+def _pair_metrics(frames: list[list[int]], *, cell_tol: int = 10) -> tuple[float, float]:
+    """Mean channel diff and mean count of clearly changed cells across consecutive frames."""
+    diffs: list[float] = []
+    changed: list[float] = []
+    for left, right in pairwise(frames):
+        if len(left) != len(right) or not left:
+            diffs.append(0.0)
+            changed.append(0.0)
+            continue
+        total = 0
+        cells = 0
+        for a, b in zip(left, right):
+            delta = abs(a - b)
+            total += delta
+            if delta > cell_tol:
+                cells += 1
+        diffs.append(total / len(left))
+        changed.append(cells / 3)  # three channels per cell
+    return (sum(diffs) / len(diffs) if diffs else 0.0,
+            sum(changed) / len(changed) if changed else 0.0)
+
+
+def _save_shot(page: Any, target: Path, shot_dir: Path | None, name: str) -> None:
+    if shot_dir is None:
+        return
+    try:
+        shot_dir.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(shot_dir / f"{target.stem}-{name}.png"))
+    except Exception:  # noqa: BLE001, S110 - evidence shot is best-effort only
+        pass
+
+
+def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str, Any]:
+    """Check a self-contained ogre scene: torch animation and toggleable patrol.
+
+    Sampling runs on one page in real time, so both requestAnimationFrame scenes
+    and pure CSS animations are observed the way a user sees them.
+    """
+    target = _resolve(path)
+    if not target.is_file():
+        return _result(False, "missing_artifact", path=str(target))
+    sync_playwright = _playwright()
+    if sync_playwright is None:
+        return _result(False, "browser_unavailable", path=str(target))
+    url = target.as_uri()
+    shots = _resolve(shot_dir) if shot_dir else None
+    issues: list[dict[str, str]] = []
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = _new_page(browser, url, issues)
+            details: dict[str, Any] = {"path": str(target)}
+            button = _toggle(page, "patrol")
+            if button is None:
+                return _result(False, "patrol_control_missing", **details)
+            button.wait_for(state="visible", timeout=2_500)
+            visual = page.locator("canvas, svg").first
+            if not visual.count():
+                return _result(False, "no_visual", **details)
+            visual.wait_for(state="visible", timeout=2_500)
+
+            ogre = page.locator("#ogre, #o, [data-ogre], [id*=ogre i], [class*=ogre i]").first
+            is_canvas = visual.evaluate("(el) => el.tagName") == "CANVAS"
+            if ogre.count() and not is_canvas:
+                idle = _sample(page, lambda: ogre.evaluate(_OGRE_POSITION_JS), 4, 250)
+                idle_range = _position_range(idle)
+                details.update(mode="svg-element", idle_range=round(idle_range, 2))
+
+                flame = page.locator("[id*=fl i], [id*=torch i], [class*=flame i], [class*=torch i]")
+                if flame.count():
+                    count = min(flame.count(), 8)
+                    first = [flame.nth(index).evaluate(_TORCH_SIGNATURE_JS) for index in range(count)]
+                    page.wait_for_timeout(400)
+                    second = [flame.nth(index).evaluate(_TORCH_SIGNATURE_JS) for index in range(count)]
+                    torch_moved = any(a != b for a, b in zip(first, second))
+                else:
+                    before = _visual_shot(page)
+                    page.wait_for_timeout(400)
+                    torch_moved = before is not None and before != _visual_shot(page)
+                if not torch_moved:
+                    _save_shot(page, target, shots, "torch-static")
+                    return _result(False, "torch_static", **details, issues=issues)
+
+                button.click()
+                page.wait_for_timeout(300)
+                patrol = _sample(page, lambda: ogre.evaluate(_OGRE_POSITION_JS), 5, 400)
+                patrol_range = _position_range(patrol)
+                details.update(patrol_range=round(patrol_range, 2))
+                _save_shot(page, target, shots, "patrol")
+                if patrol_range <= max(20.0, 2 * idle_range + 8):
+                    _save_shot(page, target, shots, "patrol-static")
+                    return _result(False, "patrol_static", **details, issues=issues)
+
+                button.click()
+                page.wait_for_timeout(300)
+                stopped = _sample(page, lambda: ogre.evaluate(_OGRE_POSITION_JS), 5, 400)
+                stopped_range = _position_range(stopped)
+                details.update(stopped_range=round(stopped_range, 2))
+                if stopped_range > max(20.0, 2 * idle_range + 8):
+                    return _result(False, "patrol_not_stopped", **details, issues=issues)
+            elif is_canvas:
+                canvas = visual
+                idle_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, 250)
+                idle_diff, idle_cells = _pair_metrics(idle_frames)
+                details.update(mode="canvas-frames", idle_diff=round(idle_diff, 2),
+                               idle_cells=round(idle_cells, 2))
+                if idle_diff <= 0 and idle_cells <= 0:
+                    _save_shot(page, target, shots, "torch-static")
+                    return _result(False, "torch_static", **details, issues=issues)
+
+                button.click()
+                page.wait_for_timeout(300)
+                patrol_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, 250)
+                patrol_diff, patrol_cells = _pair_metrics(patrol_frames)
+                details.update(patrol_diff=round(patrol_diff, 2), patrol_cells=round(patrol_cells, 2))
+                _save_shot(page, target, shots, "patrol")
+                if patrol_cells <= 1.8 * idle_cells + 2 or patrol_diff <= idle_diff:
+                    _save_shot(page, target, shots, "patrol-static")
+                    return _result(False, "patrol_static", **details, issues=issues)
+
+                button.click()
+                page.wait_for_timeout(300)
+                stopped_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, 250)
+                stopped_diff, stopped_cells = _pair_metrics(stopped_frames)
+                details.update(stopped_diff=round(stopped_diff, 2),
+                               stopped_cells=round(stopped_cells, 2))
+                if stopped_cells > 1.8 * idle_cells + 2:
+                    return _result(False, "patrol_not_stopped", **details, issues=issues)
+            else:
+                _save_shot(page, target, shots, "no-ogre")
+                return _result(False, "ogre_element_not_found", **details, issues=issues)
+
+            if issues:
+                return _result(False, "page_errors", **details, issues=issues)
+            return _result(True, "ok", **details, torch_moved=True, patrol_moved=True, patrol_stopped=True)
+    except Exception as exc:  # noqa: BLE001 - browser/runtime failure is an environment result
+        return _result(False, "browser_error", path=str(target), error=f"{type(exc).__name__}: {exc}")
 
 
 def _visual_shot(page: Any) -> bytes | None:
@@ -212,171 +378,6 @@ def _visual_shot(page: Any) -> bytes | None:
         return page.screenshot(type="png")
     except Exception:  # noqa: BLE001 - no frame means the caller reports no_visual
         return None
-
-
-def _toggle(page: Any, label: str) -> Any | None:
-    pattern = re.compile(label, re.IGNORECASE)
-    for role in ("button", "checkbox", "switch"):
-        locator = page.get_by_role(role, name=pattern)
-        if locator.count():
-            return locator.first
-    return None
-
-
-def _ogre_svg(page: Any, issues: list[dict[str, str]]) -> dict[str, Any]:
-    ogre = page.locator("#ogre, #o, [data-ogre]").first
-    flame = page.locator("#flame, #fl, [data-torch]").first
-    if not ogre.count() or not flame.count():
-        return {"supported": False}
-    button = _toggle(page, "patrol")
-    if button is None:
-        return {"supported": True, "passed": False, "reason": "patrol_control_missing"}
-
-    def position() -> str:
-        return ogre.evaluate(
-            """(el) => {
-              const attr = el.getAttribute('transform');
-              if (attr) return 'attr:' + attr;
-              const style = getComputedStyle(el).transform;
-              if (style && style !== 'none') return 'style:' + style;
-              const r = el.getBoundingClientRect();
-              return 'box:' + [r.x, r.y, r.width, r.height].join(',');
-            }"""
-        )
-
-    def torch() -> str:
-        return flame.evaluate("(el) => el.outerHTML")
-
-    page.clock.run_for(100)
-    idle, first_flame = position(), torch()
-    page.clock.run_for(200)
-    if position() != idle:
-        return {"supported": True, "passed": False, "reason": "patrol_moves_without_toggle"}
-    if torch() == first_flame:
-        return {"supported": True, "passed": False, "reason": "torch_static"}
-    button.click()
-    page.clock.run_for(500)
-    first_patrol = position()
-    if first_patrol == idle:
-        return {"supported": True, "passed": False, "reason": "patrol_static"}
-    page.clock.run_for(500)
-    if position() == first_patrol:
-        return {"supported": True, "passed": False, "reason": "patrol_static"}
-    button.click()
-    page.clock.run_for(500)
-    stopped = position()
-    page.clock.run_for(500)
-    if position() != stopped:
-        return {"supported": True, "passed": False, "reason": "patrol_not_stopped"}
-    if issues:
-        return {"supported": True, "passed": False, "reason": "page_errors", "issues": list(issues)}
-    return {"supported": True, "passed": True, "reason": "ok", "mode": "svg-transform",
-            "torch_moved": True, "patrol_moved": True, "patrol_stopped": True}
-
-
-def _sync_frames(page_a: Any, page_b: Any, *, limit: int = 12) -> None:
-    """Align the last rendered animation frame of two independently loaded pages."""
-    for _ in range(limit):
-        left = page_a.evaluate("() => window.__sqwidixRaf || 0")
-        right = page_b.evaluate("() => window.__sqwidixRaf || 0")
-        if not left or not right or left == right:
-            return
-        if left < right:
-            page_a.clock.run_for(min(100, right - left))
-        else:
-            page_b.clock.run_for(min(100, left - right))
-
-
-def _frame_hash(frame: bytes | None) -> str | None:
-    return None if frame is None else hashlib.sha256(frame).hexdigest()[:12]
-
-
-def _ogre_pixels(browser: Any, url: str, issues_a: list[dict[str, str]],
-                 issues_b: list[dict[str, str]]) -> dict[str, Any]:
-    page_a = _new_page(browser, url, issues_a)
-    page_b = _new_page(browser, url, issues_b)
-    toggle_a = _toggle(page_a, "patrol")
-    if toggle_a is None:
-        return {"supported": True, "passed": False, "reason": "patrol_control_missing"}
-
-    def advance(ms: int) -> None:
-        page_a.bring_to_front()
-        page_a.clock.run_for(ms)
-        page_b.bring_to_front()
-        page_b.clock.run_for(ms)
-        _sync_frames(page_a, page_b)
-        page_a.bring_to_front()
-
-    def pair() -> tuple[bytes | None, bytes | None]:
-        return _visual_shot(page_a), _visual_shot(page_b)
-
-    advance(100)
-    a0, b0 = pair()
-    if a0 is None or b0 is None:
-        return {"supported": True, "passed": False, "reason": "no_visual"}
-    if a0 != b0:
-        return {"supported": True, "passed": False, "reason": "nondeterministic",
-                "frames": [_frame_hash(a0), _frame_hash(b0)]}
-    advance(200)
-    a1, b1 = pair()
-    if a1 != b1 or a0 == a1:
-        return {"supported": True, "passed": False, "reason": "torch_static",
-                "frames": [_frame_hash(a0), _frame_hash(a1), _frame_hash(b1)]}
-    toggle_a.click()
-    advance(500)
-    a2, b2 = pair()
-    if a2 == b2:
-        return {"supported": True, "passed": False, "reason": "patrol_static"}
-    advance(500)
-    a3, _b3 = pair()
-    if a3 == a2:
-        return {"supported": True, "passed": False, "reason": "patrol_static"}
-    toggle_a.click()
-    advance(500)
-    a4, b4 = pair()
-    if a4 != b4:
-        return {"supported": True, "passed": False, "reason": "patrol_not_stopped"}
-    return {"supported": True, "passed": True, "reason": "ok", "mode": "pixels",
-            "torch_moved": True, "patrol_moved": True, "patrol_stopped": True}
-
-
-def check_ogre(path: str | Path) -> dict[str, Any]:
-    """Check a self-contained ogre scene: torch animation and toggleable patrol."""
-    target = _resolve(path)
-    if not target.is_file():
-        return _result(False, "missing_artifact", path=str(target))
-    sync_playwright = _playwright()
-    if sync_playwright is None:
-        return _result(False, "browser_unavailable", path=str(target))
-    url = target.as_uri()
-    issues: list[dict[str, str]] = []
-    try:
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
-            page = _new_page(browser, url, issues)
-            button = _toggle(page, "patrol")
-            if button is None:
-                return _result(False, "patrol_control_missing", path=str(target))
-            button.wait_for(state="visible", timeout=2_500)
-            visual = page.locator("canvas, svg").first
-            if not visual.count():
-                return _result(False, "no_visual", path=str(target))
-            visual.wait_for(state="visible", timeout=2_500)
-            specific = _ogre_svg(page, issues)
-            if specific.get("supported"):
-                details = {"path": str(target),
-                           **{key: value for key, value in specific.items() if key not in ("passed", "reason")},
-                           "issues": issues}
-                return _result(bool(specific.get("passed")), str(specific.get("reason")), **details)
-            result = _ogre_pixels(browser, url, issues, [])
-            details = {"path": str(target),
-                       **{key: value for key, value in result.items() if key not in ("passed", "reason")},
-                       "issues": issues}
-            passed = bool(result.get("passed")) and not issues
-            reason = "page_errors" if issues and result.get("passed") else str(result.get("reason"))
-            return _result(passed, reason, **details)
-    except Exception as exc:  # noqa: BLE001 - browser/runtime failure is an environment result
-        return _result(False, "browser_error", path=str(target), error=f"{type(exc).__name__}: {exc}")
 
 
 def _theme_state(page: Any) -> dict[str, Any]:
@@ -406,8 +407,8 @@ def _theme_changed(before: dict[str, Any], after: dict[str, Any]) -> bool:
     return changed >= 3
 
 
-def check_clock(path: str | Path) -> dict[str, Any]:
-    """Check a Canvas clock: numerals 1-12, sub-second movement and theme toggle."""
+def check_clock(path: str | Path, shot_dir: str | Path | None = None) -> dict[str, Any]:
+    """Check a Canvas clock: numerals 1-12, sub-second hand movement and theme toggle."""
     target = _resolve(path)
     if not target.is_file():
         return _result(False, "missing_artifact", path=str(target))
@@ -415,53 +416,56 @@ def check_clock(path: str | Path) -> dict[str, Any]:
     if sync_playwright is None:
         return _result(False, "browser_unavailable", path=str(target))
     url = target.as_uri()
+    shots = _resolve(shot_dir) if shot_dir else None
     issues: list[dict[str, str]] = []
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
             page = _new_page(browser, url, issues, numerals=True)
+            details: dict[str, Any] = {"path": str(target)}
             canvas = page.locator("canvas").first
             if not canvas.count():
-                return _result(False, "no_visual", path=str(target))
+                return _result(False, "no_visual", **details)
             canvas.wait_for(state="visible", timeout=2_500)
             button = _toggle(page, "theme|dark|light|mode")
             if button is None:
-                return _result(False, "theme_control_missing", path=str(target))
+                return _result(False, "theme_control_missing", **details)
 
-            def image() -> str:
-                return canvas.evaluate("(el) => el.toDataURL()")
+            images = _sample(page, lambda: canvas.evaluate("(el) => el.toDataURL()"), 6, 200)
+            changes = sum(1 for a, b in pairwise(images) if a != b)
+            details.update(frame_changes=changes)
+            if changes < 3 or images[0] == images[-1]:
+                _save_shot(page, target, shots, "movement-static")
+                return _result(False, "movement_static", **details, issues=issues)
 
-            page.clock.run_for(13)
-            before = image()
-            page.clock.run_for(235)
-            if image() == before:
-                return _result(False, "movement_static", path=str(target))
             numerals = page.evaluate("Array.from(window.__clockNumerals || [])")
             if not {str(number) for number in range(1, 13)}.issubset(set(numerals)):
-                return _result(False, "numerals_missing", path=str(target), numerals=numerals)
+                _save_shot(page, target, shots, "numerals-missing")
+                return _result(False, "numerals_missing", **details, numerals=numerals, issues=issues)
+
             old_theme = _theme_state(page)
             button.click()
-            page.clock.run_for(235)
-            page.wait_for_timeout(450)
+            page.wait_for_timeout(500)
             changed = _theme_changed(old_theme, _theme_state(page))
             if not changed:
-                return _result(False, "theme_static", path=str(target), numerals=numerals)
+                _save_shot(page, target, shots, "theme-static")
+                return _result(False, "theme_static", **details, numerals=numerals, issues=issues)
+            _save_shot(page, target, shots, "themed")
             if issues:
-                return _result(False, "page_errors", path=str(target), issues=issues)
-            return _result(True, "ok", path=str(target), numerals=numerals,
-                           movement=True, theme=True)
+                return _result(False, "page_errors", **details, issues=issues)
+            return _result(True, "ok", **details, numerals=numerals, movement=True, theme=True)
     except Exception as exc:  # noqa: BLE001
         return _result(False, "browser_error", path=str(target), error=f"{type(exc).__name__}: {exc}")
 
 
-def check_artifact(scenario: str, path: str | Path) -> dict[str, Any]:
+def check_artifact(scenario: str, path: str | Path, shot_dir: str | Path | None = None) -> dict[str, Any]:
     key = scenario_for(scenario)
     if key == "CAN-01":
         return check_svg(path)
     if key == "CAN-02":
-        return check_ogre(path)
+        return check_ogre(path, shot_dir)
     if key == "CAN-03":
-        return check_clock(path)
+        return check_clock(path, shot_dir)
     return _result(False, "unsupported_scenario", scenario=key)
 
 
@@ -509,8 +513,21 @@ def _default_asset(scenario: str) -> str:
     return load_manifest()["scenarios"][scenario]["asset"]
 
 
+def find_artifact(case: Path, scenario: str) -> Path:
+    """Find the expected file, or any SVG for the filename-free CAN-01 prompt."""
+    expected = case / "work" / _default_asset(scenario)
+    if expected.is_file():
+        return expected
+    if scenario == "CAN-01":
+        candidates = sorted((case / "work").glob("*.svg"))
+        if candidates:
+            return candidates[0]
+    return expected
+
+
 def collect_case(case: str | Path, scenario: str | None = None,
-                 artifact: str | Path | None = None) -> dict[str, Any]:
+                 artifact: str | Path | None = None,
+                 shot_dir: str | Path | None = None) -> dict[str, Any]:
     """Collect CLI, stop reason, artifact check and spend from one run directory."""
     case_dir = _resolve(case)
     meta = _case_metadata(case_dir)
@@ -532,11 +549,10 @@ def collect_case(case: str | Path, scenario: str | None = None,
     ]
     successful_tools = sorted({str(row["tool"]) for row in journal
                                if row.get("ok") and row.get("tool")})
-    work = case_dir / "work"
-    artifact_path = _resolve(artifact) if artifact else work / _default_asset(key)
+    artifact_path = _resolve(artifact) if artifact else find_artifact(case_dir, key)
     artifact_sha = sha256_file(artifact_path) if artifact_path.is_file() else None
-    check = check_artifact(key, artifact_path) if artifact_path.is_file() else _result(
-        False, "missing_artifact", path=str(artifact_path))
+    check = (check_artifact(key, artifact_path, shot_dir) if artifact_path.is_file()
+             else _result(False, "missing_artifact", path=str(artifact_path)))
 
     cli = {
         "exit_code": final.get("exit_code"),
@@ -631,11 +647,13 @@ def main(argv: list[str] | None = None) -> int:
     artifact = sub.add_parser("artifact", help="check one artifact file")
     artifact.add_argument("--scenario", required=True)
     artifact.add_argument("--path", required=True)
+    artifact.add_argument("--shot-dir")
     artifact.add_argument("--json", action="store_true")
     report = sub.add_parser("report", help="collect one run directory")
     report.add_argument("--case", required=True)
     report.add_argument("--scenario")
     report.add_argument("--artifact")
+    report.add_argument("--shot-dir")
     report.add_argument("--json", action="store_true")
     selftest = sub.add_parser("selftest", help="run positive and negative fixtures")
     selftest.add_argument("--browser", action="store_true")
@@ -645,13 +663,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(load_manifest(), ensure_ascii=False, indent=2))
         return 0
     if args.command == "artifact":
-        result = check_artifact(args.scenario, args.path)
+        result = check_artifact(args.scenario, args.path, args.shot_dir)
         print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else
               f"{result['passed']} {result['reason']}")
         return 0 if result["passed"] else 1
     if args.command == "report":
         try:
-            result = collect_case(args.case, args.scenario, args.artifact)
+            result = collect_case(args.case, args.scenario, args.artifact, args.shot_dir)
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
