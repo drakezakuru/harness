@@ -2,12 +2,12 @@
 
 ## Точка старта
 
-- Рабочая ветка предыдущей версии — `v0.1.0-work`. Контрольный коммит на момент подготовки плана — `ca65e37`. База для разработки v0.1.1 и релизная ветка появятся после проверки тега v0.1.0.
-- **Фактическая база:** ветка `v0.1.1-work` создана от `8f1f069` (`v0.1.0-work` + переключение live-маршрута на ZakAPI). Тег `v0.1.0` ещё не создан: открыты `CAN-01..03` и проверка Draft Release.
-- **Стенд для v0.1.1:** `~/sqwidix-v011/repo` (checkout `8f1f069`), `~/sqwidix-v011/venv`, live-профиль `~/sqwidix-v011/live.toml` (`0600`), ключ `/home/ubuntu/.harness/keys/zakapi.key` (`0600`).
+- Предыдущий релиз принят в `v0.1.0-work`. Проверенный тег `v0.1.0` указывает на `779f676ca306194a681b748b5f6ea4c6ae9754ec`. [Draft Release](https://github.com/drakezakuru/harness/releases/tag/untagged-0ad7c9b0057a2fce600b)
+- Исходный общий SHA — `8f1f069156c4b814ab2db36ce2ee03598f94425f`. Тег влит в `v0.1.1-work` коммитом `658561cc4946655d1fff5e41b22ce052e2677820` с сохранением исходных коммитов ветки.
+- Стенд v0.1.1 использует выделенные снимки нужного SHA в `~/sqwidix-v011/`, `~/sqwidix-v011/venv`, live-профиль `~/sqwidix-v011/live.toml` (`0600`) и ключ `/home/ubuntu/.harness/keys/zakapi.key` (`0600`).
 - Прочитать [план v0.1.1](PLAN.md), [остаток v0.1.1](REMAINING.md) и [приёмку v0.1.0](../sqwidix-v0.1.0/ACCEPTANCE-EVIDENCE.md). Сверить состояние релиза и CI перед началом работ.
 - Полные прогоны идут на `amazon-kokoleka` и GitHub Actions. На стенде использовать выделенный checkout или worktree для текущего SHA. Пути к venv, Hermes, Chromium и тестовому PostgreSQL сверить с [handoff v0.1.0](../sqwidix-v0.1.0/SESSION-HANDOFF.md).
-- **Живой маршрут v0.1.1:** ZakAPI, `https://api.zakapi.tech/v1`, Model ID `opencode/deepseek-v4.1-flash-1017`, ключ `/home/ubuntu/.harness/keys/zakapi.key` (`0600`, строка `SQWIDIX_API_KEY=`), профиль `~/sqwidix-v010/p2-live.toml`. Preflight 08.12.2026 — HTTP 200, 2,5 с.
+- Живой маршрут v0.1.1 — ZakAPI, `https://api.zakapi.tech/v1`, Model ID `opencode/deepseek-v4.1-flash-1017`. Каталог, точный Model ID и один запрос генерации проверены на стенде 09.12.2026.
 
 ## Процедура
 
