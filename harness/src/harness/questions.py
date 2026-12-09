@@ -157,6 +157,10 @@ class QuestionStore:
                     return q
             return None
 
+    def get(self, question_id: str) -> Question | None:
+        with self._lock:
+            return self._by_id.get(question_id)
+
     def cancel(self, question_id: str) -> None:
         with self._lock:
             q = self._by_id.get(question_id)

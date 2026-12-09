@@ -11,7 +11,7 @@
 - `harness handoff SESSION [--config FILE] [--json]`
 - `harness plan ingest [--root DIR]... [--out FILE] [--json]` (plan docs -> deduplicated backlog tasks)
 - `harness parity list|run ACTION` (typed owner actions: chat, tasks, approvals, servers, models, keys, finance)
-- `harness doctor [--json] [--summary]`
+- `harness doctor [--json] [--summary] [--test-generation]`
 - `harness surfaces [--json]` (harness-first: CLI/TUI primary, thin optional web, private panel outside OSS)
 
 Modes. With `[server]` and `[owner]` every command talks to the real owner API (cookie+CSRF, the password only from
@@ -43,6 +43,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import uuid
 import warnings
@@ -99,7 +100,7 @@ from .self_install import (
     SelfInstallError,
     default_manifest,
 )
-from .session import SESSION_ID, SessionError, new_session_id
+from .session import SESSION_ID, Session, SessionError, new_session_id
 from .surfaces import format_manifest, surface_manifest
 from .sync_preview import PreviewError, offline_upload_preview
 from .sync_transport import (
@@ -330,7 +331,15 @@ def _cmd_run(env: _Env) -> int:
     args, cfg = env.args, env.cfg
     json_mode = args.json
     sink = Sink(json_mode, env.stdout, env.stderr)
+    non_interactive = getattr(args, "non_interactive", False)
     intake_mode = getattr(args, "intake", "off")
+    if non_interactive:
+        if cfg.server is not None and not args.offline:
+            return _project_error(env, "local_mode_required", "--non-interactive требует локального профиля или --offline")
+        if intake_mode == "careful":
+            return _project_error(env, "input_required", "--intake careful требует ответов владельца до запуска")
+        if getattr(args, "unsafe_auto", False):
+            return _project_error(env, "invalid_permission_mode", "--non-interactive несовместим с --unsafe-auto")
     auto_mode = intake_mode == "auto"
     if auto_mode:
         intake_mode = "off"
@@ -367,7 +376,8 @@ def _cmd_run(env: _Env) -> int:
             env.deps = _local_deps_for_env(env)
     except ConfigError as exc:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
-    deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto)
+    deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto,
+                               non_interactive=non_interactive)
     wait_window_s = cfg.model_wait_window_s if args.wait_window is None else max(0.0, args.wait_window)
     if wait_window_s is None:
         wait_window_s = 15.0
@@ -397,7 +407,7 @@ def _cmd_run(env: _Env) -> int:
 
     if owns_model and wait_window_s > 0:
         deps = dataclasses.replace(deps, model=_local_model(cfg, wait_window_s=wait_window_s, on_wait=_on_model_wait))
-    if deps.confirm is None and not unsafe_auto:
+    if deps.confirm is None and not unsafe_auto and not non_interactive:
         def confirm(action: str, reason: str) -> bool:
             if not getattr(env.stdin, "isatty", lambda: False)():
                 return False
@@ -408,6 +418,20 @@ def _cmd_run(env: _Env) -> int:
                 return False
 
         deps = dataclasses.replace(deps, confirm=confirm)
+    if args.resume and not non_interactive and deps.resume_answer is None:
+        def resume_answer(question: dict[str, Any]) -> str | None:
+            if not getattr(env.stdin, "isatty", lambda: False)():
+                return None
+            env.err(redact(str(question["text"])))
+            for option in question.get("options", []):
+                env.err(redact(f"  {option['id']} — {option['label']}"))
+            env.err("Введите ответ или идентификатор варианта.")
+            try:
+                return env.input_fn("").strip() or None
+            except (EOFError, OSError):
+                return None
+
+        deps = dataclasses.replace(deps, resume_answer=resume_answer)
     if json_mode:
         deps = dataclasses.replace(deps, out=lambda line: env.err(line))
         base_obs = deps.observer
@@ -456,7 +480,7 @@ def _cmd_run(env: _Env) -> int:
         except (IntakeError, EOFError) as exc:
             env.err(f"intake прерван: {exc}")
             return EXIT_USAGE
-    elif auto_mode:
+    elif auto_mode and not args.resume:
         from .atomic_write import atomic_write_text
         from .intake import assess_prompt_completeness
 
@@ -467,7 +491,11 @@ def _cmd_run(env: _Env) -> int:
         answers: dict[str, str] = {}
         defaults_used = False
         is_tty = bool(getattr(env.stdin, "isatty", lambda: False)()) if env.stdin is not None else False
-        if not complete:
+        if not complete and non_interactive:
+            answers = {q.id: q.default for q in questions}
+            defaults_used = bool(answers)
+            deps = dataclasses.replace(deps, assumptions=tuple(redact(f"{q.text} {q.default}") for q in questions))
+        elif not complete:
             question_payload = format_progress(
                 ProgressPhase.QUESTION,
                 label="Уточните перед стартом:",
@@ -498,7 +526,7 @@ def _cmd_run(env: _Env) -> int:
             "acceptance": acceptance,
             "dod": acceptance,
             "constraints": constraints,
-            "questions_asked": len(questions),
+            "questions_asked": 0 if non_interactive else len(questions),
             "defaults_used": defaults_used,
         }
         session_dir.mkdir(parents=True, exist_ok=True)
@@ -515,6 +543,21 @@ def _cmd_run(env: _Env) -> int:
             "[Порядок: план -> делегирование при необходимости -> проверка]"
         )
     deps = dataclasses.replace(deps, stop_after_model=True, should_stop=cancel_fn)
+
+    def resume_command() -> str:
+        try:
+            session = (deps.session_factory or Session)(Path(cfg.session.dir), sid)
+            if session.read_checkpoint().get("finished") or read_cancel_marker(session_dir) is not None:
+                return ""
+        except SessionError:
+            return ""
+        command = ["sqwidix", "run", "--offline", "--resume", sid]
+        for option in ("config", "workdir", "mode"):
+            value = getattr(args, option, None)
+            if value:
+                command.extend((f"--{option}", str(value)))
+        return shlex.join(command)
+
     if json_mode:
         sink.event({"type": "thread.started", "thread_id": sid})
         sink.event({"type": "turn.started"})
@@ -542,7 +585,7 @@ def _cmd_run(env: _Env) -> int:
             label="выполнение прервано пользователем",
             reason="interrupted",
             session_id=sid,
-            next_action=f"sqwidix run --resume {sid}",
+            next_action=resume_command(),
         )
         env.err(render_progress_line(cancel_payload))
         if json_mode:
@@ -573,6 +616,7 @@ def _cmd_run(env: _Env) -> int:
         else (str(args.output_last_message) if args.output_last_message else "")
     )
     is_cancelled = report.aborted or report.stop_reason in ("stopped", "cancelled", "user_cancel", "interrupted")
+    resume = resume_command() if report.partial or report.exit_code != 0 else ""
     terminal_payload = format_progress(
         ProgressPhase.CANCELLED if is_cancelled else ProgressPhase.COMPLETED,
         step=report.steps,
@@ -581,18 +625,19 @@ def _cmd_run(env: _Env) -> int:
         session_id=report.session,
         report_path=report_path_str,
         links=terminal_links,
-        next_action=f"sqwidix run --offline --resume {report.session}" if (report.partial or report.exit_code != 0) else "",
+        next_action=resume,
     )
     if json_mode:
         sink.event(terminal_payload)
-        resumable = bool(report.partial or report.exit_code != 0)
         item_payload: dict[str, Any] = {
             "id": "final", "type": "agent_message", "text": report.summary,
             "stop_reason": report.stop_reason, "partial": report.partial,
             "exit_code": report.exit_code, "simulated": bool(args.offline),
         }
-        if resumable:
-            item_payload["resume_command"] = f"harness run --offline --resume {report.session}"
+        if resume:
+            item_payload["resume_command"] = resume
+        if non_interactive or report.assumptions:
+            item_payload["assumptions"] = list(report.assumptions)
         sink.event({"type": "item.completed", "item": item_payload})
         if report.exit_code == 0:
             sink.event({"type": "turn.completed", "usage": usage, "session": report.session, "simulated": bool(args.offline)})
@@ -601,15 +646,13 @@ def _cmd_run(env: _Env) -> int:
                         "usage": usage, "stop_reason": report.stop_reason, "exit_code": report.exit_code,
                         "simulated": bool(args.offline)})
         return report.exit_code
-    resume_hint = (
-        f"\nпродолжить: harness run --offline --resume {report.session}"
-        if (report.partial or report.exit_code != 0) else ""
-    )
+    resume_hint = f"\nпродолжить: {resume}" if resume else ""
+    assumption_summary = "\nдопущения:\n" + "\n".join(f"- {item}" for item in report.assumptions) if report.assumptions else ""
     env.out(
         f"\n{render_progress_line(terminal_payload)}\n"
         f"итог: {report.summary}\nпричина={report.stop_reason}  exit={report.exit_code}  "
         f"сессия: {report.session}  шагов: {report.steps}  потрачено: {report.usd:.4f} USD"
-        f"{'  [partial]' if report.partial else ''}{resume_hint}"
+        f"{'  [partial]' if report.partial else ''}{assumption_summary}{resume_hint}"
     )
     return report.exit_code
 

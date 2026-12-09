@@ -71,6 +71,8 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--json", action="store_true", help="stdout — только JSONL-события (codex-совместимо), диагностика в stderr")
     run_p.add_argument("-o", "--output-last-message", metavar="FILE", help="записать последнее сообщение агента в файл")
     run_p.add_argument("--offline", action="store_true", help="локальный тестовый режим без сервера (явно)")
+    run_p.add_argument("--non-interactive", action="store_true",
+                       help="локальный запуск без вопросов и подтверждений с сохранением текущих прав")
     run_p.add_argument("--detach", action="store_true", help="создать серверную задачу и выйти, не дожидаясь результата")
     run_p.add_argument("--command-id", help="UUID команды создания: тот же запрос после неизвестного исхода")
     run_p.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS", help="период опроса журнала событий")

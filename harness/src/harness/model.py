@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import random
-import re
 import time
 import urllib.error
 import urllib.request
@@ -266,12 +265,6 @@ class HttpModel:
             content = msg.get("content") or ""
             if not isinstance(content, str):
                 raise TypeError("invalid final content")
-            if not probe and not content.strip():
-                reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
-                if isinstance(reasoning, str) and reasoning.strip():
-                    m_json = re.search(r"(\{\s*\"action\"\s*:.*\})\s*$", reasoning.strip(), re.DOTALL)
-                    if m_json:
-                        content = m_json.group(1)
             return ModelReply(
                 content,
                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,

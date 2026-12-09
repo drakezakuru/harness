@@ -44,7 +44,7 @@ ACTIONS: dict[str, ActionSpec] = {
         ActionSpec("stage_finish", ("stage_id",), ("status", "summary"), handler="loop"),
         ActionSpec("ask_user", ("text",), ("options", "default", "why", "stage_id", "branch"), handler="loop"),
         ActionSpec("mcp_call", ("server", "tool"), ("arguments",), handler="loop"),
-        ActionSpec("finish", ("summary",), ("report", "limitations", "partial"), handler="loop"),
+        ActionSpec("finish", ("summary",), ("report", "limitations", "partial", "assumptions"), handler="loop"),
     )
 }
 
@@ -76,6 +76,12 @@ def validate(action_type: str, params: dict[str, Any]) -> Action:
         raise ProtocolError(f"{action_type}: лишние параметры {', '.join(sorted(extra))}")
     if action_type == "mcp_call" and not isinstance(params.get("arguments", {}), dict):
         raise ProtocolError("mcp_call: arguments должен быть объектом")
+    if action_type == "finish" and "assumptions" in params:
+        assumptions = params["assumptions"]
+        if not isinstance(assumptions, list) or len(assumptions) > 20 or any(
+            not isinstance(value, str) or not value.strip() or len(value) > 500 for value in assumptions
+        ):
+            raise ProtocolError("finish: assumptions должен содержать до 20 непустых строк по 500 символов")
     if action_type == "spawn" and "limits" in params:
         try:
             parse_physical_limits(params["limits"])

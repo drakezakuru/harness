@@ -73,8 +73,7 @@ LOGGER = logging.getLogger(__name__)
 STEER_HEADER = "[УКАЗАНИЯ ВЛАДЕЛЬЦА]"
 MAX_APPLIED_IDS = 500
 CLEARED = "[Old tool result content cleared]"
-FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
-_INNER_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.IGNORECASE | re.DOTALL)
+FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.IGNORECASE | re.DOTALL)
 _THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 FATAL_REASONS = {"protocol_errors": "5 ошибок протокола подряд", "hard_usd": "превышен жёсткий потолок расхода",
                  "steps": "исчерпан лимит шагов", "minutes": "исчерпан лимит времени", "usd": "исчерпан лимит денег",
@@ -82,7 +81,7 @@ FATAL_REASONS = {"protocol_errors": "5 ошибок протокола подр�
                   "seconds_exhausted": "исчерпан бюджет времени",
                   "invalid_limit": "некорректный лимит бюджета: вызов модели запрещён",
                   "crash": "падение харнесса", "model_error": "модель не ответила"}
-QUIET_REASONS = {"finish", "stopped", "waiting_children"}
+QUIET_REASONS = {"finish", "stopped", "waiting_children", "permission_required", "secret_required", "input_required"}
 # "stopped" (внешняя остановка через Deps.should_stop) и "waiting_children" (сервер приостановил родителя в ожидании
 # детей) намеренно не фатальны: владельцу не шлём уведомление; это и не успех (exit_code 1).
 
@@ -90,21 +89,23 @@ QUIET_REASONS = {"finish", "stopped", "waiting_children"}
 def parse_action(text: str) -> Action:
     """Ответ модели — ровно один JSON-объект `{"action": ..., "params": {...}}`; всё остальное — ошибка протокола."""
     cleaned = _THINK_RE.sub("", text).strip()
-    body = FENCE.sub("", cleaned).strip()
-    data: Any = None
+    if not cleaned:
+        raise ProtocolError("empty_final_content: поле финального ответа модели пусто")
+    fenced = FENCE.fullmatch(cleaned)
+    body = fenced.group(1) if fenced else cleaned
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ProtocolError(f"повторяется поле {key!r}")
+            obj[key] = value
+        return obj
+
     try:
-        data = json.loads(body)
-    except ValueError as exc:
-        fenced = _INNER_FENCE.findall(cleaned)
-        if len(fenced) > 1:
-            raise ProtocolError("несколько JSON-объектов в ответе") from exc
-        if len(fenced) == 1:
-            try:
-                data = json.loads(fenced[0])
-            except ValueError as inner_exc:
-                raise ProtocolError("ответ не JSON") from inner_exc
-        else:
-            raise ProtocolError("ответ не JSON") from exc
+        data = json.loads(body, object_pairs_hook=unique_object)
+    except json.JSONDecodeError as exc:
+        raise ProtocolError("финальный ответ должен содержать один JSON-объект") from exc
     if not isinstance(data, dict) or not isinstance(data.get("action"), str):
         raise ProtocolError("нужен объект с полем action")
     params = data.get("params", {})
@@ -118,6 +119,8 @@ def parse_action(text: str) -> Action:
             extra = set()
     if extra:
         raise ProtocolError(f"лишние поля: {', '.join(sorted(extra))}")
+    if "params" not in data and not params:
+        raise ProtocolError(f"{data['action']}: отсутствует поле params")
     return validate(data["action"], params)
 
 
@@ -178,6 +181,7 @@ class Report:
     tokens_out: int = 0
     unknown_usage_calls: int = 0
     usage_known: bool = False
+    assumptions: tuple[str, ...] = ()
 
     @property
     def exit_code(self) -> int:
@@ -230,7 +234,9 @@ class Shared:
                  project_commands: dict[str, Any] | None = None,
                  mcp_call: Callable[..., str] | None = None,
                  folder_token: str | None = None,
-                 child_observer: Callable[[str, dict[str, Any]], None] | None = None) -> None:
+                 child_observer: Callable[[str, dict[str, Any]], None] | None = None,
+                 non_interactive: bool = False, assumptions: tuple[str, ...] = (),
+                 resume_answer: Callable[[dict[str, Any]], str | None] | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
@@ -238,6 +244,7 @@ class Shared:
         self.breakage = breakage
         self.approval_mode, self.confirm = approval_mode, confirm
         self.unsafe_auto = unsafe_auto
+        self.non_interactive, self.assumptions, self.resume_answer = non_interactive, assumptions, resume_answer
         self.permission_mode = permission_mode
         self.cancel = cancel
         self.registry = registry or default_registry(Path(cfg.workspace.root))
@@ -320,6 +327,13 @@ class AgentLoop:
         self.gate = JevGate(shared.bridge, shared.log, shared.metrics, every_n_steps=shared.cfg.jev.every_n_steps,
                             agent=agent_id, on_failure=self._report_jev_failure)
         prompt = system_prompt(role, self.allowed, shared.approval_mode, role_spec=self.role_spec)
+        if shared.non_interactive:
+            prompt += (
+                "\nЗапуск без оператора. Для обратимых решений выбери разумные значения в рамках задачи, "
+                "текущих прав и бюджета. Перечисли использованные допущения в finish.params.assumptions "
+                "как массив коротких строк. ask_user используй только для действительно блокирующего решения. "
+                "Если нужен секрет, укажи, что надо настроить, без запроса самого значения."
+            )
         if depth == 0 and "spawn" in self.allowed and shared.mini_route is not None:
             prompt += "\nДля короткого поиска по файлам делегируй роли researcher. Она использует отдельную модель и только читает проект."
 
@@ -354,6 +368,8 @@ class AgentLoop:
         self._local_port: LocalPort | None = port if isinstance(port, LocalPort) else None
         self.port = port if port is not None else self._make_port()
         self.is_root = depth == 0
+        self._assumptions = shared.assumptions if self.is_root else ()
+        self._input_question_id: str | None = None
         self.report: Report | None = None
         self._resume_pending = False
         self._final_kind = ""
@@ -514,6 +530,8 @@ class AgentLoop:
                 "stage": self._stage,
                 "stages": list(self._stages),
                 "pending_questions": list(self._pending_questions),
+                **({"assumptions": list(self._assumptions)} if self._assumptions else {}),
+                **({"input_question_id": self._input_question_id} if self._input_question_id else {}),
                 "aborted": self._aborted,
                 "abort_effect": self._abort_effect,
                 **({"children": self.children.state()} if self.children is not None else {})}
@@ -540,6 +558,11 @@ class AgentLoop:
         self._stage_tracker.restore(self._stage, self._stages)
         raw_qs = cp.get("pending_questions")
         self._pending_questions = list(raw_qs) if isinstance(raw_qs, list) else []
+        saved_assumptions = cp.get("assumptions")
+        if isinstance(saved_assumptions, list):
+            self._assumptions = tuple(redact(value) for value in saved_assumptions if isinstance(value, str))
+        pending_input = cp.get("input_question_id")
+        self._input_question_id = pending_input if isinstance(pending_input, str) else None
         self._aborted = bool(cp.get("aborted", False))
         self._abort_effect = str(cp.get("abort_effect") or "none")
         self._resume_pending = isinstance(self.children, ServerChildren) and bool((cp.get("children") or {}).get("waiting"))
@@ -687,7 +710,7 @@ class AgentLoop:
         report = Report(summary, partial, reason, self.step, b.usd, self.s.session.id, limitations,
                         aborted=bool(aborted), abort_effect=abort_effect, aborted_step=aborted_step, report=rich_report,
                         tokens_in=tokens_in, tokens_out=tokens_out,
-                        unknown_usage_calls=unknown_calls, usage_known=usage_known)
+                        unknown_usage_calls=unknown_calls, usage_known=usage_known, assumptions=self._assumptions)
         self.report = report
         self.s.session.append_step({"agent": self.agent_id, "kind": "report", **report.__dict__})
         if self.is_root:
@@ -914,6 +937,10 @@ class AgentLoop:
                 "role": self.role, "depth": self.depth, "goal": self.goal, "attempt_id": self._attempt_id,
             })
             self._start_heartbeat()
+            if self._input_question_id is not None:
+                blocked = self._resume_input()
+                if blocked is not None:
+                    return blocked
             resumed = self._resume_children()
             if isinstance(resumed, Report):
                 return resumed
@@ -957,6 +984,25 @@ class AgentLoop:
             self._observe(text)
             self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "observation", "content": text})
             self._checkpoint()
+        return None
+
+    def _resume_input(self) -> Report | None:
+        store = self._question_store
+        question = store.get(self._input_question_id) if store is not None and self._input_question_id else None
+        if question is None or question.status == "cancelled":
+            return self._finish("input_required", "не найден сохранённый вопрос для продолжения", True)
+        if self._stop_requested():
+            return self._stopped()
+        if question.status == "pending" and not self.s.non_interactive and self.s.resume_answer is not None:
+            answer = self.s.resume_answer(question.to_public_dict())
+            if answer:
+                option = next((item["id"] for item in question.options if item["id"] == answer), None)
+                question = store.answer(question.question_id, option_id=option, text=None if option else answer)
+        if question.status == "pending":
+            return self._finish("input_required", f"требуется ответ владельца: {question.text}", True)
+        self._observe(f"Владелец ответил на вопрос {question.text}: {question.answer_option_id or question.answer_text}")
+        self._input_question_id = None
+        self._checkpoint()
         return None
 
     def _waiting_report(self) -> Report:
@@ -1030,6 +1076,8 @@ class AgentLoop:
                 rich_rep = str(rich_rep)
             lim_raw = p.get("limitations")
             lim_str = str(lim_raw) if lim_raw is not None else (rich_rep if isinstance(rich_rep, str) else "")
+            assumptions = (redact(value.strip()) for value in p.get("assumptions", []))
+            self._assumptions = tuple(dict.fromkeys((*self._assumptions, *assumptions)))
             return self._finish(reason, str(p["summary"]), partial, lim_str, rich_report=rich_rep)
         if action.type == "jev_ask":
             self._set_activity("ожидаю оценку JEV")
@@ -1087,6 +1135,10 @@ class AgentLoop:
                     default=default,
                     why=str(action.params["why"])[:1000] if action.params.get("why") else None,
                 )
+                if s.non_interactive:
+                    self._input_question_id = q.question_id
+                    self._done_step(action, label, "waiting_user", f"для продолжения нужен ответ на вопрос {q.question_id}")
+                    return self._finish("input_required", f"требуется ответ владельца: {q.text}", True)
                 self._checkpoint()
                 if s.question_handler is not None:
                     ans = s.question_handler(q.to_public_dict())
@@ -1103,7 +1155,7 @@ class AgentLoop:
                         needs_confirmation(s.approval_mode, action, danger, secret))
         self._set_activity(f"проверяю разрешение: {self._progress_action(action)}")
         if ask is not None and not self._confirm(action, label, ask):
-            return self._done_step(action, label, f"отказ владельца ({ask})", "Владелец не разрешил это действие. Выбери другое.")
+            return self._approval_block(action, label, ask, secret)
         decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
         if not decision.allowed:
             return self._done_step(action, label, f"JEV: блок ({decision.label})", decision.reason)
@@ -1130,7 +1182,7 @@ class AgentLoop:
                 ask = guard or ("MCP tool calls require explicit approval" if action.type == "mcp_call" else
                                 needs_confirmation(s.approval_mode, action, danger, secret))
                 if ask is not None and not self._confirm(action, label, ask):
-                    return self._done_step(action, label, f"отказ владельца ({ask})", "Владелец не разрешил это действие. Выбери другое.")
+                    return self._approval_block(action, label, ask, secret)
                 decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
                 if not decision.allowed:
                     return self._done_step(action, label, f"JEV: блок ({decision.label})", decision.reason)
@@ -1191,9 +1243,19 @@ class AgentLoop:
         return done
 
     def _confirm(self, action: Action, label: str, reason: str) -> bool:
+        if self.s.non_interactive:
+            return False
         if self.s.confirm_action is not None:
             return self.s.confirm_action(action, label, reason)
         return self.s.confirm is not None and self.s.confirm(label, reason)
+
+    def _approval_block(self, action: Action, label: str, ask: str, secret: str | None) -> Report | None:
+        if self.s.non_interactive:
+            reason = "secret_required" if secret else "permission_required"
+            summary = redact(f"требуется участие владельца для {action.type}: {ask}")
+            self._done_step(action, label, reason, f"{summary}. Действие не выполнено. При возобновлении запроси разрешение заново.")
+            return self._finish(reason, summary, True)
+        return self._done_step(action, label, f"отказ владельца ({ask})", "Владелец не разрешил это действие. Выбери другое.")
 
     def _brief(self, action: Action) -> str:
         p = action.params
@@ -1263,6 +1325,9 @@ class Deps:
     mcp_call: Callable[..., str] | None = None
     folder_token: str | None = None
     child_observer: Callable[[str, dict[str, Any]], None] | None = None
+    non_interactive: bool = False
+    assumptions: tuple[str, ...] = ()
+    resume_answer: Callable[[dict[str, Any]], str | None] | None = None
 
 
 def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
@@ -1304,7 +1369,8 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     repair_digest=deps.repair_digest, checkpoint_observer=deps.checkpoint_observer,
                     before_write=deps.before_write, write_observer=deps.write_observer,
                     project_commands=deps.project_commands, mcp_call=deps.mcp_call, folder_token=deps.folder_token,
-                    child_observer=deps.child_observer)
+                    child_observer=deps.child_observer, non_interactive=deps.non_interactive,
+                    assumptions=deps.assumptions, resume_answer=deps.resume_answer)
     allowed = registry.allowed_tools(role, is_root=True) | {"stage_start", "stage_finish", "ask_user"}
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}
