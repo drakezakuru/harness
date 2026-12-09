@@ -30,21 +30,26 @@ class ModelDeadline(ModelError):
 class ModelUnavailable(ModelError):
     def __init__(
         self, *, usage_uncertain: bool, status: int | None = None, reason: str = "",
-        kind: str = "model_unavailable", retry_after_s: float | None = None,
+        kind: str = "model_unavailable", retry_after_s: float | None = None, model: str | None = None,
     ) -> None:
         parts = [kind]
         if status is not None:
             parts.append(f"HTTP {status}")
         if retry_after_s is not None:
             parts.append(f"Retry-After {retry_after_s:g}s")
+        if model:
+            parts.append(f"Model ID {model}")
         if reason:
             parts.append(reason)
+        if usage_uncertain and "usage_uncertain" not in reason:
+            parts.append("usage_uncertain")
         super().__init__(", ".join(parts))
         self.usage_uncertain = usage_uncertain
         self.status = status
         self.kind = kind
         self.retry_after_s = retry_after_s
         self.reason = reason
+        self.model = model
 
     @property
     def fallback_allowed(self) -> bool:
@@ -56,13 +61,13 @@ class ModelUnavailable(ModelError):
 
     def strict_budget_error(self) -> ModelUnavailable:
         return ModelUnavailable(usage_uncertain=True, status=self.status, kind=self.kind,
-                                retry_after_s=self.retry_after_s,
+                                retry_after_s=self.retry_after_s, model=self.model,
                                 reason="usage_uncertain — повтор запрещён при строгом бюджете")
 
     def with_usage_uncertainty(self, uncertain: bool) -> ModelUnavailable:
         if uncertain and not self.usage_uncertain:
             return ModelUnavailable(usage_uncertain=True, status=self.status, kind=self.kind,
-                                    retry_after_s=self.retry_after_s, reason=self.reason)
+                                    retry_after_s=self.retry_after_s, reason=self.reason, model=self.model)
         return self
 
 
@@ -91,7 +96,7 @@ def _provider_code(payload: Any) -> str:
     return ""
 
 
-def _provider_failure(error: urllib.error.HTTPError) -> ModelUnavailable:
+def _provider_failure(error: urllib.error.HTTPError, model: str) -> ModelUnavailable:
     status = error.code
     retry_after = _retry_after(error.headers.get("Retry-After")) if error.headers else None
     code = ""
@@ -117,7 +122,8 @@ def _provider_failure(error: urllib.error.HTTPError) -> ModelUnavailable:
         kind = "server_error"
     else:
         kind = "http_error"
-    return ModelUnavailable(usage_uncertain=status >= 500, status=status, kind=kind, retry_after_s=retry_after)
+    return ModelUnavailable(usage_uncertain=status >= 500, status=status, kind=kind,
+                            retry_after_s=retry_after, model=model if kind == "quota_exhausted" else None)
 
 
 def _retry_delay(failure: ModelUnavailable, delay: float, remaining: float) -> float | None:
@@ -249,7 +255,7 @@ class HttpModel:
                 if _provider_code(data) in {"2056", "insufficient_quota"}:
                     headers = getattr(resp, "headers", None)
                     raise ModelUnavailable(usage_uncertain=False, status=getattr(resp, "status", 200),
-                                           kind="quota_exhausted", retry_after_s=_retry_after(
+                                           kind="quota_exhausted", model=self._cfg.model, retry_after_s=_retry_after(
                                                headers.get("Retry-After") if headers else None))
             if not isinstance(data, dict):
                 raise TypeError("invalid response")
@@ -270,7 +276,7 @@ class HttpModel:
                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,
             )
         except urllib.error.HTTPError as exc:
-            raise _provider_failure(exc) from None
+            raise _provider_failure(exc, self._cfg.model) from None
         except (HTTPException, urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             if isinstance(reason, TimeoutError):
@@ -305,7 +311,7 @@ class HttpModel:
                 except (ValueError, TypeError, AttributeError):
                     catalog = None
         except urllib.error.HTTPError as exc:
-            failure = _provider_failure(exc)
+            failure = _provider_failure(exc, self._cfg.model)
             return ModelCatalog(False, failure.kind, f"{failure} (маршрут /models)", failure.retry_after_s)
         except (HTTPException, urllib.error.URLError, OSError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc

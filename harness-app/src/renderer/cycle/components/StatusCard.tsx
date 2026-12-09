@@ -44,6 +44,43 @@ export function formatStageLabel(stage: CycleStage, language: "en" | "ru"): stri
   return `${withTotal}: ${stage.title} (${statusLabel})`;
 }
 
+function providerReason(detail: string, language: "en" | "ru"): string {
+  const local = (en: string, ru: string) => language === "ru" ? ru : en;
+  const code = detail.match(/\bHTTP ([1-5]\d\d)\b/)?.[1];
+  const observedStatus = code ? ` (HTTP ${code})` : "";
+  const retryAfter = detail.match(/\bRetry-After (\d+(?:\.\d+)?)s\b/)?.[1];
+  if (detail.includes("quota_exhausted")) {
+    const quota = local("Provider quota exhausted", "Квота провайдера исчерпана") + observedStatus;
+    return retryAfter
+      ? `${quota}. ${local(`Provider advises waiting ${retryAfter} s`, `Провайдер рекомендует подождать ${retryAfter} с`)}`
+      : `${quota}. ${local("Check the provider’s quota", "Проверьте квоту у провайдера")}`;
+  }
+  if (code === "401" || code === "403" || detail.includes("access_denied")) {
+    return local("Model access denied", "Доступ к модели отклонён") + observedStatus
+      + local(". Check the API key and model access", ". Проверьте ключ API и доступ к модели");
+  }
+  if (code === "404" || detail.includes("not_found")) {
+    return local("Model endpoint not found", "Маршрут модели не найден") + observedStatus
+      + local(". Check the Base URL and Model ID", ". Проверьте базовый URL и ID модели");
+  }
+  if (/\brate_limits?\b|\brate_limited\b/.test(detail)) {
+    return local("Temporary rate limit", "Временное ограничение частоты запросов") + observedStatus;
+  }
+  if (code === "429" || detail.includes("http_429")) {
+    return local("Provider returned HTTP 429. Check its quota and rate limits", "Провайдер вернул HTTP 429. Проверьте квоту и частоту запросов");
+  }
+  if (code?.startsWith("5") || detail.includes("server_error")) {
+    return local("Provider server error", "Ошибка сервера провайдера") + observedStatus;
+  }
+  if (detail.includes("timeout")) return local("Model request timed out", "Истекло время запроса к модели");
+  if (/connection_lost|connection_refused/.test(detail)) {
+    return local("Model connection interrupted. Check the network and URL", "Соединение с моделью прервано. Проверьте сеть и URL");
+  }
+  if (detail.includes("circuit_open")) return local("Primary route paused after retries", "Основной маршрут приостановлен после повторов");
+  if (detail.includes("usage_uncertain")) return local("Model usage is unknown", "Расход модели неизвестен");
+  return local("Model unavailable", "Модель недоступна");
+}
+
 export function formatTerminalHeadline(
   state: CycleState,
   partial: boolean,
@@ -63,22 +100,17 @@ export function formatTerminalHeadline(
   if (stopReason === "verification_failed") {
     return language === "ru" ? "Проверки не пройдены" : "Verification failed";
   }
-  if (stopReason === "provider_circuit_open") {
-    return language === "ru" ? "Ошибка модели после повторов" : "Model error after retries";
-  }
-  if (stopReason === "model_error") {
-    const text = detail ?? "";
-    if (text.includes("503") || text.includes("usage_uncertain")) {
-      return language === "ru"
-        ? "Модель вернула 503 (расход неизвестен — повтор запрещён бюджетом)"
-        : "Model returned 503 (usage uncertain — retry disabled by strict budget)";
+  if (stopReason === "model_error" || stopReason === "provider_circuit_open") {
+    if (!detail || (detail === "provider_circuit_open" && stopReason === "provider_circuit_open")) {
+      return stopReason === "provider_circuit_open"
+        ? language === "ru" ? "Ошибка модели после повторов" : "Model error after retries"
+        : language === "ru" ? "Ошибка модели" : "Model error";
     }
-    if (text.includes("HTTP 401") || text.includes("HTTP 403")) {
-      return language === "ru"
-        ? "Ошибка доступа к модели (401/403 — без повторов)"
-        : "Model access error (401/403 — no retries)";
-    }
-    return language === "ru" ? "Ошибка модели" : "Model error";
+    const reason = providerReason(detail, language);
+    if (!detail.includes("usage_uncertain")) return reason;
+    const strict = detail.includes("строгом бюджете") || detail.includes("strict budget");
+    if (strict) return `${reason}. ${language === "ru" ? "Строгий бюджет запрещает повтор при неизвестном расходе" : "Strict budget prevents retry when usage is unknown"}`;
+    return reason;
   }
   if (state === "crashed") {
     return language === "ru" ? "Связь потеряна" : "Crashed — checkpoint recovery";
@@ -102,6 +134,7 @@ export default function StatusCard() {
   const activeStage = activeCycle.stages.find((s) => s.id === activeCycle.activeStageId) ?? activeCycle.stages.at(-1) ?? null;
   const isTerminal = isTerminalCycle(activeCycle.state);
   const real = engineMode === "real";
+  const pendingModel = activeCycle.modelWait;
   const canResume = real && isTerminal && activeCycle.state !== "completed" && activeCycle.isPausedWithCheckpoint;
 
   return (
@@ -141,18 +174,27 @@ export default function StatusCard() {
         </ul>
       )}
 
-      {activeCycle.modelWait && (!isTerminal || activeCycle.modelWait.fallbackTo) && (
+      {pendingModel && (!isTerminal || pendingModel.fallbackTo) && (
         <div className="cy-banner cy-model-wait" role="status" data-testid="model-wait-banner">
-          {activeCycle.modelWait.fallbackTo
+          {pendingModel.fallbackTo
             ? t(
-                `Switched to fallback model: ${activeCycle.modelWait.fallbackTo}`,
-                `Переключено на резервную модель: ${activeCycle.modelWait.fallbackTo}`,
+                `Switched to fallback model: ${pendingModel.fallbackTo}`,
+                `Переключено на резервную модель: ${pendingModel.fallbackTo}`,
               )
             : t(
-                `Waiting for model (attempt ${activeCycle.modelWait.attempt}/${activeCycle.modelWait.maxAttempts}, ${activeCycle.modelWait.delayMs}ms)…`,
-                `Ожидание модели (попытка ${activeCycle.modelWait.attempt}/${activeCycle.modelWait.maxAttempts}, ${activeCycle.modelWait.delayMs}мс)…`,
+                `Waiting for model (attempt ${pendingModel.attempt}/${pendingModel.maxAttempts}, ${pendingModel.delayMs}ms)…`,
+                `Ожидание модели (попытка ${pendingModel.attempt}/${pendingModel.maxAttempts}, ${pendingModel.delayMs} мс)…`,
               )}
+          {" "}{providerReason(pendingModel.reason, language)}{pendingModel.model ? ` (${pendingModel.model})` : ""}.
         </div>
+      )}
+
+      {real && isTerminal && activeCycle.state !== "completed" && (
+        <p className="cy-summary" role="status" data-testid="checkpoint-status">
+          {canResume
+            ? t("Checkpoint available. Resume to continue from it.", "Контрольная точка доступна. Возобновите цикл, чтобы продолжить с неё.")
+            : t("No checkpoint available for this run.", "У этого цикла нет доступной контрольной точки.")}
+        </p>
       )}
 
       {activeCycle.recoveredWarning && (
@@ -251,7 +293,7 @@ export default function StatusCard() {
       {!isTerminal && (
         <div className="cy-actions">
           <button type="button" disabled={real && ["starting", "recovering", "stopping"].includes(activeCycle.state)} onClick={() => void stopCycle(activeCycle.cycle, "graceful")}>
-            <Square size={12} aria-hidden="true" /> {t("Stop", "Стоп")}
+            <Square size={12} aria-hidden="true" /> {pendingModel && !pendingModel.fallbackTo ? t("Cancel model wait", "Отменить ожидание модели") : t("Stop", "Стоп")}
           </button>
           <button type="button" disabled={real && ["starting", "recovering"].includes(activeCycle.state)} onClick={() => void stopCycle(activeCycle.cycle, "interrupt")}>
             {t("Interrupt", "Прервать")}

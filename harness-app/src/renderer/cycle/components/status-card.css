@@ -7,3 +7,7 @@
   outline: 2px solid currentColor;
   outline-offset: 3px;
 }
+
+.cy-status-card button {
+  min-width: 44px;
+}

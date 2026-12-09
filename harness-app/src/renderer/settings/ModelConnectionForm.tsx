@@ -180,20 +180,24 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
   function testMessage(result: TestResult) {
     const code = result.statusCode;
     const status = code === undefined ? "" : ` (HTTP ${code})`;
-    if (result.reachable) return `${t("Provider connection passed", "Провайдер ответил на проверку")}${status}.`;
-    const reason = code !== undefined && code >= 200 && code < 300
-      ? t("The provider did not list this exact Model ID.", "В списке провайдера нет модели с таким ID.")
-      : code === 401 || code === 403 ? t("Check whether the API key is valid for this provider.", "Проверьте, подходит ли ключ API этому провайдеру.")
+    if (result.reachable) {
+      return `${t("Catalog reached", "Каталог доступен")}${status}. ${t("Exact Model ID found.", "Точный ID модели найден.")}`;
+    }
+    if (code !== undefined && code >= 200 && code < 300) {
+      return `${t("Catalog reached", "Каталог доступен")}${status}. ${t("Could not confirm the exact Model ID. Check the ID and catalog format.", "Точный ID модели не подтверждён. Проверьте ID и формат каталога.")}`;
+    }
+    const reason = code === 401 || code === 403
+      ? t("Check whether the API key is valid for this provider.", "Проверьте, подходит ли ключ API этому провайдеру.")
       : code === 404 ? t("Check the provider’s base URL, including its version path.", "Проверьте базовый URL провайдера, включая путь к версии API.")
-        : code === 429 ? t("The provider is rate limited. Check its limits before retrying.", "Провайдер ограничил частоту запросов. Проверьте лимиты перед повтором.")
+        : code === 429 ? t("Check the provider’s quota and request rate before retrying.", "Проверьте квоту и частоту запросов перед повтором.")
           : code === undefined ? t("Check the URL, network connection, and provider availability.", "Проверьте URL, сеть и доступность провайдера.")
             : t("Check the provider’s status and API settings before retrying.", "Проверьте статус и настройки API провайдера перед повтором.");
-    return `${t("Provider connection failed", "Не удалось подключиться к провайдеру")}${status}. ${reason}`;
+    return `${t("Catalog unavailable", "Каталог недоступен")}${status}. ${reason}`;
   }
   const keyLabel = pendingKey ? pendingKey.name ?? t("Pasted key ready to save", "Вставленный ключ готов к сохранению") : !clearKey && keyFile.present
     ? keyFile.name ?? t("Private API key saved by Sqwidix", "Sqwidix сохранил приватный ключ API") : t("No key selected", "Ключ не выбран");
   const failed = feedback?.kind === "error" || (feedback?.kind === "test" && !feedback.result.reachable);
-  return <div className="ss-stack">
+  return <div className="ss-stack ss-model-connection">
     <h4 className="ss-subtitle">{t("Provider connection", "Подключение провайдера")}</h4>
     <p className="ss-detail">{t("This profile is used for real cycles. Test checks the provider’s model list without sending project files or a prompt. Save does not contact the provider.", "Этот профиль используется в реальных циклах. Проверка запрашивает список моделей без отправки файлов проекта или запроса к модели. Сохранение не обращается к провайдеру.")}</p>
     {loading && <p role="status">{t("Loading model profile…", "Загрузка профиля модели…")}</p>}

@@ -46,11 +46,11 @@ async function localModel(keyPath) {
   ];
   const calls = [];
   const errors = [];
-  const failures = { status: 0, calls: 0 };
+  const failures = { status: 0, calls: 0, code: undefined, retryAfter: undefined };
   const fallbackModel = "native-fallback-model";
   let probes = 0;
-  function send(res, status, body) {
-    res.writeHead(status, { "Content-Type": "application/json" });
+  function send(res, status, body, headers = {}) {
+    res.writeHead(status, { "Content-Type": "application/json", ...headers });
     res.end(JSON.stringify(body));
   }
   function reject(res, reason, status = 400) {
@@ -76,8 +76,8 @@ async function localModel(keyPath) {
     const data = JSON.parse(body);
     if (!fallback && failures.status) {
       failures.calls++;
-      if (failures.pauseOnRetry && failures.calls > 1) await new Promise(resolve => setTimeout(resolve, 3_000));
-      return send(res, failures.status, { error: { message: `HTTP ${failures.status}` } });
+      return send(res, failures.status, { error: { code: failures.code, message: `HTTP ${failures.status}` } },
+        failures.retryAfter ? { "Retry-After": failures.retryAfter } : {});
     }
     const next = replies[0];
     if (data.model !== (fallback ? fallbackModel : model) || !next || !Array.isArray(data.messages) ||
@@ -168,7 +168,7 @@ async function configure(web, native, workspace, model, dataDir) {
   assert.equal(model.probes, 0);
   await web.click(settings, "Test model");
   await native.consent();
-  await web.content(settings, "Provider connection passed (HTTP 200)");
+  await web.content(settings, "Catalog reached (HTTP 200)");
   assert.equal(model.probes, 1);
   await assert.rejects(lstat(credentials), { code: "ENOENT" });
   assert.ok(!artifact(await readFile(profile, "utf8")).modelProfile, "Testing the staged credential must not persist it");
@@ -262,21 +262,32 @@ async function verifyProviderParity(web, native, model) {
     handled.add(cycle.cycle);
     return sameCycle(cycle);
   }
-  for (const [code, heading] of [[401, "401/403"], [503, "503"]]) {
-    Object.assign(model.failures, { status: code, calls: 0 });
+  for (const [statusCode, heading, code] of [
+    [401, "Model access denied (HTTP 401)"],
+    [403, "Model access denied (HTTP 403)"],
+    [404, "Model endpoint not found (HTTP 404)"],
+    [429, "Provider quota exhausted (HTTP 429)", "insufficient_quota"],
+    [502, "Provider server error (HTTP 502)"],
+    [503, "Provider server error (HTTP 503)"],
+  ]) {
+    Object.assign(model.failures, { status: statusCode, calls: 0, code });
     const match = await run();
     assert.equal((await observed(web, "finished", match)).stop_reason, "model_error");
-    assert.equal(model.failures.calls, 1, `HTTP ${code} retried in strict mode`);
+    assert.equal(model.failures.calls, 1, `HTTP ${statusCode} retried in strict mode`);
     await web.content(`${status} h3`, heading);
   }
   await reliabilitySettings(web, native, "30");
-  Object.assign(model.failures, { status: 429, calls: 0, pauseOnRetry: true });
+  Object.assign(model.failures, { status: 429, calls: 0, code: "rate_limit_exceeded", retryAfter: "5" });
   const retrying = await run();
-  await observed(web, "provider.retry", retrying);
-  await web.content('[data-testid="model-wait-banner"]', "Waiting for model");
-  await web.click(status, "Stop");
+  const retry = await observed(web, "provider.retry", retrying);
+  assert.equal(retry.reason, "rate_limited");
+  assert.equal(retry.delay_ms, 5000);
+  await web.content('[data-testid="model-wait-banner"]', "Temporary rate limit");
+  await web.click(status, "Cancel model wait");
   assert.equal((await observed(web, "stopped", retrying)).partial, true);
-  model.failures.pauseOnRetry = false;
+  assert.equal(model.failures.calls, 1);
+  await web.content('[data-testid="checkpoint-status"]', "checkpoint");
+  Object.assign(model.failures, { code: "insufficient_quota", retryAfter: undefined });
 
   await reliabilitySettings(web, native, "0", model);
   model.replies.push(
@@ -286,7 +297,8 @@ async function verifyProviderParity(web, native, model) {
     finish("Fixture lead finished"),
   );
   const fallbackCycle = await run("ask");
-  await observed(web, "provider.fallback", e => fallbackCycle(e) && e.to_model === model.fallbackModel);
+  const switched = await observed(web, "provider.fallback", e => fallbackCycle(e) && e.to_model === model.fallbackModel);
+  assert.equal(switched.reason, "quota_exhausted");
   await web.click(permission, "Allow once");
   const child = await observed(web, "child.started", fallbackCycle);
   const done = await observed(web, "child.finished", e => fallbackCycle(e) && e.child_id === child.child_id);

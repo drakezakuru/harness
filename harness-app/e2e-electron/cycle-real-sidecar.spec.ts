@@ -93,7 +93,7 @@ async function localModel() {
     }
     const data = JSON.parse(body) as { model?: string; messages?: { content?: string }[] };
     if (!fallback && failures.enabled) {
-      send(res, 429, { error: { message: "HTTP 429" } });
+      send(res, 429, { error: { code: "insufficient_quota" } });
       return;
     }
     const next = replies.shift();
@@ -228,7 +228,17 @@ async function configure(page: Page, workspace: string, profile: Profile, waitWi
   if (profile.paste) await settings.getByLabel("Paste API key", { exact: true }).fill(profile.paste);
   else await settings.getByRole("button", { name: "Choose key file", exact: true }).click();
   await settings.getByRole("button", { name: "Test model", exact: true }).click();
-  await expect(settings.getByText(/^Provider connection passed \(HTTP 200\)/)).toBeVisible();
+  await expect(settings.getByText(/^Catalog reached \(HTTP 200\)\. Exact Model ID found/)).toBeVisible();
+  const modelId = settings.getByRole("textbox", { name: "Model ID", exact: true });
+  await settings.getByRole("textbox", { name: "Base URL", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(modelId).toBeFocused();
+  expect(await modelId.evaluate(field => field.matches(":focus-visible") && parseFloat(getComputedStyle(field).outlineWidth) >= 2)).toBe(true);
+  for (const control of [modelId, settings.getByRole("button", { name: "Test model", exact: true })]) {
+    const bounds = await control.boundingBox();
+    expect(bounds?.height ?? 0).toBeGreaterThanOrEqual(44);
+    expect(bounds?.width ?? 0).toBeGreaterThanOrEqual(44);
+  }
   await settings.getByRole("button", { name: "Save model", exact: true }).click();
   await expect(settings.getByText("Model profile saved.")).toBeVisible();
   await settings.getByRole("tab", { name: "General", exact: true }).click();
@@ -284,6 +294,7 @@ async function verifyFallbackAndChildren(native: NativeSession, mock: Awaited<Re
   await start(page, "Review message.txt using the fallback provider.", false, "ask", "60000", "5");
   const fallback = await observed(native, "provider.fallback", e => !seen.has(e.cycle));
   expect(fallback.to_model).toBe(mock.fallbackModel);
+  expect(fallback.reason).toBe("quota_exhausted");
   await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
   const child = await observed(native, "child.started", e => e.cycle === fallback.cycle);
   const childDone = await observed(native, "child.finished", e => e.cycle === fallback.cycle && e.child_id === child.child_id);
@@ -499,7 +510,7 @@ print(json.dumps({'baseUrl': url, 'model': model, 'keyFile': str(key)}))`;
   }
 }
 
-async function statusModel(statusCode: number) {
+async function statusModel(statusCode: number, errorCode?: string) {
   const fakeKey = `fixture-model-${randomUUID()}`;
   const model = "native-status-model";
   let chatCalls = 0;
@@ -512,13 +523,9 @@ async function statusModel(statusCode: number) {
     if (req.method === "POST" && req.url === "/v1/chat/completions") {
       chatCalls++;
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      const send = () => {
-        res.writeHead(statusCode, headers);
-        res.end(JSON.stringify({ error: { message: `HTTP ${statusCode}` } }));
-      };
-      // Keep the cycle available to stop after the retry banner appears.
-      if (statusCode === 429 && chatCalls > 1) setTimeout(send, 3_000);
-      else send();
+      if (errorCode === "rate_limit_exceeded") headers["Retry-After"] = "5";
+      res.writeHead(statusCode, headers);
+      res.end(JSON.stringify({ error: { code: errorCode, message: `HTTP ${statusCode}` } }));
       return;
     }
     res.writeHead(404);
@@ -534,15 +541,22 @@ async function statusModel(statusCode: number) {
   };
 }
 
-test("Electron and the real sidecar: 401 and 503 strict budget fail without retries, 429 retry cancels in pause", async () => {
-  test.setTimeout(60_000);
+test("Electron and the real sidecar: provider errors, confirmed quota and cancelable Retry-After", async () => {
+  test.setTimeout(110_000);
   const root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-native-errors-"));
   const workspace = join(root, "ws");
   await mkdir(workspace);
   await writeFile(join(workspace, file), initial);
 
-  for (const [code, expectedText] of [[401, "401/403"], [503, "503"]] as const) {
-    const mock = await statusModel(code);
+  for (const [code, expectedText, errorCode] of [
+    [401, "Model access denied (HTTP 401)"],
+    [403, "Model access denied (HTTP 403)"],
+    [404, "Model endpoint not found (HTTP 404)"],
+    [429, "Provider quota exhausted (HTTP 429)", "insufficient_quota"],
+    [502, "Provider server error (HTTP 502)"],
+    [503, "Provider server error (HTTP 503)"],
+  ] as const) {
+    const mock = await statusModel(code, errorCode);
     let native: NativeSession | undefined;
     try {
       const subRoot = join(root, `case-${code}`);
@@ -562,17 +576,22 @@ test("Electron and the real sidecar: 401 and 503 strict budget fail without retr
     }
   }
 
-  const mock429 = await statusModel(429);
+  const mock429 = await statusModel(429, "rate_limit_exceeded");
   let native429: NativeSession | undefined;
   try {
-    const subRoot = join(root, "case-429");
+    const subRoot = join(root, "case-temporary-429");
     await mkdir(subRoot, { mode: 0o700 });
     native429 = await launch(subRoot, workspace, mock429.profile);
     await configure(native429.page, workspace, mock429.profile, "30");
     await start(native429.page, "Read message.txt and finish.", false, "read_only", "60000", "5");
-    await observed(native429, "provider.retry", () => true);
-    await expect(native429.page.getByTestId("model-wait-banner")).toBeVisible();
-    await status(native429.page).getByRole("button", { name: "Stop", exact: true }).click();
+    const retry = await observed(native429, "provider.retry", () => true);
+    expect(retry.reason).toBe("rate_limited");
+    expect(retry.delay_ms).toBe(5000);
+    await expect(native429.page.getByTestId("model-wait-banner")).toContainText("Temporary rate limit");
+    const cancel = status(native429.page).getByRole("button", { name: "Cancel model wait", exact: true });
+    await cancel.click();
+    await expect(native429.page.getByTestId("checkpoint-status")).toContainText("checkpoint");
+    expect(mock429.chatCalls()).toBe(1);
     const stopped = await observed(native429, "stopped", () => true);
     expect(stopped.partial).toBe(true);
   } finally {

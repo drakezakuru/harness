@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { LanguageProvider } from "../../src/renderer/i18n";
 import { CycleProvider } from "../../src/renderer/cycle/store";
-import StatusCard from "../../src/renderer/cycle/components/StatusCard";
+import StatusCard, { formatTerminalHeadline } from "../../src/renderer/cycle/components/StatusCard";
 import { newRealRun, projectCycleEvent } from "../../src/renderer/cycle/reducer";
 import type { CycleRunSnapshot } from "../../src/renderer/cycle/types";
 
@@ -53,6 +53,20 @@ describe("Provider failover & circuit breaker surface", () => {
     );
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("Model error after retries");
     expect(screen.getByText("error")).toBeTruthy();
+  });
+
+
+  it.each([
+    ["access_denied, HTTP 403", "Model access denied (HTTP 403)", "Доступ к модели отклонён (HTTP 403)"],
+    ["rate_limited, HTTP 429", "Temporary rate limit (HTTP 429)", "Временное ограничение частоты запросов (HTTP 429)"],
+    ["quota_exhausted, HTTP 429, Retry-After 60s", "Provider advises waiting 60 s", "Провайдер рекомендует подождать 60 с"],
+    ["server_error, HTTP 502", "Provider server error (HTTP 502)", "Ошибка сервера провайдера (HTTP 502)"],
+    ["timeout, usage_uncertain — повтор запрещён при строгом бюджете", "Model request timed out. Strict budget", "Истекло время запроса к модели. Строгий бюджет"],
+    ["connection_lost", "Model connection interrupted", "Соединение с моделью прервано"],
+    ["usage_uncertain", "Model usage is unknown", "Расход модели неизвестен"],
+  ])("describes %s in both locales", (detail, en, ru) => {
+    expect(formatTerminalHeadline("error", true, "model_error", "en", detail)).toContain(en);
+    expect(formatTerminalHeadline("error", true, "model_error", "ru", detail)).toContain(ru);
   });
 
   it("renders waiting_model banner on provider.retry/fallback, summary/limitations on finished, and honest 401/503 headlines", () => {
@@ -109,6 +123,6 @@ describe("Provider failover & circuit breaker surface", () => {
         </CycleProvider>
       </LanguageProvider>,
     );
-    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("401/403");
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("HTTP 401");
   });
 });

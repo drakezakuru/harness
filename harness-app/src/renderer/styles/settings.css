@@ -166,3 +166,13 @@
   .ss-nav-tab[aria-selected="true"], .ss-theme-choice:has(input:checked) { outline: 2px solid Highlight; outline-offset: -2px; }
   .ss-chart-track i { background: Highlight; forced-color-adjust: none; }
 }
+
+.ss-model-connection :is(button, input, select, summary) {
+  min-block-size: 44px;
+  min-inline-size: 44px;
+}
+
+.ss-model-connection :is(button, input, select, summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
