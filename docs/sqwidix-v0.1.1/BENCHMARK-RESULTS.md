@@ -14,6 +14,7 @@
 - 09.12.2026, `dbdd909` и `766ba4a`, GitHub Actions. Живой role eval прошёл за 36,33 с и 24,66 с соответственно. На обоих SHA также прошёл отдельный job с HTTP 502. [Первый live-job](https://github.com/drakezakuru/harness/actions/runs/48331485117/job/148400903273) · [Повторный live-job](https://github.com/drakezakuru/harness/actions/runs/48333122586/job/148406733414)
 - 09.12.2026, `519c0c8`, GitHub Actions. Живой role eval прошёл за 17,84 с. Job HTTP 502 также прошёл. [Nightly](https://github.com/drakezakuru/harness/actions/runs/48334135307) · [Live-job](https://github.com/drakezakuru/harness/actions/runs/48334135307/job/148410348274)
 - 09.12.2026, 15:49:59 UTC, `befceb2`, стенд. Повторный явный preflight подтвердил каталог, Model ID и финальный текст с учтёнными токенами. Ключ имеет права `0600`. Общий код 1 относится к JEV, недоступному на `127.0.0.1:12043`. Отчёт `~/sqwidix-v011/release-matrix.dfW0mA/model-preflight.json`.
+- 09.12.2026, 15:52:17 UTC, `e0654c5b2521ad809b2654ed240db964b0b7fae1`, GitHub Actions. Live role eval на `opencode/deepseek-v4.1-flash-1017` подтвердил `status=0` и `1 passed, 2 deselected in 18.05s`. Сценарий HTTP 502 подтвердил один запрос, `stop_reason=model_error` и сохранённый частичный результат. [Live-job](https://github.com/drakezakuru/harness/actions/runs/48341617930/job/148437324395) · [HTTP 502](https://github.com/drakezakuru/harness/actions/runs/48341617930/job/148437323404)
 
 ### История проверки маршрута на v0.1.0
 

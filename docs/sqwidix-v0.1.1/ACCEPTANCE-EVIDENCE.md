@@ -1,6 +1,6 @@
 # Sqwidix v0.1.1 — критерии приёмки и доказательства
 
-**Статус на 9 декабря 2026 года — приёмка v0.1.1.** Исходный общий SHA `v0.1.0-work` и `v0.1.1-work` совпал с планом — `8f1f069156c4b814ab2db36ce2ee03598f94425f`. Тег `v0.1.0` (`779f676ca306194a681b748b5f6ea4c6ae9754ec`) проверен по вложениям черновика и влит через `658561cc4946655d1fff5e41b22ce052e2677820` с сохранением старых коммитов ветки. [Draft Release v0.1.0](https://github.com/drakezakuru/harness/releases/tag/untagged-0ad7c9b0057a2fce600b)
+**На 9 декабря 2026 года приёмка v0.1.1 завершена, Draft Release проверен.** Исходный общий SHA `v0.1.0-work` и `v0.1.1-work` совпал с планом — `8f1f069156c4b814ab2db36ce2ee03598f94425f`. Тег `v0.1.0` (`779f676ca306194a681b748b5f6ea4c6ae9754ec`) проверен по вложениям черновика и влит через `658561cc4946655d1fff5e41b22ce052e2677820` с сохранением старых коммитов ветки. [Draft Release v0.1.0](https://github.com/drakezakuru/harness/releases/tag/untagged-0ad7c9b0057a2fce600b)
 
 | Фаза | Критерий приёмки | Статус доказательства |
 |---|---|---|
@@ -8,7 +8,7 @@
 | `V11-P1` | Запуск без оператора выдаёт артефакт либо объяснимый stop reason. Обычный интерактивный путь работает. Финальное действие, строгий разбор полей, пустой ответ и checkpoint покрыты. | `9b364f8`, 78 тестов на стенде с P0, CLI, loop и sidecar, `~/sqwidix-v011/p1.VQnD4Y`. |
 | `V11-P2` | Реальные Electron/Tauri показывают согласованные статусы, отказ, отмену, fallback и события субагента. Проверены RU/EN, клавиатура, фокус и восстановление. | `dbdd909`, typecheck и 11 точечных тестов. `766ba4a`, обе нативные оболочки прошли на стенде и в CI. |
 | `V11-P3` | Полная матрица CAN и REPO, smoke делегирования, сравнение CLI с указанными маршрутами. Каждый артефакт проверен по своему критерию. | `CAN-01..03` прошли в headless-вариантах обоих профилей. `REPO-02..06` и живое делегирование прошли. Исходные остановки и результаты Hermes сохранены. [Отчёт бенчмарков](BENCHMARK-RESULTS.md) |
-| `V11-P4` | Linux x64/arm64, все три workflow успешны, live-job выполнен, файлы скачанного черновика соответствуют манифесту и подписи тега. | Ожидаются ссылки CI, SHA и проверенный Draft Release. |
+| `V11-P4` | Linux x64/arm64, все три workflow успешны, live-job выполнен, файлы скачанного черновика соответствуют манифесту и подписи тега. | Пройдено на `e0654c5`. У скачанного черновика 18 вложений, контрольные суммы `14/14 OK`, подпись `Verified OK`. [Draft Release v0.1.1](https://github.com/drakezakuru/harness/releases/tag/untagged-6ac76201e477552fbdcc) |
 
 ## Матрица на стенде и в CI
 
@@ -35,6 +35,13 @@
 - 09.12.2026, `d13a194706161774e88194a7479b894315b9d994`. На стенде прошли 13 тестов CLI после ревью финального JSON. Тесты подтвердили сохранение буквального `<think>` в параметрах и отклонение склеенного JSON, `NaN` и `Infinity`. Лог `~/sqwidix-v011/protocol-review.Xgm6J1/review.log`.
 - 09.12.2026, 15:31–15:37 UTC, `befceb2a59b6554ea8c38da49aa53dd4f1811054`, `~/sqwidix-v011/release-matrix.dfW0mA/source/matrix/`. На чистых раздельных снимках прошли ядро (2453), self-install и Rust profile supervisor (36), установленный wheel (5), server dependencies (58), backend (745), PostgreSQL roundtrip, typecheck, Vitest (419), Chromium (71), Cargo check/test/build (27), нативный Electron (3) и Tauri. Валидация AppStream прошла. Все строки итоговой матрицы в `state` завершились с `rc=0`.
 
+## Проверка Draft Release v0.1.1
+
+- Аннотированный тег `v0.1.1` (`0e52d4a571dbd00632f6c1a39aef61e876f8e884`) локально и на `origin` указывает на `e0654c5b2521ad809b2654ed240db964b0b7fae1`. Отличия от стендовой матрицы `befceb2` находятся в `docs/sqwidix-v0.1.1/`. На теговом SHA прошли четыре локальных guard и `git diff --check`.
+- На `e0654c5` прошли пять jobs `acceptance.yml` и два jobs `nightly.yml`. Live-job на согласованном ZakAPI завершился с `status=0`, `1 passed, 2 deselected in 18.05s`. Проверка HTTP 502 подтвердила `stop_reason=model_error`, `partial=true` и ровно один запрос. [Acceptance](https://github.com/drakezakuru/harness/actions/runs/48341618604) · [Nightly](https://github.com/drakezakuru/harness/actions/runs/48341617930) · [Live-job](https://github.com/drakezakuru/harness/actions/runs/48341617930/job/148437324395) · [HTTP 502](https://github.com/drakezakuru/harness/actions/runs/48341617930/job/148437323404)
+- `release-desktop.yml` прошёл по push тега `v0.1.1` на `e0654c5`. Обе нативные сборки выполнили проверки установки и удаления `.deb`, затем прошли `sign` и создание черновика. [Release Desktop](https://github.com/drakezakuru/harness/actions/runs/48342943281)
+- 09.12.2026, 21:30 UTC. GitHub вернул `isDraft=true` и `tagName=v0.1.1`. Через `gh release download` скачаны 18 вложений, их размеры совпали с метаданными GitHub. `sha256sum --check --strict SHA256SUMS` дал `14/14 OK`. Имена в манифесте совпали с 14 вложениями, которые он покрывает. `cosign verify-blob` v2.6.1 дал `Verified OK` с identity `https://github.com/drakezakuru/harness/.github/workflows/release-desktop.yml@refs/tags/v0.1.1` и issuer `https://token.actions.githubusercontent.com`. Все четыре `.deb` имеют версию `0.1.1` и ожидаемую архитектуру `amd64` или `arm64`. В обоих Tauri `.deb` AppStream указывает `0.1.1`. ELF обоих AppImage подтвердил x86-64 и AArch64, оба run-скрипта прошли `bash -n`. Вложения `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` побайтово совпали с файлами из тега. Локальный журнал проверки `~/.cache/sqwidix-v011-draft.5pRQfF/verification.log`. [Draft Release v0.1.1](https://github.com/drakezakuru/harness/releases/tag/untagged-6ac76201e477552fbdcc)
+
 ## Ревью
 
 | Область | Что проверено |
@@ -44,4 +51,4 @@
 | Протокол и безопасность | Действия разбираются только из финального текста. Дубликаты ключей, лишние поля и недопустимые JSON-константы отклоняются. Префикс размышлений отбрасывается с сохранением буквального текста в параметрах. Плоский `finish` совместим. Режим без оператора сохраняет разрешения и заканчивает работу с отдельной причиной для согласования, секрета и ответа владельца. |
 | Desktop | Нативные проверки проходят с настоящим sidecar. Общий интерфейс проверен на RU/EN, Tab, видимый фокус, доступные имена и размеры целей. События fallback, остановки, чекпоинта и дочерних агентов используют существующий Desktop IPC. |
 | Совместимость | CLI установился поверх v0.1.0 и возобновил сохранённую сессию. Electron и Tauri выполняют существующие сценарии открытия старых профилей и каталогов сессий. |
-| Релиз | Python package и CLI, Electron, Tauri, Rust package и lockfile, AppStream сверены с версией 0.1.1. В руководстве есть команды проверки подписанного манифеста, диагностики и продолжения с checkpoint. Проверка черновика ведётся после сборки тега. |
+| Релиз | Python package и CLI, Electron, Tauri, Rust package и lockfile, AppStream сверены с версией 0.1.1. В руководстве есть команды проверки подписанного манифеста, диагностики и продолжения с checkpoint. Тег, подпись и скачанные вложения черновика проверены. |
