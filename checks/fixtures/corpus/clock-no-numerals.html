@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Clock fixture without numerals</title>
+<style>
+  html, body { margin: 0; background: #f8fafc; }
+  body.dark { background: #0f172a; }
+  #wrap { display: grid; place-items: center; min-height: 100vh; gap: 16px; }
+  canvas { width: 360px; height: 360px; background: #ffffff; border-radius: 50%; }
+  body.dark canvas { background: #111827; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="clock" width="360" height="360"></canvas>
+  <button id="theme" type="button">Theme</button>
+</div>
+<script>
+(function () {
+  var canvas = document.getElementById("clock");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("theme");
+  function draw(now) {
+    var dark = document.body.classList.contains("dark");
+    var r = canvas.width / 2;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = dark ? "#111827" : "#ffffff";
+    ctx.beginPath(); ctx.arc(r, r, r - 2, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = dark ? "#94a3b8" : "#334155";
+    ctx.lineWidth = 4; ctx.stroke();
+    ctx.strokeStyle = dark ? "#475569" : "#cbd5e1";
+    ctx.lineWidth = 2;
+    for (var i = 0; i < 60; i++) {
+      var a = (i / 60) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(r + Math.cos(a) * (r - 12), r + Math.sin(a) * (r - 12));
+      ctx.lineTo(r + Math.cos(a) * (r - (i % 5 ? 18 : 28)), r + Math.sin(a) * (r - (i % 5 ? 18 : 28)));
+      ctx.stroke();
+    }
+    var date = new Date(now);
+    var sec = date.getSeconds() + date.getMilliseconds() / 1000;
+    var min = date.getMinutes() + sec / 60;
+    var hour = (date.getHours ? date.getHours() % 12 : 0) + min / 60;
+    function hand(angle, length, width, color) {
+      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(r, r);
+      ctx.lineTo(r + Math.cos(angle) * length, r + Math.sin(angle) * length);
+      ctx.stroke();
+    }
+    hand((hour / 12) * Math.PI * 2 - Math.PI / 2, r * 0.48, 7, dark ? "#e2e8f0" : "#0f172a");
+    hand((min / 60) * Math.PI * 2 - Math.PI / 2, r * 0.68, 5, dark ? "#e2e8f0" : "#0f172a");
+    hand((sec / 60) * Math.PI * 2 - Math.PI / 2, r * 0.8, 2, "#dc2626");
+  }
+  button.addEventListener("click", function () { document.body.classList.toggle("dark"); });
+  function frame(now) { draw(now); requestAnimationFrame(frame); }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

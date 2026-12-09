@@ -37,4 +37,5 @@ pythonpath = ["src", "../backend", ".."]
 markers = [
     "live_eval: live LLM benchmark (excluded by default offline runs)",
     "server_deps: tests requiring optional backend dependencies (FastAPI, Pydantic, or SQLAlchemy)",
+    "browser_artifacts: tests that launch Chromium through the optional browser extra",
 ]

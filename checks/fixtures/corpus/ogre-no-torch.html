@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ogre fixture without torch animation</title>
+<style>
+  html, body { margin: 0; background: #111827; }
+  #scene { display: block; width: 100%; height: 100%; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<svg id="scene" viewBox="0 0 960 720" width="960" height="720" role="img" aria-label="Ogre guarding a bridge">
+  <rect width="960" height="720" fill="#0b1120"/>
+  <path d="M0 520 Q240 430 480 520 T960 520 L960 720 L0 720Z" fill="#1f2937"/>
+  <g id="ogre" transform="translate(480 420)">
+    <circle cx="0" cy="0" r="42" fill="#65a30d"/>
+    <circle cx="-14" cy="-2" r="5" fill="#f8fafc"/><circle cx="14" cy="-2" r="5" fill="#f8fafc"/>
+    <path d="M-16 22 Q0 34 16 22" fill="none" stroke="#1a2e05" stroke-width="5"/>
+  </g>
+  <g id="flame" transform="translate(554 438)">
+    <circle r="42" fill="#f59e0b" opacity=".35"/>
+    <path d="M0 -32 Q18 -8 0 20 Q-18 -8 0 -32Z" fill="#fbbf24"/>
+  </g>
+</svg>
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {
+  var active = false;
+  var ogre = document.getElementById("ogre");
+  var button = document.getElementById("patrol");
+  function frame(t) {
+    var x = active ? 480 + Math.sin(t / 300) * 90 : 480;
+    ogre.setAttribute("transform", "translate(" + x + " 420)");
+    requestAnimationFrame(frame);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

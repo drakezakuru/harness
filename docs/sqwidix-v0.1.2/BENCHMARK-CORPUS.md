@@ -8,6 +8,24 @@
 4. Если внешняя причина подтверждена и согласованный бюджет позволяет, повторить исходный вариант один раз после восстановления провайдера. Если найден дефект Sqwidix, исправить и перезапустить затронутый сценарий на новом SHA. Каждый диагностический вариант и каждый повтор получают отдельную запись. Для релизного зачёта нужны успешные исходные варианты на финальном коде.
 5. Исторические результаты Hermes использовать с их фактическим маршрутом и причиной остановки. Отразить статус Gemini по решению о сравнительном охвате. [Условия v0.1.1](../sqwidix-v0.1.1/BENCHMARK-RESULTS.md)
 
+## Проверка артефакта и отчёт
+
+Канонические тексты, маршрут, профили и лимиты закреплены в [`checks/corpus/can-corpus.json`](../../checks/corpus/can-corpus.json). Проверка одного файла:
+
+```bash
+python3 -I -B checks/corpus.py artifact --scenario CAN-01 --path CASE/work/pelican.svg --json
+python3 -I -B checks/corpus.py artifact --scenario CAN-02 --path CASE/work/ogre.html --json
+python3 -I -B checks/corpus.py artifact --scenario CAN-03 --path CASE/work/analog_clock.html --json
+```
+
+Сборка записи из каталога прогона (CLI, stop reason, проверка файла и расход — отдельными полями):
+
+```bash
+python3 -I -B checks/corpus.py report --case CASE --scenario CAN-01 --json
+```
+
+Рядом с `events.jsonl` кладётся `run.json` с SHA, версией, сценарием, профилем, вариантом, флагами, лимитами и `prompt_sha256`. Ключи и токены в отчёт не попадают. Положительные и дефектные фикстуры прогоняются командой `python3 -I -B checks/corpus.py selftest --browser`; браузерная часть требует optional extra `playwright`.
+
 ## CAN
 
 Все сценарии требуют CLI-код 0 и штатный `finish`. Проверка артефакта выполняется независимо от исхода CLI.

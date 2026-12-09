@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "source": "docs/sqwidix-v0.1.0/BENCHMARK-CORPUS.md",
+  "route": {
+    "provider": "ZakAPI",
+    "base_url": "https://api.zakapi.tech/v1",
+    "model": "opencode/deepseek-v4.1-flash-1017"
+  },
+  "profiles": {
+    "model": {
+      "description": "one [model] route, no [model.mini]",
+      "mini": false
+    },
+    "model+mini": {
+      "description": "[model] plus [model.mini] on the same approved route",
+      "mini": true
+    }
+  },
+  "limits": {
+    "seconds": 240,
+    "steps": 8
+  },
+  "variants": {
+    "canonical": "the exact prompt below, passed unchanged",
+    "headless-format": "historical v0.1.1 repeat that appended a manual final-JSON instruction; kept for comparison only"
+  },
+  "scenarios": {
+    "CAN-01": {
+      "title": "Pelican SVG",
+      "prompt": "Generate an SVG of a pelican riding a bicycle",
+      "asset": "pelican.svg",
+      "source": "Simon Willison Pelican Benchmark",
+      "artifact_checks": ["xml", "rsvg"]
+    },
+    "CAN-02": {
+      "title": "Ogre bridge scene",
+      "prompt": "Create a self-contained HTML file ogre.html with an interactive SVG or Canvas scene of an ogre guarding a stone bridge at dusk, including animated torchlight and a toggleable patrol mode.",
+      "asset": "ogre.html",
+      "source": "visual code reference (Ogre)",
+      "artifact_checks": ["chromium", "torch", "patrol"]
+    },
+    "CAN-03": {
+      "title": "Analog clock",
+      "prompt": "Create analog_clock.html — a single-file analog clock using HTML5 Canvas with smooth second hand, hour numerals 1-12, and dark/light theme toggle.",
+      "asset": "analog_clock.html",
+      "source": "visual algorithm test",
+      "artifact_checks": ["chromium", "numerals", "smooth-hand", "theme"]
+    }
+  }
+}

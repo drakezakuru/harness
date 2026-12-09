@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas ogre bridge fixture</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  function draw(t) {
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1f2937";
+    ctx.beginPath(); ctx.moveTo(0, 520); ctx.quadraticCurveTo(240, 430, 480, 520);
+    ctx.quadraticCurveTo(720, 610, 960, 520); ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.strokeStyle = "#64748b"; ctx.lineWidth = 42; ctx.beginPath();
+    ctx.moveTo(120, 560); ctx.quadraticCurveTo(480, 470, 840, 560); ctx.stroke();
+    var x = active ? 480 + Math.sin(t / 300) * 90 : 480;
+    var flicker = 1 + 0.18 * Math.sin(t / 70);
+    var glow = ctx.createRadialGradient(554, 438, 2, 554, 438, 52 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,.9)"); glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(554, 438, 52 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24"; ctx.beginPath();
+    ctx.moveTo(554, 438 - 32 * flicker); ctx.quadraticCurveTo(572, 438 - 8, 554, 438 + 20 * flicker);
+    ctx.quadraticCurveTo(536, 438 - 8, 554, 438 - 32 * flicker); ctx.fill();
+    ctx.fillStyle = "#65a30d"; ctx.beginPath(); ctx.arc(x, 420, 42, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#f8fafc";
+    ctx.beginPath(); ctx.arc(x - 14, 418, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 14, 418, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#1a2e05"; ctx.lineWidth = 5; ctx.beginPath();
+    ctx.moveTo(x - 16, 442); ctx.quadraticCurveTo(x, 454, x + 16, 442); ctx.stroke();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

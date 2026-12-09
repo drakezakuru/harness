@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300" role="img" aria-labelledby="title desc">
+  <title id="title">Pelican riding a bicycle</title>
+  <desc id="desc">A small fixture pelican on a bicycle.</desc>
+  <rect width="400" height="300" fill="#e8f4ff"/>
+  <circle cx="130" cy="215" r="38" fill="none" stroke="#334155" stroke-width="7"/>
+  <circle cx="270" cy="215" r="38" fill="none" stroke="#334155" stroke-width="7"/>
+  <path d="M130 215 L190 165 L250 165 L270 215" fill="none" stroke="#334155" stroke-width="7"/>
+  <path d="M150 120 Q190 80 245 120 Q225 155 175 155 Q155 145 150 120Z" fill="#f8fafc" stroke="#334155" stroke-width="5"/>
+  <path d="M175 150 L205 172 L235 150" fill="none" stroke="#f59e0b" stroke-width="8"/>
+  <circle cx="185" cy="118" r="5" fill="#0f172a"/>
+  <path d="M240 120 L275 138 L248 142Z" fill="#f59e0b"/>
+  <path d="M150 180 L130 150" stroke="#f59e0b" stroke-width="6"/>
+</svg>
