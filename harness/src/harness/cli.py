@@ -378,7 +378,8 @@ def _cmd_run(env: _Env) -> int:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
     deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto,
                                non_interactive=non_interactive)
-    wait_window_s = cfg.model_wait_window_s if args.wait_window is None else max(0.0, args.wait_window)
+    wait_window = getattr(args, "wait_window", None)
+    wait_window_s = cfg.model_wait_window_s if wait_window is None else max(0.0, wait_window)
     if wait_window_s is None:
         wait_window_s = 15.0
     wait_seq = 0

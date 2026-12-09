@@ -18,7 +18,7 @@ class Terminal(io.StringIO):
         return True
 
 
-def _run(tmp_path, model, args, *, input_fn=None):
+def _run(tmp_path, model, args, *, command=("run",), input_fn=None):
     cfg = tmp_path / "config with spaces.toml"
     cfg.write_text(f'[workspace]\nroot = "{tmp_path / "work"}"\n[session]\ndir = "{tmp_path / "sessions"}"\n')
     out, err = io.StringIO(), io.StringIO()
@@ -26,7 +26,7 @@ def _run(tmp_path, model, args, *, input_fn=None):
     def unexpected(_prompt):
         pytest.fail("unattended run tried to prompt an operator")
 
-    code = main(["run", "--offline", "--json", "--config", str(cfg), *args],
+    code = main([*command, "--offline", "--json", "--config", str(cfg), *args],
                 deps=Deps(model, FakeBridge()), stdin=Terminal(), stdout=out, stderr=err,
                 input_fn=input_fn or unexpected)
     events = [json.loads(line) for line in out.getvalue().splitlines()]
@@ -58,7 +58,8 @@ def test_unattended_stops_on_approval_and_leaves_resumable_checkpoint(tmp_path, 
     assert not json.loads((session / "checkpoint.json").read_text())["finished"]
 
 
-def test_resume_answers_saved_question_without_repeating_completed_write(tmp_path):
+@pytest.mark.parametrize("command", [("run",), ("sessions", "resume")])
+def test_resume_answers_saved_question_without_repeating_completed_write(tmp_path, command):
     first = FakeModel([act("write", path="once.txt", content="first"),
                        act("ask_user", text="Какой профиль выбрать?", options=[
                            {"id": "a", "label": "Первый"}, {"id": "b", "label": "Второй"}], default="a")])
@@ -72,7 +73,8 @@ def test_resume_answers_saved_question_without_repeating_completed_write(tmp_pat
         return "b"
 
     second = FakeModel(['{"action":"finish","summary":"continued"}'])
-    code, final, resumed = _run(tmp_path, second, ["--resume", session.name, "--mode", "ultra"], input_fn=answer)
+    args = ["--resume", session.name, "--mode", "ultra"] if command == ("run",) else [session.name]
+    code, final, resumed = _run(tmp_path, second, args, command=command, input_fn=answer)
     assert code == 0 and final["stop_reason"] == "finish"
     assert resumed == session and len(prompts) == 1
     assert any("Владелец ответил на вопрос Какой профиль выбрать?: b" in msg["content"] for msg in second.calls[0])
