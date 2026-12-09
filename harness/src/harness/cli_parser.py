@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 
-from . import plan_ingest
+from . import __version__, plan_ingest
 from .check_catalog import CHECK_PRESETS
 from .config import ModelConfig
 from .intake import INTAKE_MODES
@@ -57,6 +57,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="sqwidix",
         description="Агентское ядро: интерактивный терминал — sqwidix chat, headless CLI — sqwidix run.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
     _add_review_parser(sub)
     _add_cycle_parsers(sub)

@@ -3,7 +3,7 @@
 import sys
 import warnings
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 # The public shim imports this package as its implementation. Only a cold
 # import through the legacy namespace should produce a deprecation warning.
