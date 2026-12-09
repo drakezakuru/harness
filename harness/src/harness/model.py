@@ -175,6 +175,8 @@ class ModelReply:
     usage_known: bool = True
     model_cost_usd: float | None = None
     used_fallback: bool = False
+    # Provider finish reason ("stop", "length", ...) for protocol diagnostics.
+    finish_reason: str | None = None
 
 
 class Model(Protocol):
@@ -247,8 +249,11 @@ class HttpModel:
 
     def _complete(self, messages: list[dict[str, str]], timeout: float, *, budget_limited: bool,
                   probe: bool = False) -> ModelReply:
-        req = self._request("/chat/completions",
-                            {"model": self._cfg.model, "messages": messages, "max_tokens": 64 if probe else 8192})
+        req = self._request("/chat/completions", {
+            "model": self._cfg.model,
+            "messages": messages,
+            "max_tokens": 64 if probe else self._cfg.max_output_tokens,
+        })
         try:
             with self._open(req, timeout) as resp:
                 data = json.load(resp)
@@ -265,15 +270,20 @@ class HttpModel:
             tin, tout = usage.get("prompt_tokens"), usage.get("completion_tokens")
             known_in = type(tin) is int and tin >= 0
             known_out = type(tout) is int and tout >= 0
-            msg = data["choices"][0]["message"]
+            choice = data["choices"][0]
+            msg = choice["message"]
             if not isinstance(msg, dict):
                 raise TypeError("invalid message")
             content = msg.get("content") or ""
             if not isinstance(content, str):
                 raise TypeError("invalid final content")
+            finish_reason = choice.get("finish_reason")
+            if not isinstance(finish_reason, str):
+                finish_reason = None
             return ModelReply(
                 content,
                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,
+                finish_reason=finish_reason,
             )
         except urllib.error.HTTPError as exc:
             raise _provider_failure(exc, self._cfg.model) from None

@@ -143,3 +143,28 @@ def test_fallback_obeys_approval_quota_and_strict_budget(monkeypatch, failure, u
             model.complete([])
         assert events == []
     assert calls == expected
+
+
+def test_model_request_uses_configured_output_cap(monkeypatch):
+    calls = []
+
+    def request(req, timeout):
+        calls.append(json.loads(req.data))
+        return io.BytesIO(json.dumps({
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    reply = HttpModel(ModelConfig(model="picked", max_output_tokens=12345)).complete([])
+    assert calls[0]["max_tokens"] == 12345
+    assert reply.finish_reason == "stop"
+
+
+def test_max_output_tokens_is_validated():
+    from sqwidix.config import ConfigError, parse
+
+    assert parse({"model": {"max_output_tokens": 16384}}).model.max_output_tokens == 16384
+    for bad in (0, -1, True, 1.5, "32768"):
+        with pytest.raises(ConfigError):
+            parse({"model": {"max_output_tokens": bad}})

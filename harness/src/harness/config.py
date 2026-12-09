@@ -30,6 +30,9 @@ class ModelConfig:
     input_usd_per_mtok: float = 0.0
     output_usd_per_mtok: float = 0.0
     timeout: float = 120.0
+    # Provider output cap per call. The approved deepseek route accepts 32768;
+    # lower it for models with a smaller output window.
+    max_output_tokens: int = 16_384
 
 
 MODEL_KEY = "SQWIDIX_API_KEY"
@@ -204,6 +207,9 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
                 raise ConfigError(f"[{section}].{name}: некорректное число")
             if name == "timeout" or value:
                 fields[name] = _number(section, name, value, integer=False, allow_off=False)
+    if "max_output_tokens" in fields:
+        fields["max_output_tokens"] = _number(section, "max_output_tokens", fields["max_output_tokens"],
+                                              integer=True, allow_off=False)
     return ModelConfig(**fields)
 
 
@@ -214,6 +220,8 @@ def parse(data: dict[str, Any]) -> Config:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
 
     m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini", "wait_window_s"})
+    if "max_output_tokens" in m:
+        _number("model", "max_output_tokens", m["max_output_tokens"], integer=True, allow_off=False)
     model = ModelConfig(**{key: value for key, value in m.items() if key in MODEL_FIELDS})
     model_wait_window_s = None
     if "wait_window_s" in m:

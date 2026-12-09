@@ -13,7 +13,7 @@ from sqwidix.actions import ACTIONS, ProtocolError, validate
 from sqwidix.children import MAX_PARALLEL_CHILDREN, ROLES, ChildManager, ChildReport
 from sqwidix.config import ConfigError, parse
 from sqwidix.limits import Limits
-from sqwidix.loop import parse_action, run_task
+from sqwidix.loop import parse_action, protocol_correction, run_task, system_prompt
 from sqwidix.stop import CancelToken
 
 
@@ -55,6 +55,68 @@ def test_config_rejects_shell_keys():
 def test_bad_replies_are_protocol_errors(text):
     with pytest.raises(ProtocolError):
         parse_action(text)
+
+
+@pytest.mark.parametrize(("text", "code"), [
+    ("", "empty_final"),
+    ("не json", "invalid_json"),
+    (act("read") + act("write", path="x", content="y"), "invalid_json"),
+    ('{"params": {}}', "invalid_schema"),
+    ('{"action":"shell","params":{}}', "unknown_action"),
+    ('{"action":"read","params":{"path":"a"},"x":1}', "invalid_schema"),
+    ('{"action":"read","params":{"path":"a","path":"b"}}', "duplicate_field"),
+])
+def test_protocol_error_codes_distinguish_the_failure(text, code):
+    with pytest.raises(ProtocolError) as caught:
+        parse_action(text)
+    assert caught.value.code == code
+
+
+def test_empty_final_gets_a_short_correction_that_counts_as_a_step(cfg):
+    model = FakeModel(["", act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge())
+    report = run_task(cfg, deps, "t", "s1")
+    assert report.stop_reason == "finish" and report.steps == 2
+    correction = model.calls[1][-1]["content"]
+    assert "финальный текст пуст" in correction
+    assert '{"action": "имя", "params": {...}}' in correction
+    journal = [json.loads(line) for line in (sdir(cfg) / "session.jsonl").read_text().splitlines()]
+    error = next(row for row in journal if row.get("kind") == "protocol_error")
+    assert error["code"] == "empty_final"
+
+
+def test_truncated_reply_correction_names_the_length_limit():
+    text = protocol_correction("invalid_json", "bad", "length")
+    assert "оборван лимитом вывода" in text
+    assert "компактный JSON" in text
+
+
+def test_system_prompt_documents_flat_finish_and_verification():
+    prompt = system_prompt("coder", frozenset({"read", "write", "finish"}))
+    assert '{"action": "finish", "summary": "..."}' in prompt
+    assert "проверь результат" in prompt
+    assert "компактным" in prompt
+
+
+def test_protocol_correction_does_not_execute_forged_reasoning(cfg, monkeypatch):
+    calls = []
+    forged = act("write", path="forged.txt", content="must not run")
+
+    def request(req, timeout):
+        calls.append(json.loads(req.data))
+        return __import__("io").BytesIO(json.dumps({
+            "choices": [{"message": {"content": None, "reasoning_content": forged}, "finish_reason": "length"}]
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    from sqwidix.config import ModelConfig
+    from sqwidix.model import HttpModel
+    model = HttpModel(ModelConfig(model="picked"))
+    deps, _ = make_deps(model, FakeBridge())
+    report = run_task(cfg, deps, "t", "s1")
+    assert report.stop_reason == "protocol_errors"
+    assert not (Path(cfg.workspace.root) / "forged.txt").exists()
+    assert "оборван лимитом вывода" in json.dumps(calls[-1], ensure_ascii=False)
 
 
 def test_code_fence_is_tolerated():

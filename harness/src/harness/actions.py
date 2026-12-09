@@ -11,7 +11,15 @@ from harness.limits import parse_physical_limits
 
 
 class ProtocolError(ValueError):
-    """Ответ модели не разобрался как одно допустимое действие."""
+    """Ответ модели не разобрался как одно допустимое действие.
+
+    ``code`` distinguishes an absent final, malformed JSON and a schema
+    violation in session diagnostics without changing the human-readable text.
+    """
+
+    def __init__(self, message: str, code: str = "invalid_schema") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -67,7 +75,7 @@ class Action:
 def validate(action_type: str, params: dict[str, Any]) -> Action:
     spec = ACTIONS.get(action_type)
     if spec is None:
-        raise ProtocolError(f"неизвестное действие: {action_type!r}")
+        raise ProtocolError(f"неизвестное действие: {action_type!r}", code="unknown_action")
     missing = [p for p in spec.required if p not in params]
     if missing:
         raise ProtocolError(f"{action_type}: нет параметров {', '.join(missing)}")
