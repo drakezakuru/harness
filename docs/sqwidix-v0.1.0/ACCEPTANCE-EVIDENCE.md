@@ -1,6 +1,6 @@
 # Sqwidix v0.1.0 — проверяемые критерии приёмки
 
-**Статус: в работе.** Базовый коммит из плана — `7b267d1`. Ветка — `v0.1.0-work`.
+**Статус на 9 декабря 2026: канонический корпус пройден, проверка черновика ожидается.** Базовый коммит из плана — `7b267d1`. Ветка — `v0.1.0-work`.
 
 | Фаза | Критерии приёмки | Статус | Доказательство |
 |---|---|---|---|
@@ -8,7 +8,7 @@
 | `V10-P1` | `BoundedSemaphore` в `ChildManager._run_batch` + тест потолка/отмены; `model_orchestrator.py` очищен от неиспользуемого движка без поломки `loop.py`; фиксы `harness_runtime.py`, `harness_control.py`, `harness_autopilot_status.py` | Реализовано, точечные проверки прошли | 6 тестов сложности, конкурентности, отмены и барьера записи; 2 теста снимка автопилота. Четыре локальных guards прошли. |
 | `V10-P2` | `code_action.py` pre-probe `unshare --net -- true` + честный `network_disabled=False` (`REPO-04` `7/7`); `live_provider.py` + `test_roles_eval_benchmark.py` (`REPO-06` PASS); архивирован `checks/real_scenario.py`; удалены `controller/autopilot.py` и устаревшие `.patch`/Kokoleka-артефакты в `deploy/` | Реализовано и подтверждено | На `amazon-kokoleka` `REPO-04` прошёл 7/7 проверок. `REPO-06` с `MiniMax-M4` прошёл за 27,78 с. |
 | `V10-P3` | `ModelConnectionForm.tsx` (пресеты, спойлер, `fallbackModelKeyId`, проверка `Model ID` в `model.test`), `StatusCard.tsx` (`.cy-*` CSS `44px`, RU-локализация, ARIA), `e2e-tauri` (`401/503/429`) + `provider.fallback` + `child.started`/`finished` в обоих E2E; разбиение `cli.py` и `chat_repl.py`, убран `zaebal_*` в `hooks.py`, обновлены `surfaces.py` и `skills_marketplace.py` | Реализовано и подтверждено | `amazon-kokoleka` подтвердил 27 Rust-тестов, 3 Electron E2E и реальный Tauri E2E. Оба клиента подтвердили смену маршрута и жизненный цикл субагента. Tauri вне Linux возвращает `unlock_unavailable`, Linux использует нативный диалог. |
-| `V10-P4` | Бенчмарки (`CAN-01..03`, `REPO-02..06`, `Hermes`, `Gemini`) → `BENCHMARK-RESULTS.md`; версия `0.1.0`; матрица на `amazon-kokoleka`; четыре guard; три зелёных workflow; проверенный Draft Release | Live-приёмка открыта | Версия `0.1.0` в шести файлах. Четыре локальных guard, `REPO-02..06` и `[model] + [model.mini]` прошли. Каноническая матрица и зелёный nightly ожидаются. [Результаты бенчмарков](BENCHMARK-RESULTS.md) |
+| `V10-P4` | Бенчмарки (`CAN-01..03`, `REPO-02..06`, `Hermes`, `Gemini`) → `BENCHMARK-RESULTS.md`; версия `0.1.0`; матрица на `amazon-kokoleka`; четыре guard; три зелёных workflow; проверенный Draft Release | Подготовка Draft Release | Версия `0.1.0` в шести файлах. Четыре локальных guard, `REPO-02..06` и `[model] + [model.mini]` прошли. Все три канонических сценария и live-job nightly прошли на `3bc8c10`. Проверка черновика ожидается. [Результаты бенчмарков](BENCHMARK-RESULTS.md) |
 
 ## Матрица на `amazon-kokoleka`
 
@@ -38,4 +38,10 @@
 
 В `release-desktop.yml` пакеты ветки на `2b2cdfc` прошли сборку и проверку на x64 и arm64. `sha256sum --check` вернул 14/14 `OK`, `cosign verify-blob` вернул `Verified OK` для `refs/heads/v0.1.0-work`. [Журнал подписи](https://github.com/drakezakuru/harness/actions/runs/48062544107/job/147470558192)
 
-Тег и Draft Release `v0.1.0` ожидают успешной live-приёмки.
+На `c6ddb157f0c69c5c0231101d9cd038afeddeda71` прошли все пять задач acceptance и обе задачи nightly. Live-job на ZakAPI `opencode/deepseek-v4.1-flash-1017` выполнил тест за 27,70 с, `1 passed, 2 deselected`, статус 0. [Acceptance](https://github.com/drakezakuru/harness/actions/runs/48114977909) · [Live-job](https://github.com/drakezakuru/harness/actions/runs/48114977940/job/147649824664)
+
+9 декабря 2026 на том же исходном SHA прошли проверка Markdown, secret scan (4410 файлов, 0 новых находок), проверка инвентаря имён и четыре его теста, проверка сгенерированных путей. На стенде preflight ZakAPI вернул HTTP 200 с финальным текстом. [Отдельные результаты CLI и артефактов](BENCHMARK-RESULTS.md)
+
+Исправление контекста повторных ответов и формата протокола в `3bc8c104a26ef4799a36f2b2c0c68546a066eb7a`: 38 точечных тестов прошли на `amazon-kokoleka`. Четыре локальные проверки прошли. Все пять задач acceptance и обе задачи nightly прошли. Live-job выполнил `1 passed, 2 deselected in 16.99s` на ZakAPI с `status=0` в 14:20 UTC. [Acceptance](https://github.com/drakezakuru/harness/actions/runs/48322432203) · [Live-job](https://github.com/drakezakuru/harness/actions/runs/48322432111/job/148368329811)
+
+Канонические сценарии на `3bc8c10` прошли с кодом 0, причиной `finish` и проверенными артефактами. Закрепляем доказательства в релизном снимке. Для Draft Release `v0.1.0` предстоит проверить тег и SHA, состав пакетов, манифест и подпись. [Подробности живой приёмки](BENCHMARK-RESULTS.md)
