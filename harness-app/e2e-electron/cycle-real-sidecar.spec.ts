@@ -590,7 +590,7 @@ test("Electron and the real sidecar: provider errors, confirmed quota and cancel
     await expect(native429.page.getByTestId("model-wait-banner")).toContainText("Temporary rate limit");
     const cancel = status(native429.page).getByRole("button", { name: "Cancel model wait", exact: true });
     await cancel.click();
-    await expect(native429.page.getByTestId("checkpoint-status")).toContainText("checkpoint");
+    await expect(native429.page.getByTestId("checkpoint-status")).toContainText("Checkpoint available.");
     expect(mock429.chatCalls()).toBe(1);
     const stopped = await observed(native429, "stopped", () => true);
     expect(stopped.partial).toBe(true);

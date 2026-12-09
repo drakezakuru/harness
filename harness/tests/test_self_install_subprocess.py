@@ -17,7 +17,7 @@ from test_self_install import _env
 class ModelEndpoint(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.path in {"/", "/v1/models"}
-        self.respond({"data": []})
+        self.respond({"data": [{"id": "local"}]})
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -76,7 +76,9 @@ def test_both_modes_through_subprocess(tmp_path):
             config = str(tmp_path / "local.toml")
             endpoints = ["--model-url", url + "/v1", "--jev-url", url]
             assert json.loads(cli("init", "--offline", "--config", config, "--json", *endpoints))["status"] == "created"
-            assert json.loads(cli("doctor", "--offline", "--config", config, "--json"))["ok"]
+            doctor = json.loads(cli("doctor", "--offline", "--config", config, "--json"))
+            assert doctor["ok"]
+            assert doctor["checks"]["model.id"]["status"] == "ok"
             assert "smoke completed" in cli("run", "--offline", "--mode", "ultra", "--config", config, "local smoke test")
 
             common = ["--host", target.host, "--user", target.user, "--workspace", str(remote),

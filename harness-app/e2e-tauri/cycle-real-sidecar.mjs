@@ -286,7 +286,7 @@ async function verifyProviderParity(web, native, model) {
   await web.click(status, "Cancel model wait");
   assert.equal((await observed(web, "stopped", retrying)).partial, true);
   assert.equal(model.failures.calls, 1);
-  await web.content('[data-testid="checkpoint-status"]', "checkpoint");
+  await web.content('[data-testid="checkpoint-status"]', "Checkpoint available.");
   Object.assign(model.failures, { code: "insufficient_quota", retryAfter: undefined });
 
   await reliabilitySettings(web, native, "0", model);
