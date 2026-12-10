@@ -65,6 +65,17 @@
 | Совместимость | `scripts/check-upgrade-rollback.py` на стенде: v0.1.2 → v0.1.3 (профиль и ключ `0600` сохранены, checkpoint 0.1.2 возобновлён 0.1.3, артефакт не изменён) и откат на копии данных (0.1.2 открывает профиль и возобновляет checkpoint 0.1.3); `test_resume.py` — старый checkpoint; wheel и оба имени CLI — `scripts/test-installed-wheel.sh`; Linux x64/arm64 — вложения черновика. |
 | Матрица и CI | `scripts/run-bench-matrix.sh` на финальном SHA — `matrix/state`; `acceptance.yml` (включая `browser_artifacts` без пропуска), `nightly.yml` с реальным live-job, `release-desktop.yml` — ссылки на прогоны записаны в разделе ниже. |
 
+## CI на финальном SHA
+
+| Workflow | Прогон | SHA | Результат |
+|---|---|---|---|
+| `acceptance.yml` | [48586694666](https://github.com/drakezakuru/harness/actions/runs/48586694666) | `a0faa6d` | success, 5/5 job: `docs-and-guards`, `core-and-wheels`, `server-and-pg`, `desktop-renderer`, `desktop-native` |
+| `nightly.yml` | [48586694765](https://github.com/drakezakuru/harness/actions/runs/48586694765) | `a0faa6d` | success; job `live` — `1 passed, 2 deselected in 19.16s`, `utc=2026-12-10T15:58:38Z base_url=https://api.zakapi.tech/v1 model=opencode/deepseek-v4.1-flash-1017 status=0` (артефакт `sqwidix-live-evidence`); job `http-502` — `1 passed`, `http=502 stop_reason=model_error partial=true requests=1` |
+| `nightly.yml` (live) | [48586195765](https://github.com/drakezakuru/harness/actions/runs/48586195765) | `f8f5804` | success, live-job прошёл |
+| `acceptance.yml` | [48581418827](https://github.com/drakezakuru/harness/actions/runs/48581418827) | `65ef4b3` | success, 5/5 job |
+
+`desktop-native` на `a0faa6d` зелёный — это те же Electron- и Tauri-тесты, что падали на стенде по окружению (`DISPLAY`, `tauri-driver`), то есть падение было стендовым, не кодовым. `core-and-wheels` исполняет `browser_artifacts` без skip (`K8`).
+
 ## Запись доказательства
 
 Каждая запись содержит UTC, точный SHA, команду или workflow/job, ожидаемый и фактический исход, ссылку на лог или артефакт. Записи о CLI-остановках и производительности дублируются в [отчёте корпуса](BENCHMARK-RESULTS.md). Блокер идёт в [остаток](REMAINING.md) с условием закрытия. Финальный evidence-коммит — после тега, с `[skip ci]`; тег остаётся на проверенном SHA.
