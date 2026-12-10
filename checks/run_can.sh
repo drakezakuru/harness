@@ -72,9 +72,9 @@ printf '%s' "$prompt" > "$case_dir/prompt.txt"
 
 sha=${SQWIDIX_CAN_SHA:-$(git -C "$source_dir" rev-parse HEAD 2>/dev/null || echo uncommitted)}
 version=$(cd "$source_dir/harness" && PYTHONPATH=src "$python" -m sqwidix.cli --version 2>/dev/null | tail -1 || echo unknown)
-python3 - "$case_dir" "$sha" "$version" "$scenario" "$profile" "$seconds" "$steps" "$model_timeout" "$max_output" "$can_wait_window" "$prompt" <<'PY'
+python3 - "$case_dir" "$sha" "$version" "$scenario" "$profile" "$seconds" "$steps" "$model_timeout" "$max_output" "$can_wait_window" "$can_stream" "$prompt" <<'PY'
 import hashlib, json, sys
-case, sha, version, scenario, profile, seconds, steps, model_timeout, max_output, can_wait_window, prompt = sys.argv[1:12]
+case, sha, version, scenario, profile, seconds, steps, model_timeout, max_output, can_wait_window, can_stream, prompt = sys.argv[1:13]
 def _limit(raw):
     return int(raw) if str(raw).isdigit() else raw
 json.dump({
