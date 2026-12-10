@@ -1,0 +1,8 @@
+{"kind": "start", "task": "Generate an SVG of a pelican riding a bicycle"}
+{"kind": "agent_started", "agent": "root", "parent": null, "role": "lead", "depth": 0, "goal": "Generate an SVG of a pelican riding a bicycle", "attempt_id": "83a4354c1d76442093dd7c6be821e89e"}
+{"agent": "root", "step": 1, "kind": "protocol_error", "error": "empty_final_content: поле финального ответа модели пусто"}
+{"agent": "root", "step": 2, "kind": "protocol_error", "error": "финальный ответ должен содержать один JSON-объект"}
+{"agent": "root", "step": 3, "kind": "protocol_error", "error": "финальный ответ должен содержать один JSON-объект"}
+{"agent": "root", "step": 4, "kind": "protocol_error", "error": "финальный ответ должен содержать один JSON-объект"}
+{"agent": "root", "kind": "report", "summary": "истёк бюджет ожидания модели", "partial": true, "stop_reason": "seconds_exhausted", "steps": 4, "usd": 0.0, "session": "20261209-150733-48eeb9", "limitations": "расход прерванного запроса неизвестен", "aborted": false, "abort_effect": "none", "aborted_step": null, "report": "", "tokens_in": 7966, "tokens_out": 32768, "unknown_usage_calls": 1, "usage_known": false, "assumptions": []}
+{"kind": "breakage_report", "agent": "root", "source": "watchdog", "cause": "seconds_exhausted", "detail": "истёк бюджет ожидания модели", "action": "проверить журнал сессии, выявить причину и повторить операцию вручную", "step": 4, "session": "20261209-150733-48eeb9", "delivered": false}

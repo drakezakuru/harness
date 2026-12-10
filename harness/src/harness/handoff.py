@@ -55,14 +55,14 @@ def _lock(path: Path, *, blocking: bool = False) -> Iterator[None]:
             try:
                 msvcrt.locking(fd.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
             except PermissionError as exc:
-                raise HandoffBusy("сессия занята") from exc
+                raise HandoffBusy("сессия уже выполняется другим запуском") from exc
         else:
             import fcntl
 
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
             except BlockingIOError as exc:
-                raise HandoffBusy("сессия занята") from exc
+                raise HandoffBusy("сессия уже выполняется другим запуском") from exc
         yield
 
 

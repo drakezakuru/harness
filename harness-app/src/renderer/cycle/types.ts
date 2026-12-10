@@ -183,6 +183,7 @@ export interface CycleRunSnapshot {
   partial: boolean;
   aborted: boolean;
   effect?: "none" | "applied" | "unknown";
+  abortedStep?: number | null;
   stopReason?: string;
   step: number;
   lastSeq: number;

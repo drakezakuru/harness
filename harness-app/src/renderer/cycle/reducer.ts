@@ -164,6 +164,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       const reason = str(w.reason, "unknown");
       const normal = ["user", "global_stop", "deadline", "budget_exceeded", "seconds_exhausted", "shutdown", "stopped", "interrupt", "graceful", "user_interrupt", "verification_failed", "dispute_unresolved", "window_close", "disconnect"].includes(reason);
       end(reason === "crash" ? "crashed" : normal ? "stopped" : "error", reason, true);
+      if (typeof w.aborted_step === "number") r.abortedStep = w.aborted_step;
       r.isPausedWithCheckpoint = hasCheckpoint(w, r.isPausedWithCheckpoint); r.modelsUsed = strings(w.models_used); break;
     }
     case "finished": {

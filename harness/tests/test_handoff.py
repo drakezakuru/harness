@@ -466,7 +466,7 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
                 try:
                     assert in_call.wait(15)
                     busy = cli("handoff", "existing", "--finalize", "--json")
-                    assert busy.returncode == 1 and "сессия занята" in busy.stderr and not busy.stdout
+                    assert busy.returncode == 1 and "сессия уже выполняется другим запуском" in busy.stderr and not busy.stdout
                 finally:
                     proc.kill()
                     assert proc.wait(timeout=15) == -signal.SIGKILL

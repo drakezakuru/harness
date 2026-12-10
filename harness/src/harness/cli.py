@@ -575,6 +575,9 @@ def _cmd_run(env: _Env) -> int:
             report = run_task(cfg, deps, prompt, sid, role=chosen_role)
         else:
             report = run_task(cfg, deps, prompt, sid)
+    except HandoffBusy as exc:
+        detail = f"сессия {sid} уже выполняется другим запуском; дождитесь его завершения или отмены ({exc})"
+        return _project_error(env, "session_busy", detail, EXIT_PARTIAL)
     except SessionError as exc:
         env.err(f"ошибка сессии: {exc}")
         if json_mode:

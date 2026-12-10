@@ -197,6 +197,19 @@ export default function StatusCard() {
         </p>
       )}
 
+      {real && isTerminal && activeCycle.effect === "unknown" && (
+        <div className="cy-banner cy-warning" role="alert" data-testid="unknown-effect-banner">
+          {t(
+            `Outcome of the stopped action is unknown (reason: ${activeCycle.stopReason ?? "unknown"}${
+              typeof activeCycle.abortedStep === "number" ? `, step ${activeCycle.abortedStep}` : ""
+            }). Inspect the workspace, then decide whether to repeat that action before resuming.`,
+            `Исход остановленного действия неизвестен (причина: ${activeCycle.stopReason ?? "неизвестна"}${
+              typeof activeCycle.abortedStep === "number" ? `, шаг ${activeCycle.abortedStep}` : ""
+            }). Проверьте рабочую папку и подтвердите решение, прежде чем повторять это действие.`,
+          )}
+        </div>
+      )}
+
       {activeCycle.recoveredWarning && (
         <div className="cy-banner cy-recovery" role="status" data-testid="recovery-banner">
           {activeCycle.recoveredWarning}
