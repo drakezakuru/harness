@@ -689,6 +689,94 @@ def render_summary(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _health_config(config: str | Path) -> dict[str, Any]:
+    """Read the `[model]` route of a profile; raises ValueError for config/key problems."""
+    import tomllib
+
+    path = _resolve(config)
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"cannot read profile {path}: {exc}") from exc
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"invalid TOML in {path}: {exc}") from exc
+    model = data.get("model")
+    if not isinstance(model, dict):
+        raise ValueError(f"profile {path} has no [model] section")
+    base_url = str(model.get("base_url") or "").rstrip("/")
+    if not base_url:
+        raise ValueError(f"profile {path} has no [model].base_url")
+    key_file = str(model.get("key_file") or "")
+    if not key_file:
+        raise ValueError(f"profile {path} has no [model].key_file")
+    try:
+        key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ValueError(f"cannot read key file {key_file}: {exc}") from exc
+    if not key:
+        raise ValueError(f"key file {key_file} is empty")
+    return {"base_url": base_url, "model": str(model.get("model") or ""), "key_file": key_file, "key": key}
+
+
+def check_health(config: str | Path, timeout: float = 10.0) -> dict[str, Any]:
+    """GET {base_url}/models with the profile key; ok means the provider answered."""
+    import urllib.error
+    import urllib.request
+
+    route = _health_config(config)
+    url = route["base_url"] + "/models"
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {route['key']}"})
+    result: dict[str, Any] = {
+        "config": str(_resolve(config)), "base_url": route["base_url"], "model": route["model"],
+        "url": url, "ok": False, "model_listed": None, "http_status": None, "error": None,
+    }
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - profile URL
+            status = getattr(response, "status", None) or response.getcode()
+            body = response.read(4 * 1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        result.update(http_status=exc.code, error=f"HTTP {exc.code}")
+        return result
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        return result
+    result["http_status"] = status
+    if status != 200:
+        result["error"] = f"HTTP {status}"
+        return result
+    result["ok"] = True
+    try:
+        catalog = json.loads(body.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
+        result["model_listed"] = None
+        return result
+    ids: list[str] = []
+    if isinstance(catalog, dict) and isinstance(catalog.get("data"), list):
+        ids = [str(item.get("id")) for item in catalog["data"] if isinstance(item, dict)]
+    elif isinstance(catalog, list):
+        ids = [str(item.get("id")) for item in catalog if isinstance(item, dict)]
+    result["model_listed"] = route["model"] in ids if ids else False
+    result["model_count"] = len(ids)
+    return result
+
+
+def run_health(config: str | Path, as_json: bool) -> int:
+    try:
+        result = check_health(config)
+    except ValueError as exc:
+        print(f"health: {exc}", file=sys.stderr)
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc), "config": str(config)}, ensure_ascii=False, indent=2))
+        return 2
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        listed = "unknown" if result["model_listed"] is None else ("listed" if result["model_listed"] else "not-listed")
+        state = "ok" if result["ok"] else f"fail ({result['error']})"
+        print(f"health={state} http={result['http_status']} model={result['model']} {listed}")
+    return 0 if result["ok"] else 1
+
+
 def _selftest(browser: bool) -> int:
     rows: list[tuple[str, str, bool, dict[str, Any]]] = []
     for name, scenario, expected in (
@@ -741,6 +829,9 @@ def main(argv: list[str] | None = None) -> int:
     summary.add_argument("--root", required=True)
     summary.add_argument("--json", action="store_true")
     summary.add_argument("--json-out")
+    health = sub.add_parser("health", help="check that the profile provider answers")
+    health.add_argument("--config", required=True)
+    health.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
     if args.command == "manifest":
@@ -759,6 +850,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render_report(result))
         return 0
+    if args.command == "health":
+        return run_health(args.config, args.json)
     if args.command == "summary":
         summary = collect_summary(args.root)
         if args.json_out:

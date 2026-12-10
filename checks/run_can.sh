@@ -10,6 +10,9 @@
 #     SCENARIO      CAN-01 | CAN-02 | CAN-03
 #     PYTHON        python with the sqwidix package importable (default: python3)
 #
+# Env: SQWIDIX_CAN_CASE_PREFIX prefixes the case directory (used by run_corpus.sh
+# for retry-* directories); SQWIDIX_CAN_SECONDS/STEPS/MODEL_TIMEOUT set the limits.
+#
 # Each attempt gets its own case directory with prompt, profile, events, cli log,
 # run.json metadata and result.json from checks/corpus.py report.
 set -euo pipefail
@@ -35,7 +38,7 @@ manifest, scenario = json.loads(open(sys.argv[1]).read()), sys.argv[2]
 print(manifest["scenarios"][scenario]["prompt"], end="")
 PY
 )
-case_dir="$out_root/$profile-$scenario-$(date -u +%H%M%S)"
+case_dir="$out_root/${SQWIDIX_CAN_CASE_PREFIX:-}$profile-$scenario-$(date -u +%H%M%S)"
 mkdir -p "$case_dir/work" "$case_dir/sessions"
 
 models=$(sed -n 's/^model = "\(.*\)"/\1/p' "$key_profile" | head -1)
