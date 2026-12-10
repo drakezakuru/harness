@@ -234,6 +234,12 @@ tauri() (
   cd "$src/harness-app" || return 1
   binary="$PWD/src-tauri/target/debug/sqwidix-desktop"
   test -x "$binary" || return 1
+  # The spec spawns tauri-driver and WebKitWebDriver by name, so both must be on
+  # PATH; say exactly which one is missing instead of failing anonymously.
+  local tool
+  for tool in tauri-driver WebKitWebDriver xdotool Xvfb dbus-run-session; do
+    command -v "$tool" >/dev/null || { echo "tauri: $tool is not on PATH (set SQWIDIX_TAURI_DRIVER_DIR / PATH)" >&2; return 1; }
+  done
   profile_file=$(mktemp)
   sed "s|/usr/bin/sqwidix-desktop|$binary|" packaging/sqwidix-tauri.apparmor > "$profile_file"
   sudo -n apparmor_parser -r "$profile_file" || return 1
