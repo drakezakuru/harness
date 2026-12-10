@@ -34,6 +34,9 @@ class ModelConfig:
     # lower it for models with a smaller output window. `"off"` omits max_tokens
     # from the request entirely (the provider's own default applies).
     max_output_tokens: int | None = 16_384
+    # Stream the completion over SSE: bytes flow while the model generates, so
+    # gateways that drop silent long requests keep the connection alive.
+    stream: bool = False
 
 
 MODEL_KEY = "SQWIDIX_API_KEY"
@@ -201,6 +204,8 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
     key_file = fields.get("key_file")
     if "key_file" in fields and (not isinstance(key_file, str) or not key_file.strip()):
         raise ConfigError(f"[{section}].key_file: нужен путь к файлу")
+    if "stream" in fields and not isinstance(fields["stream"], bool):
+        raise ConfigError(f"[{section}].stream: нужно true или false")
     for name in ("timeout", "input_usd_per_mtok", "output_usd_per_mtok"):
         if name in fields:
             value = fields[name]
@@ -229,6 +234,8 @@ def parse(data: dict[str, Any]) -> Config:
                                          integer=True, allow_off=True)
     if "timeout" in m:
         m["timeout"] = _number("model", "timeout", m["timeout"], integer=False, allow_off=True)
+    if "stream" in m and not isinstance(m["stream"], bool):
+        raise ConfigError("[model].stream: нужно true или false")
     model = ModelConfig(**{key: value for key, value in m.items() if key in MODEL_FIELDS})
     model_wait_window_s = None
     if "wait_window_s" in m:

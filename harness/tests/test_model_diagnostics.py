@@ -222,6 +222,64 @@ def test_model_limits_accept_off():
                 parse({"model": {key: bad}})
 
 
+class _Stream(io.BytesIO):
+    headers = {"Content-Type": "text/event-stream"}
+
+
+def _sse(*chunks: dict) -> bytes:
+    payload = b"".join(b"data: " + json.dumps(c).encode() + b"\n\n" for c in chunks)
+    return payload + b"datan\n"
+
+
+def test_streamed_reply_is_assembled_from_sse_chunks(monkeypatch):
+    payload = _sse(
+        {"choices": [{"delta": {"content": "Hel"}}]},
+        {"choices": [{"delta": {"reasoning_content": "thinking is not the reply"}, "finish_reason": None}]},
+        {"choices": [{"delta": {"content": "lo"}, "finish_reason": "stop"}]},
+        {"choices": [{"delta": {}}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}},
+    )
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Stream(payload))
+    reply = HttpModel(ModelConfig(model="picked", stream=True)).complete([])
+    assert reply.text == "Hello"
+    assert reply.usage_known and (reply.input_tokens, reply.output_tokens) == (3, 2)
+    assert reply.finish_reason == "stop"
+
+
+def test_streamed_reply_without_usage_marks_usage_unknown(monkeypatch):
+    payload = _sse({"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]})
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Stream(payload))
+    reply = HttpModel(ModelConfig(model="picked", stream=True)).complete([])
+    assert reply.text == "OK"
+    assert not reply.usage_known
+
+
+def test_stream_flag_is_sent_only_when_configured(monkeypatch):
+    calls = []
+
+    def request(req, timeout):
+        calls.append(json.loads(req.data))
+        return io.BytesIO(json.dumps({
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    HttpModel(ModelConfig(model="picked", stream=True)).complete([])
+    HttpModel(ModelConfig(model="picked")).complete([])
+    assert calls[0]["stream"] is True and calls[0]["stream_options"] == {"include_usage": True}
+    assert "stream" not in calls[1] and "stream_options" not in calls[1]
+
+
+def test_stream_config_is_a_bool():
+    from sqwidix.config import ConfigError, parse
+
+    assert parse({"model": {"stream": True}}).model.stream is True
+    assert parse({"model": {}}).model.stream is False
+    for bad in ("true", 1, "yes"):
+        with pytest.raises(ConfigError):
+            parse({"model": {"stream": bad}})
+
+
 def test_max_output_tokens_is_validated():
     from sqwidix.config import ConfigError, parse
 

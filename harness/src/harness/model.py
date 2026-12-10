@@ -248,15 +248,61 @@ class HttpModel:
         return self._complete(messages, limit,
                               budget_limited=self._cfg.timeout is None or remaining <= self._cfg.timeout)
 
+    def _read_sse(self, resp: Any) -> ModelReply:
+        """Assemble a streamed reply from SSE `data:` chunks.
+
+        Only `delta.content` counts as the final text — reasoning deltas are
+        never executed, exactly like reasoning_content in a plain response.
+        Usage comes from the closing chunk (requested via stream_options).
+        """
+        text_parts: list[str] = []
+        usage: dict[str, Any] = {}
+        finish: str | None = None
+        for raw in resp:
+            line = raw.strip()
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload or payload == b"[DONE]":
+                continue
+            try:
+                chunk = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(chunk.get("usage"), dict):
+                usage = chunk["usage"]
+            choice = (chunk.get("choices") or [{}])[0]
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get("delta") or {}
+            piece = delta.get("content")
+            if isinstance(piece, str):
+                text_parts.append(piece)
+            reason = choice.get("finish_reason")
+            if isinstance(reason, str):
+                finish = reason
+        tin, tout = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        known_in = type(tin) is int and tin >= 0
+        known_out = type(tout) is int and tout >= 0
+        return ModelReply("".join(text_parts), tin if known_in else 0, tout if known_out else 0,
+                          usage_known=known_in and known_out, finish_reason=finish)
+
     def _complete(self, messages: list[dict[str, str]], timeout: float | None, *, budget_limited: bool,
                   probe: bool = False) -> ModelReply:
         body: dict = {"model": self._cfg.model, "messages": messages}
         cap = 64 if probe else self._cfg.max_output_tokens
         if cap is not None:
             body["max_tokens"] = cap
+        if self._cfg.stream:
+            body["stream"] = True
+            body["stream_options"] = {"include_usage": True}
         req = self._request("/chat/completions", body)
         try:
             with self._open(req, timeout) as resp:
+                headers = getattr(resp, "headers", None)
+                ctype = (headers.get("Content-Type") or "") if headers else ""
+                if "text/event-stream" in ctype.lower():
+                    return self._read_sse(resp)
                 data = json.load(resp)
                 if _provider_code(data) in {"2056", "insufficient_quota"}:
                     headers = getattr(resp, "headers", None)
