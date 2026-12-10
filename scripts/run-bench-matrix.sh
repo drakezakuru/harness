@@ -219,8 +219,16 @@ electron() (
   printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile sqwidix-electron-v013 "%s" flags=(unconfined) {\n  userns,\n}\n' "$binary" > "$profile_file"
   sudo -n apparmor_parser -r "$profile_file" || return 1
   trap 'sudo -n apparmor_parser -R "$profile_file"; rm -f "$profile_file"' EXIT
-  SQWIDIX_E2E_ELECTRON="$binary" HARNESS_E2E_ELECTRON="$binary" \
-    HARNESS_CLI="$work_dir/desktop-engine/bin/sqwidix" xvfb-run -a pnpm test:e2e:electron
+  # The Electron specs pass DISPLAY through to the app, so the session needs one
+  # even when the caller is a non-interactive shell (CI runners already have it).
+  if [[ -z "${DISPLAY:-}" ]]; then
+    command -v xvfb-run >/dev/null || { echo "electron: no DISPLAY and no xvfb-run" >&2; return 1; }
+    wrapper=(xvfb-run -a -s "-screen 0 1680x1050x24")
+  else
+    wrapper=()
+  fi
+  "${wrapper[@]}" env SQWIDIX_E2E_ELECTRON="$binary" HARNESS_E2E_ELECTRON="$binary" \
+    HARNESS_CLI="$work_dir/desktop-engine/bin/sqwidix" pnpm test:e2e:electron
 )
 tauri() (
   cd "$src/harness-app" || return 1
@@ -230,9 +238,23 @@ tauri() (
   sed "s|/usr/bin/sqwidix-desktop|$binary|" packaging/sqwidix-tauri.apparmor > "$profile_file"
   sudo -n apparmor_parser -r "$profile_file" || return 1
   trap 'sudo -n apparmor_parser -R "$profile_file"; rm -f "$profile_file"' EXIT
+  # scripts/test-e2e-tauri.mjs starts its own Xvfb+D-Bus, but the spec asserts that
+  # DISPLAY and DBUS_SESSION_BUS_ADDRESS exist in the parent, so provide them when
+  # the caller has none (CI runners already export both).
+  display=${DISPLAY:-}
+  dbus=${DBUS_SESSION_BUS_ADDRESS:-}
+  if [[ -z "$display" || -z "$dbus" ]]; then
+    display=:99
+    Xvfb "$display" -screen 0 1680x1050x24 >/dev/null 2>&1 &
+    xvfb_pid=$!
+    trap 'kill "$xvfb_pid" 2>/dev/null; sudo -n apparmor_parser -R "$profile_file"; rm -f "$profile_file"' EXIT
+    sleep 2
+    [[ -n "$dbus" ]] || dbus="unix:path=/run/user/$(id -u)/bus"
+  fi
   sudo -n unshare --fork --pid --mount-proc --kill-child=SIGKILL -- \
     setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-    env HOME="$HOME" PATH="$PATH" SQWIDIX_CLI="$work_dir/desktop-engine/bin/sqwidix" \
+    env HOME="$HOME" PATH="$PATH" DISPLAY="$display" DBUS_SESSION_BUS_ADDRESS="$dbus" \
+    SQWIDIX_CLI="$work_dir/desktop-engine/bin/sqwidix" \
     SQWIDIX_E2E_TAURI_APP="$binary" pnpm test:e2e:tauri
 )
 repo05() (
