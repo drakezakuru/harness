@@ -28,6 +28,11 @@ def test_heartbeat_transport_failure_stops_as_lost(tmp_path):
     queue = FakeQueue([a])
 
     def fail_beat(q, assignment):
+        # Первый beat может опередить вход чата в блокировку (heartbeat_every=0.02):
+        # до entered beat остаётся здоровым, отказ транспорта детерминированно
+        # останавливает уже идущее исполнение.
+        if not chat.entered.is_set():
+            return
         raise RuntimeError("транспорт очереди недоступен")
 
     queue.on_beat = fail_beat
