@@ -30,7 +30,12 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 manifest="$root/checks/corpus/can-corpus.json"
 seconds=${SQWIDIX_CAN_SECONDS:-240}
 steps=${SQWIDIX_CAN_STEPS:-8}
-model_timeout=${SQWIDIX_CAN_MODEL_TIMEOUT:-230}
+# The key profile may pin the model call limits itself, including "off" (no cap):
+# the corpus runner then passes those values through unchanged.
+profile_timeout=$(sed -n 's/^timeout = \(.*\)$/\1/p' "$key_profile" | head -1)
+profile_max_out=$(sed -n 's/^max_output_tokens = \(.*\)$/\1/p' "$key_profile" | head -1)
+model_timeout=${profile_timeout:-${SQWIDIX_CAN_MODEL_TIMEOUT:-230}}
+max_output=${profile_max_out:-16384}
 
 prompt=$(python3 - "$manifest" "$scenario" <<'PY'
 import json, sys
@@ -45,10 +50,14 @@ models=$(sed -n 's/^model = "\(.*\)"/\1/p' "$key_profile" | head -1)
 base_url=$(sed -n 's/^base_url = "\(.*\)"/\1/p' "$key_profile" | head -1)
 key_file=$(sed -n 's/^key_file = "\(.*\)"/\1/p' "$key_profile" | head -1)
 {
-  printf '[model]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\ntimeout = %s\nmax_output_tokens = 16384\n' \
-    "$base_url" "$models" "$key_file" "$model_timeout"
+  printf '[model]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\ntimeout = %s\nmax_output_tokens = %s\n' \
+    "$base_url" "$models" "$key_file" "$model_timeout" "$max_output"
   if [[ "$profile" == "model+mini" ]]; then
     printf '\n[model.mini]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\n' "$base_url" "$models" "$key_file"
+    # Only mirror limits the key profile pinned explicitly; without them the mini
+    # route keeps the engine defaults, exactly as before.
+    [[ -n "$profile_timeout" ]] && printf 'timeout = %s\n' "$profile_timeout"
+    [[ -n "$profile_max_out" ]] && printf 'max_output_tokens = %s\n' "$profile_max_out"
   fi
   printf '\n[workspace]\nroot = "%s/work"\n[session]\ndir = "%s/sessions"\ncheckpoint_every = 1\n' "$case_dir" "$case_dir"
   printf '[limits]\nseconds = %s\nsteps = %s\n' "$seconds" "$steps"
@@ -57,15 +66,18 @@ printf '%s' "$prompt" > "$case_dir/prompt.txt"
 
 sha=${SQWIDIX_CAN_SHA:-$(git -C "$source_dir" rev-parse HEAD 2>/dev/null || echo uncommitted)}
 version=$(cd "$source_dir/harness" && PYTHONPATH=src "$python" -m sqwidix.cli --version 2>/dev/null | tail -1 || echo unknown)
-python3 - "$case_dir" "$sha" "$version" "$scenario" "$profile" "$seconds" "$steps" "$model_timeout" "$prompt" <<'PY'
+python3 - "$case_dir" "$sha" "$version" "$scenario" "$profile" "$seconds" "$steps" "$model_timeout" "$max_output" "$prompt" <<'PY'
 import hashlib, json, sys
-case, sha, version, scenario, profile, seconds, steps, model_timeout, prompt = sys.argv[1:10]
+case, sha, version, scenario, profile, seconds, steps, model_timeout, max_output, prompt = sys.argv[1:11]
+def _limit(raw):
+    return int(raw) if str(raw).isdigit() else raw
 json.dump({
     "captured_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
     "sha": sha, "version": version, "scenario": scenario, "profile": profile,
     "variant": "canonical",
     "flags": ["run", "--offline", "--non-interactive", "--mode", "ultra", "--wait-window", "0", "--json"],
-    "limits": {"seconds": int(seconds), "steps": int(steps), "model_timeout_s": int(model_timeout)},
+    "limits": {"seconds": int(seconds), "steps": int(steps), "model_timeout_s": _limit(model_timeout),
+               "max_output_tokens": _limit(max_output)},
     "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
 }, open(f"{case}/run.json", "w"), ensure_ascii=False, indent=1)
 PY

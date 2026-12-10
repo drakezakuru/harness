@@ -161,6 +161,48 @@ def test_model_request_uses_configured_output_cap(monkeypatch):
     assert reply.finish_reason == "stop"
 
 
+def test_model_omits_max_tokens_when_cap_is_off(monkeypatch):
+    calls = []
+
+    def request(req, timeout):
+        calls.append(json.loads(req.data))
+        return io.BytesIO(json.dumps({
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    HttpModel(ModelConfig(model="picked", max_output_tokens=None)).complete([])
+    assert "max_tokens" not in calls[0]
+
+
+def test_model_without_timeout_uses_the_remaining_budget(monkeypatch):
+    seen = []
+
+    def request(req, timeout):
+        seen.append(timeout)
+        return io.BytesIO(json.dumps({
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    HttpModel(ModelConfig(model="picked", timeout=None)).complete_with_timeout([], 37.0)
+    assert seen == [37.0]
+
+
+def test_model_limits_accept_off():
+    from sqwidix.config import ConfigError, parse
+
+    cfg = parse({"model": {"timeout": "off", "max_output_tokens": "off"}})
+    assert cfg.model.timeout is None
+    assert cfg.model.max_output_tokens is None
+    for key in ("timeout", "max_output_tokens"):
+        for bad in (True, -1, "32768", "none"):
+            with pytest.raises(ConfigError):
+                parse({"model": {key: bad}})
+
+
 def test_max_output_tokens_is_validated():
     from sqwidix.config import ConfigError, parse
 

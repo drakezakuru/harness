@@ -29,10 +29,11 @@ class ModelConfig:
     key_file: str | None = None
     input_usd_per_mtok: float = 0.0
     output_usd_per_mtok: float = 0.0
-    timeout: float = 120.0
+    timeout: float | None = 120.0
     # Provider output cap per call. The approved deepseek route accepts 32768;
-    # lower it for models with a smaller output window.
-    max_output_tokens: int = 16_384
+    # lower it for models with a smaller output window. `"off"` omits max_tokens
+    # from the request entirely (the provider's own default applies).
+    max_output_tokens: int | None = 16_384
 
 
 MODEL_KEY = "SQWIDIX_API_KEY"
@@ -203,13 +204,16 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
     for name in ("timeout", "input_usd_per_mtok", "output_usd_per_mtok"):
         if name in fields:
             value = fields[name]
+            if name == "timeout" and (value is None or value == "off"):
+                fields[name] = None
+                continue
             if not finite_limit(value) or value < 0:
                 raise ConfigError(f"[{section}].{name}: некорректное число")
             if name == "timeout" or value:
                 fields[name] = _number(section, name, value, integer=False, allow_off=False)
     if "max_output_tokens" in fields:
         fields["max_output_tokens"] = _number(section, "max_output_tokens", fields["max_output_tokens"],
-                                              integer=True, allow_off=False)
+                                              integer=True, allow_off=True)
     return ModelConfig(**fields)
 
 
@@ -221,7 +225,10 @@ def parse(data: dict[str, Any]) -> Config:
 
     m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini", "wait_window_s"})
     if "max_output_tokens" in m:
-        _number("model", "max_output_tokens", m["max_output_tokens"], integer=True, allow_off=False)
+        m["max_output_tokens"] = _number("model", "max_output_tokens", m["max_output_tokens"],
+                                         integer=True, allow_off=True)
+    if "timeout" in m:
+        m["timeout"] = _number("model", "timeout", m["timeout"], integer=False, allow_off=True)
     model = ModelConfig(**{key: value for key, value in m.items() if key in MODEL_FIELDS})
     model_wait_window_s = None
     if "wait_window_s" in m:

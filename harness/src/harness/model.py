@@ -222,7 +222,7 @@ class HttpModel:
         return self._clock_fn() if self._clock_fn is not None else time.monotonic()
 
     @staticmethod
-    def _open(req: urllib.request.Request, timeout: float):
+    def _open(req: urllib.request.Request, timeout: float | None):
         class _NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
                 return None
@@ -244,16 +244,17 @@ class HttpModel:
         return self._complete(messages, self._cfg.timeout, budget_limited=False)
 
     def complete_with_timeout(self, messages: list[dict[str, str]], remaining: float) -> ModelReply:
-        return self._complete(messages, min(self._cfg.timeout, remaining),
-                              budget_limited=remaining <= self._cfg.timeout)
+        limit = remaining if self._cfg.timeout is None else min(self._cfg.timeout, remaining)
+        return self._complete(messages, limit,
+                              budget_limited=self._cfg.timeout is None or remaining <= self._cfg.timeout)
 
-    def _complete(self, messages: list[dict[str, str]], timeout: float, *, budget_limited: bool,
+    def _complete(self, messages: list[dict[str, str]], timeout: float | None, *, budget_limited: bool,
                   probe: bool = False) -> ModelReply:
-        req = self._request("/chat/completions", {
-            "model": self._cfg.model,
-            "messages": messages,
-            "max_tokens": 64 if probe else self._cfg.max_output_tokens,
-        })
+        body: dict = {"model": self._cfg.model, "messages": messages}
+        cap = 64 if probe else self._cfg.max_output_tokens
+        if cap is not None:
+            body["max_tokens"] = cap
+        req = self._request("/chat/completions", body)
         try:
             with self._open(req, timeout) as resp:
                 data = json.load(resp)
