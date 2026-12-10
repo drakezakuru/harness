@@ -3,7 +3,12 @@
   "source": "Sqwidix v0.1.2 sessions on amazon-kokoleka, ~/sqwidix-v012/p3.out (journal 2026-12-10)",
   "audit": {
     "assistant_messages_scanned": 107,
-    "scanned_roots": ["p3.out/corpus", "p3.out/corpus2", "p3.out/corpus2-retry", "p1-live.can01..03"],
+    "scanned_roots": [
+      "p3.out/corpus",
+      "p3.out/corpus2",
+      "p3.out/corpus2-retry",
+      "p1-live.can01..03"
+    ],
     "reproduced_journal_codes": "28/28 protocol errors of the v0.1.2 corpus reproduce with parse_action",
     "finish_reason_length_observed": 0,
     "invalid_control_character_observed": 0,
@@ -38,7 +43,7 @@
       "file": "flat_write_valid_json.txt",
       "code": "invalid_schema",
       "class": "flat_action",
-      "correction": "плоская форма допустима только для finish",
+      "correction": "Плоская форма допустима только для finish",
       "finish_reason": "stop",
       "provenance": "exact: p3.out/corpus2/model+mini-CAN-01-103628, transcript step 1 (journal step 2, flat write without params, valid JSON)"
     },

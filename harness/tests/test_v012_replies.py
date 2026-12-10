@@ -15,7 +15,7 @@ import pytest
 
 from checks.corpus import SUMMARY_FIELDS, collect_summary, render_summary
 from sqwidix.actions import ProtocolError
-from sqwidix.loop import parse_action, protocol_correction
+from sqwidix.loop import classify_reply, parse_action, protocol_correction, system_prompt
 
 REPLIES = Path(__file__).resolve().parent / "fixtures" / "v012_replies"
 CORPORA = Path(__file__).resolve().parent / "fixtures" / "corpus_v012"
@@ -31,6 +31,46 @@ def test_rejected_v012_reply_keeps_its_error_code(case):
     with pytest.raises(ProtocolError) as caught:
         parse_action(_reply(case["file"]))
     assert caught.value.code == case["code"]
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["file"] for case in CASES])
+def test_rejected_v012_reply_is_classified(case):
+    assert classify_reply(_reply(case["file"])) == case["class"]
+
+
+@pytest.mark.parametrize("case", CASES, ids=[case["file"] for case in CASES])
+def test_correction_names_the_observed_violation(case):
+    text = _reply(case["file"])
+    with pytest.raises(ProtocolError) as caught:
+        parse_action(text)
+    correction = protocol_correction(case["code"], str(caught.value), case["finish_reason"], reply_text=text)
+    assert case["correction"] in correction
+
+
+def test_classify_reply_separates_all_four_classes():
+    assert classify_reply("<｜DSML｜ calls>") == "native_call"
+    assert classify_reply('<tool_calls><invoke name="write"/></tool_calls>') == "native_call"
+    assert classify_reply('{"action":"write","path":"x","content":"a\nb"}') == "control_chars"
+    assert classify_reply('{"action":"write","path":"x","content":"y"}') == "flat_action"
+    assert classify_reply('{"action":"finish","summary":"done"}') == "other"
+    assert classify_reply("обычный текст") == "other"
+
+
+def test_targeted_corrections_differ_from_the_generic_one():
+    generic = protocol_correction("invalid_json", "bad", "stop", reply_text="обычный текст")
+    native = protocol_correction("invalid_json", "bad", "stop", reply_text="<｜DSML｜ calls>")
+    flat = protocol_correction("invalid_schema", "лишние поля: content, path", "stop",
+                               reply_text='{"action":"write","path":"x","content":"y"}')
+    assert native != generic and "нативный вызов" in native
+    assert "Плоская форма" in flat
+    assert protocol_correction("invalid_json", "bad", "stop") == generic
+
+
+def test_system_prompt_limits_verification_to_one_check():
+    prompt = system_prompt("coder", frozenset({"read", "grep", "write", "finish"}))
+    assert "Проверь результат одним действием" in prompt or "проверь результат одним действием" in prompt
+    assert "Повторные проверки без новой информации не нужны" in prompt
+    assert "ограничения" in prompt
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case["file"] for case in CASES])
