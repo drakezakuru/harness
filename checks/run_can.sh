@@ -76,7 +76,10 @@ python3 - "$case_dir" "$sha" "$version" "$scenario" "$profile" "$seconds" "$step
 import hashlib, json, sys
 case, sha, version, scenario, profile, seconds, steps, model_timeout, max_output, can_wait_window, can_stream, prompt = sys.argv[1:13]
 def _limit(raw):
-    return int(raw) if str(raw).isdigit() else raw
+    raw = str(raw)
+    if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+        raw = raw[1:-1]
+    return int(raw) if raw.isdigit() else raw
 json.dump({
     "captured_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
     "sha": sha, "version": version, "scenario": scenario, "profile": profile,
