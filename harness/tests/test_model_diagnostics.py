@@ -191,6 +191,25 @@ def test_model_without_timeout_uses_the_remaining_budget(monkeypatch):
     assert seen == [37.0]
 
 
+def test_catalog_and_generation_probe_work_without_a_model_timeout(monkeypatch):
+    seen = []
+
+    def request(req, timeout):
+        seen.append((req.full_url.rsplit("/", 1)[-1], timeout))
+        if req.full_url.endswith("/models"):
+            return io.BytesIO(b'{"data":[{"id":"picked"}]}')
+        return io.BytesIO(json.dumps({
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    model = HttpModel(ModelConfig(model="picked", timeout=None))
+    assert model.check(timeout=7) is True
+    assert model.probe_generation().ok is True
+    assert seen == [("models", 7), ("completions", 15)]
+
+
 def test_model_limits_accept_off():
     from sqwidix.config import ConfigError, parse
 

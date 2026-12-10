@@ -302,7 +302,8 @@ class HttpModel:
 
     def probe_generation(self) -> GenerationProbe:
         try:
-            reply = self._complete([{"role": "user", "content": "Reply with OK."}], min(self._cfg.timeout, 15),
+            reply = self._complete([{"role": "user", "content": "Reply with OK."}],
+                                   15 if self._cfg.timeout is None else min(self._cfg.timeout, 15),
                                    budget_limited=False, probe=True)
         except ModelUnavailable as exc:
             suffix = ", usage_uncertain" if exc.usage_uncertain else ""
@@ -315,8 +316,9 @@ class HttpModel:
         return GenerationProbe(True, f"финальный текст получен ({usage})")
 
     def diagnose_catalog(self, *, timeout: float = 10) -> ModelCatalog:
+        limit = timeout if self._cfg.timeout is None else min(self._cfg.timeout, timeout)
         try:
-            with self._open(self._request("/models"), min(self._cfg.timeout, timeout)) as response:
+            with self._open(self._request("/models"), limit) as response:
                 try:
                     catalog = json.load(response)
                 except (ValueError, TypeError, AttributeError):
