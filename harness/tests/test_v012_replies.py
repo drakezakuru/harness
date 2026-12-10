@@ -100,7 +100,9 @@ def test_fixtures_distinguish_three_failure_classes():
     assert "\n" in texts["flat_write_raw_newlines.txt"]
     with pytest.raises(json.JSONDecodeError):
         json.loads(texts["flat_write_raw_newlines.txt"])
-    assert _reply("flat_write_valid_json.txt").startswith(texts["truncated_length.txt"])
+    # The length fixture is the exact reply the provider cut off at the output limit.
+    assert len(texts["truncated_length.txt"]) > 20000
+    assert texts["truncated_length.txt"].rstrip().endswith("Math.sin(now *")
 
 
 def test_summary_reproduces_the_thirteen_row_v012_journal():

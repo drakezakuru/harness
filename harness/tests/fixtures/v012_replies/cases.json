@@ -2,17 +2,21 @@
   "schema": 1,
   "source": "Sqwidix v0.1.2 sessions on amazon-kokoleka, ~/sqwidix-v012/p3.out (journal 2026-12-10)",
   "audit": {
-    "assistant_messages_scanned": 107,
+    "assistant_messages_scanned": 331,
     "scanned_roots": [
-      "p3.out/corpus",
-      "p3.out/corpus2",
-      "p3.out/corpus2-retry",
-      "p1-live.can01..03"
+      "~/sqwidix-v012",
+      "~/sqwidix-v011",
+      "~/sqwidix-v010",
+      "~/sqwidix-v007",
+      "~/sqwidix-v006",
+      "~/sqwidix-v005",
+      "~/sqwidix-v004.K8CshT"
     ],
     "reproduced_journal_codes": "28/28 protocol errors of the v0.1.2 corpus reproduce with parse_action",
-    "finish_reason_length_observed": 0,
+    "finish_reason_length_observed": 3,
     "invalid_control_character_observed": 0,
-    "note": "Saved v0.1.2 transcripts contain no reply rejected for a raw newline inside a JSON string and no reply with finish_reason=length; those two fixtures are derived from the closest exact reply and are marked derived."
+    "note": "Exhaustive search over 1387 jsonl files / 331 candidate replies in every saved Sqwidix version on the bench: no reply was ever rejected for a raw newline inside a JSON string, so flat_write_raw_newlines.txt stays derived from the exact flat write. Three finish_reason=length rejections were found and the exact reply is used for truncated_length.txt.",
+    "jsonl_files_scanned": 1387
   },
   "cases": [
     {
@@ -70,8 +74,7 @@
       "class": "other",
       "correction": "оборван лимитом вывода",
       "finish_reason": "length",
-      "derived_from": "flat_write_valid_json.txt",
-      "provenance": "derived: the exact flat write cut mid-string at 1800 bytes, delivered the way an output-limit stop arrives (finish_reason=length)"
+      "provenance": "exact: p1-live.can02/sessions/20261209-215619-77acdf, transcript step 1 (journal steps 1-3, all finish_reason=length, output limit 24576 tokens)"
     }
   ]
 }
