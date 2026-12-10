@@ -10,7 +10,10 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import os
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -24,6 +27,56 @@ from swarmdeck.runtime.code_action import CodeLimits, execute_code  # noqa: E402
 
 CONTEXT_LIMIT = 4000
 FILES = 1000
+PROBE_ADDRESS = ("1.1.1.1", 53)
+
+
+def netns_inode() -> int | None:
+    """Inode of the network namespace this process runs in."""
+    try:
+        return os.stat("/proc/self/ns/net").st_ino
+    except OSError:
+        return None
+
+
+def direct_network_probe(timeout: float = 1.0) -> dict[str, object]:
+    """One TCP connect attempt outside the sandbox; records the errno, never sends data."""
+    result: dict[str, object] = {"attempted": False, "connected": False, "errno": None, "errno_name": None}
+    try:
+        with socket.create_connection(PROBE_ADDRESS, timeout=timeout):
+            result.update(attempted=True, connected=True)
+    except OSError as exc:
+        code = exc.errno
+        result.update(
+            attempted=True,
+            connected=False,
+            errno=code,
+            errno_name=errno.errorcode.get(code) if code in errno.errorcode else None,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    return result
+
+
+def build_isolation(runner_inode: int | None, scenario_inode: int | None,
+                    network: dict[str, object]) -> dict[str, object]:
+    """Compare the runner and scenario network namespaces; different inodes mean isolation."""
+    namespace = (runner_inode is not None and scenario_inode is not None
+                 and runner_inode != scenario_inode)
+    limitations: list[str] = []
+    if runner_inode is None or scenario_inode is None:
+        limitations.append("network_namespace=inode_unavailable")
+    elif not namespace:
+        limitations.append("network_scope=python-socket-denial")
+    if namespace and network.get("connected"):
+        limitations.append("network_probe=connected")
+    elif namespace and network.get("errno_name") != "ENETUNREACH":
+        limitations.append(f"network_probe={network.get('errno_name') or 'unknown'}")
+    return {
+        "runner_netns_inode": runner_inode,
+        "scenario_netns_inode": scenario_inode,
+        "namespace": namespace,
+        "network": network,
+        "limitations": limitations,
+    }
 
 
 def run_scenario(root: Path) -> dict[str, object]:
@@ -96,15 +149,22 @@ def run_scenario(root: Path) -> dict[str, object]:
         "verdict": "PASS" if all(checks.values()) else "FAIL",
         "checks": checks,
         "steps": steps,
+        "netns_inode": netns_inode(),
+        "direct_network": direct_network_probe(),
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Сквозной прогон L8-CODE-ACTION")
     parser.add_argument("--out", default="")
+    parser.add_argument("--runner-netns-inode", type=int, default=None,
+                        help="netns inode of the caller; adds the isolation comparison")
     args = parser.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="l8ca-scenario-") as tmp:
         report = run_scenario(Path(tmp))
+    if args.runner_netns_inode is not None:
+        report["isolation"] = build_isolation(
+            args.runner_netns_inode, report.get("netns_inode"), report["direct_network"])
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.out:
         Path(args.out).write_text(text + "\n", encoding="utf-8")
