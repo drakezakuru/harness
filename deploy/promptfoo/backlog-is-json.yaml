@@ -18,8 +18,8 @@ tests:
         Верхний уровень — объект с schema_version: 2 и непустым массивом packages.
         Каждый пакет содержит id (буквы, цифры, дефис или подчёркивание), title, zone, role,
         непустые массивы строк acceptance и verification, phase (P0–P4),
-        priority (P0–P4, auto или owner_gate), autonomy (auto или owner_gate),
-        gate (none, before, after или owner_gate). Верни только JSON, без Markdown.
+        priority (строго P0–P4), autonomy (auto, owner_gate или blocked),
+        gate (none, before или after). Верни только JSON, без Markdown.
     assert:
       - type: is-json
         value:

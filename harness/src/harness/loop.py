@@ -154,8 +154,16 @@ def classify_reply(text: str) -> str:
     try:
         parse_action(stripped)
     except ProtocolError as exc:
-        if exc.code == "invalid_schema" and "лишние поля" in str(exc):
-            return "flat_action"
+        if exc.code != "invalid_schema" or "лишние поля" not in str(exc):
+            return "other"
+        # Only an action other than finish can be a flat action; a finish that also
+        # carries params is a different mistake and must not be told "flat is finish-only".
+        try:
+            parsed = json.loads(body)
+        except json.JSONDecodeError:
+            return "other"
+        action = parsed.get("action") if isinstance(parsed, dict) else None
+        return "flat_action" if isinstance(action, str) and action != "finish" else "other"
     return "other"
 
 
@@ -167,6 +175,27 @@ CONTROL_CHARS_HINT = (
     "В строке JSON неэкранированные переносы: внутри строки (например content) перенос строки — \\n."
 )
 FLAT_ACTION_HINT = "Плоская форма допустима только для finish; write/read и остальные требуют params."
+MIXED_FINISH_HINT = (
+    "У finish смешаны плоское поле и params: выбери один вид — "
+    '{"action": "finish", "summary": "..."} или {"action": "finish", "params": {"summary": "..."}}.'
+)
+
+
+def _mixed_finish(text: str) -> bool:
+    """True for a finish that carries both flat spec fields and a non-empty params."""
+    stripped = _THINK_PREFIX.sub("", text, count=1).strip()
+    fenced = FENCE.fullmatch(stripped)
+    try:
+        parsed = json.loads(fenced.group(1) if fenced else stripped)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(parsed, dict) or parsed.get("action") != "finish":
+        return False
+    params = parsed.get("params")
+    spec = ACTIONS["finish"]
+    flat = set(parsed) - {"action", "params"}
+    return (isinstance(params, dict) and bool(params)
+            and bool(flat & (set(spec.required) | set(spec.optional))))
 
 
 def protocol_correction(code: str, error: str, finish_reason: str | None, reply_text: str = "") -> str:
@@ -180,6 +209,8 @@ def protocol_correction(code: str, error: str, finish_reason: str | None, reply_
         lead = CONTROL_CHARS_HINT
     elif reply_class == "flat_action":
         lead = FLAT_ACTION_HINT
+    elif _mixed_finish(reply_text or ""):
+        lead = MIXED_FINISH_HINT
     elif code == "empty_final":
         lead = "Предыдущий финальный текст пуст."
     elif code == "invalid_json":

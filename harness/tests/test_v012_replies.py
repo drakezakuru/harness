@@ -148,3 +148,26 @@ def test_summary_is_deterministic_across_runs():
     assert first == second
     stamps = [row["captured_at"] for row in first["rows"]]
     assert stamps == sorted(stamps)
+
+
+def test_mixed_finish_is_not_reported_as_a_flat_action():
+    """A finish with both a flat summary and params was rejected as flat_action."""
+    mixed = json.dumps({"action": "finish", "summary": "done",
+                        "params": {"assumptions": ["one"]}})
+    assert classify_reply(mixed) == "other"
+    with pytest.raises(ProtocolError, match="лишние поля"):
+        parse_action(mixed)
+    correction = protocol_correction("invalid_schema", "лишние поля: summary", "stop", reply_text=mixed)
+    assert "смешаны плоское поле и params" in correction
+    assert "Плоская форма допустима только для finish" not in correction
+
+
+def test_flat_finish_without_params_still_parses():
+    assert parse_action('{"action": "finish", "summary": "ok"}').type == "finish"
+
+
+def test_flat_write_is_still_a_flat_action():
+    text = '{"action": "write", "path": "x", "content": "y"}'
+    assert classify_reply(text) == "flat_action"
+    assert "Плоская форма допустима только для finish" in protocol_correction(
+        "invalid_schema", "лишние поля: content, path", "stop", reply_text=text)
