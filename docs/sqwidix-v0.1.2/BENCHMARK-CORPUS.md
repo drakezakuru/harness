@@ -26,6 +26,18 @@ python3 -I -B checks/corpus.py report --case CASE --scenario CAN-01 --json [--sh
 
 Рядом с `events.jsonl` кладётся `run.json` с SHA, версией, сценарием, профилем, вариантом, флагами, лимитами и `prompt_sha256`. Ключи и токены в отчёт не попадают. Положительные и дефектные фикстуры прогоняются командой `python3 -I -B checks/corpus.py selftest --browser`; браузерная часть требует optional extra `playwright`.
 
+Полный прогон одного сценария корпуса на стенде собирает профиль, запускает CLI, кладёт рядом `run.json` и `result.json` и печатает однострочную сводку:
+
+```bash
+checks/run_can.sh SOURCE_DIR KEY_PROFILE OUT_ROOT PROFILE SCENARIO [PYTHON]
+```
+
+Окружение: `SQWIDIX_CAN_SHA` — штамп SHA; `BROWSER_PYTHON` — интерпретатор с Playwright для проверки артефакта (без него проверка вернёт `browser_unavailable`, исход CLI сохранится); `SQWIDIX_CAN_SECONDS` / `SQWIDIX_CAN_STEPS` / `SQWIDIX_CAN_MODEL_TIMEOUT` — лимиты и таймаут модели. Живой smoke делегирования `[model] + [model.mini]`:
+
+```bash
+checks/run_smoke.sh SOURCE_DIR KEY_PROFILE OUT_DIR [PYTHON]
+```
+
 ## CAN
 
 Все сценарии требуют CLI-код 0 и штатный `finish`. Проверка артефакта выполняется независимо от исхода CLI.

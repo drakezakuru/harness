@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Run one canonical CAN scenario on the bench with the approved ZakAPI route.
+#
+# Usage:
+#   checks/run_can.sh SOURCE_DIR KEY_PROFILE OUT_ROOT PROFILE SCENARIO [PYTHON]
+#     SOURCE_DIR    checkout root (contains harness/)
+#     KEY_PROFILE   TOML with [model] base_url/model/key_file for the approved route
+#     OUT_ROOT      directory for case directories
+#     PROFILE       model | model+mini
+#     SCENARIO      CAN-01 | CAN-02 | CAN-03
+#     PYTHON        python with the sqwidix package importable (default: python3)
+#
+# Each attempt gets its own case directory with prompt, profile, events, cli log,
+# run.json metadata and result.json from checks/corpus.py report.
+set -euo pipefail
+umask 077
+
+source_dir=$1
+key_profile=$2
+out_root=$3
+profile=$4
+scenario=$5
+python=${6:-python3}
+browser_python=${BROWSER_PYTHON:-$python}
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+manifest="$root/checks/corpus/can-corpus.json"
+seconds=${SQWIDIX_CAN_SECONDS:-240}
+steps=${SQWIDIX_CAN_STEPS:-8}
+model_timeout=${SQWIDIX_CAN_MODEL_TIMEOUT:-230}
+
+prompt=$(python3 - "$manifest" "$scenario" <<'PY'
+import json, sys
+manifest, scenario = json.loads(open(sys.argv[1]).read()), sys.argv[2]
+print(manifest["scenarios"][scenario]["prompt"], end="")
+PY
+)
+case_dir="$out_root/$profile-$scenario-$(date -u +%H%M%S)"
+mkdir -p "$case_dir/work" "$case_dir/sessions"
+
+models=$(sed -n 's/^model = "\(.*\)"/\1/p' "$key_profile" | head -1)
+base_url=$(sed -n 's/^base_url = "\(.*\)"/\1/p' "$key_profile" | head -1)
+key_file=$(sed -n 's/^key_file = "\(.*\)"/\1/p' "$key_profile" | head -1)
+{
+  printf '[model]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\ntimeout = %s\nmax_output_tokens = 16384\n' \
+    "$base_url" "$models" "$key_file" "$model_timeout"
+  if [[ "$profile" == "model+mini" ]]; then
+    printf '\n[model.mini]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\n' "$base_url" "$models" "$key_file"
+  fi
+  printf '\n[workspace]\nroot = "%s/work"\n[session]\ndir = "%s/sessions"\ncheckpoint_every = 1\n' "$case_dir" "$case_dir"
+  printf '[limits]\nseconds = %s\nsteps = %s\n' "$seconds" "$steps"
+} > "$case_dir/profile.toml"
+printf '%s' "$prompt" > "$case_dir/prompt.txt"
+
+sha=${SQWIDIX_CAN_SHA:-$(git -C "$source_dir" rev-parse HEAD 2>/dev/null || echo uncommitted)}
+version=$(cd "$source_dir/harness" && PYTHONPATH=src "$python" -m sqwidix.cli --version 2>/dev/null | tail -1 || echo unknown)
+python3 - "$case_dir" "$sha" "$version" "$scenario" "$profile" "$seconds" "$steps" "$model_timeout" "$prompt" <<'PY'
+import hashlib, json, sys
+case, sha, version, scenario, profile, seconds, steps, model_timeout, prompt = sys.argv[1:10]
+json.dump({
+    "captured_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
+    "sha": sha, "version": version, "scenario": scenario, "profile": profile,
+    "variant": "canonical",
+    "flags": ["run", "--offline", "--non-interactive", "--mode", "ultra", "--wait-window", "0", "--json"],
+    "limits": {"seconds": int(seconds), "steps": int(steps), "model_timeout_s": int(model_timeout)},
+    "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+}, open(f"{case}/run.json", "w"), ensure_ascii=False, indent=1)
+PY
+
+printf '%s START %s %s\n' "$(date -u +%FT%TZ)" "$profile" "$scenario" | tee "$case_dir/outcome.txt"
+rc=0
+start=$SECONDS
+cd "$source_dir/harness"
+PYTHONPATH="$PWD/src" timeout -k 5 $((seconds + 10)) "$python" -m sqwidix.cli run \
+  --offline --non-interactive --mode ultra --wait-window 0 \
+  --config "$case_dir/profile.toml" --json "$prompt" \
+  </dev/null >"$case_dir/events.jsonl" 2>"$case_dir/cli.log" || rc=$?
+printf '%s END %s cli_exit=%s wall=%ss\n' "$(date -u +%FT%TZ)" "$scenario" "$rc" "$((SECONDS - start))" | tee -a "$case_dir/outcome.txt"
+
+PYTHONPATH="$root" "$browser_python" "$root/checks/corpus.py" report \
+  --case "$case_dir" --scenario "$scenario" --shot-dir "$case_dir/shots" --json > "$case_dir/result.json"
+python3 - "$case_dir" <<'PY'
+import json, sys
+result = json.load(open(f"{sys.argv[1]}/result.json"))
+cli, check, spend = result["cli"], result["artifact_check"], result["spend"]
+print(f"{result['scenario']} profile={result['profile']} cli_exit={cli['exit_code']} "
+      f"stop={cli['stop_reason']} protocol_errors={cli['protocol_errors']} "
+      f"artifact={'ok' if check['passed'] else check['reason']} "
+      f"steps={spend['steps']} tokens={spend['input_tokens']}/{spend['output_tokens']} "
+      f"unknown={spend['unknown_usage_calls']}")
+PY
+exit "$rc"
