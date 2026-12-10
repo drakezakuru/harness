@@ -7,7 +7,7 @@
 | `V13-P0` | Тег v0.1.2 сверен, наблюдения воспроизведены фикстурами, `summary` проверен на сохранённых кейсах. | **Выполнено 10.12.2026.** Тег: локально и на `origin` объект `668951b461194027d33833e186fd9c07738a920a` → коммит `dad4c6482e40fba20a28765be419570fa1337b75`; ветка `v0.1.3-work` сохраняет базу `ffea7f0`, план `4d5fd96`, уточнённый план `1b9a353`. Фикстуры `harness/tests/fixtures/v012_replies/`: 7 ответов (DSML search_files/write/read, плоский `write` с валидным JSON, плоский `write` с хвостом после объекта, неэкранированные переносы, обрыв `length`), у каждого ожидаемый код и подстрока коррекции в `cases.json`. `parse_action` воспроизвёл 28/28 кодов ошибок протокола сохранённых сессий v0.1.2; тесты `tests/test_v012_replies.py` — 19 passed. `checks/corpus.py summary` проверен на `~/sqwidix-v012/p3.out/{corpus,corpus2,corpus2-retry}`: 13 строк, 0 расхождений с журналом v0.1.2, `unknown=1` × 4, `missing_artifact` × 4, `browser_unavailable` × 2. Два фикстуры помечены `derived`: в сохранённых 107 ответах v0.1.2 нет ни одного отказа `Invalid control character` и ни одного `finish_reason=length`. |
 | `V13-P1` | Детерминированные коррекции без ослабления протокола; 6/6 финишей канонического корпуса на фиксированных лимитах. | **Выполнено 10.12.2026.** `classify_reply` (`native_call`/`control_chars`/`flat_action`/`other`) и адресные подсказки в `protocol_correction`; в системном сообщении — «проверь одним действием и заверши». Живые диагностические прогоны на `c9caf4c`, `seconds=240`, `steps=8`: `CAN-01` model — `finish`, 2 ошибки, 5 шагов, артефакт ok; `CAN-03` model — `finish`, 2 ошибки, 6 шагов, артефакт ok после браузерной перепроверки. `K2`/`K3` достигнуты; `K1` подтверждается релизным корпусом в P3. Строгость: плоский `write` — ошибка, рассуждения не исполняются, коррекция — шаг (`tests/test_v012_replies.py` — 36 passed, `tests/test_loop.py` зелёный). |
 | `V13-P2` | `run_corpus.sh` и `corpus.py summary`; исполняемый рецепт матрицы; Node-требование `REPO-05`. | Ожидается |
-| `V13-P3` | Фактический режим сетевой изоляции `REPO-04`; корпус, smoke и сравнение приняты; ревью проведено. | Ожидается |
+| `V13-P3` | Фактический режим сетевой изоляции `REPO-04`; корпус, smoke и сравнение приняты; ревью проведено. | **В работе.** `REPO-04` (`K7`) закрыт 10.12.2026 на `30e4e21`: `sudo unshare -n`, inode раннера `4026531833` ≠ inode сценария `4026532569` ⇒ `namespace=true`, прямой пробник — `ENETUNREACH` (errno 101), `limitations=[]`, 7/7 проверок, exit 0, отчёт `~/sqwidix-v013/p3.out/repo04-30e4e21.json`; тесты сравнения — 8 passed. Релизный корпус, `REPO-02..06`, `SMOKE-MINI` и ревью — ожидаются. |
 | `V13-P4` | Обновление и откат, четыре локальных guard, три зелёных workflow и независимая проверка Draft Release. | Ожидается |
 
 ## KPI → доказательство
@@ -49,6 +49,21 @@
 3. `LC_ALL=C sha256sum --check --strict SHA256SUMS` — ожидается `14/14 OK`.
 4. `cosign verify-blob --bundle SHA256SUMS.sigstore.json` с identity `https://github.com/drakezakuru/harness/.github/workflows/release-desktop.yml@refs/tags/v0.1.3` и issuer `https://token.actions.githubusercontent.com` — требуется `Verified OK`.
 5. Сверить версии и архитектуры четырёх DEB (`0.1.3`, amd64/arm64), AppStream `0.1.3`, архитектуры AppImage (x86-64/AArch64), `run.sh` (`bash -n`) и побайтовое совпадение вложенных документов с тегом. Записать ссылку на черновик, UTC проверки и журнал (`verification.log`).
+
+## Ревью v0.1.3
+
+Таблица «область → доказательство». Полный набор harness на стенде (`c9caf4c`): 2511 passed, 6 skipped (Playwright до установки, установленный wheel, Rust supervisor); backend-набор и matrix — ниже.
+
+| Область | Доказательство |
+|---|---|
+| Первый старт | Живой `doctor --offline --test-generation --json`: `model` — маршрут `/models` доступен, `model.id` — `model_listed`, `model.generation` — финальный текст получен (10.12.2026, `c9caf4c`). `corpus.py health` — `ok`/`model_listed`, HTTP 200. Тесты: `test_cli_diagnostics_p1_5.py`, `test_cli_non_interactive.py`, `test_corpus_health.py` (10, включая 401/500/таймаут/битый профиль). Апгрейд v0.1.2→v0.1.3: `doctor` на поднятом профиле видит Model ID. |
+| Протокол | `test_loop.py` — коды ошибок, «плоская форма только для finish», действия из рассуждений не исполняются, коррекция — шаг; `test_v012_replies.py` — 36 тестов на 7 фикстурах (код `parse_action`, класс `classify_reply`, подстрока коррекции). Живые диагностические прогоны: 2 ошибки протокола и 5/6 шагов на `c9caf4c`. |
+| Разрешения | `test_approval_mode.py` (6), `test_permissions_matrix.py`, `test_ask_user_contract.py`, `test_ask_user_queue.py`: подтверждения, `permission_required`/`secret_required` как штатные остановки кода 1. |
+| Бюджет | `test_budget_pre.py` (57), `test_cycle_budget_fuse.py`, `test_cycle_deadline.py`, `test_budget_pre_http.py`; живой предел `seconds = 240` сработал в попытке 1 корпуса (`stop_reason=seconds_exhausted`) — бюджет не обходится. |
+| Отмена | `test_cooperative_cancel.py`, `test_global_stop.py`, `test_stop_interrupt.py`, `test_stop_no_child_leak.py`: отмена ожидания и остановка без утечки детей. |
+| Desktop | `test_desktop_bridge_protocol.py` (39), `test_desktop_workspace.py` (13), `harness-app` — `bridge-parity`, `electron-tauri-parity`, `ipc-contract`, RU/EN и клавиатура в E2E; нативные Electron 3/3 и полный Tauri — в стендовой матрице. |
+| Совместимость | `scripts/check-upgrade-rollback.py` на стенде: v0.1.2 → v0.1.3 (профиль и ключ `0600` сохранены, checkpoint 0.1.2 возобновлён 0.1.3, артефакт не изменён) и откат на копии данных (0.1.2 открывает профиль и возобновляет checkpoint 0.1.3); `test_resume.py` — старый checkpoint; wheel и оба имени CLI — `scripts/test-installed-wheel.sh`; Linux x64/arm64 — вложения черновика. |
+| Матрица и CI | `scripts/run-bench-matrix.sh` на финальном SHA — `matrix/state`; `acceptance.yml` (включая `browser_artifacts` без пропуска), `nightly.yml` с реальным live-job, `release-desktop.yml` — ссылки на прогоны записаны в разделе ниже. |
 
 ## Запись доказательства
 

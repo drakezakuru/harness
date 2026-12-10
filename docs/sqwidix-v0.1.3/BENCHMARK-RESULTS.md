@@ -30,6 +30,103 @@
 
 ## Журнал v0.1.3
 
+### `V13-P3` — релизный корпус, попытка 1 (внешний сбой провайдера)
+
+10.12.2026 14:51–14:55 UTC, SHA `30e4e21`, каталог `~/sqwidix-v013/p3.out/corpus`, команда `checks/run_corpus.sh ... --retry-failed`. Health gate в начале прошёл, затем провайдер деградировал: `HTTP 503` на чате и `HTTP 429` на `/models`. Все 10 записей (6 исходных + 4 санкционированных повтора) — внешние ошибки; финишей 0. Записи сохранены, попытка не засчитана как релизная.
+
+| case | sha | scenario | profile | cli_exit | stop_reason | protocol_errors | artifact_reason | steps | input_tokens | output_tokens | unknown_usage_calls |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| model-CAN-01-145140 | 30e4e21 | CAN-01 | model | 1 | seconds_exhausted | 3 | missing_artifact | 3 | 6741 | 14122 | 1 |
+| model-CAN-02-145541 | 30e4e21 | CAN-02 | model | 1 | model_error | 0 | missing_artifact | 0 | 0 | 0 | 1 |
+| model-CAN-03-145543 | 30e4e21 | CAN-03 | model | 1 | model_error | 0 | missing_artifact | 0 | 0 | 0 | 1 |
+| model+mini-CAN-01-145545 | 30e4e21 | CAN-01 | model+mini | 1 | model_error | 0 | missing_artifact | 0 | 0 | 0 | 1 |
+| model+mini-CAN-02-145546 | 30e4e21 | CAN-02 | model+mini | 1 | model_error | 0 | missing_artifact | 0 | 0 | 0 | 1 |
+| model+mini-CAN-03-145548 | 30e4e21 | CAN-03 | model+mini | 1 | model_error | 0 | missing_artifact | 0 | 0 | 0 | 1 |
+| retry-model+mini-CAN-01-145549 | 30e4e21 | CAN-01 | model+mini | 1 | model_error | 0 | missing_artifact | 0 | 0 | 0 | 1 |
+| retry-model+mini-CAN-02-145551 | 30e4e21 | CAN-02 | model+mini | 1 | model_error | 0 | missing_artifact | 0 | 0 | 0 | 1 |
+| retry-model+mini-CAN-03-145552 | 30e4e21 | CAN-03 | model+mini | 1 | model_error | 0 | missing_artifact | 0 | 0 | 0 | 1 |
+| retry-model-CAN-02-145554 | 30e4e21 | CAN-02 | model |  |  | 0 | missing_artifact |  |  |  |  |
+
+- `model-CAN-01`: 3 ошибки протокола, затем `seconds_exhausted` — провайдер перестал отвечать до истечения 240 с; расход частично неизвестен (`unknown=1`). Бюджет времени сработал штатно.
+- Последняя строка (`retry-model-CAN-02`) писалась до исправления `collect_case`: запуск умер на `HTTP 429` до первого final-item, поэтому `cli_exit`/`stop_reason` пусты. Исправление (`b92824b`) переносит код выхода и причину из события `error`; на него же опирается попытка 2.
+
+### `V13-P3` — релизный корпус, попытка 2
+
+10.12.2026 14:57–15:12 UTC, SHA `b92824b`, каталог `~/sqwidix-v013/p3.out/corpus2`, команда `checks/run_corpus.sh ... --retry-failed`. Один явный запрос проверки генерации выполнен до попытки 1 (`model.generation` ok). Итог: **4/6 финишей**, `K2` (≤ 2 ошибки) выполнен на всех шести канонических прогонах, `K3` — на пяти из шести.
+
+| case | sha | scenario | profile | variant | captured_at | cli_exit | stop_reason | protocol_errors | artifact_passed | artifact_reason | steps | input_tokens | output_tokens | unknown_usage_calls |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| model-CAN-01-145743 | b92824b | CAN-01 | model | canonical | 2026-12-10T14:57:43.675007+00:00 | 0 | finish | 2 | yes | ok | 7 | 29510 | 9819 | 0 |
+| model-CAN-02-145933 | b92824b | CAN-02 | model | canonical | 2026-12-10T14:59:33.915537+00:00 | 1 | model_error | 0 | no | missing_artifact | 0 | 0 | 0 | 1 |
+| model-CAN-03-150140 | b92824b | CAN-03 | model | canonical | 2026-12-10T15:01:40.543811+00:00 | 1 | model_error | 0 | no | missing_artifact | 0 | 0 | 0 | 1 |
+| model+mini-CAN-01-150347 | b92824b | CAN-01 | model+mini | canonical | 2026-12-10T15:03:47.310425+00:00 | 0 | finish | 1 | yes | ok | 6 | 29756 | 6553 | 0 |
+| model+mini-CAN-02-150516 | b92824b | CAN-02 | model+mini | canonical | 2026-12-10T15:05:16.428559+00:00 | 0 | finish | 1 | yes | ok | 4 | 18168 | 24175 | 0 |
+| model+mini-CAN-03-150910 | b92824b | CAN-03 | model+mini | canonical | 2026-12-10T15:09:10.929431+00:00 | 0 | finish | 2 | yes | ok | 5 | 18668 | 7571 | 0 |
+| retry-model-CAN-02-151029 | b92824b | CAN-02 | model | canonical | 2026-12-10T15:10:29.577440+00:00 | 1 | model_error | 0 | no | missing_artifact | 0 | 0 | 0 | 1 |
+| retry-model-CAN-03-151235 | b92824b | CAN-03 | model | canonical | 2026-12-10T15:12:36.064169+00:00 | 1 | steps | 5 | yes | ok | 9 | 35113 | 20531 | 0 |
+
+Разбор причин (все — из `result.json` и транскриптов, без ручной правки):
+
+- `CAN-02` model — `HTTP 524` провайдера (125 с, `usage_uncertain`); санкционированный повтор `retry-model-CAN-02-151029` тоже `HTTP 524`. Внешняя причина, движковых ограничений нет: тот же сценарий в профиле mini финишировал за 226 с.
+- `CAN-03` model — `HTTP 524` на первом прогоне; повтор `retry-model-CAN-03-151235` дошёл до `steps = 9` при 5 ошибках протокола. Разбор транскрипта: шаги 1–3 и шаг 6 — снова DSML-нативные вызовы (`<｜DSML｜ calls>`/`invoke name=`), шаги 4–5 — JSON-объект с лишними полями. Коррекции доставлены: в checkpoint-сообщениях шагов 2–5 стоит точная подсказка «В ответе нативный вызов инструмента — движок их не исполняет…». Повторы одного класса — упрямство модели на этом промпте, не дефект движка: тот же `CAN-03` в профиле model на `c9caf4c` дал 2 ошибки и 6 шагов, а в профиле mini здесь — 2 ошибки и 5 шагов. Артефакт повтора валиден (`ok`).
+- `K1` (6/6) **не достигнут**: 4/6. Причина — внешние `HTTP 524` на двух прогонах профиля model, оба подтверждены классификацией `server_error` и одним санкционированным повтором каждый. Гейт остаётся открытым; условие закрытия — повтор при стабильном провайдере без смены лимитов (записано в [остатке](REMAINING.md)).
+- `K4`-принцип соблюдён: таблица — дословная сводка `checks/corpus.py summary` по `~/sqwidix-v013/p3.out/corpus2/summary.json`.
+
+### `V13-P3` — `REPO-02..06` и `SMOKE-MINI`
+
+Стенд `amazon-kokoleka`, SHA `65ef4b3` (матч-чекаут `~/sqwidix-v013/mx-repo`), те же команды, что в v0.1.2.
+
+| ID | Исход | Детали |
+|---|---|---|
+| `REPO-02` | rc=0, `SCENARIO PASS steps=8` | Реальный патч применён, файл на диске сверен; `evidence/l8-patch-scenario.json`. |
+| `REPO-03` | rc=0, `SCENARIO PASS checks=12/12 rounds=2 bounded=7 guard=yes` | Self-dev сценарий; `evidence/h-self-dev-scenario.json`. |
+| `REPO-04` | rc=0, `PASS namespace=true` | `runner_inode=4026531833` ≠ `scenario_inode=4026532677`, `ENETUNREACH`, `limitations=none`, 7/7; `p3.out/repo04-65ef4b3.json`. |
+| `REPO-05` | rc=0, `1 passed (100%)` | Живой Promptfoo под Node.js 24.22.3 (promptfoo 0.127.0), 2 330 токенов (165 prompt / 2 165 completion, 1 552 reasoning). |
+| `REPO-06` | rc=0, `1 passed, 2 deselected` | Живой role eval, маршрут из `live_provider`, статус 0. |
+| `SMOKE-MINI` | rc=0 | `finish`, 16 с, 3 шага, **0 ошибок протокола**, 10 726 / 541, unknown=0; 1 дочерний агент, 1 чтение фикстуры ребёнком, цитата в финальном summary. |
+
+Найденные и исправленные дефекты по ходу P3 (все — логические коммиты):
+
+- `65ef4b3` — плоский `finish` вместе с `params` отвергался как «лишние поля», а `classify_reply` называл это `flat_action` и давал ложную подсказку «плоская форма только для finish». Теперь `flat_action` — только не-`finish`, смешанный вид получает собственную инструкцию; строгий парсер не изменён. Тест добавлен.
+- `65ef4b3` — промпт фикстуры `REPO-05` приглашал `priority`/`gate = owner_gate`, чего не допускает авторитетный lint backlog-v2 (`ALLOWED_PRIORITY`, `ALLOWED_GATE`). Исправлен промпт, не assertion.
+- `0f2551b`, `a0faa6d` — рецепт матрицы: Electron нужен `DISPLAY` (добавлен `xvfb-run` при отсутствии), Tauri — `tauri-driver`/`WebKitWebDriver` на `PATH` (добавлена явная проверка с именем отсутствующего инструмента); собственный Xvfb для Tauri убран, обёртка `test-e2e-tauri.mjs` уже его создаёт.
+
+Первые прогоны нативных сьютов падали по окружению (`Missing X server or $DISPLAY`; `spawn tauri-driver ENOENT`), не по коду: `acceptance.yml` на `65ef4b3` — все пять job зелёные, включая `desktop-native`, где те же Electron- и Tauri-тесты исполняются с `xvfb-run`/`unshare`.
+
+### `V13-P3`/`V13-P4` — стендовая матрица (10/10 с первого раза)
+
+10.12.2026 15:58–16:04 UTC, `scripts/run-bench-matrix.sh` на чистом снимке `a0faa6d` (три отдельных дерева из `git archive`: `source`, `wheel`, `engine-src`; `TMPDIR` на диске). Итог: **`MATRIX-FINAL rc=0`**, все десять сьютов rc=0 с первого прогона. Состояние — `~/sqwidix-v013/matrix2/matrix/state`.
+
+| Сьют | Результат |
+|---|---|
+| `core` | 2537 passed, 1 skipped, 59 deselected; self-install и Rust supervisor — 36 passed |
+| `wheel` | `Wheel acceptance: 5 tests executed, no skips` |
+| `server` | 58 passed, 2541 deselected |
+| `backend` | 745 passed |
+| `pg_roundtrip` | rc=0 (alembic upgrade → downgrade 0103 → upgrade) |
+| `frontend` | typecheck, Vitest, build, 71 Chromium тестов |
+| `desktop_engine` | rc=0 (установка из `engine-src`) |
+| `rust` | `cargo check/test/build --locked` |
+| `electron` | 3 passed |
+| `tauri` | полный сценарий: picker, 401/503/429, fallback, жизненный цикл детей, close и resume |
+
+Единственный `skipped` в `core` — установленный wheel-тест, который исполняется отдельным сьютом `wheel` (там 5/5). Предыдущий прогон той же матрицы (15:33 UTC) дал 8/10: Electron и Tauri падали по окружению — исправления в `0f2551b`/`a0faa6d`; после них оба зелёные и полный прогон прошёл с первого раза.
+
+### `V13-P3` — фактический режим изоляции `REPO-04`
+
+10.12.2026, стенд `amazon-kokoleka`, SHA `30e4e21`, `sudo -n unshare -n` доступен (`unshare -n -- true` → rc=0). Команда:
+
+```bash
+SQWIDIX_PYTHON=~/sqwidix-v007/venv/bin/python bash scripts/run-repo04.sh ~/sqwidix-v013/repo ~/sqwidix-v013/p3.out/repo04-30e4e21.json
+```
+
+Результат: `REPO-04 PASS namespace=true runner_inode=4026531833 scenario_inode=4026532569 network=ENETUNREACH limitations=none`, exit 0; отчёт сохранён рядом со сценарием.
+
+- Сценарий: 7/7 проверок (`map_1001_files`, `symbol_found`, `context_bounded`, `edit_done`, `network_off`, `timeout_enforced`, `memory_enforced`), шаги `repo_map → code_action_edit → network_off → timeout → memory`.
+- Namespace: inode процесса-раннера `4026531833` ≠ inode сценария `4026532569` ⇒ `namespace=true`; ограничений нет.
+- Сеть: прямой TCP-пробник сценария (вне sandbox, без передачи данных) вернул `errno 101`, `ENETUNREACH` — сетевого доступа в namespace нет. Это заменяет прежний `python-socket-denial` из v0.1.2.
+- Тесты сравнения: `backend/tests/test_repo04_isolation.py` (7) + `test_code_action_scenario.py` (1) — 8 passed на стенде.
+
 ### `V13-P0` — машинный `summary` на сохранённых кейсах v0.1.2
 
 10.12.2026, стенд `amazon-kokoleka`, каталоги `~/sqwidix-v012/p3.out/{corpus,corpus2,corpus2-retry}`. Команда: `checks/corpus.py summary --root <каталог>` (копия файла на стенде, код ветки `v0.1.3-work`). Таблица ниже — дословный вывод `summary`, собранный только из `result.json`; 13 строк. `artifact_reason` — значение, записанное в `result.json` до офлайн-перепроверки (`browser_unavailable` у двух кейсов `CAN-03` первой попытки), как требует пункт 4 фазы P0.
