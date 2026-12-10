@@ -52,6 +52,20 @@
 
 Сверка `K4`: все 13 строк совпали с журналом v0.1.2 по полям `case, sha, scenario, profile, cli_exit, stop_reason, protocol_errors, steps, input_tokens, output_tokens, unknown_usage_calls, artifact_reason` — 0 расхождений. Отдельно подтверждены: `unknown=1` — 4 строки, `missing_artifact` — 4, `browser_unavailable` — 2. Исходные `result.json` (13 файлов) и ожидаемые строки сохранены в `harness/tests/fixtures/corpus_v012/`, регрессия закреплена тестом `test_summary_reproduces_the_thirteen_row_v012_journal`.
 
+### `V13-P1` — живые диагностические прогоны точных коррекций
+
+10.12.2026, стенд `amazon-kokoleka`, SHA `c9caf4c`, лимиты `seconds = 240`, `steps = 8`, маршрут `opencode/deepseek-v4.1-flash-1017`. Перед прогонами — явная проверка генерации `doctor --offline --test-generation --json`: `/models` доступен, Model ID найден, финальный текст получен. Health gate `corpus.py health`: `ok`, `model_listed`, HTTP 200. Выбраны два сценария, которые в v0.1.2 упирались в лимит шагов (3–4 ошибки протокола).
+
+| case | sha | scenario | profile | variant | captured_at | cli_exit | stop_reason | protocol_errors | artifact_passed | artifact_reason | steps | input_tokens | output_tokens | unknown_usage_calls |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| model-CAN-01-144733 | c9caf4c | CAN-01 | model | canonical | 2026-12-10T14:47:33.326631+00:00 | 0 | finish | 2 | yes | ok | 5 | 14910 | 6217 | 0 |
+| model-CAN-03-144852 | c9caf4c | CAN-03 | model | canonical | 2026-12-10T14:48:52.917956+00:00 | 0 | finish | 2 | no | browser_unavailable | 6 | 21312 | 5138 | 0 |
+
+- `K2`: 2 ошибки протокола в каждом прогоне (цель ≤ 2). В обоих наборах деталей: `финальный ответ должен содержать один JSON-объект` и `лишние поля: content, path` — то есть DSML больше не повторился, а плоский `write` получил адресную подсказку и был исправлен первым же следующим ходом.
+- `K3`: 5 и 6 шагов (цель ≤ 8) против 9 в v0.1.2 на тех же сценариях.
+- `CAN-03` в первичной записи — `browser_unavailable`: в venv прогона нет Playwright. Повторная офлайн-проверка тем же артефактом (`BROWSER_PYTHON=~/bench-tools/pw-venv/bin/python`) дала `passed=true`, `reason=ok`, `frame_changes=5`; файл `model-CAN-03-144852/result-recheck.json` сохранён рядом, исходная запись не заменена.
+- Строгость не менялась: плоский `write` по-прежнему ошибка (`flat_write_valid_json.txt` → `invalid_schema`), действия из рассуждений не исполняются, коррекция — шаг. Тесты `tests/test_v012_replies.py` (36) и `tests/test_loop.py` зелёные; полный набор harness на стенде — 2511 passed, 6 skipped (три причины: Playwright, установленный wheel, Rust supervisor).
+
 **Ожидается.** Целевые KPI: `K1` 6/6 финишей, `K2` ≤ 2 ошибки протокола на прогон, `K3` ≤ 8 шагов. Протокол записи:
 
 - Все прогоны — на стенде `amazon-kokoleka`, UTC, SHA кандидата. `unknown=1` — запрос без ответа и без подтверждённого расхода.
