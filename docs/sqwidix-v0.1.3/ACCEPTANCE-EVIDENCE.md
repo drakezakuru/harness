@@ -8,7 +8,7 @@
 | `V13-P1` | Детерминированные коррекции без ослабления протокола; 6/6 финишей канонического корпуса на фиксированных лимитах. | **Выполнено 10.12.2026.** `classify_reply` (`native_call`/`control_chars`/`flat_action`/`other`) и адресные подсказки в `protocol_correction`; в системном сообщении — «проверь одним действием и заверши». Живые диагностические прогоны на `c9caf4c`, `seconds=240`, `steps=8`: `CAN-01` model — `finish`, 2 ошибки, 5 шагов, артефакт ok; `CAN-03` model — `finish`, 2 ошибки, 6 шагов, артефакт ok после браузерной перепроверки. `K2`/`K3` достигнуты; `K1` подтверждается релизным корпусом в P3. Строгость: плоский `write` — ошибка, рассуждения не исполняются, коррекция — шаг (`tests/test_v012_replies.py` — 36 passed, `tests/test_loop.py` зелёный). |
 | `V13-P2` | `run_corpus.sh` и `corpus.py summary`; исполняемый рецепт матрицы; Node-требование `REPO-05`. | Ожидается |
 | `V13-P3` | Фактический режим сетевой изоляции `REPO-04`; корпус, smoke и сравнение приняты; ревью проведено. | **Выполнено 10.12.2026.** `REPO-04` (`K7`): `sudo unshare -n`, inode раннера `4026531833` ≠ inode сценария (`4026532569`/`4026532677` в разных прогонах) ⇒ `namespace=true`, прямой пробник — `ENETUNREACH`, `limitations=[]`, 7/7, exit 0. `REPO-02` rc=0 (steps=8), `REPO-03` rc=0 (12/12), `REPO-05` rc=0 (1 passed, Node 24.22.3), `REPO-06` rc=0 (1 passed, 2 deselected), `SMOKE-MINI` rc=0 (finish, 0 ошибок, 3 шага, 16 с). Матрица `a0faa6d` — 10/10 rc=0 с первого раза. Корпус: три попытки, лучший результат 4/6 — `K1` **не достигнут**, все незавершённые прогоны остановлены внешним `HTTP 524`; причина и условие в [остатке](REMAINING.md). |
-| `V13-P4` | Обновление и откат, четыре локальных guard, три зелёных workflow и независимая проверка Draft Release. | Ожидается |
+| `V13-P4` | Обновление и откат, четыре локальных guard, три зелёных workflow и независимая проверка Draft Release. | **Выполнено 10.12.2026.** Версии `0.1.3` в девяти файлах (`d3fc99d`), changelog и руководство по фактическим возможностям. Апгрейд v0.1.2→v0.1.3: профиль и ключ `0600` сохранены, checkpoint 0.1.2 возобновлён 0.1.3, артефакт не изменён; откат на копии данных — 0.1.2 открывает профиль и возобновляет checkpoint 0.1.3 (`scripts/check-upgrade-rollback.py`, exit 0). Матрица на `a0faa6d` — 10/10 rc=0 с первого раза. Четыре локальных guard чисты на `d39cca2`. `acceptance.yml` (run 48595676932, 5/5 job) и `nightly.yml` с реально прошедшим live-job (run 48595676874) зелёные на `d39cca2`. Тег `v0.1.3` (`2cf27a5` → `d39cca2`), `release-desktop.yml` (run 48597333013) зелёный; Draft Release скачан и независимо проверен: 18 вложений, `14/14 OK`, `Verified OK`. Публикация не выполнялась. |
 
 ## KPI → доказательство
 
@@ -75,6 +75,19 @@
 | `acceptance.yml` | [48581418827](https://github.com/drakezakuru/harness/actions/runs/48581418827) | `65ef4b3` | success, 5/5 job |
 
 `desktop-native` на `a0faa6d` зелёный — это те же Electron- и Tauri-тесты, что падали на стенде по окружению (`DISPLAY`, `tauri-driver`), то есть падение было стендовым, не кодовым. `core-and-wheels` исполняет `browser_artifacts` без skip (`K8`).
+
+## Проверка Draft Release v0.1.3
+
+Независимая проверка в 17:09 UTC 10.12.2026 в отдельном каталоге `~/.cache/sqwidix-v013-draft.ydwPu7/`, журнал — `verification.log` рядом со скачанными файлами. Локальный `dpkg-deb` отсутствует, control-поля DEB извлечены эквивалентно через `ar` + `tar`.
+
+- Черновик: `gh release view v0.1.3` вернул `isDraft=true`, `tagName=v0.1.3`, имя `Sqwidix v0.1.3`, 18 вложений. Имена и размеры всех 18 файлов совпали с метаданными GitHub (`diff` списков пуст). **Замечание по процедуре:** первый `gh release download` был оборван таймаутом оболочки, четыре DEB скачались усечёнными (4 `FAILED` в `sha256sum`); повторное скачивание только этих четырёх файлов дало точные размеры GitHub, после чего проверка прошла полностью. Это ограничение инструмента, не дефект релиза, — важно, что усечение было замечено контрольными суммами, а не принято на веру.
+- Тег: аннотированный `2cf27a541ec3f488f53c9c406232061757218056` → коммит `d39cca28327af3f8eb41755e500bc2d934ce5172`; `git ls-remote origin 'refs/tags/v0.1.3*'` дал те же значения. `release-desktop.yml` run [48597333013](https://github.com/drakezakuru/harness/actions/runs/48597333013) на `d39cca2` — success (build-linux x64/arm64, sign, publish-release).
+- Контрольные суммы: `LC_ALL=C sha256sum --check --strict SHA256SUMS` — **14/14 OK**, код 0. Покрытые 14: 4 DEB, 2 AppImage, 2 `run.sh`, 6 SPDX.
+- Подпись: `cosign verify-blob` v2.6.1 — **`Verified OK`** с identity `https://github.com/drakezakuru/harness/.github/workflows/release-desktop.yml@refs/tags/v0.1.3` и issuer `https://token.actions.githubusercontent.com`.
+- Версии и архитектуры: `sqwidix` 0.1.3 arm64/amd64 (Tauri DEB), `sqwidix-desktop` 0.1.3 arm64/amd64 (Electron DEB); AppStream внутри обоих Tauri DEB — `<release version="0.1.3"`; AppImage — ELF x86-64 и ARM aarch64; оба `run.sh` прошли `bash -n`.
+- Документы: скачанные `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` побайтово совпали с файлами из тега (`cmp`). [Draft Release v0.1.3](https://github.com/drakezakuru/harness/releases/tag/v0.1.3)
+
+**Публикация не выполнялась** — черновик оставлен как есть по условию задания (публикация требует отдельного подтверждения владельца).
 
 ## Запись доказательства
 

@@ -16,8 +16,8 @@
 - [x] `K5` `run_corpus.sh`: `--dry-run` и exit codes покрыты тестами (9 passed); три живых запуска подтвердили 0/1.
 - [x] `K6` матрица 10/10 rc=0 с первого раза на чистом снимке `a0faa6d` (`MATRIX-FINAL rc=0`).
 - [x] `K7` `REPO-04`: namespace-доказательство (inode `4026531833` ≠ `4026532569`, `ENETUNREACH`).
-- [ ] `K8` `browser_artifacts` в CI без пропуска.
-- [ ] `K9` тег, 18 вложений, `14/14 OK`, `Verified OK`, версии/архитектуры.
+- [x] `K8` `browser_artifacts` в CI без пропуска: `acceptance.yml` ставит Playwright и проверяет отсутствие skip; `core-and-wheels` зелёный на `d39cca2`.
+- [x] `K9` тег `v0.1.3` (`2cf27a5` → `d39cca2`), 18 вложений, `14/14 OK`, `Verified OK` (identity `refs/tags/v0.1.3`), версии 0.1.3 и архитектуры amd64/arm64 сверены.
 
 ## Функции — чеклист
 
@@ -28,8 +28,8 @@
 - [x] `F5` `corpus.py health`.
 - [x] `F6` `scripts/run-bench-matrix.sh` (+`--print-plan`).
 - [x] `F7` `REPO-04` `netns_inode` + сравнение с раннером и условие повторной проверки.
-- [ ] `F8` Playwright в `acceptance.yml` — реализовано (`d3fc99d`), подтверждение — зелёный `core-and-wheels` на финальном SHA.
-- [ ] `F9` релизный чеклист.
+- [x] `F8` Playwright в `acceptance.yml` — реализовано (`d3fc99d`), подтверждено зелёным `core-and-wheels` на `d39cca2`.
+- [x] `F9` релизный чеклист: тег → черновик → независимая проверка → evidence-коммит.
 
 ## Выполнение
 
@@ -37,7 +37,7 @@
 - [x] `V13-P1` — коррекции без ослабления протокола; диагностика дала 2/2 финиша при 2 ошибках и ≤ 6 шагах; 6/6 — в P3.
 - [x] `V13-P2` — `run_corpus.sh`, `corpus.py health`, матрица-рецепт и Node-требование `REPO-05`.
 - [x] `V13-P3` — `REPO-04` закрыт (namespace), `REPO-02..06` и `SMOKE-MINI` rc=0, матрица 10/10, ревью записано; `K1` 4/6 с внешней причиной.
-- [ ] `V13-P4` — версии `0.1.3`, changelog/гайд, апгрейд и откат, матрица, guards, зелёные workflow, тег, проверенный Draft Release.
+- [x] `V13-P4` — версии `0.1.3`, changelog/гайд, апгрейд v0.1.2→0.1.3 и откат, матрица 10/10, четыре guard, зелёные `acceptance.yml` и `nightly.yml` на `d39cca2`, тег, `release-desktop.yml` и независимо проверенный Draft Release. Публикация не выполнялась.
 
 ## Замечания P0
 
