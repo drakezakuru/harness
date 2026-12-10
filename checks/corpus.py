@@ -689,6 +689,36 @@ def render_summary(summary: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+MODEL_KEY_ALIASES = frozenset({"SQWIDIX_API_KEY", "HARNESS_API_KEY"})
+
+
+def _read_model_key(path: Path) -> str:
+    """Read `KEY=VALUE` (or a bare key) the same way the harness profile does."""
+    try:
+        raw = path.expanduser().read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"cannot read key file {path}: {exc}") from exc
+    if not raw.strip():
+        raise ValueError(f"key file {path} is empty")
+    found: str | None = None
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        if not sep:
+            continue
+        if name.strip() in MODEL_KEY_ALIASES:
+            found = value.strip().strip("\"'")
+            break
+    if found:
+        return found
+    bare = raw.strip()
+    if "\n" in bare:
+        raise ValueError(f"key file {path} has no SQWIDIX_API_KEY=VALUE line")
+    return bare.strip("\"'")
+
+
 def _health_config(config: str | Path) -> dict[str, Any]:
     """Read the `[model]` route of a profile; raises ValueError for config/key problems."""
     import tomllib
@@ -709,10 +739,7 @@ def _health_config(config: str | Path) -> dict[str, Any]:
     key_file = str(model.get("key_file") or "")
     if not key_file:
         raise ValueError(f"profile {path} has no [model].key_file")
-    try:
-        key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise ValueError(f"cannot read key file {key_file}: {exc}") from exc
+    key = _read_model_key(Path(key_file))
     if not key:
         raise ValueError(f"key file {key_file} is empty")
     return {"base_url": base_url, "model": str(model.get("model") or ""), "key_file": key_file, "key": key}
@@ -725,7 +752,8 @@ def check_health(config: str | Path, timeout: float = 10.0) -> dict[str, Any]:
 
     route = _health_config(config)
     url = route["base_url"] + "/models"
-    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {route['key']}"})
+    request = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {route['key']}", "Content-Type": "application/json"})
     result: dict[str, Any] = {
         "config": str(_resolve(config)), "base_url": route["base_url"], "model": route["model"],
         "url": url, "ok": False, "model_listed": None, "http_status": None, "error": None,

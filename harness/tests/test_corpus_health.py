@@ -50,9 +50,9 @@ def _server():
         server.server_close()
 
 
-def _profile(tmp_path: Path, port: int, *, key: str = "test-key") -> Path:
+def _profile(tmp_path: Path, port: int, *, key: str = "test-key", bare: bool = False) -> Path:
     key_file = tmp_path / "key"
-    key_file.write_text(key + "\n", encoding="utf-8")
+    key_file.write_text((key if bare else f"SQWIDIX_API_KEY={key}") + "\n", encoding="utf-8")
     path = tmp_path / "profile.toml"
     path.write_text(
         f'[model]\nbase_url = "http://127.0.0.1:{port}/v1"\nmodel = "test/model"\n'
@@ -125,3 +125,24 @@ def test_health_rejects_incomplete_profiles(tmp_path, profile_text):
     profile.write_text(profile_text, encoding="utf-8")
     with pytest.raises(ValueError):
         check_health(profile)
+
+
+def test_health_reads_key_value_and_bare_key_files(tmp_path):
+    with _server() as port:
+        _State.body = {"data": [{"id": "test/model"}]}
+        assert check_health(_profile(tmp_path, port))["ok"] is True
+        assert _State.seen_auth[-1] == "Bearer test-key"
+        bare = _profile(tmp_path, port, key="bare-key", bare=True)
+        assert check_health(bare)["ok"] is True
+        assert _State.seen_auth[-1] == "Bearer bare-key"
+
+
+def test_health_reads_the_harness_alias(tmp_path):
+    key_file = tmp_path / "alias.key"
+    key_file.write_text('HARNESS_API_KEY="quoted-key"\n', encoding="utf-8")
+    profile = tmp_path / "alias.toml"
+    profile.write_text(
+        f'[model]\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "m"\nkey_file = "{key_file}"\n',
+        encoding="utf-8")
+    from checks.corpus import _health_config
+    assert _health_config(profile)["key"] == "quoted-key"
