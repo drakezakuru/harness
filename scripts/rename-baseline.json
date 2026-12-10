@@ -31,6 +31,9 @@
     "backend/tests/unit/test_panel_watchdog_cli.py": {
       "env:HARNESS_WATCHDOG": 3
     },
+    "checks/corpus.py": {
+      "env:HARNESS_API_KEY": 1
+    },
     "controller/autopilot.py": {
       "env:HARNESS_AGENT_GB": 2,
       "env:HARNESS_CPU_QUOTA": 1,
@@ -1042,6 +1045,9 @@
       "ipc:harness_rpc": 1,
       "ipc:window.harnessDesktop": 1
     },
+    "docs/sqwidix-v0.1.3/USER-GUIDE.md": {
+      "env:HARNESS_API_KEY": 1
+    },
     "docs/МАГНУМ-ОПУС.md": {
       "env:HARNESS_MAX_SLOTS": 1,
       "env:HARNESS_MODEL": 1
@@ -1533,6 +1539,9 @@
       "env:HARNESS_OWNER_PASSWORD": 1,
       "env:HARNESS_OWNER_PASSWORD_FILE": 1
     },
+    "harness/tests/test_corpus_health.py": {
+      "env:HARNESS_API_KEY": 1
+    },
     "harness/tests/test_cycle_registry.py": {
       "import:from harness": 1
     },
@@ -1635,6 +1644,10 @@
       "brand:Harness-Desktop": 1,
       "brand:harness-desktop": 2,
       "package:harness_desktop_lib": 1
+    },
+    "scripts/run-bench-matrix.sh": {
+      "env:HARNESS_CLI": 1,
+      "env:HARNESS_E2E_ELECTRON": 1
     },
     "scripts/run-live-acceptance.sh": {
       "env:HARNESS_LIVE_CONFIG": 1
