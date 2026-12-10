@@ -112,8 +112,9 @@ def test_default_profile_is_local_and_keyless() -> None:
 
     fields = ModelConfig.__dataclass_fields__
     assert list(fields) == ["base_url", "model", "key_file", "input_usd_per_mtok", "output_usd_per_mtok", "timeout",
-                            "max_output_tokens"]
+                            "max_output_tokens", "stream"]
     default = ModelConfig()
     assert default.base_url == "http://127.0.0.1:12040/v1"
     assert default.model == "local"
     assert default.key_file is None
+    assert default.stream is False
