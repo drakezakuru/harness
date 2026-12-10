@@ -64,9 +64,14 @@ jobs:
           chmod -R go-w "$private_python"
           export PATH="$private_python/bin:$PATH"
           python3 -m pip install -e '.[dev]'
+          # Browser artifact checks must execute in CI (V13-B04/K8), never skip.
+          python3 -m pip install playwright
+          python3 -m playwright install --with-deps chromium
           python3 -m pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q --tb=short -rs
           python3 -m pytest tests/test_self_install*.py tests/test_rust_profile_supervisor.py -q --junitxml=scope.xml
           python3 -I -c 'from xml.etree import ElementTree as ET; r = ET.parse("scope.xml"); assert r.findall(".//testcase") and not r.findall(".//skipped")'
+          python3 -m pytest -m browser_artifacts -q --junitxml=browser-artifacts.xml
+          python3 -I -c 'from xml.etree import ElementTree as ET; r = ET.parse("browser-artifacts.xml"); assert r.findall(".//testcase"), "no browser_artifacts test ran"; assert not r.findall(".//skipped"), "browser_artifacts test skipped"'
       - name: Install ordinary wheels and exercise both CLI names
         run: bash scripts/test-installed-wheel.sh
 

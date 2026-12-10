@@ -96,6 +96,11 @@ if [[ "$print_plan" == 1 ]]; then
   else
     echo "  node:     none matching ^22.22.2 || ^24.15.0 || >=26 — repo05 would stop before model eval"
   fi
+  if "$python" -c 'import playwright.sync_api' 2>/dev/null; then
+    echo "  browser:  Playwright present in $python — browser_artifacts run in core"
+  else
+    echo "  browser:  Playwright missing in $python — core needs it for browser_artifacts"
+  fi
   echo "  optional: ${optional_names[*]:-none} (need SQWIDIX_BENCH_PROFILE, SQWIDIX_PROMPTFOO)"
   echo "  commands:"
   echo "    core           cd source/harness && $python -m pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q"
@@ -148,6 +153,10 @@ state="$logs/state"
 core() (
   cd "$src/harness" || return 1
   export PYTHONPATH="$repo_imports" SWARMDECK_SHIM_REQUIRED=1
+  "$python" -c 'import playwright.sync_api' 2>/dev/null || {
+    echo "core: browser_artifacts requires Playwright in $python (pip install playwright && playwright install --with-deps chromium)" >&2
+    return 1
+  }
   "$python" -m pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q --tb=short -rs &&
     "$python" -m pytest tests/test_self_install*.py tests/test_rust_profile_supervisor.py -q --junitxml="$logs/scope.xml" &&
     "$python" -I -c 'import sys; from xml.etree import ElementTree as ET; r = ET.parse(sys.argv[1]); assert r.findall(".//testcase") and not r.findall(".//skipped")' "$logs/scope.xml"
@@ -260,8 +269,8 @@ yaml_path.write_text(cfg.replace(
     "      showThinking: false\n      max_tokens: 8192"), encoding="utf-8")
 import tomllib
 route = tomllib.loads(pathlib.Path(profile).read_text(encoding="utf-8"))["model"]
-secret = read_secret_file(pathlib.Path(route["key_file"]), required_key=MODEL_KEY)[MODEL_KEY]
-env = dict(os.environ, SQWIDIX_PROMPTFOO_KEY=secret)
+model_key = read_secret_file(pathlib.Path(route["key_file"]), required_key=MODEL_KEY)[MODEL_KEY]
+env = dict(os.environ, SQWIDIX_PROMPTFOO_KEY=model_key)
 sys.exit(subprocess.call([promptfoo, "eval", "-c", str(yaml_path), "--no-cache",
                           "--max-concurrency", "1", "--output", str(out / "repo05.json")], env=env))
 PY
