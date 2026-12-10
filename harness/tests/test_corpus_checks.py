@@ -119,7 +119,8 @@ def test_report_redacts_metadata_secrets(tmp_path):
 
 @pytest.mark.browser_artifacts
 def test_browser_fixtures_cover_torch_patrol_and_clock():
-    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright  # noqa: F401 - required, not optional (V13-B04)
+
     for name, scenario, expected in (
         ("ogre-valid.html", "CAN-02", True),
         ("ogre-no-torch.html", "CAN-02", False),
@@ -132,3 +133,14 @@ def test_browser_fixtures_cover_torch_patrol_and_clock():
     ):
         result = check_artifact(scenario, FIXTURES / name)
         assert result["passed"] is expected, (name, result)
+
+
+def test_report_keeps_a_startup_failure_without_a_final_item(tmp_path):
+    case = _write_case(tmp_path, exit_code=0, stop_reason="finish", protocol_errors=0)
+    (case / "events.jsonl").write_text(json.dumps({
+        "type": "error", "message": "model_unavailable", "exit_code": 2,
+    }) + "\n", encoding="utf-8")
+    result = collect_case(case, "CAN-01")
+    assert result["cli"]["exit_code"] == 2
+    assert result["stop_reason"] == "model_unavailable"
+    assert result["cli"]["partial"] is True

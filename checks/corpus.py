@@ -539,6 +539,7 @@ def collect_case(case: str | Path, scenario: str | None = None,
 
     final = next((row.get("item", {}) for row in reversed(events)
                   if isinstance(row.get("item"), dict) and row["item"].get("id") == "final"), {})
+    error_event = next((row for row in reversed(events) if row.get("type") == "error"), {})
     usage: dict[str, Any] = {}
     for row in reversed(events):
         if row.get("type") in {"turn.completed", "turn.failed"} and isinstance(row.get("usage"), dict):
@@ -566,6 +567,15 @@ def collect_case(case: str | Path, scenario: str | None = None,
         "successful_tools": successful_tools,
         "resume_command": final.get("resume_command"),
     }
+    if cli["exit_code"] is None and error_event:
+        # A startup failure (for example HTTP 429 on the catalog route) ends the run
+        # before any final item exists; keep the exit code and the reason it carries.
+        cli.update(
+            exit_code=error_event.get("exit_code"),
+            stop_reason=error_event.get("message") or "error",
+            partial=True,
+            summary=error_event.get("detail") or error_event.get("message"),
+        )
     spend = {
         "steps": usage.get("steps"),
         "input_tokens": usage.get("input_tokens"),
