@@ -8,6 +8,7 @@ CLI examples::
     python3 -I -B checks/corpus.py manifest
     python3 -I -B checks/corpus.py artifact --scenario CAN-01 --path pelican.svg --json
     python3 -I -B checks/corpus.py report --case DIR --scenario CAN-01 --json
+    python3 -I -B checks/corpus.py summary --root OUT_ROOT [--json]
 
 The report keeps four results separate on purpose: the CLI outcome, the
 artifact check, the stop reason and the measured/unknown spend.
@@ -609,6 +610,85 @@ def render_report(result: dict[str, Any]) -> str:
     )
 
 
+SUMMARY_FIELDS = (
+    "case", "sha", "scenario", "profile", "variant", "captured_at", "cli_exit", "stop_reason",
+    "protocol_errors", "artifact_passed", "artifact_reason", "steps", "input_tokens",
+    "output_tokens", "unknown_usage_calls",
+)
+
+
+def _summary_row(case_name: str, result: dict[str, Any]) -> dict[str, Any]:
+    cli = result.get("cli") if isinstance(result.get("cli"), dict) else {}
+    spend = result.get("spend") if isinstance(result.get("spend"), dict) else {}
+    check = result.get("artifact_check") if isinstance(result.get("artifact_check"), dict) else {}
+    return {
+        "case": case_name,
+        "sha": result.get("sha"),
+        "scenario": result.get("scenario"),
+        "profile": result.get("profile"),
+        "variant": result.get("variant"),
+        "captured_at": result.get("captured_at"),
+        "cli_exit": cli.get("exit_code"),
+        "stop_reason": result.get("stop_reason") or cli.get("stop_reason"),
+        "protocol_errors": cli.get("protocol_errors"),
+        "artifact_passed": check.get("passed"),
+        "artifact_reason": check.get("reason"),
+        "steps": spend.get("steps"),
+        "input_tokens": spend.get("input_tokens"),
+        "output_tokens": spend.get("output_tokens"),
+        "unknown_usage_calls": spend.get("unknown_usage_calls"),
+    }
+
+
+def _empty_row(case_name: str, marker: str) -> dict[str, Any]:
+    row: dict[str, Any] = {field: None for field in SUMMARY_FIELDS}
+    row.update(case=case_name, stop_reason=marker)
+    return row
+
+
+def collect_summary(root: str | Path) -> dict[str, Any]:
+    """Collect one journal row per case directory from `result.json` only."""
+    root_dir = _resolve(root)
+    rows: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+    if not root_dir.is_dir():
+        return {"root": str(root_dir), "rows": [], "errors": [{"case": "", "error": "missing_root"}]}
+    for case_dir in sorted((path for path in root_dir.iterdir() if path.is_dir()), key=lambda p: p.name):
+        result_path = case_dir / "result.json"
+        if not result_path.is_file():
+            rows.append(_empty_row(case_dir.name, "missing_result"))
+            continue
+        try:
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append({"case": case_dir.name, "error": f"{type(exc).__name__}: {exc}"})
+            rows.append(_empty_row(case_dir.name, "unreadable_result"))
+            continue
+        if not isinstance(result, dict):
+            errors.append({"case": case_dir.name, "error": "result.json is not an object"})
+            rows.append(_empty_row(case_dir.name, "unreadable_result"))
+            continue
+        rows.append(_summary_row(case_dir.name, result))
+    rows.sort(key=lambda row: (row.get("captured_at") or "", row.get("case") or ""))
+    return {"root": str(root_dir), "rows": rows, "errors": errors}
+
+
+def _cell(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)
+
+
+def render_summary(summary: dict[str, Any]) -> str:
+    lines = ["| " + " | ".join(SUMMARY_FIELDS) + " |",
+             "|" + "|".join("---" for _ in SUMMARY_FIELDS) + "|"]
+    for row in summary["rows"]:
+        lines.append("| " + " | ".join(_cell(row.get(field)) for field in SUMMARY_FIELDS) + " |")
+    return "\n".join(lines)
+
+
 def _selftest(browser: bool) -> int:
     rows: list[tuple[str, str, bool, dict[str, Any]]] = []
     for name, scenario, expected in (
@@ -657,6 +737,10 @@ def main(argv: list[str] | None = None) -> int:
     report.add_argument("--json", action="store_true")
     selftest = sub.add_parser("selftest", help="run positive and negative fixtures")
     selftest.add_argument("--browser", action="store_true")
+    summary = sub.add_parser("summary", help="collect the corpus journal from case directories")
+    summary.add_argument("--root", required=True)
+    summary.add_argument("--json", action="store_true")
+    summary.add_argument("--json-out")
     args = parser.parse_args(argv)
 
     if args.command == "manifest":
@@ -675,6 +759,19 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render_report(result))
         return 0
+    if args.command == "summary":
+        summary = collect_summary(args.root)
+        if args.json_out:
+            target = _resolve(args.json_out)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if args.json:
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+        else:
+            print(render_summary(summary))
+        for error in summary["errors"]:
+            print(f"summary: {error['case']}: {error['error']}", file=sys.stderr)
+        return 2 if summary["errors"] else 0
     return _selftest(args.browser)
 
 

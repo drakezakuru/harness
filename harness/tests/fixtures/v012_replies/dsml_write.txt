@@ -1,0 +1,217 @@
+
+
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="write">
+<｜DSML｜ parameter name="path" string="true">analog_clock.html</｜DSML｜ parameter>
+<｜DSML｜ parameter name="content" string="true"><!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Analog Clock</title>
+<style>
+  :root{
+    --bg:#f1f3f7; --fg:#12161c; --rim:#12161c; --card:#ffffff; --accent:#e5484d;
+  }
+  html[data-theme="dark"]{
+    --bg:#0d1116; --fg:#e8eef7; --rim:#e8eef7; --card:#161b22; --accent:#ff5b60;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-height:100vh; display:flex; flex-direction:column; gap:22px;
+    align-items:center; justify-content:center; padding:24px;
+    background:var(--bg); color:var(--fg);
+    font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    transition:background .25s ease,color .25s ease;
+  }
+  h1{margin:0; font-size:.8rem; font-weight:600; letter-spacing:.16em; text-transform:uppercase; opacity:.65}
+  .clock{width:min(76vmin,440px); aspect-ratio:1/1}
+  canvas{display:block; width:100%; height:100%; border-radius:50%}
+  button{
+    font:inherit; font-weight:600; padding:.6em 1.15em; border-radius:999px; cursor:pointer;
+    border:1.5px solid var(--rim); background:var(--card); color:var(--fg);
+    transition:transform .08s ease,background .2s ease,color .2s ease,border-color .2s ease;
+  }
+  button:hover{transform:translateY(-1px)}
+  button:active{transform:translateY(0)}
+  button:focus-visible{outline:3px solid var(--accent); outline-offset:3px}
+  .sr-only{position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden;
+           clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap; border:0}
+</style>
+</head>
+<body>
+<h1 id="clock-title">Analog Clock</h1>
+<div class="clock">
+  <canvas id="clock" role="img" aria-labelledby="clock-title" aria-describedby="clock-readout"></canvas>
+</div>
+<p id="clock-readout" class="sr-only" aria-live="polite"></p>
+<button id="theme-toggle" type="button" aria-pressed="false">🌙 Dark theme</button>
+
+<script>
+(() => {
+  "use strict";
+
+  const TAU = Math.PI * 2;
+  const canvas = document.getElementById("clock");
+  const ctx = canvas.getContext("2d");
+  const toggle = document.getElementById("theme-toggle");
+  const readout = document.getElementById("clock-readout");
+  const root = document.documentElement;
+
+  const PALETTE = {
+    light: { face:"#ffffff", rim:"#12161c", tick:"#12161c", minor:"#c3c9d4", numeral:"#12161c",
+             hour:"#12161c", minute:"#12161c", second:"#e5484d", hub:"#12161c",
+             shadow:"rgba(18,22,28,.20)" },
+    dark:  { face:"#161b22", rim:"#e8eef7", tick:"#9fb0c6", minor:"#39424f", numeral:"#e8eef7",
+             hour:"#e8eef7", minute:"#e8eef7", second:"#ff5b60", hub:"#e8eef7",
+             shadow:"rgba(0,0,0,.55)" }
+  };
+
+  // localStorage can be blocked (private mode / file:// restrictions) — degrade silently.
+  function readStoredTheme() {
+    try { return window.localStorage.getItem("analog-clock-theme"); }
+    catch (err) { return null; }
+  }
+  function storeTheme(value) {
+    try { window.localStorage.setItem("analog-clock-theme", value); }
+    catch (err) { /* storage unavailable: theme simply resets on reload */ }
+  }
+
+  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  let theme = readStoredTheme() || (prefersDark ? "dark" : "light");
+
+  function applyTheme() {
+    root.setAttribute("data-theme", theme);
+    const dark = theme === "dark";
+    toggle.textContent = dark ? "☀️ Light theme" : "🌙 Dark theme";
+    toggle.setAttribute("aria-pressed", String(dark));
+    toggle.setAttribute("aria-label", dark ? "Switch to light theme" : "Switch to dark theme");
+  }
+
+  toggle.addEventListener("click", () => {
+    theme = theme === "dark" ? "light" : "dark";
+    storeTheme(theme);
+    applyTheme();
+    draw();
+  });
+
+  function hand(angle, length, width, color, tail) {
+    ctx.save();
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(0, tail || 0);
+    ctx.lineTo(0, -length);
+    ctx.lineWidth = width;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function draw() {
+    const dpr = window.devicePixelRatio || 1;
+    const cssSize = canvas.clientWidth || 340;
+    const px = Math.max(1, Math.round(cssSize * dpr));
+    if (canvas.width !== px || canvas.height !== px) {
+      canvas.width = px;
+      canvas.height = px;
+    }
+
+    const p = PALETTE[theme];
+    const R = px / 2;
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, px, px);
+    ctx.save();
+    ctx.translate(R, R);
+
+    // Face
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.965, 0, TAU);
+    ctx.fillStyle = p.face;
+    ctx.shadowColor = p.shadow;
+    ctx.shadowBlur = R * 0.07;
+    ctx.shadowOffsetY = R * 0.02;
+    ctx.fill();
+    ctx.shadowColor = "rgba(0,0,0,0)";
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.lineWidth = Math.max(1.5, R * 0.02);
+    ctx.strokeStyle = p.rim;
+    ctx.stroke();
+
+    // Minute / hour ticks
+    const outer = R * 0.875;
+    ctx.lineCap = "round";
+    for (let i = 0; i < 60; i++) {
+      const major = i % 5 === 0;
+      ctx.save();
+      ctx.rotate((i * TAU) / 60);
+      ctx.beginPath();
+      ctx.moveTo(0, -outer);
+      ctx.lineTo(0, -(major ? R * 0.795 : R * 0.838));
+      ctx.lineWidth = major ? Math.max(2, R * 0.026) : Math.max(1, R * 0.011);
+      ctx.strokeStyle = major ? p.tick : p.minor;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Numerals 1..12
+    const numR = R * 0.65;
+    ctx.font = '600 ' + Math.round(R * 0.19) + 'px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = p.numeral;
+    for (let n = 1; n <= 12; n++) {
+      const a = (n * TAU) / 12;
+      ctx.fillText(String(n), numR * Math.sin(a), -numR * Math.cos(a));
+    }
+
+    // Time — milliseconds make the second hand sweep smoothly
+    const now = new Date();
+    const sec = now.getSeconds() + now.getMilliseconds() / 1000;
+    const min = now.getMinutes() + sec / 60;
+    const hr = (now.getHours() % 12) + min / 60;
+
+    hand((hr * TAU) / 12, R * 0.50, Math.max(3, R * 0.045), p.hour, -R * 0.06);
+    hand((min * TAU) / 60, R * 0.72, Math.max(2, R * 0.032), p.minute, -R * 0.08);
+    hand((sec * TAU) / 60, R * 0.80, Math.max(1.2, R * 0.0135), p.second, R * 0.17);
+
+    // Hub
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(2.5, R * 0.036), 0, TAU);
+    ctx.fillStyle = p.hub;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(1.2, R * 0.015), 0, TAU);
+    ctx.fillStyle = p.second;
+    ctx.fill();
+
+    ctx.restore();
+
+    return now;
+  }
+
+  let lastReadout = "";
+  function frame() {
+    const now = draw();
+    const label = now.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    if (label !== lastReadout) {
+      lastReadout = label;
+      readout.textContent = "Current time " + label;
+      canvas.setAttribute("aria-label", "Analog clock showing " + label);
+    }
+    window.requestAnimationFrame(frame);
+  }
+
+  window.addEventListener("resize", draw);
+  applyTheme();
+  window.requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
+</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>

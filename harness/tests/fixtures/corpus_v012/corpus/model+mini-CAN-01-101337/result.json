@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-10T10:13:37.492197+00:00",
+  "sha": "a40e344",
+  "version": "sqwidix 0.1.1",
+  "scenario": "CAN-01",
+  "profile": "model+mini",
+  "variant": "canonical",
+  "flags": [
+    "run",
+    "--offline",
+    "--non-interactive",
+    "--mode",
+    "ultra",
+    "--wait-window",
+    "0",
+    "--json"
+  ],
+  "limits": {
+    "seconds": 240,
+    "steps": 8,
+    "model_timeout_s": 230
+  },
+  "prompt_sha256": "b60df10b578f3008ff256ad7120b43e295aa9f43ca3daa9031aacd8aa706db6d",
+  "cli": {
+    "exit_code": 0,
+    "stop_reason": "finish",
+    "partial": false,
+    "summary": "Создан самодостаточный SVG-файл pelican_bicycle.svg (5705 байт): белый пеликан с длинным оранжевым клювом и горловым мешком крутит педали бирюзового велосипеда (два колеса со спицами, рама, седло, руль, шатун с педалями), ноги на педалях, крыло тянется к рулю. Фон: градиентное небо, солнце, облака, зелёные холмы и дорога; тень под велосипедом, фильтр мягкой тени, доступность через title/desc и aria-labelledby. Файл проверен чтением: валидный XML-заголовок, defs с градиентами и фильтром на месте, viewBox 0 0 900 600.",
+    "limitations": null,
+    "protocol_errors": 2,
+    "protocol_details": [
+      {
+        "step": 2,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 4,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      }
+    ],
+    "successful_tools": [
+      "read",
+      "write"
+    ],
+    "resume_command": null
+  },
+  "stop_reason": "finish",
+  "artifact": {
+    "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus/model+mini-CAN-01-101337/work/pelican_bicycle.svg",
+    "sha256": "bc5e051f126fc8ca540f685f5e07ed6269e57903bf2d4d1f4881e1eee07ca0c0",
+    "bytes": 5705
+  },
+  "artifact_check": {
+    "passed": true,
+    "reason": "ok",
+    "details": {
+      "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus/model+mini-CAN-01-101337/work/pelican_bicycle.svg",
+      "width": 900,
+      "height": 600,
+      "bytes": 83604
+    }
+  },
+  "spend": {
+    "steps": 5,
+    "input_tokens": 21778,
+    "output_tokens": 4431,
+    "unknown_usage_calls": 0,
+    "usage_known": true,
+    "usd": 0.0
+  }
+}

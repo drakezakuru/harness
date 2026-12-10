@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "source": "Sqwidix v0.1.2 sessions on amazon-kokoleka, ~/sqwidix-v012/p3.out (journal 2026-12-10)",
+  "audit": {
+    "assistant_messages_scanned": 107,
+    "scanned_roots": ["p3.out/corpus", "p3.out/corpus2", "p3.out/corpus2-retry", "p1-live.can01..03"],
+    "reproduced_journal_codes": "28/28 protocol errors of the v0.1.2 corpus reproduce with parse_action",
+    "finish_reason_length_observed": 0,
+    "invalid_control_character_observed": 0,
+    "note": "Saved v0.1.2 transcripts contain no reply rejected for a raw newline inside a JSON string and no reply with finish_reason=length; those two fixtures are derived from the closest exact reply and are marked derived."
+  },
+  "cases": [
+    {
+      "file": "dsml_search_files.txt",
+      "code": "invalid_json",
+      "class": "native_call",
+      "correction": "нативный вызов инструмента",
+      "finish_reason": "stop",
+      "provenance": "exact: p3.out/corpus/model-CAN-01-100937, transcript step 0 (journal step 1, DSML search_files)"
+    },
+    {
+      "file": "dsml_write.txt",
+      "code": "invalid_json",
+      "class": "native_call",
+      "correction": "нативный вызов инструмента",
+      "finish_reason": "stop",
+      "provenance": "exact: p3.out/corpus/model+mini-CAN-03-101637, transcript step 0 (journal step 1, DSML write)"
+    },
+    {
+      "file": "dsml_read.txt",
+      "code": "invalid_json",
+      "class": "native_call",
+      "correction": "нативный вызов инструмента",
+      "finish_reason": "stop",
+      "provenance": "exact: p3.out/corpus/model-CAN-01-100937, transcript step 2 (journal step 3, DSML read)"
+    },
+    {
+      "file": "flat_write_valid_json.txt",
+      "code": "invalid_schema",
+      "class": "flat_action",
+      "correction": "плоская форма допустима только для finish",
+      "finish_reason": "stop",
+      "provenance": "exact: p3.out/corpus2/model+mini-CAN-01-103628, transcript step 1 (journal step 2, flat write without params, valid JSON)"
+    },
+    {
+      "file": "flat_write_trailing_text.txt",
+      "code": "invalid_json",
+      "class": "other",
+      "correction": "один JSON-объект",
+      "finish_reason": "stop",
+      "provenance": "exact: p3.out/corpus2/model-CAN-01-102900, transcript step 1 (journal step 2, flat write followed by a second JSON object)"
+    },
+    {
+      "file": "flat_write_raw_newlines.txt",
+      "code": "invalid_json",
+      "class": "control_chars",
+      "correction": "неэкранированные переносы",
+      "finish_reason": "stop",
+      "derived_from": "flat_write_valid_json.txt",
+      "provenance": "derived: the exact flat write with each \\n escape inside the content string replaced by a raw newline; the class is recorded in the v0.1.2 journal but no raw transcript was retained"
+    },
+    {
+      "file": "truncated_length.txt",
+      "code": "invalid_json",
+      "class": "other",
+      "correction": "оборван лимитом вывода",
+      "finish_reason": "length",
+      "derived_from": "flat_write_valid_json.txt",
+      "provenance": "derived: the exact flat write cut mid-string at 1800 bytes, delivered the way an output-limit stop arrives (finish_reason=length)"
+    }
+  ]
+}

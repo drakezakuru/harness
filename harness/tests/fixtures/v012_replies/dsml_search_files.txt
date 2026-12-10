@@ -1,0 +1,8 @@
+
+
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="search_files">
+<｜DSML｜ parameter name="pattern" string="true">*</｜DSML｜ parameter>
+<｜DSML｜ parameter name="path" string="true">.</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>

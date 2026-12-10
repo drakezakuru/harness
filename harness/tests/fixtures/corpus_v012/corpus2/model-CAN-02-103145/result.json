@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-10T10:31:46.022441+00:00",
+  "sha": "668cbba",
+  "version": "sqwidix 0.1.1",
+  "scenario": "CAN-02",
+  "profile": "model",
+  "variant": "canonical",
+  "flags": [
+    "run",
+    "--offline",
+    "--non-interactive",
+    "--mode",
+    "ultra",
+    "--wait-window",
+    "0",
+    "--json"
+  ],
+  "limits": {
+    "seconds": 240,
+    "steps": 8,
+    "model_timeout_s": 230
+  },
+  "prompt_sha256": "c2c7a09cae285ee21ae4806042300ef155f3b70349b25649a3c95bc4899c85a3",
+  "cli": {
+    "exit_code": 0,
+    "stop_reason": "finish",
+    "partial": false,
+    "summary": "Created ogre.html (8070 bytes): a single self-contained HTML file with no external assets. Inline SVG scene shows dusk sky gradient, moon, stars, mountain silhouettes, river with animated shimmer, and a stone bridge with parapets; an ogre (green body, tusks, glowing eyes, club) stands on the bridge holding a torch. Torchlight is animated via requestAnimationFrame: flame rx/ry/cx jitter, radial glow radius and opacity flicker. A 'Patrol' button toggles patrol mode, which moves the ogre back and forth along the bridge (x clamped to 252–548 with direction flip) plus a walking bob; button also updates text, .on class and aria-pressed. File verified by grep: button id patrolBtn at line 125 and 132, animation loop entry at lines 146 and 154. COMPLETION: DONE 3/3",
+    "limitations": null,
+    "protocol_errors": 4,
+    "protocol_details": [
+      {
+        "step": 1,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 2,
+        "error": "лишние поля: content, path"
+      },
+      {
+        "step": 5,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 7,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      }
+    ],
+    "successful_tools": [
+      "grep",
+      "write"
+    ],
+    "resume_command": null
+  },
+  "stop_reason": "finish",
+  "artifact": {
+    "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model-CAN-02-103145/work/ogre.html",
+    "sha256": "6fab9f48133149c3f79fa2c727fa94858e284b9c8524a2cbaba94e8c085eb4be",
+    "bytes": 8070
+  },
+  "artifact_check": {
+    "passed": true,
+    "reason": "ok",
+    "details": {
+      "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model-CAN-02-103145/work/ogre.html",
+      "mode": "svg-element",
+      "idle_range": 0.8,
+      "patrol_range": 123.0,
+      "stopped_range": 1.3,
+      "torch_moved": true,
+      "patrol_moved": true,
+      "patrol_stopped": true
+    }
+  },
+  "spend": {
+    "steps": 8,
+    "input_tokens": 38040,
+    "output_tokens": 18956,
+    "unknown_usage_calls": 0,
+    "usage_known": true,
+    "usd": 0.0
+  }
+}

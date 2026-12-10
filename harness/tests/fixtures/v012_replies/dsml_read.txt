@@ -1,0 +1,8 @@
+
+
+<｜DSML｜ calls>
+<｜DSML｜ invoke name="read">
+<｜DSML｜ parameter name="path" string="true">pelican_bicycle.svg</｜DSML｜ parameter>
+<｜DSML｜ parameter name="limit" string="false">6</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>

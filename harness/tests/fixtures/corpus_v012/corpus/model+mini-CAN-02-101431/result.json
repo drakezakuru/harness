@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-10T10:14:31.846011+00:00",
+  "sha": "a40e344",
+  "version": "sqwidix 0.1.1",
+  "scenario": "CAN-02",
+  "profile": "model+mini",
+  "variant": "canonical",
+  "flags": [
+    "run",
+    "--offline",
+    "--non-interactive",
+    "--mode",
+    "ultra",
+    "--wait-window",
+    "0",
+    "--json"
+  ],
+  "limits": {
+    "seconds": 240,
+    "steps": 8,
+    "model_timeout_s": 230
+  },
+  "prompt_sha256": "c2c7a09cae285ee21ae4806042300ef155f3b70349b25649a3c95bc4899c85a3",
+  "cli": {
+    "exit_code": 1,
+    "stop_reason": "model_error",
+    "partial": true,
+    "summary": "модель не ответила: server_error, HTTP 524, usage_uncertain",
+    "limitations": null,
+    "protocol_errors": 0,
+    "protocol_details": [],
+    "successful_tools": [],
+    "resume_command": "sqwidix run --offline --resume 20261210-101432-fcb0ab --config /home/ubuntu/sqwidix-v012/p3.out/corpus/model+mini-CAN-02-101431/profile.toml --mode ultra"
+  },
+  "stop_reason": "model_error",
+  "artifact": {
+    "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus/model+mini-CAN-02-101431/work/ogre.html",
+    "sha256": null,
+    "bytes": null
+  },
+  "artifact_check": {
+    "passed": false,
+    "reason": "missing_artifact",
+    "details": {
+      "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus/model+mini-CAN-02-101431/work/ogre.html"
+    }
+  },
+  "spend": {
+    "steps": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "unknown_usage_calls": 1,
+    "usage_known": false,
+    "usd": 0.0
+  }
+}

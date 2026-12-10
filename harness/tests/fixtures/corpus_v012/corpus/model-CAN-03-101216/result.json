@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-10T10:12:16.586669+00:00",
+  "sha": "a40e344",
+  "version": "sqwidix 0.1.1",
+  "scenario": "CAN-03",
+  "profile": "model",
+  "variant": "canonical",
+  "flags": [
+    "run",
+    "--offline",
+    "--non-interactive",
+    "--mode",
+    "ultra",
+    "--wait-window",
+    "0",
+    "--json"
+  ],
+  "limits": {
+    "seconds": 240,
+    "steps": 8,
+    "model_timeout_s": 230
+  },
+  "prompt_sha256": "bf6bd33231d5f58186bce6c8ae01a424f5e687435f0a0381fd816baea0c7307b",
+  "cli": {
+    "exit_code": 1,
+    "stop_reason": "steps",
+    "partial": true,
+    "summary": "Created analog_clock.html: single-file dark/light analog clock on HTML5 Canvas with smooth (requestAnimationFrame + millisecond interpolation) second hand, hour numerals 1-12, minute ticks, hour/minute hands in theme foreground color, and a theme toggle button persisted in localStorage with aria-pressed. Static verification done via file reads and grep: full document present (4067 chars, closing </html> at end), uses getMilliseconds for smooth sweep, numerals loop n=1..12, theme class toggle on body with CSS variables driving all canvas colors.",
+    "limitations": null,
+    "protocol_errors": 3,
+    "protocol_details": [
+      {
+        "step": 1,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 4,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 8,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      }
+    ],
+    "successful_tools": [
+      "grep",
+      "read",
+      "write"
+    ],
+    "resume_command": "sqwidix run --offline --resume 20261210-101216-c64c75 --config /home/ubuntu/sqwidix-v012/p3.out/corpus/model-CAN-03-101216/profile.toml --mode ultra"
+  },
+  "stop_reason": "steps",
+  "artifact": {
+    "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus/model-CAN-03-101216/work/analog_clock.html",
+    "sha256": "358b8c3c20feb015220d3f00fd13915d89c33bebbefccaba9a5d68993836d6bc",
+    "bytes": 4067
+  },
+  "artifact_check": {
+    "passed": false,
+    "reason": "browser_unavailable",
+    "details": {
+      "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus/model-CAN-03-101216/work/analog_clock.html"
+    }
+  },
+  "spend": {
+    "steps": 9,
+    "input_tokens": 39543,
+    "output_tokens": 7038,
+    "unknown_usage_calls": 0,
+    "usage_known": true,
+    "usd": 0.0
+  }
+}

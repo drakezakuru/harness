@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-10T10:41:08.010672+00:00",
+  "sha": "668cbba",
+  "version": "sqwidix 0.1.1",
+  "scenario": "CAN-03",
+  "profile": "model+mini",
+  "variant": "canonical",
+  "flags": [
+    "run",
+    "--offline",
+    "--non-interactive",
+    "--mode",
+    "ultra",
+    "--wait-window",
+    "0",
+    "--json"
+  ],
+  "limits": {
+    "seconds": 240,
+    "steps": 8,
+    "model_timeout_s": 230
+  },
+  "prompt_sha256": "bf6bd33231d5f58186bce6c8ae01a424f5e687435f0a0381fd816baea0c7307b",
+  "cli": {
+    "exit_code": 0,
+    "stop_reason": "finish",
+    "partial": false,
+    "summary": "Создан analog_clock.html — одностраничный аналоговый клок на HTML5 Canvas: плавная секундная стрелка (Date + миллисекунды, requestAnimationFrame), минутная и часовая стрелки, 60 делений, часовые цифры 1–12, тёмная тема по умолчанию и переключатель светлой/тёмной темы через CSS-переменные и класс body.light. Файл 2990 символов; проверен чтением: строка 31 — отрисовка цифр 1–12, строка 42 — обработчик переключения темы, строки 38–43 — цикл кадров и запуск анимации.",
+    "limitations": null,
+    "protocol_errors": 2,
+    "protocol_details": [
+      {
+        "step": 1,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 2,
+        "error": "лишние поля: content, path"
+      }
+    ],
+    "successful_tools": [
+      "grep",
+      "read",
+      "write"
+    ],
+    "resume_command": null
+  },
+  "stop_reason": "finish",
+  "artifact": {
+    "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model+mini-CAN-03-104107/work/analog_clock.html",
+    "sha256": "711b2c19784eb509248d4586668f21224261a4ad6b0c2026858f68eee2f34a7e",
+    "bytes": 2990
+  },
+  "artifact_check": {
+    "passed": true,
+    "reason": "ok",
+    "details": {
+      "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model+mini-CAN-03-104107/work/analog_clock.html",
+      "frame_changes": 5,
+      "numerals": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12"
+      ],
+      "movement": true,
+      "theme": true
+    }
+  },
+  "spend": {
+    "steps": 8,
+    "input_tokens": 26892,
+    "output_tokens": 13935,
+    "unknown_usage_calls": 0,
+    "usage_known": true,
+    "usd": 0.0
+  }
+}

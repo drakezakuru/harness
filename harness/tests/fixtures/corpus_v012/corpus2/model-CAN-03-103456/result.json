@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-10T10:34:57.107701+00:00",
+  "sha": "668cbba",
+  "version": "sqwidix 0.1.1",
+  "scenario": "CAN-03",
+  "profile": "model",
+  "variant": "canonical",
+  "flags": [
+    "run",
+    "--offline",
+    "--non-interactive",
+    "--mode",
+    "ultra",
+    "--wait-window",
+    "0",
+    "--json"
+  ],
+  "limits": {
+    "seconds": 240,
+    "steps": 8,
+    "model_timeout_s": 230
+  },
+  "prompt_sha256": "bf6bd33231d5f58186bce6c8ae01a424f5e687435f0a0381fd816baea0c7307b",
+  "cli": {
+    "exit_code": 1,
+    "stop_reason": "steps",
+    "partial": true,
+    "summary": "лимит шагов 8 исчерпан",
+    "limitations": null,
+    "protocol_errors": 4,
+    "protocol_details": [
+      {
+        "step": 1,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 2,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 5,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 9,
+        "error": "finish: лишние параметры completion"
+      }
+    ],
+    "successful_tools": [
+      "grep",
+      "read",
+      "write"
+    ],
+    "resume_command": "sqwidix run --offline --resume 20261210-103457-1dedd8 --config /home/ubuntu/sqwidix-v012/p3.out/corpus2/model-CAN-03-103456/profile.toml --mode ultra"
+  },
+  "stop_reason": "steps",
+  "artifact": {
+    "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model-CAN-03-103456/work/analog_clock.html",
+    "sha256": "ed5ba460f2543cbeb0d405266e573f6eb91197bb3ac707cdae86d54d1606072c",
+    "bytes": 6844
+  },
+  "artifact_check": {
+    "passed": true,
+    "reason": "ok",
+    "details": {
+      "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model-CAN-03-103456/work/analog_clock.html",
+      "frame_changes": 5,
+      "numerals": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12"
+      ],
+      "movement": true,
+      "theme": true
+    }
+  },
+  "spend": {
+    "steps": 9,
+    "input_tokens": 38832,
+    "output_tokens": 8784,
+    "unknown_usage_calls": 0,
+    "usage_known": true,
+    "usd": 0.0
+  }
+}

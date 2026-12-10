@@ -1,0 +1,76 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-10T10:29:01.008029+00:00",
+  "sha": "668cbba",
+  "version": "sqwidix 0.1.1",
+  "scenario": "CAN-01",
+  "profile": "model",
+  "variant": "canonical",
+  "flags": [
+    "run",
+    "--offline",
+    "--non-interactive",
+    "--mode",
+    "ultra",
+    "--wait-window",
+    "0",
+    "--json"
+  ],
+  "limits": {
+    "seconds": 240,
+    "steps": 8,
+    "model_timeout_s": 230
+  },
+  "prompt_sha256": "b60df10b578f3008ff256ad7120b43e295aa9f43ca3daa9031aacd8aa706db6d",
+  "cli": {
+    "exit_code": 1,
+    "stop_reason": "steps",
+    "partial": true,
+    "summary": "Создан pelican_bicycle.svg (~4.6 КБ, viewBox 0 0 640 480): пеликан на велосипеде — рама с двумя колёсами и спицами, цепь, руль, педали, два глаза и клюв с горловым мешком, крыло на руле, лапы на педалях; фон — небо, солнце, холмы и трава.",
+    "limitations": null,
+    "protocol_errors": 3,
+    "protocol_details": [
+      {
+        "step": 1,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 2,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 4,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      }
+    ],
+    "successful_tools": [
+      "grep",
+      "write"
+    ],
+    "resume_command": "sqwidix run --offline --resume 20261210-102901-ef5dea --config /home/ubuntu/sqwidix-v012/p3.out/corpus2/model-CAN-01-102900/profile.toml --mode ultra"
+  },
+  "stop_reason": "steps",
+  "artifact": {
+    "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model-CAN-01-102900/work/pelican_bicycle.svg",
+    "sha256": "bbb42e27e8a51943b16e99b0042040dfa090a57798d14732eec0d62ab810d95d",
+    "bytes": 4638
+  },
+  "artifact_check": {
+    "passed": true,
+    "reason": "ok",
+    "details": {
+      "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model-CAN-01-102900/work/pelican_bicycle.svg",
+      "width": 640,
+      "height": 480,
+      "bytes": 52504
+    }
+  },
+  "spend": {
+    "steps": 9,
+    "input_tokens": 35003,
+    "output_tokens": 16936,
+    "unknown_usage_calls": 0,
+    "usage_known": true,
+    "usd": 0.0
+  }
+}

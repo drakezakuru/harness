@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-10T10:36:28.341001+00:00",
+  "sha": "668cbba",
+  "version": "sqwidix 0.1.1",
+  "scenario": "CAN-01",
+  "profile": "model+mini",
+  "variant": "canonical",
+  "flags": [
+    "run",
+    "--offline",
+    "--non-interactive",
+    "--mode",
+    "ultra",
+    "--wait-window",
+    "0",
+    "--json"
+  ],
+  "limits": {
+    "seconds": 240,
+    "steps": 8,
+    "model_timeout_s": 230
+  },
+  "prompt_sha256": "b60df10b578f3008ff256ad7120b43e295aa9f43ca3daa9031aacd8aa706db6d",
+  "cli": {
+    "exit_code": 0,
+    "stop_reason": "finish",
+    "partial": false,
+    "summary": "SVG пеликана на велосипеде создан: pelican_bicycle.svg (37 строк, ~2.4 КБ). Двухколёсный велосипед (рама, спицы, педали, руль), белый пеликан с оранжевым клювом и лапами на педалях, линия земли.",
+    "limitations": null,
+    "protocol_errors": 2,
+    "protocol_details": [
+      {
+        "step": 1,
+        "error": "финальный ответ должен содержать один JSON-объект"
+      },
+      {
+        "step": 2,
+        "error": "лишние поля: content, path"
+      }
+    ],
+    "successful_tools": [
+      "grep",
+      "read",
+      "write"
+    ],
+    "resume_command": null
+  },
+  "stop_reason": "finish",
+  "artifact": {
+    "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model+mini-CAN-01-103628/work/pelican_bicycle.svg",
+    "sha256": "b3bea3283c933a6f06ee72d0acdd9bbcf9c412b3173914e9014334c6c63064cf",
+    "bytes": 2372
+  },
+  "artifact_check": {
+    "passed": true,
+    "reason": "ok",
+    "details": {
+      "path": "/home/ubuntu/sqwidix-v012/p3.out/corpus2/model+mini-CAN-01-103628/work/pelican_bicycle.svg",
+      "width": 400,
+      "height": 300,
+      "bytes": 19694
+    }
+  },
+  "spend": {
+    "steps": 6,
+    "input_tokens": 17564,
+    "output_tokens": 15334,
+    "unknown_usage_calls": 0,
+    "usage_known": true,
+    "usd": 0.0
+  }
+}
