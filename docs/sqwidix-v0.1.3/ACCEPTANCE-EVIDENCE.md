@@ -1,0 +1,33 @@
+# Sqwidix v0.1.3 — матрица приёмки
+
+**Статус:** база v0.1.2 зафиксирована; доказательства v0.1.3 ожидаются. [Приёмка v0.1.2](../sqwidix-v0.1.2/ACCEPTANCE-EVIDENCE.md)
+
+| Фаза | Требуемое доказательство | Результат |
+|---|---|---|
+| `V13-P0` | Тег v0.1.2 сверен, наблюдения воспроизведены фикстурами, `summary` проверен на сохранённых кейсах. | Ожидается |
+| `V13-P1` | Детерминированные коррекции без ослабления протокола; 6/6 финишей канонического корпуса на фиксированных лимитах. | Ожидается |
+| `V13-P2` | `run_corpus.sh` и `corpus.py summary`; исполняемый рецепт матрицы; Node-требование `REPO-05`. | Ожидается |
+| `V13-P3` | Фактический режим сетевой изоляции `REPO-04`; корпус, smoke и сравнение приняты; ревью проведено. | Ожидается |
+| `V13-P4` | Обновление и откат, четыре локальных guard, три зелёных workflow и независимая проверка Draft Release. | Ожидается |
+
+## Матрица прогонов
+
+| Где | Что пройти |
+|---|---|
+| Локально | `check-docs`, `secret_scan.py`, `rename_guard.py` + тест, `gen_secret_paths.py --check`, `git diff --check`. |
+| `amazon-kokoleka` | `scripts/run-bench-matrix.sh`: core, wheel, server deps, backend, PostgreSQL, typecheck, Vitest, Chromium (включая `browser_artifacts`), Cargo, нативные Electron/Tauri; корпус одной командой; апгрейд v0.1.2→v0.1.3 и откат. |
+| `acceptance.yml` | Core/wheels, server/Pg, desktop-renderer, desktop-native, docs/guards на релизном SHA; браузерные артефактные проверки без пропуска. |
+| `nightly.yml` | Детерминированный HTTP 502 и реально прошедший live-job на релизном SHA. |
+| `release-desktop.yml` | Сборки и установка x64/arm64, подписанный манифест, черновик из проверенного тега. |
+
+## Проверка Draft Release
+
+1. Сверить локальный и удалённый тег `v0.1.3^{}` с финальным SHA и SHA workflow. Подтвердить `isDraft=true` и имя тега.
+2. Скачать все вложения `gh release download v0.1.3` в отдельный каталог. Сопоставить с метаданными GitHub: ожидается 18 вложений, имена и размеры совпадают.
+3. `LC_ALL=C sha256sum --check --strict SHA256SUMS` — ожидается `14/14 OK`.
+4. `cosign verify-blob --bundle SHA256SUMS.sigstore.json` с identity `https://github.com/drakezakuru/harness/.github/workflows/release-desktop.yml@refs/tags/v0.1.3` и issuer `https://token.actions.githubusercontent.com` — требуется `Verified OK`.
+5. Сверить версии и архитектуры четырёх DEB (`0.1.3`, amd64/arm64), AppStream `0.1.3`, архитектуры AppImage (x86-64/AArch64), `run.sh` (`bash -n`) и побайтовое совпадение вложенных документов с тегом. Записать ссылку на черновик, UTC проверки и журнал (`verification.log`).
+
+## Запись доказательства
+
+Каждая запись содержит UTC, точный SHA, команду или workflow/job, ожидаемый и фактический исход, ссылку на лог или артефакт. Записи о CLI-остановках и производительности дублируются в [отчёте корпуса](BENCHMARK-RESULTS.md). Блокер идёт в [остаток](REMAINING.md) с условием закрытия. Финальный evidence-коммит — после тега, с `[skip ci]`; тег остаётся на проверенном SHA.
