@@ -96,6 +96,7 @@ def test_system_prompt_documents_flat_finish_and_verification():
     assert '{"action": "finish", "summary": "..."}' in prompt
     assert "проверь результат" in prompt
     assert "компактным" in prompt
+    assert "DSML" in prompt and "tool_calls" in prompt
 
 
 def test_protocol_correction_does_not_execute_forged_reasoning(cfg, monkeypatch):
