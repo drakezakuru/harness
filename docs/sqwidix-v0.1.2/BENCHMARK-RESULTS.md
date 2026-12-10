@@ -157,3 +157,38 @@ Gemini — живой прогон исключён решением владе�
 - Совместимость: checkpoint реальной сессии v0.1.1 возобновляется текущим кодом (fixture `v011_session/`), старые профили парсятся, IPC Desktop не менялся.
 
 Под таблицей записаны Model ID по ролям, флаги и лимиты, наблюдаемые сбои провайдера, причины повторов и ссылки на вывод валидаторов. Для пропуска указана причина и условие повторной проверки.
+
+## Матрица, обновление и релиз v0.1.2
+
+### Обновление с v0.1.1 и откат (10.12.2026, стенд)
+
+Рецепт повторён с v0.1.1: loopback-фикстура, приватный профиль с ключом `0600` вне git, детерминированное прерывание через 404.
+
+- Апгрейд 0.1.1 → 0.1.2 (13:29 UTC): baseline wheel 0.1.1, профиль и ключ созданы, сессия прервана `model_error` с незавершённым checkpoint; установлен 0.1.2; `--version` = 0.1.2, `doctor` подтвердил каталог и Model ID, `sessions list/show` видят сессию, `sessions resume` завершил checkpoint, созданный 0.1.1; исходный артефакт не изменился (mtime и содержимое), config и ключ байт-в-байт, права `0600`. Exit 0.
+- Откат на копии данных: сессия, созданная 0.1.2, прервана так же; `cp -a` каталогов состояния в копию с переписанным config на пути копии; принудительная установка 0.1.1 (`--force-reinstall`); `--version` = 0.1.1, `doctor`, `sessions list/show`, `sessions resume` завершил checkpoint, записанный 0.1.2; артефакты копии не изменились (mtime и содержимое). Exit 0.
+- Лог: `~/sqwidix-v012/upgrade/upgrade.log`.
+
+### Стендовая матрица (10.12.2026)
+
+Первая попытка на `8a4c7ce` (13:31–13:37 UTC): 8 из 10 сьютов rc=0 (server deps, desktop_engine, pg roundtrip, backend, frontend с 71 Chromium, rust, tauri, electron 3/3). rc=1 у `core` и `wheel` — обе причины окружения стенда, не кода:
+
+- `core`: тест единственного определения live-маршрута нашёл копию модуля в `harness/build/`, оставленную параллельной установкой `desktop_engine` в дерево исходников (то же ложное срабатывание зафиксировано в матрице v0.1.1). Дополнительно один флейк `test_heartbeat_transport_failure_stops_as_lost` под нагрузкой: первый beat (0.02 с) мог обогнать вход чата в блокировку. Исправлено детерминированно (`fail_beat` молчит до `entered`) в `dad4c64`; 42 прогона подряд зелёные.
+- `wheel`: `Errno 28` — tmpfs `/tmp` заполнен на 99 %, а скрипт собирает три wheels и три venv в `mktemp`-каталоге. Для повторной матрицы `TMPDIR` wheel-сьюта перенаправлен на диск `/`.
+
+Итоговая матрица на `dad4c64` (13:45–13:50 UTC, чистые snapshot: `source` и `wheel` из `git archive`, `desktop_engine` ставится из отдельной копии `engine-src`, чтобы не загрязнять дерево исходников): **все 10 сьютов rc=0** — `core` (2478 passed, 1 skipped — браузерная фикстура без Playwright в этом venv; self-install и Rust profile supervisor — 36), установленный wheel (5), server deps, backend (745), pg roundtrip, frontend (typecheck, 422 Vitest, 71 Chromium), desktop_engine, rust (cargo check/test/build), нативный Tauri (полный сценарий, включая HTTP 401/503/429, fallback и lifecycle детей) и Electron 3/3. Лог: `~/sqwidix-v012/release-matrix/matrix/state`.
+
+Четыре локальных guard на `dad4c64`: `check-docs`, `secret_scan.py` (178 подтверждённых, 4459 файлов), `rename_guard.py`, `gen_secret_paths.py --check` и `git diff --check` — чисто.
+
+### CI на финальном SHA
+
+| Прогон | SHA | Результат |
+|---|---|---|
+| `acceptance.yml` | `8a4c7ce` | fail: 3 теста корпуса SVG — `rsvg_unavailable` (ubuntu-24.04 без `rsvg-convert`) |
+| `nightly.yml` | `8a4c7ce` | success: live-job 21,19 с, `status=0` |
+| `acceptance.yml` | `42baf35` | success после установки `librsvg2-bin` |
+| `nightly.yml` | `42baf35` | success |
+| `acceptance.yml` | `dad4c64` | success, 5/5 job: [run 48559259022](https://github.com/drakezakuru/harness/actions/runs/48559259022) |
+| `nightly.yml` | `dad4c64` | success, реальный live-job: [run 48559258998](https://github.com/drakezakuru/harness/actions/runs/48559258998) |
+| `release-desktop.yml` | тег `v0.1.2` | success: [run 48560738308](https://github.com/drakezakuru/harness/actions/runs/48560738308) — build-linux x64/arm64, sign, publish-release; черновик: 18 вложений, `14/14 OK`, `cosign verify-blob: Verified OK` (identity `refs/tags/v0.1.2`), версии и архитектуры сверены |
+
+Аннотированный тег `v0.1.2` (`668951b` → `dad4c64`) поставлен и запушен 10.12.2026; черновик скачан и независимо проверен в 14:11 UTC — записи в [приёмке](ACCEPTANCE-EVIDENCE.md#проверка-draft-release-v012). Публикация черновика остаётся за отдельным подтверждением владельца.
