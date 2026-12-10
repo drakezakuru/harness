@@ -47,7 +47,7 @@ jobs:
       - name: Install Rust and loopback shim dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends openssh-server rsync build-essential
+          sudo apt-get install -y --no-install-recommends openssh-server rsync build-essential librsvg2-bin
           rustup toolchain install 1.93.1 --profile minimal
           rustup default 1.93.1
           rustc --version
