@@ -2,9 +2,8 @@
   "schema": 1,
   "source": "docs/sqwidix-v0.1.0/BENCHMARK-CORPUS.md",
   "route": {
-    "provider": "ZakAPI",
-    "base_url": "https://api.zakapi.tech/v1",
-    "model": "opencode/deepseek-v4.1-flash-1017"
+    "provider": "ZakAPI (endpoint and Model ID are pinned in harness/src/harness/live_provider.py)",
+    "key": "configured mode-0600 key file on the bench"
   },
   "profiles": {
     "model": {

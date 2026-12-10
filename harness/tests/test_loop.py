@@ -171,6 +171,23 @@ def test_action_not_allowed_to_role_is_observation_and_skips_jev(cfg):
     assert not (Path(cfg.workspace.root) / "x.txt").exists()
 
 
+def test_offline_run_reports_missing_drivers_as_tool_errors(cfg):
+    from sqwidix.loop import _build
+    from sqwidix.session import Session
+
+    model = FakeModel([act("browser_open", url="https://x.test"), act("web_fetch", url="https://x.test/a"),
+                       act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge())  # no browser and no web driver
+    session = Session(Path(cfg.session.dir), "s1").create()
+    loop = _build(cfg, deps, session)
+    assert {"browser_open", "web_fetch"} <= loop.allowed  # advertised, refusals are honest tool errors
+    loop.goal = "g"
+    report = loop.run()
+    assert report.stop_reason == "finish"
+    assert "браузер не подключён" in model.calls[1][-1]["content"]
+    assert "сеть не подключена" in model.calls[2][-1]["content"]
+
+
 def test_tool_error_becomes_observation_and_step_counts(cfg):
     model = FakeModel([act("read", path="нет-такого.txt"), act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge())
