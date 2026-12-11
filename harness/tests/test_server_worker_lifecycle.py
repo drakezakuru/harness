@@ -102,7 +102,7 @@ def test_runtime_cancel_does_not_sync_publish_ack_or_exit_before_worker_returns(
         monkeypatch.setattr(runtime.harness_control, "sync_session_log", sync)
         monkeypatch.setattr(runtime.harness_control, "finish_projected_session", finish)
         def worker(**kwargs):
-            assert (kwargs["max_tokens"], kwargs["max_seconds"], kwargs["max_cycles"]) == (30, 15, 2)
+            assert (kwargs["max_steps"], kwargs["max_seconds"], kwargs["max_cycles"]) == (8, 15, 2)
             assert isinstance(kwargs["children"], runtime.harness_children.ChildBridge)
             assert kwargs["resume"] is False
             started_event.set()
@@ -113,7 +113,7 @@ def test_runtime_cancel_does_not_sync_publish_ack_or_exit_before_worker_returns(
         prepared = SimpleNamespace(run_id=run_id, task_id=uuid.uuid4(), goal="synthetic", role="coder",
                                    bootstrap=SimpleNamespace(capabilities=("children.spawn",)),
                                    limits=runtime.harness_runtime.physical_limits({
-                                       "limits": {"tokens": 30, "seconds": 15, "cycles": 2},
+                                       "limits": {"steps": 8, "seconds": 15, "cycles": 2},
                                    }))
         live.task = asyncio.create_task(actuator._run(SimpleNamespace(run_token="synthetic"), prepared, live, None, tmp_path,
                                                      resume=False))

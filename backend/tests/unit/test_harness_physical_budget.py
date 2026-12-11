@@ -17,9 +17,9 @@ def test_invalid_physical_budget_refused(raw):
 
 
 def test_physical_budget_and_unavailable_shared_tree():
-    context = {"limits": {"tokens": 20, "seconds": 1.5, "cycles": 2}}
+    context = {"limits": {"steps": 7, "seconds": 1.5, "cycles": 2}}
     limits = physical_limits(context)
-    assert (limits.tokens, limits.seconds, limits.cycles) == (20, 1.5, 2)
+    assert (limits.steps, limits.seconds, limits.cycles) == (7, 1.5, 2)
     unlimited = SimpleNamespace(params={"harness_v1": {}})
     bounded = SimpleNamespace(params={"harness_v1": context})
     require_supported_tree_budget(unlimited)

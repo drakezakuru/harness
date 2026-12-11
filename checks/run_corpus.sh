@@ -83,6 +83,12 @@ done
 
 seconds=${SQWIDIX_CAN_SECONDS:-240}
 steps=${SQWIDIX_CAN_STEPS:-8}
+for value in "$seconds" "$steps"; do
+  if [[ "$value" != off && ! "$value" =~ ^[0-9]+$ ]]; then
+    echo "run_corpus: limits must be a positive integer or 'off': $value" >&2
+    exit 2
+  fi
+done
 model_timeout=${SQWIDIX_CAN_MODEL_TIMEOUT:-230}
 sha=${SQWIDIX_CAN_SHA:-$(git -C "$source_dir" rev-parse --short HEAD 2>/dev/null || echo uncommitted)}
 health_enabled=${SQWIDIX_LLM_HEALTH:-1}
