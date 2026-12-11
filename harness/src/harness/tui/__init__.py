@@ -114,6 +114,86 @@ def format_progress_state(phase: str, *, wait_reason: str = "", cancel_reason: s
     return f"фаза {phase}: {redact(wait_reason)}" if wait_reason else f"фаза {phase}"
 
 
+def render_question_block(question: Mapping[str, Any], *, width: int = 88) -> str:
+    """Render a question with option previews/notes side by side (S139-01).
+
+    Accepts both the local `Question.to_public_dict()` shape (`options`) and the
+    server DTO (`choices`). All text is treated as untrusted and redacted.
+    """
+    import textwrap
+
+    width = max(40, int(width))
+    lines: list[str] = []
+    header = redact(str(question.get("header") or ""))
+    text = redact(str(question.get("text") or question.get("question") or ""))
+    prefix = f"[{header}] " if header else ""
+    lines.append(textwrap.fill(prefix + text, width=width, subsequent_indent="  ") or "вопрос")
+
+    batch = question.get("questions")
+    if isinstance(batch, list) and batch:
+        for index, item in enumerate(batch, 1):
+            if not isinstance(item, Mapping):
+                continue
+            sub = {**item, "header": item.get("header", ""), "text": item.get("text", "")}
+            rows = render_question_block(sub, width=max(30, width - 4)).splitlines()
+            if not rows:
+                continue
+            lines.append(f"{index}) {rows[0]}")
+            lines.extend(f"   {row}" for row in rows[1:])
+    else:
+        raw_options = question.get("options") or question.get("choices") or []
+        options = [item for item in raw_options if isinstance(item, Mapping)]
+        previews = [redact(str(item.get("preview") or "")) for item in options]
+        if options and any(previews):
+            cells: list[list[str]] = []
+            for index, item in enumerate(options, 1):
+                label = redact(str(item.get("label") or item.get("choice_id") or "?"))
+                notes = redact(str(item.get("notes") or item.get("description") or ""))
+                cell = [textwrap.fill(f"{index}) {label}", width=20)]
+                if notes:
+                    cell.extend(textwrap.wrap(f"заметка: {notes}", width=20))
+                preview = redact(str(item.get("preview") or "")).strip()
+                if preview:
+                    cell.append("")
+                    cell.extend(textwrap.wrap(preview, width=20) or [""])
+                cells.append(cell)
+            lines.extend(_side_by_side(cells, width))
+        else:
+            for index, item in enumerate(options, 1):
+                label = redact(str(item.get("label") or item.get("choice_id") or "?"))
+                notes = redact(str(item.get("notes") or item.get("description") or ""))
+                suffix = f" — {notes}" if notes else ""
+                lines.append(textwrap.fill(f"{index}) {label}{suffix}", width=width, subsequent_indent="   "))
+        notes = redact(str(question.get("notes") or ""))
+        if notes:
+            lines.append(textwrap.fill(f"заметка владельца: {notes}", width=width))
+        hints = []
+        if question.get("multiple"):
+            hints.append("можно выбрать несколько (номера через запятую)")
+        if question.get("custom") is True:
+            hints.append("допускается свой ответ")
+        if question.get("background"):
+            hints.append("фон: агент продолжит, ответ будет подхвачен позже")
+        if hints:
+            lines.append("· " + "; ".join(hints))
+    return "\n".join(lines)
+
+
+def _side_by_side(cells: list[list[str]], width: int, *, gap: int = 3) -> list[str]:
+    """Join 2..4 option cells horizontally, wrapping was already applied to each cell."""
+    count = max(1, len(cells))
+    column = max(16, (width - gap * (count - 1)) // count)
+    height = max(len(cell) for cell in cells)
+    rows: list[str] = []
+    for row in range(height):
+        parts = []
+        for cell in cells:
+            value = cell[row] if row < len(cell) else ""
+            parts.append(value[:column].ljust(column))
+        rows.append((" " * gap).join(parts).rstrip())
+    return rows
+
+
 class ProgressDeduplicator:
     """Avoids flooding chat with identical consecutive wait lines while updating state."""
 

@@ -705,14 +705,14 @@ class ServerChat:
             return
         if self.question is None or self.question.get("question_id") != q.get("question_id"):
             self.question = q
-            choices = "; ".join(f"{i}) {c.get('label')}" for i, c in enumerate(q.get("choices") or [], 1))
             header = render_progress_line(
                 ProgressPhase.QUESTION,
-                label=f"вопрос агента [{self.mode}]: {q.get('question')}",
+                label=f"вопрос агента [{self.mode}]: {q.get('question') or q.get('text')}",
                 session_id=task_id,
                 next_action="/answer <номер|текст>",
             )
-            self.say(header + (f"\n  варианты: {choices}" if choices else "") + "\n  ответ: /answer <номер|текст>")
+            from . import render_question_block
+            self.say(header + "\n" + render_question_block(q) + "\n  ответ: /answer <номер|текст>")
 
     # -- commands ---------------------------------------------------------------------------------------------------
     def new_turn(self, text: str, *, force_project: bool = False) -> None:

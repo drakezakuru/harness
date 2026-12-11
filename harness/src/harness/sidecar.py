@@ -1475,8 +1475,14 @@ class SidecarServer:
         opt_id = cmd.get("option_id")
         txt = cmd.get("text")
         with self._state_lock:
-            if (self._question_store is None or self.state != "waiting_user" or self._active_question_id != qid or self._should_stop()
-                    or (self._question_deadline is not None and self._clock() >= self._question_deadline)):
+            if self._question_store is None or self._should_stop():
+                self._rpc_err(cmd_id, "answer", "invalid_request", f"unknown or inactive question_id {qid}")
+                return
+            background = self._question_store.get(qid)
+            background_ok = (background is not None and background.background and background.status == "pending")
+            if not background_ok and (self.state != "waiting_user" or self._active_question_id != qid
+                                      or (self._question_deadline is not None
+                                          and self._clock() >= self._question_deadline)):
                 self._rpc_err(cmd_id, "answer", "invalid_request", f"unknown or inactive question_id {qid}")
                 return
             try:
@@ -1488,12 +1494,13 @@ class SidecarServer:
             except QuestionError as exc:
                 self._rpc_err(cmd_id, "answer", "invalid_request", str(exc))
                 return
-            self._question_answers[qid] = {
-                "question_id": resolved.question_id,
-                "option_id": resolved.answer_option_id,
-                "text": resolved.answer_text,
-            }
-            self.waiting_on = "none"
+            if not background_ok:
+                self._question_answers[qid] = {
+                    "question_id": resolved.question_id,
+                    "option_id": resolved.answer_option_id,
+                    "text": resolved.answer_text,
+                }
+                self.waiting_on = "none"
             self._rpc_ok(cmd_id, "answer", {"question_id": qid, "answered": True})
             self._emit_event("question.answered", {"question_id": qid,
                              "answer": redact(resolved.answer_option_id or resolved.answer_text or ""), "by": "owner"}, step=self.step)
@@ -1548,7 +1555,7 @@ class SidecarServer:
                 "stage": dict(self._current_stage) if self._current_stage else None,
                 "children": list(self._children.values()),
                 "pending_questions": [q.to_public_dict() for q in self._question_store.pending()
-                                      if q.question_id == self._active_question_id] if self._question_store else [],
+                                      if q.question_id == self._active_question_id or q.background] if self._question_store else [],
                 "pending_permission": self._pending_permission,
                 "pending_plan": self._pending_plan if self.state == "waiting_plan" else None,
                 "findings": self._findings_payload(self.state == "waiting_review") if self._findings else None,

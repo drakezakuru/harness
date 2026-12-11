@@ -1238,7 +1238,7 @@
       "env:HARNESS_LOCK_DIR": 2
     },
     "harness/src/harness/actions.py": {
-      "import:from harness": 1
+      "import:from harness": 2
     },
     "harness/src/harness/arbiter.py": {
       "import:from harness": 2
@@ -1271,6 +1271,9 @@
       "env:HARNESS_OWNER_PASSWORD": 1,
       "import:from harness": 3
     },
+    "harness/src/harness/config_dump.py": {
+      "import:from harness": 2
+    },
     "harness/src/harness/cycle.py": {
       "import:from harness": 3
     },
@@ -1279,6 +1282,9 @@
     },
     "harness/src/harness/cycle_export.py": {
       "import:from harness": 3
+    },
+    "harness/src/harness/cycle_protocol.py": {
+      "import:from harness": 1
     },
     "harness/src/harness/desktop_contract.py": {
       "import:from harness": 1
@@ -1359,7 +1365,7 @@
       "import:from harness": 3
     },
     "harness/src/harness/loop.py": {
-      "import:from harness": 29
+      "import:from harness": 31
     },
     "harness/src/harness/mcp.py": {
       "import:from harness": 4
@@ -1430,7 +1436,7 @@
       "import:from harness": 4
     },
     "harness/src/harness/rewind.py": {
-      "import:from harness": 4
+      "import:from harness": 5
     },
     "harness/src/harness/role_router.py": {
       "import:from harness": 2
