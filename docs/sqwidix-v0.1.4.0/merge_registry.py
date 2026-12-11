@@ -28,6 +28,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]  # docs/sqwidix-v0.1.4.0/merge_registry.py -> repo root
 OUT_DIR = Path(__file__).resolve().parent
+DEFERRED_DIR = REPO_ROOT / "docs/sqwidix-deferred"
 BASE = "2f3ccc2"
 SLOTS = [
     ("0.1.3.2", "harness-study/0.1.3.2-codex-gemini", "OpenAI Codex CLI, Google Gemini CLI"),
@@ -175,6 +176,39 @@ def render_md(items: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def render_backlog(items: list[dict]) -> str:
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    deferred = [i for i in items if i["decision"] == "deferred"]
+    lines: list[str] = []
+    lines.append("# Отложенные предложения серии 0.1.3.2–0.1.3.9")
+    lines.append("")
+    lines.append(f"Сгенерировано машинно `docs/sqwidix-v0.1.4.0/merge_registry.py` {now}. "
+                 "Ручная правка запрещена: источник — решения владельца в "
+                 "`docs/sqwidix-v0.1.4.0/decisions.json`.")
+    lines.append("")
+    lines.append("Сюда попадает всё, что владелец решил **не применять в 0.1.4.0**, но и не отклонять. "
+                 "Каждое предложение остаётся в реестре (`PROPOSALS-REGISTRY.md`) со статусом "
+                 "`deferred`; здесь — рабочая очередь для следующих версий серии (0.1.4.1+).")
+    lines.append("")
+    lines.append(f"Всего отложено: **{len(deferred)}**.")
+    lines.append("")
+    for version, _branch, harnesses in SLOTS:
+        slot_items = [i for i in deferred if i["slot"] == version]
+        if not slot_items:
+            continue
+        lines.append(f"## Слот {version} — {harnesses}")
+        lines.append("")
+        lines.append("| id | область | изменение | риск | лицензия | источник |")
+        lines.append("|---|---|---|---|---|---|")
+        for item in slot_items:
+            lines.append(
+                f"| `{item['id']}` | {md_cell(item['area'])} | {md_cell(item['change'])} "
+                f"| {item['risk']} | {md_cell(item['license'])} | {md_cell(item['source'])} |"
+            )
+        lines.append("")
+    return "\n".join(lines)
+
+
 def main() -> int:
     decisions: dict[str, str] = {}
     args = sys.argv[1:]
@@ -207,6 +241,8 @@ def main() -> int:
     (OUT_DIR / "proposals-registry.json").write_text(
         json.dumps(registry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (OUT_DIR / "PROPOSALS-REGISTRY.md").write_text(render_md(items), encoding="utf-8")
+    DEFERRED_DIR.mkdir(parents=True, exist_ok=True)
+    (DEFERRED_DIR / "BACKLOG.md").write_text(render_backlog(items), encoding="utf-8")
     total = counts(items, "status")
     print(f"OK registry: {len(items)} items "
           f"(take={total.get('take', 0)}, skip={total.get('skip', 0)}, ours-better={total.get('ours-better', 0)}); "

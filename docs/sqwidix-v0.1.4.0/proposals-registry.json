@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-11T16:04:07Z",
+  "generated": "2026-12-11T16:38:29Z",
   "base": "2f3ccc2",
   "generator": "docs/sqwidix-v0.1.4.0/merge_registry.py",
   "slots": [
@@ -62,7 +62,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli packages/core/src/core/geminiChat.ts:1799-1814",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-02",
@@ -73,7 +73,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli geminiChat.ts:385-407, utils/constants.ts:20-40",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-03",
@@ -84,7 +84,7 @@
       "license": "Apache-2.0",
       "source": "codex protocol/src/error.rs:127-137 (ResponseIncompleteError)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-04",
@@ -95,7 +95,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli geminiChat.ts:316-380,1170-1190 (applyRetryNudge)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-05",
@@ -106,7 +106,7 @@
       "license": "Apache-2.0",
       "source": "codex core/src/guardian/*, ext/guardian-reviewer/src/lib.rs:95 (REVIEW_TIMEOUT 90s)",
       "status": "take",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S132-06",
@@ -117,7 +117,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli docs/reference/policy-engine.md",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S132-07",
@@ -128,7 +128,7 @@
       "license": "Apache-2.0",
       "source": "codex execpolicy-rules/src/decision.rs:9-19 (PromptUser)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-08",
@@ -139,7 +139,7 @@
       "license": "—",
       "source": "codex protocol/src/protocol.rs WritableRoot; gemini-cli services/sandboxManager.ts:198-211",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S132-09",
@@ -150,7 +150,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli packages/core/src/output/json-formatter.ts:14-46",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-10",
@@ -161,7 +161,7 @@
       "license": "Apache-2.0",
       "source": "codex exec/src/cli.rs:72-73",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-11",
@@ -172,7 +172,7 @@
       "license": "Apache-2.0",
       "source": "codex exec/src/cli.rs:85-86",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S132-12",
@@ -183,7 +183,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli docs/cli/rewind.md",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-13",
@@ -194,7 +194,7 @@
       "license": "Apache-2.0",
       "source": "codex rollout/src/policy.rs:14-30 (PERSISTED_*_TRUNCATION_MARKER)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-14",
@@ -205,7 +205,7 @@
       "license": "Apache-2.0",
       "source": "codex rollout/src/compression.rs:26 (.zst)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S132-15",
@@ -216,7 +216,7 @@
       "license": "Apache-2.0",
       "source": "codex app-server-protocol/src/rpc.rs:1-2",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S132-16",
@@ -227,7 +227,7 @@
       "license": "Apache-2.0",
       "source": "codex core/src/agents_md.rs:1-26",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-17",
@@ -238,7 +238,7 @@
       "license": "—",
       "source": "codex config/src/config_toml.rs:76",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S132-18",
@@ -249,7 +249,7 @@
       "license": "Apache-2.0",
       "source": "codex /status + exec/src/exec_events.rs:62-78",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-19",
@@ -260,7 +260,7 @@
       "license": "Apache-2.0",
       "source": "codex core/src/session/turn.rs:3551-3556",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S132-20",
@@ -271,7 +271,7 @@
       "license": "Apache-2.0",
       "source": "codex core/src/responses_retry.rs:44-68",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S132-21",
@@ -282,7 +282,7 @@
       "license": "Apache-2.0",
       "source": "codex tui snapshot approval_modal_exec (option 2), with_cached_approval",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S132-22",
@@ -293,7 +293,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli packages/core/src/services/sandboxManager.ts:198-211",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S132-23",
@@ -304,7 +304,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli packages/core/src/sandbox/linux/bwrapArgsBuilder.ts:38-46",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S132-24",
@@ -315,7 +315,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli packages/core/src/core/client.ts:86",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S132-25",
@@ -326,7 +326,7 @@
       "license": "Apache-2.0",
       "source": "codex core/src/responses_retry.rs:71-86",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S132-26",
@@ -337,7 +337,7 @@
       "license": "Apache-2.0",
       "source": "gemini-cli docs/cli/checkpointing.md",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S133-01",
@@ -348,7 +348,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: packages/core/src/plugin/plan.ts, agents.mdx",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S133-02",
@@ -359,7 +359,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: permissions.mdx, packages/core/src/permission.ts",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S133-03",
@@ -370,7 +370,7 @@
       "license": "MIT + AGPL-3.0 (UX-only)",
       "source": "opencode v2.5.1: permissions.mdx; flecten v0.2.6 (UX): docs/SECURITY.md",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S133-04",
@@ -381,7 +381,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: tool/plugin/subagent.ts, agents.mdx",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S133-05",
@@ -392,7 +392,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: session/runner/llm.ts (MAX_STEPS_PROMPT, CONTINUE_AFTER_OUTPUT_LIMIT)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S133-06",
@@ -403,7 +403,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: plugins.mdx, packages/core/src/plugin/",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S133-07",
@@ -414,7 +414,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: instructions.mdx",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S133-08",
@@ -425,7 +425,7 @@
       "license": "MIT + AGPL-3.0 (UX-only)",
       "source": "opencode v2.5.1: tool/plugin/question.ts, packages/schema/src/form.ts; flecten v0.2.6 (UX): docs/TOOLS.md",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S133-09",
@@ -436,7 +436,7 @@
       "license": "AGPL-3.0 (UX-only)",
       "source": "flecten v0.2.6 (UX): docs/TALKER-WORKER.md",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S133-10",
@@ -447,7 +447,7 @@
       "license": "AGPL-3.0 (UX-only)",
       "source": "flecten v0.2.6 (UX): docs/TALKER-WORKER.md",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S133-11",
@@ -458,7 +458,7 @@
       "license": "AGPL-3.0 (UX-only)",
       "source": "flecten v0.2.6 (UX): prompts/response-summary.md, docs/SECURITY.md",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S133-12",
@@ -469,7 +469,7 @@
       "license": "AGPL-3.0 (UX-only)",
       "source": "flecten v0.2.6 (UX): docs/TWIN.md",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S133-13",
@@ -480,7 +480,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: snapshots.mdx; Sqwidix 2f3ccc2: cycle.py, rollback.py, rewind.py",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S133-14",
@@ -491,7 +491,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: cli/commands.mdx; flecten v0.2.6 (UX): desktop-only",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S133-15",
@@ -502,7 +502,7 @@
       "license": "n/a (наш код)",
       "source": "Sqwidix 2f3ccc2: jev.py, контракт §4; сравнение с opencode/flecten",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S133-16",
@@ -513,7 +513,7 @@
       "license": "MIT + AGPL-3.0 (UX-only)",
       "source": "opencode v2.5.1: packages/schema/src/config/lsp.ts и TODO в коде; flecten v0.2.6 (UX): docs/TOOLS.md",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S133-17",
@@ -524,7 +524,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: CHANGELOG.md (#55716)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S133-18",
@@ -535,7 +535,7 @@
       "license": "n/a (наш код)",
       "source": "Sqwidix 2f3ccc2: actions.py, loop.py; opencode permissions.mdx (scanner); flecten docs/TOOLS.md (bash/terminal)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S133-19",
@@ -546,7 +546,7 @@
       "license": "n/a (наш код)",
       "source": "Sqwidix 2f3ccc2: children.py; opencode agents.mdx",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S133-20",
@@ -557,7 +557,7 @@
       "license": "n/a (наш код)",
       "source": "Sqwidix 2f3ccc2: контракт §12; opencode session/sql.ts; flecten docs/ARCHITECTURE.md",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S133-21",
@@ -568,7 +568,7 @@
       "license": "AGPL-3.0 (UX-only)",
       "source": "flecten v0.2.6 (UX): docs/PROMPTS.md (роли Explore/Implement/Review)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S133-22",
@@ -579,7 +579,7 @@
       "license": "MIT",
       "source": "opencode v2.5.1: providers.mdx, models.mdx",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-01",
@@ -590,7 +590,7 @@
       "license": "MIT",
       "source": "OpenHands: docs/architecture.md, backends.md, src/api/backend-registry/ (73d5cea)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S134-02",
@@ -601,7 +601,7 @@
       "license": "MIT",
       "source": "OpenHands: src/services/child-conversation-launch.ts, src/constants/child-conversation.ts (73d5cea)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S134-03",
@@ -612,7 +612,7 @@
       "license": "MIT",
       "source": "OpenHands: src/types/agent-server/session-frames.ts (73d5cea)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-04",
@@ -623,7 +623,7 @@
       "license": "MIT",
       "source": "OpenHands: docs.openhands.dev llm-profiles.md, settings/llm-settings (73d5cea)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-05",
@@ -634,7 +634,7 @@
       "license": "MIT",
       "source": "OpenHands: docs.openhands.dev sdk/arch/skill.md (73d5cea)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S134-06",
@@ -645,7 +645,7 @@
       "license": "MIT",
       "source": "OpenHands: docker-sandbox.md, backend-setup/modal.md, backends.md (73d5cea)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-07",
@@ -656,7 +656,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/acp/server.rs, documentation/docs/oi-kit/acp (69c60d3)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-08",
@@ -667,7 +667,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/agents/extension_config.rs, crates/oi-kit-agent/src/extension.rs (69c60d3)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-09",
@@ -678,7 +678,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/recipe/mod.rs, documentation/docs/guides/recipes/recipe-reference.md (69c60d3)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S134-10",
@@ -689,7 +689,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/scheduler/, crates/goose-cli/src/cli.rs (69c60d3)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-11",
@@ -700,7 +700,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/output_token_limit.rs (69c60d3)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-12",
@@ -711,7 +711,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/agents/large_response_handler.rs (69c60d3)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S134-13",
@@ -722,7 +722,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/permission/permission_judge.rs, goose_mode.rs (69c60d3)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S134-14",
@@ -733,7 +733,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/security/ (69c60d3)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-15",
@@ -744,7 +744,7 @@
       "license": "MIT",
       "source": "OpenHands: src/components/features/conversation/conversation-tabs/ (73d5cea)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S134-16",
@@ -755,7 +755,7 @@
       "license": "MIT",
       "source": "OpenHands: src/types/agent-state.tsx (73d5cea)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-17",
@@ -766,7 +766,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose-cli/src/cli.rs (69c60d3)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-18",
@@ -777,7 +777,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/agents/subagent_handler.rs, platform_extensions/summon.rs (69c60d3)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-19",
@@ -788,7 +788,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose-cli/src/cli.rs (OutputOptions) (69c60d3)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S134-20",
@@ -799,7 +799,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose-cli/src/cli.rs, documentation/docs/oi-kit/acp (69c60d3)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-21",
@@ -810,7 +810,7 @@
       "license": "MIT",
       "source": "OpenHands: src/components/features/chat/connection-recovery-notice.tsx (73d5cea)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-22",
@@ -821,7 +821,7 @@
       "license": "MIT",
       "source": "OpenHands: src/routes/automation-*.tsx (73d5cea)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-23",
@@ -832,7 +832,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/providers/inventory/ (69c60d3)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S134-24",
@@ -843,7 +843,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/context_mgmt/mod.rs (69c60d3)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-25",
@@ -854,7 +854,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose/src/agents/extension_config.rs (69c60d3)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-26",
@@ -865,7 +865,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose-cli/src/cli.rs (69c60d3)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S134-27",
@@ -876,7 +876,7 @@
       "license": "Apache-2.0",
       "source": "goose: crates/goose-cli/src/commands/gateway.rs, roam.rs (69c60d3)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S134-28",
@@ -887,7 +887,7 @@
       "license": "Apache-2.0",
       "source": "goose: ui/desktop/src/components/context_xray/ (69c60d3)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S134-29",
@@ -898,7 +898,7 @@
       "license": "Apache-2.0",
       "source": "goose: documentation/docs/guides/acp-providers.md, crates/goose/src/providers/*_acp.rs (69c60d3)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S135-01",
@@ -909,7 +909,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/repomap.py; aider/website/docs/repomap.md",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-02",
@@ -920,7 +920,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/coders/editblock_coder.py; aider/coders/search_replace.py; aider/coders/editblock_prompts.py",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-03",
@@ -931,7 +931,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/coders/udiff_coder.py; aider/website/docs/unified-diffs.md",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S135-04",
@@ -942,7 +942,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/repo.py; aider/website/docs/git.md",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-05",
@@ -953,7 +953,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/repo.py; aider/website/docs/git.md",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S135-06",
@@ -964,7 +964,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/core-workflows/plan-and-act.mdx; sdk/packages/shared/src/prompt/cline.ts; sdk/packages/core/src/extensions/tools/command-guard.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-07",
@@ -975,7 +975,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/coders/architect_coder.py; aider/args.py",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-08",
@@ -986,7 +986,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: sdk/packages/core/src/hooks/checkpoint-hooks.ts; docs/core-workflows/checkpoints.mdx",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-09",
@@ -997,7 +997,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/core-workflows/checkpoints.mdx; sdk/packages/core/src/session/checkpoint-restore.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-10",
@@ -1008,7 +1008,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/customization/cline-rules.mdx",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-11",
@@ -1019,7 +1019,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/customization/cline-rules.mdx",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S135-12",
@@ -1030,7 +1030,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/features/auto-approve.mdx; apps/vscode/src/shared/AutoApprovalSettings.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-13",
@@ -1041,7 +1041,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/features/auto-approve.mdx",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S135-14",
@@ -1052,7 +1052,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/core-workflows/working-with-files.mdx",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-15",
@@ -1063,7 +1063,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: sdk/packages/core/src/extensions/context/agentic-compaction.ts; docs/features/auto-compact.mdx",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-16",
@@ -1074,7 +1074,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: sdk/packages/llms/src/providers/middleware/retry-empty-response.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-17",
@@ -1085,7 +1085,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: apps/vscode/src/core/prompts/responses.ts (repeatedToolCall)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S135-18",
@@ -1096,7 +1096,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: benchmark/README.md; aider/website/docs/benchmarks.md",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S135-19",
@@ -1107,7 +1107,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: sdk/packages/core/src/hooks/checkpoint-hooks.ts; sdk/packages/core/src/session/checkpoint-restore.ts",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S135-20",
@@ -1118,7 +1118,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/customization/cline-rules.mdx",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S135-21",
@@ -1129,7 +1129,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/mcp/mcp-overview.mdx; docs/features/auto-approve.mdx",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S135-22",
@@ -1140,7 +1140,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/analytics.py; cline@271201e: docs/enterprise-solutions/monitoring/telemetry.mdx",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S135-23",
@@ -1151,7 +1151,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/watch.py; aider/watch_prompts.py",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S135-24",
@@ -1162,7 +1162,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/voice.py",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S135-25",
@@ -1173,7 +1173,7 @@
       "license": "Apache-2.0",
       "source": "aider@5dc9490: aider/repo.py; cline@271201e: docs/resources/deprecations.mdx",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S135-26",
@@ -1184,7 +1184,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/core-workflows/task-management.mdx",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S135-27",
@@ -1195,7 +1195,7 @@
       "license": "Apache-2.0",
       "source": "cline@271201e: docs/resources/deprecations.mdx; docs/harness/ПЛАНЫ/H-SCAN-HARNESSES-ВНЕДРЕНИЕ.md #9",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S136-01",
@@ -1206,7 +1206,7 @@
       "license": "MIT",
       "source": "M: mini-swe-agent agents/default.py 190 строк, линейная история, no tools other than bash",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-02",
@@ -1217,7 +1217,7 @@
       "license": "MIT",
       "source": "M: ядро без продуктовых импортов; S: наш слой",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-03",
@@ -1228,7 +1228,7 @@
       "license": "MIT",
       "source": "W: agent/agents.py:1220-1233, поле query в шаге траектории",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-04",
@@ -1239,7 +1239,7 @@
       "license": "MIT",
       "source": "W: attempt_autosubmission_after_error, agents.py:823-868",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-05",
@@ -1250,7 +1250,7 @@
       "license": "MIT",
       "source": "W: execution_timeout=30, max_consecutive_execution_timeouts=3, total_execution_timeout=1800 (tools/tools.py:139-151); M: timeout=30",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-06",
@@ -1261,7 +1261,7 @@
       "license": "MIT",
       "source": "M: environments/local.py:72-92, _run с killpg(SIGKILL)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-07",
@@ -1272,7 +1272,7 @@
       "license": "MIT",
       "source": "M: max_consecutive_format_errors=3; W: max_requeries=3",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-08",
@@ -1283,7 +1283,7 @@
       "license": "MIT",
       "source": "W: run_batch.py + run/hooks/swe_bench_evaluate.py; M: run/benchmarks/swebench.py",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S136-09",
@@ -1294,7 +1294,7 @@
       "license": "MIT",
       "source": "W: ACI-линтер, docs/background/aci.md",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-10",
@@ -1305,7 +1305,7 @@
       "license": "MIT",
       "source": "W: batch на ThreadPoolExecutor (442 строки); M: batch 275 строк",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S136-11",
@@ -1316,7 +1316,7 @@
       "license": "MIT",
       "source": "W: ToolFilterConfig, tools/tools.py:29-72",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S136-12",
@@ -1327,7 +1327,7 @@
       "license": "MIT",
       "source": "W: agent/reviewer.py 664 строки, ScoreRetryLoop/ChooserRetryLoop",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S136-13",
@@ -1338,7 +1338,7 @@
       "license": "MIT",
       "source": "W: agent/history_processors.py 399 строк",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S136-14",
@@ -1349,7 +1349,7 @@
       "license": "MIT",
       "source": "W: GenericAPIModelConfig; M: AgentConfig.cost_limit",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S136-15",
@@ -1360,7 +1360,7 @@
       "license": "MIT",
       "source": "W: models.py:125-139; M: abort_exceptions",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S136-16",
@@ -1371,7 +1371,7 @@
       "license": "MIT",
       "source": "M: execute_actions исполняет список действий",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S136-17",
@@ -1382,7 +1382,7 @@
       "license": "MIT",
       "source": "M: agents/interactive.py 209 строк",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S136-18",
@@ -1393,7 +1393,7 @@
       "license": "MIT",
       "source": "W: inspector_cli.py 493 + inspector/server.py 354; M: run/utilities/inspector.py 316",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S136-19",
@@ -1404,7 +1404,7 @@
       "license": "MIT",
       "source": "W: config/demonstrations.md, add_demonstrations_to_history",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S136-20",
@@ -1415,7 +1415,7 @@
       "license": "MIT",
       "source": "W: run/hooks/open_pr.py 244 строки",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S136-21",
@@ -1426,7 +1426,7 @@
       "license": "MIT",
       "source": "W: FunctionCallingParser.error_message; M: format_error_template",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S136-22",
@@ -1437,7 +1437,7 @@
       "license": "MIT",
       "source": "W: GithubIssue, problem_statement.py:128-154",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-01",
@@ -1448,7 +1448,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/goals/goal-runtime.ts; docs/users/features/goals.md",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-02",
@@ -1459,7 +1459,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/goals/goal-verifier.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-03",
@@ -1470,7 +1470,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/goals/goal-protocol.ts (pause reasons)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-04",
@@ -1481,7 +1481,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code /goal-draft + наш harness/src/harness/ideas.py",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-05",
@@ -1492,7 +1492,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/agents/arena/ArenaManager.ts; docs/users/features/arena.md",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S137-06",
@@ -1503,7 +1503,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/agents/arena/diff-summary.ts",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S137-07",
@@ -1514,7 +1514,7 @@
       "license": "MIT",
       "source": "kilocode docs/automate/agent-manager.md (Kilo Swarm)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-08",
@@ -1525,7 +1525,7 @@
       "license": "MIT",
       "source": "kilocode docs/customize/custom-subagents.md",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-09",
@@ -1536,7 +1536,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/tools/team-plan-approval.ts",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-10",
@@ -1547,7 +1547,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/agents/team/mailbox.ts",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-11",
@@ -1558,7 +1558,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/cli/src/commands/extensions/sources.ts",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S137-12",
@@ -1569,7 +1569,7 @@
       "license": "MIT",
       "source": "kilocode packages/opencode/src/kilocode/marketplace/skill-archive.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-13",
@@ -1580,7 +1580,7 @@
       "license": "MIT",
       "source": "kilocode packages/kilo-docs/pages/customize/marketplace.md",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-14",
@@ -1591,7 +1591,7 @@
       "license": "MIT",
       "source": "kilocode packages/opencode/src/kilocode/marketplace/companions.ts",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-15",
@@ -1602,7 +1602,7 @@
       "license": "—",
       "source": "наш harness/src/harness/skills_marketplace.py",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S137-16",
@@ -1613,7 +1613,7 @@
       "license": "MIT",
       "source": "kilocode docs/customize/agent-permissions.md",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S137-17",
@@ -1624,7 +1624,7 @@
       "license": "MIT",
       "source": "kilocode docs/getting-started/settings/auto-approving-actions.md",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S137-18",
@@ -1635,7 +1635,7 @@
       "license": "MIT",
       "source": "kilocode packages/opencode/src/session/processor.ts:528",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-19",
@@ -1646,7 +1646,7 @@
       "license": "MIT",
       "source": "kilocode packages/opencode/src/kilocode/plan-file.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-20",
@@ -1657,7 +1657,7 @@
       "license": "MIT",
       "source": "kilocode docs/customize/custom-rules.md; packages/opencode/src/kilocode/rules-migrator.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-21",
@@ -1668,7 +1668,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/core/prompts.ts:1337-1400",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-22",
@@ -1679,7 +1679,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/services/turn-tool-call-cap.ts",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-23",
@@ -1690,7 +1690,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/goals/goal-protocol.ts:44",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-24",
@@ -1701,7 +1701,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code docs/users/features/goals.md",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-25",
@@ -1712,7 +1712,7 @@
       "license": "MIT",
       "source": "kilocode packages/kilo-docs/pages/code-with-ai/features/checkpoints.md",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S137-26",
@@ -1723,7 +1723,7 @@
       "license": "MIT",
       "source": "kilocode docs/automate/agent-manager.md",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-27",
@@ -1734,7 +1734,7 @@
       "license": "—",
       "source": "наш docs/sqwidix-v0.1.3.7/shots/ours-help.txt",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-28",
@@ -1745,7 +1745,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code docs/users/features/scheduled-tasks.md",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-29",
@@ -1756,7 +1756,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/channels/",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S137-30",
@@ -1767,7 +1767,7 @@
       "license": "MIT",
       "source": "kilocode docs/getting-started/settings/product-telemetry.md",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S137-31",
@@ -1778,7 +1778,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code docs/users/features/approval-mode.md:127; packages/cli/src/ui/commands/goalCommand.ts",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S137-32",
@@ -1789,7 +1789,7 @@
       "license": "Apache-2.0",
       "source": "qwen-code packages/core/src/extension/",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S138-01",
@@ -1800,7 +1800,7 @@
       "license": "MIT",
       "source": "DSH (plugin-manager: engines.dsh, version-exemptions)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S138-02",
@@ -1811,7 +1811,7 @@
       "license": "MIT",
       "source": "DSH (plugin-manager: список/тумблеры/inspect) + HE (plugin gate)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S138-03",
@@ -1822,7 +1822,7 @@
       "license": "MIT",
       "source": "HE (исторический референс v0.1.1; PluginContext + capability ids)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S138-04",
@@ -1833,7 +1833,7 @@
       "license": "MIT",
       "source": "DSH (plugin index / Discover) + наш skills_marketplace.py",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S138-05",
@@ -1844,7 +1844,7 @@
       "license": "MIT",
       "source": "DSH (session-follow / agent/assistant-stream) + HE (TUI gateway replay ring)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S138-06",
@@ -1855,7 +1855,7 @@
       "license": "MIT",
       "source": "DSH (web-app token/pairing) + HE (pairing store)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S138-07",
@@ -1866,7 +1866,7 @@
       "license": "MIT",
       "source": "DSH (dsh-llm-retry, ResolvedRetryPolicy)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S138-08",
@@ -1877,7 +1877,7 @@
       "license": "MIT",
       "source": "DSH (llm-streaming.md: EMPTY_RESPONSE)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S138-09",
@@ -1888,7 +1888,7 @@
       "license": "MIT (DSH/HE), AGPL-код не переносить",
       "source": "DSH (Host Schedule) + HE (cron scheduler)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S138-10",
@@ -1899,7 +1899,7 @@
       "license": "MIT",
       "source": "DSH (architecture.md: Where new behavior goes)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S138-11",
@@ -1910,7 +1910,7 @@
       "license": "MIT",
       "source": "DSH (--dump-config / --dump-default-config)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S138-12",
@@ -1921,7 +1921,7 @@
       "license": "MIT",
       "source": "HE (исторический референс v0.1.1; STATE_AND_MEMORY.md)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S138-13",
@@ -1932,7 +1932,7 @@
       "license": "MIT",
       "source": "HE (исторический референс v0.1.1; api_server.py)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S138-14",
@@ -1943,7 +1943,7 @@
       "license": "MIT",
       "source": "DSH (plugin-manager: Host code in-process)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S138-15",
@@ -1954,7 +1954,7 @@
       "license": "MIT",
       "source": "DSH (ToolExecutionMode)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S138-16",
@@ -1965,7 +1965,7 @@
       "license": "MIT",
       "source": "DSH (session log, model-visible means logged)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S138-17",
@@ -1976,7 +1976,7 @@
       "license": "MIT",
       "source": "DSH (compaction/start -> summary -> compaction/end)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S138-18",
@@ -1987,7 +1987,7 @@
       "license": "MIT",
       "source": "HE (исторический референс v0.1.1; approval_floors.py)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S138-19",
@@ -1998,7 +1998,7 @@
       "license": "MIT",
       "source": "HE (исторический референс v0.1.1; skills hub)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S138-20",
@@ -2009,7 +2009,7 @@
       "license": "MIT",
       "source": "HE (исторический референс v0.1.1; reversed discovery)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S138-21",
@@ -2020,7 +2020,7 @@
       "license": "MIT",
       "source": "DSH (headless profile)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S138-22",
@@ -2031,7 +2031,7 @@
       "license": "MIT",
       "source": "DSH (dsh-hmr)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S138-23",
@@ -2042,7 +2042,7 @@
       "license": "MIT",
       "source": "DSH (profiles/bundles/patch layers)",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S138-24",
@@ -2053,7 +2053,7 @@
       "license": "MIT",
       "source": "HE (spillover) + DSH (resultBudget)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S138-25",
@@ -2064,7 +2064,7 @@
       "license": "MIT",
       "source": "HE (gateway crash recovery / delivery ledger)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S139-01",
@@ -2075,7 +2075,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode AskUserQuestion",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-02",
@@ -2086,7 +2086,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode ~/.zcode/agents/*.md frontmatter",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-03",
@@ -2097,7 +2097,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode Bash run_in_background, TaskStop",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-04",
@@ -2108,7 +2108,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode Read images/video",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-05",
@@ -2119,7 +2119,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode WebFetch (15-min cache, small fast model)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S139-06",
@@ -2130,7 +2130,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode TodoWrite/TodoRead + reminders",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-07",
@@ -2141,7 +2141,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode .zcode-plugin/plugin.json and marketplaces (289+67)",
       "status": "take",
-      "decision": null
+      "decision": "deferred"
     },
     {
       "id": "S139-08",
@@ -2152,7 +2152,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode plugin ui.surfaces + documents/pdf/presentations/spreadsheets",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S139-09",
@@ -2163,7 +2163,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode zcode-guide (workspace MCP trusted by default)",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S139-10",
@@ -2174,7 +2174,7 @@
       "license": "closed (UX-only)",
       "source": "ZCode system reminders",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-11",
@@ -2185,7 +2185,7 @@
       "license": "Apache-2.0",
       "source": "Codebuff turn-progress (40 steps)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-12",
@@ -2196,7 +2196,7 @@
       "license": "Apache-2.0",
       "source": "Codebuff truncated-write-guard",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-13",
@@ -2207,7 +2207,7 @@
       "license": "Apache-2.0",
       "source": "Codebuff MAX_SPAWN_AGENTS_PER_CALL / MAX_LIVE_SUBAGENTS_PER_ROOT",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-14",
@@ -2218,7 +2218,7 @@
       "license": "Apache-2.0",
       "source": "Codebuff agent-dir-trust",
       "status": "ours-better",
-      "decision": null
+      "decision": "keep"
     },
     {
       "id": "S139-15",
@@ -2229,7 +2229,7 @@
       "license": "Apache-2.0",
       "source": "Codebuff repair-tool-json, TOOL_NAME_ALIASES",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S139-16",
@@ -2240,7 +2240,7 @@
       "license": "Apache-2.0",
       "source": "Codebuff run-terminal-command",
       "status": "skip",
-      "decision": null
+      "decision": "rejected"
     },
     {
       "id": "S139-17",
@@ -2251,7 +2251,7 @@
       "license": "Apache-2.0",
       "source": "Codebuff formatSkillContent (skill resource paths)",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     },
     {
       "id": "S139-18",
@@ -2262,7 +2262,7 @@
       "license": "Apache-2.0",
       "source": "Codebuff create_plan + end_turn",
       "status": "take",
-      "decision": null
+      "decision": "accepted"
     }
   ]
 }
