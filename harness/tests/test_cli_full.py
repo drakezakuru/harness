@@ -341,3 +341,17 @@ def test_doctor_local_mode_checks_model_and_jev_without_injected_deps(tmp_path: 
     assert rc == 1
     assert checks["model"]["status"] == "ok"
     assert checks["jev"]["status"] == "fail"
+
+
+def test_json_final_item_and_text_report_warn_that_jev_is_off(tmp_path: Path, capsys):
+    """S133-15: the owner-chosen JEV-off mode is stated in the final item and text report."""
+    cfg = write_local_cfg(tmp_path)
+    deps, _ = make_deps(FakeModel([act("finish", summary="jev off done")]), FakeBridge())
+
+    assert main(["run", "--json", "task", "--config", cfg], deps) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    item = next(e["item"] for e in events if e.get("type") == "item.completed" and e["item"]["id"] == "final")
+    assert item["warnings"] == ["JEV выключен (решение владельца): опасные действия без второго мнения"]
+
+    assert main(["run", "task", "--config", cfg], deps) == 0
+    assert "JEV выключен (решение владельца): опасные действия без второго мнения" in capsys.readouterr().out

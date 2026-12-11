@@ -131,3 +131,19 @@ def test_invisible_content_is_stripped_before_the_empty_verdict() -> None:
     with pytest.raises(Exception) as excinfo:
         parse_action("\u200b\u200b<!-- note -->\ufeff")
     assert getattr(excinfo.value, "code", "") == "empty_final"
+
+
+def test_report_carries_jev_off_fact(tmp_path: Path) -> None:
+    """S133-15: JEV off is an owner decision and must be visible in the report."""
+    cfg = make_config(tmp_path)
+    deps, _ = make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge())
+    report = run_task(cfg, deps, "work", "s1")
+    assert report.jev_off is True
+    row = next(row for row in _journal(cfg) if row.get("kind") == "report")
+    assert row["jev_off"] is True
+
+
+def test_report_has_no_jev_off_fact_when_gate_is_on(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path, jev={"mode": "on"})
+    deps, _ = make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge())
+    assert run_task(cfg, deps, "work", "s1").jev_off is False

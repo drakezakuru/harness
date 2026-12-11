@@ -499,6 +499,9 @@ class Report:
     goal_checks: int = 0
     # S133-01/S135-06: the session phase the run ended in.
     phase: str = PHASE_BUILD
+    # S133-15: the owner explicitly turned JEV off; the report carries that fact
+    # so the run is never silently read as "second opinion checked".
+    jev_off: bool = False
 
     @property
     def exit_code(self) -> int:
@@ -1455,6 +1458,7 @@ class AgentLoop:
             limitations="терминальный статус записан страховкой handoff; продолжить по чекпоинту/журналу сессии",
             tokens_in=tokens_in, tokens_out=tokens_out,
             unknown_usage_calls=unknown_calls, usage_known=usage_known,
+            jev_off=self.s.cfg.jev.mode == "off",
         )
         self.report = report
         self._record_terminal(report, checkpoint_finished=False)
@@ -1491,7 +1495,8 @@ class AgentLoop:
                         pause_reason=pause_reason,
                         goal_verified=(self._goal_last.passed if self._goal_last is not None else None),
                         goal_checks=(len(self._goal.checks) if self._goal is not None else 0),
-                        phase=self.phase)
+                        phase=self.phase,
+                        jev_off=self.s.cfg.jev.mode == "off")
         self.report = report
         self.s.session.append_step({"agent": self.agent_id, "kind": "report", **report.__dict__})
         if self.is_root:

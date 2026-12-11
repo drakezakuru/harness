@@ -843,6 +843,11 @@ def _cmd_run_impl(env: _Env) -> int:
         }
         if report.pause_reason:
             item_payload["pause_reason"] = report.pause_reason
+        # S133-15: JEV off is an owner decision; the final item states it explicitly.
+        if getattr(report, "jev_off", False):
+            item_payload["warnings"] = [
+                "JEV выключен (решение владельца): опасные действия без второго мнения"
+            ]
         if resume:
             item_payload["resume_command"] = resume
         if non_interactive or report.assumptions:
@@ -857,6 +862,8 @@ def _cmd_run_impl(env: _Env) -> int:
         return report.exit_code
     resume_hint = f"\nпродолжить: {resume}" if resume else ""
     assumption_summary = "\nдопущения:\n" + "\n".join(f"- {item}" for item in report.assumptions) if report.assumptions else ""
+    jev_hint = ("\nJEV выключен (решение владельца): опасные действия без второго мнения"
+                if getattr(report, "jev_off", False) else "")
     diff_hint = f"\n{diff['note']}" if diff.get("note") else ""
     env.out(
         f"\n{render_progress_line(terminal_payload)}\n"
@@ -864,7 +871,7 @@ def _cmd_run_impl(env: _Env) -> int:
         f"{'пауза=' + report.pause_reason + '  ' if report.pause_reason else ''}"
         f"сессия: {report.session}  шагов: {report.steps}  потрачено: {report.usd:.4f} USD  "
         f"токены: in={report.tokens_in} out={report.tokens_out}"
-        f"{'  [partial]' if report.partial else ''}{diff_hint}{assumption_summary}{resume_hint}"
+        f"{'  [partial]' if report.partial else ''}{diff_hint}{assumption_summary}{jev_hint}{resume_hint}"
     )
     return report.exit_code
 
