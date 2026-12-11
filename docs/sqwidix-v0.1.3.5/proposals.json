@@ -1,0 +1,245 @@
+[
+  {
+    "id": "S135-01",
+    "area": "repo-map",
+    "change": "Добавить read-only инструмент code-map: символы файлов, граф ссылок, PageRank-ранжирование, сигнатуры топ-N; без token-budget, размер через artifact offload",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/repomap.py; aider/website/docs/repomap.md",
+    "status": "take"
+  },
+  {
+    "id": "S135-02",
+    "area": "edit-protocol",
+    "change": "Добавить действие edit с SEARCH/REPLACE-блоками: точное совпадение, допуск ведущих пробелов, Did-you-mean, счётчик неудач, fallback на write после 3",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/coders/editblock_coder.py; aider/coders/search_replace.py; aider/coders/editblock_prompts.py",
+    "status": "take"
+  },
+  {
+    "id": "S135-03",
+    "area": "edit-protocol",
+    "change": "Добавить unified-diff формат (udiff) с частичным применением хунков",
+    "risk": "high",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/coders/udiff_coder.py; aider/website/docs/unified-diffs.md",
+    "status": "skip"
+  },
+  {
+    "id": "S135-04",
+    "area": "git",
+    "change": "Опциональный auto-commit после успешного батча правок: детерминированное сообщение, trailer Co-authored-by, по умолчанию off, без push",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/repo.py; aider/website/docs/git.md",
+    "status": "take"
+  },
+  {
+    "id": "S135-05",
+    "area": "git",
+    "change": "Dirty-commit пользовательских изменений перед правкой агента",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/repo.py; aider/website/docs/git.md",
+    "status": "ours-better"
+  },
+  {
+    "id": "S135-06",
+    "area": "modes",
+    "change": "Жёсткая read-only Plan-фаза: --mode plan, только read/grep/search/web/ask/finish, plan-артефакт, явный переход в act",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/core-workflows/plan-and-act.mdx; sdk/packages/shared/src/prompt/cline.ts; sdk/packages/core/src/extensions/tools/command-guard.ts",
+    "status": "take"
+  },
+  {
+    "id": "S135-07",
+    "area": "modes",
+    "change": "Раздельные маршруты [model.architect] и [model.editor]: план — архитектор, применение — редактор, fallback на основную модель",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/coders/architect_coder.py; aider/args.py",
+    "status": "take"
+  },
+  {
+    "id": "S135-08",
+    "area": "checkpoints",
+    "change": "Чекпоинт на каждую мутирующую запись и CLI sessions rewind --list/--to <seq> поверх существующего rewind.py",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: sdk/packages/core/src/hooks/checkpoint-hooks.ts; docs/core-workflows/checkpoints.mdx",
+    "status": "take"
+  },
+  {
+    "id": "S135-09",
+    "area": "checkpoints",
+    "change": "Три режима восстановления: files / task-only / both, с append-only restore-событием и fork вместо удаления истории",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/core-workflows/checkpoints.mdx; sdk/packages/core/src/session/checkpoint-restore.ts",
+    "status": "take"
+  },
+  {
+    "id": "S135-10",
+    "area": "rules",
+    "change": "Условные правила по glob-путям (paths frontmatter) для AGENTS.md и skills; невалидный frontmatter — fail-closed",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/customization/cline-rules.mdx",
+    "status": "take"
+  },
+  {
+    "id": "S135-11",
+    "area": "rules",
+    "change": "Тумблеры включения/выключения каждого правила",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/customization/cline-rules.mdx",
+    "status": "skip"
+  },
+  {
+    "id": "S135-12",
+    "area": "approvals",
+    "change": "Политика auto-approve по классам действий (read project/all, write project/all, browser, MCP) при сохранении JEV для опасного",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/features/auto-approve.mdx; apps/vscode/src/shared/AutoApprovalSettings.ts",
+    "status": "take"
+  },
+  {
+    "id": "S135-13",
+    "area": "approvals",
+    "change": "Модель сама помечает команду requires_approval",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/features/auto-approve.mdx",
+    "status": "ours-better"
+  },
+  {
+    "id": "S135-14",
+    "area": "context",
+    "change": "@path и @dir/ в задаче и чате: файл как untrusted_content, папка — список и содержимое через artifact offload",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/core-workflows/working-with-files.mdx",
+    "status": "take"
+  },
+  {
+    "id": "S135-15",
+    "area": "context",
+    "change": "Модельная компакция с цепочкой предыдущих summary, извлечением file-ops и сохранением стабильного префикса; механическая — fallback",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: sdk/packages/core/src/extensions/context/agentic-compaction.ts; docs/features/auto-compact.mdx",
+    "status": "take"
+  },
+  {
+    "id": "S135-16",
+    "area": "errors",
+    "change": "Один retry на пустой ответ до первого контента, с агрегацией usage и запретом retry после первого part",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: sdk/packages/llms/src/providers/middleware/retry-empty-response.ts",
+    "status": "take"
+  },
+  {
+    "id": "S135-17",
+    "area": "errors",
+    "change": "Детект одинаковых действий подряд: после N идентичных action.key() — наблюдение и счётчик ошибок протокола",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: apps/vscode/src/core/prompts/responses.ts (repeatedToolCall)",
+    "status": "take"
+  },
+  {
+    "id": "S135-18",
+    "area": "benchmark",
+    "change": "Сценарий правки существующего кода: стаб, тесты, второй шанс по выводу тестов, Docker/netns, свой фикстурный набор",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: benchmark/README.md; aider/website/docs/benchmarks.md",
+    "status": "take"
+  },
+  {
+    "id": "S135-19",
+    "area": "checkpoints",
+    "change": "Shadow-git со stash-коммитами и git clean -fd при restore",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: sdk/packages/core/src/hooks/checkpoint-hooks.ts; sdk/packages/core/src/session/checkpoint-restore.ts",
+    "status": "ours-better"
+  },
+  {
+    "id": "S135-20",
+    "area": "rules",
+    "change": ".clinerules, .cursorrules, .windsurfrules и AGENTS.md как единая иерархия правил",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/customization/cline-rules.mdx",
+    "status": "ours-better"
+  },
+  {
+    "id": "S135-21",
+    "area": "mcp",
+    "change": "Per-tool autoApprove для MCP-инструментов",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/mcp/mcp-overview.mdx; docs/features/auto-approve.mdx",
+    "status": "ours-better"
+  },
+  {
+    "id": "S135-22",
+    "area": "telemetry",
+    "change": "Opt-out телеметрии через DO_NOT_TRACK и файл настроек",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/analytics.py; cline@271201e: docs/enterprise-solutions/monitoring/telemetry.mdx",
+    "status": "ours-better"
+  },
+  {
+    "id": "S135-23",
+    "area": "watch",
+    "change": "--watch-files с AI-комментариями AI! и AI?",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/watch.py; aider/watch_prompts.py",
+    "status": "skip"
+  },
+  {
+    "id": "S135-24",
+    "area": "voice",
+    "change": "Запись и транскрипция голосового ввода",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/voice.py",
+    "status": "skip"
+  },
+  {
+    "id": "S135-25",
+    "area": "rules",
+    "change": ".aiderignore и .clineignore как фильтр доступа к файлам",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "aider@5dc9490: aider/repo.py; cline@271201e: docs/resources/deprecations.mdx",
+    "status": "skip"
+  },
+  {
+    "id": "S135-26",
+    "area": "history",
+    "change": "Полнотекстовый поиск по истории задач с сортировкой по цене и токенам",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/core-workflows/task-management.mdx",
+    "status": "skip"
+  },
+  {
+    "id": "S135-27",
+    "area": "context",
+    "change": "Focus Chain / todo-лист как отдельный слой",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "cline@271201e: docs/resources/deprecations.mdx; docs/harness/ПЛАНЫ/H-SCAN-HARNESSES-ВНЕДРЕНИЕ.md #9",
+    "status": "skip"
+  }
+]

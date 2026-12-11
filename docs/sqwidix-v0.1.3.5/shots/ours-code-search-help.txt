@@ -1,0 +1,10 @@
+usage: sqwidix code-search [-h] [--workdir DIR] [--limit LIMIT] [--json] query
+
+positional arguments:
+  query          Поисковый запрос
+
+options:
+  -h, --help     show this help message and exit
+  --workdir DIR  Рабочая папка проекта
+  --limit LIMIT  Максимум результатов
+  --json         один JSON-объект в stdout

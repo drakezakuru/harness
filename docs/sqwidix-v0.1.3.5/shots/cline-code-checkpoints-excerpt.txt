@@ -1,0 +1,243 @@
+# cline sdk/packages/core/src/hooks/checkpoint-hooks.ts lines 330-440, 580-720 (stash commit + private ref) — Apache-2.0, commit 271201e
+	}
+	const commit = await runGitWithIndex(cwd, indexFile, [
+		"commit-tree",
+		tree,
+		"-m",
+		"untracked files on cline checkpoint",
+	]);
+	return commit || undefined;
+}
+
+/**
+ * Creates a stash-compatible snapshot commit of the working tree that, unlike
+ * `git stash create`, also captures untracked files as a third parent. The
+ * checkpoint restore path rewinds untracked files for snapshots that carry
+ * this third parent, so any file the agent created (or an untracked file it
+ * changed) can be brought back to its checkpoint-time state. Returns
+ * `undefined` when there is nothing to snapshot (clean working tree with no
+ * untracked files), letting the caller fall back to a HEAD commit checkpoint.
+ */
+async function createWorktreeStashCommit(
+	cwd: string,
+	scratchDir: string,
+	message: string,
+): Promise<string | undefined> {
+	const stashRef = (await runGit(cwd, ["stash", "create", message])).stdout;
+	const untrackedParent = await createUntrackedParentCommit(cwd, scratchDir);
+
+	if (stashRef) {
+		if (!untrackedParent) {
+			// Tracked changes only — the plain stash already captures them.
+			return stashRef;
+		}
+		const tree = (await runGit(cwd, ["rev-parse", `${stashRef}^{tree}`]))
+			.stdout;
+		const base = (await runGit(cwd, ["rev-parse", `${stashRef}^1`])).stdout;
+		const indexParent = (await runGit(cwd, ["rev-parse", `${stashRef}^2`]))
+			.stdout;
+		if (!tree || !base || !indexParent) {
+			return stashRef;
+		}
+		return (
+			(
+				await runGit(cwd, [
+					"commit-tree",
+					tree,
+					"-p",
+					base,
+					"-p",
+					indexParent,
+					"-p",
+					untrackedParent,
+					"-m",
+					message,
+				])
+			).stdout || stashRef
+		);
+	}
+
+	// Tracked worktree is clean. Only synthesize a stash when there are
+	// untracked files to preserve; otherwise the caller uses a HEAD checkpoint.
+	if (!untrackedParent) {
+		return undefined;
+	}
+	const head = (await runGit(cwd, ["rev-parse", "HEAD"])).stdout;
+	const headTree = (await runGit(cwd, ["rev-parse", "HEAD^{tree}"])).stdout;
+	if (!head || !headTree) {
+		return undefined;
+	}
+	// The index parent mirrors the (unchanged) HEAD tree so the synthesized
+	// commit has the two/three-parent shape `git stash apply` expects.
+	const indexParent = (
+		await runGit(cwd, [
+			"commit-tree",
+			headTree,
+			"-p",
+			head,
+			"-m",
+			"index on cline checkpoint",
+		])
+	).stdout;
+	if (!indexParent) {
+		return undefined;
+	}
+	return (
+		(
+			await runGit(cwd, [
+				"commit-tree",
+				headTree,
+				"-p",
+				head,
+				"-p",
+				indexParent,
+				"-p",
+				untrackedParent,
+				"-m",
+				message,
+			])
+		).stdout || undefined
+	);
+}
+
+/**
+ * Deletes all private git refs under refs/cline/checkpoints/{sessionId}/ that
+ * were created by the checkpoint system to keep stash objects reachable.
+ * Errors are swallowed - if the cwd is not a git repo or the refs don't exist,
+ * the delete is a no-op.
+ */
+export async function deleteCheckpointRefs(
+	cwd: string | null | undefined,
+	sessionId: string,
+): Promise<void> {
+					ref,
+					createdAt: Date.now(),
+					runCount,
+					kind: "commit",
+				};
+			} catch (error) {
+				warn(
+					options.logger,
+					`${warnPrefix}: ${error instanceof Error ? error.message : String(error)}`,
+				);
+				return undefined;
+			}
+		};
+
+		const message = `${CHECKPOINT_STASH_MESSAGE_PREFIX}${options.sessionId} run=${runCount}`;
+		let ref = "";
+		try {
+			ref =
+				(await createWorktreeStashCommit(
+					options.cwd,
+					checkpointScratchDir(options.cwd, options.sessionId),
+					message,
+				)) ?? "";
+		} catch (error) {
+			warn(
+				options.logger,
+				`Checkpoint snapshot failed after ${Date.now() - startedAt}ms: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			const fallback = await createHeadCheckpoint(
+				"Checkpoint HEAD fallback failed",
+			);
+			captureSnapshot(fallback ? "head_fallback" : "skipped");
+			return fallback;
+		}
+		if (!ref) {
+			// A clean worktree with no untracked files — the HEAD entry is the
+			// expected result here, not a degradation.
+			const fallback = await createHeadCheckpoint(
+				"Checkpoint HEAD fallback failed",
+			);
+			captureSnapshot(fallback ? "head_clean" : "skipped");
+			return fallback;
+		}
+
+		// Store the stash commit under a private ref namespace so it is
+		// invisible to the user's normal `git stash list` workflow.
+		// `refs/stash` is what populates that list; writing to any other
+		// ref path keeps the object reachable (GC-safe) without surfacing
+		// it to the user.  The raw SHA already works with `git stash apply`
+		// on the restore path, so no restore-side changes are needed.
+		const privateRef = `refs/cline/checkpoints/${options.sessionId}/${runCount}`;
+		try {
+			await runGit(options.cwd, ["update-ref", privateRef, ref]);
+		} catch (error) {
+			warn(
+				options.logger,
+				`Checkpoint store failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+			captureSnapshot("skipped");
+			return undefined;
+		}
+
+		captureSnapshot("stash");
+		return {
+			ref,
+			createdAt: Date.now(),
+			runCount,
+			kind: "stash",
+		};
+	};
+
+	return {
+		beforeRun: async ({ snapshot }) => {
+			if (snapshot.parentAgentId == null) {
+				rootRunMessageStart = snapshot.messages.length;
+			}
+			return undefined;
+		},
+		beforeModel: async ({ snapshot }) => {
+			if (snapshot.parentAgentId != null || snapshot.iteration !== 1) {
+				return undefined;
+			}
+			// Messages the runtime appended after beforeRun. When the host passes
+			// the prompt as run input this delta contains the new user turn; when
+			// the host seeds it beforehand (or the hook is a fresh instance after
+			// a restart) the delta is empty, so it is only a positive hint.
+			const currentRunMessages = snapshot.messages.slice(
+				rootRunMessageStart ?? Math.max(0, snapshot.messages.length - 1),
+			);
+			rootRunMessageStart = undefined;
+			// Span-aware count so numbering survives compaction (which folds
+			// several user turns into one summary message carrying userRunSpan).
+			const runCount = countUserRunMessages(snapshot.messages);
+			if (runCount < 1) {
+				return undefined;
+			}
+			const metadata = await options.readSessionMetadata();
+			const existing = readCheckpointMetadata(metadata);
+			// A run warrants a checkpoint when it introduces a new user turn.
+			// `introducedUserRun` catches the run-input path (and refreshes the
+			// entry on edit-and-regenerate); `alreadyCheckpointed`, read from the
+			// durable session history, catches the seeded-prompt path and, unlike
+			// any in-memory counter, still holds after a process restart. Skip
+			// only when neither applies: a continuation/resumption re-running a
+			// run that was already checkpointed (which must NOT overwrite the
+			// pre-run snapshot with the now-mutated workspace).
+			const introducedUserRun = countUserRunMessages(currentRunMessages) >= 1;
+			const alreadyCheckpointed =
+				existing?.history.some((entry) => entry.runCount === runCount) ?? false;
+			if (!introducedUserRun && alreadyCheckpointed) {
+				return undefined;
+			}
+			const entry = await createCheckpoint(runCount);
+			if (!entry) {
+				return undefined;
+			}
+			if (existing?.latest.ref === entry.ref) {
+				return undefined;
+			}
+			const history = upsertCheckpointHistory(existing?.history ?? [], entry);
+			await options.writeSessionMetadata({
+				...(metadata ?? {}),
+				checkpoint: {
+					latest: entry,
+					history,
+				} satisfies CheckpointMetadata,
+			});
+			return undefined;
+		},
+	};
+}
