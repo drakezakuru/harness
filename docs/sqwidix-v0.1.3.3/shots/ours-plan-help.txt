@@ -1,0 +1,8 @@
+usage: sqwidix plan [-h] {ingest} ...
+
+positional arguments:
+  {ingest}
+    ingest    Извлечь этапы/задачи из plan-доков в backlog
+
+options:
+  -h, --help  show this help message and exit

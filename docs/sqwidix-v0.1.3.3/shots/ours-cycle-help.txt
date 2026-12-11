@@ -1,0 +1,8 @@
+usage: sqwidix cycle [-h]
+                     {snapshot,diff,rollback,rewind-points,ls,stop-all,export} ...
+
+positional arguments:
+  {snapshot,diff,rollback,rewind-points,ls,stop-all,export}
+
+options:
+  -h, --help            show this help message and exit

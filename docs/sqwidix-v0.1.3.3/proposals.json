@@ -1,0 +1,200 @@
+[
+  {
+    "id": "S133-01",
+    "area": "Режимы",
+    "change": "Добавить plan-режим в sqwidix chat: --mode plan и /plan /build. В plan разрешены чтение, поиск, web, ask_user, finish; write запрещён везде, кроме одного каталога планов (например <session>/plan/); spawn — только read-only роли. В системный промпт — инструкция не реализовывать, а попросить переключиться. Режим — свойство сессии, не глобальный конфиг.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "opencode v2.5.1: packages/core/src/plugin/plan.ts, agents.mdx",
+    "status": "take"
+  },
+  {
+    "id": "S133-02",
+    "area": "Права",
+    "change": "Ввести [permissions]: упорядоченные правила {action, resource, effect}, effect allow|deny|ask, последнее совпавшее побеждает, по умолчанию ask. Проверять до JEV: deny и жёсткий пол безопасности сильнее JEV; allow не отменяет JEV для опасных. Действия — имена из actions.py.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "opencode v2.5.1: permissions.mdx, packages/core/src/permission.ts",
+    "status": "take"
+  },
+  {
+    "id": "S133-03",
+    "area": "Права",
+    "change": "Сохранённые разрешения once / always / reject с project-scope и policy epoch. always сохраняет предложенный паттерн (путь, сайт, ID скилла/роли), не перекрывает deny и жёсткий пол; reject отклоняет все ожидающие запросы сессии; allow_session — только текущая сессия/чат и текущая эпоха политики.",
+    "risk": "medium",
+    "license": "MIT + AGPL-3.0 (UX-only)",
+    "source": "opencode v2.5.1: permissions.mdx; flecten v0.2.6 (UX): docs/SECURITY.md",
+    "status": "take"
+  },
+  {
+    "id": "S133-04",
+    "area": "Субагенты",
+    "change": "Фоновый spawn: вызов возвращает child_id сразу, родитель получает событие завершения (в консоль/сессию — background-result), может продолжать работу; wait_children остаётся блокирующим для сценария дождаться всех. Продолжение ребёнка — по child_id.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "opencode v2.5.1: tool/plugin/subagent.ts, agents.mdx",
+    "status": "take"
+  },
+  {
+    "id": "S133-05",
+    "area": "Ошибки",
+    "change": "На последнем шаге мягкого лимита — явный текст: инструменты больше не исполняются, ответь текстом, что сделано, что осталось, что дальше. При обрыве по length — отдельная инструкция не извиняться, не повторяться, разбить остаток на меньшие куски. Оба текста — часть протокола, не промпт-совет.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "opencode v2.5.1: session/runner/llm.ts (MAX_STEPS_PROMPT, CONTINUE_AFTER_OUTPUT_LIMIT)",
+    "status": "take"
+  },
+  {
+    "id": "S133-06",
+    "area": "Плагины",
+    "change": "Формализовать плагины: манифест с ID, включение/отключение по ID и wildcard, минус для отключения, встроенные плагины с запретом отключения (политика/redaction). Точки расширения — hooks вокруг вызова инструмента, трансформация агента/промпта, регистрация действий. Локальные каталоги и пакеты — позже.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "opencode v2.5.1: plugins.mdx, packages/core/src/plugin/",
+    "status": "take"
+  },
+  {
+    "id": "S133-07",
+    "area": "Контекст",
+    "change": "Иерархия AGENTS.md: глобальный, проект, вложенные; подгрузка вложенных по мере чтения/листинга, дедупликация, порядок ближайший первым, fallback CLAUDE.md. Это новый загрузчик инструкций; project_memory.py (quote-verified facts.json) не трогать — это другой слой.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "opencode v2.5.1: instructions.mdx",
+    "status": "take"
+  },
+  {
+    "id": "S133-08",
+    "area": "Вопросы",
+    "change": "Расширить ask_user: до 6 структурированных вопросов с header, options, multiple, custom (свой ответ), background: true (агент продолжает, ответ приходит асинхронно как steer). Ответы — недоверенные данные; молчание не согласие.",
+    "risk": "low",
+    "license": "MIT + AGPL-3.0 (UX-only)",
+    "source": "opencode v2.5.1: tool/plugin/question.ts, packages/schema/src/form.ts; flecten v0.2.6 (UX): docs/TOOLS.md",
+    "status": "take"
+  },
+  {
+    "id": "S133-09",
+    "area": "Интерфейс",
+    "change": "Разделить разговор и исполнение в локальном chat: ход задачи идёт в фоновом потоке/задаче, промпт остаётся доступен; /steer, /status, /stop-worker, /queue; ответы разговорной полосы не блокируются инструментами. Первый шаг — неблокирующий local turn на существующем run_task, без второй модели.",
+    "risk": "high",
+    "license": "AGPL-3.0 (UX-only)",
+    "source": "flecten v0.2.6 (UX): docs/TALKER-WORKER.md",
+    "status": "take"
+  },
+  {
+    "id": "S133-10",
+    "area": "Приёмка",
+    "change": "Критерии приёмки с ревизиями: tool_result-критерий закрывается только успешным вызовом инструмента в текущей ревизии; steer или замечание ревьюера повышает revision и переоткрывает критерии; finish блокируется, пока есть open/blocked критерии. Без токен-бюджетов (A20).",
+    "risk": "medium",
+    "license": "AGPL-3.0 (UX-only)",
+    "source": "flecten v0.2.6 (UX): docs/TALKER-WORKER.md",
+    "status": "take"
+  },
+  {
+    "id": "S133-11",
+    "area": "Интерфейс",
+    "change": "Для опционального web-просмотра — структурированные карточки итога из finish (секции изменения/доказательства/ограничения, таблица, KPI-плитки), без произвольного HTML и без скриптов на первом этапе. Терминал остаётся текстовым.",
+    "risk": "medium",
+    "license": "AGPL-3.0 (UX-only)",
+    "source": "flecten v0.2.6 (UX): prompts/response-summary.md, docs/SECURITY.md",
+    "status": "take"
+  },
+  {
+    "id": "S133-12",
+    "area": "Twin",
+    "change": "Не тащить Twin: персона, импорт 10 харнессов, 200 правил, вклинивание в первом лице. Тяжело, субъективно, дублирует reviewer/arbiter, AGPL-UX.",
+    "risk": "high",
+    "license": "AGPL-3.0 (UX-only)",
+    "source": "flecten v0.2.6 (UX): docs/TWIN.md",
+    "status": "skip"
+  },
+  {
+    "id": "S133-13",
+    "area": "Артефакты",
+    "change": "Упростить cycle по умолчанию: снапшот на шаг (best effort) плюс /undo и /redo; реестр циклов, ledger, rollback/rewind/export оставить опцией для не-Git и аудита. Не удалять, а сделать advanced-профилем.",
+    "risk": "high",
+    "license": "MIT",
+    "source": "opencode v2.5.1: snapshots.mdx; Sqwidix 2f3ccc2: cycle.py, rollback.py, rewind.py",
+    "status": "take"
+  },
+  {
+    "id": "S133-14",
+    "area": "CLI",
+    "change": "Сократить OSS-ядро CLI до run/chat/sessions/surfaces/doctor/init/status/cancel/plan: remote/desktop-плоскость (sync, server, self-install, parity, desktop-*, execution-policy, sidecar, handoff) вынести в отдельный extra/плагин. Ядро не должно требовать SSH/rsync/owner-профиля.",
+    "risk": "high",
+    "license": "MIT",
+    "source": "opencode v2.5.1: cli/commands.mdx; flecten v0.2.6 (UX): desktop-only",
+    "status": "take"
+  },
+  {
+    "id": "S133-15",
+    "area": "Безопасность",
+    "change": "JEV оставить, но в local-first профиле разрешить явное [jev] mode = off с предупреждением в doctor и отчёте: у конкурентов безопасность детерминирована (правила плюс человек), JEV — наш дополнительный слой. В server/careful — по-прежнему обязателен.",
+    "risk": "medium",
+    "license": "n/a (наш код)",
+    "source": "Sqwidix 2f3ccc2: jev.py, контракт §4; сравнение с opencode/flecten",
+    "status": "take"
+  },
+  {
+    "id": "S133-16",
+    "area": "LSP",
+    "change": "Не добавлять LSP-действие в ядро: в opencode 2.5.1 LSP — заготовка (TODO в edit/write/file-mutation), у flecten это тяжёлый слой с постоянными серверами и tsserver. Наш code-search (AST+BM25) покрывает базовый сценарий без внешних процессов.",
+    "risk": "high",
+    "license": "MIT + AGPL-3.0 (UX-only)",
+    "source": "opencode v2.5.1: packages/schema/src/config/lsp.ts и TODO в коде; flecten v0.2.6 (UX): docs/TOOLS.md",
+    "status": "skip"
+  },
+  {
+    "id": "S133-17",
+    "area": "Сессии",
+    "change": "Не возвращать публичные share-ссылки: в opencode 2.5.1 backend и /share удалены, остались ключ share и колонка share_url. Наш экспорт Markdown (sessions export, review session) достаточно.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "opencode v2.5.1: CHANGELOG.md (#55716)",
+    "status": "skip"
+  },
+  {
+    "id": "S133-18",
+    "area": "Безопасность",
+    "change": "Оставить запрет shell (T-32) и строгий счётчик ошибок протокола (5 — стоп): у конкурентов shell-сканер и PTY — большой и неполный слой, а пустой/неразобранный ответ у нас всегда ошибка протокола.",
+    "risk": "low",
+    "license": "n/a (наш код)",
+    "source": "Sqwidix 2f3ccc2: actions.py, loop.py; opencode permissions.mdx (scanner); flecten docs/TOOLS.md (bash/terminal)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S133-19",
+    "area": "Субагенты",
+    "change": "Оставить пересечение прав ребёнка с родителем и запрет порождения детей: opencode явно разрешает субагенту собственную политику, не подмножество родителя; наша модель безопаснее.",
+    "risk": "low",
+    "license": "n/a (наш код)",
+    "source": "Sqwidix 2f3ccc2: children.py; opencode agents.mdx",
+    "status": "ours-better"
+  },
+  {
+    "id": "S133-20",
+    "area": "Сессии",
+    "change": "Оставить файловую сессию (session.jsonl, checkpoint.json, jev.log, artifacts/) вместо SQLite: opencode несёт SQLite+drizzle+миграции+blob-store, flecten — events.jsonl+fsync+индексы. Наш формат проще читать и переносить.",
+    "risk": "low",
+    "license": "n/a (наш код)",
+    "source": "Sqwidix 2f3ccc2: контракт §12; opencode session/sql.ts; flecten docs/ARCHITECTURE.md",
+    "status": "ours-better"
+  },
+  {
+    "id": "S133-21",
+    "area": "Субагенты",
+    "change": "Структурированный результат роли: JSON-схема на роль (summary, files, findings, openQuestions; filesChanged, testsRun, blockers; verdict, findings, evidence) с валидацией на завершении. Лимиты — только шаги/время, без токенов (A20).",
+    "risk": "low",
+    "license": "AGPL-3.0 (UX-only)",
+    "source": "flecten v0.2.6 (UX): docs/PROMPTS.md (роли Explore/Implement/Review)",
+    "status": "take"
+  },
+  {
+    "id": "S133-22",
+    "area": "Провайдеры",
+    "change": "Не встраивать каталог models.dev в ядро: у opencode это сетевой каталог с вариантами и caps, у нас execution_policy намеренно минимален. Достаточно статического списка моделей в конфиге и doctor.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "opencode v2.5.1: providers.mdx, models.mdx",
+    "status": "skip"
+  }
+]

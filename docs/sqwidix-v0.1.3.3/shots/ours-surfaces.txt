@@ -1,0 +1,6 @@
+продукт: harness — CLI/TUI ядро; web — опциональный тонкий просмотр; панель — приватный fleet view вне OSS.
+формат: harness-surfaces-v1 | основной вход: sqwidix chat
+primary  cli   sqwidix run                in OSS (core)
+primary  tui   sqwidix chat               in OSS (core)
+optional web   optional://harness/web     in OSS (core)
+internal panel internal://swarmdeck/panel вне OSS (external)
