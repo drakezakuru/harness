@@ -131,6 +131,7 @@ COMMAND_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "v", "id", "cmd", "cycle", "session", "resume", "workspace", "folder_token",
         "goal", "role", "permission", "engine_approval", "deadline", "stages",
         "network", "limits", "plan_before_edit", "verification_policy", "usage_tracked",
+        "mode",
     }),
     "steer": frozenset({"v", "id", "cmd", "request_id", "kind", "text", "agent"}),
     "stop": frozenset({"v", "id", "cmd", "mode", "target", "child", "reason"}),
@@ -240,6 +241,8 @@ def validate_command(raw: Any, *, state: str | None = None, permission: str | No
         for name in ("plan_before_edit", "resume", "usage_tracked"):
             if name in raw and type(raw[name]) is not bool:
                 raise ProtocolValidationError("invalid_request", f"invalid {name} flag")
+        if raw.get("mode") is not None and raw["mode"] not in ("plan", "build", "architect", "act"):
+            raise ProtocolValidationError("invalid_request", "mode must be plan|build|architect|act")
         if raw.get("stages") is not None and (not isinstance(raw["stages"], list) or len(raw["stages"]) > 30
                 or len(encode_frame({"stages": raw["stages"]}).encode("utf-8")) > 8000):
             raise ProtocolValidationError("invalid_request", "invalid stage list")

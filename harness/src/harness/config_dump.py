@@ -40,7 +40,8 @@ def config_to_dict(cfg: Config) -> dict[str, Any]:
     data = _plain(dataclasses.asdict(cfg))
     model = data.get("model")
     if isinstance(model, dict):
-        for internal, section in (("fallback_model", "fallback"), ("mini_model", "mini")):
+        for internal, section in (("fallback_model", "fallback"), ("mini_model", "mini"),
+                                  ("architect_model", "architect"), ("editor_model", "editor")):
             value = data.pop(internal, None)
             if value is not None:
                 model[section] = value

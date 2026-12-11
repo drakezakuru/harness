@@ -224,6 +224,10 @@ class Config:
     tools: ToolsConfig = field(default_factory=ToolsConfig)
     fallback_model: ModelConfig | None = None
     mini_model: ModelConfig | None = None
+    # S135-07: separate plan/act routes. The architect answers the plan phase,
+    # the editor applies the approved plan; both fall back to the main model.
+    architect_model: ModelConfig | None = None
+    editor_model: ModelConfig | None = None
     model_wait_window_s: float | None = None
 
 
@@ -338,7 +342,8 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
     if not valid_url or not isinstance(name, str) or not name.strip():
         raise ConfigError(f"[{section}]: нужны base_url (HTTP(S) без учётных данных) и model")
     key_file = fields.get("key_file")
-    if "key_file" in fields and (not isinstance(key_file, str) or not key_file.strip()):
+    # `None` means "no external key file" (the dump round-trips it explicitly).
+    if key_file is not None and (not isinstance(key_file, str) or not key_file.strip()):
         raise ConfigError(f"[{section}].key_file: нужен путь к файлу")
     if "stream" in fields and not isinstance(fields["stream"], bool):
         raise ConfigError(f"[{section}].stream: нужно true или false")
@@ -366,7 +371,7 @@ def parse(data: dict[str, Any]) -> Config:
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
 
-    m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini", "wait_window_s"})
+    m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini", "architect", "editor", "wait_window_s"})
     for cap_key in ("max_output_tokens", "provider_max_output_tokens"):
         if cap_key in m:
             m[cap_key] = _number("model", cap_key, m[cap_key], integer=True, allow_off=True)
@@ -543,6 +548,7 @@ def parse(data: dict[str, Any]) -> Config:
         memory=memory, verification=VerificationConfig(allowlist), tools=ToolsConfig(tool_timeout, max_timeouts),
         server=server, owner=owner,
         model=model, fallback_model=_optional_model_route(m, "fallback"), mini_model=_optional_model_route(m, "mini"),
+        architect_model=_optional_model_route(m, "architect"), editor_model=_optional_model_route(m, "editor"),
         model_wait_window_s=model_wait_window_s,
         jev=jev, limits=limits, workspace=WorkspaceConfig(**{k: w[k] for k in w}),
         session=session, artifacts=artifacts, notify=notify, heartbeat=heartbeat,

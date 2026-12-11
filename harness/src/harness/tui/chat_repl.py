@@ -15,7 +15,10 @@ from ..client_session import (
     QUIET, TERMINAL, FollowResult, StateStore, describe, fetch_run_outputs, follow, human_line,
 )
 from ..config import Config
+from ..goal import GoalError, GoalSpec, parse_checks
+from ..ideas import GoalDraft, IdeaSelectionRequiredError
 from ..intake import INTAKE_MODES, IntakeError, IntakeSkill, conduct, is_approve
+from ..modes import MODE_PHASE_ALIASES, PHASE_BUILD, PHASE_PLAN
 from ..owner_client import OwnerClientError
 from ..loop import Deps, Report, resume_task, run_task
 
@@ -67,6 +70,13 @@ class ChatReplState:
     # S132-18: токены сессии рядом с USD и шагами (наблюдение, не лимит).
     last_tokens_in: int = 0
     last_tokens_out: int = 0
+    # S133-01/S135-06: the phase is chat-session state, not global config.
+    phase: str = PHASE_BUILD
+    # S139-18: the last written plan (approved or waiting for /build).
+    pending_plan: dict[str, Any] | None = None
+    # S137-01: active goal (objective + machine checks).
+    goal: GoalSpec | None = None
+    plan_gate: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
     def account_report(self, report: Report) -> None:
         """Replace a session's cumulative contribution, including partial reports."""
@@ -88,7 +98,8 @@ class ChatReplState:
 
         The same live mode and confirmation callback are used for new and resumed local turns.
         """
-        return replace(self.deps, approval_mode=self.approval_mode, confirm=self.confirm)
+        return replace(self.deps, approval_mode=self.approval_mode, confirm=self.confirm,
+                       phase=self.phase, goal=self.goal, plan_gate=self.plan_gate)
 
 
 def intake_turn(
@@ -134,6 +145,7 @@ def run_chat_repl(
     out_fn: Callable[[str], None] = print,
     approval_mode: str = "careful",
     initial_session_id: str | None = None,
+    phase: str | None = None,
 ) -> int:
     """Interactive terminal chat session with slash commands (`/sync`, `/agents`, `/steer`, `/preset`, `/status`, `/resume`, `/clear`)."""
     if approval_mode not in SELECTABLE_CHAT_MODES:
@@ -146,9 +158,11 @@ def run_chat_repl(
         approval_mode=approval_mode,
         active_session_id=initial_session_id,
         confirm=_confirm_with(input_fn, out_fn),
+        phase=phase if phase in (PHASE_PLAN, PHASE_BUILD) else PHASE_BUILD,
+        plan_gate=_plan_review_with(input_fn, out_fn),
     )
     out_fn(
-        f"sqwidix chat (model={cfg.model.model}, mode={state.approval_mode}) — "
+        f"sqwidix chat (model={cfg.model.model}, mode={state.approval_mode}, phase={state.phase}) — "
         "введите задачу или /help для списка команд."
     )
     if cfg.server is not None:
@@ -182,6 +196,13 @@ def run_chat_repl(
         state.active_session_id = sid
         state.history.append(line)
         task = line
+        plan = state.pending_plan
+        if state.phase == PHASE_BUILD and plan and not plan.get("used"):
+            content = str(plan.get("plan_content") or "")
+            if content:
+                task = (f"{line}\n\nОдобренный владельцем план {plan.get('plan_id')} "
+                        f"({plan.get('plan_path')}):\n{content}")
+            plan["used"] = True
         effective = state.effective_cfg()
         if state.approval_mode in INTAKE_MODES:
             try:
@@ -202,10 +223,13 @@ def run_chat_repl(
         state.interrupts = 0
         state.account_report(report)
         state.last_report = report
+        _absorb_plan_report(state, report, out_fn)
         diff_line = f"\n{report.diff['note']}" if report.diff and report.diff.get("note") else ""
+        pause = f"  пауза: {report.pause_reason}" if report.pause_reason else ""
         out_fn(
             f"итог: {report.summary}\nсессия: {report.session}  шагов: {report.steps}  "
-            f"потрачено: {report.usd:.4f} USD  токены: in={report.tokens_in} out={report.tokens_out}"
+            f"фаза: {report.phase}{pause}  потрачено: {report.usd:.4f} USD  "
+            f"токены: in={report.tokens_in} out={report.tokens_out}"
             f"{'  [partial]' if report.partial else ''}{diff_line}"
         )
 
@@ -219,6 +243,71 @@ def _confirm_with(input_fn: Callable[[str], str], out_fn: Callable[[str], None])
             return False
 
     return confirm
+
+
+def _plan_review_with(input_fn: Callable[[str], str], out_fn: Callable[[str], None]
+                      ) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Owner review gate for a written plan (waiting_plan -> approve/revise/stop)."""
+    def gate(payload: dict[str, Any]) -> dict[str, Any]:
+        out_fn(f"план {payload.get('plan_id')} записан: {payload.get('plan_path')}")
+        content = str(payload.get("plan_content") or "")
+        if content:
+            out_fn(content[:4000] + ("\n... (полный план в файле)" if len(content) > 4000 else ""))
+        try:
+            answer = input_fn("ревью плана: approve/revise/stop [approve]: ").strip().lower()
+            if answer in ("", "a", "approve", "y", "yes", "да", "д"):
+                return {"decision": "approve"}
+            if answer in ("r", "revise", "доработать", "правки"):
+                try:
+                    note = input_fn("что доработать: ").strip()
+                except EOFError:
+                    note = ""
+                return {"decision": "revise", "note": note}
+        except EOFError:
+            pass
+        return {"decision": "stop"}
+
+    return gate
+
+
+def _absorb_plan_report(state: ChatReplState, report: Report, out_fn: Callable[[str], None]) -> None:
+    """Keep the written plan for the explicit plan -> build transition (S139-18)."""
+    rich = report.report if isinstance(report.report, dict) else None
+    if not rich or not rich.get("plan_path"):
+        return
+    approved = bool(rich.get("approved"))
+    state.pending_plan = {
+        "plan_id": rich.get("plan_id"),
+        "plan_path": rich.get("plan_path"),
+        "plan_content": rich.get("plan_content") or "",
+        "summary": rich.get("summary") or "",
+        "approved": approved,
+        "used": False,
+    }
+    if approved:
+        state.phase = PHASE_BUILD
+        out_fn(f"план одобрен: {rich.get('plan_path')}; режим build — следующая задача применит план.")
+    elif report.stop_reason == "waiting_plan":
+        out_fn(f"план ждёт ревью: {rich.get('plan_path')}; /build — явный переход к реализации.")
+
+
+def _split_goal_args(args: list[str]) -> tuple[str, list[str]]:
+    objective: list[str] = []
+    checks: list[str] = []
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token == "--check" and index + 1 < len(args):
+            checks.append(args[index + 1])
+            index += 2
+            continue
+        if token.startswith("--check="):
+            checks.append(token.split("=", 1)[1])
+            index += 1
+            continue
+        objective.append(token)
+        index += 1
+    return " ".join(objective).strip(), checks
 
 
 def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None],
@@ -235,7 +324,12 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         out_fn(
             "Доступные слэш-команды:\n"
             "  /status                    — текущая сессия, модель, режим, расход USD и токены (in/out)\n"
-            "  /mode <ultra|careful|smart|always|never> — переключить режим подтверждения (ultra — рутину сам, careful — всё спрашивать); careful/ultra — intake перед задачей\n"
+            "  /mode <ultra|careful|smart|always|never|plan|build|architect> — режим подтверждения или фаза сессии\n"
+            "  /plan                      — жёсткий read-only Plan-режим (только чтение и plan-файл)\n"
+            "  /build [задача]            — режим реализации; одобренный план подставляется в задачу\n"
+            "  /goal <objective> --check <contains:|regex:|absent:|exit:> — цель с независимым verifier\n"
+            "  /goal off                  — снять цель\n"
+            "  /goal-draft <objective> --check ... — карточка цели (read-only) с owner-gate\n"
             "  /agents [session_id]       — показать дерево субагентов (root, root.1...)\n"
             "  /steer <agent> <текст>     — отправить директиву субагенту\n"
             "  /preset <имя>              — запустить серверный пресет (pytest, typecheck, test, build)\n"
@@ -504,19 +598,105 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         model_name = state.model_override or state.cfg.model.model
         out_fn(
             f"сессия: {state.active_session_id or 'нет'} | модель: {model_name} | "
-            f"режим: {state.approval_mode} | ветка: {state.active_branch} | "
-            f"воркер: {state.worker_status} | сервер: {srv} | "
+            f"режим: {state.approval_mode} | фаза: {state.phase} | ветка: {state.active_branch} | "
+            f"цель: {'активна' if state.goal else 'нет'} | воркер: {state.worker_status} | сервер: {srv} | "
             f"шагов: {state.last_steps} | расход: {state.last_usd:.4f} USD | "
             f"токены: in={state.last_tokens_in} out={state.last_tokens_out}"
         )
         return False, 0
 
     if cmd == "/mode":
-        if not args or args[0] not in SELECTABLE_CHAT_MODES:
-            out_fn(f"укажите режим: {', '.join(sorted(SELECTABLE_CHAT_MODES))}")
+        if not args:
+            out_fn(f"режим подтверждения: {state.approval_mode}; фаза: {state.phase}. "
+                   f"Доступно: {', '.join(sorted(SELECTABLE_CHAT_MODES | frozenset(MODE_PHASE_ALIASES)))}")
             return False, 0
-        state.approval_mode = args[0]
+        value = args[0].lower()
+        if value in MODE_PHASE_ALIASES:
+            state.phase = MODE_PHASE_ALIASES[value]
+            out_fn(f"фаза сессии: {state.phase}")
+            if state.phase == PHASE_PLAN:
+                out_fn("plan: только чтение/поиск/web/ask_user/finish и единственная запись plan_write.")
+            return False, 0
+        if value not in SELECTABLE_CHAT_MODES:
+            out_fn(f"укажите режим: {', '.join(sorted(SELECTABLE_CHAT_MODES | frozenset(MODE_PHASE_ALIASES)))}")
+            return False, 0
+        state.approval_mode = value
         out_fn(f"режим подтверждения: {state.approval_mode}")
+        return False, 0
+
+    if cmd == "/plan":
+        state.phase = PHASE_PLAN
+        out_fn("фаза plan: агент только читает и пишет план; реализация — после /build.")
+        return False, 0
+
+    if cmd == "/build":
+        state.phase = PHASE_BUILD
+        if state.pending_plan:
+            out_fn(f"фаза build: следующая задача применит план {state.pending_plan.get('plan_path')}.")
+        else:
+            out_fn("фаза build: изменения разрешены.")
+        return False, 0
+
+    if cmd == "/goal":
+        if not args or args[0] in ("status",):
+            if state.goal is None:
+                out_fn("цель не задана: /goal <objective> --check contains:<текст>")
+            else:
+                checks = "; ".join(check.raw for check in state.goal.checks)
+                out_fn(f"цель: {state.goal.objective}\nпроверки: {checks}")
+            return False, 0
+        if args[0].lower() in ("off", "clear", "none"):
+            state.goal = None
+            out_fn("цель снята.")
+            return False, 0
+        objective, check_values = _split_goal_args(args)
+        try:
+            checks = parse_checks(check_values)
+        except GoalError as exc:
+            out_fn(f"ошибка цели: {exc}")
+            return False, 0
+        if not objective or not checks:
+            out_fn("нужны objective и хотя бы одна --check (contains:/regex:/absent:/exit:).")
+            return False, 0
+        state.goal = GoalSpec(objective=objective, checks=checks, source="owner")
+        out_fn(f"цель активна: {objective}\nпроверки: {'; '.join(c.raw for c in checks)}")
+        return False, 0
+
+    if cmd == "/goal-draft":
+        objective, check_values = _split_goal_args(args)
+        try:
+            checks = parse_checks(check_values)
+        except GoalError as exc:
+            out_fn(f"ошибка черновика цели: {exc}")
+            return False, 0
+        if not objective or not checks:
+            out_fn("нужны objective и хотя бы одна --check: /goal-draft <objective> --check contains:<текст>")
+            return False, 0
+        draft = GoalDraft()
+        try:
+            card = draft.draft(objective, check_values)
+        except GoalError as exc:
+            out_fn(f"ошибка черновика цели: {exc}")
+            return False, 0
+        out_fn(f"карточка цели [{card.idea_id}]: {card.title}\n"
+               f"проверки: {'; '.join(card.checks)}\nриски: {'; '.join(card.risks)}\n"
+               "черновик только для чтения; запуск — после явного выбора владельца.")
+        answer = "n"
+        if input_fn is not None:
+            try:
+                answer = input_fn("выбрать эту карточку цели и запустить? [y/N] ").strip().lower()
+            except EOFError:
+                answer = "n"
+        if answer not in ("y", "yes", "д", "да"):
+            out_fn("карточка не выбрана: цель не запущена (owner-gate).")
+            return False, 0
+        try:
+            draft.select(card.idea_id)
+            state.goal = draft.to_goal()
+        except (IdeaSelectionRequiredError, GoalError) as exc:
+            out_fn(f"ошибка owner-gate: {exc}")
+            return False, 0
+        out_fn(f"цель активирована из карточки: {state.goal.objective}")
         return False, 0
 
     if cmd == "/agents":

@@ -75,6 +75,7 @@ from .client_session import (
     write_last_message,
 )
 from .config import Config, ConfigError, ModelConfig, load
+from .goal import GoalError, GoalSpec, parse_checks
 from .intake import IntakeError, IntakeMode, conduct, is_approve
 from .jev import HttpJevBridge
 from .local_mode import (
@@ -84,6 +85,7 @@ from .local_mode import (
 )
 from .loop import Deps, resume_task, run_task
 from .model import FallbackModel, HttpModel
+from .modes import MODE_PHASE_ALIASES, PHASE_BUILD, PHASE_PLAN, split_cli_mode
 from .notify import TelegramNotifier
 from .observability import agent_events
 from .handoff import HandoffBusy, HandoffError, load_handoff
@@ -91,7 +93,7 @@ from .owner_client import OwnerClientError, UnsupportedOwnerOperation
 from .atomic_write import atomic_write_text
 from .profile import ProfileError
 from .project import cancel_session, init_project, read_cancel_marker, resolve_config, session_state, session_views
-from .safety import APPROVAL_MODES, redact
+from .safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
 from .secret_paths import is_secret_path, is_vcs_or_config_path
 from .self_install import (
     MODE_SELF_INSTALL,
@@ -172,6 +174,12 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
             except McpError as exc:
                 raise ToolError(str(exc)) from None
 
+    # S135-07: plan -> architect, act -> editor; absent route falls back to main.
+    route_factory = None
+    if cfg.architect_model is not None or cfg.editor_model is not None:
+        def route_factory(route_cfg: ModelConfig) -> tuple[HttpModel, ModelConfig]:
+            return HttpModel(route_cfg, retry_max=route_cfg.retry_max, retry_base_s=route_cfg.retry_base_s), route_cfg
+
     return Deps(
         model=_local_model(cfg),
         bridge=HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout),
@@ -182,6 +190,7 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
         project_commands=capabilities.project_commands,
         mcp_call=mcp_call,
         mini_model=HttpModel(cfg.mini_model) if cfg.mini_model is not None else None,
+        route_model_factory=route_factory,
         approval_mode="careful",
     )
 
@@ -517,11 +526,27 @@ def _cmd_run_impl(env: _Env) -> int:
     # explicit offline/local mode
     unsafe_auto = bool(getattr(args, "unsafe_auto", False))
     explicit_mode = getattr(args, "mode", None)
+    try:
+        phase, mode_approval = split_cli_mode(explicit_mode, approval_modes=APPROVAL_MODES)
+    except ValueError as exc:
+        return _project_error(env, "invalid_mode", f"ошибка: {exc}")
+    goal_text = getattr(args, "goal", None)
+    goal_spec: GoalSpec | None = None
+    if goal_text is not None:
+        if not str(goal_text).strip():
+            return _project_error(env, "invalid_goal", "ошибка: --goal требует непустой objective")
+        try:
+            checks = parse_checks(getattr(args, "goal_check", []))
+        except GoalError as exc:
+            return _project_error(env, "invalid_goal", f"ошибка цели: {exc}")
+        if not checks:
+            return _project_error(env, "invalid_goal", "ошибка: --goal требует хотя бы одну --goal-check")
+        goal_spec = GoalSpec(objective=str(goal_text).strip(), checks=checks, source="owner")
     if unsafe_auto:
         env.err("ПРЕДУПРЕЖДЕНИЕ: --unsafe-auto включает тестовый режим never (hard floor сохранён)")
         selected_mode = "never"
     else:
-        selected_mode = explicit_mode or (intake_mode if intake_mode in APPROVAL_MODES else "careful")
+        selected_mode = mode_approval or (intake_mode if intake_mode in APPROVAL_MODES else "careful")
     owns_model = env.deps is None
     try:
         if env.deps is None:
@@ -529,7 +554,8 @@ def _cmd_run_impl(env: _Env) -> int:
     except ConfigError as exc:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
     deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto,
-                               non_interactive=non_interactive)
+                               non_interactive=non_interactive, phase=phase or PHASE_BUILD,
+                               goal=goal_spec)
     wait_window = getattr(args, "wait_window", None)
     wait_window_s = cfg.model_wait_window_s if wait_window is None else max(0.0, wait_window)
     if wait_window_s is None:
@@ -701,7 +727,7 @@ def _cmd_run_impl(env: _Env) -> int:
         deps = dataclasses.replace(deps, session_factory=MemorySession, ephemeral=True)
     deps = dataclasses.replace(deps, stop_after_model=True, should_stop=cancel_fn)
 
-    def resume_command() -> str:
+    def resume_command(mode_override: str | None = None) -> str:
         if ephemeral:
             return ""
         try:
@@ -711,10 +737,14 @@ def _cmd_run_impl(env: _Env) -> int:
         except SessionError:
             return ""
         command = ["sqwidix", "run", "--offline", "--resume", sid]
-        for option in ("config", "workdir", "mode"):
+        for option in ("config", "workdir"):
             value = getattr(args, option, None)
             if value:
                 command.extend((f"--{option}", str(value)))
+        # S135-06: a plan pause continues explicitly in build, not in the same phase.
+        mode_value = mode_override or getattr(args, "mode", None)
+        if mode_value:
+            command.extend(("--mode", str(mode_value)))
         return shlex.join(command)
 
     if json_mode:
@@ -787,24 +817,32 @@ def _cmd_run_impl(env: _Env) -> int:
         else (str(args.output_last_message) if args.output_last_message else "")
     )
     is_cancelled = report.aborted or report.stop_reason in ("stopped", "cancelled", "user_cancel", "interrupted")
-    resume = resume_command() if report.partial or report.exit_code != 0 else ""
+    resume = (resume_command("build" if report.stop_reason == "waiting_plan" else None)
+              if report.partial or report.exit_code != 0 else "")
     terminal_payload = format_progress(
         ProgressPhase.CANCELLED if is_cancelled else ProgressPhase.COMPLETED,
         step=report.steps,
         label=report.summary,
-        reason=report.stop_reason if is_cancelled else "",
+        reason=report.pause_reason or (report.stop_reason if is_cancelled else ""),
         session_id=report.session,
         report_path=report_path_str,
         links=terminal_links,
         next_action=resume,
     )
+    # `phase` is reserved by ProgressPhase; the session mode uses its own key.
+    terminal_payload["session_phase"] = report.phase
+    if report.pause_reason:
+        terminal_payload["pause_reason"] = report.pause_reason
     if json_mode:
         sink.event(terminal_payload)
         item_payload: dict[str, Any] = {
             "id": "final", "type": "agent_message", "text": report.summary,
             "stop_reason": report.stop_reason, "partial": report.partial,
             "exit_code": report.exit_code, "simulated": bool(args.offline),
+            "phase": report.phase,
         }
+        if report.pause_reason:
+            item_payload["pause_reason"] = report.pause_reason
         if resume:
             item_payload["resume_command"] = resume
         if non_interactive or report.assumptions:
@@ -823,6 +861,7 @@ def _cmd_run_impl(env: _Env) -> int:
     env.out(
         f"\n{render_progress_line(terminal_payload)}\n"
         f"итог: {report.summary}\nпричина={report.stop_reason}  exit={report.exit_code}  "
+        f"{'пауза=' + report.pause_reason + '  ' if report.pause_reason else ''}"
         f"сессия: {report.session}  шагов: {report.steps}  потрачено: {report.usd:.4f} USD  "
         f"токены: in={report.tokens_in} out={report.tokens_out}"
         f"{'  [partial]' if report.partial else ''}{diff_hint}{assumption_summary}{resume_hint}"
@@ -861,7 +900,18 @@ def _run_server(env: _Env, sink: Sink, prompt: str) -> int:
 
 def _cmd_chat(env: _Env) -> int:
     args, cfg = env.args, env.cfg
+    try:
+        phase, mode_approval = split_cli_mode(args.mode, approval_modes=SELECTABLE_CHAT_MODES)
+    except ValueError as exc:
+        env.err(f"ошибка: {exc}")
+        return EXIT_USAGE
+    if getattr(args, "phase", None) in (PHASE_PLAN, PHASE_BUILD):
+        phase = args.phase
+    approval = mode_approval or "careful"
     if cfg.server is not None and not args.offline:
+        if phase is not None:
+            env.err("ошибка: --mode plan требует локального чата (--offline): фаза сессии живёт на этой машине")
+            return EXIT_USAGE
         if cfg.owner is None:
             env.err("ошибка конфигурации: профиль [server] требует раздел [owner] (no local fallback); локальный чат — только с --offline")
             return EXIT_USAGE
@@ -876,7 +926,7 @@ def _cmd_chat(env: _Env) -> int:
         if args.session and not _is_uuid(args.session):
             env.err("ошибка: --session серверной задачи принимает UUID задачи")
             return EXIT_USAGE
-        return run_server_repl(cfg, client, input_fn=env.input_fn, out_fn=env.out, approval_mode=args.mode,
+        return run_server_repl(cfg, client, input_fn=env.input_fn, out_fn=env.out, approval_mode=approval,
                                key_resolver=kr, known_hosts_lines=kh, runner=env.runner, attach_task=args.session)
     try:
         if env.deps is None:
@@ -887,7 +937,8 @@ def _cmd_chat(env: _Env) -> int:
     if args.offline:
         env.err("локальный offline-режим (явно): сервер не используется, работает модель из конфигурации")
     return run_chat_repl(cfg, env.deps, client=env.client, input_fn=env.input_fn, out_fn=env.out,
-                         approval_mode=args.mode, initial_session_id=args.session)
+                         approval_mode=approval, initial_session_id=args.session,
+                         phase=phase)
 
 
 def _apply_exit(applied, env: _Env, json_mode: bool, fail_on_conflict: bool) -> int:
@@ -2178,6 +2229,27 @@ def _cmd_self_install(env: _Env) -> int:
     return EXIT_OK
 
 
+def _rewrite_chat_phase(argv: list[str]) -> list[str]:
+    """`chat --mode plan|build` -> hidden `--phase` (keeps approval-mode choices stable)."""
+    if not argv or argv[0] != "chat":
+        return argv
+    out: list[str] = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == "--mode" and index + 1 < len(argv) and argv[index + 1].lower() in MODE_PHASE_ALIASES:
+            out.extend(("--phase", MODE_PHASE_ALIASES[argv[index + 1].lower()]))
+            index += 2
+            continue
+        if token.startswith("--mode=") and token.split("=", 1)[1].lower() in MODE_PHASE_ALIASES:
+            out.extend(("--phase", MODE_PHASE_ALIASES[token.split("=", 1)[1].lower()]))
+            index += 1
+            continue
+        out.append(token)
+        index += 1
+    return out
+
+
 def main(
     argv: Sequence[str] | None = None,
     deps: Deps | None = None,
@@ -2197,6 +2269,7 @@ def main(
         warnings.warn("The 'harness' command is deprecated; use 'sqwidix' instead", DeprecationWarning)
     parser = _build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
+    argv = _rewrite_chat_phase(argv)
     if "--dump-default-config" in argv:
         from . import config_dump
         rest = [item for item in argv if item != "--dump-default-config"]
