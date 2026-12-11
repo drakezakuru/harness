@@ -1,0 +1,65 @@
+# Qwen Code feature index (machine capture)
+# repo: https://github.com/QwenLM/qwen-code  commit: 38e7794b1fae0f269b9c1fb377ad2c6d170215ac  date: 2026-12-11
+
+## Agent Teams
+packages/core/src/agents/team/types.ts:180:export const MAX_TEAMMATES = 10;
+packages/core/src/agents/team/types.ts:183:export const LEADER_NAME = 'leader';
+packages/core/src/agents/team/types.ts:186:export const TEAMS_DIR = 'teams';
+packages/core/src/agents/team/TeamManager.ts:56:import { MAX_TEAMMATES, LEADER_NAME } from './types.js';
+packages/core/src/agents/team/TeamManager.ts:205:export class TeamManager {
+packages/core/src/agents/team/TeamManager.ts:254:   * most `MAX_TEAMMATES`; past it `sendMessage` applies backpressure by
+packages/core/src/agents/team/TeamManager.ts:334:    this.maxTeammates = options?.maxTeammates ?? MAX_TEAMMATES;
+packages/core/src/agents/team/TeamManager.ts:454:    // past MAX_TEAMMATES.
+packages/core/src/agents/team/TeamManager.ts:578:        LEADER_NAME,
+packages/core/src/agents/team/TeamManager.ts:793:      toName.toLowerCase() === LEADER_NAME ||
+
+packages/core/src/tools/tool-search.test.ts:523:      name: 'send_message',
+
+## Arena
+packages/core/src/agents/arena/types.ts:15:export const ARENA_MAX_AGENTS = 5;
+packages/core/src/agents/arena/types.ts:182:  /** Models to participate (at least 2, max ARENA_MAX_AGENTS) */
+packages/core/src/agents/arena/ArenaManager.ts:47:  ARENA_MAX_AGENTS,
+packages/core/src/agents/arena/ArenaManager.ts:101:export class ArenaManager {
+packages/core/src/agents/arena/ArenaManager.ts:300:  async start(options: ArenaStartOptions): Promise<ArenaSessionResult> {
+packages/core/src/agents/arena/ArenaManager.ts:705:    if (options.models.length > ARENA_MAX_AGENTS) {
+54: *   /arena start --models model1,model2 <task>
+55: *   /arena start --models authType1:model1,authType2:model2 <task>
+65:  const modelsMatch = args.match(/--models\s+(\S+)/);
+83:    task = task.replace(/--models\s+\S+/, '').trim();
+108:        t('Usage: /arena start --models model1,model2 <task>'),
+
+## Goals
+packages/core/src/goals/goal-protocol.ts:27:export const GOAL_NO_PROGRESS_TURN_LIMIT = 3;
+packages/core/src/goals/goal-protocol.ts:44:export const GOAL_DEFAULT_TOKEN_BUDGET = 30_000_000;
+packages/core/src/goals/goal-runtime.ts:15:  GOAL_DEFAULT_TOKEN_BUDGET,
+packages/core/src/goals/goal-runtime.ts:16:  GOAL_NO_PROGRESS_TURN_LIMIT,
+packages/core/src/goals/goal-runtime.ts:82:   * tokens. Defaults to `GOAL_DEFAULT_TOKEN_BUDGET`; tests shrink it to
+packages/core/src/goals/goal-runtime.ts:372:    options.tokenBudgetGrant ?? GOAL_DEFAULT_TOKEN_BUDGET;
+packages/core/src/goals/goal-runtime.ts:1304:            noProgressTurns >= GOAL_NO_PROGRESS_TURN_LIMIT &&
+92:  name: 'goal',
+
+## /loop
+35:## Schedule a recurring prompt with /loop
+40:/loop 5m check if the deployment finished and tell me what happened
+67:### Autonomous mode
+
+## Marketplace (extensions)
+packages/cli/src/ui/commands/extensionsCommand.ts:29:  ClaudeCode: 'https://claudemarketplaces.com/',
+packages/cli/src/commands/extensions/sources.ts:17:    const entry = await extensionManager.addSource(args.source);
+packages/core/src/extension/extensionManager.ts:1787:  async addSource(
+packages/core/src/extension/extensionManager.ts:1807:      // marketplace.json). A single extension repo (Gemini/Claude/git/npm) is
+packages/core/src/extension/extensionManager.ts:1838:          `Expected a .claude-plugin/marketplace.json.`,
+packages/core/src/extension/extensionManager.ts:1842:    const endMutation = this.beginMutation('addSource');
+
+## Approval modes
+9:| **Plan**​            | ❌ Read-only analysis only  | ❌ Not executed             | • Code exploration <br>• Planning complex changes <br>• Safe code review                               | Lowest     |
+10:| **Ask Permissions**​ | ✅ Manual approval required | ✅ Manual approval required | • New/unfamiliar codebases <br>• Critical systems <br>• Team collaboration <br>• Learning and teaching | Low        |
+11:| **Auto-Edit**​       | ✅ Auto-approved            | ❌ Manual approval required | • Daily development tasks <br>• Refactoring and code improvements <br>• Safe automation                | Medium     |
+12:| **Auto**​            | ✅ Classifier-evaluated     | ✅ Classifier-evaluated     | • Long autonomous sessions <br>• When Auto-Edit is too cautious but YOLO is too risky                  | Medium     |
+13:| **YOLO**​            | ✅ Auto-approved            | ✅ Auto-approved            | • Trusted personal projects <br>• Automated scripts/CI/CD <br>• Batch processing tasks                 | Highest    |
+17:> The mode previously named **Default** has been renamed to **Ask Permissions** to better describe its behavior. The underlying configuration value (`tools.approvalMode: "default"`) and the `/approval-mode default` command are unchanged for backward compatibility.
+21:- **Start in Plan Mode**: Great for understanding before making changes
+23:- **Switch to Ask Permissions**: When you want manual approval for every file edit and shell command
+
+## Fork origin
+240:This project was originally based on [Google Gemini CLI](https://github.com/google-gemini/gemini-cli) v0.8.2. We gratefully acknowledge the Gemini CLI team's excellent work. Starting from Qwen Code v0.1, we stopped syncing with upstream and began independent development as a multi-protocol, multi-platform agent framework with deep integrations for Qwen models and beyond.

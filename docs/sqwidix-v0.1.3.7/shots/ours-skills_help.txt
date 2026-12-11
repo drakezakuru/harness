@@ -1,0 +1,10 @@
+usage: sqwidix skills [-h] {search,install,list} ...
+
+positional arguments:
+  {search,install,list}
+    search              Поиск скиллов в удалённом реестре
+    install             Скачать и установить скилл в локальный кэш
+    list                Показать установленные скиллы
+
+options:
+  -h, --help            show this help message and exit

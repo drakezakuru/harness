@@ -1,0 +1,61 @@
+# Kilo Code feature index (machine capture)
+# repo: https://github.com/Kilo-Org/kilocode  commit: 648e1936d3066ad8b165177cd296280d4a0551de  date: 2026-12-11
+
+## Products
+3:Kilo CLI is an open source AI coding agent that generates code from natural language, automates tasks, and supports 500+ AI models.
+49:| Kilo CLI | `packages/opencode/` | Core engine. TUI, `kilo run`, `kilo serve`. Fork of upstream OpenCode. |
+50:| Kilo VS Code Extension | `packages/kilo-vscode/` | VS Code extension. Bundles the CLI binary, spawns `kilo serve` as a child process. Includes the **Agent Manager** — a multi-session orchestration panel with git worktree isolation. |
+52:**Agent Manager** refers to a feature inside `packages/kilo-vscode/` (extension code in `src/agent-manager/`, webview in `webview-ui/agent-manager/`). It is not a standalone product. See the extension's `AGENTS.md` for details.
+54:In each VS Code extension host, one `KiloConnectionService` is created for the sidebar, every Kilo editor tab, and Agent Manager; it lazily starts and reuses one current `kilo serve` backend at a time. Agent Manager worktree sessions pass a directory context to this shared backend rather than starting one per worktree. State captured by the active service layer, such as Snapshot `trackState`, is shared across those requests; only directory-keyed `InstanceState` data is isolated.
+70:| `packages/kilo-vscode/` | `kilo-code` | VS Code extension with sidebar chat + Agent Manager. See its own `AGENTS.md` for details. |
+177:Kilo CLI is a fork of [opencode](https://github.com/anomalyco/opencode).
+
+## Marketplace
+12:const DEFAULT_BASE_URL = "https://api.kilo.ai/api/marketplace"
+13:const CACHE_TTL = 300_000
+14:const MAX_RETRIES = 3
+15:const TIMEOUT = 10_000
+36:  return opts.baseUrl ?? process.env["KILO_MARKETPLACE_BASE_URL"] ?? DEFAULT_BASE_URL
+73:  if (Date.now() - entry.time > CACHE_TTL) {
+8:export const OWNER = ".kilo-marketplace.json"
+74:              part.toLowerCase() === OWNER,
+78:          throw new Error("Skill archive contains unsafe paths, links, or ownership metadata")
+97:    if ((await findEscapedPaths(dir)).length) throw new Error("Skill archive contains unsafe paths")
+98:    const owner = await lstat(path.join(dir, OWNER)).catch((err: NodeJS.ErrnoException) => {
+124:    if (data.name !== item.id) throw new Error(`Skill ${item.id}: SKILL.md name must match the companion id`)
+6:export const Kind = Schema.Literals(["mcp", "agent", "skill", "plugin"])
+
+## Modes/agents
+537:      name: "code",
+604:    name: "debug",
+624:    name: "orchestrator",
+657:    deprecated: true,
+663:    name: "ask",
+
+## Rules
+6:  // Only support .kilocoderules (no migration for .roorules or .clinerules)
+7:  const LEGACY_RULE_FILE = ".kilocoderules"
+11:  const KILO_RULES_DIRS = [".kilo/rules", ".kilocode/rules"]
+15:  const KNOWN_MODES = ["code", "architect", "ask", "debug", "orchestrator"]
+68:    for (const rulesRel of KILO_RULES_DIRS) {
+83:    const legacyFile = path.join(projectDir, LEGACY_RULE_FILE)
+89:    for (const mode of KNOWN_MODES) {
+
+## Checkpoints
+37:Unlike the legacy extension which used a separate shadow Git repository, the new extension uses a dedicated snapshot Git repository stored outside your project. Your project's `.git` history is never modified by the snapshot system.
+104:Revert granularity is **per user message**, not per individual step or file edit. If the agent makes changes across multiple steps within a single response, reverting will undo all of those changes at once.
+
+## Permissions
+packages/kilo-docs/pages/getting-started/settings/auto-approving-actions.md:45:| `external_directory` | Accessing files outside the project directory |
+packages/kilo-docs/pages/getting-started/settings/auto-approving-actions.md:58:| `doom_loop` | Allowing the agent to continue after repeated failures |
+packages/kilo-docs/pages/getting-started/settings/auto-approving-actions.md:80:MCP tools use the same `allow` / `ask` / `deny` permission system as built-in tools. Each MCP tool's permission key is its namespaced name: `{server}_{tool}` (e.g. `github_create_pull_request`). You can use glob patterns like `github_*` for broad rules.
+packages/kilo-docs/pages/getting-started/settings/auto-approving-actions.md:89:- **`external_directory`** — accessing files outside the project prompts for approval
+packages/kilo-docs/pages/getting-started/settings/auto-approving-actions.md:90:- **`doom_loop`** — prompts when the agent enters a repeated failure cycle
+packages/kilo-docs/pages/getting-started/settings/auto-approving-actions.md:118:| `external_directory` | Accessing files outside the project directory |
+packages/kilo-docs/pages/getting-started/settings/auto-approving-actions.md:130:| `doom_loop` | Allowing the agent to continue after repeated failures |
+packages/kilo-docs/pages/getting-started/settings/auto-approving-actions.md:246:If you define agents in Markdown files, the `permission` frontmatter uses the same `allow` / `ask` / `deny` values and glob patterns as `kilo.jsonc`:
+
+## Models
+28:Kilo Code is an AI coding agent that meets you everywhere you work: [VS Code](https://kilo.ai/landing/vs-code), [JetBrains](https://kilo.ai/features/jetbrains-native), and the [CLI](https://kilo.ai/cli). It's open source with open pricing. You pick from 500+ models, switch between them mid-task, and pay the model provider's rate with zero markup. No API keys required to start.
+39:Install the [Kilo Code extension](vscode:extension/kilocode.kilo-code) directly, or grab it from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kilocode.Kilo-Code). Create an account and you'll have access to 500+ models including GPT-6 Astra, Claude Fable 5.1, Gemini 3.8 Flash, Grok 4.6, and DeepSeek V4.1 Flash, all at provider pricing.
+133:- **500+ models** with mid-task switching, so you can match latency, cost, and reasoning to the job.
