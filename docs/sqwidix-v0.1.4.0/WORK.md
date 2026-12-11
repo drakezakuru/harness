@@ -188,17 +188,19 @@
 
 ## Фаза K — провайдеры, approvals, ACP, MCP
 
-- [ ] **S134-04** · providers · риск medium · MIT · `OpenHands: docs.openhands.dev llm-profiles.md, settings/llm-settings (73d5cea)`
+*сделано: 2a9fe23 (merge 71bdf93), 34 теста, полный сьют 2873 passed; guard'ы зелёные (манифест фикстур и rename-baseline пересчитаны машинно)*
+
+- [x] **S134-04** · providers · риск medium · MIT · `OpenHands: docs.openhands.dev llm-profiles.md, settings/llm-settings (73d5cea)`
       LLM-профили: сохранённые конфигурации, переключение посреди сессии (/model, tool switch_llm), валидация профиля бэкендом
-- [ ] **S132-07** · approvals · риск low · Apache-2.0 · `codex execpolicy-rules/src/decision.rs:9-19 (PromptUser)`
+- [x] **S132-07** · approvals · риск low · Apache-2.0 · `codex execpolicy-rules/src/decision.rs:9-19 (PromptUser)`
       Класс «только человек» (human): правило, которое не может удовлетворить ни JEV, ни авто-ревьюер — только явное подтверждение владельца; в non-interactive — permission_required и остановка
-- [ ] **S135-12** · approvals · риск medium · Apache-2.0 · `cline@271201e: docs/features/auto-approve.mdx; apps/vscode/src/shared/AutoApprovalSettings.ts`
+- [x] **S135-12** · approvals · риск medium · Apache-2.0 · `cline@271201e: docs/features/auto-approve.mdx; apps/vscode/src/shared/AutoApprovalSettings.ts`
       Политика auto-approve по классам действий (read project/all, write project/all, browser, MCP) при сохранении JEV для опасного
-- [ ] **S134-25** · security · риск low · Apache-2.0 · `goose: crates/goose/src/agents/extension_config.rs (69c60d3)`
+- [x] **S134-25** · security · риск low · Apache-2.0 · `goose: crates/goose/src/agents/extension_config.rs (69c60d3)`
       Секреты ACP-клиента держать только в памяти (GOOSE_CLIENT_SECRET_*), не писать на диск
-- [ ] **S134-07** · acp · риск medium · Apache-2.0 · `goose: crates/goose/src/acp/server.rs, documentation/docs/oi-kit/acp (69c60d3)`
+- [x] **S134-07** · acp · риск medium · Apache-2.0 · `goose: crates/goose/src/acp/server.rs, documentation/docs/oi-kit/acp (69c60d3)`
       ACP-сервер на stdio: initialize, session.new/load/cancel, session/update (agent_message_chunk, tool_call, tool_call_update), session.requestPermission, переиспользуя наш JSON-цикл
-- [ ] **S134-08** · mcp · риск medium · Apache-2.0 · `goose: crates/goose/src/agents/extension_config.rs, crates/oi-kit-agent/src/extension.rs (69c60d3)`
+- [x] **S134-08** · mcp · риск medium · Apache-2.0 · `goose: crates/goose/src/agents/extension_config.rs, crates/oi-kit-agent/src/extension.rs (69c60d3)`
       Streamable HTTP MCP за network_gate: per-server allowlist, redaction, запрет в read_only — сейчас HTTP только probe
 
 ## Фаза L — скиллы и мультимодальность
@@ -214,7 +216,7 @@
 
 ## Фаза M — архитектура, docs, workspace trust
 
-*сделано: a4ae903 — эталон минимального профиля, граница ядро/продукт, optional distributed, карта расширений, trust gate*
+*сделано: a4ae903, слито 53bc030 — эталон минимального профиля, граница ядро/продукт, optional distributed, карта расширений, trust gate; после merge карта расширений дополнена действиями J/K и командой acp (df5e7ed)*
 
 - [x] **S136-01** · архитектура · риск medium · MIT · `M: mini-swe-agent agents/default.py 190 строк, линейная история, no tools other than bash`
       Выделить минимальный исполнимый профиль: одно JSON-действие за ход, линейная история, лимиты только шаги/секунды, без sidecar/distributed/desktop/TUI; держать его зелёным отдельным тестом как эталон достаточности
@@ -273,3 +275,5 @@
 - 2026-12-11: Фаза H сдана и слита — `cbde58f` (merge `e3bb17d`, ветка дважды перебазирована поверх слитых C и L): plan/build как свойство сессии (`--mode`, `/plan` `/build`, hard action gate: в plan запрещены write/edit/browser/mcp, разрешена только запись `<session>/plan/plan-N.md`), `plan_write` → `waiting_plan` с переиспользованием cycle-протокола `plan.ready/approve`, goal-режим с независимым verifier'ом по свежим tool-цитатам (contains/regex/absent/exit), паузы с причиной interrupted/verifier_failed/no_progress/limit, `/goal-draft` поверх ideas.py, маршруты `[model.architect]`/`[model.editor]`. Конфликты H×I в loop.py разрешены аддитивно: сохранены и `_instruction_prefix` (I), и phase-хуки (H); дубль `rich_rep` убран. 27 тестов, сьют слитого дерева 2808 passed, четыре guard'а зелёные.
 - 2026-12-11: остаток S133-15 закрыт — `553e9d1`/`4476589`: `Report.jev_off` (факт в журнале сессии), строка-warning «JEV выключен (решение владельца)» в текстовом отчёте запуска и в `warnings` финального item JSON/TUI; тесты: loop-половина (off/on) + CLI-половина (json item + текст). Фокус 22 passed.
 - 2026-12-11: Фаза J сдана и слита — `5420081` (merge `b42b6d0`, ветка дважды перебазирована): code-map (символы/граф/PageRank, размер через artifact offload), действие edit с SEARCH/REPLACE (отступ/CRLF/Did-you-mean, после 3 неудач — fallback на write), фоновые инструменты (read-only, событие background_complete, stop с отбрасыванием позднего результата), skill_view с каталогом навыка и чтением scripts/references/assets, opt-in auto-commit `[git]` (только пути агента, без push). 26 тестов, сьют слитого дерева 2839 passed; secret_scan после merge потребовал машинного пересчёта аттестаций (12e351c).
+- 2026-12-11: Фаза K сдана и слита — `2a9fe23` (merge `71bdf93`, конфликты config.py/loop.py разрешены union'ом; у `ApprovalConfig` восстановлен декоратор `@dataclass(frozen=True), потерянный при слиянии — первый прогон дал каскад TypeError »takes no arguments«, поймано полным сьютом). LLM-профили `[profiles.<name>]` с probe `/models` и `/model`, human-only approvals (неподавляемы JEV/auto/never), auto-approve по классам с жёстким полом SAFETY, ACP stdio-сервер (initialize/session.*/requestPermission), секреты ACP только в памяти, Streamable HTTP MCP за network_gate с allowlist. 34 теста, сьют слитого дерева 2873 passed, guard'ы зелёные.
+- 2026-12-11: Фаза M сдана и слита — `53bc030` (merge `a4ae903`+`5950f0b`; конфликты loop.py — оба набора параметров сохранены — и rename-baseline — пересчитан машинным инвентарём, `f73e732`). Минимальный профиль `harness.minimal` (одно JSON-действие за ход, линейная история, only steps/seconds), `ChildTransport` в ядре и `Deps.children_factory` (loop больше не импортирует server_*; AST-инвариант ядро×продукт), distributed помечен optional, `docs/harness/РАСШИРЕНИЯ.md` со сверкой ACTIONS/хуков/команд/статусов, workspace trust gate (`~/.sqwidix/trusted.toml` 0600, `sqwidix trust`, goal/auto → permission_required). 29 тестов; после merge карта расширений дополнена (`df5e7ed`), полный сьют слитого дерева 2902 passed, guard'ы зелёные.
