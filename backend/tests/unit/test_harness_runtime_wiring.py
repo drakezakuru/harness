@@ -322,7 +322,7 @@ async def test_harness_actuator_run_coder_passes_ultra_and_fail_closed_confirm(t
         run_id=run_id,
         goal="write hello.py",
         role="coder",
-        limits=SimpleNamespace(tokens=None, seconds=None, cycles=None),
+        limits=SimpleNamespace(steps=8, tokens=None, seconds=None, cycles=None),
         bootstrap=SimpleNamespace(capabilities=("task.control", "files.write")),
     )
     run_dir = tmp_path / "runs" / str(task_id) / "attempt-1"
@@ -349,6 +349,7 @@ async def test_harness_actuator_run_coder_passes_ultra_and_fail_closed_confirm(t
         captured.update(kwargs)
         assert kwargs["approval_mode"] == "ultra"
         assert kwargs["allow_write"] is True
+        assert kwargs["max_steps"] == 8
         assert callable(kwargs["confirm"])
         assert kwargs["confirm"]("write", "outside workspace") is False
         return SimpleNamespace(stop_reason="finished", partial=False, summary="ok")

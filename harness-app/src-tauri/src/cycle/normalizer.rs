@@ -62,7 +62,7 @@ pub(super) fn normalize(mut event: Value) -> Result<Value, &'static str> {
         "waiting_children" => "",
         "permission.request" => "permission_id action reason risk files expires_at",
         "permission.resolved" => "permission_id decision by",
-        "question" => "question_id text options default why branch source",
+        "question" => "question_id text options default why branch source header multiple custom background notes questions",
         "question.answered" => "question_id answer by",
         "steer.accepted" => "request_id kind",
         "steer.applied" => "request_id",
