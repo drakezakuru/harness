@@ -1,0 +1,16 @@
+Источник: https://mini-swe-agent.com/latest/ — получено WebFetch 11.12.2026 (выдержки/цитаты,
+не копия страницы).
+
+Цитаты:
+- ">74% on the SWE-bench verified benchmark".
+- "Gemini 3 Pro reaches 74% on SWE-bench verified with mini-swe-agent!"
+- "Just 100 lines of python" (+ "100 total for env, model, script").
+- "Does not have any tools other than bash — it doesn't even use the tool-calling interface of the LMs."
+- "Has a completely linear history — every step of the agent just appends to the messages and that's it."
+- "Executes actions with subprocess.run — every action is completely independent (as opposed to
+  keeping a stateful shell session running)."
+- Окружения: "local environments, docker/podman, singularity/apptainer, bublewrap, contree, and more".
+- Про approvals на главной странице ничего не сказано ни в плюс, ни в минус.
+
+Уточнение по «100 строкам»: в клоне v2 файл agents/default.py — 190 строк (см. wc -l в AUDIT.md);
+формулировка «100 строк» — заявление проекта, машинная цифра на этом SHA другая.

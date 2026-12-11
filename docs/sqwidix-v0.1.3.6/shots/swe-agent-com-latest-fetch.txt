@@ -1,0 +1,17 @@
+Источник: https://swe-agent.com/latest/ — получено WebFetch 11.12.2026 (не копия страницы,
+а выдержки/цитаты из ответа на запрос о ключевых утверждениях). Ничего не добавлялось.
+
+Ключевые утверждения страницы (цитаты):
+- SWE-agent "has been superseded by mini-swe-agent" и "now in maintenance-only mode".
+- "State of the art on SWE-bench among open-source projects" (без цифры на этой странице).
+- "Feb 13: Releasing SWE-agent 1.0: SoTA on SWE-bench light & tons of new features."
+- "Feb 25: SWE-agent 1.0 + Claude 3.7 is SoTA on SWE-bench verified."
+- "July 24: Mini-SWE-Agent achieves 65% on SWE-bench verified in 100 lines of python!"
+  (цифра относится к mini-swe-agent, не к SWE-agent).
+- Фичи: "Free-flowing & generalizable: Leaves maximal agency to the LM",
+  "Configurable & fully documented: Governed by a single yaml file",
+  "Made for research: Simple & hackable by design".
+- Поддержка vision для картинок в issue (обновление 9 июля).
+
+Примечание: конкретные списки окружений на главной странице не перечислены — только ссылки
+на раздел Environments и установку "In browser".
