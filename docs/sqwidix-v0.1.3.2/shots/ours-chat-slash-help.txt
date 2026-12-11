@@ -1,0 +1,18 @@
+sqwidix chat — /help (текст из harness/src/harness/tui/chat_repl.py)
+Доступные слэш-команды:
+  /status                    — текущая сессия, модель, режим, расход USD
+  /mode <ultra|careful|smart|always|never> — переключить режим подтверждения (ultra — рутину сам, careful — всё спрашивать); careful/ultra — intake перед задачей
+  /agents [session_id]       — показать дерево субагентов (root, root.1...)
+  /steer <agent> <текст>     — отправить директиву субагенту
+  /preset <имя>              — запустить серверный пресет (pytest, typecheck, test, build)
+  /sync [staging_id]         — показать preview синхронизации рабочей папки
+  /resume <session_id>       — возобновить прерванную сессию с чекпоинта
+  /clear                     — сбросить активный контекст в REPL
+  /new                       — начать новую сессию
+  /model [имя]               — показать или переключить модель сессии
+  /skills [поиск|list]       — список установленных скиллов или поиск в маркетплейсе
+  /branch [имя|switch <имя>] — ветки чата (создать, переключить, список)
+  /undo [checkpoint_id]      — откатить файлы к последнему чекпоинту
+  /dict [термин=описание]    — словарь терминов проекта
+  /diff [staging_id]         — сводка локального diff скачанного staging
+  /quit, /exit               — выход из чата

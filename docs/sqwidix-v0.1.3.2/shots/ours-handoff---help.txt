@@ -1,0 +1,10 @@
+usage: sqwidix handoff [-h] [--config CONFIG] [--json] [--finalize] session_id
+
+positional arguments:
+  session_id
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --json
+  --finalize       совместимость: прерванные попытки закрываются при чтении
