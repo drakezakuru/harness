@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ogre bridge fixture — patrol ON by default (V131-P2)</title>
+<style>
+  html, body { margin: 0; background: #111827; }
+  #scene { display: block; width: 100%; height: 100%; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<svg id="scene" viewBox="0 0 960 720" width="960" height="720" role="img" aria-label="Ogre patrolling a bridge">
+  <defs>
+    <radialGradient id="sky"><stop offset="0" stop-color="#334155"/><stop offset="1" stop-color="#0b1120"/></radialGradient>
+    <radialGradient id="glow"><stop offset="0" stop-color="#fbbf24" stop-opacity=".9"/><stop offset="1" stop-color="#f59e0b" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="960" height="720" fill="url(#sky)"/>
+  <path d="M0 520 Q240 430 480 520 T960 520 L960 720 L0 720Z" fill="#1f2937"/>
+  <path d="M120 560 Q480 470 840 560" fill="none" stroke="#64748b" stroke-width="42"/>
+  <g id="ogre" transform="translate(480 420)">
+    <ellipse cx="0" cy="94" rx="56" ry="18" fill="#020617" opacity=".45"/>
+    <path d="M-44 46 Q-58 96 -30 108 L30 108 Q58 96 44 46Z" fill="#4d7c0f"/>
+    <circle cx="0" cy="0" r="42" fill="#65a30b"/>
+    <path d="M-34 -20 L-14 -34 L-6 -12Z" fill="#365314"/>
+    <path d="M34 -20 L14 -34 L6 -12Z" fill="#365314"/>
+    <circle cx="-14" cy="-2" r="5" fill="#f8fafc"/><circle cx="14" cy="-2" r="5" fill="#f8fafc"/>
+    <path d="M-16 22 Q0 34 16 22" fill="none" stroke="#1a2e05" stroke-width="5"/>
+    <path d="M44 44 L74 18" stroke="#4d7c0f" stroke-width="14" stroke-linecap="round"/>
+  </g>
+  <g id="flame" transform="translate(554 438)">
+    <circle r="52" fill="url(#glow)"/>
+    <path d="M0 -32 Q18 -8 0 20 Q-18 -8 0 -32Z" fill="#fbbf24"/>
+    <path d="M0 -18 Q8 -2 0 12 Q-8 -2 0 -18Z" fill="#fef3c7"/>
+  </g>
+</svg>
+<div id="controls"><button id="patrol" type="button" aria-pressed="true">Patrol: on</button></div>
+<script>
+(function () {
+  // V131-P2: a correct scene may start with patrol already ON; the checker must
+  // normalize the initial state instead of reading the movement backwards.
+  var active = true;
+  var ogre = document.getElementById("ogre");
+  var flame = document.getElementById("flame");
+  var button = document.getElementById("patrol");
+  function frame(t) {
+    var flicker = 1 + 0.18 * Math.sin(t / 70);
+    flame.setAttribute("transform", "translate(554 " + (438 + Math.sin(t / 80) * 5) + ") scale(" + flicker + ")");
+    var x = active ? 480 + Math.sin(t / 300) * 90 : 480;
+    ogre.setAttribute("transform", "translate(" + x + " 420)");
+    requestAnimationFrame(frame);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

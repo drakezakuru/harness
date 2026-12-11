@@ -36,6 +36,9 @@ FIXTURES = Path(__file__).with_name("fixtures") / "corpus"
 
 SVG_NS = "http://www.w3.org/2000/svg"
 _SCENARIO_ALIASES = {"CAN-01": "CAN-01", "CAN-02": "CAN-02", "CAN-03": "CAN-03"}
+# V131-P2: after patrol is toggled off, an ogre may ease back to its post before
+# resting; the "stopped" verdict samples the resting state, not the walk back.
+PATROL_SETTLE_MS = 1500
 
 
 def sha256_file(path: Path) -> str:
@@ -211,6 +214,30 @@ def _toggle(page: Any, label: str) -> Any | None:
     return None
 
 
+def _toggle_state(control: Any) -> bool | None:
+    """V131-P2: the semantic state of a patrol control — aria-pressed or checkbox checked."""
+    pressed = control.get_attribute("aria-pressed")
+    if pressed is not None:
+        return pressed.strip().lower() == "true"
+    try:
+        return bool(control.evaluate("(el) => el.checked"))
+    except Exception:  # noqa: BLE001, S110 - not every control is an input
+        return None
+
+
+# V131-P2: an id/class containing "ogre" may belong to a gradient or filter inside <defs>
+# that sits before the real ogre group in document order; only visual scene nodes count.
+_OGRE_PICK_JS = r"""() => {
+  const visual = new Set(['g', 'svg', 'path', 'circle', 'rect', 'ellipse', 'polygon',
+                          'polyline', 'line', 'text', 'tspan', 'image', 'use']);
+  const nodes = document.querySelectorAll('#ogre, #o, [data-ogre], [id*="ogre" i], [class*="ogre" i]');
+  for (const el of nodes) {
+    if (visual.has(el.tagName.toLowerCase())) return el;
+  }
+  return null;
+}"""
+
+
 def _sample(page: Any, fn: Callable[[], Any], count: int, step_ms: int) -> list[Any]:
     values: list[Any] = []
     for index in range(count):
@@ -282,14 +309,24 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
             if button is None:
                 return _result(False, "patrol_control_missing", **details)
             button.wait_for(state="visible", timeout=2_500)
+            # V131-P2: a scene may legitimately start with patrol ON — normalize to OFF
+            # before the idle baseline, or the movement is read backwards.
+            if _toggle_state(button) is True:
+                button.click()
+                page.wait_for_timeout(300)
             visual = page.locator("canvas, svg").first
             if not visual.count():
                 return _result(False, "no_visual", **details)
             visual.wait_for(state="visible", timeout=2_500)
 
-            ogre = page.locator("#ogre, #o, [data-ogre], [id*=ogre i], [class*=ogre i]").first
+            # V131-P2: the ogre DOM node exists only in SVG scenes; a canvas scene
+            # draws it into the canvas and needs the frame-diff metric instead.
+            ogre = page.evaluate_handle(_OGRE_PICK_JS).as_element()
             is_canvas = visual.evaluate("(el) => el.tagName") == "CANVAS"
-            if ogre.count() and not is_canvas:
+            if not is_canvas:
+                if ogre is None:
+                    _save_shot(page, target, shots, "no-ogre")
+                    return _result(False, "ogre_element_not_found", **details, issues=issues)
                 idle = _sample(page, lambda: ogre.evaluate(_OGRE_POSITION_JS), 4, 250)
                 idle_range = _position_range(idle)
                 details.update(mode="svg-element", idle_range=round(idle_range, 2))
@@ -320,7 +357,9 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                     return _result(False, "patrol_static", **details, issues=issues)
 
                 button.click()
-                page.wait_for_timeout(300)
+                # V131-P2: "stopped" means at rest — a walk-back-to-post ease is a legitimate
+                # stop, so the resting state is sampled after the settling window.
+                page.wait_for_timeout(PATROL_SETTLE_MS)
                 stopped = _sample(page, lambda: ogre.evaluate(_OGRE_POSITION_JS), 5, 400)
                 stopped_range = _position_range(stopped)
                 details.update(stopped_range=round(stopped_range, 2))
@@ -347,16 +386,15 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                     return _result(False, "patrol_static", **details, issues=issues)
 
                 button.click()
-                page.wait_for_timeout(300)
+                # V131-P2: same settling window for canvas scenes (the ogre may walk
+                # back to its post before coming to rest).
+                page.wait_for_timeout(PATROL_SETTLE_MS)
                 stopped_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, 250)
                 stopped_diff, stopped_cells = _pair_metrics(stopped_frames)
                 details.update(stopped_diff=round(stopped_diff, 2),
                                stopped_cells=round(stopped_cells, 2))
                 if stopped_cells > 1.8 * idle_cells + 2:
                     return _result(False, "patrol_not_stopped", **details, issues=issues)
-            else:
-                _save_shot(page, target, shots, "no-ogre")
-                return _result(False, "ogre_element_not_found", **details, issues=issues)
 
             if issues:
                 return _result(False, "page_errors", **details, issues=issues)
@@ -841,6 +879,9 @@ def _selftest(browser: bool) -> int:
             ("ogre-no-patrol.html", "CAN-02", False),
             ("ogre-canvas-valid.html", "CAN-02", True),
             ("ogre-canvas-no-patrol.html", "CAN-02", False),
+            ("ogre-patrol-on.html", "CAN-02", True),
+            ("ogre-gradient-id.html", "CAN-02", True),
+            ("ogre-ease-home.html", "CAN-02", True),
             ("clock-valid.html", "CAN-03", True),
             ("clock-static.html", "CAN-03", False),
             ("clock-no-numerals.html", "CAN-03", False),
