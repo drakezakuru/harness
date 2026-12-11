@@ -33,7 +33,7 @@
       Сделать порог ошибок протокола настраиваемым (limits.protocol_errors, дефолт 5, диапазон 3-10), чтобы сравнивать 3 (как у них) и 5 без правки кода
 - [x] **S133-15** · Безопасность · риск medium · n/a (наш код) · `Sqwidix 2f3ccc2: jev.py, контракт §4; сравнение с opencode/flecten`
       JEV оставить, но в local-first профиле разрешить явное [jev] mode = off с предупреждением в doctor и отчёте: у конкурентов безопасность детерминирована (правила плюс человек), JEV — наш дополнительный слой. В server/careful — по-прежнему обязателен.
-- [ ] остаток S133-15: строка-warning «JEV выключен (решение владельца)» в отчёте/final item, не только в doctor
+- [x] остаток S133-15: строка-warning «JEV выключен (решение владельца)» в отчёте/final item, не только в doctor
 
 ## Фаза B — K2/errors в цикле: повтор, повторы действий, обрывы, no-progress, reminder
 
@@ -266,3 +266,4 @@
 
 - 2026-12-11: Фаза I сдана и слита — `0ab3f86` (merge `9451e03`, ветка перебазирована на `bd9965a`): фоновый spawn с событием `background-result` и продолжением по child_id, JSON-схемы результата роли с fail-closed валидацией (`invalid_role_result`), возобновляемые рецепты субагентов по task_id, `disallowed_tools`/`inject_agents_md` в ролях, спавн-гарды 6/20. Внутри — реальный фикс `_run_child`: прежние поля `BaseDescriptor` не существуют, TypeError глотался и изоляция worktree всегда падала молча; теперь `BaseDescriptor(base_sha=head_sha, files=())`, корень `<session>/../worktrees/<session_id>`, сбой виден шагом `child_worktree_failed`. 15 тестов, сьют ветки 2781 passed, guards зелёные.
 - 2026-12-11: Фаза H сдана и слита — `cbde58f` (merge `e3bb17d`, ветка дважды перебазирована поверх слитых C и L): plan/build как свойство сессии (`--mode`, `/plan` `/build`, hard action gate: в plan запрещены write/edit/browser/mcp, разрешена только запись `<session>/plan/plan-N.md`), `plan_write` → `waiting_plan` с переиспользованием cycle-протокола `plan.ready/approve`, goal-режим с независимым verifier'ом по свежим tool-цитатам (contains/regex/absent/exit), паузы с причиной interrupted/verifier_failed/no_progress/limit, `/goal-draft` поверх ideas.py, маршруты `[model.architect]`/`[model.editor]`. Конфликты H×I в loop.py разрешены аддитивно: сохранены и `_instruction_prefix` (I), и phase-хуки (H); дубль `rich_rep` убран. 27 тестов, сьют слитого дерева 2808 passed, четыре guard'а зелёные.
+- 2026-12-11: остаток S133-15 закрыт — `553e9d1`/`4476589`: `Report.jev_off` (факт в журнале сессии), строка-warning «JEV выключен (решение владельца)» в текстовом отчёте запуска и в `warnings` финального item JSON/TUI; тесты: loop-половина (off/on) + CLI-половина (json item + текст). Фокус 22 passed.
