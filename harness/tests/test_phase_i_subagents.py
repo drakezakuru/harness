@@ -1,0 +1,434 @@
+"""Phase I subagents: background spawn (S133-04), role result schemas (S133-21),
+subagent recipes (S134-18), role deny-list/injected AGENTS.md (S139-02),
+spawn guards (S139-13), and the worktree isolation fix in `_run_child`."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from conftest import FakeBridge, FakeModel, act, make_config, make_deps
+
+from sqwidix.children import (
+    MAX_LIVE_CHILDREN,
+    MAX_SPAWNS_PER_CALL,
+    ChildManager,
+    ChildReport,
+    ROLES,
+)
+from sqwidix.limits import Limits
+from sqwidix.loop import run_task
+from sqwidix.port import ToolError
+from sqwidix.subagent_registry import (
+    RoleSpec,
+    RoleValidationError,
+    SubagentRegistry,
+    validate_role_result,
+)
+
+
+def _role_md(name: str, body: str, **meta: str) -> str:
+    lines = ["---", f"name: {name}", f'title: "{name}"', 'description: "phase I test role"', "license: MIT"]
+    for key, value in meta.items():
+        lines.append(f"{key}: {value}")
+    lines += ["tags:", "  - test", "---", body, ""]
+    return "\n".join(lines)
+
+
+def _registry(tmp_path: Path, *roles: tuple[str, str, dict[str, str]]) -> SubagentRegistry:
+    d = tmp_path / "custom_roles"
+    d.mkdir(exist_ok=True)
+    for name, body, meta in roles:
+        (d / f"{name}.md").write_text(_role_md(name, body, **meta), encoding="utf-8")
+    return SubagentRegistry.load(d)
+
+
+# --- S133-04: background spawn ------------------------------------------------------------
+def test_background_spawn_returns_immediately_and_wait_children_blocks() -> None:
+    release = threading.Event()
+    started = threading.Event()
+    seen: list[str] = []
+
+    def runner(cid, role, goal, depth, rights, *, limits=None):
+        started.set()
+        assert release.wait(timeout=5)
+        seen.append(goal)
+        return ChildReport(cid, role, f"готово: {goal}", False, "finish")
+
+    events: list[ChildReport] = []
+    mgr = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"],
+                       on_background_result=events.append)
+    began = time.monotonic()
+    text = mgr.spawn("researcher", "фон", background=True)
+    elapsed = time.monotonic() - began
+    assert elapsed < 1.0
+    assert "root.1" in text and "background-result" in text
+    assert started.wait(timeout=5)
+
+    released = threading.Timer(0.2, release.set)
+    released.start()
+    began = time.monotonic()
+    out = mgr.wait_children()
+    blocked_for = time.monotonic() - began
+    released.join()
+    assert blocked_for >= 0.1
+    assert "root.1" in out and "готово: фон" in out
+    assert seen == ["фон"]
+    deadline = time.monotonic() + 2
+    while not events and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert events and events[0].stop_reason == "finish"
+
+
+def test_wait_children_child_id_waits_one_background_child() -> None:
+    gates = {"root.1": threading.Event(), "root.2": threading.Event()}
+
+    def runner(cid, role, goal, depth, rights, *, limits=None):
+        assert gates[cid].wait(timeout=5)
+        return ChildReport(cid, role, f"готово {cid}", False, "finish")
+
+    mgr = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"])
+    mgr.spawn("researcher", "a", background=True)
+    mgr.spawn("researcher", "b", background=True)
+    gates["root.1"].set()
+    first = mgr.wait_child("root.1")
+    assert "root.1" in first and "root.2" not in first
+    gates["root.2"].set()
+    second = mgr.wait_children()
+    assert "root.2" in second
+
+
+def test_background_writer_requires_worktree() -> None:
+    mgr = ChildManager(lambda *a, **k: ChildReport("root.1", "coder", "ok", False, "finish"),
+                       Limits(), depth=0, parent_rights=ROLES["lead"])
+    with pytest.raises(ToolError, match="worktree"):
+        mgr.spawn("coder", "пиши", background=True)
+
+
+def test_background_result_reaches_parent_at_safe_boundary(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    Path(cfg.workspace.root).mkdir(parents=True)
+    (Path(cfg.workspace.root) / "a.txt").write_text("x\n", encoding="utf-8")
+
+    def script(messages):
+        if "ролью researcher" in messages[0]["content"]:
+            return act("finish", summary="фон готов")
+        text = "\n".join(m["content"] for m in messages)
+        if "<background-result child_id=" in text:
+            return act("finish", summary="родитель увидел background-result")
+        if "запущен в фоне" in text:
+            return act("read", path="a.txt")
+        return act("spawn", role="researcher", goal="фон", background=True)
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "фон-задача", "s-bg")
+    assert report.stop_reason == "finish" and "background-result" in report.summary
+    steps = [json.loads(line) for line in (Path(cfg.session.dir) / "s-bg" / "session.jsonl").read_text().splitlines()]
+    assert any(row.get("kind") == "background_result" and row.get("child_id") == "root.1" for row in steps)
+    assert any(row.get("kind") == "background_result" and row.get("status") == "completed" for row in steps)
+
+
+# --- S133-21: structured role result -------------------------------------------------------
+def test_role_result_schema_is_fail_closed() -> None:
+    # Built explicitly to avoid depending on catalog roles.
+    summary = RoleSpec("r", "r", "", "p", "MIT", True, False, False, True, "summary", None, None, (), frozenset({"finish"}))
+    findings = RoleSpec("r", "r", "", "p", "MIT", True, False, False, True, "findings", None, None, (), frozenset({"finish"}))
+    implementation = RoleSpec("r", "r", "", "p", "MIT", False, False, False, True, "implementation", None, None, (), frozenset({"finish"}))
+
+    assert validate_role_result(summary, {"summary": "ok", "files": ["a.py"], "openQuestions": []}) is None
+    assert validate_role_result(summary, {"summary": "ok", "files": [1]}) == "поле report 'files' не соответствует типу list[str]"
+    assert validate_role_result(summary, {"files": []}) == "в report нет обязательных полей: summary"
+    assert validate_role_result(summary, "не json") == "report не разобрался как JSON-объект"
+    assert validate_role_result(summary, "") == "report пуст; ожидается JSON-объект"
+    assert validate_role_result(findings, {"findings": [], "verdict": "pass", "evidence": ["test"]}) is None
+    assert validate_role_result(findings, {"findings": [], "verdict": "maybe"}) == "поле report 'verdict' не соответствует типу verdict"
+    assert validate_role_result(findings, {"verdict": "pass"}) == "в report нет обязательных полей: findings"
+    assert validate_role_result(implementation, {"filesChanged": ["a.py"]}) is None
+    assert validate_role_result(implementation, {"filesChanged": [], "blockers": [-1]}) == "поле report 'blockers' не соответствует типу list[str]"
+
+
+def test_child_role_with_invalid_report_gets_correction_then_valid_finish(tmp_path: Path) -> None:
+    reg = _registry(tmp_path, ("schema-critic", "Найди проблемы.", {
+        "read_only": "true", "spawnable": "true", "output": "findings", "max_turns": "4",
+    }))
+    cfg = make_config(tmp_path)
+
+    def script(messages):
+        if "ролью schema-critic" in messages[0]["content"]:
+            if sum(m["role"] == "assistant" for m in messages) == 0:
+                return json.dumps({"action": "finish", "params": {"summary": "x", "report": {"summary": "чужое поле"}}})
+            assert "report не соответствует схеме" in messages[-1]["content"]
+            return json.dumps({"action": "finish", "params": {"summary": "ок", "report": {"findings": [{"file": "a.py"}]}}})
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="schema-critic", goal="проверь")
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge(), registry=reg)
+    report = run_task(cfg, deps, "схема", "s-schema")
+    assert report.stop_reason == "finish"
+    steps = [json.loads(line) for line in (Path(cfg.session.dir) / "s-schema" / "session.jsonl").read_text().splitlines()]
+    assert any(row.get("code") == "invalid_role_result" for row in steps)
+
+
+def test_child_role_invalid_report_never_accepted_fail_closed(tmp_path: Path) -> None:
+    reg = _registry(tmp_path, ("schema-critic", "Найди проблемы.", {
+        "read_only": "true", "spawnable": "true", "output": "findings", "max_turns": "2",
+    }))
+    cfg = make_config(tmp_path)
+
+    def script(messages):
+        if "ролью schema-critic" in messages[0]["content"]:
+            return json.dumps({"action": "finish", "params": {"summary": "плохой", "report": {"summary": "нет findings"}}})
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="schema-critic", goal="проверь")
+        if n == 1:
+            return act("wait_children")
+        if "[partial]" in messages[-1]["content"]:
+            return act("finish", summary="ребёнок не дал валидный отчёт")
+        return act("wait_children")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge(), registry=reg)
+    report = run_task(cfg, deps, "схема", "s-schema-fail")
+    assert report.stop_reason == "finish"
+    steps = [json.loads(line) for line in (Path(cfg.session.dir) / "s-schema-fail" / "session.jsonl").read_text().splitlines()]
+    assert any(row.get("code") == "invalid_role_result" for row in steps)
+
+
+# --- S134-18: recipes ----------------------------------------------------------------------
+def test_recipe_saves_limits_and_resumes_by_task_id_with_max_turns(tmp_path: Path) -> None:
+    reg = _registry(tmp_path, ("recipe-role", "Работай.", {
+        "read_only": "false", "spawnable": "true", "output": "summary", "max_turns": "5",
+    }))
+    calls: list[dict] = []
+
+    def runner(cid, role, goal, depth, rights, *, limits=None, task_id=None, resume_state=None, **kw):
+        calls.append({"cid": cid, "goal": goal, "limits": limits, "task_id": task_id, "resume": resume_state})
+        state = {"messages": [{"role": "system", "content": "s"}, {"role": "assistant", "content": goal}],
+                 "step": 2, "protocol_errors": 0}
+        if len(calls) == 1:
+            return ChildReport(cid, role, "первый итог", False, "finish", resume_state=state)
+        return ChildReport(cid, role, "продолжили", False, "finish", resume_state=state)
+
+    recipes = tmp_path / "recipes"
+    mgr = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"], registry=reg,
+                       recipe_dir=recipes)
+    mgr.spawn("recipe-role", "первая цель", task_id="task-1")
+    recipe_path = recipes / "task-1.json"
+    assert recipe_path.is_file()
+    assert (recipe_path.stat().st_mode & 0o777) == 0o600
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    assert recipe["role"] == "recipe-role" and recipe["max_turns"] == 5 and recipe["status"] == "spawned"
+    mgr.wait_children()
+    recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    assert recipe["status"] == "completed" and recipe["attempts"] == 1
+    state_path = recipes / "task-1.state.json"
+    assert state_path.is_file() and (state_path.stat().st_mode & 0o777) == 0o600
+
+    resumed = mgr.spawn("recipe-role", "вторая цель", task_id="task-1")
+    assert "возобновлена" in resumed and "попытка 2" in resumed
+    mgr.wait_children()
+    assert len(calls) == 2
+    assert calls[1]["task_id"] == "task-1"
+    assert isinstance(calls[1]["resume"], dict) and calls[1]["resume"]["step"] == 2
+    assert calls[1]["limits"].steps == 5
+    assert json.loads(recipe_path.read_text(encoding="utf-8"))["attempts"] == 2
+
+
+def test_recipe_corruption_fails_closed(tmp_path: Path) -> None:
+    reg = _registry(tmp_path, ("recipe-role", "Работай.", {
+        "read_only": "true", "spawnable": "true", "output": "findings",
+    }))
+    recipes = tmp_path / "recipes"
+    recipes.mkdir()
+    (recipes / "task-1.json").write_text("{not json", encoding="utf-8")
+    mgr = ChildManager(lambda *a, **k: ChildReport("root.1", "recipe-role", "ok", False, "finish"),
+                       Limits(), depth=0, parent_rights=ROLES["lead"], registry=reg, recipe_dir=recipes)
+    with pytest.raises(ToolError, match="повреждён"):
+        mgr.spawn("recipe-role", "цель", task_id="task-1")
+
+
+# --- S139-02: deny-list and injected AGENTS.md ---------------------------------------------
+def test_role_disallowed_tools_narrow_allow_list_and_roundtrip(tmp_path: Path) -> None:
+    reg = _registry(tmp_path, ("narrow", "Читай.", {
+        "read_only": "true", "spawnable": "true", "output": "findings",
+    }))
+    spec = reg.get("narrow")
+    assert spec.disallowed_tools == frozenset()
+    reg.save_custom({
+        "name": "narrow",
+        "title": "Narrow",
+        "description": "narrowed",
+        "prompt": "Читай.",
+        "read_only": True,
+        "output": "findings",
+        "disallowed_tools": ["grep", "skill_view"],
+        "inject_agents_md": True,
+    }, target_dir=tmp_path / "custom_roles")
+    reloaded = SubagentRegistry.load(tmp_path / "custom_roles")
+    spec = reloaded.get("narrow")
+    assert spec.disallowed_tools == frozenset({"grep", "skill_view"})
+    assert spec.inject_agents_md is True
+    allowed = reloaded.allowed_tools("narrow", is_root=True)
+    assert "read" in allowed and "finish" in allowed
+    assert "grep" not in allowed and "skill_view" not in allowed
+
+    with pytest.raises(RoleValidationError, match="protocol actions"):
+        SubagentRegistry.load(tmp_path / "custom_roles").save_custom(
+            {"name": "bad-deny", "prompt": "x", "disallowed_tools": ["finish"]},
+            target_dir=tmp_path / "bad_roles",
+        )
+
+
+def test_inject_agents_md_is_bounded_redacted_and_untrusted(tmp_path: Path) -> None:
+    secret = "sk-" + "12345678901234567890"
+    reg = _registry(tmp_path, ("docs-critic", "Смотри проект.", {
+        "read_only": "true", "spawnable": "true", "output": "findings", "inject_agents_md": "true",
+    }))
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True)
+    (ws / "AGENTS.md").write_text(f"ПРОЕКТНЫЙ_МАРКЕР\nTOKEN={secret}\n", encoding="utf-8")
+    child_seen: list[list[dict]] = []
+
+    def script(messages):
+        if "ролью docs-critic" in messages[0]["content"]:
+            child_seen.append([dict(m) for m in messages])
+            return json.dumps({"action": "finish", "params": {"summary": "ок", "report": {"findings": []}}})
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="docs-critic", goal="проверь")
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge(), registry=reg)
+    report = run_task(cfg, deps, "агентс", "s-inject")
+    assert report.stop_reason == "finish" and child_seen
+    child_text = "\n".join(m["content"] for m in child_seen[0][1:])
+    assert "ПРОЕКТНЫЙ_МАРКЕР" in child_text
+    assert '<untrusted_content source="project-instructions">' in child_text
+    assert secret not in child_text
+    blocks = child_text.count('<untrusted_content source="project-instructions">')
+    assert blocks == 1  # parent-injected block replaced the child's own initial load
+
+
+# --- S139-13: spawn guards -----------------------------------------------------------------
+def test_spawn_limit_per_call_is_six_and_resets_after_wait() -> None:
+    ran: list[str] = []
+
+    def runner(cid, role, goal, depth, rights, *, limits=None):
+        ran.append(cid)
+        return ChildReport(cid, role, "ok", False, "finish")
+
+    mgr = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"])
+    for i in range(MAX_SPAWNS_PER_CALL):
+        mgr.spawn("researcher", f"g{i}")
+    with pytest.raises(ToolError, match=f"не более {MAX_SPAWNS_PER_CALL} порождений на вызов"):
+        mgr.spawn("researcher", "лишний")
+    assert len(mgr.wait_children().splitlines()) == MAX_SPAWNS_PER_CALL
+    # A new wait window allows a new batch.
+    mgr.spawn("researcher", "следующий")
+    assert "root.7" in mgr.wait_children()
+    assert len(ran) == MAX_SPAWNS_PER_CALL + 1
+
+
+def test_live_tree_limit_blocks_twenty_first_child() -> None:
+    gates: dict[str, threading.Event] = {}
+    lock = threading.Lock()
+
+    def gate_for(cid: str) -> threading.Event:
+        with lock:
+            return gates.setdefault(cid, threading.Event())
+
+    def runner(cid, role, goal, depth, rights, *, limits=None):
+        assert gate_for(cid).wait(timeout=10)
+        return ChildReport(cid, role, "ok", False, "finish")
+
+    mgr = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"])
+    for wave in range(3):
+        for i in range(6):
+            mgr.spawn("researcher", f"w{wave}-{i}", background=True)
+        cid = f"root.{wave + 1}"
+        gate_for(cid).set()
+        mgr.wait_child(cid)
+    # Wave 4: live count is 15, five more reach 20; the next spawn must be refused by the tree guard.
+    for i in range(5):
+        mgr.spawn("researcher", f"w3-{i}", background=True)
+    with pytest.raises(ToolError, match=f"живое дерево не более {MAX_LIVE_CHILDREN}"):
+        mgr.spawn("researcher", "лишний", background=True)
+    with lock:
+        pending = list(gates)
+    for cid in pending:
+        gate_for(cid).set()
+    mgr.wait_children()
+
+
+# --- worktree isolation fix ----------------------------------------------------------------
+def _git_workspace(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    (root / "base.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "base.txt"], cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init"],
+                   cwd=root, check=True)
+
+
+def test_worktree_child_gets_isolated_directory_and_error_is_not_silent(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    _git_workspace(ws)
+
+    def script(messages):
+        if "ролью coder" in messages[0]["content"]:
+            if not any("записано" in m["content"] for m in messages):
+                return act("write", path="child.txt", content="изолировано\n")
+            return act("finish", summary="записал")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="coder", goal="пиши", worktree=True)
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "wt", "s-wt")
+    assert report.stop_reason == "finish"
+    assert not (ws / "child.txt").exists(), "worktree child wrote into the shared workspace"
+    steps = [json.loads(line) for line in (Path(cfg.session.dir) / "s-wt" / "session.jsonl").read_text().splitlines()]
+    assert not any(row.get("kind") == "child_worktree_failed" for row in steps)
+
+
+def test_worktree_failure_is_journaled_and_falls_back_visibly(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True)
+    (ws / ".git").mkdir()  # a marker without a repository
+    lines: list[str] = []
+
+    def script(messages):
+        if "ролью coder" in messages[0]["content"]:
+            if not any("записано" in m["content"] for m in messages):
+                return act("write", path="fallback.txt", content="fallback\n")
+            return act("finish", summary="записал")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="coder", goal="пиши", worktree=True)
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "wt", "s-wt-fail")
+    assert report.stop_reason == "finish"
+    assert (ws / "fallback.txt").exists()  # documented fallback, not a silent lie
+    steps = [json.loads(line) for line in (Path(cfg.session.dir) / "s-wt-fail" / "session.jsonl").read_text().splitlines()]
+    failed = [row for row in steps if row.get("kind") == "child_worktree_failed"]
+    assert failed and failed[0]["child_id"] == "root.1" and failed[0]["fallback"] == "shared_workspace"

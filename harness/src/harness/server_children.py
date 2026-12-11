@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReporter, action_for
+from .children import MAX_LIVE_CHILDREN, MAX_SPAWNS_PER_CALL
 from harness.limits import Budget, Limits
 from harness.port import ToolError
 from harness.subagent_registry import SubagentRegistry, default_registry
@@ -124,6 +125,7 @@ class ServerChildren:
         self._breakage = breakage
         self._registry = registry or default_registry()
         self._counter = 0
+        self._spawns_since_wait = 0
         self._queue: list[str] = []                    # метки детей, чей итог ещё не потреблён
         self._observed: dict[str, dict[str, str]] = {}  # метка -> {child_id, role, goal}
         self._consumed: set[str] = set()
@@ -134,8 +136,11 @@ class ServerChildren:
         self._lock = threading.Lock()
 
     # --- порождение ---
-    def spawn(self, role: str, goal: str, *, model: str | None = None, worktree: bool = False) -> str:
-        if any(value is not None for value in (self._limits.tokens, self._limits.seconds, self._limits.cycles)):
+    def spawn(self, role: str, goal: str, *, model: str | None = None, worktree: bool = False,
+              background: bool = False, task_id: str | None = None) -> str:
+        if task_id is not None:
+            raise ToolError("task_id: возобновление recipe доступно только для локальных детей")
+        if self._limits.tokens is not None or self._limits.seconds is not None or self._limits.cycles is not None:
             raise ToolError("physical_tree_budget_unavailable")
         if not self._registry.has(role) or not self._registry.get(role).spawnable:
             avail = ", ".join(s.name for s in self._registry.list_spawnable())
@@ -143,6 +148,13 @@ class ServerChildren:
         if self._depth + 1 > self._limits.max_depth:
             raise ToolError(f"лимит порождения: глубина вложенности {self._limits.max_depth} достигнута")
         with self._lock:
+            # S139-13: the same explicit guards as local children.
+            if self._spawns_since_wait >= MAX_SPAWNS_PER_CALL:
+                raise ToolError(
+                    f"лимит порождения: не более {MAX_SPAWNS_PER_CALL} порождений на вызов; сначала wait_children"
+                )
+            if len(self._queue) >= MAX_LIVE_CHILDREN:
+                raise ToolError(f"лимит порождения: живое дерево не более {MAX_LIVE_CHILDREN} детей")
             if self._limits.max_children is not None and len(self._queue) >= self._limits.max_children:
                 raise ToolError(f"лимит порождения: одновременно не более {self._limits.max_children} детей; сначала wait_children")
             label = f"{self._owner}.{self._counter + 1}"
@@ -153,6 +165,7 @@ class ServerChildren:
             except Exception as exc:  # noqa: BLE001 — сервер не создал ребёнка: счётчик не двигаем, повтор даст тот же ключ
                 raise ToolError(f"сервер не создал ребёнка: {type(exc).__name__}") from None
             self._counter += 1
+            self._spawns_since_wait += 1
             self._observed[label] = {"child_id": receipt.child_id, "role": receipt.role, "goal": receipt.goal}
             if receipt.capability_handle is not None:
                 self._handles[receipt.child_id] = receipt.capability_handle
@@ -160,6 +173,8 @@ class ServerChildren:
         text = f"ребёнок {label} ({receipt.role}) создан на сервере, id {receipt.child_id}; результат — после wait_children"
         if receipt.existing and receipt.goal != goal:
             text += "; задача с этим ключом уже была создана раньше — прежняя цель остаётся в силе"
+        if background:
+            text += "; серверный ребёнок уже асинхронен — событие background-result не требуется"
         return text
 
     def child_status(self, child_id: str) -> dict[str, Any]:
@@ -194,6 +209,8 @@ class ServerChildren:
             return False
 
     def wait_child(self, child_id: str) -> str:
+        with self._lock:
+            self._spawns_since_wait = 0
         return self._wait([child_id])
 
     # --- ожидание ---
@@ -206,6 +223,7 @@ class ServerChildren:
 
     def wait_children(self) -> str:
         with self._lock:
+            self._spawns_since_wait = 0
             ids = self._unconsumed_ids()
         if not ids:
             return "детей нет"

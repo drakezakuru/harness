@@ -596,13 +596,18 @@ class LocalPort(ToolPort):
 
     # --- порождение ---
     def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
-              model: str | None = None, worktree: bool = False) -> str:
+              model: str | None = None, worktree: bool = False,
+              background: bool = False, task_id: str | None = None) -> str:
         if self._children is None:
             raise ToolError("порождение недоступно")
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise ToolError("model должен быть непустой строкой")
         if not isinstance(worktree, bool):
             raise ToolError("worktree должен быть булевым значением")
+        if not isinstance(background, bool):
+            raise ToolError("background должен быть булевым значением")
+        if task_id is not None and (not isinstance(task_id, str) or not task_id.strip()):
+            raise ToolError("task_id должен быть непустой строкой")
         parsed = None
         if limits is not None:
             try:
@@ -616,11 +621,19 @@ class LocalPort(ToolPort):
             kwargs["model"] = model.strip()
         if worktree:
             kwargs["worktree"] = True
+        if background:
+            kwargs["background"] = True
+        if task_id is not None:
+            kwargs["task_id"] = task_id.strip()
         return self._children.spawn(role, goal, **kwargs)
 
-    def wait_children(self) -> str:
+    def wait_children(self, child_id: str | None = None) -> str:
         if self._children is None:
             raise ToolError("порождение недоступно")
+        if child_id is not None:
+            if not isinstance(child_id, str) or not child_id.strip():
+                raise ToolError("child_id должен быть непустой строкой")
+            return self._children.wait_child(child_id.strip())
         return self._children.wait_children()
 
 

@@ -174,9 +174,9 @@ def _registry(workspace: Path) -> SubagentRegistry:
 
 
 def _subagents(workspace: Path) -> list[dict[str, Any]]:
-    # The registry does not activate an inject_agents_md role flag. Do not claim one in the UI.
+    # S139-02: the role markdown now activates inject_agents_md; the UI reports the real flag.
     return [{"name": spec.name, "description": redact(spec.description), "model": redact(spec.model or ""),
-             "readOnly": spec.read_only, "injectAgentsMd": False, "prompt": redact(spec.prompt)}
+             "readOnly": spec.read_only, "injectAgentsMd": spec.inject_agents_md, "prompt": redact(spec.prompt)}
             for spec in _registry(workspace).list_all()]
 
 

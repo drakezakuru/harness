@@ -69,14 +69,16 @@ class ServerToolPort(ToolPort):
         return self._call(unavailable)
 
     def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
-              model: str | None = None, worktree: bool = False) -> str:
+              model: str | None = None, worktree: bool = False,
+              background: bool = False, task_id: str | None = None) -> str:
         if limits is not None:
             raise ToolError("physical_tree_budget_unavailable")
         if self._children is None:
             return self._call(unavailable)
-        return self._children.spawn(role, goal, model=model, worktree=worktree)
+        return self._children.spawn(role, goal, model=model, worktree=worktree,
+                                    background=background, task_id=task_id)
 
-    def wait_children(self) -> str:
+    def wait_children(self, child_id: str | None = None) -> str:
         if self._children is None:
             return self._call(unavailable)
-        return self._children.wait_children()
+        return self._children.wait_child(child_id) if child_id is not None else self._children.wait_children()

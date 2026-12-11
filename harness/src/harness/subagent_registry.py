@@ -18,7 +18,44 @@ from harness.safety import READ_ONLY_TOOLS, redact
 
 ALWAYS = frozenset({"jev_ask", "finish"})
 VALID_ROLE_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
-VALID_OUTPUTS = frozenset({"summary", "findings"})
+VALID_OUTPUTS = frozenset({"summary", "findings", "implementation"})
+VALID_VERDICTS = frozenset({"pass", "fail", "needs-info"})
+
+# S133-21: one JSON schema per role output kind. Unknown keys are rejected (fail-closed),
+# types are checked at finish, and no byte/token limits are involved (A20).
+RESULT_SCHEMAS: dict[str, dict[str, Any]] = {
+    "summary": {
+        "required": frozenset({"summary"}),
+        "fields": {
+            "summary": "str",
+            "files": "list[str]",
+            "findings": "list[str|dict]",
+            "openQuestions": "list[str]",
+        },
+    },
+    "findings": {
+        "required": frozenset({"findings"}),
+        "fields": {
+            "verdict": "verdict",
+            "findings": "list[str|dict]",
+            "evidence": "list[str]",
+        },
+    },
+    "implementation": {
+        "required": frozenset({"filesChanged"}),
+        "fields": {
+            "filesChanged": "list[str]",
+            "testsRun": "list[str]",
+            "blockers": "list[str]",
+        },
+    },
+}
+
+_SCHEMA_HINTS = {
+    "summary": "summary (строка, обязательна), files (список строк), findings (список), openQuestions (список строк)",
+    "findings": "findings (список, обязателен), verdict (pass|fail|needs-info), evidence (список строк)",
+    "implementation": "filesChanged (список строк, обязателен), testsRun (список строк), blockers (список строк)",
+}
 _SERVER_ROLES = ("coder", "researcher", "reviewer", "implementer", "qa-engineer", "security-auditor", "finder")
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
@@ -70,6 +107,9 @@ class RoleSpec:
     model: str | None
     tags: tuple[str, ...]
     tools: frozenset[str]
+    # S139-02: a deny-list narrows the computed allow-list; it can never widen it.
+    disallowed_tools: frozenset[str] = frozenset()
+    inject_agents_md: bool = False
     source_path: str = "builtin"
     builtin: bool = False
 
@@ -86,6 +126,61 @@ def resolve_model(
         if isinstance(candidate, str) and candidate.strip():
             return candidate.strip()
     return None
+
+
+def _schema_fits(value: Any, kind: str) -> bool:
+    if kind == "str":
+        return isinstance(value, str) and bool(value.strip())
+    if kind == "verdict":
+        return isinstance(value, str) and value in VALID_VERDICTS
+    if kind == "list[str]":
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    if kind == "list[str|dict]":
+        return isinstance(value, list) and all(isinstance(item, (str, dict)) for item in value)
+    return False
+
+
+def validate_role_result(spec: RoleSpec, report: Any) -> str | None:
+    """S133-21: fail-closed check of a role's `finish.report` against its output schema.
+
+    Returns ``None`` when the report is valid, otherwise a short reason naming only
+    keys and types (never report content, which may contain secrets).
+    """
+    schema = RESULT_SCHEMAS.get(spec.output)
+    if schema is None:
+        return f"неизвестная схема результата {spec.output!r}"
+    if isinstance(report, str):
+        text = report.strip()
+        if not text:
+            return "report пуст; ожидается JSON-объект"
+        try:
+            report = json.loads(text)
+        except ValueError:
+            return "report не разобрался как JSON-объект"
+    if not isinstance(report, dict):
+        return "report должен быть JSON-объектом"
+    fields: dict[str, str] = schema["fields"]
+    unknown = sorted({str(key) for key in report} - set(fields))
+    if unknown:
+        return "неизвестные поля report: " + ", ".join(unknown)
+    missing = sorted(schema["required"] - set(report))
+    if missing:
+        return "в report нет обязательных полей: " + ", ".join(missing)
+    for key, value in report.items():
+        if not _schema_fits(value, fields[key]):
+            return f"поле report {key!r} не соответствует типу {fields[key]}"
+    return None
+
+
+def role_schema_text(output: str) -> str:
+    """Prompt fragment describing the role's required `finish.report` schema."""
+    hint = _SCHEMA_HINTS.get(output)
+    if hint is None:
+        return ""
+    return (
+        "Структурированный результат роли обязателен: в finish.report верни один JSON-объект с полями "
+        f"{hint}. Лишние поля, неверные типы и пустой report отклоняются (fail-closed)."
+    )
 
 
 def _parse_scalar(raw: str) -> Any:
@@ -182,6 +277,21 @@ def _role_from_meta(meta: dict[str, Any], prompt: str, *, source_path: str) -> R
         raise RoleValidationError(f"{source_path}: tags must be list of strings")
     tags = tuple(raw_tags)
 
+    # S139-02: a role may narrow its allow-list and opt into a bounded, redacted
+    # workspace AGENTS.md block in the child prompt.
+    raw_denied = meta.get("disallowed_tools", [])
+    if not isinstance(raw_denied, list) or not all(isinstance(t, str) and t.strip() for t in raw_denied):
+        raise RoleValidationError(f"{source_path}: disallowed_tools must be list of strings")
+    denied = frozenset(item.strip() for item in raw_denied)
+    if len(denied) != len(raw_denied):
+        raise RoleValidationError(f"{source_path}: duplicate tool in disallowed_tools")
+    protected = denied & ALWAYS
+    if protected:
+        raise RoleValidationError(f"{source_path}: disallowed_tools cannot remove protocol actions {sorted(protected)}")
+    inject_agents_md = meta.get("inject_agents_md", False)
+    if not isinstance(inject_agents_md, bool):
+        raise RoleValidationError(f"{source_path}: inject_agents_md must be boolean")
+
     default_tools = (
         (READ_ONLY_TOOLS | ALWAYS)
         if read_only
@@ -198,6 +308,8 @@ def _role_from_meta(meta: dict[str, Any], prompt: str, *, source_path: str) -> R
         tools = frozenset(raw_tools) | ALWAYS
     else:
         tools = default_tools
+    # Deny-list narrows the allow-list before every later floor/intersection check.
+    tools = tools - denied
 
     if read_only:
         illegal = tools - (READ_ONLY_TOOLS | ALWAYS)
@@ -223,6 +335,8 @@ def _role_from_meta(meta: dict[str, Any], prompt: str, *, source_path: str) -> R
         model=model.strip() if isinstance(model, str) else None,
         tags=tags,
         tools=tools,
+        disallowed_tools=denied,
+        inject_agents_md=inject_agents_md,
         source_path=source_path,
         builtin=False,
     )
@@ -448,6 +562,8 @@ class SubagentRegistry:
         allowed |= set(ALWAYS)
         if spec.read_only:
             allowed.discard("write")
+        # S139-02: the deny-list is applied last and can only narrow.
+        allowed -= set(spec.disallowed_tools)
         return frozenset(allowed)
 
     def save_custom(self, data: dict[str, Any], target_dir: Path | None = None) -> RoleSpec:
@@ -473,6 +589,14 @@ class SubagentRegistry:
         max_turns = data.get("max_turns")
         model = data.get("model")
         tags = list(data.get("tags") or [])
+        raw_denied = data.get("disallowed_tools") or []
+        if not isinstance(raw_denied, list):
+            raise RoleValidationError("disallowed_tools must be a list")
+        disallowed_tools = list(raw_denied)
+        raw_inject = data.get("inject_agents_md", False)
+        if not isinstance(raw_inject, bool):
+            raise RoleValidationError("inject_agents_md must be boolean")
+        inject_agents_md = raw_inject
         meta = {
             "name": name,
             "title": title,
@@ -486,6 +610,8 @@ class SubagentRegistry:
             "max_turns": max_turns,
             "model": model,
             "tags": tags,
+            "disallowed_tools": disallowed_tools,
+            "inject_agents_md": inject_agents_md,
         }
         spec = _role_from_meta(meta, prompt, source_path=str(rdir / f"{name}.md"))
         lines = ["---"]
@@ -503,6 +629,12 @@ class SubagentRegistry:
         lines.append("tags:")
         for tag in spec.tags:
             lines.append(f"  - {tag}")
+        if spec.disallowed_tools:
+            lines.append("disallowed_tools:")
+            for tool in sorted(spec.disallowed_tools):
+                lines.append(f"  - {tool}")
+        if spec.inject_agents_md:
+            lines.append("inject_agents_md: true")
         lines.append("---")
         lines.append(spec.prompt)
         lines.append("")
