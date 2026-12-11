@@ -49,18 +49,18 @@
 |---|---|---|---|---|
 | `0.1.3.1` | — (фиксы: A20, пустой ответ, `CAN-02`) | — | — | Предусловие серии |
 | `0.1.3.2` | OpenAI Codex CLI, Google Gemini CLI | `openai/codex`, `google-gemini/gemini-cli` | Apache-2.0, Apache-2.0 | Протокол действия, sandbox/approvals, чекпоинты, headless-вывод |
-| `0.1.3.3` | opencode, Crush | `sst/opencode`, `charmbracelet/crush` | MIT, FSL-1.1-MIT | Режимы build/plan, терминальный UX, LSP-контекст (Crush — только UX) |
+| `0.1.3.3` | opencode, flecten | `sst/opencode`, `AnnenkovLabs/flecten` (v0.2.6) | MIT, **AGPL-3.0** | Режимы build/plan; у flecten — talker/worker, интерактивные HTML-ответы, субагенты, Twin. **Только UX, код не берём** |
 | `0.1.3.4` | OpenHands, goose | `All-Hands-AI/OpenHands`, `block/goose` | MIT, Apache-2.0 | Мультиагентная панель, sandbox-бэкенды, 85+ провайдеров, ACP |
 | `0.1.3.5` | Aider, Cline | `Aider-AI/aider`, `cline/cline` | Apache-2.0, Apache-2.0 | Карта репозитория, авто-коммиты, Plan/Act, чекпоинты, `.clinerules` |
 | `0.1.3.6` | SWE-agent, mini-swe-agent | `SWE-agent/SWE-agent`, `SWE-agent/mini-swe-agent` | MIT, MIT | «issue → патч», минимальный агентный цикл как эталон достаточности |
 | `0.1.3.7` | Qwen Code, Kilo Code | `QwenLM/qwen-code`, `Kilo-Org/kilocode` | Apache-2.0, MIT | Agent Teams, Arena, Goals, `/loop`, маркетплейс скиллов |
-| `0.1.3.8` | Roo Code (архив), Continue (архив), Hermes | `RooCodeInc/Roo-Code`, `continuedev/continue`, `~/Desktop/hermes-reverse` | Apache-2.0, Apache-2.0, MIT | Кастомные режимы и уроки архивных проектов; исторический референс v0.1.1 |
-| `0.1.3.9` | ZCode (самоаудит), DeepSeek harness*, «флектен фулл»* | закрытый; * — уточнить у владельца | — | Что мы делаем лучше/хуже; два имени ждут точных источников |
+| `0.1.3.8` | DeepSeek Harness (`dsh`), Hermes | `deepseek-ai/deepseek-harness`, `~/Desktop/hermes-reverse` | MIT, MIT | Всё-плагинная архитектура, Cordis, web-UI; исторический референс v0.1.1 |
+| `0.1.3.9` | ZCode (самоаудит), резерв | закрытый; Plandex / Codebuff | —, AGPL (UX) / проверить | Что мы делаем лучше/хуже; резерв — если слот не заполнен |
 | `0.1.4.0` | **сборка** | — | — | Применение принятых предложений + полный гейт |
 
-\* «DeepSeek harness» и «флектен фулл» — названия из голосового сообщения владельца; официального OSS-харнесса DeepSeek не найдено. До старта `0.1.3.9` нужен точный продукт или репозиторий.
+Источники уточнены владельцем 11.12.2026: flecten пришёл вместо Crush и Continue, `deepseek-harness` — вместо заглушки «DeepSeek harness». Roo Code и Continue из серии убраны.
 
-Резерв на добор до 20: Plandex (`plandex-ai/plandex`, AGPL — только UX) и Codebuff (`CodebuffAI/codebuff`, лицензию проверить). Включаются в слот, только если останется место.
+Резерв на добор: Plandex (`plandex-ai/plandex`, AGPL — только UX) и Codebuff (`CodebuffAI/codebuff`, лицензию проверить).
 
 ## Что считается результатом серии
 
