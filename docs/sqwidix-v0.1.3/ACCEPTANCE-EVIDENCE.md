@@ -69,9 +69,8 @@
 
 | Workflow | Прогон | SHA | Результат |
 |---|---|---|---|
-| `acceptance.yml` | [48595676932](https://github.com/drakezakuru/harness/actions/runs/48595676932) | `d39cca2` | success, 5/5 job, `browser_artifacts` без skip (`K8`) |
-| `nightly.yml` | [48595676874](https://github.com/drakezakuru/harness/actions/runs/48595676874) | `d39cca2` | success; job `live` — реально прошедший live-job (артефакт `sqwidix-live-evidence` скачан и проверен); job `http-502` — `1 passed` |
-| `release-desktop.yml` | [48597333013](https://github.com/drakezakuru/harness/actions/runs/48597333013) | `d39cca2` (тег `v0.1.3`) | success: build-linux x64/arm64, sign, publish-release → проверенный Draft Release |
+| `acceptance.yml` | [48772567026](https://github.com/drakezakuru/harness/actions/runs/48772567026) | `407af1c` | success, 5/5 job. Первый запуск упал только в `server-and-pg` на шаге установки пакетов: `apt-get update` — `packages.microsoft.com` 403 в образе раннера; перезапуск failed-job прошёл |
+| `nightly.yml` | [48772566943](https://github.com/drakezakuru/harness/actions/runs/48772566943) | `407af1c` | success; job `live` — `1 passed, 2 deselected in 22.27s`, `utc=2026-12-11T11:23:55Z base_url=https://api.zakapi.tech/v1 model=opencode/deepseek-v4.1-flash-1017 status=0`, артефакт `sqwidix-live-evidence` скачан и проверен |
 | `acceptance.yml` | [48586694666](https://github.com/drakezakuru/harness/actions/runs/48586694666) | `a0faa6d` | success, 5/5 job: `docs-and-guards`, `core-and-wheels`, `server-and-pg`, `desktop-renderer`, `desktop-native` |
 | `nightly.yml` | [48586694765](https://github.com/drakezakuru/harness/actions/runs/48586694765) | `a0faa6d` | success; job `live` — `1 passed, 2 deselected in 19.16s`, `utc=2026-12-10T15:58:38Z base_url=https://api.zakapi.tech/v1 model=opencode/deepseek-v4.1-flash-1017 status=0` (артефакт `sqwidix-live-evidence`); job `http-502` — `1 passed`, `http=502 stop_reason=model_error partial=true requests=1` |
 | `nightly.yml` (live) | [48586195765](https://github.com/drakezakuru/harness/actions/runs/48586195765) | `f8f5804` | success, live-job прошёл |
