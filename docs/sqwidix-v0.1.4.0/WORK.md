@@ -87,18 +87,21 @@
 
 ## Фаза E — headless/CLI и вопросы владельцу
 
-- [ ] **S132-09** · headless · риск low · Apache-2.0 · `gemini-cli packages/core/src/output/json-formatter.ts:14-46`
+*сделано: 441a708 (merge 4f00fcd), 28 тестов, полный сьют 2607 passed*
+
+- [x] **S132-09** · headless · риск low · Apache-2.0 · `gemini-cli packages/core/src/output/json-formatter.ts:14-46`
       run --output-format json — один финальный объект {session_id, response, stats, error, warnings} для простых скриптов; JSONL остаётся при --json
-- [ ] **S132-10** · headless · риск low · Apache-2.0 · `codex exec/src/cli.rs:72-73`
+- [x] **S132-10** · headless · риск low · Apache-2.0 · `codex exec/src/cli.rs:72-73`
       run --ephemeral — не писать сессию/чекпоинт на диск (CI/корпус); handoff для эфемерной сессии отвечает кодом 2
-- [ ] **S138-11** · config/dump · риск low · MIT · `DSH (--dump-config / --dump-default-config)`
+- [x] **S138-11** · config/dump · риск low · MIT · `DSH (--dump-config / --dump-default-config)`
       `sqwidix config dump` (и --dump-default-config) с редакцией секретов и без сети; правило «неизвестный ключ — ошибка запуска» сохраняется.
-- [ ] **S137-27** · CLI · риск low · — · `наш docs/sqwidix-v0.1.3.7/shots/ours-help.txt`
+- [x] **S137-27** · CLI · риск low · — · `наш docs/sqwidix-v0.1.3.7/shots/ours-help.txt`
       Скрыть/сгруппировать внутренние команды в --help (cycle, sidecar, parity, desktop-*, execution-policy, diagnostics)
-- [ ] **S139-01** · interface/checkpoints · риск low · closed (UX-only) · `ZCode AskUserQuestion`
+- [x] **S139-01** · interface/checkpoints · риск low · closed (UX-only) · `ZCode AskUserQuestion`
       ask_user options gain a preview (markdown snippet/mockup) and owner notes; TUI shows them side by side
-- [ ] **S133-08** · Вопросы · риск low · MIT + AGPL-3.0 (UX-only) · `opencode v2.5.1: tool/plugin/question.ts, packages/schema/src/form.ts; flecten v0.2.6 (UX): docs/TOOLS.md`
+- [x] **S133-08** · Вопросы · риск low · MIT + AGPL-3.0 (UX-only) · `opencode v2.5.1: tool/plugin/question.ts, packages/schema/src/form.ts; flecten v0.2.6 (UX): docs/TOOLS.md`
       Расширить ask_user: до 6 структурированных вопросов с header, options, multiple, custom (свой ответ), background: true (агент продолжает, ответ приходит асинхронно как steer). Ответы — недоверенные данные; молчание не согласие.
+- ограничения E: background-вопрос виден через `status.pending_questions` (отдельного push-события нет); смешанный батч считается блокирующим, если не все вопросы background
 
 ## Фаза F — сессии, чекпоинты, rewind
 
@@ -241,4 +244,6 @@
 - 2026-12-11: Фаза F сдана и слита — `2c1e0eb` (merge `9d17621`): per-write checkpoints, `sessions rewind/restore --list/--to`, `--files/--task/--both`, `/rewind` в чате; полный сьют 2567 passed + 10 новых тестов.
 - 2026-12-11: запущен агент Фазы E (headless/CLI: S132-09/10, S138-11, S137-27, S139-01, S133-08) параллельно с доработкой Фазы B.
 - 2026-12-11: Фаза B сдана и слита — `e20b066` (merge `1b0398b`): цикловые guard'ы и протокольные тексты; реализация — агентская, тесты (11) и интеграция — после трёх пустых отчётов агентов. Полный сьют ветки 2569 passed. Находка: `todo_write`/`todo_read` не были разрешены ни одной ролью — выданы корню как plan-state инструменты, манифест ролей не тронут.
+- 2026-12-11: Фаза E сдана и слита — `441a708` (merge `4f00fcd`; ветка перебазирована поверх B): `--output-format text|json|jsonl`, `--ephemeral`, `config dump` с редакцией, сгруппированный `--help`, preview/notes в ask_user, до 6 структурированных вопросов с background. 28 тестов, полный сьют 2607 passed; четыре guard зелёные на слитом дереве (объединённая проверка A+B+D+F: Python 2579 passed, vitest 433, tsc чисто).
+- 2026-12-11: запущена Волна 3 от `2f2fc1a` — агенты C (наблюдаемость/таймауты) и G (инструкции/контекст).
 
