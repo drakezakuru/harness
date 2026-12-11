@@ -283,11 +283,15 @@ class ChildManager:
         return "\n".join(lines)
 
 
-_LIMITS_FIELDS = {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth", "tokens", "seconds", "cycles"}
+_LIMITS_FIELDS = {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth", "tokens", "seconds", "cycles",
+                  "protocol_errors"}
 
 
 def _parse_child_limits(raw: object, known_ids: set[str]) -> dict[str, Limits] | None:
-    """Лимиты детей из чекпоинта. Нет ключа — пусто; повреждённый — None (снимок игнорируется)."""
+    """Лимиты детей из чекпоинта. Нет ключа — пусто; повреждённый — None (снимок игнорируется).
+
+    `tokens` остаётся допустимым ключом: A20 закрывает только входные поверхности (конфиг,
+    spawn-команда), а снимок сессии обязан восстанавливаться с теми лимитами, с которыми был записан."""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -304,6 +308,9 @@ def _parse_child_limits(raw: object, known_ids: set[str]) -> dict[str, Limits] |
                 continue
             if key == "max_depth":
                 if type(item) is not int or item <= 0:
+                    return None
+            elif key == "protocol_errors":
+                if type(item) is not int or item < 1:
                     return None
             elif not finite_limit(item) or item <= 0:
                 return None

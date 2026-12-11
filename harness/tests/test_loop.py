@@ -72,17 +72,18 @@ def test_protocol_error_codes_distinguish_the_failure(text, code):
     assert caught.value.code == code
 
 
-def test_empty_final_gets_a_short_correction_that_counts_as_a_step(cfg):
+def test_empty_reply_is_retried_with_the_same_messages_and_journalled(cfg):
+    """A20/0.1.3.1-P1: пустой ответ — свой класс (empty_reply), повтор без штрафа K2 и без шага."""
     model = FakeModel(["", act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge())
     report = run_task(cfg, deps, "t", "s1")
-    assert report.stop_reason == "finish" and report.steps == 2
-    correction = model.calls[1][-1]["content"]
-    assert "финальный текст пуст" in correction
-    assert '{"action": "имя", "params": {...}}' in correction
+    assert report.stop_reason == "finish" and report.steps == 1
+    assert report.empty_replies == 1
+    assert model.calls[0] == model.calls[1]  # без nudge повтор идёт с теми же сообщениями
     journal = [json.loads(line) for line in (sdir(cfg) / "session.jsonl").read_text().splitlines()]
-    error = next(row for row in journal if row.get("kind") == "protocol_error")
-    assert error["code"] == "empty_final"
+    empty = next(row for row in journal if row.get("kind") == "empty_reply")
+    assert empty["code"] == "empty_reply" and empty["finish_reason"] in (None, "stop")
+    assert not any(row.get("kind") == "protocol_error" for row in journal)
 
 
 def test_truncated_reply_correction_names_the_length_limit():

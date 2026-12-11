@@ -142,9 +142,9 @@ def _local_model(
     retry_delay_s: float = 1.0,
     on_wait: Callable[[int, float, str], None] | None = None,
 ) -> HttpModel | FallbackModel:
-    kw: dict[str, Any] = {}
+    kw: dict[str, Any] = {"retry_max": cfg.model.retry_max, "retry_base_s": cfg.model.retry_base_s}
     if wait_window_s > 0.0 or on_wait is not None or retry_delay_s != 1.0:
-        kw = {"wait_window_s": wait_window_s, "retry_delay_s": retry_delay_s, "on_wait": on_wait}
+        kw.update({"wait_window_s": wait_window_s, "retry_delay_s": retry_delay_s, "on_wait": on_wait})
     if cfg.fallback_model is not None:
         return FallbackModel(cfg.model, cfg.fallback_model, **kw)
     return HttpModel(cfg.model, **kw)
@@ -606,6 +606,7 @@ def _cmd_run(env: _Env) -> int:
         "usage_known": bool(getattr(report, "usage_known", False)),
         "usd": round(report.usd, 6),
         "steps": report.steps,
+        "empty_replies": int(getattr(report, "empty_replies", 0)),
     }
     if args.output_last_message:
         write_last_message(args.output_last_message, report.summary, sink)
@@ -1521,14 +1522,17 @@ def _cmd_doctor(env: _Env) -> int:
     jev_check = None
     local_model_error: ConfigError | None = None
     if deps is not None and hasattr(deps.bridge, "reachable"):
-        jev_check = lambda: bool(deps.bridge.reachable())  # type: ignore[union-attr]
+        if cfg.jev.mode != "off":
+            jev_check = lambda: bool(deps.bridge.reachable())  # type: ignore[union-attr]
     elif deps is None and not env.server_mode:
-        # The real CLI has no injected deps: doctor still checks the LOCAL model and JEV (the server profile is separate).
+        # The real CLI has no injected deps: doctor still checks the LOCAL model (the server profile is separate).
         try:
             model = _local_model(cfg)
         except ConfigError as exc:
             local_model_error = exc
-        jev_check = HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout).reachable
+        if cfg.jev.mode != "off":
+            jev_check = HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout).reachable
+        # JEV off (owner decision 2026-12-11): no bridge probe — a warn row is appended below.
     owner_client = None
     auth_error: BaseException | None = None
     if env.server_mode:
@@ -1541,6 +1545,10 @@ def _cmd_doctor(env: _Env) -> int:
     model_check = model.check if model is not None and diagnose_catalog is None else None
     doc = run_doctor(cfg, model_check=model_check, jev_check=jev_check, key_resolver=kr, known_hosts_lines=kh,
                      owner_client=owner_client)
+    if cfg.jev.mode == "off" and not (env.server_mode and deps is None):
+        doc.checks.append(DoctorCheck("jev", True,
+                                      "JEV выключен (решение владельца 2026-12-11): опасные действия без второго мнения",
+                                      status="warn"))
 
     if diagnose_catalog is not None:
         catalog = diagnose_catalog()

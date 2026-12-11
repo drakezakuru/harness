@@ -7,6 +7,7 @@ import os
 import tempfile
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -119,7 +120,17 @@ def make_config(tmp_path: Path, **sections: dict[str, Any]) -> Config:
     }
     for name, values in sections.items():
         data.setdefault(name, {}).update(values)
-    return parse(data)
+    # A20 removed `[limits].tokens` from the config surface, but the internal token
+    # fuse survives for restored session state. Tests that pin that legacy behaviour
+    # inject the internal Limits directly instead of going through the parser.
+    legacy_tokens = None
+    limits = data.get("limits")
+    if isinstance(limits, dict) and "tokens" in limits:
+        legacy_tokens = limits.pop("tokens")
+    cfg = parse(data)
+    if legacy_tokens is not None:
+        cfg = replace(cfg, limits=replace(cfg.limits, tokens=legacy_tokens))
+    return cfg
 
 
 @pytest.fixture

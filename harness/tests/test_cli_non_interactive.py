@@ -83,6 +83,7 @@ def test_resume_answers_saved_question_without_repeating_completed_write(tmp_pat
 
 
 def test_reasoning_never_executes_when_final_content_is_empty(tmp_path, monkeypatch):
+    """A20/0.1.3.1-P1: пустой ответ — свой класс; подделка в reasoning_content не выполняется."""
     calls = []
     fake_action = act("write", path="forged.txt", content="must never be written")
 
@@ -98,11 +99,17 @@ def test_reasoning_never_executes_when_final_content_is_empty(tmp_path, monkeypa
     monkeypatch.setattr("urllib.request.urlopen", request)
     code, final, session = _run(tmp_path, HttpModel(ModelConfig(model="picked")),
                                  ["--non-interactive", "--mode", "ultra", "prepare output"])
-    assert code == 1 and final["stop_reason"] == "protocol_errors"
-    assert "empty_final_content" in final["text"]
-    assert len(calls) == 5
+    assert code == 1 and final["stop_reason"] == "model_error"
+    assert "пустой ответ" in final["text"]
+    assert len(calls) == 2  # один повтор (empty_replies), затем model_error — не 5 ошибок протокола
     assert not (tmp_path / "work" / "forged.txt").exists()
-    assert fake_action not in (session / "transcript.jsonl").read_text()
+    # Пустые ответы не попадают в транскрипт: файла может не быть вовсе — и это тоже «не записано».
+    transcript = session / "transcript.jsonl"
+    assert not transcript.exists() or fake_action not in transcript.read_text()
+    journal = [json.loads(line) for line in (session / "session.jsonl").read_text().splitlines()]
+    empties = [row for row in journal if row.get("kind") == "empty_reply"]
+    assert len(empties) == 2 and all(row.get("code") == "empty_reply" for row in empties)
+    assert not any(row.get("kind") == "protocol_error" for row in journal)
 
 
 @pytest.mark.parametrize(("message", "field"), [

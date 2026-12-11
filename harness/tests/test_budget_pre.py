@@ -182,17 +182,30 @@ def test_overlapping_rounds_cannot_spend_same_cycle():
 
 # --- отказ до вызова в цикле ----------------------------------------------------------------------------
 
-def test_token_ceiling_refuses_before_call_with_code(tmp_path):
-    cfg = make_config(tmp_path, limits={"tokens": 30})
-    model = FakeModel([act("wait_children")] * 10, tokens=(10, 5))  # 15 токенов/вызов
-    notifier = RecordingNotifier()
-    deps, _ = make_deps(model, FakeBridge(), notifier)
+def test_token_budget_input_is_rejected_by_a20(tmp_path):
+    """A20: a token budget is not an input surface; config and spawn fail loudly."""
+    with pytest.raises(ConfigError, match="A20"):
+        parse({"workspace": {"root": str(tmp_path / "work")}, "limits": {"tokens": 30}})
+    from sqwidix.limits import parse_physical_limits
+
+    with pytest.raises(ValueError, match="A20"):
+        parse_physical_limits({"tokens": 30})
+
+
+def test_soft_limit_final_turn_still_respects_time_budget(tmp_path):
+    # Мягкий лимит шагов даёт финальный ход, но бюджет времени запрещает и его.
+    t = [0.0]
+
+    def script(messages):
+        t[0] += 10.0
+        return act("wait_children")
+
+    cfg = make_config(tmp_path, limits={"steps": 1, "seconds": 15.0})
+    model = FakeModel(script)
+    deps, _ = make_deps(model, FakeBridge(), RecordingNotifier(), clock=lambda: t[0])
     report = run_task(cfg, deps, "t", "s1")
-    assert (report.stop_reason, report.partial) == ("tokens_exhausted", True)
-    assert len(model.calls) == 2  # третий вызов не сделан: 30 токенов уже потрачено
-    assert "модель не вызывалась" in report.limitations
-    assert len(notifier.sent) == 1 and "токенов" in notifier.sent[0]
-    assert "tokens_exhausted" in FATAL_REASONS
+    assert report.stop_reason == "seconds_exhausted"
+    assert len(model.calls) == 2  # финальный ход состоялся, но бюджет истёк на ответе
 
 
 def test_seconds_ceiling_refuses_before_call_with_fake_clock(tmp_path):
@@ -248,7 +261,9 @@ def test_parallel_children_cannot_both_spend_last_turn(tmp_path):
             return act("spawn", role="coder", goal=str(count))
         return act("wait_children")
 
-    cfg = make_config(tmp_path, limits={"tokens": 60})
+    # Legacy token fuse stays available for restored session state (A20 removed the
+    # config/spawn input surface, not the internal counter).
+    cfg = replace(make_config(tmp_path), limits=Limits(tokens=60))
     model = FakeModel(script, tokens=(10, 5))
     deps, _ = make_deps(model, FakeBridge(), RecordingNotifier())
     report = run_task(cfg, deps, "tree", "s1")
@@ -257,7 +272,7 @@ def test_parallel_children_cannot_both_spend_last_turn(tmp_path):
 
 
 def test_unknown_usage_blocks_next_call_and_survives_resume(tmp_path):
-    cfg = make_config(tmp_path, limits={"tokens": 60})
+    cfg = replace(make_config(tmp_path), limits=Limits(tokens=60))
     first = ServerModel(lambda _: ServerChatReply(act("wait_children")))
     deps, _ = make_deps(first, FakeBridge(), RecordingNotifier())
     assert run_task(cfg, deps, "tree", "s1").stop_reason == "tokens_unknown"
@@ -311,10 +326,12 @@ def test_child_own_stricter_limit_not_dropped(tmp_path):
     assert len(model.calls) == 1
 
 
-def test_spawn_action_keeps_stricter_child_limit(tmp_path):
-    cfg = make_config(tmp_path, limits={"tokens": 100})
+def test_spawn_action_rejects_token_budget_and_keeps_stricter_time_limit(tmp_path):
+    """A20: токены — не бюджет ни на каком входе; строгий лимит ребёнка живёт в секундах/шагах."""
+    cfg = make_config(tmp_path, limits={"seconds": 25.0})
     model = FakeModel([
         act("spawn", role="coder", goal="bounded", limits={"tokens": 30}),
+        act("spawn", role="coder", goal="bounded", limits={"seconds": 0.0000001}),
         act("wait_children"),
         act("finish", summary="root finished"),
     ], tokens=(10, 5))
@@ -323,9 +340,10 @@ def test_spawn_action_keeps_stricter_child_limit(tmp_path):
     report = run_task(cfg, deps, "tree", "s1")
 
     assert report.stop_reason == "finish"
-    assert len(model.calls) == 3
-    assert all("ролью lead" in call[0]["content"] for call in model.calls)
-    assert "бюджет токенов 30 исчерпан" in model.calls[-1][-1]["content"]
+    assert len(model.calls) == 4  # ребёнок ни разу не дошёл до модели: оба потолка сработали до вызова
+    assert "A20" in model.calls[1][-1]["content"]  # поправка после отказа называет правило
+    # второй spawn: ребёнок упёрся в СВОЙ потолок времени, а не в родительские 25 с
+    assert "бюджет времени" in model.calls[-1][-1]["content"]
 
 
 # --- зацикленный job не съедает окно у остальных --------------------------------------------------------
@@ -435,12 +453,12 @@ def test_generation2_resume_on_changed_default_model_still_checks_budget(tmp_pat
 # --- конфигурация и серверный рантайм ------------------------------------------------------------------
 
 def test_config_parses_new_budget_keys():
-    lim = parse({"limits": {"tokens": 1000, "seconds": 30.0, "cycles": 4}}).limits
-    assert (lim.tokens, lim.seconds, lim.cycles) == (1000, 30.0, 4)
-    assert parse({"limits": {"tokens": "off", "seconds": "off", "cycles": "off"}}).limits == parse({}).limits
+    lim = parse({"limits": {"seconds": 30.0, "cycles": 4}}).limits
+    assert (lim.seconds, lim.cycles) == (30.0, 4)
+    assert parse({"limits": {"seconds": "off", "cycles": "off"}}).limits == parse({}).limits
 
 
-@pytest.mark.parametrize("key,bad", [("tokens", 0), ("tokens", True), ("seconds", -1), ("cycles", "много")])
+@pytest.mark.parametrize("key,bad", [("seconds", -1), ("cycles", "много"), ("protocol_errors", 2)])
 def test_config_rejects_bad_budget_values(key, bad):
     with pytest.raises(ConfigError):
         parse({"limits": {key: bad}})
@@ -600,8 +618,9 @@ def test_decide_rejects_bool_limit_before_model_call(key):
     assert (d.verdict, d.code) == ("deny", "invalid_limit")
 
 
-def test_config_accepts_huge_int_tokens_but_rejects_unrepresentable_seconds():
-    assert parse({"limits": {"tokens": BIG_INT}}).limits.tokens == BIG_INT
+def test_config_rejects_token_budget_even_huge_and_unrepresentable_seconds():
+    with pytest.raises(ConfigError, match="A20"):
+        parse({"limits": {"tokens": BIG_INT}})
     with pytest.raises(ConfigError):
         parse({"limits": {"seconds": BIG_INT}})
 

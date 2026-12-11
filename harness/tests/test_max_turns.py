@@ -10,8 +10,8 @@ from sqwidix.loop import run_task
 
 
 def test_parse_physical_limits_accepts_steps_and_enforces_partial_finish(tmp_path: Path) -> None:
-    lim = parse_physical_limits({"steps": 2, "tokens": 1000})
-    assert lim.steps == 2 and lim.tokens == 1000
+    lim = parse_physical_limits({"steps": 2})
+    assert lim.steps == 2
 
     cfg = make_config(tmp_path, limits={"steps": 2})
     model = FakeModel([

@@ -53,7 +53,9 @@ def test_resume_continues_from_last_checkpoint_with_counters(tmp_path):
     assert "возобновлён" in first[-1]["content"] and "сверь состояние" in first[-1]["content"]
 
 
-def test_resume_keeps_near_no_streak_and_metrics(cfg):
+def test_resume_keeps_near_no_streak_and_metrics(tmp_path):
+    # Мост включён явно: с 0.1.4.0 JEV по умолчанию off (решение владельца 2026-12-11).
+    cfg = make_config(tmp_path, jev={"mode": "on"})
     model = FakeModel([act("write", path="../a.txt", content="1")] * 2 + [ModelError("обрыв")])
     deps, _ = make_deps(model, FakeBridge([0.5, 0.5, 0.5]), confirm=lambda *_: True)
     run_task(cfg, deps, "t", "s1")

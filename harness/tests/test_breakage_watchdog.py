@@ -4,7 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import FakeModel, act, make_deps
+from conftest import FakeModel, act, make_config, make_deps
 
 from sqwidix.breakage_report import REVIEWER, WATCHDOG, BreakageReporter
 from sqwidix.jev import Verdict
@@ -13,7 +13,9 @@ from sqwidix.loop import run_task
 
 @pytest.mark.parametrize("operation", ["ask", "scheduled", "dangerous"])
 @pytest.mark.parametrize("failure", ["none", "exception"])
-def test_jev_failure_has_actionable_report(cfg, operation, failure):
+def test_jev_failure_has_actionable_report(tmp_path, operation, failure):
+    # Мост включён явно: с 0.1.4.0 JEV по умолчанию off (решение владельца 2026-12-11).
+    cfg = make_config(tmp_path, jev={"mode": "on"})
     class Unavailable:
         def classify(self, _request):
             if failure == "exception":

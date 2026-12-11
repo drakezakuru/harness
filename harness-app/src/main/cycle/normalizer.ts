@@ -88,6 +88,30 @@ export function validateCommandEnvelope(
     }
   }
 
+  if ((cmd === "start" || cmd === "limits.update") && "limits" in raw) {
+    // A20 (owner rule): budgets are time and steps, never tokens. Mirrors cycle_protocol.py.
+    const lim = raw["limits"];
+    if (isPlainObject(lim) && "tokens" in lim) {
+      throw new ProtocolValidationError(
+        "invalid_request",
+        "limits.tokens is rejected (A20): ограничивают время и число шагов, не токены",
+      );
+    }
+    if (!isPlainObject(lim)) {
+      throw new ProtocolValidationError("invalid_request", "invalid cycle limits");
+    }
+    for (const key of Object.keys(lim)) {
+      if (key !== "steps" && key !== "seconds" && key !== "minutes" && key !== "usd") {
+        throw new ProtocolValidationError("invalid_request", "invalid cycle limits");
+      }
+      const value = lim[key];
+      if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > 1e12 ||
+          (key === "steps" && !Number.isInteger(value))) {
+        throw new ProtocolValidationError("invalid_request", `invalid ${key} limit`);
+      }
+    }
+  }
+
   if (cmd === "start") {
     for (const req of ["cycle", "workspace", "goal", "role", "permission", "deadline", "network"]) {
       if (!(req in raw)) {

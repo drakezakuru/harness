@@ -129,7 +129,7 @@ SAMPLE_PARAMS: dict[str, dict[str, Any]] = {
     "browser_screenshot": {},
     "web_search": {"query": "q"},
     "web_fetch": {"url": "https://example.test"},
-    "spawn": {"role": "researcher", "goal": "g", "limits": {"tokens": 20}},
+    "spawn": {"role": "researcher", "goal": "g", "limits": {"seconds": 20}},
     "wait_children": {},
 }
 
@@ -227,4 +227,4 @@ def test_every_wrapper_delegates_every_action(action_name: str) -> None:
         assert result == f"ok:{action_name}", f"{cls.__name__}.{action_name}"
         assert [c[0] for c in inner.calls] == [action_name], f"{cls.__name__}.{action_name}: вызов не дошёл до inner"
         if action_name == "spawn":
-            assert inner.calls[0][1]["limits"] == {"tokens": 20}
+            assert inner.calls[0][1]["limits"] == {"seconds": 20}

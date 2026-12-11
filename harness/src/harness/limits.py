@@ -36,7 +36,8 @@ def finite_limit(value: object) -> bool:
 
 def bad_limit(limits: Limits) -> str | None:
     """Имя первого негодного лимита: nan/inf/bool/нечисло не отключают бюджет молча."""
-    for name in ("steps", "minutes", "usd", "hard_usd", "max_children", "tokens", "seconds", "cycles"):
+    for name in ("steps", "minutes", "usd", "hard_usd", "max_children", "tokens", "seconds", "cycles",
+                 "protocol_errors"):
         value = getattr(limits, name)
         if value is not None and not finite_limit(value):
             return name
@@ -53,14 +54,21 @@ class Limits:
     hard_usd: float | None = None
     max_children: int | None = None
     max_depth: int = 3
+    # A20: a token budget is not an input surface anymore (config/spawn reject it).
+    # The field survives only for persisted session-state compatibility; it is never
+    # set from configuration and stays None.
     tokens: int | None = None
     seconds: float | None = None
     cycles: int | None = None
+    # S136-07: stop threshold for consecutive protocol errors (default 5, range 3..10).
+    protocol_errors: int = 5
 
 
 def parse_physical_limits(raw: object) -> Limits:
     """Parse limits supplied at an external task or spawn boundary."""
-    if not isinstance(raw, dict) or raw.keys() - {"tokens", "seconds", "cycles", "steps"}:
+    if isinstance(raw, dict) and "tokens" in raw:
+        raise ValueError("invalid physical budget: tokens (A20: ограничивают время и шаги, не токены)")
+    if not isinstance(raw, dict) or raw.keys() - {"seconds", "cycles", "steps"}:
         raise ValueError("invalid physical budget")
     for name, value in raw.items():
         if name == "seconds":
@@ -265,4 +273,5 @@ def child_limits(parent: Limits, child: Limits | None) -> Limits:
         tokens=_stricter(parent.tokens, child.tokens),
         seconds=_stricter(parent.seconds, child.seconds),
         cycles=_stricter(parent.cycles, child.cycles),
+        protocol_errors=min(parent.protocol_errors, child.protocol_errors),
     )

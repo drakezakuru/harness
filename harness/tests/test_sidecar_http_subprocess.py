@@ -197,7 +197,7 @@ def test_real_sidecar_plan_revision_question_permission_and_edit(tmp_path: Path)
                 "start", cycle=cycle, session="http-session", resume=False, workspace=str(workspace),
                 goal="Update just message.txt using the owner's wording", role="lead", permission="ask",
                 deadline={"kind": "minutes", "minutes": 1}, network="denied", plan_before_edit=True,
-                limits={"steps": 10, "tokens": 2_000},
+                limits={"steps": 10, "seconds": 120},
             )
             assert started["cycle"] == cycle
 

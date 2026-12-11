@@ -149,10 +149,14 @@ class JevGate:
     """Решение по каждому действию одного агента. Серия «почти-нет» — состояние агента."""
 
     def __init__(self, bridge: JevBridge | None, log: JevLog, metrics: JevMetrics, *, every_n_steps: int = 15,
-                 agent: str = "root", on_failure: Callable[[str, str], None] | None = None) -> None:
+                 agent: str = "root", on_failure: Callable[[str, str], None] | None = None,
+                 enabled: bool = True) -> None:
         self._bridge, self._log, self.metrics = bridge, log, metrics
         self._every, self._agent = every_n_steps, agent
         self._on_failure = on_failure
+        # Owner decision 2026-12-11: JEV is initially off. A disabled gate never
+        # consults the bridge and never reports bridge failures.
+        self._enabled = enabled
         self._streak_key: str | None = None
         self._streak = 0
         self._blocked_key: str | None = None  # действие, на котором только что был блок
@@ -184,6 +188,8 @@ class JevGate:
 
     def due(self, step: int, danger: str | None) -> str | None:
         """Нужна ли проверка и по какой причине."""
+        if not self._enabled:
+            return None
         if danger:
             return danger
         if step > 0 and step % self._every == 0:
@@ -209,6 +215,8 @@ class JevGate:
     def evaluate(self, goal: str, action: Action, step: int, recent: list[StepRecord], danger: str | None) -> Decision:
         key = action.key()
         self._track_action(key)
+        if not self._enabled:
+            return Decision(True, label="JEV выключен")
         reason = self.due(step, danger)
         if reason is None:
             return Decision(True, label="не проверялось")
@@ -274,6 +282,10 @@ class JevGate:
                          "p_no": None if p_no is None else round(p_no, 3), "aggregates": self.metrics.snapshot()})
 
     def ask(self, step: int, question: str) -> Verdict | None:
+        if not self._enabled:
+            self._log.write({"kind": "ask", "agent": self._agent, "step": step,
+                             "question": redact(question)[:300], "note": "jev_disabled"})
+            return None
         verdict = self._classify(redact(question)[:REQUEST_CHARS], REVIEWER, "запрос jev_ask")
         self.record_ask(step, question, None if verdict is None else verdict.p_no)
         return verdict

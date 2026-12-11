@@ -27,13 +27,14 @@ def _make_known_hosts(host: str, raw_key: bytes) -> tuple[str, str]:
 KNOWN_LINE, FP = _make_known_hosts("example.invalid", b"cli-test-ed25519-key-blob-0001")
 
 
-def write_local_cfg(tmp_path: Path) -> str:
+def write_local_cfg(tmp_path: Path, *, jev: str | None = None) -> str:
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     sessions = tmp_path / "sessions"
     cfg_path = tmp_path / "local.toml"
+    extra = f'[jev]\nmode = "{jev}"\n' if jev else ""
     cfg_path.write_text(
-        f'[workspace]\nroot = "{work}"\n[session]\ndir = "{sessions}"\n',
+        f'[workspace]\nroot = "{work}"\n[session]\ndir = "{sessions}"\n{extra}',
         encoding="utf-8",
     )
     return str(cfg_path)
@@ -314,10 +315,11 @@ def test_chat_offline_with_server_profile_runs_the_local_turn(tmp_path: Path, ca
 
 def test_doctor_local_mode_checks_model_and_jev_without_injected_deps(tmp_path: Path, capsys, monkeypatch):
     """The real CLI path (no `deps=` injection) still performs the LOCAL model/JEV checks."""
-    cfg = write_local_cfg(tmp_path)
+    # Мост включён явно: с 0.1.4.0 JEV по умолчанию off (решение владельца 2026-12-11).
+    cfg = write_local_cfg(tmp_path, jev="on")
 
     class Model:
-        def __init__(self, _cfg):
+        def __init__(self, _cfg, **_kwargs):
             pass
 
         def check(self):

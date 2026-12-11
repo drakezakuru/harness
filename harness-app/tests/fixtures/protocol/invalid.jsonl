@@ -8,6 +8,7 @@
 {"v":1,"id":"cmd-bad-ro","cmd":"start","cycle":"c-1","workspace":"/tmp/p","goal":"x","role":"lead","permission":"read_only","engine_approval":"ultra","deadline":{"kind":"minutes","minutes":10},"network":"denied"}
 {"v":1,"id":"cmd-bad-ans","cmd":"answer","question_id":"q-1","option_id":"a","text":"also text"}
 {"v":1,"id":"cmd-bad-until","cmd":"start","cycle":"c-1","workspace":"/tmp/p","goal":"x","role":"lead","permission":"ask","deadline":{"kind":"until_stop"},"network":"denied","usage_tracked":false}
+{"v":1,"id":"cmd-bad-tokens","cmd":"limits.update","limits":{"steps":120,"tokens":50000}}
 {"v":1,"event":"plan.approved","event_id":"e-bad-plan","seq":10,"cycle":"c-1","ts":"2026-12-01T12:00:11.000Z","agent":"root","plan_id":"pl-1","decision":"skip"}
 {"v":1,"event":"findings","event_id":"e-bad-findings","seq":11,"cycle":"c-1","ts":"2026-12-01T12:00:12.000Z","agent":"root","verdict":"fail","summary":"Review","awaiting_triage":true,"findings":[{}],"recommendations":[]}
 {"v":1,"event":"question.answered","event_id":"e-bad-answer","seq":12,"cycle":"c-1","ts":"2026-12-01T12:00:13.000Z","agent":"root","question_id":"q-1","answer":"yes","by":"stop"}

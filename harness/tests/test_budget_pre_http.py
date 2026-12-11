@@ -7,55 +7,41 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread
 
 
-def test_budget_survives_model_switch_over_http(tmp_path):
+def test_token_budget_config_is_rejected_before_any_http(tmp_path):
+    """A20: [limits].tokens is a startup error; the model endpoint is never called."""
     posts = []
 
     class Endpoint(BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_response(200 if self.path == "/models" else 404)
+            self.send_response(200)
             self.end_headers()
 
         def do_POST(self):
-            if self.path != "/chat/completions":
-                self.send_error(404)
-                return
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             posts.append(body["model"])
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(json.dumps({
-                "choices": [{"message": {"content": '{"action":"wait_children"}'}}],
-                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
-            }).encode())
+            self.send_error(500)
 
     config = tmp_path / "harness.toml"
     with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            def run(model, tokens, *args):
-                config.write_text(
-                    f'[model]\nbase_url = "http://127.0.0.1:{server.server_port}"\nmodel = "{model}"\n'
-                    f'[workspace]\nroot = "{tmp_path / "work"}"\n'
-                    f'[session]\ndir = "{tmp_path / "sessions"}"\n[limits]\ntokens = {tokens}\n',
-                    encoding="utf-8",
-                )
-                result = subprocess.run(
-                    [sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra", "--json", "--config", str(config), *args],
-                    check=False, capture_output=True, text=True, timeout=10,
-                )
-                assert result.returncode == 1, (result.stdout, result.stderr)
-                events = [json.loads(line) for line in result.stdout.splitlines()]
-                assert events and events[-1]["error"]["message"].startswith("tokens_exhausted:"), (
-                    result.stdout, result.stderr,
-                )
-                return next(e["thread_id"] for e in events if e["type"] == "thread.started")
-
-            sid = run("test/old-default", 30, "looping job")
-            assert posts == ["test/old-default"] * 2
-            run("own/gpt-6.1-sol", 45, "--resume", sid)
-            assert posts == ["test/old-default", "test/old-default", "own/gpt-6.1-sol"]
-            print(f"HTTP POST models={posts}; both CLI runs exited 1 / tokens_exhausted")
+            config.write_text(
+                f'[model]\nbase_url = "http://127.0.0.1:{server.server_port}"\nmodel = "test/old-default"\n'
+                f'[workspace]\nroot = "{tmp_path / "work"}"\n'
+                f'[session]\ndir = "{tmp_path / "sessions"}"\n[limits]\ntokens = 30\n',
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, "-m", "sqwidix.cli", "run", "--offline", "--mode", "ultra", "--json",
+                 "--config", str(config), "looping job"],
+                check=False, capture_output=True, text=True, timeout=10,
+            )
+            output = result.stdout + result.stderr
+            assert result.returncode != 0, output
+            assert "A20" in output and "tokens" in output, output
+            assert posts == []  # the config is rejected before any model call
+            print(f"HTTP POST models={posts}; CLI rejected [limits].tokens with A20")
         finally:
             server.shutdown()
             thread.join()

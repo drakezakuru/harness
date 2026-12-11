@@ -549,6 +549,10 @@ def collect_case(case: str | Path, scenario: str | None = None,
         {"step": row.get("step"), "error": str(row.get("error", ""))[:500]}
         for row in journal if row.get("kind") == "protocol_error"
     ]
+    # P1: empty replies are a separate class; they never count in K2 but are visible here.
+    empty_replies = [{"step": row.get("step"), "code": row.get("code"),
+                      "finish_reason": row.get("finish_reason"), "response_id": row.get("response_id")}
+                     for row in journal if row.get("kind") == "empty_reply"]
     successful_tools = sorted({str(row["tool"]) for row in journal
                                if row.get("ok") and row.get("tool")})
     artifact_path = _resolve(artifact) if artifact else find_artifact(case_dir, key)
@@ -564,6 +568,8 @@ def collect_case(case: str | Path, scenario: str | None = None,
         "limitations": final.get("limitations"),
         "protocol_errors": len(protocol_errors),
         "protocol_details": protocol_errors,
+        "empty_replies": len(empty_replies),
+        "empty_reply_details": empty_replies,
         "successful_tools": successful_tools,
         "resume_command": final.get("resume_command"),
     }
@@ -614,7 +620,8 @@ def render_report(result: dict[str, Any]) -> str:
     return (
         f"{result['scenario']} profile={result.get('profile')} variant={result.get('variant')} "
         f"sha={result.get('sha')} cli_exit={cli['exit_code']} stop={cli['stop_reason']} "
-        f"protocol_errors={cli['protocol_errors']} artifact={'ok' if check['passed'] else check['reason']} "
+        f"protocol_errors={cli['protocol_errors']} empty_replies={cli.get('empty_replies', 0)} "
+        f"artifact={'ok' if check['passed'] else check['reason']} "
         f"steps={spend['steps']} tokens={spend['input_tokens']}/{spend['output_tokens']} "
         f"unknown={spend['unknown_usage_calls']} usd={spend['usd']}"
     )
@@ -622,7 +629,7 @@ def render_report(result: dict[str, Any]) -> str:
 
 SUMMARY_FIELDS = (
     "case", "sha", "scenario", "profile", "variant", "captured_at", "cli_exit", "stop_reason",
-    "protocol_errors", "artifact_passed", "artifact_reason", "steps", "input_tokens",
+    "protocol_errors", "empty_replies", "artifact_passed", "artifact_reason", "steps", "input_tokens",
     "output_tokens", "unknown_usage_calls",
 )
 
@@ -641,6 +648,9 @@ def _summary_row(case_name: str, result: dict[str, Any]) -> dict[str, Any]:
         "cli_exit": cli.get("exit_code"),
         "stop_reason": result.get("stop_reason") or cli.get("stop_reason"),
         "protocol_errors": cli.get("protocol_errors"),
+        # Legacy captures (v0.1.2 result.json) predate the counter: the empty_reply class
+        # did not exist, so an absent key means zero, not unknown.
+        "empty_replies": cli.get("empty_replies", 0),
         "artifact_passed": check.get("passed"),
         "artifact_reason": check.get("reason"),
         "steps": spend.get("steps"),

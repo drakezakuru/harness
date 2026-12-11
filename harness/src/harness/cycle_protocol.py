@@ -154,10 +154,15 @@ def validate_command(raw: Any, *, state: str | None = None, permission: str | No
 
     if cmd in ("start", "limits.update") and "limits" in raw:
         limits = raw["limits"]
-        if not isinstance(limits, dict) or limits.keys() - {"steps", "tokens", "seconds", "minutes", "usd"}:
+        if isinstance(limits, dict) and "tokens" in limits:
+            raise ProtocolValidationError(
+                "invalid_request",
+                "limits.tokens is rejected (A20): ограничивают время и число шагов, не токены",
+            )
+        if not isinstance(limits, dict) or limits.keys() - {"steps", "seconds", "minutes", "usd"}:
             raise ProtocolValidationError("invalid_request", "invalid cycle limits")
         for key, value in limits.items():
-            if type(value) not in (int, float) or not 0 < value <= 10**12 or (key in ("steps", "tokens") and type(value) is not int):
+            if type(value) not in (int, float) or not 0 < value <= 10**12 or (key == "steps" and type(value) is not int):
                 raise ProtocolValidationError("invalid_request", f"invalid {key} limit")
 
     if cmd == "start":

@@ -12,6 +12,12 @@ from sqwidix.jev import JevGate, JevLog, JevMetrics, StepRecord, build_request
 from sqwidix.loop import run_task
 
 
+@pytest.fixture
+def cfg(tmp_path):
+    """JEV-тесты включают мост явно: с 0.1.4.0 он по умолчанию off (решение владельца 2026-12-11)."""
+    return make_config(tmp_path, jev={"mode": "on"})
+
+
 def gate(bridge: FakeBridge | None, every: int = 15) -> JevGate:
     return JevGate(bridge, JevLog(None), JevMetrics(), every_n_steps=every)
 

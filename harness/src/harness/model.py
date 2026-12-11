@@ -134,6 +134,22 @@ def _retry_delay(failure: ModelUnavailable, delay: float, remaining: float) -> f
     return delay if delay < remaining else None
 
 
+def _backoff_delay(failure: ModelUnavailable, attempt: int, base: float, remaining: float,
+                   jitter: Callable[[float, float], float]) -> float | None:
+    """S138-07: exponential backoff with jitter, bounded by the remaining window.
+
+    Retry-After from the provider wins over the computed backoff. A non-retryable
+    failure or an exhausted window returns None (the caller re-raises).
+    """
+    if not failure.retryable or remaining <= 0:
+        return None
+    if failure.retry_after_s is not None:
+        delay = failure.retry_after_s
+    else:
+        delay = min(base * (2 ** max(attempt - 1, 0)), 60.0) * jitter(0.8, 1.2)
+    return delay if delay < remaining else None
+
+
 def _pause(delay: float, sleep: Callable[[float], None], clock: Callable[[], float],
            cancelled: Callable[[], bool] | None) -> bool:
     if cancelled is None:
@@ -177,6 +193,8 @@ class ModelReply:
     used_fallback: bool = False
     # Provider finish reason ("stop", "length", ...) for protocol diagnostics.
     finish_reason: str | None = None
+    # S132-03: provider response id (when the provider returns one) for K2 journal rows.
+    response_id: str | None = None
 
 
 class Model(Protocol):
@@ -202,6 +220,9 @@ class HttpModel:
         *,
         wait_window_s: float = 0.0,
         retry_delay_s: float = 1.0,
+        retry_max: int = 5,
+        retry_base_s: float = 1.0,
+        jitter: Callable[[float, float], float] | None = None,
         sleep: Callable[[float], None] | None = None,
         clock: Callable[[], float] | None = None,
         on_wait: Callable[[int, float, str], None] | None = None,
@@ -214,6 +235,9 @@ class HttpModel:
             self._key = read_secret_file(cfg.key_file, required_key=MODEL_KEY)[MODEL_KEY]
         self._wait_window_s = max(0.0, float(wait_window_s))
         self._retry_delay_s = max(0.0, float(retry_delay_s))
+        self._retry_max = max(0, int(retry_max))
+        self._retry_base_s = max(0.0, float(retry_base_s))
+        self._jitter = jitter if jitter is not None else random.uniform
         self._sleep_fn = sleep
         self._clock_fn = clock
         self._on_wait = on_wait
@@ -264,6 +288,7 @@ class HttpModel:
         text_parts: list[str] = []
         usage: dict[str, Any] = {}
         finish: str | None = None
+        response_id: str | None = None
         done = False
         for raw in resp:
             line = raw.strip()
@@ -279,6 +304,8 @@ class HttpModel:
                 chunk = json.loads(payload)
             except ValueError:
                 continue
+            if response_id is None and isinstance(chunk.get("id"), str) and chunk["id"]:
+                response_id = chunk["id"]
             if isinstance(chunk.get("usage"), dict):
                 usage = chunk["usage"]
             choice = (chunk.get("choices") or [{}])[0]
@@ -298,12 +325,16 @@ class HttpModel:
         known_in = type(tin) is int and tin >= 0
         known_out = type(tout) is int and tout >= 0
         return ModelReply("".join(text_parts), tin if known_in else 0, tout if known_out else 0,
-                          usage_known=known_in and known_out, finish_reason=finish)
+                          usage_known=known_in and known_out, finish_reason=finish, response_id=response_id)
 
     def _complete(self, messages: list[dict[str, str]], timeout: float | None, *, budget_limited: bool,
                   probe: bool = False) -> ModelReply:
         body: dict = {"model": self._cfg.model, "messages": messages}
-        cap = 64 if probe else self._cfg.max_output_tokens
+        # A20: no engine-default token ceiling. Only an explicitly configured provider
+        # cap is sent; both fields unset means the request carries no `max_tokens` at all.
+        cap = 64 if probe else (self._cfg.provider_max_output_tokens
+                                if self._cfg.provider_max_output_tokens is not None
+                                else self._cfg.max_output_tokens)
         if cap is not None:
             body["max_tokens"] = cap
         if self._cfg.stream:
@@ -340,10 +371,11 @@ class HttpModel:
             finish_reason = choice.get("finish_reason")
             if not isinstance(finish_reason, str):
                 finish_reason = None
+            response_id = data.get("id") if isinstance(data.get("id"), str) and data.get("id") else None
             return ModelReply(
                 content,
                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,
-                finish_reason=finish_reason,
+                finish_reason=finish_reason, response_id=response_id,
             )
         except urllib.error.HTTPError as exc:
             raise _provider_failure(exc, self._cfg.model) from None
@@ -470,7 +502,10 @@ class HttpModel:
                     raise exc.strict_budget_error() from None
                 if cancelled is not None and cancelled():
                     raise exc.with_usage_uncertainty(usage_uncertain) from None
-                delay = _retry_delay(exc, self._retry_delay_s, wait_end - self._now())
+                if attempt >= self._retry_max:
+                    raise exc.with_usage_uncertainty(usage_uncertain) from None
+                delay = _backoff_delay(exc, attempt + 1, self._retry_base_s,
+                                       wait_end - self._now(), self._jitter)
                 if delay is None:
                     raise exc.with_usage_uncertainty(usage_uncertain) from None
                 attempt += 1
@@ -492,11 +527,18 @@ class FallbackModel:
         *,
         wait_window_s: float = 0.0,
         retry_delay_s: float = 1.0,
+        retry_max: int = 5,
+        retry_base_s: float = 1.0,
         sleep: Callable[[float], None] | None = None,
         clock: Callable[[], float] | None = None,
         on_wait: Callable[[int, float, str], None] | None = None,
     ) -> None:
-        self._routes = ((HttpModel(primary), primary), (HttpModel(fallback), fallback))
+        self._routes = (
+            (HttpModel(primary, retry_max=retry_max, retry_base_s=retry_base_s, sleep=sleep, clock=clock,
+                       on_wait=on_wait), primary),
+            (HttpModel(fallback, retry_max=retry_max, retry_base_s=retry_base_s, sleep=sleep, clock=clock,
+                       on_wait=on_wait), fallback),
+        )
         self._active = 0
         self._wait_window_s = max(0.0, float(wait_window_s))
         self._retry_delay_s = max(0.0, float(retry_delay_s))

@@ -103,7 +103,9 @@ def test_local_cli_init_doctor_run_and_mode(tmp_path: Path, capsys):
     deps, _ = make_deps(FakeModel([act("finish", summary="локально готово")]), FakeBridge(), web=FakeWeb())
     assert main(["doctor", "--offline", "--config", str(config), "--json"], deps) == 0
     doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert doc["ok"] and all(v["status"] == "ok" for v in doc["checks"].values())
+    # JEV по умолчанию выключен (решение владельца 2026-12-11): предупреждение, не ошибка
+    assert doc["ok"] and all(v["status"] == "ok" for name, v in doc["checks"].items() if name != "jev")
+    assert doc["checks"]["jev"]["status"] == "warn"
 
     assert main(["run", "--offline", "--mode", "ultra", "сделай локально", "--config", str(config)], deps) == 0
     assert "локально готово" in capsys.readouterr().out

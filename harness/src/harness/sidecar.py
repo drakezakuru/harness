@@ -336,7 +336,6 @@ class SidecarServer:
                 raise _BudgetExhaustedError("user", "cancelled")
             self._model_steps_used += 1
             step_limit = self.limits_dict.get("steps")
-            tok_limit = self.limits_dict.get("tokens")
             usd_cap = min(self.limits_dict.get("usd", math.inf), self.limits_dict.get("hard_usd", math.inf))
             if self._usd_used >= usd_cap:
                 self._fatal_limit_reason = "budget_exceeded"
@@ -350,15 +349,8 @@ class SidecarServer:
                 if self._model_steps_used > step_limit:
                     self._fatal_limit_reason = "budget_exceeded"
                     raise _BudgetExhaustedError("budget_exceeded", f"лимит шагов ({step_limit}) исчерпан")
-
-            if isinstance(tok_limit, int) and tok_limit > 0:
-                pct = int((self._tokens_used * 100) / tok_limit)
-                if pct >= 80 and "tokens" not in self._warned_limits and self._tokens_used < tok_limit:
-                    self._warned_limits.add("tokens")
-                    self._emit_event("budget.warning", {"pct": pct, "limit_kind": "tokens", "threshold": tok_limit}, step=self.step)
-                if self._tokens_used >= tok_limit:
-                    self._fatal_limit_reason = "budget_exceeded"
-                    raise _BudgetExhaustedError("budget_exceeded", f"лимит токенов ({tok_limit}) исчерпан")
+            # A20: no token budget at the sidecar boundary either — limits_dict.tokens
+            # is rejected by parse_physical_limits before a worker starts.
 
     def _after_model_call(self, reply: Any, model_cfg: ModelConfig) -> None:
         tin = int(getattr(reply, "input_tokens", 0) or 0)
@@ -409,7 +401,7 @@ class SidecarServer:
                                    sleep=self._interruptible_sleep,
                                    cancelled=self._should_stop, clock=self._clock,
                                    retry_window_s=wait_window_s or None,
-                                   require_known_usage=any(self.limits_dict.get(key) is not None for key in ("tokens", "usd", "hard_usd")))
+                                   require_known_usage=any(self.limits_dict.get(key) is not None for key in ("usd", "hard_usd")))
         return _SidecarModelProxy(model, self, cfg, fallback)
 
     def _deadline_pre_tool_guard(self, payload: dict[str, Any]) -> HookResult:
@@ -1312,7 +1304,7 @@ class SidecarServer:
             self.exit_code = 0
             self.cancel = CancelToken()
             self.usage_tracked = bool(cmd.get("usage_tracked", True))
-            lim = {key: getattr(self.cfg.limits, key) for key in ("steps", "tokens", "seconds", "minutes", "usd", "hard_usd")
+            lim = {key: getattr(self.cfg.limits, key) for key in ("steps", "seconds", "minutes", "usd", "hard_usd")
                    if getattr(self.cfg.limits, key) is not None}
             for key, value in (cmd.get("limits") or {}).items():
                 lim[key] = min(value, lim[key]) if key in lim else value

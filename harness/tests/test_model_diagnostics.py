@@ -176,6 +176,34 @@ def test_model_omits_max_tokens_when_cap_is_off(monkeypatch):
     assert "max_tokens" not in calls[0]
 
 
+def test_provider_cap_uses_the_honest_name(monkeypatch):
+    calls = []
+
+    def request(req, timeout):
+        calls.append(json.loads(req.data))
+        return io.BytesIO(json.dumps({
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    HttpModel(ModelConfig(model="picked", provider_max_output_tokens=32768)).complete([])
+    assert calls[0]["max_tokens"] == 32768
+
+
+def test_provider_response_id_is_captured(monkeypatch):
+    def request(req, timeout):
+        return io.BytesIO(json.dumps({
+            "id": "resp-123",
+            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+        }).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    reply = HttpModel(ModelConfig(model="picked")).complete([])
+    assert reply.response_id == "resp-123"
+
+
 def test_model_without_timeout_uses_the_remaining_budget(monkeypatch):
     seen = []
 

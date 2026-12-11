@@ -30,10 +30,21 @@ class ModelConfig:
     input_usd_per_mtok: float = 0.0
     output_usd_per_mtok: float = 0.0
     timeout: float | None = 120.0
-    # Provider output cap per call. The approved deepseek route accepts 32768;
-    # lower it for models with a smaller output window. `"off"` omits max_tokens
-    # from the request entirely (the provider's own default applies).
-    max_output_tokens: int | None = 16_384
+    # A20: the engine never substitutes a token ceiling of its own. `max_output_tokens`
+    # is the legacy wire name; `provider_max_output_tokens` is the honest name for a
+    # route that *requires* the field (the provider's own maximum, not a task budget).
+    # Both unset means `max_tokens` is omitted from the request entirely.
+    max_output_tokens: int | None = None
+    provider_max_output_tokens: int | None = None
+    # Empty reply (finish_reason=stop, no visible text) is its own retryable class:
+    # retry the same request this many times before an honest model_error. No K2 penalty.
+    empty_retries: int = 1
+    # S132-04: append a nudge line on the empty-reply retry. Off by default; the K2
+    # counter stays strict either way.
+    empty_nudge: bool = False
+    # S138-07: transport retry policy per route: exponential backoff with jitter.
+    retry_max: int = 5
+    retry_base_s: float = 1.0
     # Stream the completion over SSE: bytes flow while the model generates, so
     # gateways that drop silent long requests keep the connection alive.
     stream: bool = False
@@ -50,6 +61,8 @@ class JevConfig:
     url: str = "http://127.0.0.1:12043"
     timeout: float = 8.0
     every_n_steps: int = 15
+    # Owner decision 2026-12-11: JEV is initially off. `on` re-enables the gate.
+    mode: str = "off"
 
 
 @dataclass(frozen=True)
@@ -229,13 +242,28 @@ def parse(data: dict[str, Any]) -> Config:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
 
     m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini", "wait_window_s"})
-    if "max_output_tokens" in m:
-        m["max_output_tokens"] = _number("model", "max_output_tokens", m["max_output_tokens"],
-                                         integer=True, allow_off=True)
+    for cap_key in ("max_output_tokens", "provider_max_output_tokens"):
+        if cap_key in m:
+            m[cap_key] = _number("model", cap_key, m[cap_key], integer=True, allow_off=True)
+    if m.get("max_output_tokens") is not None and m.get("provider_max_output_tokens") is not None:
+        raise ConfigError("[model]: задайте только provider_max_output_tokens — это честное имя потолка "
+                          "провайдера; max_output_tokens оставлен как legacy-алиас")
     if "timeout" in m:
         m["timeout"] = _number("model", "timeout", m["timeout"], integer=False, allow_off=True)
     if "stream" in m and not isinstance(m["stream"], bool):
         raise ConfigError("[model].stream: нужно true или false")
+    if "empty_nudge" in m and not isinstance(m["empty_nudge"], bool):
+        raise ConfigError("[model].empty_nudge: нужно true или false")
+    if "empty_retries" in m:
+        value = m["empty_retries"]
+        if type(value) is not int or not 0 <= value <= 2:
+            raise ConfigError(f"[model].empty_retries: нужно целое 0..2, получено {value!r}")
+    if "retry_max" in m:
+        value = m["retry_max"]
+        if type(value) is not int or not 0 <= value <= 10:
+            raise ConfigError(f"[model].retry_max: нужно целое 0..10, получено {value!r}")
+    if "retry_base_s" in m:
+        m["retry_base_s"] = _number("model", "retry_base_s", m["retry_base_s"], integer=False, allow_off=False)
     model = ModelConfig(**{key: value for key, value in m.items() if key in MODEL_FIELDS})
     model_wait_window_s = None
     if "wait_window_s" in m:
@@ -243,13 +271,21 @@ def parse(data: dict[str, Any]) -> Config:
         if isinstance(raw_wait, bool) or not isinstance(raw_wait, int | float) or not isfinite(raw_wait) or raw_wait < 0:
             raise ConfigError(f"[model].wait_window_s: нужно конечное неотрицательное число, получено {raw_wait!r}")
         model_wait_window_s = float(raw_wait)
-    j = _section(data, "jev", {"url", "timeout", "every_n_steps"})
+    j = _section(data, "jev", {"url", "timeout", "every_n_steps", "mode"})
     jev = JevConfig(**{k: j[k] for k in j})
     if jev.every_n_steps < 1:
         raise ConfigError("[jev].every_n_steps: нужно целое >= 1")
+    if jev.mode not in {"off", "on"}:
+        raise ConfigError(f"[jev].mode: нужно 'off' или 'on', получено {jev.mode!r}")
 
+    if "tokens" in data.get("limits", {}) if isinstance(data.get("limits"), dict) else False:
+        raise ConfigError("[limits].tokens: бюджет по токенам в проекте не применяется (A20): "
+                          "ограничивают только время и число шагов — используйте [limits].seconds и [limits].steps")
     lim = _section(data, "limits", {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth",
-                                    "tokens", "seconds", "cycles"})
+                                    "seconds", "cycles", "protocol_errors"})
+    protocol_errors = lim.get("protocol_errors", Limits().protocol_errors)
+    if type(protocol_errors) is not int or not 3 <= protocol_errors <= 10:
+        raise ConfigError(f"[limits].protocol_errors: нужно целое 3..10, получено {protocol_errors!r}")
     limits = Limits(
         steps=_number("limits", "steps", lim.get("steps"), integer=True, allow_off=True),  # type: ignore[arg-type]
         minutes=_number("limits", "minutes", lim.get("minutes"), integer=False, allow_off=True),  # type: ignore[arg-type]
@@ -257,9 +293,9 @@ def parse(data: dict[str, Any]) -> Config:
         hard_usd=_number("limits", "hard_usd", lim.get("hard_usd"), integer=False, allow_off=True),  # type: ignore[arg-type]
         max_children=_number("limits", "max_children", lim.get("max_children"), integer=True, allow_off=True),  # type: ignore[arg-type]
         max_depth=_number("limits", "max_depth", lim.get("max_depth", Limits().max_depth), integer=True, allow_off=False),  # type: ignore[arg-type]
-        tokens=_number("limits", "tokens", lim.get("tokens"), integer=True, allow_off=True),  # type: ignore[arg-type]
         seconds=_number("limits", "seconds", lim.get("seconds"), integer=False, allow_off=True),  # type: ignore[arg-type]
         cycles=_number("limits", "cycles", lim.get("cycles"), integer=True, allow_off=True),  # type: ignore[arg-type]
+        protocol_errors=protocol_errors,
     )
 
     w = _section(data, "workspace", {"root"})
