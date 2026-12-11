@@ -30,8 +30,30 @@ _KEY_SPLIT = re.compile(r"[^a-z0-9]+")
 
 
 def config_to_dict(cfg: Config) -> dict[str, Any]:
-    """Config -> plain JSON-compatible mapping (None included)."""
-    return _plain(dataclasses.asdict(cfg))
+    """Config -> plain JSON-compatible mapping in the input schema.
+
+    The dump is an effective *profile*: it must load back through `config.parse`.
+    Internal top-level fields (fallback/mini routes, the wait window) are nested
+    under `[model]`, optional None sections are omitted, and A20 keeps
+    `[limits].tokens` out of the output (the loader rejects it on input).
+    """
+    data = _plain(dataclasses.asdict(cfg))
+    model = data.get("model")
+    if isinstance(model, dict):
+        for internal, section in (("fallback_model", "fallback"), ("mini_model", "mini")):
+            value = data.pop(internal, None)
+            if value is not None:
+                model[section] = value
+        wait = data.pop("model_wait_window_s", None)
+        if wait is not None:
+            model["wait_window_s"] = wait
+    limits = data.get("limits")
+    if isinstance(limits, dict):
+        limits.pop("tokens", None)
+    for optional in ("notify", "server", "owner"):
+        if data.get(optional) is None:
+            data.pop(optional, None)
+    return data
 
 
 def _plain(value: Any) -> Any:
@@ -44,7 +66,7 @@ def _plain(value: Any) -> Any:
     return str(value)
 
 
-def _secret_key(key: str) -> bool:
+def _secret_key(key: str, value: Any = None) -> bool:
     lowered = key.lower()
     if lowered.endswith("_file"):
         # Paths to 0600 secret files are pointers, not secret values; the owner
@@ -53,6 +75,11 @@ def _secret_key(key: str) -> bool:
     parts = [part for part in _KEY_SPLIT.split(lowered) if part]
     if lowered in _SECRET_KEYS:
         return True
+    # Numeric/off values under a plural "*_tokens" key are budgets
+    # (max_output_tokens, context_budget_tokens), not credentials: redacting
+    # them would make the dump unparseable by the strict loader.
+    if parts and parts[-1] == "tokens" and (not isinstance(value, str) or value.strip() == "off"):
+        return False
     if parts and parts[-1] in _SECRET_KEYS:
         return True
     return any(part in {"password", "passwd", "secret", "token", "cookie", "authorization"}
@@ -63,7 +90,7 @@ def redact_config(value: Any, *, key: str = "") -> Any:
     """Recursively redact secret-looking keys and credential patterns in strings."""
     if isinstance(value, Mapping):
         return {
-            str(item_key): (REDACTED if _secret_key(str(item_key)) and item_value not in (None, "")
+            str(item_key): (REDACTED if _secret_key(str(item_key), item_value) and item_value not in (None, "")
                             else redact_config(item_value, key=str(item_key)))
             for item_key, item_value in value.items()
         }

@@ -16,7 +16,7 @@ from conftest import FakeBridge, FakeModel, act, make_deps
 from sqwidix.actions import ProtocolError, validate
 from sqwidix.cli import EXIT_USAGE, main
 from sqwidix.cli_parser import INTERNAL_COMMANDS, _build_parser
-from sqwidix.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
+from sqwidix.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig, parse as parse_config
 from sqwidix.config_dump import REDACTED, dump_json, dump_toml, redact_config
 from sqwidix.cycle_protocol import ProtocolValidationError, validate_event
 from sqwidix.limits import Limits
@@ -182,6 +182,26 @@ def test_config_dump_redacts_secret_keys() -> None:
     assert clean["model"]["key_file"] == "/tmp/key"
     assert clean["model"]["password_file"] == "/tmp/pw"
     assert clean["owner"]["api_base"] == "https://owner.invalid"
+
+
+def test_config_dump_keeps_numeric_token_budgets_and_stays_parseable() -> None:
+    """*_tokens with a numeric/off value is a budget, not a credential.
+
+    Redacting it made the dump fail the strict loader (found while merging Phase C):
+    `max_output_tokens` and `skills.context_budget_tokens` must survive verbatim.
+    """
+    data = {"model": {"max_output_tokens": 32768, "max_output_tokens_off": "off"},
+            "skills": {"context_budget_tokens": 1500}}
+    clean = redact_config(data)
+    assert clean["model"]["max_output_tokens"] == 32768
+    assert clean["model"]["max_output_tokens_off"] == "off"
+    assert clean["skills"]["context_budget_tokens"] == 1500
+    cfg = parse_config({"model": {"max_output_tokens": 32768}, "skills": {"context_budget_tokens": 1500}})
+    roundtrip = parse_config(json.loads(dump_json(cfg)))
+    assert roundtrip.model.max_output_tokens == 32768
+    assert roundtrip.skills.context_budget_tokens == 1500
+    # A20: [limits].tokens is rejected on input — the dump must not emit it.
+    assert "tokens" not in dump_json(cfg).split('"limits"', 1)[1].split("}", 1)[0]
 
 
 def test_config_dump_unknown_key_still_fails_startup(tmp_path: Path) -> None:
