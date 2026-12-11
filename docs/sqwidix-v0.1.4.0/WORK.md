@@ -197,11 +197,13 @@
 
 ## Фаза L — скиллы и мультимодальность
 
-- [ ] **S137-12** · маркетплейс · риск low · MIT · `kilocode packages/opencode/src/kilocode/marketplace/skill-archive.ts`
+*сделано: 61b3fec (merge fd33659), 65 тестов, полный сьют 2766 passed; два rebase'а на уходящую вершину с повторными прогонами и guard'ами* 
+
+- [x] **S137-12** · маркетплейс · риск low · MIT · `kilocode packages/opencode/src/kilocode/marketplace/skill-archive.ts`
       Строгая проверка tar-архива скилла для мультифайловых скиллов: один корень, без symlink/hardlink/traversal, name = id, YAML без eval
-- [ ] **S137-13** · маркетплейс · риск low · MIT · `kilocode packages/kilo-docs/pages/customize/marketplace.md`
+- [x] **S137-13** · маркетплейс · риск low · MIT · `kilocode packages/kilo-docs/pages/customize/marketplace.md`
       Флаг --scope project|global и печать назначения до записи
-- [ ] **S139-04** · multimodal · риск medium · closed (UX-only) · `ZCode Read images/video`
+- [x] **S139-04** · multimodal · риск medium · closed (UX-only) · `ZCode Read images/video`
       optional read of an image artifact into the model context (PNG/JPG) when the provider supports vision; screenshots still land in artifacts
 
 ## Фаза M — архитектура, docs, workspace trust
@@ -253,6 +255,7 @@
 - 2026-12-11: Фаза G сдана и слита — `c4310fe` (merge `2883570`): иерархия AGENTS.md (глобальный/проект/вложенные, override, fallback-имена, untrusted), glob-правила fail-closed, @path/@dir через artifact offload, модельная компакция с цепочкой summary и стабильным префиксом. 66 тестов, полный сьют 2673 passed; внутри — фикс порядка компакции (механический путь стирал историю раньше модельного).
 - 2026-12-11: Фаза C сдана и слита — `9fe675f` (merge `0505d30`, конфликт config.py разрешён union'ом обеих секций): queries.jsonl точного входа модели, git-diff артефакт при фатальной остановке, [tools] таймауты 30с/3 подряд, killpg всей группы процессов (закрыт баг осиротевших внуков), ast-подсказка после записи .py, маркер усечения в журнале, токены в /status. 27 тестов, сьют 2634 passed.
 - 2026-12-11: слитое дерево с C проверено (2700 passed, 0 failed); исправлен найденный C дефект E в `config dump` — числовые `*_tokens` больше не редактируются как секреты, дамп приведён к входной схеме и проходит обратный `config.parse` (1bc62c5, регрессионный тест).
+- 2026-12-11: Фаза L сдана и слита — `61b3fec` (merge `fd33659`): строгая проверка tar-архива скилла в памяти до распаковки (один корень=id, без symlink/traversal/hidden/secret, YAML-подмножество без eval; лимиты — механика, A20), `--scope project|global` с печатью назначения до записи (+ фикс latent-бага res.target), opt-in `[model] vision=true` (изображение только в копии запроса; журнал/чекпоинт — текстовая метка, fallback-маршрут получает текст). 65 тестов, сьют 2766 passed, guard'ы зелёные.
 - 2026-12-11: запущен агент I (субагенты: S133-04, S133-21, S134-18, S139-02, S139-13 + фикс _run_child).
 - 2026-12-11: запущен агент H (plan/goal: S133-01, S135-06/07, S137-01..04, S137-19, S139-18) от `2883570`. — агенты C (наблюдаемость/таймауты) и G (инструкции/контекст).
 - 2026-12-11: закрыт V131-P2 (CAN-02) — `72aefde`: оба реальных «патрол-статик» артефакта из прогона 32k доказуемо корректны (проба на стенде: тумблер работает, огр движется), чекер был слеп — (1) читал позицию с linearGradient «ogre-*» в defs вместо настоящего огра, (2) не нормализовал начальное состояние тумблера (сцены, стартующие с patrol ON, читались задом наперёд), (3) не давал времени на «возврат на пост» перед вердиктом о покое. Самопроверка 14/14 (негативы падают по прежним причинам — ослабления нет), оба реальных артефакта теперь проходят; три регрессионных фикстура запирают поведение.
