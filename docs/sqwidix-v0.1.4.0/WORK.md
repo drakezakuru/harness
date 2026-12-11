@@ -212,15 +212,17 @@
 
 ## Фаза M — архитектура, docs, workspace trust
 
-- [ ] **S136-01** · архитектура · риск medium · MIT · `M: mini-swe-agent agents/default.py 190 строк, линейная история, no tools other than bash`
+*сделано: a4ae903 — эталон минимального профиля, граница ядро/продукт, optional distributed, карта расширений, trust gate*
+
+- [x] **S136-01** · архитектура · риск medium · MIT · `M: mini-swe-agent agents/default.py 190 строк, линейная история, no tools other than bash`
       Выделить минимальный исполнимый профиль: одно JSON-действие за ход, линейная история, лимиты только шаги/секунды, без sidecar/distributed/desktop/TUI; держать его зелёным отдельным тестом как эталон достаточности
-- [ ] **S136-02** · архитектура · риск medium · MIT · `M: ядро без продуктовых импортов; S: наш слой`
+- [x] **S136-02** · архитектура · риск medium · MIT · `M: ядро без продуктовых импортов; S: наш слой`
       Развязать ядро и продуктовые плоскости: loop.py импортирует server_children (loop.py:60); вынести ChildTransport/ServerChildren в инъекцию и закрепить тест-инвариант «ядро не импортирует server_*, sidecar, distributed, tui, desktop, skills»
-- [ ] **S136-10** · архитектура · риск low · MIT · `W: batch на ThreadPoolExecutor (442 строки); M: batch 275 строк`
+- [x] **S136-10** · архитектура · риск low · MIT · `W: batch на ThreadPoolExecutor (442 строки); M: batch 275 строк`
       Не наращивать distributed/ (3402 строки): пометить как optional-плоскость, исключить из минимального профиля, развивать только при реальном втором узле
-- [ ] **S138-10** · docs/extensions · риск low · MIT · `DSH (architecture.md: Where new behavior goes)`
+- [x] **S138-10** · docs/extensions · риск low · MIT · `DSH (architecture.md: Where new behavior goes)`
       Таблица «куда добавлять поведение» (goal -> mechanism) для наших точек расширения: docs/harness/РАСШИРЕНИЯ.md, сверяемая тестом с ACTIONS, хуками и командами.
-- [ ] **S137-31** · безопасность · риск low · Apache-2.0 · `qwen-code docs/users/features/approval-mode.md:127; packages/cli/src/ui/commands/goalCommand.ts`
+- [x] **S137-31** · безопасность · риск low · Apache-2.0 · `qwen-code docs/users/features/approval-mode.md:127; packages/cli/src/ui/commands/goalCommand.ts`
       Workspace trust gate для автономных режимов (goal/spawn/auto)
 
 ## Гейт 0.1.4.0 (DoD)
@@ -265,4 +267,5 @@
 - 2026-12-11: закрыт V131-P2 (CAN-02) — `72aefde`: оба реальных «патрол-статик» артефакта из прогона 32k доказуемо корректны (проба на стенде: тумблер работает, огр движется), чекер был слеп — (1) читал позицию с linearGradient «ogre-*» в defs вместо настоящего огра, (2) не нормализовал начальное состояние тумблера (сцены, стартующие с patrol ON, читались задом наперёд), (3) не давал времени на «возврат на пост» перед вердиктом о покое. Самопроверка 14/14 (негативы падают по прежним причинам — ослабления нет), оба реальных артефакта теперь проходят; три регрессионных фикстура запирают поведение.
 
 - 2026-12-11: Фаза I сдана и слита — `0ab3f86` (merge `9451e03`, ветка перебазирована на `bd9965a`): фоновый spawn с событием `background-result` и продолжением по child_id, JSON-схемы результата роли с fail-closed валидацией (`invalid_role_result`), возобновляемые рецепты субагентов по task_id, `disallowed_tools`/`inject_agents_md` в ролях, спавн-гарды 6/20. Внутри — реальный фикс `_run_child`: прежние поля `BaseDescriptor` не существуют, TypeError глотался и изоляция worktree всегда падала молча; теперь `BaseDescriptor(base_sha=head_sha, files=())`, корень `<session>/../worktrees/<session_id>`, сбой виден шагом `child_worktree_failed`. 15 тестов, сьют ветки 2781 passed, guards зелёные.
+- 2026-12-11: Фаза M закоммичена — `a4ae903`: `harness.minimal` (один JSON-действие за ход, линейная история, только steps/seconds; фейковая модель завершает задачу), `ChildTransport`/`WaitSuspended` в ядре и `Deps.children_factory` (loop больше не импортирует server_*; AST-инвариант «ядро × продукт» fail-closed), distributed помечен optional (docstring/README/дока, минимальный профиль его не импортирует), `docs/harness/РАСШИРЕНИЯ.md` со сверкой ACTIONS/хуков/команд/статусов тестом, workspace trust gate (`~/.sqwidix/trusted.toml` 0600, `sqwidix trust allow|deny|list`, goal/auto → `permission_required` в non-interactive). 29 новых тестов, полный сьют 2837 passed/7 skipped, четыре guard зелёные.
 - 2026-12-11: Фаза H сдана и слита — `cbde58f` (merge `e3bb17d`, ветка дважды перебазирована поверх слитых C и L): plan/build как свойство сессии (`--mode`, `/plan` `/build`, hard action gate: в plan запрещены write/edit/browser/mcp, разрешена только запись `<session>/plan/plan-N.md`), `plan_write` → `waiting_plan` с переиспользованием cycle-протокола `plan.ready/approve`, goal-режим с независимым verifier'ом по свежим tool-цитатам (contains/regex/absent/exit), паузы с причиной interrupted/verifier_failed/no_progress/limit, `/goal-draft` поверх ideas.py, маршруты `[model.architect]`/`[model.editor]`. Конфликты H×I в loop.py разрешены аддитивно: сохранены и `_instruction_prefix` (I), и phase-хуки (H); дубль `rich_rep` убран. 27 тестов, сьют слитого дерева 2808 passed, четыре guard'а зелёные.
