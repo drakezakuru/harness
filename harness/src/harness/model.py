@@ -254,16 +254,26 @@ class HttpModel:
         Only `delta.content` counts as the final text — reasoning deltas are
         never executed, exactly like reasoning_content in a plain response.
         Usage comes from the closing chunk (requested via stream_options).
+
+        A stream is only a reply when it completed: either the `[DONE]` marker
+        arrived or a choice carried `finish_reason`. A connection that dies
+        mid-stream is a truncated answer, and its partial text is deliberately
+        discarded here so it can never reach `parse_action` — a half-written
+        JSON object may still be valid JSON even though the model was cut off.
         """
         text_parts: list[str] = []
         usage: dict[str, Any] = {}
         finish: str | None = None
+        done = False
         for raw in resp:
             line = raw.strip()
             if not line.startswith(b"data:"):
                 continue
             payload = line[5:].strip()
-            if not payload or payload == b"[DONE]":
+            if payload == b"[DONE]":
+                done = True
+                break
+            if not payload:
                 continue
             try:
                 chunk = json.loads(payload)
@@ -281,6 +291,9 @@ class HttpModel:
             reason = choice.get("finish_reason")
             if isinstance(reason, str):
                 finish = reason
+        if not done and finish is None:
+            raise ModelUnavailable(usage_uncertain=True, kind="stream_truncated",
+                                   reason="поток оборван до завершения ответа")
         tin, tout = usage.get("prompt_tokens"), usage.get("completion_tokens")
         known_in = type(tin) is int and tin >= 0
         known_out = type(tout) is int and tout >= 0

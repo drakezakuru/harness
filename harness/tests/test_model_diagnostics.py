@@ -228,7 +228,12 @@ class _Stream(io.BytesIO):
 
 def _sse(*chunks: dict) -> bytes:
     payload = b"".join(b"data: " + json.dumps(c).encode() + b"\n\n" for c in chunks)
-    return payload + b"datan\n"
+    return payload + b"data: [DONE]\n\n"
+
+
+def _sse_truncated(*chunks: dict) -> bytes:
+    """A stream that dies before [DONE] and before any finish_reason."""
+    return b"".join(b"data: " + json.dumps(c).encode() + b"\n\n" for c in chunks)
 
 
 def test_streamed_reply_is_assembled_from_sse_chunks(monkeypatch):
@@ -243,6 +248,34 @@ def test_streamed_reply_is_assembled_from_sse_chunks(monkeypatch):
     assert reply.text == "Hello"
     assert reply.usage_known and (reply.input_tokens, reply.output_tokens) == (3, 2)
     assert reply.finish_reason == "stop"
+
+
+def test_truncated_stream_never_reaches_the_action_parser(monkeypatch):
+    """A fully valid action followed by a dead connection is not a reply."""
+    action = json.dumps({"action": "write", "params": {"path": "half.txt", "content": "x"}})
+    payload = _sse_truncated({"choices": [{"delta": {"content": action}}]})
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Stream(payload))
+    with pytest.raises(ModelUnavailable, match="stream_truncated"):
+        HttpModel(ModelConfig(model="picked", stream=True)).complete([])
+
+
+def test_truncated_stream_is_retried_when_a_wait_window_is_configured(monkeypatch):
+    """The truncated answer is retried with the same messages, not used as-is."""
+    good = _sse({"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]})
+    bad = _sse_truncated({"choices": [{"delta": {"content": '{"action": "finish"'}}]})
+    replies = iter([bad, good])
+    calls = []
+
+    def request(req, timeout):
+        calls.append(json.loads(req.data))
+        return _Stream(next(replies))
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    model = HttpModel(ModelConfig(model="picked", stream=True), wait_window_s=30.0,
+                      sleep=lambda _s: None)
+    reply = model.complete_step([], remaining=None, require_known_usage=False)
+    assert reply.text == "OK"
+    assert len(calls) == 2
 
 
 def test_streamed_reply_without_usage_marks_usage_unknown(monkeypatch):
