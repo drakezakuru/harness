@@ -135,36 +135,40 @@
 
 ## Фаза H — plan/goal режимы и маршруты моделей
 
-- [ ] **S133-01** · Режимы · риск low · MIT · `opencode v2.5.1: packages/core/src/plugin/plan.ts, agents.mdx`
+*сделано: cbde58f (merge e3bb17d), 27 тестов, полный сьют 2808 passed; конфликты H×I в loop.py разрешены аддитивно (оба набора хуков сохранены), guards зелёные*
+
+- [x] **S133-01** · Режимы · риск low · MIT · `opencode v2.5.1: packages/core/src/plugin/plan.ts, agents.mdx`
       Добавить plan-режим в sqwidix chat: --mode plan и /plan /build. В plan разрешены чтение, поиск, web, ask_user, finish; write запрещён везде, кроме одного каталога планов (например <session>/plan/); spawn — только read-only роли. В системный промпт — инструкция не реализовывать, а попросить переключиться. Режим — свойство сессии, не глобальный конфиг.
-- [ ] **S135-06** · modes · риск medium · Apache-2.0 · `cline@271201e: docs/core-workflows/plan-and-act.mdx; sdk/packages/shared/src/prompt/cline.ts; sdk/packages/core/src/extensions/tools/command-guard.ts`
+- [x] **S135-06** · modes · риск medium · Apache-2.0 · `cline@271201e: docs/core-workflows/plan-and-act.mdx; sdk/packages/shared/src/prompt/cline.ts; sdk/packages/core/src/extensions/tools/command-guard.ts`
       Жёсткая read-only Plan-фаза: --mode plan, только read/grep/search/web/ask/finish, plan-артефакт, явный переход в act
-- [ ] **S137-19** · режимы · риск low · MIT · `kilocode packages/opencode/src/kilocode/plan-file.ts`
+- [x] **S137-19** · режимы · риск low · MIT · `kilocode packages/opencode/src/kilocode/plan-file.ts`
       Plan-файл как единственная разрешённая запись в plan/read-only режиме
-- [ ] **S139-18** · planning · риск low · Apache-2.0 · `Codebuff create_plan + end_turn`
+- [x] **S139-18** · planning · риск low · Apache-2.0 · `Codebuff create_plan + end_turn`
       action that writes a plan file and hands it to the owner for review (waiting_plan pause, continue on plan.approve)
-- [ ] **S137-01** · цель · риск medium · Apache-2.0 · `qwen-code packages/core/src/goals/goal-runtime.ts; docs/users/features/goals.md`
+- [x] **S137-01** · цель · риск medium · Apache-2.0 · `qwen-code packages/core/src/goals/goal-runtime.ts; docs/users/features/goals.md`
       Goal-режим: /goal с objective, независимый verifier по транскрипту, no-progress 3, остановка только по времени/шагам (без токенов)
-- [ ] **S137-02** · цель · риск medium · Apache-2.0 · `qwen-code packages/core/src/goals/goal-verifier.ts`
+- [x] **S137-02** · цель · риск medium · Apache-2.0 · `qwen-code packages/core/src/goals/goal-verifier.ts`
       Verifier требует свежее tool-доказательство (цитата вывода/exit code); нет доказательства — «not yet», цикл продолжается
-- [ ] **S137-03** · цель · риск low · Apache-2.0 · `qwen-code packages/core/src/goals/goal-protocol.ts (pause reasons)`
+- [x] **S137-03** · цель · риск low · Apache-2.0 · `qwen-code packages/core/src/goals/goal-protocol.ts (pause reasons)`
       Пауза всегда с причиной: interrupted / verifier_failed / no_progress / limit — в отчёте, stop_reason и TUI
-- [ ] **S137-04** · идеи · риск low · Apache-2.0 · `qwen-code /goal-draft + наш harness/src/harness/ideas.py`
+- [x] **S137-04** · идеи · риск low · Apache-2.0 · `qwen-code /goal-draft + наш harness/src/harness/ideas.py`
       Подключить ideas.py как read-only goal-draft: карточки цели с checks, owner-gate перед запуском (сейчас модуль мёртвый)
-- [ ] **S135-07** · modes · риск low · Apache-2.0 · `aider@5dc9490: aider/coders/architect_coder.py; aider/args.py`
+- [x] **S135-07** · modes · риск low · Apache-2.0 · `aider@5dc9490: aider/coders/architect_coder.py; aider/args.py`
       Раздельные маршруты [model.architect] и [model.editor]: план — архитектор, применение — редактор, fallback на основную модель
 
 ## Фаза I — субагенты
 
-- [ ] **S133-04** · Субагенты · риск medium · MIT · `opencode v2.5.1: tool/plugin/subagent.ts, agents.mdx`
+*сделано: 0ab3f86 (merge 9451e03), 15 тестов, полный сьют 2781 passed; включая фикс _run_child (BaseDescriptor API, worktree <session>/../worktrees)*
+
+- [x] **S133-04** · Субагенты · риск medium · MIT · `opencode v2.5.1: tool/plugin/subagent.ts, agents.mdx`
       Фоновый spawn: вызов возвращает child_id сразу, родитель получает событие завершения (в консоль/сессию — background-result), может продолжать работу; wait_children остаётся блокирующим для сценария дождаться всех. Продолжение ребёнка — по child_id.
-- [ ] **S133-21** · Субагенты · риск low · AGPL-3.0 (UX-only) · `flecten v0.2.6 (UX): docs/PROMPTS.md (роли Explore/Implement/Review)`
+- [x] **S133-21** · Субагенты · риск low · AGPL-3.0 (UX-only) · `flecten v0.2.6 (UX): docs/PROMPTS.md (роли Explore/Implement/Review)`
       Структурированный результат роли: JSON-схема на роль (summary, files, findings, openQuestions; filesChanged, testsRun, blockers; verdict, findings, evidence) с валидацией на завершении. Лимиты — только шаги/время, без токенов (A20).
-- [ ] **S134-18** · multi-agent · риск medium · Apache-2.0 · `goose: crates/goose/src/agents/subagent_handler.rs, platform_extensions/summon.rs (69c60d3)`
+- [x] **S134-18** · multi-agent · риск medium · Apache-2.0 · `goose: crates/goose/src/agents/subagent_handler.rs, platform_extensions/summon.rs (69c60d3)`
       Субагент-сессия с сохранённым recipe и max_turns, возобновляемая по task id
-- [ ] **S139-02** · subagents · риск low · closed (UX-only) · `ZCode ~/.zcode/agents/*.md frontmatter`
+- [x] **S139-02** · subagents · риск low · closed (UX-only) · `ZCode ~/.zcode/agents/*.md frontmatter`
       role markdown gains disallowed_tools (deny-list narrowing the allow-list) and inject_agents_md (bounded, redacted workspace AGENTS.md in the child prompt)
-- [ ] **S139-13** · subagents · риск low · Apache-2.0 · `Codebuff MAX_SPAWN_AGENTS_PER_CALL / MAX_LIVE_SUBAGENTS_PER_ROOT`
+- [x] **S139-13** · subagents · риск low · Apache-2.0 · `Codebuff MAX_SPAWN_AGENTS_PER_CALL / MAX_LIVE_SUBAGENTS_PER_ROOT`
       explicit spawn guards: per-call spawn limit (6) and a live tree limit (20) on top of max_children/max_depth
 
 ## Фаза J — инструменты
@@ -260,3 +264,5 @@
 - 2026-12-11: запущен агент H (plan/goal: S133-01, S135-06/07, S137-01..04, S137-19, S139-18) от `2883570`. — агенты C (наблюдаемость/таймауты) и G (инструкции/контекст).
 - 2026-12-11: закрыт V131-P2 (CAN-02) — `72aefde`: оба реальных «патрол-статик» артефакта из прогона 32k доказуемо корректны (проба на стенде: тумблер работает, огр движется), чекер был слеп — (1) читал позицию с linearGradient «ogre-*» в defs вместо настоящего огра, (2) не нормализовал начальное состояние тумблера (сцены, стартующие с patrol ON, читались задом наперёд), (3) не давал времени на «возврат на пост» перед вердиктом о покое. Самопроверка 14/14 (негативы падают по прежним причинам — ослабления нет), оба реальных артефакта теперь проходят; три регрессионных фикстура запирают поведение.
 
+- 2026-12-11: Фаза I сдана и слита — `0ab3f86` (merge `9451e03`, ветка перебазирована на `bd9965a`): фоновый spawn с событием `background-result` и продолжением по child_id, JSON-схемы результата роли с fail-closed валидацией (`invalid_role_result`), возобновляемые рецепты субагентов по task_id, `disallowed_tools`/`inject_agents_md` в ролях, спавн-гарды 6/20. Внутри — реальный фикс `_run_child`: прежние поля `BaseDescriptor` не существуют, TypeError глотался и изоляция worktree всегда падала молча; теперь `BaseDescriptor(base_sha=head_sha, files=())`, корень `<session>/../worktrees/<session_id>`, сбой виден шагом `child_worktree_failed`. 15 тестов, сьют ветки 2781 passed, guards зелёные.
+- 2026-12-11: Фаза H сдана и слита — `cbde58f` (merge `e3bb17d`, ветка дважды перебазирована поверх слитых C и L): plan/build как свойство сессии (`--mode`, `/plan` `/build`, hard action gate: в plan запрещены write/edit/browser/mcp, разрешена только запись `<session>/plan/plan-N.md`), `plan_write` → `waiting_plan` с переиспользованием cycle-протокола `plan.ready/approve`, goal-режим с независимым verifier'ом по свежим tool-цитатам (contains/regex/absent/exit), паузы с причиной interrupted/verifier_failed/no_progress/limit, `/goal-draft` поверх ideas.py, маршруты `[model.architect]`/`[model.editor]`. Конфликты H×I в loop.py разрешены аддитивно: сохранены и `_instruction_prefix` (I), и phase-хуки (H); дубль `rich_rep` убран. 27 тестов, сьют слитого дерева 2808 passed, четыре guard'а зелёные.
