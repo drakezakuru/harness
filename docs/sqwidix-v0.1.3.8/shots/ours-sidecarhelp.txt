@@ -1,0 +1,10 @@
+usage: sqwidix sidecar [-h] [--config CONFIG] --json
+                       [--trusted-command NAME=SHA256]
+                       [--trusted-mcp-file FILE]
+
+options:
+  -h, --help            show this help message and exit
+  --config CONFIG
+  --json                JSONL протокол (обязателен)
+  --trusted-command NAME=SHA256
+  --trusted-mcp-file FILE

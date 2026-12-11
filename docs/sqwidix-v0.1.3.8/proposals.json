@@ -1,0 +1,227 @@
+[
+  {
+    "id": "S138-01",
+    "area": "plugins/versions",
+    "change": "Объявлять engines (совместимость с версией Sqwidix) в манифесте любого внешнего набора расширений (MCP-набор, hooks-пакет, commands-пакет, skills-pack); несовместимый — отказ с явным exact-version исключением.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "DSH (plugin-manager: engines.dsh, version-exemptions)",
+    "status": "take"
+  },
+  {
+    "id": "S138-02",
+    "area": "plugins/view",
+    "change": "Единый `sqwidix plugins` (list/enable/disable/inspect) поверх MCP-серверов, hooks, команд и скиллов: имя, тип, enabled, sha256, путь; без установки кода и без сети.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "DSH (plugin-manager: список/тумблеры/inspect) + HE (plugin gate)",
+    "status": "take"
+  },
+  {
+    "id": "S138-03",
+    "area": "plugins/capabilities",
+    "change": "Capability-манифест внешнего пакета: tools.override, network.egress, fs.write, hooks.install; consent-гейт при установке, неизвестные capability отбрасываются fail-closed.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "HE (исторический референс v0.1.1; PluginContext + capability ids)",
+    "status": "take"
+  },
+  {
+    "id": "S138-04",
+    "area": "plugins/index",
+    "change": "Расширить индекс маркетплейса скиллов до общего индекса расширений: kind = skill / mcp / hook / command, версия, совместимость, иконка; сохранить HTTPS-only, обязательный sha256 и запрет cross-origin.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "DSH (plugin index / Discover) + наш skills_marketplace.py",
+    "status": "take"
+  },
+  {
+    "id": "S138-05",
+    "area": "web/stream",
+    "change": "Тонкая web-поверхность: SSE/WebSocket поток status/review/steer с seq+epoch, replay-окном и truncation watermark; без чата, без записи действий.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "DSH (session-follow / agent/assistant-stream) + HE (TUI gateway replay ring)",
+    "status": "take"
+  },
+  {
+    "id": "S138-06",
+    "area": "web/auth",
+    "change": "Токен в стартовом URL -> подписанная cookie; pairing-код для второго браузера; Secure при HTTPS; Host/Origin fence; отказ от wildcard-bind.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "DSH (web-app token/pairing) + HE (pairing store)",
+    "status": "take"
+  },
+  {
+    "id": "S138-07",
+    "area": "errors/retry",
+    "change": "Политика ретраев на маршрут: exponential backoff + jitter, maxRetries, retryableCodes, Retry-After; сейчас в model.py фиксированный retry_delay_s=1.0.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "DSH (dsh-llm-retry, ResolvedRetryPolicy)",
+    "status": "take"
+  },
+  {
+    "id": "S138-08",
+    "area": "errors/empty",
+    "change": "Пустой ответ (finish=stop, нет контента) — отдельный retryable-класс EMPTY_RESPONSE, не ошибка протокола и не штраф K2 (уточняет V131-P1).",
+    "risk": "low",
+    "license": "MIT",
+    "source": "DSH (llm-streaming.md: EMPTY_RESPONSE)",
+    "status": "take"
+  },
+  {
+    "id": "S138-09",
+    "area": "cron",
+    "change": "Локальный планировщик задач (off по умолчанию): подмножество RFC 5545 + IANA-зоны, at-most-once claim, catch_up, доставка local/telegram; лимиты только время/шаги (A20); реализация независимая, не копировать AGPL-код backend/swarmdeck/services/schedule.py.",
+    "risk": "high",
+    "license": "MIT (DSH/HE), AGPL-код не переносить",
+    "source": "DSH (Host Schedule) + HE (cron scheduler)",
+    "status": "take"
+  },
+  {
+    "id": "S138-10",
+    "area": "docs/extensions",
+    "change": "Таблица «куда добавлять поведение» (goal -> mechanism) для наших точек расширения: docs/harness/РАСШИРЕНИЯ.md, сверяемая тестом с ACTIONS, хуками и командами.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "DSH (architecture.md: Where new behavior goes)",
+    "status": "take"
+  },
+  {
+    "id": "S138-11",
+    "area": "config/dump",
+    "change": "`sqwidix config dump` (и --dump-default-config) с редакцией секретов и без сети; правило «неизвестный ключ — ошибка запуска» сохраняется.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "DSH (--dump-config / --dump-default-config)",
+    "status": "take"
+  },
+  {
+    "id": "S138-12",
+    "area": "memory/persistent",
+    "change": "Файловая память между запусками MEMORY.md/USER.md с бюджетами, threat scan и frozen prompt snapshot.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "HE (исторический референс v0.1.1; STATE_AND_MEMORY.md)",
+    "status": "skip"
+  },
+  {
+    "id": "S138-13",
+    "area": "gateway/http-api",
+    "change": "OpenAI-совместимый HTTP API (/v1/chat/completions, /v1/responses, /v1/runs SSE) поверх харнесса.",
+    "risk": "high",
+    "license": "MIT",
+    "source": "HE (исторический референс v0.1.1; api_server.py)",
+    "status": "skip"
+  },
+  {
+    "id": "S138-14",
+    "area": "security/in-process",
+    "change": "Плагины исполняются in-process вне workspace sandbox, установка через pnpm, build-скрипты с approval.",
+    "risk": "high",
+    "license": "MIT",
+    "source": "DSH (plugin-manager: Host code in-process)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S138-15",
+    "area": "tools/parallel",
+    "change": "Режим parallel / exclusive на инструмент и барьеры порядка.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "DSH (ToolExecutionMode)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S138-16",
+    "area": "session/log",
+    "change": "Append-only журнал как единственный источник контекста + миграции поколений vN->vN+1.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "DSH (session log, model-visible means logged)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S138-17",
+    "area": "compaction",
+    "change": "Компакция как capability seam с lease, shadowedSeqs и image-offload.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "DSH (compaction/start -> summary -> compaction/end)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S138-18",
+    "area": "approvals/floors",
+    "change": "Hardline floors (catastrophic commands) до любых bypass-режимов.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "HE (исторический референс v0.1.1; approval_floors.py)",
+    "status": "skip"
+  },
+  {
+    "id": "S138-19",
+    "area": "skills/quarantine",
+    "change": "Quarantine -> scan -> provenance lock при установке скиллов.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "HE (исторический референс v0.1.1; skills hub)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S138-20",
+    "area": "memory-engines/precedence",
+    "change": "Правило bundled > user > project для движков памяти/контекста, чтобы рабочий каталог не подменял встроенный провайдер.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "HE (исторический референс v0.1.1; reversed discovery)",
+    "status": "skip"
+  },
+  {
+    "id": "S138-21",
+    "area": "cli/headless",
+    "change": "--profile headless \"job\" — одна сессия, финальный ответ, выход.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "DSH (headless profile)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S138-22",
+    "area": "ui/hmr",
+    "change": "Hot module reload конфигурации плагинов.",
+    "risk": "high",
+    "license": "MIT",
+    "source": "DSH (dsh-hmr)",
+    "status": "skip"
+  },
+  {
+    "id": "S138-23",
+    "area": "plugins/profiles",
+    "change": "Профили = упорядоченные bundle-слои + patch по id строки + home/--patch оверлеи.",
+    "risk": "high",
+    "license": "MIT",
+    "source": "DSH (profiles/bundles/patch layers)",
+    "status": "skip"
+  },
+  {
+    "id": "S138-24",
+    "area": "tools/spill",
+    "change": "Порог результата -> артефакт с превью и путём, чтобы большой вывод не съедал контекст.",
+    "risk": "low",
+    "license": "MIT",
+    "source": "HE (spillover) + DSH (resultBudget)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S138-25",
+    "area": "session/handoff",
+    "change": "Терминальная квитанция и resume после SIGKILL, died/unknown вместо выдуманного статуса.",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "HE (gateway crash recovery / delivery ledger)",
+    "status": "ours-better"
+  }
+]
