@@ -99,11 +99,13 @@
 
 ## Фаза F — сессии, чекпоинты, rewind
 
-- [ ] **S132-12** · sessions · риск medium · Apache-2.0 · `gemini-cli docs/cli/rewind.md`
+*сделано: 2c1e0eb (merge 9d17621), полный сьют 2567 passed + 10 новых тестов*
+
+- [x] **S132-12** · sessions · риск medium · Apache-2.0 · `gemini-cli docs/cli/rewind.md`
       /rewind — выбор «разговор+файлы / только разговор / только файлы» поверх checkpoint.json и write-journal receipts
-- [ ] **S135-08** · checkpoints · риск medium · Apache-2.0 · `cline@271201e: sdk/packages/core/src/hooks/checkpoint-hooks.ts; docs/core-workflows/checkpoints.mdx`
+- [x] **S135-08** · checkpoints · риск medium · Apache-2.0 · `cline@271201e: sdk/packages/core/src/hooks/checkpoint-hooks.ts; docs/core-workflows/checkpoints.mdx`
       Чекпоинт на каждую мутирующую запись и CLI sessions rewind --list/--to <seq> поверх существующего rewind.py
-- [ ] **S135-09** · checkpoints · риск medium · Apache-2.0 · `cline@271201e: docs/core-workflows/checkpoints.mdx; sdk/packages/core/src/session/checkpoint-restore.ts`
+- [x] **S135-09** · checkpoints · риск medium · Apache-2.0 · `cline@271201e: docs/core-workflows/checkpoints.mdx; sdk/packages/core/src/session/checkpoint-restore.ts`
       Три режима восстановления: files / task-only / both, с append-only restore-событием и fork вместо удаления истории
 
 ## Фаза G — инструкции, правила, контекст
@@ -233,4 +235,6 @@
 - 2026-12-11: Фаза D сдана агентом и слита — `c99c0a0` (merge `07ca70b`): UI-статусы, connection recovery, Context X-Ray; vitest 433/433, typecheck чисто.
 - 2026-12-11: B и F пережили рестарт рантайма (правки в worktree целы), возобновлены; merge — после их отчётов.
 - 2026-12-11: опрос 28 отложенных завершён (7 раундов по 4): 27 взято в 0.1.4.0.1–0.1.4.0.6, S136-08 оставлен; план — `docs/sqwidix-v0.1.4.0.1/PLAN.md` + `decisions.json` (`c421e88`), там же фича автодробления планов и волна перепоиска ~50 харнессов после .1.
+- 2026-12-11: Фаза F сдана и слита — `2c1e0eb` (merge `9d17621`): per-write checkpoints, `sessions rewind/restore --list/--to`, `--files/--task/--both`, `/rewind` в чате; полный сьют 2567 passed + 10 новых тестов.
+- 2026-12-11: запущен агент Фазы E (headless/CLI: S132-09/10, S138-11, S137-27, S139-01, S133-08) параллельно с доработкой Фазы B.
 
