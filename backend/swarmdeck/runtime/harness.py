@@ -418,8 +418,9 @@ class HarnessActuator:
                     resume=resume, children=children, allow_write="files.write" in caps,
                     approval_mode="ultra", confirm=_confirm_denied,
                     should_stop=lambda: live.stop.is_set() or self._closing(),
-                    max_steps=self._max_steps, max_minutes=self._max_minutes,
-                    max_tokens=prepared.limits.tokens, max_seconds=prepared.limits.seconds,
+                    max_steps=(prepared.limits.steps if prepared.limits.steps is not None
+                               else self._max_steps),
+                    max_minutes=self._max_minutes, max_seconds=prepared.limits.seconds,
                     max_cycles=prepared.limits.cycles, steer=steer, observer=events.emit,
                     ))
                 report = await _settle_worker(live.worker, live.stop)
