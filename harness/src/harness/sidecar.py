@@ -49,6 +49,8 @@ from harness.mcp import McpError, McpGate, McpServerConfig
 from harness.model import CircuitBreaker, FallbackRoute, HttpModel, ModelDeadline, ModelError, ResilientModel, cost_usd, is_usage_tracked
 from harness.questions import QuestionError, QuestionStore
 from harness.safety import READ_ONLY_TOOLS, redact
+
+from .modes import PLAN_ALLOWED_ACTIONS
 from harness.session import SESSION_ID, SessionError
 from harness.snapshot import create_snapshot, load_snapshot_manifest
 from harness.port import ToolError
@@ -642,6 +644,14 @@ class SidecarServer:
                     role_routes[model_id] = self._model_for_cycle(selected, cfg, wait_window_s=wait_window_s), cfg
                 return role_routes[model_id]
 
+            def route_model(route_cfg: ModelConfig) -> tuple[Any, ModelConfig]:
+                """S135-07: architect/editor routes use their own configured provider."""
+                cache_key = f"route:{route_cfg.base_url}:{route_cfg.model}"
+                if cache_key not in role_routes:
+                    role_routes[cache_key] = (self._model_for_cycle(
+                        _make_http_model(route_cfg), route_cfg, wait_window_s=wait_window_s), route_cfg)
+                return role_routes[cache_key]
+
             def _child_observer(event_name: str, payload: dict[str, Any]) -> None:
                 cid = str(payload.get("child_id") or "")
                 with self._state_lock:
@@ -665,7 +675,8 @@ class SidecarServer:
                             }
                 self._emit_event(event_name, payload, step=self.step)
 
-            def _make_run_deps(allowed_override: frozenset[str] | None, *, read_only_phase: bool) -> Deps:
+            def _make_run_deps(allowed_override: frozenset[str] | None, *, read_only_phase: bool,
+                               phase: str | None = "build") -> Deps:
                 allowed = (
                     allowed_override
                     if allowed_override is not None
@@ -712,6 +723,9 @@ class SidecarServer:
                     write_journal=journal,
                     checkpoint_observer=checkpoint, write_observer=write_done, before_write=before_write,
                     allowed_tools=allowed,
+                    phase=phase,
+                    plan_gate=self._plan_gate if phase == "plan" else None,
+                    route_model_factory=route_model,
                     hooks=self._hooks,
                     child_observer=_child_observer,
                     stage_emitter=self._on_stage_event,
@@ -723,7 +737,35 @@ class SidecarServer:
             state_dir = self.session_dir.parent
             goal = str(start_cmd["goal"])
             role = str(start_cmd["role"])
-            if self.plan_before_edit and self.permission_mode != "read_only" and not start_cmd.get("resume"):
+            requested_mode = start_cmd.get("mode")
+            run_mode = str(requested_mode or "build").lower()
+            if run_mode in ("plan", "architect") and not start_cmd.get("resume"):
+                # S133-01/S135-06/S139-18: hard read-only Plan session. The loop
+                # writes the plan file (plan_write) and pauses in waiting_plan;
+                # plan.approve is the explicit transition to a separate act run.
+                self._switch_session(state_dir, f"{base_sid}-plan", keep_steer=True)
+                plan_prompt = (
+                    f"{goal}\nPLAN MODE: do not modify workspace files. Inspect the workspace if needed, then "
+                    'write the plan with the plan_write action: {"action":"plan_write","params":'
+                    '{"plan":"<markdown plan>","summary":"...","files_planned":["relative/paths"],'
+                    '"risks":["..."],"checks":["..."]}}. The owner reviews the plan file; after approval the '
+                    "act phase applies it."
+                )
+                report = run_task(effective_cfg,
+                                  _make_run_deps(PLAN_ALLOWED_ACTIONS, read_only_phase=True, phase="plan"),
+                                  plan_prompt, self.session_id, role=role)
+                approved = isinstance(report.report, dict) and bool(report.report.get("approved"))
+                if approved and not self._should_stop() and self.permission_mode != "read_only":
+                    plan_path = str(report.report.get("plan_path") or "")
+                    plan_content = str(report.report.get("plan_content") or "")
+                    self.plan_approved = True
+                    self._switch_session(state_dir, f"{base_sid}-exec", keep_steer=True)
+                    manifest = self._ensure_snapshot()
+                    executed = True
+                    report = run_task(
+                        effective_cfg, _make_run_deps(None, read_only_phase=False, phase="build"),
+                        f"{goal}\nOwner-approved plan ({plan_path}):\n{plan_content}", self.session_id, role=role)
+            elif self.plan_before_edit and self.permission_mode != "read_only" and not start_cmd.get("resume"):
                 revision = 1
                 note = ""
                 previous = ""
@@ -773,7 +815,10 @@ class SidecarServer:
                 manifest = self._ensure_snapshot()
                 executed = True
                 read_only = self.permission_mode == "read_only"
-                run_deps = _make_run_deps(READ_ONLY_TOOLS if read_only else None, read_only_phase=read_only)
+                resume_phase = (("plan" if run_mode in ("plan", "architect") else "build")
+                                if requested_mode else None)
+                run_deps = _make_run_deps(READ_ONLY_TOOLS if read_only else None, read_only_phase=read_only,
+                                          phase=resume_phase)
                 if start_cmd.get("resume"):
                     report = resume_task(effective_cfg, run_deps, self.session_id)
                 else:
@@ -1517,6 +1562,32 @@ class SidecarServer:
             self._perm_decisions[pid] = (str(cmd["decision"]), cmd.get("note"))
             self._cond.notify_all()
             self._rpc_ok(cmd_id, "permission", {"permission_id": pid, "decision": cmd["decision"]})
+
+    def _plan_gate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """S139-18: hand a written plan to the owner and wait for `plan.approve`.
+
+        Reuses the canonical `waiting_plan` state and `plan.ready`/`plan.approved`
+        events; no second plan protocol is introduced.
+        """
+        protocol_payload = {key: payload.get(key) for key in ("plan_id", "summary", "files_planned", "risks")}
+        with self._cond:
+            self._pending_plan = protocol_payload
+            self._plan_decision = None
+            self._plan_note = None
+            self.waiting_on = "plan"
+            self._emit_event("plan.ready", protocol_payload, step=self.step)
+            while self._plan_decision is None and not self._should_stop():
+                if self.deadline_status()[0]:
+                    self.cancel.request("graceful", reason="deadline")
+                    break
+                self._cond.wait(timeout=0.1)
+            decision = self._plan_decision
+            note = self._plan_note or ""
+            self._pending_plan = None
+            self.waiting_on = "none"
+        if self._should_stop():
+            return {"decision": "stop", "note": ""}
+        return {"decision": decision or "stop", "note": note}
 
     def _handle_plan_approve(self, cmd: dict[str, Any]) -> None:
         cmd_id = cmd["id"]

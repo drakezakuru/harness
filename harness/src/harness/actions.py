@@ -56,6 +56,8 @@ ACTIONS: dict[str, ActionSpec] = {
                                     "questions", "header", "multiple", "custom", "background", "notes"),
                    handler="loop"),
         ActionSpec("mcp_call", ("server", "tool"), ("arguments",), handler="loop"),
+        # S139-18: writes the one allowed plan file and hands it to the owner.
+        ActionSpec("plan_write", ("plan",), ("summary", "files_planned", "risks", "checks"), handler="loop"),
         ActionSpec("finish", ("summary",), ("report", "limitations", "partial", "assumptions"), handler="loop"),
     )
 }
@@ -107,6 +109,17 @@ def validate(action_type: str, params: dict[str, Any]) -> Action:
             parse_physical_limits(params["limits"])
         except ValueError as exc:
             raise ProtocolError(str(exc)) from None
+    if action_type == "plan_write":
+        plan = params.get("plan")
+        if not isinstance(plan, str) or not plan.strip():
+            raise ProtocolError("plan_write: plan должен быть непустой markdown-строкой")
+        if "summary" in params and (not isinstance(params["summary"], str) or len(params["summary"]) > 2000):
+            raise ProtocolError("plan_write: summary — строка до 2000 символов")
+        for name in ("files_planned", "risks", "checks"):
+            value = params.get(name)
+            if value is not None and (not isinstance(value, list) or len(value) > 50
+                                      or any(not isinstance(item, str) for item in value)):
+                raise ProtocolError(f"plan_write: {name} должен быть списком строк")
     if action_type == "todo_write":
         items = params.get("items")
         if not isinstance(items, list) or not items or len(items) > MAX_TODO_ITEMS:

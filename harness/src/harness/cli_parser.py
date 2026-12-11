@@ -8,6 +8,7 @@ from . import __version__, plan_ingest
 from .check_catalog import CHECK_PRESETS
 from .config import ModelConfig
 from .intake import INTAKE_MODES
+from .modes import MODE_PHASE_ALIASES
 from .safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES
 from ._cycle_entry import add_cycle_parsers as _add_cycle_parsers
 
@@ -118,8 +119,12 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--command-id", help="UUID команды создания: тот же запрос после неизвестного исхода")
     run_p.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS", help="период опроса журнала событий")
     run_p.add_argument("--role", default=None)
-    run_p.add_argument("--mode", choices=sorted(APPROVAL_MODES), default=None,
-                       help="режим подтверждений (по умолчанию careful)")
+    run_p.add_argument("--mode", choices=sorted(APPROVAL_MODES | frozenset(MODE_PHASE_ALIASES)), default=None,
+                       help="режим подтверждений (по умолчанию careful) или фаза: plan|architect (только чтение и plan-файл), build|act")
+    run_p.add_argument("--goal", metavar="OBJECTIVE",
+                       help="цель: /goal-режим с независимым verifier по свежему tool-доказательству")
+    run_p.add_argument("--goal-check", action="append", default=[], metavar="CHECK",
+                       help="проверка цели: contains:<текст> | regex:<шаблон> | absent:<текст> | exit:<код> (повторяемая)")
     run_p.add_argument("--unsafe-auto", action="store_true", help=argparse.SUPPRESS)
     run_p.add_argument("--important", action="store_true")
     _add_local_capability_options(run_p)
@@ -133,7 +138,12 @@ def _build_parser() -> argparse.ArgumentParser:
     # 2. harness chat
     chat_p = sub.add_parser("chat", help="Интерактивный терминальный режим (REPL)")
     chat_p.add_argument("--config")
-    chat_p.add_argument("--mode", choices=sorted(SELECTABLE_CHAT_MODES), default="careful")
+    chat_p.add_argument("--mode", choices=sorted(SELECTABLE_CHAT_MODES), default="careful",
+                        help="режим подтверждения; plan|build|architect|act — фаза сессии "
+                             "(plan: только чтение и plan-файл, переход в build — явный)")
+    # S133-01: `chat --mode plan|build` is rewritten to this hidden flag in main()
+    # so the approval-mode choices keep their published contract.
+    chat_p.add_argument("--phase", choices=("plan", "build"), default=None, help=argparse.SUPPRESS)
     chat_p.add_argument("--session", help="локальная сессия или UUID серверной задачи")
     chat_p.add_argument("--offline", action="store_true")
     _add_local_capability_options(chat_p)
