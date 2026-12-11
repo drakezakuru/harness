@@ -31,11 +31,20 @@ def _read(path: Path) -> str:
 
 def test_module_exposes_exactly_the_pinned_public_values() -> None:
     assert (live_provider.LIVE_BASE_URL, live_provider.LIVE_MODEL) == EXPECTED_LIVE_ENDPOINT
+    assert (live_provider.FALLBACK_BASE_URL, live_provider.FALLBACK_MODEL) == (
+        "https://api.samp.team/v1", "deepseek-v4.1-flash-1017")
+
+
+def test_fallback_route_is_not_the_same_as_the_primary() -> None:
+    """The fallback must be a genuinely different provider, not an alias."""
+    assert live_provider.FALLBACK_BASE_URL != live_provider.LIVE_BASE_URL
+    assert "-fast" not in live_provider.FALLBACK_MODEL, "the -fast alias is reasoning-only and returns no content"
 
 
 def test_module_is_data_only() -> None:
     public = {name for name in live_provider.__dict__ if not name.startswith("__")}
-    assert public == {"annotations", "LIVE_BASE_URL", "LIVE_MODEL"}, sorted(public)
+    assert public == {"annotations", "LIVE_BASE_URL", "LIVE_MODEL",
+                      "FALLBACK_BASE_URL", "FALLBACK_MODEL"}, sorted(public)
     source = Path(live_provider.__file__).read_text(encoding="utf-8")
     body = source.split('"""', 2)[2]
     imports = [line for line in body.splitlines() if line.lstrip().startswith(("import ", "from "))]
