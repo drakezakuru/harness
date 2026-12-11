@@ -11,6 +11,7 @@ from typing import Any
 from dontdo.guards.harness_tools import HarnessToolDenied, WorkspaceTools, unavailable
 
 from .children import ChildStrategy
+from .edit_blocks import EditProtocolError, SearchReplaceError, apply_search_replace, format_edit_error, normalize_edit_blocks
 from .port import ToolError, ToolPort
 
 
@@ -49,6 +50,34 @@ class ServerToolPort(ToolPort):
 
     def search_files(self, pattern: str, path: str = ".") -> str:
         return self._call(self._workspace.search_files, pattern, path)
+
+    def code_map(self, query: str = "", path: str = ".", top: int = 20) -> str:
+        # The workspace adapter has no file-content walk; fail closed instead of pretending.
+        return self._call(unavailable)
+
+    def edit(self, path: str, search: str = "", replace: str = "",
+             blocks: list[dict[str, str]] | None = None) -> str:
+        if not self._allow_write:
+            raise ToolError("files.write is not granted")
+        try:
+            block_params: dict[str, object] = {"search": search, "replace": replace}
+            if blocks is not None:
+                block_params["blocks"] = blocks
+            block_list = normalize_edit_blocks(block_params)
+        except EditProtocolError as exc:
+            raise ToolError(str(exc)) from None
+        text = self._call(self._workspace.read, path)
+        try:
+            new_text = apply_search_replace(text, block_list)
+        except SearchReplaceError as exc:
+            raise ToolError(format_edit_error(exc)) from None
+        self._call(self._workspace.write, path, new_text)
+        from .tools import python_syntax_note
+
+        note = python_syntax_note(path, new_text.encode("utf-8"))
+        return (f"edit: применено блоков {len(block_list)} в {path} "
+                f"({len(text)} -> {len(new_text)} символов)"
+                + (f"\n{note}" if note else ""))
 
     def browser_open(self, url: str) -> str:
         return self._call(unavailable)

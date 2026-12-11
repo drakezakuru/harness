@@ -91,6 +91,13 @@ class RecordingPort(ToolPort):
     def search_text(self, pattern: str, path: str = ".") -> str:
         return self._rec("search_text", pattern=pattern, path=path)
 
+    def code_map(self, query: str = "", path: str = ".", top: int = 20) -> str:
+        return self._rec("code_map", query=query, path=path, top=top)
+
+    def edit(self, path: str, search: str = "", replace: str = "",
+             blocks: list[dict[str, str]] | None = None) -> str:
+        return self._rec("edit", path=path, search=search, replace=replace, blocks=blocks)
+
     def browser_open(self, url: str) -> str:
         return self._rec("browser_open", url=url)
 
@@ -125,6 +132,8 @@ SAMPLE_PARAMS: dict[str, dict[str, Any]] = {
     "search_files": {"pattern": "*.md"},
     "grep": {"pattern": "needle"},
     "search_text": {"pattern": "needle"},
+    "code_map": {"query": "needle"},
+    "edit": {"path": "a.txt", "search": "a", "replace": "b"},
     "browser_open": {"url": "https://example.test"},
     "browser_click": {"selector": "#b", "label": "ok"},
     "browser_type": {"selector": "#i", "text": "hi"},

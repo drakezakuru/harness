@@ -28,7 +28,7 @@ SELECTABLE_CHAT_MODES: frozenset[str] = APPROVAL_MODES | LEGACY_APPROVAL_MODES
 
 UI_PERMISSION_MODES: frozenset[str] = frozenset({"read_only", "ask", "full"})
 READ_ONLY_TOOLS: frozenset[str] = frozenset({"read", "search_files", "grep", "search_text", "skill_view", "code_search",
-                                             "wait_children", "todo_write", "todo_read"})
+                                             "code_map", "wait_children", "todo_write", "todo_read"})
 
 MODE_PROMPT_HINT: dict[str, str] = {
     "ultra": "Режим ultra: действуй инициативно, рутину решай сам, не переспрашивай; разрушительные действия и работа с секретами всё равно требуют подтверждения владельца.",
@@ -91,17 +91,31 @@ def looks_like_secret_path(path: str) -> bool:
     return is_secret_path(path)
 
 
+def _action_text(action: Action) -> str:
+    """Text the action writes: `content` for write, replacement blocks for edit."""
+    params = action.params
+    if action.type == "edit":
+        parts = [params.get("search", ""), params.get("replace", "")]
+        for block in params.get("blocks") or []:
+            if isinstance(block, dict):
+                parts.extend(str(block.get(key, "")) for key in ("search", "replace"))
+        return "\n".join(str(part) for part in parts if isinstance(part, str))
+    return str(params.get("content", ""))
+
+
 def secret_reason(action: Action, workspace: Path) -> str | None:
     """Почему действие работает с секретами (причина для журнала) или `None`.
 
     Жёсткий пол безопасности: срабатывает в любом режиме, включая `ultra` и `never`.
     """
     p = action.params
-    if action.type in {"read", "write"} and looks_like_secret_path(str(p.get("path", ""))):
+    if action.type in {"read", "write", "edit"} and looks_like_secret_path(str(p.get("path", ""))):
         return "работа с файлом секретов"
     for value in p.values():
         if isinstance(value, str) and contains_secret(value):
             return "секрет в параметрах действия"
+    if action.type == "edit" and contains_secret(_action_text(action)):
+        return "секрет в параметрах действия"
     return None
 
 
@@ -122,13 +136,14 @@ def danger_reason(action: Action, workspace: Path) -> str | None:
             return f"опасная подпись клика: {label[:60]}"
     if t == "browser_type" and DANGEROUS_TEXT.search(str(p.get("text", ""))):
         return "опасная команда в тексте ввода"
-    if t == "write" and DANGEROUS_TEXT.search(str(p.get("content", ""))) and str(p.get("path", "")).endswith((".sh", ".bash", ".yml", ".yaml")):
+    if t in {"write", "edit"} and DANGEROUS_TEXT.search(_action_text(action)) and str(p.get("path", "")).endswith((".sh", ".bash", ".yml", ".yaml")):
         return "опасная команда в исполняемом файле"
     return None
 
 
 # Network actions (`web_search`, `web_fetch`, `browser_*`) are gated by network_gate, NOT READ_ONLY_ACTIONS.
-READ_ONLY_ACTIONS = frozenset({"read", "search_files", "grep", "search_text", "skill_view", "code_search", "wait_children"})
+READ_ONLY_ACTIONS = frozenset({"read", "search_files", "grep", "search_text", "skill_view", "code_search",
+                               "code_map", "wait_children"})
 
 
 def guard_reason(action: Action, workspace: Path) -> str | None:

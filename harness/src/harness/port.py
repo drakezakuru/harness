@@ -39,6 +39,13 @@ class ToolPort(abc.ABC):
     def search_text(self, pattern: str, path: str = ".") -> str:
         return self.grep(pattern, path)
 
+    def code_map(self, query: str = "", path: str = ".", top: int = 20) -> str:
+        raise ToolError("карта кода недоступна для этого порта")
+
+    def edit(self, path: str, search: str = "", replace: str = "",
+             blocks: list[dict[str, str]] | None = None) -> str:
+        raise ToolError("edit недоступен для этого порта")
+
     @abc.abstractmethod
     def browser_open(self, url: str) -> str: ...
 
@@ -110,6 +117,20 @@ class JournalingPort(ToolPort):
 
     def search_text(self, pattern: str, path: str = ".") -> str:
         return self._run("search_text", pattern=pattern, path=path)
+
+    def code_map(self, query: str = "", path: str = ".", top: int = 20) -> str:
+        return self._run("code_map", query=query, path=path, top=top)
+
+    def edit(self, path: str, search: str = "", replace: str = "",
+             blocks: list[dict[str, str]] | None = None) -> str:
+        kwargs: dict[str, Any] = {"path": path}
+        if search:
+            kwargs["search"] = search
+        if replace:
+            kwargs["replace"] = replace
+        if blocks is not None:
+            kwargs["blocks"] = blocks
+        return self._run("edit", **kwargs)
 
     def browser_open(self, url: str) -> str:
         return self._run("browser_open", url=url)

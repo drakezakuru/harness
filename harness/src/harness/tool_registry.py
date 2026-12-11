@@ -169,6 +169,8 @@ def _register_builtin_tools() -> None:
         ("grep", "fs", "Найти буквальную подстроку в файлах", {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}, None),
         ("search_text", "fs", "Найти буквальную подстроку в файлах", {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}, None),
         ("code_search", "fs", "AST + BM25 поиск символов и функций в проекте", {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}, None),
+        ("code_map", "fs", "Ранжированная карта символов и ссылок проекта (PageRank)", {"type": "object", "properties": {"query": {"type": "string"}, "path": {"type": "string"}, "top": {"type": "integer"}}}, None),
+        ("edit", "fs", "Правка файла блоками SEARCH/REPLACE", {"type": "object", "properties": {"path": {"type": "string"}, "search": {"type": "string"}, "replace": {"type": "string"}, "blocks": {"type": "array"}}, "required": ["path"]}, None),
         ("browser_open", "browser", "Открыть URL в браузере", {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}, _has_playwright),
         ("browser_click", "browser", "Кликнуть по CSS-селектору", {"type": "object", "properties": {"selector": {"type": "string"}}, "required": ["selector"]}, _has_playwright),
         ("browser_type", "browser", "Ввести текст в поле", {"type": "object", "properties": {"selector": {"type": "string"}, "text": {"type": "string"}}, "required": ["selector", "text"]}, _has_playwright),

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import stat
+import string
 import threading
 import tomllib
 from dataclasses import dataclass, field
@@ -204,6 +205,21 @@ class VerificationConfig:
 
 
 @dataclass(frozen=True)
+class GitConfig:
+    """S135-04: optional auto-commit of the agent's own edits; off by default, never push.
+
+    ``auto_commit`` — ``off`` | ``per_step`` (after the next non-mutating step closes a
+    batch) | ``per_task`` (at finish). ``message`` — ``auto`` (deterministic subject) or a
+    template with ``{action}``/``{paths}``/``{count}``. ``trailer`` adds
+    ``Co-authored-by: sqwidix (<model>)``.
+    """
+
+    auto_commit: str = "off"
+    message: str = "auto"
+    trailer: bool = True
+
+
+@dataclass(frozen=True)
 class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     jev: JevConfig = field(default_factory=JevConfig)
@@ -222,6 +238,7 @@ class Config:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     verification: VerificationConfig = field(default_factory=VerificationConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
+    git: GitConfig = field(default_factory=GitConfig)
     fallback_model: ModelConfig | None = None
     mini_model: ModelConfig | None = None
     # S135-07: separate plan/act routes. The architect answers the plan phase,
@@ -366,7 +383,7 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
 
 
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -544,8 +561,33 @@ def parse(data: dict[str, Any]) -> Config:
     if type(max_timeouts) is not int or not low <= max_timeouts <= high:
         raise ConfigError(f"[tools].max_consecutive_timeouts: нужно целое {low}..{high}, получено {max_timeouts!r}")
 
+    # S135-04: auto-commit is opt-in; the message is deterministic unless a template is given.
+    g = _section(data, "git", {"auto_commit", "message", "trailer"})
+    auto_commit = g.get("auto_commit", GitConfig.auto_commit)
+    if auto_commit not in {"off", "per_step", "per_task"}:
+        raise ConfigError(f"[git].auto_commit: нужно 'off', 'per_step' или 'per_task', получено {auto_commit!r}")
+    commit_message = g.get("message", GitConfig.message)
+    if (not isinstance(commit_message, str) or not commit_message.strip()
+            or len(commit_message) > 500 or any(ch in commit_message for ch in "\r\n\x00")):
+        raise ConfigError("[git].message: нужна непустая однострочная строка (auto или шаблон)")
+    if commit_message != "auto" and "{paths}" not in commit_message and "{action}" not in commit_message:
+        raise ConfigError("[git].message: шаблон должен содержать {paths} или {action} (или \"auto\")")
+    if commit_message != "auto":
+        try:
+            fields = {name for _, name, _, _ in string.Formatter().parse(commit_message) if name}
+        except ValueError:
+            raise ConfigError("[git].message: шаблон не разбирается (проверьте фигурные скобки)") from None
+        unknown_fields = fields - {"action", "paths", "count"}
+        if unknown_fields:
+            raise ConfigError(f"[git].message: неизвестные подстановки {', '.join(sorted(unknown_fields))}")
+    trailer = g.get("trailer", GitConfig.trailer)
+    if not isinstance(trailer, bool):
+        raise ConfigError("[git].trailer: нужно true или false")
+    git_cfg = GitConfig(auto_commit=auto_commit, message=commit_message, trailer=trailer)
+
     return Config(
         memory=memory, verification=VerificationConfig(allowlist), tools=ToolsConfig(tool_timeout, max_timeouts),
+        git=git_cfg,
         server=server, owner=owner,
         model=model, fallback_model=_optional_model_route(m, "fallback"), mini_model=_optional_model_route(m, "mini"),
         architect_model=_optional_model_route(m, "architect"), editor_model=_optional_model_route(m, "editor"),

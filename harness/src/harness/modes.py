@@ -36,7 +36,7 @@ MODE_PHASE_ALIASES: dict[str, str] = {
 # `browser_*`, `mcp_call`) are absent by design; `spawn` is additionally
 # restricted to read-only roles inside the loop.
 PLAN_ALLOWED_ACTIONS = frozenset({
-    "read", "grep", "search_text", "search_files", "skill_view",
+    "read", "grep", "search_text", "search_files", "skill_view", "code_map",
     "web_search", "web_fetch", "ask_user", "finish", "plan_write",
     "todo_write", "todo_read", "stage_start", "stage_finish", "jev_ask",
     "spawn", "wait_children",

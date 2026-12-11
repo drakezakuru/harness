@@ -35,6 +35,10 @@ ACTIONS: dict[str, ActionSpec] = {
     for spec in (
         ActionSpec("read", ("path",), ("offset", "limit", "start_line", "end_line")),
         ActionSpec("write", ("path", "content")),
+        # S135-02: `search`+`replace` or `blocks`; validate() normalizes to `blocks`.
+        ActionSpec("edit", ("path",), ("search", "replace", "blocks")),
+        # S135-01: read-only ranked repository map; no token budget, artifact offload by _budget.
+        ActionSpec("code_map", (), ("query", "path", "top")),
         ActionSpec("grep", ("pattern",), ("path",)),
         ActionSpec("search_text", ("pattern",), ("path",)),
         ActionSpec("search_files", ("pattern",), ("path",)),
@@ -52,6 +56,10 @@ ACTIONS: dict[str, ActionSpec] = {
         ActionSpec("stage_finish", ("stage_id",), ("status", "summary"), handler="loop"),
         ActionSpec("todo_write", ("items",), handler="loop"),
         ActionSpec("todo_read", (), handler="loop"),
+        # S139-03: a read-only tool runs off the step thread; completion is delivered as an
+        # observation/journal event and stop_background discards a late result.
+        ActionSpec("run_background", ("action",), ("params",), handler="loop"),
+        ActionSpec("stop_background", ("task_id",), handler="loop"),
         ActionSpec("ask_user", (), ("text", "options", "default", "why", "stage_id", "branch",
                                     "questions", "header", "multiple", "custom", "background", "notes"),
                    handler="loop"),
@@ -72,6 +80,12 @@ TODO_PRIORITIES = ("high", "medium", "low")
 MAX_TODO_ITEMS = 50
 MAX_TODO_CONTENT = 500
 TODO_ITEM_FIELDS = frozenset({"content", "status", "priority"})
+
+# S139-03: background runs are read-only only — a write/edit could race the foreground
+# cycle; network reads are still gated by network_gate inside the port call.
+BACKGROUND_ACTIONS = frozenset({
+    "read", "grep", "search_text", "search_files", "web_search", "web_fetch", "code_map",
+})
 
 
 @dataclass(frozen=True)
@@ -142,6 +156,36 @@ def validate(action_type: str, params: dict[str, Any]) -> Action:
                 raise ProtocolError(f"todo_write: priority пункта должен быть одним из {', '.join(TODO_PRIORITIES)}")
             cleaned.append({"content": content.strip(), "status": status, "priority": priority})
         params = {**params, "items": cleaned}
+    if action_type == "edit":
+        # S135-02: the model may send one search/replace pair or a list of blocks.
+        from .edit_blocks import EditProtocolError, normalize_edit_blocks
+
+        path = params.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise ProtocolError("edit: path должен быть непустой строкой")
+        try:
+            blocks = normalize_edit_blocks(params)
+        except EditProtocolError as exc:
+            raise ProtocolError(str(exc)) from None
+        params = {"path": path, "blocks": blocks}
+    if action_type == "run_background":
+        # S139-03: the inner call is a full table action; only read-only ones qualify.
+        inner = params.get("action")
+        if not isinstance(inner, str) or inner not in ACTIONS:
+            raise ProtocolError(f"run_background: неизвестное внутреннее действие {inner!r}")
+        if inner not in BACKGROUND_ACTIONS:
+            raise ProtocolError(
+                "run_background: в фоне разрешены только read/grep/search_text/search_files/"
+                "web_search/web_fetch/code_map (записи и браузер — нет)"
+            )
+        inner_params = params.get("params", {})
+        if not isinstance(inner_params, dict):
+            raise ProtocolError("run_background: params должен быть объектом")
+        params = {"action": inner, **({"params": dict(inner_params)} if inner_params else {})}
+    if action_type == "stop_background":
+        task_id = params.get("task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ProtocolError("stop_background: task_id должен быть непустой строкой")
     if action_type == "ask_user":
         _validate_ask_user(params)
     return Action(action_type, dict(params))

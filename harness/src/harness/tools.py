@@ -34,6 +34,14 @@ if TYPE_CHECKING:
 from harness.atomic_write import WriteTransaction, atomic_write_bytes, safe_open_read_bytes
 from harness.children import ChildManager
 from harness.code_search import ReadTracker
+from .code_map import MAX_MAP_TOP, build_code_map
+from .edit_blocks import (
+    EditProtocolError,
+    SearchReplaceError,
+    apply_search_replace,
+    format_edit_error,
+    normalize_edit_blocks,
+)
 from harness.images import (
     MAX_IMAGE_BYTES,
     ImageInfo,
@@ -267,11 +275,14 @@ class LocalPort(ToolPort):
         self, workspace: Path, session: Session | None = None, *, browser: BrowserDriver | None = None,
         web: WebClient | None = None, children: ChildManager | None = None, protected: tuple[Path, ...] = (),
         read_tracker: ReadTracker | None = None, agent_id: str = "default", context_epoch: int = 0,
-        vision: bool = False,
+        vision: bool = False, skill_roots: tuple[Path, ...] = (),
     ) -> None:
         self._ws = Path(workspace).resolve()
         self._session, self._browser, self._web, self._children = session, browser, web, children
         self._protected = tuple(p.resolve() for p in protected)
+        # S139-17: read-only roots of installed skills; skill_view names the base directory,
+        # and read resolves it here instead of rejecting the path as "outside the workspace".
+        self._skill_roots = tuple(Path(os.path.realpath(p)) for p in skill_roots if Path(p).is_dir())
         self._read_tracker = read_tracker
         self._agent_id = agent_id
         self._context_epoch = context_epoch
@@ -291,7 +302,8 @@ class LocalPort(ToolPort):
             raise ToolError("путь содержит недопустимый символ ':'")
         return norm
 
-    def _to_rel_and_root(self, path: str, *, allow_artifacts: bool) -> tuple[Path, str]:
+    def _to_rel_and_root(self, path: str, *, allow_artifacts: bool,
+                         allow_skills: bool = False) -> tuple[Path, str]:
         """Compute `(root_dir, rel_path)` using lexical path normalization BEFORE opening symlinks."""
         norm = self._check_raw_input(path).replace("\\", "/")
         p = Path(norm)
@@ -313,6 +325,10 @@ class LocalPort(ToolPort):
                 return art_root, cand.relative_to(art_root).as_posix()
         if cand == self._ws or self._ws in cand.parents:
             return self._ws, cand.relative_to(self._ws).as_posix()
+        if allow_skills:
+            for skill_root in self._skill_roots:
+                if cand == skill_root or skill_root in cand.parents:
+                    return skill_root, cand.relative_to(skill_root).as_posix()
         # Allow checking protected paths specifically to return the expected protected-dir message
         for prot in self._protected:
             if cand == prot or prot in cand.parents:
@@ -342,15 +358,18 @@ class LocalPort(ToolPort):
                     raise ToolError("номер строки должен быть целым числом от 1")
             if end_line is not None and end_line < (start_line or 1):
                 raise ToolError("end_line меньше start_line")
-        root_dir, rel = self._to_rel_and_root(path, allow_artifacts=True)
+        root_dir, rel = self._to_rel_and_root(path, allow_artifacts=True, allow_skills=True)
         in_artifacts = self._session is not None and root_dir == self._session.artifacts.resolve()
+        in_skills = not in_artifacts and root_dir != self._ws
         if not in_artifacts:
-            # Check protected against lexical target
-            cand = Path(os.path.normpath(self._ws / rel))
+            # Check protected against the actual root (workspace, skill or artifact dir)
+            cand = Path(os.path.normpath(root_dir / rel))
             if self._is_protected(cand):
                 raise ToolError("служебный каталог сессии недоступен")
             if is_secret_read_denied(rel):
                 raise ToolError("файл с секретами читать нельзя")
+            if in_skills and is_vcs_or_config_path(rel):
+                raise ToolError("служебный путь навыка недоступен")
 
         raw_bytes, _, _ = safe_open_read_bytes(root_dir, rel, max_bytes=10 * 1024 * 1024)
         image = sniff_image(raw_bytes)
@@ -373,7 +392,7 @@ class LocalPort(ToolPort):
         if self._read_tracker is not None and not in_artifacts:
             full_read = start == 0 and (end is None or end >= size) and len(text) <= OUTPUT_LIMIT
             cached, digest = self._read_tracker.check_or_record_slice(
-                self._ws / rel,
+                root_dir / rel,
                 text,
                 chunk,
                 offset=start,
@@ -389,7 +408,7 @@ class LocalPort(ToolPort):
                     f"[read cache hit: {path} ({'lines' if by_line else 'chars'} {start}:{end}) "
                     f"не изменился (sha256={digest[:12]}, {len(chunk)} символов), уже в контексте]"
                 )
-        return untrusted(f"file:{rel}", self._budget("read", chunk))
+        return untrusted(f"skill:{rel}" if in_skills else f"file:{rel}", self._budget("read", chunk))
 
     def _read_image(self, root_dir: Path, rel: str, raw: bytes, info: ImageInfo) -> str:
         """S139-04: изображение в контекст — только при явном vision и в пределах механики.
@@ -557,6 +576,61 @@ class LocalPort(ToolPort):
                 break
         body = redact("\n".join(hits) or "ничего не найдено")
         return untrusted("grep", self._budget("grep", body))
+
+    def code_map(self, query: str = "", path: str = ".", top: int = 20) -> str:
+        """S135-01: ranked read-only map of symbols and file references (PageRank)."""
+        if not isinstance(query, str):
+            raise ToolError("code_map: query должен быть строкой")
+        if type(top) is not int or not 1 <= top <= MAX_MAP_TOP:
+            raise ToolError(f"code_map: top должен быть целым 1..{MAX_MAP_TOP}")
+        base = self._search_base(path)
+        try:
+            cmap = build_code_map(self._ws, base=base, query=query, top=top)
+        except ValueError as exc:
+            raise ToolError(f"code_map: {exc}") from None
+        return untrusted("code_map", self._budget("code_map", cmap.render()))
+
+    def edit(self, path: str, search: str = "", replace: str = "",
+             blocks: list[dict[str, str]] | None = None) -> str:
+        """S135-02: apply SEARCH/REPLACE blocks atomically (no journal; the loop uses write_journaled)."""
+        rel = self.write_path(path)
+        block_params: dict[str, object] = {"search": search, "replace": replace}
+        if blocks is not None:
+            block_params["blocks"] = blocks
+        try:
+            block_list = normalize_edit_blocks(block_params)
+        except EditProtocolError as exc:
+            raise ToolError(str(exc)) from None
+        raw, digest, _ = safe_open_read_bytes(self._ws, rel, max_bytes=10 * 1024 * 1024)
+        if b"\0" in raw:
+            raise ToolError("edit: бинарный файл не редактируется")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ToolError("edit: файл не в UTF-8") from None
+        try:
+            new_text = apply_search_replace(text, block_list)
+        except SearchReplaceError as exc:
+            raise ToolError(format_edit_error(exc)) from None
+        data = new_text.encode("utf-8")
+        receipt = atomic_write_bytes(
+            self._ws / rel,
+            data,
+            workspace=self._ws,
+            expected_base_sha256=digest,
+            create_parents=False,
+        )
+        if self._read_tracker is not None:
+            self._read_tracker.invalidate(
+                self._ws / rel,
+                agent_id=self._agent_id,
+                context_epoch=self._context_epoch,
+                new_digest=receipt.result_sha256,
+            )
+        note = python_syntax_note(rel, data)
+        return (f"edit: применено блоков {len(block_list)} в {rel} "
+                f"({len(text)} -> {len(new_text)} символов)"
+                + (f"\n{note}" if note else ""))
 
     # --- браузер ---
     def _driver(self) -> BrowserDriver:
