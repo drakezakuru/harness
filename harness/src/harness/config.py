@@ -97,6 +97,36 @@ class HeartbeatConfig:
 class ContextConfig:
     max_chars: int = 100_000
     keep_groups: int = 5
+    # S135-15: `model` — the model writes a summary first (chain of previous summaries,
+    # extracted file operations, stable prefix kept byte-identical); the mechanical
+    # clearing stays as the fallback. `mechanical` — the old path only.
+    compaction: str = "model"
+    # How many summaries of the chain stay in the context (newest first). A count, not a size.
+    summary_chain: int = 3
+
+
+@dataclass(frozen=True)
+class InstructionsConfig:
+    """Project and user instructions (S132-16, S133-07, S137-20).
+
+    Per directory level, from the project root (the nearest `.git` marker, never above
+    the workspace) down to the working directory: ``override_name`` replaces the level
+    entirely, then the first of ``filenames`` that exists, then the first of
+    ``fallback_names``. The user level (``user_dir``: ``AGENTS.md`` and ``rules/*.md``)
+    is loaded last; a project rule with the same file name wins over the user one.
+    """
+
+    enabled: bool = True
+    filenames: tuple[str, ...] = ("AGENTS.md",)
+    override_name: str | None = "AGENTS.override.md"
+    fallback_names: tuple[str, ...] = ("CLAUDE.md",)
+    user_dir: str | None = "~/.sqwidix"
+    rules_dir: str | None = ".harness/rules"
+    # Nested instruction files load on demand, when a file inside is read or listed.
+    lazy: bool = True
+
+
+COMPACTION_MODES = frozenset({"model", "mechanical"})
 
 
 @dataclass(frozen=True)
@@ -163,6 +193,7 @@ class Config:
     context: ContextConfig = field(default_factory=ContextConfig)
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     web: WebConfig = field(default_factory=WebConfig)
+    instructions: InstructionsConfig = field(default_factory=InstructionsConfig)
     server: ServerProfile | None = None
     owner: OwnerConfig | None = None
     memory: MemoryConfig = field(default_factory=MemoryConfig)
@@ -196,6 +227,74 @@ def _number(section: str, key: str, value: Any, *, integer: bool, allow_off: boo
         return float(value)
     except OverflowError:
         raise ConfigError(f"[{section}].{key}: число слишком велико для вещественного лимита, получено {value!r}") from None
+
+
+def _file_name(section: str, key: str, value: Any) -> str:
+    """A bare file name for an instruction file: never a path, never empty, no controls."""
+    if (not isinstance(value, str) or not value or value != value.strip() or value in {".", ".."}
+            or any(char in "/\\:" for char in value) or any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)):
+        raise ConfigError(f"[{section}].{key}: нужно имя файла без разделителей пути, получено {value!r}")
+    return value
+
+
+def _file_name_list(section: str, key: str, value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ConfigError(f"[{section}].{key}: нужен массив имён файлов")
+    names = tuple(_file_name(section, key, item) for item in value)
+    if len(set(names)) != len(names):
+        raise ConfigError(f"[{section}].{key}: имена файлов повторяются")
+    return names
+
+
+def _instructions_section(data: dict[str, Any]) -> InstructionsConfig:
+    section = _section(data, "instructions", {"enabled", "filenames", "override_name", "fallback_names",
+                                              "user_dir", "rules_dir", "lazy"})
+    enabled = section.get("enabled", True)
+    lazy = section.get("lazy", True)
+    if not isinstance(enabled, bool):
+        raise ConfigError("[instructions].enabled: нужно true или false")
+    if not isinstance(lazy, bool):
+        raise ConfigError("[instructions].lazy: нужно true или false")
+    names = _file_name_list("instructions", "filenames", section.get("filenames", list(InstructionsConfig.filenames)))
+    fallback = _file_name_list("instructions", "fallback_names",
+                               section.get("fallback_names", list(InstructionsConfig.fallback_names)))
+    clash = set(names) & set(fallback)
+    if clash:
+        raise ConfigError(f"[instructions]: fallback_names не должны повторять filenames: {', '.join(sorted(clash))}")
+    override = section.get("override_name", InstructionsConfig.override_name)
+    if override is None or override == "off":
+        override = None
+    else:
+        override = _file_name("instructions", "override_name", override)
+        if override in names or override in fallback:
+            raise ConfigError("[instructions].override_name: имя override-файла не должно совпадать с filenames/fallback_names")
+    user_dir = section.get("user_dir", InstructionsConfig.user_dir)
+    if user_dir is None or user_dir == "off":
+        user_dir = None
+    elif not isinstance(user_dir, str) or not user_dir.strip() or "\x00" in user_dir:
+        raise ConfigError(f"[instructions].user_dir: нужен путь к каталогу или \"off\", получено {user_dir!r}")
+    rules_dir = section.get("rules_dir", InstructionsConfig.rules_dir)
+    if rules_dir is None or rules_dir == "off":
+        rules_dir = None
+    elif (not isinstance(rules_dir, str) or not rules_dir.strip() or "\x00" in rules_dir
+          or rules_dir.startswith(("/", "\\")) or "\\" in rules_dir
+          or any(part in {"", ".", ".."} for part in rules_dir.split("/"))):
+        raise ConfigError(f"[instructions].rules_dir: нужен относительный путь без '..', получено {rules_dir!r}")
+    return InstructionsConfig(enabled=enabled, filenames=names, override_name=override, fallback_names=fallback,
+                              user_dir=user_dir, rules_dir=rules_dir, lazy=lazy)
+
+
+def _context_section(data: dict[str, Any]) -> ContextConfig:
+    section = _section(data, "context", {"max_chars", "keep_groups", "compaction", "summary_chain"})
+    mode = section.get("compaction", ContextConfig.compaction)
+    if mode not in COMPACTION_MODES:
+        raise ConfigError(f"[context].compaction: нужно 'model' или 'mechanical', получено {mode!r}")
+    chain = section.get("summary_chain", ContextConfig.summary_chain)
+    if type(chain) is not int or not 1 <= chain <= 10:
+        raise ConfigError(f"[context].summary_chain: нужно целое 1..10 (число сводок в цепочке, не размер), получено {chain!r}")
+    return ContextConfig(max_chars=section.get("max_chars", ContextConfig.max_chars),
+                         keep_groups=section.get("keep_groups", ContextConfig.keep_groups),
+                         compaction=mode, summary_chain=chain)
 
 
 def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None:
@@ -236,7 +335,7 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
 
 
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -310,7 +409,8 @@ def parse(data: dict[str, Any]) -> Config:
     w = _section(data, "workspace", {"root"})
     s = _section(data, "session", {"dir", "checkpoint_every"})
     a = _section(data, "artifacts", {"ttl_days"})
-    c = _section(data, "context", {"max_chars", "keep_groups"})
+    c = _context_section(data)
+    instructions = _instructions_section(data)
     sk = _section(data, "skills", {"enabled", "root", "manifest_path", "context_budget_tokens", "max_skills"})
     skills = SkillsConfig(
         enabled=bool(sk.get("enabled", False)),
@@ -407,7 +507,8 @@ def parse(data: dict[str, Any]) -> Config:
         model_wait_window_s=model_wait_window_s,
         jev=jev, limits=limits, workspace=WorkspaceConfig(**{k: w[k] for k in w}),
         session=session, artifacts=artifacts, notify=notify, heartbeat=heartbeat,
-        context=ContextConfig(**{k: c[k] for k in c}), skills=skills, web=WebConfig(**{k: web[k] for k in web}),
+        context=c, skills=skills, web=WebConfig(**{k: web[k] for k in web}),
+        instructions=instructions,
     )
 
 

@@ -79,6 +79,11 @@ from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
 from .model_orchestrator import Complexity, estimate_complexity
+# Phase G modules are imported relatively: the reviewed legacy-identifier inventory of this
+# file (scripts/rename_guard.py) counts absolute `harness` imports.
+from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact
+from .context_refs import REFS_MARKER, expand_refs
+from .instructions import INSTRUCTIONS_MARKER, SHORT_INTRO, InstructionLoader, normalize_rel, to_workspace_rel, walk_tree
 
 MAX_PROTOCOL_ERRORS = 5
 HEARTBEAT_DRAIN_TIMEOUT_S = 2.0
@@ -108,6 +113,9 @@ MUTATING_ACTIONS = frozenset({"write", "str_replace", "edit"})
 _INTENDED_ACTION_RE = re.compile(r'"action"\s*:\s*"([a-z_]+)"')
 # S139-06: stale todo reminder cadence (steps without a todo_write).
 TODO_STALE_STEPS = 6
+# S135-15: model compaction cooldown in steps — a fresh summary is not re-summarized at once
+# even when the kept tail alone is over the threshold (structural cadence, not a size budget).
+COMPACT_COOLDOWN_STEPS = 3
 # S139-10: budget reminder bands (soft, informational; no new limits).
 REMINDER_STEPS_LEFT = 2
 REMINDER_SECONDS_LEFT = 120.0
@@ -560,10 +568,16 @@ class AgentLoop:
             snap = shared.project_memory.snapshot()
             if snap:
                 context_blocks.append(snap)
+        # S135-10: the index is re-rendered once the task's file paths are known.
+        self._skills_block = ""
         if shared.skills_index is not None:
             idx_block = shared.skills_index.render_index()
             if idx_block:
                 context_blocks.append(idx_block)
+            self._skills_block = idx_block
+        # S132-16/S133-07/S137-20: project and user instructions; every agent loads its own set.
+        self._instructions = InstructionLoader.from_config(shared.cfg, shared.workspace)
+        self._compact_step = -COMPACT_COOLDOWN_STEPS
 
         if shared.project_commands:
             names = sorted(shared.project_commands)[:30]
@@ -851,7 +865,15 @@ class AgentLoop:
         """Тела старых наблюдений заменяются маркером, первая строка остаётся; последние N групп целы."""
         if sum(len(m["content"]) for m in self.messages) <= self.s.cfg.context.max_chars:
             return
-        obs = [i for i, m in enumerate(self.messages) if m["role"] == "user" and i >= 2 and not m["content"].startswith(CLEARED)]
+        # S135-15: сначала историю сжимает модель (сводка с цепочкой и file-ops). Затирание тел и
+        # свёртка в строки — запасной путь: только когда модель выключена или не смогла.
+        # «skip» (сворачивать нечего, кулдаун, остановка, бюджет) не включает запасной путь:
+        # иначе он опережает модельную сводку и портит историю, которую та сохраняет.
+        if self._model_compact() != "fallback":
+            return
+        obs = [i for i, m in enumerate(self.messages)
+               if m["role"] == "user" and i >= 2 and not m["content"].startswith(CLEARED)
+               and not self._is_context_protected(m)]
         for i in obs[: max(len(obs) - self.s.cfg.context.keep_groups, 0)]:
             first = self.messages[i]["content"].split("\n", 1)[0][:300]
             self.messages[i]["content"] = f"{CLEARED} {first} (полный текст — transcript.jsonl)"
@@ -862,9 +884,200 @@ class AgentLoop:
                 self.messages,
                 max_chars=self.s.cfg.context.max_chars,
                 keep_recent=max(4, self.s.cfg.context.keep_groups),
+                protect=self._is_context_protected,
             )
             if res.compacted:
                 self.messages = res.messages
+
+    # --- S132-16/S133-07/S135-10/S137-20/S135-14: инструкции проекта, @-ссылки, касания путей ---
+    def _prepare_context(self) -> None:
+        """До первого шага: @-ссылки задачи, инструкции проекта, условные навыки по задаче."""
+        try:
+            self._load_context()
+        except Exception as exc:  # noqa: BLE001 — инструкции и ссылки не должны ронять запуск
+            LOGGER.warning("context preparation failed: %s", type(exc).__name__)
+            self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "context_error",
+                                        "error": redact(f"{type(exc).__name__}: {exc}")[:300]})
+
+    def _load_context(self) -> None:
+        fresh = bool(self.messages) and self.messages[-1]["content"].startswith("Задача: ")
+        if fresh and self.is_root:
+            # S135-14: `@file` and `@dir/` of the owner's task; the task text itself stays as written.
+            expansion = expand_refs(self.goal, workspace=self.s.workspace, read_file=self.port.read,
+                                    session=self.s.session, protected=(self.s.session.dir,))
+            if expansion:
+                self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "context_refs",
+                                            **expansion.journal})
+                self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "context_refs",
+                                                  "content": expansion.block})
+                self.messages.insert(len(self.messages) - 1, {"role": "user", "content": expansion.block})
+        if fresh:
+            self._refresh_skills(self.goal)
+        loader = self._instructions
+        if loader is None:
+            return
+        if not fresh:
+            loader.sync(self.messages)  # resume: the blocks already in the messages count as loaded
+        batch = loader.initial(self.goal)
+        if not batch:
+            return
+        if fresh:
+            block = batch.render(self.s.session)
+            if len(self.messages) > 2 and not self.messages[1]["content"].startswith(REFS_MARKER):
+                self.messages[1]["content"] += "\n\n" + block  # the context block follows the stable system prompt
+            else:
+                self.messages.insert(1, {"role": "user", "content": block})
+            self._note_instructions(batch, "start", block)
+        else:
+            self._inject_instructions(batch, "после возобновления")
+
+    def _refresh_skills(self, task: str) -> None:
+        """S135-10: skills conditional on `paths:` become listed when the task names a matching file."""
+        index = self.s.skills_index
+        note_text = getattr(index, "note_text", None)
+        if not self._skills_block or not callable(note_text) or not note_text(task):
+            return
+        new_block = index.render_index()
+        if len(self.messages) > 1 and self._skills_block in self.messages[1]["content"]:
+            self.messages[1]["content"] = self.messages[1]["content"].replace(self._skills_block, new_block, 1)
+            self._skills_block = new_block
+
+    def _note_instructions(self, batch: Any, reason: str, block: str) -> None:
+        self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "instructions_loaded",
+                                    "reason": reason, **batch.journal()})
+        self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "instructions",
+                                          "content": block})
+        for item in batch.failures:
+            self._line(f"инструкции: не загружено {item.label}: {item.error}")
+
+    def _inject_instructions(self, batch: Any, reason: str) -> None:
+        """Instructions that became relevant mid-run: one observation, never a new step."""
+        block = batch.render(self.s.session, heading=f"{INSTRUCTIONS_MARKER} · {reason}]", intro=SHORT_INTRO)
+        self._note_instructions(batch, reason, block)
+        self._observe(block)
+
+    def _after_step(self, action: Action) -> None:
+        """After a step: nested instruction files and conditional rules/skills for the paths it touched."""
+        raw = action.params.get("path")
+        if raw is None and action.type in ("grep", "search_text", "search_files", "code_map", "code_search"):
+            raw = "."  # the search tools default to the workspace root
+        rel = normalize_rel(raw) if isinstance(raw, str) else None
+        if rel is None and isinstance(raw, str):
+            rel = to_workspace_rel(raw, self.s.workspace)  # an absolute path inside the workspace
+        if rel is None:
+            return
+        tree = (self.s.workspace / rel).is_dir()
+        files, trees = (() if tree else (rel,)), ((rel,) if tree else ())
+        loader = self._instructions
+        if loader is not None:
+            batch = loader.on_touch(files=files, trees=trees)
+            if batch:
+                self._inject_instructions(batch, "подгружено")
+        index = self.s.skills_index
+        note_paths = getattr(index, "note_paths", None)
+        if callable(note_paths) and getattr(index, "conditional", False):
+            named = [rel, *(walk_tree(self.s.workspace, rel) if tree else ())]
+            newly = note_paths(named)
+            if newly:
+                self._system_reminder("skills", "Открыты файлы, подходящие под условие paths. Стали доступны навыки: "
+                                     + ", ".join(newly) + ". Полный текст — skill_view <имя>.")
+
+    @staticmethod
+    def _is_context_protected(message: dict[str, str]) -> bool:
+        """The task, owner directives, project instructions and the compaction summary are never
+        folded into a marker line."""
+        return message.get("role") == "user" and message.get("content", "").startswith(
+            ("Задача: ", STEER_HEADER, INSTRUCTIONS_MARKER, SUMMARY_MARKER))
+
+    @staticmethod
+    def _is_refs_block(message: dict[str, str]) -> bool:
+        return message.get("role") == "user" and message.get("content", "").startswith(REFS_MARKER)
+
+    # --- S135-15: модельная компакция ---
+    def _model_compact(self) -> str:
+        """The model folds the older history into a summary (chain of summaries, file operations,
+        stable prefix kept). ``"done"`` — the context was replaced; ``"skip"`` — there is nothing
+        to fold or a call is not allowed now (the mechanical path must not run either); ``"fallback"``
+        — the model path is off or failed, the mechanical path takes over."""
+        if self.s.cfg.context.compaction != "model":
+            return "fallback"
+        if self._stop_requested() or self.step - self._compact_step < COMPACT_COOLDOWN_STEPS:
+            return "skip"
+        b, model = self.s.budget, self.model
+
+        def note(error: str | None) -> None:
+            if error is None:
+                return  # the summary itself is journaled as compaction_summary below
+            self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "compaction",
+                                        "mode": "mechanical", "fallback": error})
+
+        with b.model_turn:
+            if self._stop_requested() or decide(self.limits, b).verdict != "run":
+                return "skip"
+
+            def remaining() -> float | None:
+                if self.limits.seconds is None:
+                    return None
+                left = self.limits.seconds - b.elapsed_s()
+                if left <= 0:
+                    raise ModelDeadline("бюджет времени исчерпан до вызова")
+                return left
+
+            def invoke(messages: list[dict[str, str]]) -> Any:
+                bounded = getattr(model, "complete_with_timeout", None)
+                left = remaining()
+                if callable(getattr(model, "complete_step", None)):
+                    reply = model.complete_step(  # type: ignore[attr-defined]
+                        messages, remaining=left, cancelled=self._stop_requested,
+                        require_known_usage=any(value is not None for value in
+                                                (self.limits.tokens, self.limits.hard_usd, self.limits.usd)),
+                    )
+                elif left is not None and bounded is not None:
+                    reply = bounded(messages, left)
+                else:
+                    reply = model.complete(messages)
+                if not reply.usage_known:
+                    b.note_unknown()
+                b.add_tokens(reply.input_tokens, reply.output_tokens)
+                if not getattr(model, "accounted_by_server", False):
+                    b.add_usd(cost_usd(self.model_config, reply))
+                return reply
+
+            self._set_activity("сжимаю контекст")
+            try:
+                result = agentic_compact(
+                    self.messages, invoke, keep_groups=self.s.cfg.context.keep_groups,
+                    chain_length=self.s.cfg.context.summary_chain, is_protected=self._is_context_protected,
+                    is_refs_block=self._is_refs_block, parse_action=parse_action, goal=self.goal,
+                )
+            except ModelDeadline:
+                b.note_unknown()
+                note("ModelDeadline")
+                self._compact_step = self.step
+                return "fallback"
+            except ModelError as exc:
+                if not isinstance(exc, ModelUnavailable) or exc.usage_uncertain:
+                    b.note_unknown()
+                note(type(exc).__name__)
+                self._compact_step = self.step
+                return "fallback"
+            except Exception as exc:  # noqa: BLE001 — a failed summary never costs the run: mechanical path
+                if not isinstance(exc, SummaryError):  # a parsed reply was already accounted by invoke()
+                    b.note_unknown()
+                note(type(exc).__name__)
+                self._compact_step = self.step
+                return "fallback"
+            if result is None:
+                return "skip"  # сворачивать нечего: запасной путь не должен опережать модельную сводку
+            self.messages = result.messages
+            self._compact_step = self.step
+            self.s.read_tracker.clear()  # folded reads are no longer in the context: let the agent read them again
+            self._line(f"контекст сжат: сводка {result.summary_number}, свёрнуто {result.folded} сообщений, "
+                       f"файловых операций {result.file_ops}")
+            self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "compaction_summary",
+                                        "summary": result.summary_number, "folded": result.folded, "tail": result.tail,
+                                        "file_ops": result.file_ops, "chain": result.chain})
+            return "done"
 
     # --- ход ---
     def _line(self, text: str) -> None:
@@ -1311,6 +1524,7 @@ class AgentLoop:
                 "role": self.role, "depth": self.depth, "goal": self.goal, "attempt_id": self._attempt_id,
             })
             self._start_heartbeat()
+            self._prepare_context()  # Phase G: @-ссылки задачи, инструкции проекта, условные навыки
             if self._input_question_id is not None:
                 blocked = self._resume_input()
                 if blocked is not None:
@@ -1845,6 +2059,7 @@ class AgentLoop:
                                               "role": "observation", "content": notice})
             self._observe(notice)
         self._track_progress(action, note, observation)
+        self._after_step(action)  # Phase G: вложенные инструкции и условные правила по затронутым путям
 
 
 @dataclass
