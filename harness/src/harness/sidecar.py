@@ -136,8 +136,9 @@ class SidecarServer:
         self.stderr = stderr if stderr is not None else sys.stderr
         self.deps_factory = deps_factory
         self._trusted_project_commands = dict(trusted_project_commands or {})
-        # HTTP execution stays disabled unless a future transport can enforce the gate's pinned IP.
-        self._mcp_servers = tuple(server for server in mcp_servers if server.transport == "stdio")
+        # S134-08: both transports are runnable; HTTP goes through the network gate
+        # (`mcp_executor`) and is still refused in read_only by `McpGate`.
+        self._mcp_servers = tuple(mcp_servers)
         self._mcp_executor = mcp_executor
         self._trusted_mcp_file = trusted_mcp_file
         self._cycle_mcp_servers = self._mcp_servers
@@ -1213,14 +1214,25 @@ class SidecarServer:
             perm = str(cmd["permission"])
             mcp_servers, mcp_executor = self._mcp_servers, self._mcp_executor
             if self._trusted_mcp_file is not None and perm != "read_only":
-                from harness.mcp_stdio import execute_stdio_mcp, load_trusted_mcp_file
+                from harness.mcp import mcp_executor as build_mcp_executor
+                from harness.mcp_stdio import load_trusted_mcp_file
+                from harness.network_gate import NetworkGate
 
                 try:
                     mcp_servers = load_trusted_mcp_file(self._trusted_mcp_file, workspace=ws)
                 except (McpError, OSError, ValueError):
                     self._rpc_err(cmd_id, "start", "forbidden", "invalid trusted MCP configuration")
                     return
-                mcp_executor = execute_stdio_mcp
+                state = Path(self.cfg.session.dir).resolve()
+
+                def network_ask(action: str, _url: str, host: str) -> str:
+                    return self._request_permission(action, f"Connect to public host {redact(host)[:150]}")
+
+                # S134-08: HTTP MCP runs only behind this gate (default-deny, pinned IP).
+                gate = NetworkGate(app_data_dir=state, folder_token=expected_ft,
+                                   enabled=str(cmd.get("network") or "denied") == "gate",
+                                   ask_fn=network_ask, clock=self._clock)
+                mcp_executor = build_mcp_executor(gate)
             eng_app = derive_engine_approval(perm, cmd.get("engine_approval"))
             resume = bool(cmd.get("resume"))
             requested_sid = cmd.get("session")

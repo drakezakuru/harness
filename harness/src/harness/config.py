@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import string
 import threading
@@ -14,9 +15,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from harness.approvals import validate_approval_entry, validate_auto_class
 from harness.limits import Limits, finite_limit
 from harness.profile import ProfileError, ServerProfile
 from harness.progress_heartbeat import DEFAULT_INTERVAL_S
+
+# S134-04: имя LLM-профиля — короткий стабильный идентификатор, не путь и не Model ID.
+PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 
 
 class ConfigError(ValueError):
@@ -220,6 +225,18 @@ class GitConfig:
 
 
 @dataclass(frozen=True)
+class ApprovalConfig:
+    """S132-07/S135-12: human-only правила и auto-approve по классам действий.
+
+    Значения — сырые строки правил: строгая проверка выполняется в `harness.approvals`,
+    разбор в `ApprovalPolicy` — на каждом запуске, без глобального состояния.
+    """
+
+    human_only: tuple[str, ...] = ()
+    auto_approve: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     jev: JevConfig = field(default_factory=JevConfig)
@@ -239,6 +256,10 @@ class Config:
     verification: VerificationConfig = field(default_factory=VerificationConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
     git: GitConfig = field(default_factory=GitConfig)
+    # S134-04: named saved LLM routes (`[profiles.<name>]`), switchable mid-session.
+    model_profiles: dict[str, ModelConfig] = field(default_factory=dict)
+    # S132-07/S135-12: human-only rules and per-class auto-approve.
+    approvals: ApprovalConfig = field(default_factory=ApprovalConfig)
     fallback_model: ModelConfig | None = None
     mini_model: ModelConfig | None = None
     # S135-07: separate plan/act routes. The architect answers the plan phase,
@@ -342,11 +363,9 @@ def _context_section(data: dict[str, Any]) -> ContextConfig:
                          compaction=mode, summary_chain=chain)
 
 
-def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None:
-    if key not in model:
-        return None
-    section = f"model.{key}"
-    fields = dict(_section({section: model[key]}, section, MODEL_FIELDS))
+def _route_from_fields(raw: dict[str, Any], section: str) -> ModelConfig:
+    """Общая строгая проверка одной model-route (основной маршрут, fallback, профиль)."""
+    fields = dict(_section({section: raw}, section, MODEL_FIELDS))
     url, name = fields.get("base_url"), fields.get("model")
     try:
         parsed = urlsplit(url) if isinstance(url, str) else None
@@ -382,8 +401,60 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
     return ModelConfig(**fields)
 
 
+def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None:
+    if key not in model:
+        return None
+    return _route_from_fields(model[key], f"model.{key}")
+
+
+def _profiles_section(data: dict[str, Any]) -> dict[str, ModelConfig]:
+    """S134-04: `[profiles.<name>]` — полные маршруты, сохраняемые в конфиге.
+
+    Профиль — это полноценный ModelConfig: те же ключи и та же строгая проверка,
+    что у основного маршрута; имя профиля не путь и не Model ID.
+    """
+    raw = data.get("profiles", {})
+    if not isinstance(raw, dict):
+        raise ConfigError("[profiles] должен быть разделом профилей")
+    if len(raw) > 32:
+        raise ConfigError("[profiles]: не больше 32 профилей")
+    profiles: dict[str, ModelConfig] = {}
+    for name, fields in raw.items():
+        if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name):
+            raise ConfigError(f"[profiles]: недопустимое имя профиля {name!r}")
+        if not isinstance(fields, dict):
+            raise ConfigError(f"[profiles.{name}] должен быть таблицей модели")
+        profiles[name] = _route_from_fields(fields, f"profiles.{name}")
+    return profiles
+
+
+def _approvals_section(data: dict[str, Any]) -> ApprovalConfig:
+    """S132-07/S135-12: human-only правила и auto-approve по классам; неизвестное — ошибка."""
+    section = _section(data, "approvals", {"human_only", "auto_approve"})
+    def entries(key: str) -> tuple[str, ...]:
+        value = section.get(key, [])
+        if not isinstance(value, list) or len(value) > 64:
+            raise ConfigError(f"[approvals].{key}: нужен массив до 64 правил")
+        if len(set(map(str, value))) != len(value) or not all(isinstance(item, str) for item in value):
+            raise ConfigError(f"[approvals].{key}: правила — уникальные непустые строки")
+        return tuple(value)
+    human = entries("human_only")
+    auto = entries("auto_approve")
+    for entry in human:
+        try:
+            validate_approval_entry(entry)
+        except ValueError as exc:
+            raise ConfigError(f"[approvals].human_only: {exc}") from None
+    for name in auto:
+        try:
+            validate_auto_class(name)
+        except ValueError as exc:
+            raise ConfigError(f"[approvals].auto_approve: {exc}") from None
+    return ApprovalConfig(human_only=human, auto_approve=auto)
+
+
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "profiles", "approvals"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -461,6 +532,8 @@ def parse(data: dict[str, Any]) -> Config:
     a = _section(data, "artifacts", {"ttl_days"})
     c = _context_section(data)
     instructions = _instructions_section(data)
+    profiles = _profiles_section(data)
+    approvals = _approvals_section(data)
     sk = _section(data, "skills", {"enabled", "root", "manifest_path", "context_budget_tokens", "max_skills"})
     skills = SkillsConfig(
         enabled=bool(sk.get("enabled", False)),
@@ -596,6 +669,7 @@ def parse(data: dict[str, Any]) -> Config:
         session=session, artifacts=artifacts, notify=notify, heartbeat=heartbeat,
         context=c, skills=skills, web=WebConfig(**{k: web[k] for k in web}),
         instructions=instructions,
+        model_profiles=profiles, approvals=approvals,
     )
 
 

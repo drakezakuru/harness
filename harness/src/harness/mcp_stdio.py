@@ -34,7 +34,8 @@ _PROTOCOL = "2025-11-25"
 _PROTOCOL_VERSIONS = {_PROTOCOL, "2025-06-18", "2025-03-26", "2024-11-05"}
 _SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")
-_FIELDS = frozenset({"name", "transport", "command", "args", "allowed_tools", "enabled"})
+_FIELDS = frozenset({"name", "transport", "command", "args", "allowed_tools", "enabled",
+                     "url", "headers", "allowed_hosts"})
 
 
 @dataclass(frozen=True)
@@ -123,11 +124,21 @@ def _read_config(path: Path) -> bytes:
         os.close(fd)
 
 
-def _read_server(name: str, entry: Any, workspace: Path) -> _TrustedStdioConfig:
+def _read_server(name: str, entry: Any, workspace: Path) -> McpServerConfig:
     if (not _SERVER_NAME.fullmatch(name) or not isinstance(entry, dict) or set(entry) - _FIELDS
-            or entry.get("name", name) != name or entry.get("transport") != "stdio"
-            or not isinstance(entry.get("command"), str) or type(entry.get("enabled", True)) is not bool):
+            or entry.get("name", name) != name or type(entry.get("enabled", True)) is not bool):
+        raise McpError("Invalid trusted MCP server definition; only fixed argv and tool allowlists are supported.")
+    if entry.get("transport") == "http":
+        # S134-08: the same owner-controlled 0600 file may declare a Streamable HTTP
+        # server. Header values stay in memory (public_view exposes names only).
+        try:
+            return McpServerConfig.from_dict({**entry, "name": name})
+        except McpError as exc:
+            raise McpError(f"Invalid trusted HTTP MCP server definition: {exc}") from None
+    if entry.get("transport") != "stdio" or not isinstance(entry.get("command"), str):
         raise McpError("Invalid trusted stdio MCP server definition; only fixed argv and tool allowlists are supported.")
+    if any(key in entry for key in ("url", "headers", "allowed_hosts")):
+        raise McpError("stdio MCP does not accept url/headers/allowed_hosts")
     command = _absolute_external(entry["command"], workspace)
     args, tools = entry.get("args", []), entry.get("allowed_tools", [])
     if (not isinstance(args, list) or len(args) > _MAX_ARGS
@@ -150,7 +161,11 @@ def _read_server(name: str, entry: Any, workspace: Path) -> _TrustedStdioConfig:
 
 
 def load_trusted_mcp_file(path: Path, *, workspace: Path) -> tuple[McpServerConfig, ...]:
-    """Read the explicit `--trusted-mcp-file` for this workspace; never auto-discover it."""
+    """Read the explicit `--trusted-mcp-file` for this workspace; never auto-discover it.
+
+    Supports both transports: `stdio` (verified executable) and `http` (S134-08,
+    executed only through the network gate).
+    """
     _require_platform()
     try:
         workspace = Path(workspace).resolve(strict=True)
@@ -165,7 +180,7 @@ def load_trusted_mcp_file(path: Path, *, workspace: Path) -> tuple[McpServerConf
     except McpError:
         raise
     except (OSError, ValueError, RuntimeError):
-        raise McpError("Cannot read a valid trusted stdio MCP configuration.") from None
+        raise McpError("Cannot read a valid trusted MCP configuration.") from None
 
 
 class _Stdio:

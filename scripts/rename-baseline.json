@@ -1094,7 +1094,7 @@
       "package:com.drakuru.harness-desktop": 1
     },
     "harness-app/e2e-electron/cycle-real-sidecar.spec.ts": {
-      "env:HARNESS_API_KEY": 2,
+      "env:HARNESS_API_KEY": 1,
       "env:HARNESS_CLI": 3,
       "env:HARNESS_E2E_ELECTRON": 1,
       "env:HARNESS_E2E_PYTHON": 1,
@@ -1108,7 +1108,6 @@
       "ipc:window.harnessDesktop": 2
     },
     "harness-app/e2e-tauri/cycle-real-sidecar.mjs": {
-      "env:HARNESS_API_KEY": 2,
       "env:HARNESS_CLI": 1,
       "ipc:window.harnessDesktop": 4
     },
@@ -1157,7 +1156,7 @@
       "import:from harness": 1
     },
     "harness-app/src-tauri/src/store.rs": {
-      "env:HARNESS_API_KEY": 3
+      "env:HARNESS_API_KEY": 1
     },
     "harness-app/src-tauri/tests/cycle_runtime.rs": {
       "import:from harness": 4,
@@ -1180,7 +1179,6 @@
       "package:harness_desktop_lib": 2
     },
     "harness-app/src/main/bridge.ts": {
-      "env:HARNESS_API_KEY": 2,
       "env:HARNESS_OWNER_PASSWORD": 1
     },
     "harness-app/src/main/desktop-data.ts": {
@@ -1237,7 +1235,13 @@
       "env:HARNESS_INSTALLED_PYTHON": 1,
       "env:HARNESS_LOCK_DIR": 2
     },
+    "harness/src/harness/acp.py": {
+      "import:from harness": 8
+    },
     "harness/src/harness/actions.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/approvals.py": {
       "import:from harness": 2
     },
     "harness/src/harness/arbiter.py": {
@@ -1253,8 +1257,7 @@
       "import:from harness": 4
     },
     "harness/src/harness/cli.py": {
-      "env:HARNESS_OWNER_PASSWORD": 1,
-      "import:from harness": 47
+      "env:HARNESS_OWNER_PASSWORD": 1
     },
     "harness/src/harness/client_session.py": {
       "env:HARNESS_OWNER_PASSWORD": 1,
@@ -1269,7 +1272,7 @@
     "harness/src/harness/config.py": {
       "env:HARNESS_API_KEY": 1,
       "env:HARNESS_OWNER_PASSWORD": 1,
-      "import:from harness": 3
+      "import:from harness": 4
     },
     "harness/src/harness/config_dump.py": {
       "import:from harness": 2
@@ -1368,14 +1371,20 @@
     "harness/src/harness/jev.py": {
       "import:from harness": 3
     },
+    "harness/src/harness/llm_profiles.py": {
+      "import:from harness": 2
+    },
     "harness/src/harness/local_mode.py": {
       "import:from harness": 3
     },
     "harness/src/harness/loop.py": {
-      "import:from harness": 33
+      "import:from harness": 34
     },
     "harness/src/harness/mcp.py": {
-      "import:from harness": 4
+      "import:from harness": 5
+    },
+    "harness/src/harness/mcp_http.py": {
+      "import:from harness": 1
     },
     "harness/src/harness/mcp_stdio.py": {
       "import:from harness": 1
@@ -1387,7 +1396,6 @@
       "import:from harness": 5
     },
     "harness/src/harness/model.py": {
-      "env:HARNESS_API_KEY": 2,
       "import:from harness": 2
     },
     "harness/src/harness/network_gate.py": {
@@ -1489,7 +1497,7 @@
       "import:from harness": 2
     },
     "harness/src/harness/sidecar.py": {
-      "import:from harness": 25
+      "import:from harness": 27
     },
     "harness/src/harness/skills.py": {
       "import:from harness": 2

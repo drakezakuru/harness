@@ -158,8 +158,8 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
                                          ask_network=ask_network, trusted_commands=trusted_commands)
     mcp_call = None
     if mcp_file:
-        from .mcp import McpError, McpGate
-        from .mcp_stdio import execute_stdio_mcp, load_trusted_mcp_file
+        from .mcp import McpError, McpGate, mcp_executor
+        from .mcp_stdio import load_trusted_mcp_file
         from .port import ToolError
 
         try:
@@ -167,10 +167,11 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
         except (McpError, OSError, ValueError) as exc:
             raise ConfigError("не удалось загрузить доверенный профиль MCP") from exc
         gate = McpGate(trusted, permission_mode="ask")
+        executor = mcp_executor(capabilities.network_gate)
 
         def mcp_call(server: str, tool: str, arguments: dict[str, Any] | None = None) -> str:
             try:
-                return gate.call_tool(server, tool, execute_stdio_mcp, arguments=arguments)
+                return gate.call_tool(server, tool, executor, arguments=arguments)
             except McpError as exc:
                 raise ToolError(str(exc)) from None
 
@@ -179,6 +180,13 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
     if cfg.architect_model is not None or cfg.editor_model is not None:
         def route_factory(route_cfg: ModelConfig) -> tuple[HttpModel, ModelConfig]:
             return HttpModel(route_cfg, retry_max=route_cfg.retry_max, retry_base_s=route_cfg.retry_base_s), route_cfg
+
+    # S134-04: the agent may switch its session route to a saved profile; the
+    # switch probes the backend and is applied only after a successful probe.
+    from .llm_profiles import switch_profile
+
+    def llm_switch(name: str):
+        return switch_profile(cfg, name)
 
     return Deps(
         model=_local_model(cfg),
@@ -191,6 +199,7 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
         mcp_call=mcp_call,
         mini_model=HttpModel(cfg.mini_model) if cfg.mini_model is not None else None,
         route_model_factory=route_factory,
+        llm_switch=llm_switch,
         approval_mode="careful",
     )
 
@@ -946,6 +955,25 @@ def _cmd_chat(env: _Env) -> int:
     return run_chat_repl(cfg, env.deps, client=env.client, input_fn=env.input_fn, out_fn=env.out,
                          approval_mode=approval, initial_session_id=args.session,
                          phase=phase)
+
+
+def _cmd_acp(env: _Env) -> int:
+    """S134-07/S134-25: ACP over stdio; client secrets come from the environment, memory only."""
+    from .acp import AcpServer
+    from .acp_secrets import ClientSecretStore
+
+    try:
+        deps = _default_deps(env.cfg, network_mode=getattr(env.args, "network", "denied"),
+                             ask_network=lambda *_: "deny",
+                             trusted_commands=_trusted_command_hashes(getattr(env.args, "trusted_command", ())),
+                             mcp_file=getattr(env.args, "trusted_mcp_file", None))
+    except ConfigError as exc:
+        env.err(f"ошибка конфигурации: {exc}")
+        return EXIT_USAGE
+    server = AcpServer(env.cfg, deps=deps, stdin=env.stdin, stdout=env.stdout,
+                       secrets=ClientSecretStore.from_environ(env.environ),
+                       approval_mode=getattr(env.args, "mode", "careful"))
+    return server.serve()
 
 
 def _apply_exit(applied, env: _Env, json_mode: bool, fail_on_conflict: bool) -> int:
@@ -2510,6 +2538,7 @@ def main(
         ).serve()
 
     handlers["sidecar"] = _cmd_sidecar
+    handlers["acp"] = _cmd_acp
     handler = handlers.get(args.cmd)
     if handler is None:
         # Project commands live in a separate map so this block stays merge-clean with branches
