@@ -1,0 +1,200 @@
+[
+  {
+    "id": "S136-01",
+    "area": "архитектура",
+    "change": "Выделить минимальный исполнимый профиль: одно JSON-действие за ход, линейная история, лимиты только шаги/секунды, без sidecar/distributed/desktop/TUI; держать его зелёным отдельным тестом как эталон достаточности",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "M: mini-swe-agent agents/default.py 190 строк, линейная история, no tools other than bash",
+    "status": "take"
+  },
+  {
+    "id": "S136-02",
+    "area": "архитектура",
+    "change": "Развязать ядро и продуктовые плоскости: loop.py импортирует server_children (loop.py:60); вынести ChildTransport/ServerChildren в инъекцию и закрепить тест-инвариант «ядро не импортирует server_*, sidecar, distributed, tui, desktop, skills»",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "M: ядро без продуктовых импортов; S: наш слой",
+    "status": "take"
+  },
+  {
+    "id": "S136-03",
+    "area": "наблюдаемость",
+    "change": "Писать в журнал шага точный вход модели (query), как .traj SWE-agent: сейчас session.jsonl хранит действие и наблюдение, но не полный запрос",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: agent/agents.py:1220-1233, поле query в шаге траектории",
+    "status": "take"
+  },
+  {
+    "id": "S136-04",
+    "area": "конвейер",
+    "change": "При фатальной остановке (5 ошибок протокола, жёсткий лимит, падение) собирать git diff рабочей папки в артефакт сессии и прикладывать к отчёту",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: attempt_autosubmission_after_error, agents.py:823-868",
+    "status": "take"
+  },
+  {
+    "id": "S136-05",
+    "area": "исполнение",
+    "change": "Явный таймаут на инструмент (по умолчанию 30 с) и остановка после 3 последовательных таймаутов; сейчас таймауты точечные (web/browser/git), общего счётчика нет",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: execution_timeout=30, max_consecutive_execution_timeouts=3, total_execution_timeout=1800 (tools/tools.py:139-151); M: timeout=30",
+    "status": "take"
+  },
+  {
+    "id": "S136-06",
+    "area": "исполнение",
+    "change": "При таймауте инструмента убивать группу процессов (start_new_session=True + killpg), а не только лидера; сейчас subprocess.run(timeout=...) в execution_base.py убивает только процесс",
+    "risk": "low",
+    "license": "MIT",
+    "source": "M: environments/local.py:72-92, _run с killpg(SIGKILL)",
+    "status": "take"
+  },
+  {
+    "id": "S136-07",
+    "area": "протокол",
+    "change": "Сделать порог ошибок протокола настраиваемым (limits.protocol_errors, дефолт 5, диапазон 3-10), чтобы сравнивать 3 (как у них) и 5 без правки кода",
+    "risk": "low",
+    "license": "MIT",
+    "source": "M: max_consecutive_format_errors=3; W: max_requeries=3",
+    "status": "take"
+  },
+  {
+    "id": "S136-08",
+    "area": "конвейер/оценка",
+    "change": "Добавить внешний SWE-bench-адаптер (issue -> патч -> sb-cli/harness) как отдельный исследовательский прогон, не в продукт",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "W: run_batch.py + run/hooks/swe_bench_evaluate.py; M: run/benchmarks/swebench.py",
+    "status": "take"
+  },
+  {
+    "id": "S136-09",
+    "area": "качество кода",
+    "change": "После write/patch файла .py возвращать в наблюдение результат ast.parse (точная ошибка синтаксиса), не блокируя запись",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: ACI-линтер, docs/background/aci.md",
+    "status": "take"
+  },
+  {
+    "id": "S136-10",
+    "area": "архитектура",
+    "change": "Не наращивать distributed/ (3402 строки): пометить как optional-плоскость, исключить из минимального профиля, развивать только при реальном втором узле",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: batch на ThreadPoolExecutor (442 строки); M: batch 275 строк",
+    "status": "take"
+  },
+  {
+    "id": "S136-11",
+    "area": "безопасность",
+    "change": "Blocklist команд (vim, nano, python -m venv, make и т.п.) как замена политики",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: ToolFilterConfig, tools/tools.py:29-72",
+    "status": "ours-better"
+  },
+  {
+    "id": "S136-12",
+    "area": "оценка",
+    "change": "Retry loop с LLM-ревьюером: N попыток на инстанс, оценка каждого сабмишена (n_sample=5, среднее, штраф), выбор лучшей",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "W: agent/reviewer.py 664 строки, ScoreRetryLoop/ChooserRetryLoop",
+    "status": "skip"
+  },
+  {
+    "id": "S136-13",
+    "area": "контекст",
+    "change": "7 конфигурируемых history processors (LastNObservations, ClosedWindow, CacheControl, RemoveRegex и др.)",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: agent/history_processors.py 399 строк",
+    "status": "ours-better"
+  },
+  {
+    "id": "S136-14",
+    "area": "бюджет",
+    "change": "Денежный лимит как основной (per_instance_cost_limit=3.0 USD, cost_limit=3.0)",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "W: GenericAPIModelConfig; M: AgentConfig.cost_limit",
+    "status": "ours-better"
+  },
+  {
+    "id": "S136-15",
+    "area": "бюджет",
+    "change": "max_input_tokens/max_output_tokens и остановка по ContextWindowExceededError",
+    "risk": "high",
+    "license": "MIT",
+    "source": "W: models.py:125-139; M: abort_exceptions",
+    "status": "ours-better"
+  },
+  {
+    "id": "S136-16",
+    "area": "протокол",
+    "change": "Разрешать несколько действий в одном ответе (как swebench.yaml: one or more bash tool calls)",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "M: execute_actions исполняет список действий",
+    "status": "skip"
+  },
+  {
+    "id": "S136-17",
+    "area": "интерфейс",
+    "change": "Интерактивные approvals confirm/yolo/human с whitelist-regex и поднятием лимитов вводом",
+    "risk": "low",
+    "license": "MIT",
+    "source": "M: agents/interactive.py 209 строк",
+    "status": "ours-better"
+  },
+  {
+    "id": "S136-18",
+    "area": "интерфейс",
+    "change": "Отдельный просмотрщик траекторий (textual-пейджер + web на stdlib http.server)",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: inspector_cli.py 493 + inspector/server.py 354; M: run/utilities/inspector.py 316",
+    "status": "ours-better"
+  },
+  {
+    "id": "S136-19",
+    "area": "промпт",
+    "change": "Демонстрации/few-shot траектории в промпте (templates.demonstrations)",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: config/demonstrations.md, add_demonstrations_to_history",
+    "status": "skip"
+  },
+  {
+    "id": "S136-20",
+    "area": "публикация",
+    "change": "Хук open_pr: ветка, коммит, PR из issue",
+    "risk": "high",
+    "license": "MIT",
+    "source": "W: run/hooks/open_pr.py 244 строки",
+    "status": "skip"
+  },
+  {
+    "id": "S136-21",
+    "area": "протокол",
+    "change": "Один общий format_error_template на все ошибки",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: FunctionCallingParser.error_message; M: format_error_template",
+    "status": "ours-better"
+  },
+  {
+    "id": "S136-22",
+    "area": "вход",
+    "change": "Источник задачи GithubIssue (URL -> текст issue через API)",
+    "risk": "low",
+    "license": "MIT",
+    "source": "W: GithubIssue, problem_statement.py:128-154",
+    "status": "skip"
+  }
+]

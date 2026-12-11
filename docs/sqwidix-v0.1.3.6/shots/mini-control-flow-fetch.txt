@@ -1,0 +1,23 @@
+Источник: https://mini-swe-agent.com/latest/advanced/control_flow/ — получено WebFetch 11.12.2026
+(пересказ с цитатами полей конфига).
+
+Шаг цикла:
+- run() вызывает step() до появления exit-сообщения.
+- step() = query() (проверка лимитов, запрос к модели, учёт стоимости, запись ответа) +
+  execute_actions() (исполнение всех действий через environment, форматирование наблюдений).
+- После чистого шага счётчик последовательных format errors сбрасывается.
+- Траектория сохраняется в finally после каждого шага.
+
+Format errors:
+- FormatError ловится отдельно; стоимость уже оплаченного вызова добавляется вручную.
+- Поле конфига: "Exit after this many format errors in a row (0 = no limit)." (default 3).
+- При достижении порога добавляются сообщения ошибки и exit-сообщение RepeatedFormatError,
+  иначе — только сообщения ошибки и цикл продолжается.
+
+Лимиты и выходы:
+- "Maximum number of steps the agent can take." (step_limit).
+- Перед каждым query(): при достижении step_limit или cost_limit — LimitsExceeded с exit-сообщением.
+- wall-clock лимит — TimeExceeded.
+- Возможные exit status: Submitted (environment увидел магическую строку завершения),
+  LimitsExceeded, TimeExceeded, RepeatedFormatError, необработанные исключения.
+- Возврат — extra-словарь exit-сообщения с exit_status и submission.

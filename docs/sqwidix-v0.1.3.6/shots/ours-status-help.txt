@@ -1,0 +1,12 @@
+usage: sqwidix status [-h] [--workdir DIR] [--config CONFIG] [--all] [--json]
+                      [session_id]
+
+positional arguments:
+  session_id       Конкретная локальная сессия (иначе все)
+
+options:
+  -h, --help       show this help message and exit
+  --workdir DIR    Рабочая папка проекта
+  --config CONFIG
+  --all            Показать завершённые и отменённые, а не только активные
+  --json           один JSON-объект в stdout
