@@ -185,6 +185,15 @@ class SkillsProgressiveIndex:
         body = header + "".join(lines) + (marker if truncated else "") + tail
         return untrusted("skills-index", body.rstrip())
 
+    def base_dir(self, name: str) -> Path:
+        """S139-17: directory the skill's scripts/, references/ and assets/ live under."""
+        if not isinstance(name, str) or not _SLUG.fullmatch(name):
+            raise ValueError(f"недопустимое имя навыка: {name!r}")
+        entry = self._entries.get(name)
+        if entry is None:
+            raise ValueError(f"навык не найден: {name}")
+        return (entry.root / Path(entry.rel_path).parent).resolve()
+
     def view(self, name: str) -> str:
         """Load one skill body safely on demand; caches verified result."""
         if not isinstance(name, str) or not _SLUG.fullmatch(name):
@@ -203,6 +212,14 @@ class SkillsProgressiveIndex:
             raise ValueError(f"доступ к пути навыка запрещён: {entry.rel_path}")
         raw, _, _ = safe_open_read_bytes(entry.root, entry.rel_path, max_bytes=MAX_SKILL_BYTES)
         text = redact(raw.decode("utf-8", errors="replace"))
-        wrapped = untrusted(f"skill:{name}", text)
+        # S139-17: relative resource paths in the body belong to the skill directory;
+        # naming it explicitly keeps scripts/, references/ and assets/ from resolving
+        # against the workspace.
+        header = (
+            f"[навык {name}; каталог навыка: {redact(str(self.base_dir(name)))}]\n"
+            "Относительные пути scripts/, references/, assets/ из текста навыка резолвятся от этого каталога "
+            "(не от рабочей папки); в локальном режиме read принимает абсолютный путь внутри каталога навыка.\n"
+        )
+        wrapped = header + untrusted(f"skill:{name}", text)
         self._cache[name] = wrapped
         return wrapped
