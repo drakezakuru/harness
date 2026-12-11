@@ -48,6 +48,11 @@ class ModelConfig:
     # Stream the completion over SSE: bytes flow while the model generates, so
     # gateways that drop silent long requests keep the connection alive.
     stream: bool = False
+    # S139-04: explicit owner opt-in that THIS route accepts image parts (PNG/JPEG).
+    # Off by default: the provider may support vision, but the harness sends pictures
+    # only when the owner declares it. A route without this flag never receives an
+    # image part (HttpModel degrades it to a text note at the wire boundary).
+    vision: bool = False
 
 
 MODEL_KEY = "SQWIDIX_API_KEY"
@@ -337,6 +342,8 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
         raise ConfigError(f"[{section}].key_file: нужен путь к файлу")
     if "stream" in fields and not isinstance(fields["stream"], bool):
         raise ConfigError(f"[{section}].stream: нужно true или false")
+    if "vision" in fields and not isinstance(fields["vision"], bool):
+        raise ConfigError(f"[{section}].vision: нужно true или false")
     for name in ("timeout", "input_usd_per_mtok", "output_usd_per_mtok"):
         if name in fields:
             value = fields[name]
@@ -370,6 +377,8 @@ def parse(data: dict[str, Any]) -> Config:
         m["timeout"] = _number("model", "timeout", m["timeout"], integer=False, allow_off=True)
     if "stream" in m and not isinstance(m["stream"], bool):
         raise ConfigError("[model].stream: нужно true или false")
+    if "vision" in m and not isinstance(m["vision"], bool):
+        raise ConfigError("[model].vision: нужно true или false")
     if "empty_nudge" in m and not isinstance(m["empty_nudge"], bool):
         raise ConfigError("[model].empty_nudge: нужно true или false")
     if "empty_retries" in m:

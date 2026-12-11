@@ -412,10 +412,29 @@ def _build_parser() -> argparse.ArgumentParser:
         default="harness",
         help="Целевой харнесс для установки скилла",
     )
+    # S137-13: явный scope и назначение, которое видно до записи.
+    sk_install.add_argument(
+        "--scope",
+        choices=("project", "global"),
+        default="global",
+        help="Куда ставится скилл: project — .harness/skills рабочей папки проекта, global — кэш пользователя",
+    )
+    sk_install.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта (для --scope project)")
+    sk_install.add_argument("--config", help="путь TOML-профиля (для --scope project)")
+    sk_install.add_argument("--dry-run", action="store_true",
+                            help="Напечатать назначение и выйти: без сети и без записи")
     sk_install.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
     sk_list = skills_sub.add_parser("list", help="Показать установленные скиллы")
     sk_list.add_argument("--root", metavar="DIR", help="Каталог скиллов")
+    sk_list.add_argument(
+        "--scope",
+        choices=("project", "global"),
+        default="global",
+        help="Чей индекс показывать: project — рабочая папка проекта, global — кэш пользователя",
+    )
+    sk_list.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта (для --scope project)")
+    sk_list.add_argument("--config", help="путь TOML-профиля (для --scope project)")
     sk_list.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
     # 13. harness config: effective profile dump (S138-11), secrets redacted, no network.

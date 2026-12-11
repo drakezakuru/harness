@@ -34,6 +34,15 @@ if TYPE_CHECKING:
 from harness.atomic_write import WriteTransaction, atomic_write_bytes, safe_open_read_bytes
 from harness.children import ChildManager
 from harness.code_search import ReadTracker
+from harness.images import (
+    MAX_IMAGE_BYTES,
+    ImageInfo,
+    ImageRegistry,
+    human_size,
+    image_observation,
+    sniff_image,
+    within_limits,
+)
 from harness.limits import parse_physical_limits
 from harness.network_gate import NetworkDeniedError, NetworkGate, fetch_pinned_public_bytes, resolve_and_validate_public_ip
 from harness.port import ToolError, ToolPort
@@ -258,6 +267,7 @@ class LocalPort(ToolPort):
         self, workspace: Path, session: Session | None = None, *, browser: BrowserDriver | None = None,
         web: WebClient | None = None, children: ChildManager | None = None, protected: tuple[Path, ...] = (),
         read_tracker: ReadTracker | None = None, agent_id: str = "default", context_epoch: int = 0,
+        vision: bool = False,
     ) -> None:
         self._ws = Path(workspace).resolve()
         self._session, self._browser, self._web, self._children = session, browser, web, children
@@ -265,6 +275,9 @@ class LocalPort(ToolPort):
         self._read_tracker = read_tracker
         self._agent_id = agent_id
         self._context_epoch = context_epoch
+        # S139-04: маршрут с явным [model] vision = true принимает изображения в контекст.
+        self._vision = vision
+        self.images = ImageRegistry()
 
     def _check_raw_input(self, path: str) -> str:
         if not isinstance(path, str) or not path:
@@ -340,6 +353,12 @@ class LocalPort(ToolPort):
                 raise ToolError("файл с секретами читать нельзя")
 
         raw_bytes, _, _ = safe_open_read_bytes(root_dir, rel, max_bytes=10 * 1024 * 1024)
+        image = sniff_image(raw_bytes)
+        if image is not None:
+            # S139-04: изображение — не текст; offset/limit/строки к нему неприменимы.
+            if by_line or offset != 0 or limit is not None:
+                raise ToolError("параметры offset/limit/строк неприменимы к изображению")
+            return self._read_image(root_dir, rel, raw_bytes, image)
         text = _redact_file(raw_bytes.decode("utf-8", errors="replace"))
         if by_line:
             start, end = (start_line or 1) - 1, end_line
@@ -371,6 +390,28 @@ class LocalPort(ToolPort):
                     f"не изменился (sha256={digest[:12]}, {len(chunk)} символов), уже в контексте]"
                 )
         return untrusted(f"file:{rel}", self._budget("read", chunk))
+
+    def _read_image(self, root_dir: Path, rel: str, raw: bytes, info: ImageInfo) -> str:
+        """S139-04: изображение в контекст — только при явном vision и в пределах механики.
+
+        Байты не попадают в текст наблюдения: registry отдаёт их модели отдельной image-частью
+        (loop.py собирает копию запроса); журнал/чекпоинт видят только метку.
+        """
+        if not self._vision:
+            return image_observation(
+                rel, info,
+                reason="маршрут модели без vision — включите явный opt-in [model] vision = true",
+            )
+        if not within_limits(info):
+            return image_observation(
+                rel, info,
+                reason=(
+                    f"файл {human_size(info.size)} или размеры {info.width}x{info.height} "
+                    f"выходят за механический предел ({human_size(MAX_IMAGE_BYTES)} и лимит пикселей)"
+                ),
+            )
+        token = self.images.record(root_dir, rel, raw, info)
+        return image_observation(rel, info, token=token)
 
     def write_path(self, path: str) -> str:
         root, rel = self._to_rel_and_root(path, allow_artifacts=False)
@@ -537,7 +578,9 @@ class LocalPort(ToolPort):
             raise ToolError("нет каталога артефактов для скриншота")
         data = self._driver().screenshot()
         path = self._session.save_artifact("screenshot", data, suffix=".png")
-        return f"скриншот сохранён: {path}"
+        # T-36 по умолчанию: скриншот живёт в артефактах; при vision его можно осознанно перечитать.
+        hint = " (vision включён: read с этим путём приложит изображение к контексту)" if self._vision else ""
+        return f"скриншот сохранён: {path}{hint}"
 
     # --- сеть ---
     def _client(self) -> WebClient:

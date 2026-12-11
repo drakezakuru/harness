@@ -2278,8 +2278,25 @@ def main(
             MarketplaceError,
             install_marketplace_skill,
             list_installed_skills,
+            plan_marketplace_install,
             search_marketplace,
         )
+
+        def _skills_workspace(args: argparse.Namespace) -> Path:
+            """S137-13: корень рабочей папки проекта для scope=project — из эффективного конфига."""
+            workdir = getattr(args, "workdir", None) or str(Path.cwd())
+            cfg = resolve_config(workdir, getattr(args, "config", None))
+            return Path(cfg.workspace.root)
+
+        def _destinations_payload(plan) -> list[dict[str, str]]:
+            return [
+                {
+                    "target": d.target,
+                    "skill_dir": str(d.skill_dir),
+                    "index_file": str(d.index_file),
+                }
+                for d in plan.destinations
+            ]
 
         try:
             if args.skills_cmd == "search":
@@ -2291,12 +2308,38 @@ def main(
                         print(f"{s.name}: {s.description}", file=stdout)
                 return EXIT_OK
             if args.skills_cmd == "install":
-                root = Path(args.root) if args.root else None
+                scope = getattr(args, "scope", "global")
+                workspace = _skills_workspace(args) if scope == "project" else None
+                plan = plan_marketplace_install(
+                    args.slug,
+                    target_root=Path(args.root) if args.root else None,
+                    target=getattr(args, "target", "harness"),
+                    scope=scope,
+                    workspace=workspace,
+                )
+                # S137-13: назначение печатается ДО сети и ДО записи — владелец видит, куда пишем.
+                if not args.json:
+                    for line in plan.lines():
+                        print(line, file=stdout)
+                if getattr(args, "dry_run", False):
+                    if args.json:
+                        _emit(
+                            {
+                                "dry_run": True,
+                                "name": plan.name,
+                                "scope": plan.scope,
+                                "destinations": _destinations_payload(plan),
+                            },
+                            stdout,
+                        )
+                    return EXIT_OK
                 res = install_marketplace_skill(
                     args.slug,
                     registry_url=args.registry,
-                    target_root=root,
+                    target_root=Path(args.root) if args.root else None,
                     target=getattr(args, "target", "harness"),
+                    scope=scope,
+                    workspace=workspace,
                 )
                 if args.json:
                     _emit(
@@ -2307,17 +2350,21 @@ def main(
                             "sha256": res.sha256,
                             "targets": list(res.targets),
                             "installed_paths": [str(p) for p in res.installed_paths],
+                            "scope": res.scope,
+                            "destinations": _destinations_payload(plan),
                         },
                         stdout,
                     )
                 else:
-                    print(f"установлен {res.name} -> {res.skill_file}", file=stdout)
+                    print(f"установлен {res.name} -> {res.skill_dir}", file=stdout)
                 return EXIT_OK
             if args.skills_cmd == "list":
+                scope = getattr(args, "scope", "global")
                 root = Path(args.root) if args.root else None
-                items = list_installed_skills(target_root=root)
+                workspace = _skills_workspace(args) if scope == "project" and root is None else None
+                items = list_installed_skills(target_root=root, scope=scope, workspace=workspace)
                 if args.json:
-                    _emit({"skills": items}, stdout)
+                    _emit({"skills": items, "scope": scope}, stdout)
                 else:
                     for item in items:
                         print(f"{item.get('name')}: {item.get('description', '')}", file=stdout)
@@ -2327,6 +2374,12 @@ def main(
                 _emit({"type": "error", "message": str(exc)}, stdout)
             else:
                 print(f"ошибка маркетплейса: {exc}", file=stderr)
+            return EXIT_USAGE
+        except (ConfigError, OSError) as exc:
+            if getattr(args, "json", False):
+                _emit({"type": "error", "message": f"ошибка конфигурации: {exc}"}, stdout)
+            else:
+                print(f"ошибка конфигурации: {exc}", file=stderr)
             return EXIT_USAGE
 
     default_config_only = (args.cmd == "config" and getattr(args, "config_cmd", None) == "dump"

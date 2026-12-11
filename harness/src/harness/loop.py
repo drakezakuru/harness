@@ -694,14 +694,30 @@ class AgentLoop:
         """
         memory = self.s.memory
         if memory is None or (self.depth > 0 and self.role_spec.read_only):
-            return self.messages
+            return self._with_images(self.messages)
         try:
             hidden = memory.render(self.goal, note_use=True)
         except Exception as exc:  # noqa: BLE001 — сбой памяти не должен ронять агента
             self.s.session.append_step({"agent": self.agent_id, "kind": "memory_error", "error": type(exc).__name__})
-            return self.messages
+            return self._with_images(self.messages)
         base, *history = self.messages
-        return [{**base, "content": base["content"] + "\n" + hidden}, *history]
+        return self._with_images([{**base, "content": base["content"] + "\n" + hidden}, *history])
+
+    def _with_images(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """S139-04: копия запроса к модели с приложенными изображениями (только при vision).
+
+        `self.messages`, чекпоинт и транскрипт остаются строками: image-части существуют
+        только в этом ответвлении запроса. Сбой приложения не роняет ход.
+        """
+        registry = getattr(self._local_port, "images", None)
+        if registry is None:
+            return messages
+        try:
+            return registry.attach(messages)
+        except Exception as exc:  # noqa: BLE001 — изображение не должно останавливать работу
+            self.s.session.append_step({"agent": self.agent_id, "step": self.step,
+                                        "kind": "image_attach_error", "error": type(exc).__name__})
+            return messages
 
     # --- сборка порта ---
     def _make_port(self) -> ToolPort:
@@ -717,7 +733,8 @@ class AgentLoop:
         self.children = children
         inner = (s.port_factory(children) if s.port_factory is not None else
                  LocalPort(s.workspace, s.session, browser=s.browser, web=s.web, children=children,
-                           protected=(s.session.dir,), read_tracker=s.read_tracker))
+                           protected=(s.session.dir,), read_tracker=s.read_tracker,
+                           vision=bool(getattr(self.model_config, "vision", False))))
         if isinstance(inner, LocalPort):
             self._local_port = inner
 
