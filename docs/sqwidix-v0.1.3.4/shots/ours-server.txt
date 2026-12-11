@@ -1,0 +1,7 @@
+usage: sqwidix server [-h] {status,worker,check,clean} ...
+
+positional arguments:
+  {status,worker,check,clean}
+
+options:
+  -h, --help            show this help message and exit

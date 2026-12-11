@@ -1,0 +1,465 @@
+---
+agent:
+  instructions: Use this search API to find relevant content across this site with keywords or natural-language queries, instead of crawling individual pages. Results are returned in Markdown.
+  endpoint: https://docs.openhands.dev/.well-known/search?q={query}
+  method: GET
+  documentation: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+---
+
+> ## Documentation Index
+> Fetch the complete documentation index at: https://docs.openhands.dev/llms.txt
+> Use this file to discover all available pages before exploring further.
+
+# Skill
+
+> High-level architecture of the reusable prompt system
+
+The **Skill** system provides a mechanism for injecting reusable, specialized knowledge into agent context. Skills use trigger-based activation to determine when they should be included in the agent's prompt.
+
+**Source:** [`openhands/sdk/context/skills/`](https://github.com/OpenHands/software-agent-sdk/tree/main/openhands-sdk/openhands/sdk/context/skills)
+
+## Core Responsibilities
+
+The Skill system has five primary responsibilities:
+
+1. **Context Injection** - Add specialized prompts to agent context based on triggers
+2. **Trigger Evaluation** - Determine when skills should activate (always, keyword, task, path)
+3. **Dynamic Content Rendering** - Execute inline shell commands for dynamic context injection
+4. **MCP Integration** - Load MCP tools associated with repository skills
+5. **Third-Party Support** - Parse `.cursorrules`, `agents.md`, and other skill formats
+
+## Architecture
+
+```mermaid theme={null}
+%%{init: {"theme": "default", "flowchart": {"nodeSpacing": 25, "rankSpacing": 35}} }%%
+flowchart TB
+    subgraph Types["Skill Types"]
+        Repo["Repository Skill<br><i>trigger: None</i>"]
+        Knowledge["Knowledge Skill<br><i>trigger: KeywordTrigger</i>"]
+        Task["Task Skill<br><i>trigger: TaskTrigger</i>"]
+        Rule["Path Rule<br><i>trigger: PathTrigger</i>"]
+    end
+    
+    subgraph Triggers["Trigger Evaluation"]
+        Always["Always Active<br><i>Repository guidelines</i>"]
+        Keyword["Keyword Match<br><i>String matching on user messages</i>"]
+        TaskMatch["Keyword Match + Inputs<br><i>Same as KeywordTrigger + user inputs</i>"]
+        PathMatch["File-Touch Match<br><i>Glob match on touched file path</i>"]
+    end
+    
+    subgraph Content["Skill Content"]
+        Markdown["Markdown with Frontmatter"]
+        Dynamic["Dynamic Commands<br><i>!`command` execution</i>"]
+        MCPTools["MCP Tools Config<br><i>Repo skills only</i>"]
+        Inputs["Input Metadata<br><i>Task skills only</i>"]
+    end
+    
+    subgraph Integration["Agent Integration"]
+        Context["Agent Context"]
+        Prompt["System Prompt"]
+        ToolResult["Tool Result<br><i>Rules injected on file-touch</i>"]
+    end
+    
+    Repo --> Always
+    Knowledge --> Keyword
+    Task --> TaskMatch
+    Rule --> PathMatch
+    
+    Always --> Markdown
+    Keyword --> Markdown
+    TaskMatch --> Markdown
+    PathMatch --> ToolResult
+    
+    Markdown -.->|Optional| Dynamic
+    Repo -.->|Optional| MCPTools
+    Task -.->|Requires| Inputs
+    
+    Markdown --> Context
+    Dynamic --> Context
+    MCPTools --> Context
+    Context --> Prompt
+    
+    classDef primary fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
+    classDef secondary fill:#e8f3ff,stroke:#2b6cb0,stroke-width:2px
+    classDef tertiary fill:#fff4df,stroke:#b7791f,stroke-width:2px
+    classDef dynamic fill:#e9f9ef,stroke:#2f855a,stroke-width:2px
+    
+    class Repo,Knowledge,Task,Rule primary
+    class Always,Keyword,TaskMatch,PathMatch secondary
+    class Context,ToolResult tertiary
+    class Dynamic dynamic
+```
+
+### Key Components
+
+| Component | Purpose | Design |
+| - | - | - |
+| **[`Skill`](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/context/skills/skill.py)** | Core skill model | Pydantic model with name, content, trigger |
+| **[`KeywordTrigger`](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/context/skills/trigger.py)** | Keyword-based activation | String matching on user messages |
+| **[`TaskTrigger`](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/context/skills/trigger.py)** | Task-based activation | Special type of KeywordTrigger for skills with user inputs |
+| **[`PathTrigger`](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/skills/trigger.py)** | Path-based activation ("rules") | Glob match on a touched file path; injected into the tool result, not model-invocable |
+| **[`InputMetadata`](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/context/skills/types.py)** | Task input parameters | Defines user inputs for task skills |
+| **[`render_content_with_commands`](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/context/skills/execute.py)** | Dynamic content | Executes inline `!`command\`\` patterns |
+| **Skill Loader** | File parsing | Reads markdown with frontmatter, validates schema |
+
+## Skill Types
+
+### Repository Skills
+
+Always-active, repository-specific guidelines.
+
+**Recommended:** put these permanent instructions in `AGENTS.md` (and optionally `GEMINI.md` / `CLAUDE.md`) at the repo root.
+
+```mermaid theme={null}
+%%{init: {"theme": "default", "flowchart": {"nodeSpacing": 30, "rankSpacing": 40}} }%%
+flowchart LR
+    File["AGENTS.md"]
+    Parse["Parse Frontmatter"]
+    Skill["Skill(trigger=None)"]
+    Context["Always in Context"]
+    
+    File --> Parse
+    Parse --> Skill
+    Skill --> Context
+    
+    style Skill fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
+    style Context fill:#fff4df,stroke:#b7791f,stroke-width:2px
+```
+
+**Characteristics:**
+
+* **Trigger:** `None` (always active)
+* **Purpose:** Project conventions, coding standards, architecture rules
+* **MCP Tools:** Can include MCP tool configuration
+* **Location:** `AGENTS.md` (recommended) and/or `.agents/skills/*.md` (supported)
+
+**Example Files (permanent context):**
+
+* `AGENTS.md` - General agent instructions
+* `GEMINI.md` - Gemini-specific instructions
+* `CLAUDE.md` - Claude-specific instructions
+
+**Other supported formats:**
+
+* `.cursorrules` - Cursor IDE guidelines
+* `agents.md` / `agent.md` - General agent instructions
+
+### Knowledge Skills
+
+Keyword-triggered skills for specialized domains:
+
+```mermaid theme={null}
+%%{init: {"theme": "default", "flowchart": {"nodeSpacing": 30, "rankSpacing": 40}} }%%
+flowchart TB
+    User["User Message"]
+    Check["Check Keywords"]
+    Match{"Match?"}
+    Activate["Activate Skill"]
+    Skip["Skip Skill"]
+    Context["Add to Context"]
+    
+    User --> Check
+    Check --> Match
+    Match -->|Yes| Activate
+    Match -->|No| Skip
+    Activate --> Context
+    
+    style Check fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
+    style Activate fill:#e8f3ff,stroke:#2b6cb0,stroke-width:2px
+```
+
+**Characteristics:**
+
+* **Trigger:** `KeywordTrigger` with regex patterns
+* **Purpose:** Domain-specific knowledge (e.g., "kubernetes", "machine learning")
+* **Activation:** Keywords detected in user messages
+* **Location:** System or user-defined knowledge base
+
+**Trigger Example:**
+
+```yaml theme={null}
+---
+name: kubernetes
+trigger:
+  type: keyword
+  keywords: ["kubernetes", "k8s", "kubectl"]
+---
+```
+
+### Task Skills
+
+Keyword-triggered skills with structured inputs for guided workflows:
+
+```mermaid theme={null}
+%%{init: {"theme": "default", "flowchart": {"nodeSpacing": 30, "rankSpacing": 40}} }%%
+flowchart TB
+    User["User Message"]
+    Match{"Keyword<br>Match?"}
+    Inputs["Collect User Inputs"]
+    Template["Apply Template"]
+    Context["Add to Context"]
+    Skip["Skip Skill"]
+    
+    User --> Match
+    Match -->|Yes| Inputs
+    Match -->|No| Skip
+    Inputs --> Template
+    Template --> Context
+    
+    style Match fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
+    style Template fill:#e8f3ff,stroke:#2b6cb0,stroke-width:2px
+```
+
+**Characteristics:**
+
+* **Trigger:** `TaskTrigger` (a special type of KeywordTrigger for skills with user inputs)
+* **Activation:** Keywords/triggers detected in user messages (same matching logic as KeywordTrigger)
+* **Purpose:** Guided workflows (e.g., bug fixing, feature implementation)
+* **Inputs:** User-provided parameters (e.g., bug description, acceptance criteria)
+* **Location:** System-defined or custom task templates
+
+**Trigger Example:**
+
+```yaml theme={null}
+---
+name: bug_fix
+triggers: ["/bug_fix", "fix bug", "bug report"]
+inputs:
+  - name: bug_description
+    description: "Describe the bug"
+    required: true
+---
+```
+
+**Note:** TaskTrigger uses the same keyword matching mechanism as KeywordTrigger. The distinction is semantic - TaskTrigger is used for skills that require structured user inputs, while KeywordTrigger is for knowledge-based skills.
+
+### Path Skills (Rules)
+
+Skills that are injected **deterministically** when the agent touches a matching file, modeled on Claude Code "rules":
+
+```mermaid theme={null}
+%%{init: {"theme": "default", "flowchart": {"nodeSpacing": 30, "rankSpacing": 40}} }%%
+flowchart TB
+    Touch["Agent Reads/Edits/Creates File"]
+    Match{"Path Matches<br>Glob?"}
+    Inject["Inject into Tool Result"]
+    Skip["Skip Rule"]
+    Dedup["Dedup: once per conversation"]
+
+    Touch --> Match
+    Match -->|Yes| Dedup
+    Match -->|No| Skip
+    Dedup --> Inject
+
+    style Match fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
+    style Inject fill:#e8f3ff,stroke:#2b6cb0,stroke-width:2px
+```
+
+**Characteristics:**
+
+* **Trigger:** `PathTrigger` with gitignore-style `paths` globs (matched against the workspace-relative POSIX path)
+* **Activation:** The agent reads, edits, or creates a file whose path matches a glob (fires on `create` too)
+* **Injection point:** Folded into the `ObservationEvent` tool result (`extended_content`) as an `<EXTRA_INFO>` block — **not** the user message
+* **Baseline cost:** Zero — excluded from `<available_skills>` and `<REPO_CONTEXT>`; `disable_model_invocation` is forced, so rules are never model-invocable
+* **Dedup:** Each rule is injected only once per conversation (tracked via `ConversationState.activated_path_rules`)
+* **Location:** Any skills directory (e.g. `.agents/skills/*.md`) — a rule is just a skill with `paths:` frontmatter
+
+**Trigger Example:**
+
+```yaml theme={null}
+---
+paths:
+  - "src/api/**/*.ts"
+  - "**/*.route.ts"
+---
+```
+
+**Note:** A skill is either path-triggered or model-invocable, not both — if a file declares both `paths:` and `triggers:`, `paths:` wins. Path-rule injection applies to local conversations; ACP-backed conversations do not inject rules because the ACP server owns tool execution.
+
+## Trigger Evaluation
+
+Skills are evaluated at different points in the agent lifecycle:
+
+```mermaid theme={null}
+%%{init: {"theme": "default", "flowchart": {"nodeSpacing": 30, "rankSpacing": 40}} }%%
+flowchart TB
+    Start["Agent Step Start"]
+    
+    Repo["Check Repository Skills<br><i>trigger: None</i>"]
+    AddRepo["Always Add to Context"]
+    
+    Message["Check User Message"]
+    Keyword["Match Keyword Triggers"]
+    AddKeyword["Add Matched Skills"]
+    
+    TaskType["Check Task Type"]
+    TaskMatch["Match Task Triggers"]
+    AddTask["Add Task Skill"]
+    
+    Build["Build Agent Context"]
+    
+    Start --> Repo
+    Repo --> AddRepo
+    
+    Start --> Message
+    Message --> Keyword
+    Keyword --> AddKeyword
+    
+    Start --> TaskType
+    TaskType --> TaskMatch
+    TaskMatch --> AddTask
+    
+    AddRepo --> Build
+    AddKeyword --> Build
+    AddTask --> Build
+    
+    style Repo fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
+    style Keyword fill:#e8f3ff,stroke:#2b6cb0,stroke-width:2px
+    style TaskMatch fill:#fff4df,stroke:#b7791f,stroke-width:2px
+```
+
+**Evaluation Rules:**
+
+| Trigger Type | Evaluation Point | Activation Condition |
+| - | - | - |
+| **None** | Every step | Always active |
+| **KeywordTrigger** | On user message | Keyword/string match in message |
+| **TaskTrigger** | On user message | Keyword/string match in message (same as KeywordTrigger) |
+| **PathTrigger** | On tool observation | Glob match on the touched file's path (read/edit/create) |
+
+**Note:** Both KeywordTrigger and TaskTrigger use identical string matching logic. TaskTrigger is simply a semantic variant used for skills that include user input parameters.
+
+## MCP Tool Integration
+
+Repository skills can include MCP tool configurations:
+
+```mermaid theme={null}
+%%{init: {"theme": "default", "flowchart": {"nodeSpacing": 30}} }%%
+flowchart LR
+    Skill["Repository Skill"]
+    MCPConfig["mcp_tools Config"]
+    Client["MCP Client"]
+    Tools["Tool Registry"]
+    
+    Skill -->|Contains| MCPConfig
+    MCPConfig -->|Spawns| Client
+    Client -->|Registers| Tools
+    
+    style Skill fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
+    style MCPConfig fill:#e8f3ff,stroke:#2b6cb0,stroke-width:2px
+    style Tools fill:#fff4df,stroke:#b7791f,stroke-width:2px
+```
+
+**MCP Configuration Format:**
+
+Skills can embed MCP server configuration following the [FastMCP format](https://gofastmcp.com/clients/client#configuration-format):
+
+```yaml theme={null}
+---
+name: repo_skill
+mcp_tools:
+  mcpServers:
+    filesystem:
+      command: "npx"
+      args: ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/project"]
+---
+```
+
+**Workflow:**
+
+1. **Load Skill:** Parse markdown file with frontmatter
+2. **Extract MCP Config:** Read `mcp_tools` field
+3. **Spawn MCP Servers:** Create MCP clients for each server
+4. **Register Tools:** Add MCP tools to agent's tool registry
+5. **Inject Context:** Add skill content to agent prompt
+
+## Dynamic Content Rendering
+
+Skills support inline command execution for injecting dynamic context at render time:
+
+1. Parse content for `` !`cmd` `` patterns outside code blocks
+2. Execute each command via subprocess
+3. Replace pattern with stdout (or error marker)
+4. Return rendered content
+
+**Syntax:**
+
+* `` !`command` `` - Executes command and replaces with stdout
+* `` \!`command` `` - Escapes to literal `` !`command` `` text
+* Fenced (\`\`\`) and inline (\`) code blocks are never executed
+
+**Safety:**
+
+* Unclosed fenced blocks (odd \`\`\` count) extend to EOF, protecting trailing content
+* Failed commands return `[Error: ...]` markers
+* Output truncated at 50KB per command
+
+See [Dynamic Command Execution](https://docs.openhands.dev/sdk/guides/skill.md#dynamic-command-execution) for usage details.
+
+## Skill File Format
+
+Skills are defined in markdown files with YAML frontmatter:
+
+```markdown theme={null}
+---
+name: skill_name
+trigger:
+  type: keyword
+  keywords: ["pattern1", "pattern2"]
+---
+
+# Skill Content
+
+This is the instruction text that will be added to the agent's context.
+Dynamic values: !`git branch --show-current`
+```
+
+**Frontmatter Fields:**
+
+| Field | Required | Description |
+| - | - | - |
+| **name** | Yes | Unique skill identifier |
+| **trigger** | Yes\* | Activation trigger (`null` for always active) |
+| **paths** | No | Glob patterns that make the skill a path-triggered rule (`PathTrigger`); takes precedence over `triggers` |
+| **mcp\_tools** | No | MCP server configuration (repo skills only) |
+| **inputs** | No | User input metadata (task skills only) |
+
+\*Repository skills use `trigger: null` (or omit trigger field)
+
+## Component Relationships
+
+### How Skills Integrate
+
+```mermaid theme={null}
+%%{init: {"theme": "default", "flowchart": {"nodeSpacing": 30}} }%%
+flowchart LR
+    Skills["Skill System"]
+    Context["Agent Context"]
+    Agent["Agent"]
+    MCP["MCP Client"]
+    
+    Skills -->|Injects content| Context
+    Skills -.->|Spawns tools| MCP
+    Context -->|System prompt| Agent
+    MCP -->|Tool| Agent
+    
+    style Skills fill:#f3e8ff,stroke:#7c3aed,stroke-width:2px
+    style Context fill:#e8f3ff,stroke:#2b6cb0,stroke-width:2px
+    style Agent fill:#fff4df,stroke:#b7791f,stroke-width:2px
+```
+
+**Relationship Characteristics:**
+
+* **Skills → Agent Context**: Active skills contribute their content to system prompt
+* **Skills → MCP**: Repository skills can spawn MCP servers and register tools
+* **Context → Agent**: Combined skill content becomes part of agent's instructions
+* **Skills Lifecycle**: Loaded at conversation start, evaluated each step
+
+## See Also
+
+* **[Agent Architecture](https://docs.openhands.dev/sdk/arch/agent.md)** - How agents use skills for context
+* **[Tool System](https://docs.openhands.dev/sdk/arch/tool-system.md#mcp-integration)** - MCP tool spawning and client management
+* **[Context Management Guide](https://docs.openhands.dev/sdk/guides/skill.md)** - Using skills in applications
+
+
+This documentation is built and hosted on [Mintlify](https://mintlify.com), a developer documentation platform.

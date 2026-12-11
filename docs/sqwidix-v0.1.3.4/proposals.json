@@ -1,0 +1,263 @@
+[
+  {
+    "id": "S134-01",
+    "area": "ui/panel",
+    "change": "Переключатель бэкендов с per-backend scoping: настройки, LLM, MCP и автоматизации привязаны к активному серверу; ключ вводится на экране, не зашит во фронт",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "OpenHands: docs/architecture.md, backends.md, src/api/backend-registry/ (73d5cea)",
+    "status": "take"
+  },
+  {
+    "id": "S134-02",
+    "area": "multi-agent",
+    "change": "Делегирование child-разговором: target=local|cloud, isolation=worktree|shared, обязательный самодостаточный бриф, явная isolation_note при деградации worktree→shared, parent_conversation_id",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "OpenHands: src/services/child-conversation-launch.ts, src/constants/child-conversation.ts (73d5cea)",
+    "status": "take"
+  },
+  {
+    "id": "S134-03",
+    "area": "events",
+    "change": "Durable/transient кадры + streaming delta (item_started/delta/item_aborted) с seq",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "OpenHands: src/types/agent-server/session-frames.ts (73d5cea)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-04",
+    "area": "providers",
+    "change": "LLM-профили: сохранённые конфигурации, переключение посреди сессии (/model, tool switch_llm), валидация профиля бэкендом",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "OpenHands: docs.openhands.dev llm-profiles.md, settings/llm-settings (73d5cea)",
+    "status": "take"
+  },
+  {
+    "id": "S134-05",
+    "area": "skills",
+    "change": "Path-triggered rules: gitignore-глобы, инжект в extended_content результата инструмента, dedupe once per conversation, не в сообщение пользователя",
+    "risk": "low",
+    "license": "MIT",
+    "source": "OpenHands: docs.openhands.dev sdk/arch/skill.md (73d5cea)",
+    "status": "take"
+  },
+  {
+    "id": "S134-06",
+    "area": "sandbox",
+    "change": "Плагинные sandbox-бэкенды (Docker/Modal/DigitalOcean/K8s) на разговор",
+    "risk": "high",
+    "license": "MIT",
+    "source": "OpenHands: docker-sandbox.md, backend-setup/modal.md, backends.md (73d5cea)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-07",
+    "area": "acp",
+    "change": "ACP-сервер на stdio: initialize, session.new/load/cancel, session/update (agent_message_chunk, tool_call, tool_call_update), session.requestPermission, переиспользуя наш JSON-цикл",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/acp/server.rs, documentation/docs/oi-kit/acp (69c60d3)",
+    "status": "take"
+  },
+  {
+    "id": "S134-08",
+    "area": "mcp",
+    "change": "Streamable HTTP MCP за network_gate: per-server allowlist, redaction, запрет в read_only — сейчас HTTP только probe",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/agents/extension_config.rs, crates/oi-kit-agent/src/extension.rs (69c60d3)",
+    "status": "take"
+  },
+  {
+    "id": "S134-09",
+    "area": "recipes",
+    "change": "Recipe YAML: parameters, extensions, settings, retry (max_retries, shell success checks, on_failure, таймауты), deeplink",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/recipe/mod.rs, documentation/docs/guides/recipes/recipe-reference.md (69c60d3)",
+    "status": "take"
+  },
+  {
+    "id": "S134-10",
+    "area": "scheduler",
+    "change": "Cron-планировщик рецептов (schedule add/list/remove/sessions/run-now, 6-полевой cron, paused/running)",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/scheduler/, crates/goose-cli/src/cli.rs (69c60d3)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-11",
+    "area": "errors",
+    "change": "Классификация остановки по лимиту вывода: Partial/Empty/Reasoning — различать факт, не вводить лимит",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/output_token_limit.rs (69c60d3)",
+    "status": "take"
+  },
+  {
+    "id": "S134-12",
+    "area": "errors",
+    "change": "Слив больших ответов инструментов в файл с ссылкой (порог 200k символов)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/agents/large_response_handler.rs (69c60d3)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S134-13",
+    "area": "permissions",
+    "change": "LLM-судья read-only + SmartApprove (спрашивать только чувствительные вызовы)",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/permission/permission_judge.rs, goose_mode.rs (69c60d3)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S134-14",
+    "area": "security",
+    "change": "Prompt-injection scanner + egress inspector на результаты инструментов",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/security/ (69c60d3)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-15",
+    "area": "ui",
+    "change": "Вкладки разговора: files/commits/planner/terminal/browser/usage/project/tasklist + resizable split",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "OpenHands: src/components/features/conversation/conversation-tabs/ (73d5cea)",
+    "status": "take"
+  },
+  {
+    "id": "S134-16",
+    "area": "ui",
+    "change": "Расширенная карта состояний: rate_limited, awaiting_user_confirmation, user_rejected отдельными статусами",
+    "risk": "low",
+    "license": "MIT",
+    "source": "OpenHands: src/types/agent-state.tsx (73d5cea)",
+    "status": "take"
+  },
+  {
+    "id": "S134-17",
+    "area": "resume",
+    "change": "Session --fork/--edit/--history",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose-cli/src/cli.rs (69c60d3)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-18",
+    "area": "multi-agent",
+    "change": "Субагент-сессия с сохранённым recipe и max_turns, возобновляемая по task id",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/agents/subagent_handler.rs, platform_extensions/summon.rs (69c60d3)",
+    "status": "take"
+  },
+  {
+    "id": "S134-19",
+    "area": "cli",
+    "change": "Headless --output-format json|stream-json",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose-cli/src/cli.rs (OutputOptions) (69c60d3)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S134-20",
+    "area": "acp",
+    "change": "ACP по HTTP/WebSocket (goose serve, X-Secret-Key, origin-allowlist)",
+    "risk": "high",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose-cli/src/cli.rs, documentation/docs/oi-kit/acp (69c60d3)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-21",
+    "area": "ui",
+    "change": "Connection recovery notice: grace-период, still reconnecting, кнопка Retry",
+    "risk": "low",
+    "license": "MIT",
+    "source": "OpenHands: src/components/features/chat/connection-recovery-notice.tsx (73d5cea)",
+    "status": "take"
+  },
+  {
+    "id": "S134-22",
+    "area": "automation",
+    "change": "Automations dashboard: расписание/webhook, события, git-sync, шаблоны",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "OpenHands: src/routes/automation-*.tsx (73d5cea)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-23",
+    "area": "providers",
+    "change": "Provider inventory: план обновления, причины пропуска, unknown-доступность",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/providers/inventory/ (69c60d3)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S134-24",
+    "area": "context",
+    "change": "Авто-компакция по порогу 225 000 токенов под price tier (не максимум запроса)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/context_mgmt/mod.rs (69c60d3)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-25",
+    "area": "security",
+    "change": "Секреты ACP-клиента держать только в памяти (GOOSE_CLIENT_SECRET_*), не писать на диск",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose/src/agents/extension_config.rs (69c60d3)",
+    "status": "take"
+  },
+  {
+    "id": "S134-26",
+    "area": "errors",
+    "change": "max_turns default 1000 + max_tool_repetitions для остановки петель",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose-cli/src/cli.rs (69c60d3)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S134-27",
+    "area": "cli",
+    "change": "gateway (внешние платформы, pairing) и roam/P2P-агенты",
+    "risk": "high",
+    "license": "Apache-2.0",
+    "source": "goose: crates/goose-cli/src/commands/gateway.rs, roam.rs (69c60d3)",
+    "status": "skip"
+  },
+  {
+    "id": "S134-28",
+    "area": "ui",
+    "change": "Context X-Ray: показать состав контекста и использование окна без введения лимитов",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "goose: ui/desktop/src/components/context_xray/ (69c60d3)",
+    "status": "take"
+  },
+  {
+    "id": "S134-29",
+    "area": "acp",
+    "change": "ACP-агенты как провайдеры (Claude Code/Codex/Copilot/Cursor/Gemini/Pi/Amp)",
+    "risk": "high",
+    "license": "Apache-2.0",
+    "source": "goose: documentation/docs/guides/acp-providers.md, crates/goose/src/providers/*_acp.rs (69c60d3)",
+    "status": "skip"
+  }
+]
