@@ -70,6 +70,7 @@ def test_cli_json_and_text_emit_question_child_completed_and_cancelled(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    trusted_tmp_workspace,
 ) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()

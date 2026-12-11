@@ -10,7 +10,7 @@ from conftest import FakeBridge, FakeModel, act, make_deps
 from sqwidix.cli import main as cli_main
 
 
-def test_auto_mode_complete_prompt_asks_no_questions_across_two_projects(tmp_path: Path):
+def test_auto_mode_complete_prompt_asks_no_questions_across_two_projects(tmp_path: Path, trusted_tmp_workspace):
     for proj_name, task_text in (
         ("game-proj", "Исправь физику прыжка в игре и проверь тестами pytest"),
         ("cli-proj", "Добавь флаг --summary в CLI и подтверди тестами pytest"),
@@ -25,7 +25,7 @@ def test_auto_mode_complete_prompt_asks_no_questions_across_two_projects(tmp_pat
         assert any(json.loads(c.read_text(encoding="utf-8"))["questions_asked"] == 0 and str(ws) in c.read_text(encoding="utf-8") for c in contracts)
 
 
-def test_auto_mode_incomplete_prompt_asks_one_consolidated_set(tmp_path: Path, capsys):
+def test_auto_mode_incomplete_prompt_asks_one_consolidated_set(tmp_path: Path, capsys, trusted_tmp_workspace):
     ws = tmp_path / "vague-proj"
     ws.mkdir()
     deps, _ = make_deps(FakeModel([act("finish", summary="done vague")]), FakeBridge())
@@ -39,7 +39,7 @@ def test_auto_mode_incomplete_prompt_asks_one_consolidated_set(tmp_path: Path, c
     assert any(d["acceptance"] == "прогнать vitest и build" and d["dod"] == "прогнать vitest и build" and d["constraints"] for d in data)
 
 
-def test_auto_mode_keeps_json_stdout_clean(tmp_path: Path, capsys):
+def test_auto_mode_keeps_json_stdout_clean(tmp_path: Path, capsys, trusted_tmp_workspace):
     ws = tmp_path / "json-proj"
     ws.mkdir()
     deps, _ = make_deps(FakeModel([act("finish", summary="done json")]), FakeBridge())
@@ -53,7 +53,7 @@ def test_auto_mode_keeps_json_stdout_clean(tmp_path: Path, capsys):
 
 
 def test_auto_mode_asks_constraints_and_project_when_implicit_and_writes_0600_atomically(
-    tmp_path: Path, monkeypatch, capsys,
+    tmp_path: Path, monkeypatch, capsys, trusted_tmp_workspace,
 ) -> None:
     import stat
 
@@ -77,7 +77,7 @@ def test_auto_mode_asks_constraints_and_project_when_implicit_and_writes_0600_at
     assert data["defaults_used"] is False
 
 
-def test_auto_mode_empty_non_tty_stdin_records_defaults_used_and_warns_stderr(tmp_path: Path, capsys) -> None:
+def test_auto_mode_empty_non_tty_stdin_records_defaults_used_and_warns_stderr(tmp_path: Path, capsys, trusted_tmp_workspace) -> None:
     import stat
 
     ws = tmp_path / "non-tty"

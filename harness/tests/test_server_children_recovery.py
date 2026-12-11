@@ -498,6 +498,7 @@ def test_loop_level_waiting_children_is_not_fatal_not_success_and_exit_code_1(cf
     model = FakeModel([act("spawn", role="coder", goal="г"), act("wait_children")])
     deps, _ = make_deps(model, FakeBridge(), notifier)
     deps.children = t
+    deps.children_factory = ServerChildren  # S136-02: стратегия передаётся инъекцией, не импортом ядра
     assert isinstance(deps, Deps)
     rep = run_task(cfg, deps, "т", "s1", role="coder")
     assert (rep.stop_reason, rep.partial, rep.exit_code) == ("waiting_children", True, 1)

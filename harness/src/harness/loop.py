@@ -78,7 +78,9 @@ from harness.safety import (
     redact,
     secret_reason,
 )
-from harness.server_children import ChildTransport, ServerChildren, WaitSuspended
+# S136-02: only the transport contract comes from the core module; the server
+# strategy itself is injected by the composition root (Deps.children_factory).
+from harness.child_transport import ChildTransport, WaitSuspended
 from harness.session import (
     NOT_SAVED_REF,
     Session,
@@ -157,6 +159,12 @@ FATAL_REASONS = {"protocol_errors": "5 ошибок протокола подр�
                   # S136-05: tools kept missing the per-call deadline (see harness.execution).
                   "tool_timeouts": "подряд истекли таймауты инструментов"}
 QUIET_REASONS = {"finish", "stopped", "waiting_children", "permission_required", "secret_required", "input_required"}
+# S137-31: автономный запуск (goal/auto/spawn) в недоверенной папке не начинается.
+TRUST_REQUIRED_TEXT = (
+    "Рабочая папка {workspace} не помечена доверенной: автономный режим (goal/auto/spawn) "
+    "требует явного решения владельца. Пометьте папку командой `sqwidix trust allow {workspace}` "
+    "или подтвердите доверие в интерактивном запуске. Задача не начата; модель не вызывалась."
+)
 # "stopped" (внешняя остановка через Deps.should_stop) и "waiting_children" (сервер приостановил родителя в ожидании
 # детей) намеренно не фатальны: владельцу не шлём уведомление; это и не успех (exit_code 1).
 
@@ -582,7 +590,11 @@ class Shared:
                  non_interactive: bool = False, assumptions: tuple[str, ...] = (),
                  resume_answer: Callable[[dict[str, Any]], str | None] | None = None,
                  llm_switch: Callable[[str], Any] | None = None,
-                 action_observer: Callable[[dict[str, Any]], None] | None = None) -> None:
+                 action_observer: Callable[[dict[str, Any]], None] | None = None,
+                 # S136-02: фабрика серверной стратегии детей вместо импорта server_children.
+                 children_factory: Callable[..., ChildStrategy] | None = None,
+                 # S137-31: автономный режим (goal/auto) допускается только в доверенной папке.
+                 autonomous: bool = False, workspace_trusted: bool | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
@@ -634,6 +646,11 @@ class Shared:
         self.project_commands = project_commands or {}
         self.mcp_call = mcp_call
         self.folder_token = folder_token
+        # S136-02: продуктовая плоскость детей приходит фабрикой, а не импортом.
+        self.children_factory = children_factory
+        # S137-31: автономный запуск без доверия не начинается (fail-closed).
+        self.autonomous = bool(autonomous)
+        self.workspace_trusted = workspace_trusted
 
 
 class AgentLoop:
@@ -895,8 +912,14 @@ class AgentLoop:
         s = self.s
         children: ChildStrategy | None = None
         if "spawn" in self.allowed and self._transport is not None:
-            children = ServerChildren(self._transport, self.limits, depth=self.depth, parent_rights=self.allowed,
-                                      owner=self.agent_id, budget=s.budget, breakage=s.breakage, registry=s.registry)
+            factory = s.children_factory
+            if factory is None:
+                raise RuntimeError(
+                    "S136-02: серверный транспорт передан без фабрики стратегии детей "
+                    "(Deps.children_factory); ядро не импортирует server_children"
+                )
+            children = factory(self._transport, self.limits, depth=self.depth, parent_rights=self.allowed,
+                               owner=self.agent_id, budget=s.budget, breakage=s.breakage, registry=s.registry)
         elif "spawn" in self.allowed:
             recipe_dir = None if getattr(s.session, "ephemeral", False) else Path(s.session.dir) / "subagents"
             children = ChildManager(self._run_child, self.limits, depth=self.depth, parent_rights=self.allowed,
@@ -1166,7 +1189,8 @@ class AgentLoop:
             if self.phase == PHASE_BUILD and pending.content:
                 self.messages.append({"role": "user", "content": (
                     f"Одобренный владельцем план {pending.plan_id} ({pending.path}):\n{pending.content}")})
-        self._resume_pending = isinstance(self.children, ServerChildren) and bool((cp.get("children") or {}).get("waiting"))
+        # S136-02: серверная стратегия помечена флагом remote — ядро не знает её класс.
+        self._resume_pending = bool(getattr(self.children, "remote", False)) and bool((cp.get("children") or {}).get("waiting"))
         warn_extra = ""
         if self._write_journal is not None:
             warns = self._write_journal.resume_warnings()
@@ -1640,8 +1664,10 @@ class AgentLoop:
 
     def _stopped(self) -> Report:
         self._line("остановка: запрошена снаружи")
-        if self.is_root and isinstance(self.children, ServerChildren):
-            self.children.cancel_children()
+        children = self.children
+        # S136-02: отмена серверных детей — по флагу стратегии, без isinstance.
+        if self.is_root and children is not None and getattr(children, "remote", False):
+            children.cancel_children()
         cancel = self.s.cancel
         aborted = bool(cancel is not None and cancel.is_interrupt)
         effect = cancel.effect if cancel is not None else "none"
@@ -1914,6 +1940,14 @@ class AgentLoop:
                 "parent": None if self.is_root else self.agent_id.rsplit(".", 1)[0],
                 "role": self.role, "depth": self.depth, "goal": self.goal, "attempt_id": self._attempt_id,
             })
+            # S137-31: trust gate стоит до первого вызова модели и до спавна детей.
+            if self.is_root and self.s.autonomous and self.s.workspace_trusted is not True:
+                self._line("остановка: рабочая папка не помечена доверенной")
+                self.s.session.append_step({"agent": self.agent_id, "kind": "workspace_trust_required",
+                                            "workspace": str(self.s.workspace)})
+                return self._finish("permission_required",
+                                    TRUST_REQUIRED_TEXT.format(workspace=self.s.workspace), True,
+                                    "автономный режим не начат: нет отметки доверия")
             self._start_heartbeat()
             self._prepare_context()  # Phase G: @-ссылки задачи, инструкции проекта, условные навыки
             if self._input_question_id is not None:
@@ -1950,11 +1984,13 @@ class AgentLoop:
     def _resume_children(self) -> Report | None:
         """После resume: если родитель был приостановлен в ожидании серверных детей — снять итоги и добавить в контекст."""
         pending, self._resume_pending = self._resume_pending, False
-        if not pending or not isinstance(self.children, ServerChildren):
+        children = self.children
+        # S136-02: resume_wait есть только у серверной стратегии (флаг remote).
+        if not pending or children is None or not getattr(children, "remote", False):
             return None
         self._set_activity("ожидаю результаты дочерних задач")
         try:
-            text = self.children.resume_wait()
+            text = children.resume_wait()
         except WaitSuspended:
             return self._waiting_report()
         except ToolError as exc:
@@ -2444,7 +2480,8 @@ class AgentLoop:
                 True, "остановка после последовательных таймаутов; не завершившиеся вызовы "
                       f"({len(self._tools.abandoned)}) могут ещё выполняться в фоне; решение о продолжении за владельцем")
         done = self._done_step(action, label, note, result)
-        if self.is_root and isinstance(self.children, ServerChildren) and action.type in ("spawn", "wait_children"):
+        if (self.is_root and getattr(self.children, "remote", False)
+                and action.type in ("spawn", "wait_children")):
             self._checkpoint()  # созданный на сервере ребёнок и потреблённый итог попадают в чекпоинт сразу, вместе с наблюдением
         return done
 
@@ -2952,6 +2989,8 @@ class Deps:
     out: Callable[[str], None] = print
     clock: Callable[[], float] = time.monotonic
     children: ChildTransport | None = None  # серверный режим: дети — задачи сервера (корню даются spawn/wait_children)
+    # S136-02: фабрика стратегии для `children`; ядро не импортирует server_children.
+    children_factory: Callable[..., ChildStrategy] | None = None
     steer: SteerTransport | None = None  # серверный режим: указания владельца с ACK применения
     observer: Callable[[int, str, str], None] | None = None  # серверный режим: (seq, kind, text) каждой строки журнала шагов
     should_stop: Callable[[], bool] | None = None  # опрашивается в начале каждого шага и перед каждым вызовом модели
@@ -3004,6 +3043,9 @@ class Deps:
     action_observer: Callable[[dict[str, Any]], None] | None = None
     # S132-10: run without durable session/checkpoint/handoff artefacts.
     ephemeral: bool = False
+    # S137-31: autonomous entry (goal/auto) only runs in a workspace the owner trusted.
+    autonomous: bool = False
+    workspace_trusted: bool | None = None  # None: gate not applicable (non-autonomous caller)
 
 
 def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
@@ -3050,7 +3092,9 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     project_commands=deps.project_commands, mcp_call=deps.mcp_call, folder_token=deps.folder_token,
                     child_observer=deps.child_observer, non_interactive=deps.non_interactive,
                     assumptions=deps.assumptions, resume_answer=deps.resume_answer,
-                    llm_switch=deps.llm_switch, action_observer=deps.action_observer)
+                    llm_switch=deps.llm_switch, action_observer=deps.action_observer,
+                    children_factory=deps.children_factory,
+                    autonomous=deps.autonomous, workspace_trusted=deps.workspace_trusted)
     allowed = registry.allowed_tools(role, is_root=True) | PLAN_STATE_TOOLS
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}

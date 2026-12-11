@@ -472,5 +472,17 @@ def _build_parser() -> argparse.ArgumentParser:
     cs_p.add_argument("--limit", type=int, default=10, help="Максимум результатов")
     cs_p.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
+    # S137-31: минимальный trust store для автономных режимов (goal/auto/spawn).
+    trust_p = sub.add_parser("trust", help="Доверие рабочей папке для автономных режимов (goal/auto/spawn)")
+    trust_sub = trust_p.add_subparsers(dest="trust_cmd", required=True)
+    trust_allow = trust_sub.add_parser("allow", help="пометить папку доверенной (0600-хранилище)")
+    trust_allow.add_argument("path", nargs="?", default=".", help="рабочая папка (по умолчанию текущая)")
+    trust_allow.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
+    trust_deny = trust_sub.add_parser("deny", help="снять отметку доверия")
+    trust_deny.add_argument("path", nargs="?", default=".", help="рабочая папка (по умолчанию текущая)")
+    trust_deny.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
+    trust_list = trust_sub.add_parser("list", help="показать доверенные папки")
+    trust_list.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
+
     _hide_internal_from_help(sub)
     return parser

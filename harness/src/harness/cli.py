@@ -556,6 +556,23 @@ def _cmd_run_impl(env: _Env) -> int:
         selected_mode = "never"
     else:
         selected_mode = mode_approval or (intake_mode if intake_mode in APPROVAL_MODES else "careful")
+    # S137-31: автономные режимы (goal/auto/spawn) допускаются только в доверенной папке.
+    autonomous_modes = [name for name, enabled in (
+        ("goal", goal_spec is not None), ("auto", auto_mode or unsafe_auto)) if enabled]
+    workspace_trusted: bool | None = None
+    if autonomous_modes:
+        from .trust import evaluate_workspace_trust
+
+        interactive = not non_interactive and bool(getattr(env.stdin, "isatty", lambda: False)())
+        decision = evaluate_workspace_trust(
+            cfg.workspace.root, interactive=interactive,
+            confirm=lambda question: is_approve(env.input_fn(question)),
+        )
+        if not decision.allowed:
+            return _project_error(env, "permission_required", f"ошибка: {decision.reason}", code=EXIT_PARTIAL)
+        workspace_trusted = decision.trusted
+        if decision.newly_trusted:
+            env.err(f"доверие рабочей папке записано (режимы: {', '.join(autonomous_modes)})")
     owns_model = env.deps is None
     try:
         if env.deps is None:
@@ -564,7 +581,8 @@ def _cmd_run_impl(env: _Env) -> int:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
     deps = dataclasses.replace(env.deps, approval_mode=selected_mode, unsafe_auto=unsafe_auto,
                                non_interactive=non_interactive, phase=phase or PHASE_BUILD,
-                               goal=goal_spec)
+                               goal=goal_spec, autonomous=bool(autonomous_modes),
+                               workspace_trusted=workspace_trusted)
     wait_window = getattr(args, "wait_window", None)
     wait_window_s = cfg.model_wait_window_s if wait_window is None else max(0.0, wait_window)
     if wait_window_s is None:
@@ -2179,6 +2197,43 @@ def _cmd_surfaces(args: argparse.Namespace, stdout) -> int:
     return EXIT_OK
 
 
+def _cmd_trust(args: argparse.Namespace, stdout, stderr) -> int:
+    """S137-31: явная пометка доверия рабочей папке (0600-хранилище вне git)."""
+    from .trust import TrustStore, TrustStoreError, canonical_workspace
+
+    store = TrustStore()
+    if args.trust_cmd == "list":
+        entries = [str(path) for path in store.workspaces()]
+        if args.json:
+            _emit({"store": str(store.path), "trusted": entries}, stdout)
+        elif entries:
+            for entry in entries:
+                print(entry, file=stdout)
+        else:
+            print(f"доверенных папок нет (хранилище: {store.path})", file=stdout)
+        return EXIT_OK
+    target = canonical_workspace(args.path)
+    try:
+        if args.trust_cmd == "allow":
+            store.trust(target)
+            result = "allowed"
+        else:
+            result = "removed" if store.untrust(target) else "absent"
+    except TrustStoreError as exc:
+        print(f"ошибка: {exc}", file=stderr)
+        return EXIT_USAGE
+    payload = {"store": str(store.path), "workspace": str(target), "result": result}
+    if args.json:
+        _emit(payload, stdout)
+    elif result == "allowed":
+        print(f"доверенная папка: {target} (хранилище: {store.path})", file=stdout)
+    elif result == "removed":
+        print(f"отметка доверия снята: {target}", file=stdout)
+    else:
+        print(f"папка не была помечена: {target}", file=stdout)
+    return EXIT_OK
+
+
 def _init_offline(env: _Env) -> int:
     args = env.args
     workdir = _project_workdir(args)
@@ -2336,6 +2391,15 @@ def main(
 
     if args.cmd in {"cycle", "diagnostics"}:
         return run_artifact_command(args, stdout, stderr)
+
+    if args.cmd == "trust":
+        try:
+            return _cmd_trust(args, stdout, stderr)
+        except KeyboardInterrupt:
+            print("прервано", file=stderr)
+            return EXIT_INTERRUPTED
+        except BrokenPipeError:
+            return EXIT_OK
 
     config_free_handlers = {"surfaces": _cmd_surfaces}
     if local_handler := config_free_handlers.get(args.cmd):

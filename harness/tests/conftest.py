@@ -142,10 +142,30 @@ def make_deps(model: FakeModel, bridge: FakeBridge | None = None, notifier: Reco
               **kw: Any) -> tuple[Deps, list[str]]:
     lines: list[str] = []
     kw.setdefault("approval_mode", "ultra")
+    if kw.get("children") is not None and "children_factory" not in kw:
+        # S136-02: ядро больше не импортирует server_children; тестовый composition root
+        # передаёт фабрику явно, как это делает server_runtime.
+        from sqwidix.server_children import ServerChildren
+        kw["children_factory"] = ServerChildren
     deps = Deps(model=model, bridge=bridge, notifier=notifier, out=lines.append, **kw)
     return deps, lines
 
 
 def jev_events(session_dir: Path) -> list[dict[str, Any]]:
-    path = session_dir / "jev.log"
+    path = Path(session_dir) / "jev.log"
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+@pytest.fixture
+def trusted_tmp_workspace(tmp_path, monkeypatch):
+    """S137-31: тест играет владельца, который уже пометил временную папку доверенной.
+
+    Гейт автономных режимов (goal/auto) читает хранилище из ``SQWIDIX_TRUST_STORE``;
+    без этой фикстуры такие сценарии получают ожидаемый ``permission_required``.
+    """
+    from sqwidix.trust import TRUST_STORE_ENV, TrustStore
+
+    store = TrustStore(tmp_path / "trusted-store.toml")
+    store.trust(tmp_path)
+    monkeypatch.setenv(TRUST_STORE_ENV, str(store.path))
+    return store
