@@ -42,7 +42,7 @@ SLOTS = [
 REQUIRED = {"id", "area", "change", "risk", "license", "source", "status"}
 RISKS = {"low", "medium", "high"}
 STATUSES = {"take", "skip", "ours-better"}
-DECISIONS = {"accepted", "rejected", "deferred"}
+DECISIONS = {"accepted", "rejected", "deferred", "keep"}
 
 
 def slot_commit(folder: str) -> str:
@@ -150,6 +150,7 @@ def render_md(items: list[dict]) -> str:
     decided = counts([i for i in items if i["decision"]], "decision")
     lines.append(f"Решения владельца: {decided.get('accepted', 0)} accepted, "
                  f"{decided.get('rejected', 0)} rejected, {decided.get('deferred', 0)} deferred, "
+                 f"{decided.get('keep', 0)} keep (у нас лучше — без изменений), "
                  f"{sum(1 for i in items if not i['decision'])} без решения.")
     lines.append("")
     for version, _branch, harnesses in SLOTS:
