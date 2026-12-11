@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from harness.execution import run_bounded
 from harness.sync_transport import compute_manifest_entries
 from harness.workspace_manifest import (
     ManifestEntry,
@@ -244,13 +245,9 @@ def collect_files(
 
 
 def _git_runner(root: Path, *args: str, timeout: float = 10.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    # S136-06: команда идёт в новой сессии; по таймауту SIGKILL получает вся группа процессов
+    # (``start_new_session=True`` + ``killpg``), а не только процесс-лидер.
+    return run_bounded(["git", "-C", str(root), *args], timeout=timeout)
 
 
 def changes_from_git(root: Path, base_sha: str, runner: Runner = _git_runner) -> dict[str, tuple[str, ...]]:

@@ -12,6 +12,9 @@ from typing import Any
 
 from harness.actions import Action
 
+# Длина текста ошибки инструмента в журнале шагов; полный текст — в наблюдении (transcript.jsonl).
+ERROR_JOURNAL_CHARS = 200
+
 
 class ToolError(RuntimeError):
     """Инструмент не смог выполнить действие; цикл превращает это в наблюдение агенту."""
@@ -79,7 +82,12 @@ class JournalingPort(ToolPort):
         try:
             result = getattr(self._inner, name)(**kwargs)
         except ToolError as exc:
-            self._sink({"tool": name, "ok": False, "error": str(exc)[:200]})
+            # S132-13: усечение ошибки в журнале — явное (`truncated`), а не молчаливое;
+            # полный текст остаётся в наблюдении шага (transcript.jsonl).
+            message = str(exc)
+            cut = message[:ERROR_JOURNAL_CHARS]
+            self._sink({"tool": name, "ok": False, "error": cut,
+                        **({"truncated": True, "full_text": "transcript.jsonl"} if len(message) > len(cut) else {})})
             raise
         self._sink({"tool": name, "ok": True, "chars": len(result)})
         return result

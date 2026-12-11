@@ -52,7 +52,8 @@ class ChatReplState:
     last_usd: float = 0.0
     last_steps: int = 0
     history: list[str] = field(default_factory=list)
-    session_totals: dict[str, tuple[float, int]] = field(default_factory=dict)
+    # (usd, steps, tokens_in, tokens_out) — накопленный вклад сессии; замена, не сложение.
+    session_totals: dict[str, tuple[float, int, int, int]] = field(default_factory=dict)
     interrupts: int = 0
     last_report: Report | None = None
     last_intake: IntakeSkill | None = None
@@ -63,13 +64,19 @@ class ChatReplState:
     branches: dict[str, list[str]] = field(default_factory=lambda: {"main": []})
     dictionary: dict[str, str] = field(default_factory=dict)
     worker_status: str = "idle"
+    # S132-18: токены сессии рядом с USD и шагами (наблюдение, не лимит).
+    last_tokens_in: int = 0
+    last_tokens_out: int = 0
 
     def account_report(self, report: Report) -> None:
         """Replace a session's cumulative contribution, including partial reports."""
-        previous_usd, previous_steps = self.session_totals.get(report.session, (0.0, 0))
-        self.last_usd += report.usd - previous_usd
-        self.last_steps += report.steps - previous_steps
-        self.session_totals[report.session] = (report.usd, report.steps)
+        previous = self.session_totals.get(report.session, (0.0, 0, 0, 0))
+        tokens_in, tokens_out = int(getattr(report, "tokens_in", 0)), int(getattr(report, "tokens_out", 0))
+        self.last_usd += report.usd - previous[0]
+        self.last_steps += report.steps - previous[1]
+        self.last_tokens_in += tokens_in - previous[2]
+        self.last_tokens_out += tokens_out - previous[3]
+        self.session_totals[report.session] = (report.usd, report.steps, tokens_in, tokens_out)
 
     def effective_cfg(self) -> Config:
         if self.model_override:
@@ -195,9 +202,11 @@ def run_chat_repl(
         state.interrupts = 0
         state.account_report(report)
         state.last_report = report
+        diff_line = f"\n{report.diff['note']}" if report.diff and report.diff.get("note") else ""
         out_fn(
             f"итог: {report.summary}\nсессия: {report.session}  шагов: {report.steps}  "
-            f"потрачено: {report.usd:.4f} USD{'  [partial]' if report.partial else ''}"
+            f"потрачено: {report.usd:.4f} USD  токены: in={report.tokens_in} out={report.tokens_out}"
+            f"{'  [partial]' if report.partial else ''}{diff_line}"
         )
 
 
@@ -225,7 +234,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
     if cmd == "/help":
         out_fn(
             "Доступные слэш-команды:\n"
-            "  /status                    — текущая сессия, модель, режим, расход USD\n"
+            "  /status                    — текущая сессия, модель, режим, расход USD и токены (in/out)\n"
             "  /mode <ultra|careful|smart|always|never> — переключить режим подтверждения (ultra — рутину сам, careful — всё спрашивать); careful/ultra — intake перед задачей\n"
             "  /agents [session_id]       — показать дерево субагентов (root, root.1...)\n"
             "  /steer <agent> <текст>     — отправить директиву субагенту\n"
@@ -481,7 +490,8 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             f"сессия: {state.active_session_id or 'нет'} | модель: {model_name} | "
             f"режим: {state.approval_mode} | ветка: {state.active_branch} | "
             f"воркер: {state.worker_status} | сервер: {srv} | "
-            f"шагов: {state.last_steps} | расход: {state.last_usd:.4f} USD"
+            f"шагов: {state.last_steps} | расход: {state.last_usd:.4f} USD | "
+            f"токены: in={state.last_tokens_in} out={state.last_tokens_out}"
         )
         return False, 0
 
@@ -563,7 +573,8 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             state.account_report(report)
             state.last_report = report
             out_fn(
-                f"возобновлено ({sid}): {report.summary} [шагов={report.steps}, usd={report.usd:.4f}]"
+                f"возобновлено ({sid}): {report.summary} [шагов={report.steps}, usd={report.usd:.4f}, "
+                f"токены in={report.tokens_in} out={report.tokens_out}]"
                 f"{'  [partial]' if report.partial else ''}"
             )
         except KeyboardInterrupt:

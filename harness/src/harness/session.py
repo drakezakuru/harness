@@ -26,6 +26,13 @@ CHECKPOINT_HISTORY = "checkpoints.jsonl"
 # Only the pre-publication checkpoint is captured. `after_write`/`write` is the same conversation
 # state and would duplicate the row; a stale `write` reason restored on resume must not mint a point.
 REWIND_CHECKPOINT_REASONS = frozenset({"before_write"})
+# S136-03: точный вход модели на шаг — отдельный append-only журнал, чтобы не раздувать session.jsonl.
+# Строка шага в session.jsonl ссылается на него как `<строка>@<id сессии>` (однозначно и в rewind-fork).
+QUERY_JOURNAL = "queries.jsonl"
+_QUERY_REF = re.compile(r"^([1-9][0-9]{0,11})@([A-Za-z0-9_\-]{1,64})$")
+# S132-13: явный маркер усечения. Часть сохранённой записи, никогда — контекста модели.
+JOURNAL_TRUNCATION_MARKER = "\n... вывод усечён для журнала; полный текст — {ref} ...\n"
+NOT_SAVED_REF = "не сохранялся"
 
 
 class SessionError(RuntimeError):
@@ -54,6 +61,8 @@ class Session:
         except OSError:
             self._observed_seq = 0
         self._rewind_seqs = read_rewind_seqs(self.dir)
+        # S136-03: нумерация строк queries.jsonl считается лениво, при первой записи (resume продолжает её).
+        self._query_seq: int | None = None
 
     def create(self) -> "Session":
         self.artifacts.mkdir(parents=True, exist_ok=True)
@@ -96,6 +105,36 @@ class Session:
 
     def append_transcript(self, record: dict[str, Any]) -> None:
         self._append_jsonl("transcript.jsonl", record)
+
+    def append_query(self, record: dict[str, Any]) -> int:
+        """S136-03: точный вход модели шага — redacted, append-only, отдельным файлом.
+
+        Возвращает номер записанной строки (1..n) в `queries.jsonl`: по нему строка шага
+        в `session.jsonl` ссылается на запрос. Файл создаётся с правами 0600 — в нём весь
+        контекст сеанса (после `redact`), как в чекпоинте.
+        """
+        line = json.dumps(_clean(record), ensure_ascii=False, default=str) + "\n"
+        with self._journal_lock:
+            path = self.dir / QUERY_JOURNAL
+            if self._query_seq is None:
+                self._query_seq, torn = _query_journal_lines(path)
+            else:
+                torn = False
+            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                    if torn:
+                        fh.write("\n")  # оборванная строка осталась в журнале; следующую начинаем с новой
+                    fh.write(line)
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            self._query_seq += 1
+            return self._query_seq
 
     def write_checkpoint(self, state: dict[str, Any]) -> None:
         """Атомарно: O_EXCL temp + fsync + os.replace + fsync(dir), чтобы обрыв не оставил половину."""
@@ -167,6 +206,17 @@ class Session:
         atomic_write_bytes(path, data, mode=0o600, create_parents=True)
         return path
 
+    def artifact_ref(self, path: Path | str) -> str:
+        """Ссылка на артефакт от каталога сессии (`artifacts/<файл>`); чужой путь — как есть."""
+        try:
+            rel = os.path.relpath(path, self.dir)
+        except ValueError:  # разные диски (Windows)
+            return str(path)
+        parts = rel.split(os.sep)
+        if len(parts) == 2 and parts[0] == "artifacts" and ".." not in parts:
+            return f"artifacts/{parts[1]}"
+        return str(path)
+
 
 class MemorySession(Session):
     """Ephemeral session (S132-10): same in-process contract, nothing reaches the session dir.
@@ -206,6 +256,9 @@ class MemorySession(Session):
 
     def append_transcript(self, record: dict[str, Any]) -> None:
         return None
+
+    def append_query(self, record: dict[str, Any]) -> int:
+        return 0  # S136-10: каталог сессии не создаётся — точный вход модели никуда не пишется
 
     def write_checkpoint(self, state: dict[str, Any]) -> None:
         return None
@@ -286,6 +339,63 @@ def read_rewind_history(session_dir: Path) -> list[dict[str, Any]]:
 
 def read_rewind_seqs(session_dir: Path) -> set[int]:
     return {int(row["write_seq"]) for row in read_rewind_history(session_dir)}
+
+
+def _query_journal_lines(path: Path) -> tuple[int, bool]:
+    """`(число строк, оборван ли хвост)` журнала запросов; отсутствующий файл — `(0, False)`."""
+    complete, size, ends_newline = 0, 0, True
+    try:
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                complete += chunk.count(b"\n")
+                size += len(chunk)
+                ends_newline = chunk.endswith(b"\n")
+    except FileNotFoundError:
+        return 0, False
+    torn = size > 0 and not ends_newline
+    return complete + (1 if torn else 0), torn
+
+
+def query_ref(session_id: str, line: int) -> str:
+    """Ссылка строки шага на строку `queries.jsonl`: `<строка>@<id сессии>`."""
+    return f"{int(line)}@{session_id}"
+
+
+def read_query(sessions_dir: Path | str, ref: str) -> dict[str, Any] | None:
+    """Прочитать запрос по ссылке `N@<session_id>` из каталога сессий; нет файла/строки — `None`.
+
+    Идентификатор сессии в ссылке сверен с `SESSION_ID`-подобной маской, так что выйти за
+    каталог сессий нельзя. В rewind-fork скопированные строки ссылаются на родителя — он и читается.
+    """
+    match = _QUERY_REF.fullmatch(str(ref or ""))
+    if match is None:
+        return None
+    path = Path(sessions_dir) / match.group(2) / QUERY_JOURNAL
+    try:
+        with open(path, "rb") as fh:
+            for number, raw in enumerate(fh, 1):
+                if number == int(match.group(1)):
+                    row = json.loads(raw)
+                    return row if isinstance(row, dict) else None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def truncation_marker(full_ref: str) -> str:
+    """S132-13: явный текст того, что сохранено не всё и где полный текст."""
+    return JOURNAL_TRUNCATION_MARKER.format(ref=full_ref)
+
+
+def truncate_for_journal(text: str, limit: int, *, full_ref: str = NOT_SAVED_REF) -> str:
+    """Усечь текст для журнальной записи и сказать об этом явно (S132-13).
+
+    Только для сохраняемой записи: в контекст модели маркер не добавляется. `full_ref` — где лежит
+    полный текст (`artifacts/<файл>`, `transcript.jsonl`); по умолчанию честно «не сохранялся».
+    """
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + truncation_marker(full_ref)
 
 
 def _clean(value: Any) -> Any:

@@ -41,7 +41,11 @@ class ServerToolPort(ToolPort):
         if not self._allow_write:
             raise ToolError("files.write is not granted")
         self._call(self._workspace.write, path, content)
-        return f"записано {len(content)} символов в {path}"
+        from .tools import python_syntax_note
+
+        # S136-09: синтаксис `.py` — в наблюдение после записи, запись не блокируется.
+        note = python_syntax_note(path, content.encode("utf-8"))
+        return f"записано {len(content)} символов в {path}" + (f"\n{note}" if note else "")
 
     def search_files(self, pattern: str, path: str = ".") -> str:
         return self._call(self._workspace.search_files, pattern, path)

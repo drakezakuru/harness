@@ -53,6 +53,11 @@ class ModelConfig:
 MODEL_KEY = "SQWIDIX_API_KEY"
 _MODEL_KEY_ALIASES = frozenset({MODEL_KEY, "HARNESS_API_KEY"})
 
+# S136-05: один вызов инструмента — не дольше стольких секунд; стоп после стольких таймаутов подряд.
+DEFAULT_TOOL_TIMEOUT_S = 30.0
+DEFAULT_MAX_CONSECUTIVE_TIMEOUTS = 3
+MAX_CONSECUTIVE_TIMEOUTS_RANGE = (1, 10)
+
 MODEL_FIELDS = set(ModelConfig.__dataclass_fields__)
 
 
@@ -174,6 +179,19 @@ class MemoryConfig:
 
 
 @dataclass(frozen=True)
+class ToolsConfig:
+    """S136-05: явный предел времени на один вызов инструмента и остановка после N таймаутов подряд.
+
+    ``timeout_s=None`` (в конфиге ``"off"``) выключает предел. Ограничение только по времени (A20).
+    ``max_consecutive_timeouts`` — сколько таймаутов подряд выдерживает цикл; любой инструмент,
+    уложившийся в срок, обнуляет счётчик.
+    """
+
+    timeout_s: float | None = DEFAULT_TOOL_TIMEOUT_S
+    max_consecutive_timeouts: int = DEFAULT_MAX_CONSECUTIVE_TIMEOUTS
+
+
+@dataclass(frozen=True)
 class VerificationConfig:
     """Trusted host-configured checks. Never populated from a workspace or a cycle command."""
 
@@ -198,6 +216,7 @@ class Config:
     owner: OwnerConfig | None = None
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     verification: VerificationConfig = field(default_factory=VerificationConfig)
+    tools: ToolsConfig = field(default_factory=ToolsConfig)
     fallback_model: ModelConfig | None = None
     mini_model: ModelConfig | None = None
     model_wait_window_s: float | None = None
@@ -335,7 +354,7 @@ def _optional_model_route(model: dict[str, Any], key: str) -> ModelConfig | None
 
 
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -500,8 +519,19 @@ def parse(data: dict[str, Any]) -> Config:
             raise ConfigError("[verification].allowlist: invalid check ID or argument vector")
         allowlist[check_id] = tuple(argv)
 
+    # S136-05: предел времени на инструмент — конечное положительное число или "off"; порог остановки — целое в диапазоне.
+    tl = _section(data, "tools", {"timeout_s", "max_consecutive_timeouts"})
+    tool_timeout = _number("tools", "timeout_s", tl.get("timeout_s", ToolsConfig.timeout_s),
+                           integer=False, allow_off=True)
+    if tool_timeout is not None and tool_timeout > threading.TIMEOUT_MAX:
+        raise ConfigError("[tools].timeout_s: слишком большое число для таймера потоков")
+    max_timeouts = tl.get("max_consecutive_timeouts", ToolsConfig.max_consecutive_timeouts)
+    low, high = MAX_CONSECUTIVE_TIMEOUTS_RANGE
+    if type(max_timeouts) is not int or not low <= max_timeouts <= high:
+        raise ConfigError(f"[tools].max_consecutive_timeouts: нужно целое {low}..{high}, получено {max_timeouts!r}")
+
     return Config(
-        memory=memory, verification=VerificationConfig(allowlist),
+        memory=memory, verification=VerificationConfig(allowlist), tools=ToolsConfig(tool_timeout, max_timeouts),
         server=server, owner=owner,
         model=model, fallback_model=_optional_model_route(m, "fallback"), mini_model=_optional_model_route(m, "mini"),
         model_wait_window_s=model_wait_window_s,

@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from harness.execution import run_bounded
+
 HookEvent = Literal[
     "SessionStart",
     "UserPromptSubmit",
@@ -283,15 +285,14 @@ class HookEngine:
                     rem = max(0.01, budget_s - (clock() - started_at))
                     eff_timeout = min(eff_timeout, rem)
                 try:
-                    proc = subprocess.run(
+                    # S136-06: команда в своей сессии; по таймауту SIGKILL получает вся группа
+                    # процессов, а не только лидер (subprocess.run оставлял потомков сиротами).
+                    proc = run_bounded(
                         reg.command,
                         input=json.dumps(cur_payload, ensure_ascii=False),
-                        text=True,
-                        capture_output=True,
                         cwd=str(cwd) if cwd else None,
                         env=_clean_hook_env(),
                         timeout=eff_timeout,
-                        start_new_session=True,
                     )
                     res = _parse_hook_output(proc.stdout, exit_code=proc.returncode, stderr=proc.stderr)
                 except (OSError, subprocess.SubprocessError) as exc:
