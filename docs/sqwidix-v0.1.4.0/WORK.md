@@ -173,15 +173,17 @@
 
 ## Фаза J — инструменты
 
-- [ ] **S135-01** · repo-map · риск medium · Apache-2.0 · `aider@5dc9490: aider/repomap.py; aider/website/docs/repomap.md`
+*сделано: 5420081 (merge b42b6d0), 26 тестов, полный сьют 2839 passed; guard'ы зелёные (манифест фикстур пересчитан машинно, 181 attested/0 unapproved)*
+
+- [x] **S135-01** · repo-map · риск medium · Apache-2.0 · `aider@5dc9490: aider/repomap.py; aider/website/docs/repomap.md`
       Добавить read-only инструмент code-map: символы файлов, граф ссылок, PageRank-ранжирование, сигнатуры топ-N; без token-budget, размер через artifact offload
-- [ ] **S135-02** · edit-protocol · риск medium · Apache-2.0 · `aider@5dc9490: aider/coders/editblock_coder.py; aider/coders/search_replace.py; aider/coders/editblock_prompts.py`
+- [x] **S135-02** · edit-protocol · риск medium · Apache-2.0 · `aider@5dc9490: aider/coders/editblock_coder.py; aider/coders/search_replace.py; aider/coders/editblock_prompts.py`
       Добавить действие edit с SEARCH/REPLACE-блоками: точное совпадение, допуск ведущих пробелов, Did-you-mean, счётчик неудач, fallback на write после 3
-- [ ] **S139-03** · tools · риск medium · closed (UX-only) · `ZCode Bash run_in_background, TaskStop`
+- [x] **S139-03** · tools · риск medium · closed (UX-only) · `ZCode Bash run_in_background, TaskStop`
       background tool run (run_in_background) with a completion event in journal/chat and a stop command (TaskStop analogue)
-- [ ] **S139-17** · skills · риск low · Apache-2.0 · `Codebuff formatSkillContent (skill resource paths)`
+- [x] **S139-17** · skills · риск low · Apache-2.0 · `Codebuff formatSkillContent (skill resource paths)`
       skill_view returns the skill base directory so scripts/, references/, assets/ resolve against the skill directory, not the workspace
-- [ ] **S135-04** · git · риск low · Apache-2.0 · `aider@5dc9490: aider/repo.py; aider/website/docs/git.md`
+- [x] **S135-04** · git · риск low · Apache-2.0 · `aider@5dc9490: aider/repo.py; aider/website/docs/git.md`
       Опциональный auto-commit после успешного батча правок: детерминированное сообщение, trailer Co-authored-by, по умолчанию off, без push
 
 ## Фаза K — провайдеры, approvals, ACP, MCP
@@ -267,3 +269,4 @@
 - 2026-12-11: Фаза I сдана и слита — `0ab3f86` (merge `9451e03`, ветка перебазирована на `bd9965a`): фоновый spawn с событием `background-result` и продолжением по child_id, JSON-схемы результата роли с fail-closed валидацией (`invalid_role_result`), возобновляемые рецепты субагентов по task_id, `disallowed_tools`/`inject_agents_md` в ролях, спавн-гарды 6/20. Внутри — реальный фикс `_run_child`: прежние поля `BaseDescriptor` не существуют, TypeError глотался и изоляция worktree всегда падала молча; теперь `BaseDescriptor(base_sha=head_sha, files=())`, корень `<session>/../worktrees/<session_id>`, сбой виден шагом `child_worktree_failed`. 15 тестов, сьют ветки 2781 passed, guards зелёные.
 - 2026-12-11: Фаза H сдана и слита — `cbde58f` (merge `e3bb17d`, ветка дважды перебазирована поверх слитых C и L): plan/build как свойство сессии (`--mode`, `/plan` `/build`, hard action gate: в plan запрещены write/edit/browser/mcp, разрешена только запись `<session>/plan/plan-N.md`), `plan_write` → `waiting_plan` с переиспользованием cycle-протокола `plan.ready/approve`, goal-режим с независимым verifier'ом по свежим tool-цитатам (contains/regex/absent/exit), паузы с причиной interrupted/verifier_failed/no_progress/limit, `/goal-draft` поверх ideas.py, маршруты `[model.architect]`/`[model.editor]`. Конфликты H×I в loop.py разрешены аддитивно: сохранены и `_instruction_prefix` (I), и phase-хуки (H); дубль `rich_rep` убран. 27 тестов, сьют слитого дерева 2808 passed, четыре guard'а зелёные.
 - 2026-12-11: остаток S133-15 закрыт — `553e9d1`/`4476589`: `Report.jev_off` (факт в журнале сессии), строка-warning «JEV выключен (решение владельца)» в текстовом отчёте запуска и в `warnings` финального item JSON/TUI; тесты: loop-половина (off/on) + CLI-половина (json item + текст). Фокус 22 passed.
+- 2026-12-11: Фаза J сдана и слита — `5420081` (merge `b42b6d0`, ветка дважды перебазирована): code-map (символы/граф/PageRank, размер через artifact offload), действие edit с SEARCH/REPLACE (отступ/CRLF/Did-you-mean, после 3 неудач — fallback на write), фоновые инструменты (read-only, событие background_complete, stop с отбрасыванием позднего результата), skill_view с каталогом навыка и чтением scripts/references/assets, opt-in auto-commit `[git]` (только пути агента, без push). 26 тестов, сьют слитого дерева 2839 passed; secret_scan после merge потребовал машинного пересчёта аттестаций (12e351c).
