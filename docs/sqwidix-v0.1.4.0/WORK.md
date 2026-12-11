@@ -37,22 +37,25 @@
 
 ## Фаза B — K2/errors в цикле: повтор, повторы действий, обрывы, no-progress, reminder
 
-- [ ] **S135-16** · errors · риск low · Apache-2.0 · `cline@271201e: sdk/packages/llms/src/providers/middleware/retry-empty-response.ts`
+*сделано: e20b066 (merge 1b0398b), полный сьют ветки 2569 passed + 11 новых тестов*
+
+- [x] **S135-16** · errors · риск low · Apache-2.0 · `cline@271201e: sdk/packages/llms/src/providers/middleware/retry-empty-response.ts`
       Один retry на пустой ответ до первого контента, с агрегацией usage и запретом retry после первого part
-- [ ] **S135-17** · errors · риск low · Apache-2.0 · `cline@271201e: apps/vscode/src/core/prompts/responses.ts (repeatedToolCall)`
+- [x] **S135-17** · errors · риск low · Apache-2.0 · `cline@271201e: apps/vscode/src/core/prompts/responses.ts (repeatedToolCall)`
       Детект одинаковых действий подряд: после N идентичных action.key() — наблюдение и счётчик ошибок протокола
-- [ ] **S139-12** · tools · риск low · Apache-2.0 · `Codebuff truncated-write-guard`
+- [x] **S139-12** · tools · риск low · Apache-2.0 · `Codebuff truncated-write-guard`
       truncated-write guard: refuse a write/str_replace whose arguments were cut off (unclosed JSON, finish_reason=length); never repair JSON for mutating tools
-- [ ] **S139-11** · protocol · риск medium · Apache-2.0 · `Codebuff turn-progress (40 steps)`
+- [x] **S139-11** · protocol · риск medium · `Codebuff turn-progress (40 steps)`
       no-progress stop: N consecutive steps without file changes and without a new tool result end in an honest finish partial (root only)
-- [ ] **S133-05** · Ошибки · риск low · MIT · `opencode v2.5.1: session/runner/llm.ts (MAX_STEPS_PROMPT, CONTINUE_AFTER_OUTPUT_LIMIT)`
+- [x] **S133-05** · Ошибки · риск low · MIT · `opencode v2.5.1: session/runner/llm.ts (MAX_STEPS_PROMPT, CONTINUE_AFTER_OUTPUT_LIMIT)`
       На последнем шаге мягкого лимита — явный текст: инструменты больше не исполняются, ответь текстом, что сделано, что осталось, что дальше. При обрыве по length — отдельная инструкция не извиняться, не повторяться, разбить остаток на меньшие куски. Оба текста — часть протокола, не промпт-совет.
-- [ ] **S139-10** · protocol · риск low · closed (UX-only) · `ZCode system reminders`
+- [x] **S139-10** · protocol · риск low · closed (UX-only) · `ZCode system reminders`
       system-reminder channel in cycle observations: todo, remaining time/steps, response style, as a separate observation type that does not spend a step
-- [ ] **S134-11** · errors · риск low · Apache-2.0 · `goose: crates/goose/src/output_token_limit.rs (69c60d3)`
+- [x] **S134-11** · errors · риск low · Apache-2.0 · `goose: crates/goose/src/output_token_limit.rs (69c60d3)`
       Классификация остановки по лимиту вывода: Partial/Empty/Reasoning — различать факт, не вводить лимит
-- [ ] **S139-06** · planning · риск low · closed (UX-only) · `ZCode TodoWrite/TodoRead + reminders`
+- [x] **S139-06** · planning · риск low · closed (UX-only) · `ZCode TodoWrite/TodoRead + reminders`
       todo with priorities plus system reminders about a stale list (soft turn correction)
+- [x] находка при тестировании: `todo_write`/`todo_read` не входили ни в одну роль (манифест заморожен) — plan-state инструменты выдаются корню в loop.py (`PLAN_STATE_TOOLS`), манифест не тронут
 
 ## Фаза C — наблюдаемость, журнал, таймауты инструментов
 
@@ -237,4 +240,5 @@
 - 2026-12-11: опрос 28 отложенных завершён (7 раундов по 4): 27 взято в 0.1.4.0.1–0.1.4.0.6, S136-08 оставлен; план — `docs/sqwidix-v0.1.4.0.1/PLAN.md` + `decisions.json` (`c421e88`), там же фича автодробления планов и волна перепоиска ~50 харнессов после .1.
 - 2026-12-11: Фаза F сдана и слита — `2c1e0eb` (merge `9d17621`): per-write checkpoints, `sessions rewind/restore --list/--to`, `--files/--task/--both`, `/rewind` в чате; полный сьют 2567 passed + 10 новых тестов.
 - 2026-12-11: запущен агент Фазы E (headless/CLI: S132-09/10, S138-11, S137-27, S139-01, S133-08) параллельно с доработкой Фазы B.
+- 2026-12-11: Фаза B сдана и слита — `e20b066` (merge `1b0398b`): цикловые guard'ы и протокольные тексты; реализация — агентская, тесты (11) и интеграция — после трёх пустых отчётов агентов. Полный сьют ветки 2569 passed. Находка: `todo_write`/`todo_read` не были разрешены ни одной ролью — выданы корню как plan-state инструменты, манифест ролей не тронут.
 
