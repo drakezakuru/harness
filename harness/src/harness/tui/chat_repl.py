@@ -244,7 +244,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /clear                     — сбросить активный контекст в REPL\n"
             "  /new                       — начать новую сессию\n"
             "  /model [имя]               — показать или переключить модель сессии\n"
-            "  /skills [поиск|list]       — список установленных скиллов или поиск в маркетплейсе\n"
+            "  /skills [list|install <имя> [project|global]] — скиллы: список, установка, поиск\n"
             "  /branch [имя|switch <имя>] — ветки чата (создать, переключить, список)\n"
             "  /undo [checkpoint_id]      — откатить файлы к последнему чекпоинту\n"
             "  /rewind [list|<seq> [both|conversation|files]] — точки write-journal: разговор и/или файлы\n"
@@ -270,19 +270,35 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/skills":
-        from ..skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
+        from ..skills_marketplace import (
+            install_marketplace_skill,
+            list_installed_skills,
+            plan_marketplace_install,
+            search_marketplace,
+        )
 
+        # S137-13: опциональный scope project|global; назначение печатается до записи.
+        scope = "global"
+        if args and args[0] in ("project", "global"):
+            scope = args[0]
+            args = args[1:]
+        if args and args[0] == "install" and len(args) >= 3 and args[2] in ("project", "global"):
+            scope = args[2]
+        workspace = Path(state.cfg.workspace.root) if scope == "project" else None
         if not args or args[0] == "list":
-            installed = list_installed_skills()
+            installed = list_installed_skills(scope=scope, workspace=workspace)
             if not installed:
-                out_fn("установленных скиллов нет. Используйте /skills <запрос> для поиска.")
+                out_fn(f"установленных скиллов (scope={scope}) нет. Используйте /skills <запрос> для поиска.")
             else:
-                out_fn("установленные скиллы: " + ", ".join(str(s.get("name", "?")) for s in installed))
+                out_fn(f"установленные скиллы (scope={scope}): " + ", ".join(str(s.get("name", "?")) for s in installed))
             return False, 0
         if args[0] == "install" and len(args) >= 2:
             try:
-                res = install_marketplace_skill(args[1])
-                out_fn(f"скилл установлен: {res.name} ({res.target})")
+                plan = plan_marketplace_install(args[1], scope=scope, workspace=workspace)
+                for line in plan.lines():  # до записи: владелец видит, куда пишем
+                    out_fn(line)
+                res = install_marketplace_skill(args[1], scope=scope, workspace=workspace)
+                out_fn(f"скилл установлен: {res.name} ({', '.join(res.targets)})")
             except Exception as exc:  # noqa: BLE001
                 out_fn(f"ошибка установки скилла: {redact(str(exc))}")
             return False, 0
@@ -920,18 +936,29 @@ class ServerChat:
             self._chat_session, self._retry_id = None, None
             self.say("новая сессия: следующая строка начнёт новую серверную задачу (прежняя продолжается)")
         elif cmd == "/skills":
-            from ..skills_marketplace import install_marketplace_skill, list_installed_skills, search_marketplace
+            from ..skills_marketplace import install_marketplace_skill, list_installed_skills, plan_marketplace_install, search_marketplace
 
+            # S137-13: назначение печатается до записи. Серверный чат знает только global-кэш:
+            # рабочая папка проекта живёт на сервере, локальный scope=project здесь неприменим.
+            scope_tokens = [args[index] for index in (0, 2) if index < len(args)
+                            and args[index] in ("project", "global")]
+            if "project" in scope_tokens:
+                self.say("scope=project доступен в локальном чате и CLI (harness skills install --scope project), "
+                         "где есть рабочая папка проекта; в серверном чате — только global")
+                return False, 0
+            args = [token for token in args if token not in ("project", "global")]
             if not args or args[0] == "list":
                 installed = list_installed_skills()
                 self.say(
-                    "установленные скиллы: " + ", ".join(str(s.get("name", "?")) for s in installed)
+                    "установленные скиллы (scope=global): " + ", ".join(str(s.get("name", "?")) for s in installed)
                     if installed else "установленных скиллов нет. Используйте /skills <запрос> для поиска."
                 )
             elif args[0] == "install" and len(args) >= 2:
                 try:
+                    for line in plan_marketplace_install(args[1]).lines():  # до записи: куда пишем
+                        self.say(line)
                     res = install_marketplace_skill(args[1])
-                    self.say(f"скилл установлен: {res.name} ({res.target})")
+                    self.say(f"скилл установлен: {res.name} ({', '.join(res.targets)})")
                 except Exception as exc:  # noqa: BLE001
                     self.say(f"ошибка установки скилла: {redact(str(exc))}")
             else:

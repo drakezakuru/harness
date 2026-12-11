@@ -1359,6 +1359,9 @@
     "harness/src/harness/ideas.py": {
       "import:from harness": 1
     },
+    "harness/src/harness/images.py": {
+      "import:from harness": 3
+    },
     "harness/src/harness/intake.py": {
       "import:from harness": 1
     },
@@ -1385,7 +1388,7 @@
     },
     "harness/src/harness/model.py": {
       "env:HARNESS_API_KEY": 2,
-      "import:from harness": 1
+      "import:from harness": 2
     },
     "harness/src/harness/network_gate.py": {
       "import:from harness": 2
@@ -1491,11 +1494,14 @@
     "harness/src/harness/skills.py": {
       "import:from harness": 2
     },
+    "harness/src/harness/skills_archive.py": {
+      "import:from harness": 1
+    },
     "harness/src/harness/skills_kb.py": {
       "import:from harness": 5
     },
     "harness/src/harness/skills_marketplace.py": {
-      "import:from harness": 3
+      "import:from harness": 4
     },
     "harness/src/harness/skills_progressive.py": {
       "import:from harness": 4
@@ -1525,7 +1531,7 @@
       "import:from harness": 4
     },
     "harness/src/harness/tools.py": {
-      "import:from harness": 19
+      "import:from harness": 20
     },
     "harness/src/harness/tui/__init__.py": {
       "import:from harness": 9

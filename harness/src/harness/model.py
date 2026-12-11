@@ -15,6 +15,7 @@ from http.client import HTTPException
 from typing import Any, Protocol
 
 from harness.config import MODEL_KEY, ModelConfig, read_secret_file
+from harness.images import wire_messages
 
 LOGGER = logging.getLogger(__name__)
 
@@ -353,7 +354,10 @@ class HttpModel:
 
     def _complete(self, messages: list[dict[str, str]], timeout: float | None, *, budget_limited: bool,
                   probe: bool = False) -> ModelReply:
-        body: dict = {"model": self._cfg.model, "messages": messages}
+        # S139-04: маршрут без явного `vision` не получает image-части — они превращаются
+        # в текстовую пометку на границе провайдера (fallback/mini не ловят HTTP 400).
+        wire = wire_messages(messages, vision=bool(self._cfg.vision))
+        body: dict = {"model": self._cfg.model, "messages": wire}
         # A20: no engine-default token ceiling. Only an explicitly configured provider
         # cap is sent; both fields unset means the request carries no `max_tokens` at all.
         cap = 64 if probe else (self._cfg.provider_max_output_tokens
