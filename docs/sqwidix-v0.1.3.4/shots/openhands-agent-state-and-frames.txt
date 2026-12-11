@@ -1,0 +1,50 @@
+# AgentState enum — openhands/src/types/agent-state.tsx (commit 73d5cea9f3712cc011cec6434dbd1833d066425b)
+
+export enum AgentState {
+  LOADING = "loading",
+  INIT = "init",
+  RUNNING = "running",
+  AWAITING_USER_INPUT = "awaiting_user_input",
+  PAUSED = "paused",
+  STOPPED = "stopped",
+  FINISHED = "finished",
+  REJECTED = "rejected",
+  ERROR = "error",
+  RATE_LIMITED = "rate_limited",
+  AWAITING_USER_CONFIRMATION = "awaiting_user_confirmation",
+  USER_CONFIRMED = "user_confirmed",
+  USER_REJECTED = "user_rejected",
+}
+
+export const RUNTIME_STARTING_STATES = [AgentState.INIT, AgentState.LOADING];
+
+export const RUNTIME_INACTIVE_STATES = [
+  ...RUNTIME_STARTING_STATES,
+  // Removed AgentState.STOPPED to allow tabs to remain visible when agent is stopped
+  AgentState.ERROR,
+];
+
+# Session frames — openhands/src/types/agent-server/session-frames.ts (types only)
+
+export interface SyncFrame {
+  type: "sync";
+export interface DurableFrame {
+  type: "durable";
+export interface TransientFrame {
+  type: "transient";
+export interface ItemStartedFrame {
+  type: "item_started";
+export interface DeltaFrame {
+  type: "delta";
+export interface ItemAbortedFrame {
+  type: "item_aborted";
+export interface SessionErrorFrame {
+  type: "error";
+export type SessionFrame =
+  "sync",
+  "durable",
+  "transient",
+  "item_started",
+  "delta",
+  "item_aborted",
+  "error",

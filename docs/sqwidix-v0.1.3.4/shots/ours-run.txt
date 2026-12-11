@@ -1,0 +1,55 @@
+usage: sqwidix run [-h] [--resume SESSION] [--config CONFIG] [--workdir DIR]
+                   [--json] [-o FILE] [--offline] [--non-interactive]
+                   [--detach] [--command-id COMMAND_ID]
+                   [--poll-interval SECONDS] [--role ROLE]
+                   [--mode {careful,ultra}] [--important]
+                   [--network {denied,gate}] [--trusted-command NAME=SHA256]
+                   [--trusted-mcp-file FILE]
+                   [--intake {off,auto,careful,ultra}] [--wait-window SECONDS]
+                   [--key-file KEY_FILE] [--known-hosts KNOWN_HOSTS]
+                   [prompt]
+
+positional arguments:
+  prompt                Текст задачи; `-` или отсутствие — читать stdin
+
+options:
+  -h, --help            show this help message and exit
+  --resume SESSION      Локальная сессия или UUID серверной задачи
+  --config CONFIG
+  --workdir DIR         Рабочая папка проекта: harness.toml и сессии берутся
+                        из неё
+  --json                stdout — только JSONL-события (codex-совместимо),
+                        диагностика в stderr
+  -o, --output-last-message FILE
+                        записать последнее сообщение агента в файл
+  --offline             локальный тестовый режим без сервера (явно)
+  --non-interactive     локальный запуск без вопросов и подтверждений с
+                        сохранением текущих прав
+  --detach              создать серверную задачу и выйти, не дожидаясь
+                        результата
+  --command-id COMMAND_ID
+                        UUID команды создания: тот же запрос после
+                        неизвестного исхода
+  --poll-interval SECONDS
+                        период опроса журнала событий
+  --role ROLE
+  --mode {careful,ultra}
+                        режим подтверждений (по умолчанию careful)
+  --important
+  --network {denied,gate}
+                        сеть для инструментов: по умолчанию запрещена, gate
+                        требует явного допуска
+  --trusted-command NAME=SHA256
+                        разрешить проектную команду, закрепив проверенный
+                        SHA-256
+  --trusted-mcp-file FILE
+                        явно доверенный внешний профиль MCP с правами 0600
+  --intake {off,auto,careful,ultra}
+                        off — без интервью; careful — глубокий опрос и
+                        одобрение feature-идей перед задачей; ultra — то же
+                        без вопросов
+  --wait-window SECONDS
+                        окно ожидания (сек) при временном сбое модели (по
+                        умолчанию 15)
+  --key-file KEY_FILE
+  --known-hosts KNOWN_HOSTS

@@ -1,0 +1,8 @@
+usage: sqwidix sessions [-h]
+                        {list,show,export,resume,fork,archive,unarchive,status,events,steer,pause,unpause,cancel} ...
+
+positional arguments:
+  {list,show,export,resume,fork,archive,unarchive,status,events,steer,pause,unpause,cancel}
+
+options:
+  -h, --help            show this help message and exit
