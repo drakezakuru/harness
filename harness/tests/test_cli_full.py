@@ -353,5 +353,6 @@ def test_json_final_item_and_text_report_warn_that_jev_is_off(tmp_path: Path, ca
     item = next(e["item"] for e in events if e.get("type") == "item.completed" and e["item"]["id"] == "final")
     assert item["warnings"] == ["JEV выключен (решение владельца): опасные действия без второго мнения"]
 
+    deps, _ = make_deps(FakeModel([act("finish", summary="jev off done")]), FakeBridge())
     assert main(["run", "task", "--config", cfg], deps) == 0
     assert "JEV выключен (решение владельца): опасные действия без второго мнения" in capsys.readouterr().out
