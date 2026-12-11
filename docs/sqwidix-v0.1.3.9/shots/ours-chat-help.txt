@@ -1,0 +1,22 @@
+usage: sqwidix chat [-h] [--config CONFIG]
+                    [--mode {always,careful,smart,ultra}] [--session SESSION]
+                    [--offline] [--network {denied,gate}]
+                    [--trusted-command NAME=SHA256] [--trusted-mcp-file FILE]
+                    [--key-file KEY_FILE] [--known-hosts KNOWN_HOSTS]
+
+options:
+  -h, --help            show this help message and exit
+  --config CONFIG
+  --mode {always,careful,smart,ultra}
+  --session SESSION     локальная сессия или UUID серверной задачи
+  --offline
+  --network {denied,gate}
+                        сеть для инструментов: по умолчанию запрещена, gate
+                        требует явного допуска
+  --trusted-command NAME=SHA256
+                        разрешить проектную команду, закрепив проверенный
+                        SHA-256
+  --trusted-mcp-file FILE
+                        явно доверенный внешний профиль MCP с правами 0600
+  --key-file KEY_FILE
+  --known-hosts KNOWN_HOSTS

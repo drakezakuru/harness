@@ -1,0 +1,69 @@
+# Скиллы, видимые в системном контексте сессии ZCode 4.2.0 (11.12.2026)
+
+Источник: системное напоминание сессии («The following skills are available for use with
+the Skill tool»). Имя → файл. Это наблюдение; список приводится как есть, без выгрузки
+содержимого всех SKILL.md.
+
+## Встроенные / пользовательские ZCode (~/.zcode/skills, 46 шт.)
+
+agent-worklog, archify, artex, design-resources, desktop-watch, figma, freebuff-orchestrator,
+ghost-editor, graphify, hidden-prompt-forensics, higgsfield-brandkit, higgsfield-faceless-video,
+higgsfield-generate, higgsfield-marketplace-cards, higgsfield-product-photoshoot,
+higgsfield-soul-id, higgsfield-video-explainer, higgsfield-websites, higgsfield-youtube-thumbnail,
+hyperframes, hyperframes-cli, hyperframes-registry, lazyweb, lazyweb-apply-design-best-practices,
+lazyweb-growth-backlog, lazyweb-growth-report, lazyweb-growth-score, lazyweb-search-experiments,
+lazyweb-search-flows, lazyweb-search-screens, lazyweb-update, media-use, motion-graphics,
+motionsites-prompts, openmontage, orcfull, remotion-best-practices, remotion-create,
+remotion-to-hyperframes, reverse-any-video, review-ladder, slideshow, style-sampling, video-edit,
+wayland-desktop
+
+(+ дубли из ~/.agents/skills: archify, artex, design-resources, freebuff-orchestrator, graphify,
+hidden-prompt-forensics, higgsfield-*, hyperframes*, idea-forge, lazyweb*, media-use, muse,
+openmontage, orcfull — тень «первый одноимённый выигрывает»)
+
+## Пользовательские ~/.agents/skills (130+, имена)
+
+amazon-bedrock, aws-* (27: ai-ml, auth, billing-and-cost-management, blocks, cdk, cloudformation,
+compute, containers, database, deployment, iam, messaging-and-streaming, networking, observability,
+sdk-js-v3-usage, sdk-python-usage, sdk-swift-usage, security, serverless, storage, launch-with-aws,
+signing-in-to-aws), bats-testing-patterns, bun-package-manager, camoufox-research-* (4),
+chrome-devtools, code-hardcode-audit, code-over-docs, code-review-and-quality, context-engineering,
+debugging-and-error-recovery, deep-interview, design-taste-frontend, differential-review,
+doc-coauthoring, fedora-windows-look, firecrawl-* (24: scrape, search, map, crawl, deep-research,
+lead-gen, qa, seo-audit, website-design-clone, workflows и др.), frontend-design,
+frontend-testing-best-practices, idea-forge, install-script-generator, karpathy-llm-wiki, llm-wiki,
+mcp-builder, mcp-security-audit, memory, muse, paradev, playwright-best-practices, playwright-cli,
+playwright-explore-website, powershell-master, powershell-windows, protocol-reverse-engineering,
+reason-cloud, reverse-engineering, semgrep, shellcheck-configuration, shell-portability,
+skill-creator, skills-ops, spec-mode, stealth-browser-mcp, superset (плюс superset-* 13: 10x,
+automate, browser, computer, contribute, doctor, environment, feedback, integrations, orchestrate,
+page, panes, plugins, setup, standup), sysprompt, tavily-* (9: search, crawl, extract, map,
+research и др.), test-driven-development, type-cli, vercel-react-best-practices, webapp-testing,
+web-scraping, wiki, winapp-setup, windows-builder, writing-skills
+
+## Скиллы плагинов (кэш zcode-plugins-official)
+
+- browser-use: control-browser, web-gui-tester (v0.5.3)
+- zcode-guide: zcode-configuration-guide, diagnosing-mcp, diagnosing-skills, diagnosing-commands,
+  diagnosing-hooks, diagnosing-plugins (v0.3.0)
+- documents: docx, docx-viewer (v0.2.10)
+- pdf: pdf, pdf-viewer (v0.2.11)
+- presentations: pptx, pptx-viewer (v0.2.10)
+- spreadsheets: xlsx, xlsx-viewer (v0.2.10)
+- plugin-creator: plugin-creator (v0.1.1)
+- skill-creator: skill-creator (v0.1.0)
+- computer-use: computer-use (v0.6.6)
+- document-skills: (пакет документных скиллов, v0.1.5)
+- design (v0.8.0): скилл `design` + суб-скиллы, 74 design skeleton, 23 design system, 11 craft guide
+- visualize (v0.1.2): Gen UI authoring skill
+- image-search (v0.1.1): MCP-сервер поиска изображений
+- android-emulator (v0.1.3), ios-simulator (v0.1.0): мобильные эмуляторы
+- zcode-site (v0.5.1): site-deploy
+- node-repl-host (v0.7.2): хост node_repl (без скиллов, инструмент js)
+- restore-legacy-sessions (v0.1.0)
+- dynamic-workflows — bundled skill (из resources/glm приложения)
+
+## Сабагент-роли пользователя (~/.zcode/agents/*.md)
+
+architect-reviewer, backend-developer, blender-3d-artist, code-reviewer, debugger,
+graphics-engineer, orchestrator, performance-engineer, security-auditor, test-automator, ui-designer
