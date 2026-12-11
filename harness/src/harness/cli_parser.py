@@ -169,6 +169,20 @@ def _build_parser() -> argparse.ArgumentParser:
         if name == "pause":
             sp.add_argument("--reason", default="owner pause")
 
+    # 4a. sessions rewind/restore: точки write-journal + восстановление files/task/both
+    # (F: S132-12/S135-08/S135-09; `restore` — имя из S135-09, `rewind` — из S135-08).
+    for name in ("rewind", "restore"):
+        rw = sess(name, optional_id=True)
+        rw.add_argument("--list", action="store_true", help="Список точек rewind (seq, шаг, файл, время)")
+        rw.add_argument("--to", type=int, metavar="SEQ", help="Откатиться к точке с этим write_seq")
+        rw.add_argument("--dry-run", action="store_true", help="Показать план без изменения файлов и истории")
+        mode_group = rw.add_mutually_exclusive_group()
+        mode_group.add_argument("--files", action="store_true", help="Только файлы (по умолчанию)")
+        mode_group.add_argument("--task", "--conversation", dest="task", action="store_true",
+                                help="Только разговор: fork сессии без изменения файлов")
+        mode_group.add_argument("--both", action="store_true", help="И файлы, и разговор (fork)")
+        rw.add_argument("--yes", "-y", action="store_true", help="Не спрашивать подтверждение (для скриптов)")
+
     # 4b. harness handoff — терминальный статус сессии для следующего агента/роя
     handoff_p = sub.add_parser("handoff", help="Терминальный статус и квитанция передачи сессии (даже после смерти агента)")
     handoff_p.add_argument("session_id")
