@@ -421,6 +421,7 @@ def _cmd_run_single_json(env: _Env) -> int:
                 tokens_in=int(usage.get("input_tokens") or 0),
                 tokens_out=int(usage.get("output_tokens") or 0),
             )
+            _stats_diff(usage, stats)
         elif kind == "turn.failed":
             usage = frame.get("usage") or {}
             if usage:
@@ -430,6 +431,7 @@ def _cmd_run_single_json(env: _Env) -> int:
                     tokens_in=int(usage.get("input_tokens") or 0),
                     tokens_out=int(usage.get("output_tokens") or 0),
                 )
+                _stats_diff(usage, stats)
             message = str((frame.get("error") or {}).get("message") or "")
             error = {"type": str(frame.get("stop_reason") or "turn_failed"), "message": _human(message),
                      "code": int(frame.get("exit_code") if frame.get("exit_code") is not None else code)}
@@ -455,6 +457,14 @@ def _error_type_for_exit(code: int) -> str:
     return {EXIT_USAGE: "usage", EXIT_PARTIAL: "partial", EXIT_CONFLICT: "conflict",
             EXIT_UNAVAILABLE: "unavailable", EXIT_UNKNOWN: "unknown", EXIT_INTERRUPTED: "interrupted"}.get(
                 code, "error")
+
+
+def _stats_diff(usage: dict[str, Any], stats: dict[str, Any]) -> None:
+    """S136-04: дифф рабочей папки из usage-кадра — в итоговый объект `--output-format json`."""
+    if usage.get("diff_status"):
+        stats["diff_status"] = str(usage["diff_status"])
+        if usage.get("diff_artifact"):
+            stats["diff_artifact"] = str(usage["diff_artifact"])
 
 
 def _cmd_run_impl(env: _Env) -> int:
@@ -756,6 +766,12 @@ def _cmd_run_impl(env: _Env) -> int:
         "steps": report.steps,
         "empty_replies": int(getattr(report, "empty_replies", 0)),
     }
+    # S136-04: дифф рабочей папки (если собран при остановке) — в машинный итог запуска.
+    diff = report.diff or {}
+    if diff:
+        usage["diff_status"] = diff.get("status", "")
+        if diff.get("path"):
+            usage["diff_artifact"] = diff["path"]
     if args.output_last_message:
         write_last_message(args.output_last_message, report.summary, sink)
     terminal_links: dict[str, str] = {} if ephemeral else {"session_dir": str(session_dir)}
@@ -763,6 +779,8 @@ def _cmd_run_impl(env: _Env) -> int:
         terminal_links["output"] = str(args.output_last_message)
     if not ephemeral and (session_dir / "task_contract.json").exists():
         terminal_links["contract"] = str(session_dir / "task_contract.json")
+    if diff.get("path") and not ephemeral:
+        terminal_links["diff"] = str(session_dir / diff["path"])
     report_md = session_dir / "report.md"
     report_path_str = (
         str(report_md) if report_md.exists()
@@ -801,11 +819,13 @@ def _cmd_run_impl(env: _Env) -> int:
         return report.exit_code
     resume_hint = f"\nпродолжить: {resume}" if resume else ""
     assumption_summary = "\nдопущения:\n" + "\n".join(f"- {item}" for item in report.assumptions) if report.assumptions else ""
+    diff_hint = f"\n{diff['note']}" if diff.get("note") else ""
     env.out(
         f"\n{render_progress_line(terminal_payload)}\n"
         f"итог: {report.summary}\nпричина={report.stop_reason}  exit={report.exit_code}  "
-        f"сессия: {report.session}  шагов: {report.steps}  потрачено: {report.usd:.4f} USD"
-        f"{'  [partial]' if report.partial else ''}{assumption_summary}{resume_hint}"
+        f"сессия: {report.session}  шагов: {report.steps}  потрачено: {report.usd:.4f} USD  "
+        f"токены: in={report.tokens_in} out={report.tokens_out}"
+        f"{'  [partial]' if report.partial else ''}{diff_hint}{assumption_summary}{resume_hint}"
     )
     return report.exit_code
 

@@ -22,7 +22,7 @@ from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, Breakage
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
 from harness.code_search import ReadTracker
 from harness.compaction import emergency_compact
-from harness.config import Config, ModelConfig
+from harness.config import DEFAULT_MAX_CONSECUTIVE_TIMEOUTS, DEFAULT_TOOL_TIMEOUT_S, Config, ModelConfig
 from harness.cycle_protocol import (
     BUDGET_REMINDER_PROTOCOL_TEXT,
     FINAL_TURN_ACTION_REJECT_TEXT,
@@ -47,6 +47,15 @@ from harness.hooks import HookEngine
 from harness.stages import StageTracker
 from harness.questions import QuestionError, QuestionStore
 from harness.write_journal import WriteJournal
+from harness.execution import (
+    TOOL_BUSY_PROTOCOL_TEXT,
+    TOOL_TIMEOUT_PROTOCOL_TEXT,
+    ToolExecutor,
+    ToolTimeoutError,
+    current_tool_call,
+    is_timed_tool,
+)
+from harness.workspace_diff import DiffArtifact, collect_workspace_diff
 from harness.jev import (
     JevBridge,
     JevGate,
@@ -71,10 +80,18 @@ from harness.safety import (
     secret_reason,
 )
 from harness.server_children import ChildTransport, ServerChildren, WaitSuspended
-from harness.session import Session, SessionError, purge_artifacts
+from harness.session import (
+    NOT_SAVED_REF,
+    Session,
+    SessionError,
+    purge_artifacts,
+    query_ref,
+    truncation_marker,
+    truncate_for_journal,
+)
 from harness.stop import CancelToken
 from harness.subagent_registry import RoleNotFoundError, RoleSpec, SubagentRegistry, default_registry, resolve_model
-from harness.tools import BrowserDriver, LocalPort, WebClient
+from harness.tools import BrowserDriver, LocalPort, WebClient, truncation_of
 from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
@@ -97,10 +114,17 @@ FATAL_REASONS = {"protocol_errors": "5 ошибок протокола подр�
                  "cycles_exhausted": "исчерпан потолок циклов review→fix", "tokens_exhausted": "исчерпан бюджет токенов",
                   "seconds_exhausted": "исчерпан бюджет времени",
                   "invalid_limit": "некорректный лимит бюджета: вызов модели запрещён",
-                  "crash": "падение харнесса", "model_error": "модель не ответила"}
+                  "crash": "падение харнесса", "model_error": "модель не ответила",
+                  # S136-05: tools kept missing the per-call deadline (see harness.execution).
+                  "tool_timeouts": "подряд истекли таймауты инструментов"}
 QUIET_REASONS = {"finish", "stopped", "waiting_children", "permission_required", "secret_required", "input_required"}
 # "stopped" (внешняя остановка через Deps.should_stop) и "waiting_children" (сервер приостановил родителя в ожидании
 # детей) намеренно не фатальны: владельцу не шлём уведомление; это и не успех (exit_code 1).
+
+# S136-05: примечание шага для таймаута инструмента; по нему цикл отличает таймаут от ошибки.
+TOOL_TIMEOUT_NOTE = "таймаут"
+# S132-13: наблюдение напоминания в журнале — не длиннее; обрезка помечается явно.
+REMINDER_JOURNAL_CHARS = 1500
 
 # S139-12: only these actions change workspace state. A reply cut by finish_reason=length
 # is never executed for them and its JSON is never repaired into a "best guess".
@@ -398,6 +422,11 @@ class Report:
     output_limit_class: str | None = None
     # S139-11: the streak that produced the stop, visible in the report.
     no_progress_streak: int = 0
+    # S136-05: tool calls that missed the deadline in this run (fact, not a budget).
+    tool_timeouts: int = 0
+    # S136-04: workspace diff collected when the run ended without a finish; None on a normal finish
+    # or for an ephemeral session (nothing durable to attach).
+    diff: dict[str, Any] | None = None
 
     @property
     def exit_code(self) -> int:
@@ -602,6 +631,14 @@ class AgentLoop:
         self._todo_reminded_step = -1
         # S139-10: budget reminder bands already emitted in this run.
         self._reminded_budget: set[str] = set()
+        # S136-05: consecutive tool timeouts of this run and the executor that bounds each call.
+        self._tool_timeouts = 0
+        self._tool_timeouts_total = 0
+        self._tools = ToolExecutor()
+        # S136-03: reference (`<line>@<session>`) of the exact model input that produced the current step.
+        self._query_ref: str | None = None
+        self._query_step = -1
+        self._query_attempt = 0
         self.recent: list[StepRecord] = []
         self._local_port: LocalPort | None = port if isinstance(port, LocalPort) else None
         self.port = port if port is not None else self._make_port()
@@ -669,7 +706,15 @@ class AgentLoop:
                            protected=(s.session.dir,), read_tracker=s.read_tracker))
         if isinstance(inner, LocalPort):
             self._local_port = inner
-        return JournalingPort(inner, lambda e: s.session.append_step({"agent": self.agent_id, "step": self.step, **e}))
+
+        def sink(event: dict[str, Any]) -> None:
+            late = current_tool_call()
+            if late is not None and late.get("abandoned"):
+                # S136-05: вызов завершился уже после таймаута — в журнал как поздний (со своим шагом), а не «ok».
+                event = {**event, "step": late.get("step", self.step), "late": True}
+            s.session.append_step({"agent": self.agent_id, "step": self.step, **event})
+
+        return JournalingPort(inner, sink)
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
                    *, limits: Limits | None = None, per_invocation_model: str | None = None,
@@ -919,6 +964,8 @@ class AgentLoop:
                 "agent_id": self.agent_id,
                 "checkpoint_finished": bool(checkpoint_finished),
                 "ack": {"method": "fsync+replace", "durable": True},
+                # S136-04: дифф рабочей папки приложен к квитанции (следующему агенту/владельцу).
+                **({"diff": report.diff} if report.diff is not None else {}),
             },
         )
         try:
@@ -969,6 +1016,9 @@ class AgentLoop:
         b = self.s.budget
         tokens_in, tokens_out, unknown_calls = b.tokens_in, b.tokens_out, b.unknown_calls
         usage_known = (tokens_in > 0 or tokens_out > 0) and unknown_calls == 0
+        # S136-04: при остановке без штатного finish — что успел изменить запуск (дифф рабочей папки).
+        # `limitations` остаётся как передано: у существующих потребителей это отдельные строки-пункты.
+        diff = self._final_diff(reason)
         report = Report(summary, partial, reason, self.step, b.usd, self.s.session.id, limitations,
                         aborted=bool(aborted), abort_effect=abort_effect, aborted_step=aborted_step, report=rich_report,
                         tokens_in=tokens_in, tokens_out=tokens_out,
@@ -977,7 +1027,9 @@ class AgentLoop:
                         empty_reply_tokens_in=self._empty_tokens_in,
                         empty_reply_tokens_out=self._empty_tokens_out,
                         output_limit_class=self._output_limit_class,
-                        no_progress_streak=self._no_progress)
+                        no_progress_streak=self._no_progress,
+                        tool_timeouts=self._tool_timeouts_total,
+                        diff=diff)
         self.report = report
         self.s.session.append_step({"agent": self.agent_id, "kind": "report", **report.__dict__})
         if self.is_root:
@@ -1005,6 +1057,19 @@ class AgentLoop:
                 ok = self.s.notifier.send(f"{message}\nдеталь: {diagnostic.detail}\nдействие: {diagnostic.action}")
                 self._line(f"уведомление владельцу: {'отправлено' if ok else 'не отправлено'}")
         return report
+
+    def _final_diff(self, reason: str) -> dict[str, Any] | None:
+        """S136-04: при фатальной остановке корня — `git diff` рабочей папки в артефакт сессии.
+
+        Штатный finish и «тихие» причины (внешняя остановка, ожидание детей, вопросы) не собираются:
+        отчёт говорит сам за себя, либо запуск продолжится. Эфемерная сессия ничего не пишет на диск —
+        дифф приложить некуда, честно оставляем None. Сбор не поднимает исключений (см. workspace_diff).
+        """
+        if self.depth != 0 or reason in QUIET_REASONS or getattr(self.s.session, "ephemeral", False):
+            return None
+        artifact: DiffArtifact = collect_workspace_diff(self.s.workspace, self.s.session, reason=reason)
+        # `note` — готовая строка для итоговых выводов CLI/REPL; остальное — машинные поля.
+        return {**artifact.as_dict(), "note": artifact.note}
 
     def _report_breakage(self, cause: str, detail: str) -> BreakageReport:
         source = REVIEWER if self.role == "reviewer" else WATCHDOG
@@ -1115,6 +1180,7 @@ class AgentLoop:
                     rem = self.limits.seconds - b.elapsed_s()
                     if rem <= 0:
                         raise ModelDeadline("бюджет времени исчерпан до вызова")
+                self._journal_query(msgs)  # S136-03: exact input is on disk before the model is called
                 if callable(getattr(model, "complete_step", None)):
                     return model.complete_step(  # type: ignore[attr-defined]
                         msgs, remaining=rem, cancelled=self._stop_requested,
@@ -1180,7 +1246,7 @@ class AgentLoop:
                     self.s.session.append_step({
                         "agent": self.agent_id, "step": self.step, "kind": "output_limit",
                         "class": limit_class, "finish_reason": "length",
-                        "response_id": getattr(reply, "response_id", None),
+                        "response_id": getattr(reply, "response_id", None), **self._query_field(),
                     })
                 if self.limits.seconds is not None and b.elapsed_s() >= self.limits.seconds:
                     return self._finish("seconds_exhausted", "ответ получен после истечения бюджета времени", True,
@@ -1205,6 +1271,7 @@ class AgentLoop:
                     "empty_attempt": empty_attempts + 1,
                     "streamed": bool(getattr(reply, "streamed", False)),
                     "content_parts": int(getattr(reply, "content_parts", 0) or 0),
+                    **self._query_field(),
                 })
                 content_parts = int(getattr(reply, "content_parts", 0) or 0)
                 if content_parts > 0:
@@ -1221,7 +1288,8 @@ class AgentLoop:
                 empty_attempts += 1
                 if getattr(self.model_config, "empty_nudge", False):
                     messages = [*messages, {"role": "user", "content": EMPTY_REPLY_NUDGE}]
-        self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "assistant", "content": reply.text})
+        self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "assistant",
+                                          "content": reply.text, **self._query_field()})
         if self.s.stop_after_model and self._stop_requested():
             return self._stopped()
         try:
@@ -1257,6 +1325,7 @@ class AgentLoop:
                 "agent": self.agent_id, "step": self.step, "kind": "protocol_error",
                 "code": code, "finish_reason": finish_reason, "response_id": response_id, "error": str(exc),
                 **({"intended_action": intended} if code == "truncated_write" else {}),
+                **self._query_field(),
             })
             if self.protocol_errors >= limit:
                 return self._finish("protocol_errors", f"{limit} ошибок протокола подряд: {exc}", True,
@@ -1278,6 +1347,7 @@ class AgentLoop:
                 "code": "truncated_write", "finish_reason": "length",
                 "response_id": getattr(reply, "response_id", None),
                 "intended_action": action.type, "error": "мутирующее действие оборвано лимитом вывода",
+                **self._query_field(),
             })
             if self.protocol_errors >= limit:
                 return self._finish("protocol_errors", f"{limit} ошибок протокола подряд: {action.type} оборван лимитом вывода",
@@ -1653,12 +1723,17 @@ class AgentLoop:
                 self._set_activity(self._progress_action(action))
         if self._stop_requested():
             return self._stopped()
+        timed_out: ToolTimeoutError | None = None
         try:
             if action.type == "mcp_call":
                 if s.mcp_call is None or not self.is_root or self.role_spec.read_only:
                     raise ToolError("MCP unavailable in this phase")
                 args = (action.params["server"], action.params["tool"])
-                result = s.mcp_call(*args, action.params["arguments"]) if "arguments" in action.params else s.mcp_call(*args)
+                if "arguments" in action.params:
+                    arguments = action.params["arguments"]
+                    result = self._call_tool(lambda: s.mcp_call(*args, arguments), action)
+                else:
+                    result = self._call_tool(lambda: s.mcp_call(*args), action)
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
                 rel = self._local_port.write_path(str(action.params["path"]))
                 if s.repair_target is not None and rel != s.repair_target:
@@ -1685,7 +1760,7 @@ class AgentLoop:
             else:
                 if action.type == "write" and (s.before_write is not None or s.repair_target is not None):
                     raise ToolError("cycle writes require the journal-aware local writer")
-                result = call(self.port, action)
+                result = self._call_tool(lambda: call(self.port, action), action)
             note = "ok" + (f" (JEV: {decision.label})" if decision.label == "почти-нет" else "")
             if s.hooks is not None:
                 post_res = s.hooks.dispatch(
@@ -1699,12 +1774,75 @@ class AgentLoop:
             self._line(f"шаг {self.step}  {label:<40} ожидание детей")
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "action": action.type, "note": "waiting_children"})
             return self._waiting_report()
+        except ToolTimeoutError as exc:
+            # S136-05: инструмент не уложился в предел времени — своё наблюдение и свой счётчик.
+            timed_out = exc
+            result, note = self._tool_timeout(action, exc), TOOL_TIMEOUT_NOTE
         except (ToolError, TypeError, ValueError, OSError) as exc:
             result, note = f"Ошибка инструмента: {exc}", "ошибка"
+        if timed_out is None:
+            self._tool_timeouts = 0  # инструмент ответил в срок — серия таймаутов прервана
+        elif self._tool_timeouts >= self._max_tool_timeouts():
+            # The stop is reported right here: no further tool call is attempted.
+            limit = self._max_tool_timeouts()
+            return self._finish(
+                "tool_timeouts",
+                f"{limit} таймаутов инструментов подряд: {timed_out.action} не завершился за {timed_out.timeout_s:g} с",
+                True, "остановка после последовательных таймаутов; не завершившиеся вызовы "
+                      f"({len(self._tools.abandoned)}) могут ещё выполняться в фоне; решение о продолжении за владельцем")
         done = self._done_step(action, label, note, result)
         if self.is_root and isinstance(self.children, ServerChildren) and action.type in ("spawn", "wait_children"):
             self._checkpoint()  # созданный на сервере ребёнок и потреблённый итог попадают в чекпоинт сразу, вместе с наблюдением
         return done
+
+    # --- S136-05: предел времени на инструмент ---
+    def _call_tool(self, invoke: Callable[[], str], action: Action) -> str:
+        """Один вызов инструмента под явным пределом времени; вне предела — как раньше, на потоке цикла."""
+        timeout_s = getattr(getattr(self.s.cfg, "tools", None), "timeout_s", DEFAULT_TOOL_TIMEOUT_S)
+        if timeout_s is None or not is_timed_tool(action.type):
+            return invoke()
+        return self._tools.call(invoke, action=action.type, timeout_s=timeout_s, meta={"step": self.step})
+
+    def _max_tool_timeouts(self) -> int:
+        return int(getattr(getattr(self.s.cfg, "tools", None), "max_consecutive_timeouts", DEFAULT_MAX_CONSECUTIVE_TIMEOUTS))
+
+    def _tool_timeout(self, action: Action, exc: ToolTimeoutError) -> str:
+        """Записать таймаут в журнал и вернуть наблюдение для модели."""
+        self._tool_timeouts += 1
+        self._tool_timeouts_total += 1
+        limit = self._max_tool_timeouts()
+        self._line(f"шаг {self.step}  (таймаут инструмента {self._tool_timeouts}/{limit}: {exc})")
+        self.s.session.append_step({
+            "agent": self.agent_id, "step": self.step, "kind": "tool_timeout",
+            "action": exc.action, "timeout_s": exc.timeout_s, "consecutive": self._tool_timeouts,
+            "limit": limit, "busy": exc.busy, **({"lane": exc.lane} if exc.lane else {}),
+            **self._query_field(),
+        })
+        template = TOOL_BUSY_PROTOCOL_TEXT if exc.busy else TOOL_TIMEOUT_PROTOCOL_TEXT
+        return template.format(action=exc.action, timeout_s=exc.timeout_s, lane=exc.lane,
+                               streak=self._tool_timeouts, limit=limit)
+
+    # --- S136-03: точный вход модели в журнале ---
+    def _journal_query(self, messages: list[dict[str, str]]) -> None:
+        """Записать точный вход модели до вызова; строки этого шага сошлются на него полем `query`."""
+        append = getattr(self.s.session, "append_query", None)
+        if append is None:
+            self._query_ref = None
+            return
+        if self._query_step != self.step:
+            self._query_step, self._query_attempt = self.step, 0
+        self._query_attempt += 1
+        line = append({
+            "agent": self.agent_id, "step": self.step, "attempt": self._query_attempt,
+            "model": getattr(self.model_config, "model", ""),
+            "chars": sum(len(str(item.get("content", ""))) for item in messages),
+            "messages": messages,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        self._query_ref = query_ref(self.s.session.id, int(line)) if line else None
+
+    def _query_field(self) -> dict[str, Any]:
+        return {"query": self._query_ref} if self._query_ref else {}
 
     def _confirm(self, action: Action, label: str, reason: str) -> bool:
         if self.s.non_interactive:
@@ -1786,13 +1924,17 @@ class AgentLoop:
 
     # --- S139-10: system-reminder channel (observations that do not spend a step) ---
     def _system_reminder(self, kind: str, text: str) -> None:
-        clean = redact(text)[:1500]
+        full = redact(text)
+        clean = full[:REMINDER_JOURNAL_CHARS]
+        # S132-13: модель получает `clean` как есть; в журнале обрезка названа явно, с маркером.
+        journal_text = truncate_for_journal(full, REMINDER_JOURNAL_CHARS)
+        cut = {"truncated": True} if len(full) > REMINDER_JOURNAL_CHARS else {}
         self.s.session.append_step({
             "agent": self.agent_id, "step": self.step, "kind": "system_reminder",
-            "reminder": kind, "text": clean, "spends_step": False,
+            "reminder": kind, "text": journal_text, "spends_step": False, **cut,
         })
         self.s.session.append_transcript({
-            "agent": self.agent_id, "step": self.step, "role": "system_reminder", "content": clean,
+            "agent": self.agent_id, "step": self.step, "role": "system_reminder", "content": journal_text, **cut,
         })
         self._observe(f"{SYSTEM_REMINDER_PREFIX} {kind}\n{clean}")
 
@@ -1834,8 +1976,21 @@ class AgentLoop:
         self._line(f"шаг {self.step}  {label:<40} {note}")
         self.recent.append(StepRecord(label, observation[:240]))
         self.recent = self.recent[-3:]
-        self.s.session.append_step({"agent": self.agent_id, "step": self.step, "action": action.type, "note": note})
-        self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "observation", "content": observation})
+        # S132-13: усечённое наблюдение помечается в журнале явно (маркер — часть записи);
+        # модель получает текст как есть, без маркера. Артефакт принимается только свой, из этой сессии.
+        cut = truncation_of(observation, artifacts_dir=getattr(self.s.session, "artifacts", None))
+        journal_text, cut_fields = observation, {}
+        if cut is not None:
+            full_ref = NOT_SAVED_REF
+            if cut["artifact"] is not None:
+                to_ref = getattr(self.s.session, "artifact_ref", None)
+                full_ref = to_ref(cut["artifact"]) if callable(to_ref) else cut["artifact"]
+            journal_text = observation + truncation_marker(full_ref)
+            cut_fields = {"truncated": True, "original_chars": cut["original_chars"], "full_text": full_ref}
+        self.s.session.append_step({"agent": self.agent_id, "step": self.step, "action": action.type, "note": note,
+                                    **cut_fields, **self._query_field()})
+        self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "observation",
+                                          "content": journal_text, **cut_fields})
         self._observe(observation)
         notice = self._pending_repeat_notice
         self._pending_repeat_notice = None

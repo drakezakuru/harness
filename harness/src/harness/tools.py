@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import ipaddress
 import json
@@ -14,13 +15,14 @@ import os
 import re
 import socket
 import stat
+import sys
 import unicodedata
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from harness.commands import ProjectCommand
@@ -43,6 +45,11 @@ OUTPUT_LIMIT = 8000       # символов в контекст; больше �
 TAIL_CHARS = 2000
 FETCH_BYTES = 2_000_000
 _UNTRUSTED_CLOSE_RE = re.compile(r"</\s*untrusted_content\s*>", re.IGNORECASE)
+# S132-13: маркеры усечения распознаются только в начале наблюдения (или сразу после открывающего
+# тега `untrusted`): содержимое страницы не может подделать метаданные журнала.
+_UNTRUSTED_OPEN_RE = re.compile(r'<untrusted_content [^<>\n]*>\n')
+_OFFLOADED_RE = re.compile(r"\[вывод (\d+) символов вынесен в артефакт: ([^\]\n]+)\]")
+_CUT_RE = re.compile(r"\[вывод усечён, (\d+) символов\]")
 
 
 class BrowserDriver(Protocol):
@@ -70,6 +77,69 @@ def _redact_file(text: str) -> str:
     except ImportError:
         return redact(text)
     return redact(redact_text(text)[0])
+
+
+def truncation_of(observation: str, *, artifacts_dir: Path | str | None = None) -> dict[str, Any] | None:
+    """S132-13: что `_budget` усёк в этом наблюдении; `None` — текст полный.
+
+    Наблюдение может быть обёрнуто в `untrusted(...)`, поэтому маркер ищется в начале текста
+    или сразу после открывающего тега, а не по всей строке. ``artifacts_dir`` — каталог артефактов
+    этой сессии: путь «вынесенного» файла принимается, только если он внутри него, иначе маркер
+    подделан содержимым страницы и не считается. Маркер «усечён» без артефакта бывает лишь у порта
+    без сессии, поэтому в цикле (``artifacts_dir`` задан) он не принимается.
+    """
+    opened = _UNTRUSTED_OPEN_RE.match(observation)
+    start = opened.end() if opened is not None else 0
+    match = _OFFLOADED_RE.match(observation, start)
+    if match is not None:
+        artifact = match.group(2)
+        if artifacts_dir is not None and not _under_dir(artifact, artifacts_dir):
+            return None
+        return {"original_chars": int(match.group(1)), "artifact": artifact}
+    if artifacts_dir is None:
+        match = _CUT_RE.match(observation, start)
+        if match is not None:
+            return {"original_chars": int(match.group(1)), "artifact": None}
+    return None
+
+
+def _under_dir(path: str, root: Path | str) -> bool:
+    try:
+        base = os.path.abspath(os.fspath(root))
+        return os.path.commonpath([os.path.abspath(path), base]) == base
+    except ValueError:  # разные диски
+        return False
+
+
+def python_syntax_note(path: str, data: bytes) -> str:
+    """S136-09: результат `ast.parse` для записанного файла `.py` — наблюдение, а не запрет.
+
+    Проверка идёт после записи и никогда её не блокирует: сбой самой проверки — «не проверен».
+    Грамматика берётся у интерпретатора харнесса; её версия указана в ошибке.
+    """
+    if not str(path).replace("\\", "/").lower().endswith(".py"):
+        return ""
+    version = f"py{sys.version_info.major}.{sys.version_info.minor}"
+    try:
+        ast.parse(data, filename=path)
+    except SyntaxError as exc:
+        return "синтаксис: ОШИБКА " + _syntax_error_text(exc, version)
+    except (ValueError, RecursionError) as exc:  # нулевой байт в источнике, слишком глубокая вложенность
+        return f"синтаксис: ОШИБКА [{version}] {exc.__class__.__name__}: {exc}"
+    except Exception as exc:  # noqa: BLE001 — проверка не должна ронять уже успешную запись
+        return f"синтаксис: не проверен ({exc.__class__.__name__})"
+    return "синтаксис: ok"
+
+
+def _syntax_error_text(exc: SyntaxError, version: str) -> str:
+    line, column = exc.lineno or 0, exc.offset or 1
+    where = f"{line}:{column}: " if exc.lineno else ""
+    text = f"[{version}] {where}{exc.msg}"
+    source_line = (exc.text or "").rstrip("\n")
+    if source_line and exc.lineno:
+        shown = source_line[:200]
+        text += f"\n    {shown}\n    " + " " * min(max(column - 1, 0), len(shown)) + "^"
+    return text
 
 
 def _public_http(url: str) -> str:
@@ -341,7 +411,9 @@ class LocalPort(ToolPort):
                 context_epoch=self._context_epoch,
                 new_digest=receipt.result_sha256,
             )
-        return f"записано {len(content)} символов в {path}"
+        # S136-09: синтаксис `.py` проверяется после записи и возвращается в наблюдение; запись не блокируется.
+        note = python_syntax_note(rel, content.encode("utf-8"))
+        return f"записано {len(content)} символов в {path}" + (f"\n{note}" if note else "")
 
     def _search_base(self, path: str) -> Path:
         norm = self._check_raw_input(path).replace("\\", "/")

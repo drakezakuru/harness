@@ -1337,8 +1337,11 @@
     "harness/src/harness/distributed/worktree.py": {
       "import:from harness": 4
     },
-    "harness/src/harness/execution_base.py": {
+    "harness/src/harness/execution.py": {
       "import:from harness": 2
+    },
+    "harness/src/harness/execution_base.py": {
+      "import:from harness": 3
     },
     "harness/src/harness/execution_policy.py": {
       "import:from harness": 1
@@ -1350,7 +1353,8 @@
       "import:from harness": 2
     },
     "harness/src/harness/hooks.py": {
-      "env:HARNESS_OWNER_PASSWORD": 1
+      "env:HARNESS_OWNER_PASSWORD": 1,
+      "import:from harness": 1
     },
     "harness/src/harness/ideas.py": {
       "import:from harness": 1
@@ -1365,7 +1369,7 @@
       "import:from harness": 3
     },
     "harness/src/harness/loop.py": {
-      "import:from harness": 31
+      "import:from harness": 33
     },
     "harness/src/harness/mcp.py": {
       "import:from harness": 4
@@ -1540,6 +1544,9 @@
     },
     "harness/src/harness/worker_adapter.py": {
       "import:from harness": 4
+    },
+    "harness/src/harness/workspace_diff.py": {
+      "import:from harness": 3
     },
     "harness/src/harness/write_journal.py": {
       "import:from harness": 5
