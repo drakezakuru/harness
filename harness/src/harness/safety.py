@@ -27,7 +27,8 @@ TEST_ONLY_APPROVAL_MODES: frozenset[str] = frozenset({"never"})
 SELECTABLE_CHAT_MODES: frozenset[str] = APPROVAL_MODES | LEGACY_APPROVAL_MODES
 
 UI_PERMISSION_MODES: frozenset[str] = frozenset({"read_only", "ask", "full"})
-READ_ONLY_TOOLS: frozenset[str] = frozenset({"read", "search_files", "grep", "search_text", "skill_view", "code_search", "wait_children"})
+READ_ONLY_TOOLS: frozenset[str] = frozenset({"read", "search_files", "grep", "search_text", "skill_view", "code_search",
+                                             "wait_children", "todo_write", "todo_read"})
 
 MODE_PROMPT_HINT: dict[str, str] = {
     "ultra": "Режим ultra: действуй инициативно, рутину решай сам, не переспрашивай; разрушительные действия и работа с секретами всё равно требуют подтверждения владельца.",

@@ -276,6 +276,8 @@ def test_streamed_reply_is_assembled_from_sse_chunks(monkeypatch):
     assert reply.text == "Hello"
     assert reply.usage_known and (reply.input_tokens, reply.output_tokens) == (3, 2)
     assert reply.finish_reason == "stop"
+    assert reply.streamed is True and reply.content_parts == 2
+    assert reply.had_reasoning is True
 
 
 def test_truncated_stream_never_reaches_the_action_parser(monkeypatch):
@@ -283,14 +285,14 @@ def test_truncated_stream_never_reaches_the_action_parser(monkeypatch):
     action = json.dumps({"action": "write", "params": {"path": "half.txt", "content": "x"}})
     payload = _sse_truncated({"choices": [{"delta": {"content": action}}]})
     monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Stream(payload))
-    with pytest.raises(ModelUnavailable, match="stream_truncated"):
+    with pytest.raises(ModelUnavailable, match="stream_partial"):
         HttpModel(ModelConfig(model="picked", stream=True)).complete([])
 
 
-def test_truncated_stream_is_retried_when_a_wait_window_is_configured(monkeypatch):
-    """The truncated answer is retried with the same messages, not used as-is."""
+def test_truncated_stream_is_retried_before_the_first_content_part(monkeypatch):
+    """Only a stream that never delivered content is retried (S135-16)."""
     good = _sse({"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]})
-    bad = _sse_truncated({"choices": [{"delta": {"content": '{"action": "finish"'}}]})
+    bad = _sse_truncated({"choices": [{"delta": {"reasoning_content": "thinking"}}]})
     replies = iter([bad, good])
     calls = []
 
@@ -304,6 +306,23 @@ def test_truncated_stream_is_retried_when_a_wait_window_is_configured(monkeypatc
     reply = model.complete_step([], remaining=None, require_known_usage=False)
     assert reply.text == "OK"
     assert len(calls) == 2
+
+
+def test_truncated_stream_after_first_part_is_not_retried(monkeypatch):
+    """S135-16: a retry after a content part would replay a half-consumed answer."""
+    bad = _sse_truncated({"choices": [{"delta": {"content": '{"action": "finish"'}}]})
+    calls = []
+
+    def request(req, timeout):
+        calls.append(json.loads(req.data))
+        return _Stream(bad)
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    model = HttpModel(ModelConfig(model="picked", stream=True), wait_window_s=30.0,
+                      sleep=lambda _s: None)
+    with pytest.raises(ModelUnavailable, match="stream_partial"):
+        model.complete_step([], remaining=None, require_known_usage=False)
+    assert len(calls) == 1
 
 
 def test_streamed_reply_without_usage_marks_usage_unknown(monkeypatch):

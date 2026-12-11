@@ -58,7 +58,9 @@ def checkpoint_from_file(path: Path, sid: str = "s1") -> dict[str, Any]:
 
 def test_runtime_writes_checkpoints_parts_and_stream_to_sqlite(tmp_path: Path) -> None:
     store = SQLiteStore(tmp_path / "runtime.sqlite3", "node-a")
-    cfg = make_config(tmp_path)
+    # Серия одинаковых wait_children проверяет чекпоинты/поток, а не прогресс:
+    # no-progress guard (S139-11) поднят до максимума.
+    cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
     model = FakeModel([act("wait_children")] * 11 + [act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge(), session_factory=sqlite_session_factory(store))
     report = run_task(cfg, deps, "задача", "s1")
@@ -75,7 +77,9 @@ def test_runtime_writes_checkpoints_parts_and_stream_to_sqlite(tmp_path: Path) -
 
 
 def test_resume_survives_provider_outage_and_node_restart(tmp_path: Path) -> None:
-    cfg = make_config(tmp_path, model={"input_usd_per_mtok": 1_000_000.0})
+    # no-progress guard — максимум: сценарий про обрыв провайдера и чекпоинты.
+    cfg = make_config(tmp_path, model={"input_usd_per_mtok": 1_000_000.0},
+                      limits={"no_progress_steps": 40})
     first = SQLiteStore(tmp_path / "a.sqlite3", "node-a")
     script = [act("wait_children")] * 12 + [ModelError("network outage")]
     deps, _ = make_deps(FakeModel(script, tokens=(1, 0)), FakeBridge(),

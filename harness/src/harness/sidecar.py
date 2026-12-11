@@ -844,7 +844,7 @@ class SidecarServer:
                     self.exit_code = 130 if term_reason == "interrupt" and aborted else 1
                 else:
                     if stop_reason in ("finish", "budget_exceeded", "seconds_exhausted", "model_error", "protocol_errors",
-                                       "verification_failed", "dispute_unresolved", "deadline"):
+                                       "verification_failed", "dispute_unresolved", "deadline", "no_progress"):
                         fin_sr = stop_reason
                     elif stop_reason in ("steps", "tokens_exhausted", "cycles_exhausted", "hard_usd", "usd"):
                         fin_sr = "budget_exceeded"

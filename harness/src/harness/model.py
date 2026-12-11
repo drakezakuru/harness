@@ -53,7 +53,9 @@ class ModelUnavailable(ModelError):
 
     @property
     def fallback_allowed(self) -> bool:
-        return self.kind not in {"access_denied", "not_found", "http_error"}
+        # S135-16: a stream that already delivered content must not be replayed on
+        # another route either — that would duplicate a half-consumed answer.
+        return self.kind not in {"access_denied", "not_found", "http_error", "stream_partial"}
 
     @property
     def retryable(self) -> bool:
@@ -195,6 +197,13 @@ class ModelReply:
     finish_reason: str | None = None
     # S132-03: provider response id (when the provider returns one) for K2 journal rows.
     response_id: str | None = None
+    # S135-16: a streamed reply is retried only while no content part has arrived.
+    # After the first part a retry would replay a half-consumed answer, so the
+    # stream is not re-requested; the cycle sees a non-retryable failure instead.
+    streamed: bool = False
+    content_parts: int = 0
+    # S134-11: distinguish "reasoning ate the output limit" from a truly empty cut.
+    had_reasoning: bool = False
 
 
 class Model(Protocol):
@@ -289,6 +298,8 @@ class HttpModel:
         usage: dict[str, Any] = {}
         finish: str | None = None
         response_id: str | None = None
+        content_parts = 0
+        reasoning_chars = 0
         done = False
         for raw in resp:
             line = raw.strip()
@@ -315,17 +326,30 @@ class HttpModel:
             piece = delta.get("content")
             if isinstance(piece, str):
                 text_parts.append(piece)
+                if piece:
+                    content_parts += 1
+            reasoning = delta.get("reasoning_content")
+            if reasoning is None:
+                reasoning = delta.get("reasoning")
+            if isinstance(reasoning, str):
+                reasoning_chars += len(reasoning)
             reason = choice.get("finish_reason")
             if isinstance(reason, str):
                 finish = reason
         if not done and finish is None:
+            if content_parts:
+                # S135-16: the first content part already arrived; replaying the
+                # request would duplicate visible output, so this is terminal.
+                raise ModelUnavailable(usage_uncertain=True, kind="stream_partial",
+                                       reason="поток оборван после первого пришедшего part; повтор запрещён")
             raise ModelUnavailable(usage_uncertain=True, kind="stream_truncated",
-                                   reason="поток оборван до завершения ответа")
+                                   reason="поток оборван до первого part")
         tin, tout = usage.get("prompt_tokens"), usage.get("completion_tokens")
         known_in = type(tin) is int and tin >= 0
         known_out = type(tout) is int and tout >= 0
         return ModelReply("".join(text_parts), tin if known_in else 0, tout if known_out else 0,
-                          usage_known=known_in and known_out, finish_reason=finish, response_id=response_id)
+                          usage_known=known_in and known_out, finish_reason=finish, response_id=response_id,
+                          streamed=True, content_parts=content_parts, had_reasoning=reasoning_chars > 0)
 
     def _complete(self, messages: list[dict[str, str]], timeout: float | None, *, budget_limited: bool,
                   probe: bool = False) -> ModelReply:
@@ -372,10 +396,14 @@ class HttpModel:
             if not isinstance(finish_reason, str):
                 finish_reason = None
             response_id = data.get("id") if isinstance(data.get("id"), str) and data.get("id") else None
+            reasoning = msg.get("reasoning_content")
+            if reasoning is None:
+                reasoning = msg.get("reasoning")
             return ModelReply(
                 content,
                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,
                 finish_reason=finish_reason, response_id=response_id,
+                had_reasoning=isinstance(reasoning, str) and bool(reasoning),
             )
         except urllib.error.HTTPError as exc:
             raise _provider_failure(exc, self._cfg.model) from None

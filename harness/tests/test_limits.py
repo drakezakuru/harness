@@ -57,7 +57,11 @@ def test_soft_step_limit_gives_final_turn_with_partial_report(cfg_steps):
     deps, _ = make_deps(model, FakeBridge(), notifier)
     report = run_task(cfg, deps, "t", "s1")
     assert (report.stop_reason, report.partial, report.summary) == ("steps", True, "успел немного")
-    assert "финальный ход" in model.calls[2][-1]["content"]
+    # S133-05: на последнем шаге мягкого лимита — протокольный текст, а не совет.
+    final_turn = model.calls[2][-1]["content"]
+    assert "ФИНАЛЬНЫЙ ХОД" in final_turn
+    assert "инструменты больше не исполняются" in final_turn
+    assert "partial=true" in final_turn and "что сделано" in final_turn
     assert len(notifier.sent) == 1 and "лимит шагов" in notifier.sent[0]
 
 
@@ -85,7 +89,10 @@ def test_hard_usd_stops_without_final_turn_even_when_soft_usd_is_off(tmp_path):
     assert len(notifier.sent) == 1 and "жёсткий потолок" in notifier.sent[0]
 
 
-def test_unlimited_run_does_not_stop(cfg):
+def test_unlimited_run_does_not_stop(tmp_path):
+    # Безлимитный бюджет: длинная серия одинаковых wait_children не должна упираться
+    # в no-progress guard (S139-11); он проверяется отдельно и здесь выключен максимумом.
+    cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
     model = FakeModel([act("wait_children")] * 40 + [act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge())
     assert run_task(cfg, deps, "t", "s1").steps == 41
