@@ -89,6 +89,18 @@
 - Версии и архитектуры: `sqwidix` 0.1.3 arm64/amd64 (Tauri DEB), `sqwidix-desktop` 0.1.3 arm64/amd64 (Electron DEB); AppStream внутри обоих Tauri DEB — `<release version="0.1.3"`; AppImage — ELF x86-64 и ARM aarch64; оба `run.sh` прошли `bash -n`.
 - Документы: скачанные `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` побайтово совпали с файлами из тега (`cmp`). [Draft Release v0.1.3](https://github.com/drakezakuru/harness/releases/tag/v0.1.3)
 
+### Перетег на финальный SHA `6fc5a45` (11.12.2026)
+
+Первый черновик и тег сняты: `gh release delete v0.1.3 --yes`, удалён remote и local тег `2cf27a5` → `d39cca2`. Новый аннотированный тег `dbd2e9d44c8cae3435006defd51a8d3535eec0fd` → коммит `6fc5a45724cb07249002a5fbaa13e3ba61ea19d2`; `git ls-remote origin 'refs/tags/v0.1.3*'` подтвердил оба значения. `release-desktop.yml` run [48797984753](https://github.com/drakezakuru/harness/actions/runs/48797984753) на `6fc5a45` — success после одного перезапуска `sign`: первый запуск упал на шаге `cosign-installer` из-за глобального 502 у `rekor.sigstore.dev` (проверено с двух машин), не из-за кода.
+
+Независимая проверка скачанного черновика (11.12.2026, `~/.cache/sqwidix-v013-draft2/`):
+
+- **18 вложений**, `isDraft=true`, `tagName=v0.1.3`, имя `Sqwidix v0.1.3` — совпадает с ожиданием.
+- `LC_ALL=C sha256sum --check --strict SHA256SUMS` — **14/14 OK**, код 0 (4 DEB, 2 AppImage, 2 `run.sh`, 6 SPDX).
+- `cosign verify-blob --bundle SHA256SUMS.sigstore.json` с identity `.../release-desktop.yml@refs/tags/v0.1.3` и issuer `token.actions.githubusercontent.com` — **`Verified OK`**.
+- Версии и архитектуры: Tauri DEB `sqwidix` 0.1.3 amd64/arm64, Electron DEB `sqwidix-desktop` 0.1.3 amd64/arm64; AppImage — ELF x86-64 и ARM aarch64; оба `run.sh` — `bash -n` ok.
+- Документы в черновике побайтово совпали с файлами тега (`cmp`).
+
 **Публикация не выполнялась** — черновик оставлен как есть по условию задания (публикация требует отдельного подтверждения владельца).
 
 ## Запись доказательства
