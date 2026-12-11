@@ -116,17 +116,19 @@
 
 ## Фаза G — инструкции, правила, контекст
 
-- [ ] **S132-16** · memory · риск medium · Apache-2.0 · `codex core/src/agents_md.rs:1-26`
+*сделано: c4310fe (merge 2883570), 66 тестов, полный сьют 2673 passed (два прогона); внутри — фикс порядка компакции (механический путь срабатывал раньше модельного и стирал историю до сводки)*
+
+- [x] **S132-16** · memory · риск medium · Apache-2.0 · `codex core/src/agents_md.rs:1-26`
       Иерархия AGENTS.md: корень проекта (маркер .git) → cwd, AGENTS.override.md, fallback-имена, с пометкой untrusted в промпте
-- [ ] **S133-07** · Контекст · риск low · MIT · `opencode v2.5.1: instructions.mdx`
+- [x] **S133-07** · Контекст · риск low · MIT · `opencode v2.5.1: instructions.mdx`
       Иерархия AGENTS.md: глобальный, проект, вложенные; подгрузка вложенных по мере чтения/листинга, дедупликация, порядок ближайший первым, fallback CLAUDE.md. Это новый загрузчик инструкций; project_memory.py (quote-verified facts.json) не трогать — это другой слой.
-- [ ] **S135-10** · rules · риск low · Apache-2.0 · `cline@271201e: docs/customization/cline-rules.mdx`
+- [x] **S135-10** · rules · риск low · Apache-2.0 · `cline@271201e: docs/customization/cline-rules.mdx`
       Условные правила по glob-путям (paths frontmatter) для AGENTS.md и skills; невалидный frontmatter — fail-closed
-- [ ] **S137-20** · контекст · риск low · MIT · `kilocode docs/customize/custom-rules.md; packages/opencode/src/kilocode/rules-migrator.ts`
+- [x] **S137-20** · контекст · риск low · MIT · `kilocode docs/customize/custom-rules.md; packages/opencode/src/kilocode/rules-migrator.ts`
       Загрузка проектных инструкций (AGENTS.md, .harness/rules/*.md) с приоритетом project > user и redaction
-- [ ] **S135-14** · context · риск low · Apache-2.0 · `cline@271201e: docs/core-workflows/working-with-files.mdx`
+- [x] **S135-14** · context · риск low · Apache-2.0 · `cline@271201e: docs/core-workflows/working-with-files.mdx`
       @path и @dir/ в задаче и чате: файл как untrusted_content, папка — список и содержимое через artifact offload
-- [ ] **S135-15** · context · риск medium · Apache-2.0 · `cline@271201e: sdk/packages/core/src/extensions/context/agentic-compaction.ts; docs/features/auto-compact.mdx`
+- [x] **S135-15** · context · риск medium · Apache-2.0 · `cline@271201e: sdk/packages/core/src/extensions/context/agentic-compaction.ts; docs/features/auto-compact.mdx`
       Модельная компакция с цепочкой предыдущих summary, извлечением file-ops и сохранением стабильного префикса; механическая — fallback
 
 ## Фаза H — plan/goal режимы и маршруты моделей
@@ -245,6 +247,8 @@
 - 2026-12-11: запущен агент Фазы E (headless/CLI: S132-09/10, S138-11, S137-27, S139-01, S133-08) параллельно с доработкой Фазы B.
 - 2026-12-11: Фаза B сдана и слита — `e20b066` (merge `1b0398b`): цикловые guard'ы и протокольные тексты; реализация — агентская, тесты (11) и интеграция — после трёх пустых отчётов агентов. Полный сьют ветки 2569 passed. Находка: `todo_write`/`todo_read` не были разрешены ни одной ролью — выданы корню как plan-state инструменты, манифест ролей не тронут.
 - 2026-12-11: Фаза E сдана и слита — `441a708` (merge `4f00fcd`; ветка перебазирована поверх B): `--output-format text|json|jsonl`, `--ephemeral`, `config dump` с редакцией, сгруппированный `--help`, preview/notes в ask_user, до 6 структурированных вопросов с background. 28 тестов, полный сьют 2607 passed; четыре guard зелёные на слитом дереве (объединённая проверка A+B+D+F: Python 2579 passed, vitest 433, tsc чисто).
-- 2026-12-11: запущена Волна 3 от `2f2fc1a` — агенты C (наблюдаемость/таймауты) и G (инструкции/контекст).
+- 2026-12-11: запущена Волна 3 от `2f2fc1a`
+- 2026-12-11: Фаза G сдана и слита — `c4310fe` (merge `2883570`): иерархия AGENTS.md (глобальный/проект/вложенные, override, fallback-имена, untrusted), glob-правила fail-closed, @path/@dir через artifact offload, модельная компакция с цепочкой summary и стабильным префиксом. 66 тестов, полный сьют 2673 passed; внутри — фикс порядка компакции (механический путь стирал историю раньше модельного).
+- 2026-12-11: запущен агент H (plan/goal: S133-01, S135-06/07, S137-01..04, S137-19, S139-18) от `2883570`. — агенты C (наблюдаемость/таймауты) и G (инструкции/контекст).
 - 2026-12-11: закрыт V131-P2 (CAN-02) — `72aefde`: оба реальных «патрол-статик» артефакта из прогона 32k доказуемо корректны (проба на стенде: тумблер работает, огр движется), чекер был слеп — (1) читал позицию с linearGradient «ogre-*» в defs вместо настоящего огра, (2) не нормализовал начальное состояние тумблера (сцены, стартующие с patrol ON, читались задом наперёд), (3) не давал времени на «возврат на пост» перед вердиктом о покое. Самопроверка 14/14 (негативы падают по прежним причинам — ослабления нет), оба реальных артефакта теперь проходят; три регрессионных фикстура запирают поведение.
 
