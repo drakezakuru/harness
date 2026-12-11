@@ -60,6 +60,9 @@ class ChildReport:
 class ChildStrategy(Protocol):
     """Как агент порождает детей: локальные потоки (`ChildManager`) или серверные задачи (`ServerChildren`)."""
 
+    # S136-02: серверная стратегия помечает себя флагом; ядро не импортирует её класс.
+    remote: bool
+
     def spawn(self, role: str, goal: str, *, limits: Limits | None = None, model: str | None = None,
               worktree: bool = False, background: bool = False, task_id: str | None = None) -> str: ...
 
@@ -85,6 +88,9 @@ def _format_report(r: ChildReport) -> str:
 
 class ChildManager:
     """`wait_children` выделяет писателям отдельные ходы, остальные дети могут идти одновременно."""
+
+    # S136-02: локальная стратегия — не серверная.
+    remote = False
 
     def __init__(self, runner: Runner, limits: Limits, *, depth: int, parent_rights: frozenset[str], owner: str = "root",
                  budget: Budget | None = None, cancel: CancelToken | None = None,

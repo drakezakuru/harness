@@ -11,6 +11,11 @@ into one testable subsystem:
 * ``LeaseManager`` — fenced leases, heartbeat renewal, expiry recovery;
 * ``WorktreeManager`` — SQLite-backed worktrees for cross-node resume;
 * ``DistributedOrchestrator`` — one deterministic tick tying it together.
+
+S136-10: это **optional-плоскость**, а не часть минимального профиля. Ядро
+(``harness.loop``) её не импортирует, минимальный профиль (``harness.minimal``) не
+достигает её даже транзитивно; тест ``test_phase_m_architecture`` это фиксирует.
+Развивать пакет только при реальном втором узле — не наращивать «на всякий случай».
 """
 
 from harness.distributed.admission import AdmissionConfig, AdmissionController, AdmissionDecision

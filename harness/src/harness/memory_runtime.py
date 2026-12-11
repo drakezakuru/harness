@@ -7,12 +7,14 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from harness.config import Config
 from harness.memory import DEFAULT_DB_NAME, Fact, MemoryDB, MemorySkill, redact
-from harness.self_review import ReviewResult, SelfReview
-from harness.skills import SkillBook, install_defaults
 from harness.soul import Persona
+
+if TYPE_CHECKING:
+    from harness.self_review import ReviewResult
 
 HIDDEN_OPEN = "<hidden_prompt>"
 HIDDEN_CLOSE = "</hidden_prompt>"
@@ -48,6 +50,11 @@ class MemoryRuntime:
     ) -> None:
         if context_chars < 200:
             raise ValueError("бюджет скрытого промпта слишком мал")
+        # S136-02: skills/self-review — продуктовая плоскость; импорт ленивый, чтобы
+        # ядро (loop -> memory_runtime) не тянуло её на уровне модуля.
+        from harness.self_review import SelfReview
+        from harness.skills import SkillBook, install_defaults
+
         path = Path(db_path)
         self.db = MemoryDB(path, clock=clock)
         scope = hashlib.sha256(user_id.encode()).hexdigest()

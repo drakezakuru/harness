@@ -102,6 +102,7 @@ def test_agent_loop_stopped_cancels_server_children(tmp_path) -> None:
         model=FakeModel(model_fn),
         out=lambda _line: None,
         children=t,
+        children_factory=ServerChildren,  # S136-02: ядро получает стратегию фабрикой
         approval_mode="ultra",
         stop_after_model=True,
         should_stop=lambda: stop_flag["stop"],

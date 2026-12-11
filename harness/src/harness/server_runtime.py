@@ -25,7 +25,7 @@ from dontdo.guards.harness_tools import HarnessToolDenied, WorkspaceTools
 from harness.config import Config, ModelConfig, SessionConfig, WorkspaceConfig
 from harness.limits import Limits, finite_limit
 from harness.loop import Deps, SteerTransport, resume_task, run_task
-from harness.server_children import ChildTransport
+from harness.server_children import ChildTransport, ServerChildren
 from harness.server_model import ServerChatReply, ServerModel
 from harness.server_tools import ServerToolPort
 from harness.session import SessionError
@@ -380,7 +380,8 @@ def run_server_task(
     try:
         with WorkspaceTools(workdir) as workspace:
             deps = Deps(model=model, bridge=None, notifier=None, out=lambda _line: None,
-                        should_stop=should_stop, children=children, steer=steer, observer=observer,
+                        should_stop=should_stop, children=children, children_factory=ServerChildren,
+                        steer=steer, observer=observer,
                         approval_mode=approval_mode, confirm=confirm,
                         port_factory=lambda child_strategy: ServerToolPort(workspace, child_strategy, allow_write=allow_write))
             if resume:
