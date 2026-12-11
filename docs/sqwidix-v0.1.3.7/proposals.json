@@ -1,0 +1,290 @@
+[
+  {
+    "id": "S137-01",
+    "area": "цель",
+    "change": "Goal-режим: /goal с objective, независимый verifier по транскрипту, no-progress 3, остановка только по времени/шагам (без токенов)",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/goals/goal-runtime.ts; docs/users/features/goals.md",
+    "status": "take"
+  },
+  {
+    "id": "S137-02",
+    "area": "цель",
+    "change": "Verifier требует свежее tool-доказательство (цитата вывода/exit code); нет доказательства — «not yet», цикл продолжается",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/goals/goal-verifier.ts",
+    "status": "take"
+  },
+  {
+    "id": "S137-03",
+    "area": "цель",
+    "change": "Пауза всегда с причиной: interrupted / verifier_failed / no_progress / limit — в отчёте, stop_reason и TUI",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/goals/goal-protocol.ts (pause reasons)",
+    "status": "take"
+  },
+  {
+    "id": "S137-04",
+    "area": "идеи",
+    "change": "Подключить ideas.py как read-only goal-draft: карточки цели с checks, owner-gate перед запуском (сейчас модуль мёртвый)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "qwen-code /goal-draft + наш harness/src/harness/ideas.py",
+    "status": "take"
+  },
+  {
+    "id": "S137-05",
+    "area": "сравнение моделей",
+    "change": "sqwidix compare (Arena-lite): N прогонов одной задачи разными моделями в изолированных workdir, сводка, ручной выбор победителя; без нового TUI",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/agents/arena/ArenaManager.ts; docs/users/features/arena.md",
+    "status": "take"
+  },
+  {
+    "id": "S137-06",
+    "area": "сравнение моделей",
+    "change": "Сводка diff по файлам (additions/deletions) и метрики на прогон (шаги, время, tool calls) в отчёте compare",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/agents/arena/diff-summary.ts",
+    "status": "take"
+  },
+  {
+    "id": "S137-07",
+    "area": "субагенты",
+    "change": "Общая доска board_post/board_read для детей без wake/назначения",
+    "risk": "low",
+    "license": "MIT",
+    "source": "kilocode docs/automate/agent-manager.md (Kilo Swarm)",
+    "status": "skip"
+  },
+  {
+    "id": "S137-08",
+    "area": "субагенты",
+    "change": "task_id-возобновление упавшего/прерванного ребёнка",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "kilocode docs/customize/custom-subagents.md",
+    "status": "skip"
+  },
+  {
+    "id": "S137-09",
+    "area": "субагенты",
+    "change": "Plan-before-act: ребёнок сдаёт план, лидер одобряет (team_plan_approval)",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/tools/team-plan-approval.ts",
+    "status": "skip"
+  },
+  {
+    "id": "S137-10",
+    "area": "субагенты",
+    "change": "Файловая почта между детьми (mutex + proper-lockfile + atomic write)",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/agents/team/mailbox.ts",
+    "status": "skip"
+  },
+  {
+    "id": "S137-11",
+    "area": "маркетплейс",
+    "change": "Несколько источников реестра: skills sources add/list/remove (совместимо с Claude-форматом)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/cli/src/commands/extensions/sources.ts",
+    "status": "take"
+  },
+  {
+    "id": "S137-12",
+    "area": "маркетплейс",
+    "change": "Строгая проверка tar-архива скилла для мультифайловых скиллов: один корень, без symlink/hardlink/traversal, name = id, YAML без eval",
+    "risk": "low",
+    "license": "MIT",
+    "source": "kilocode packages/opencode/src/kilocode/marketplace/skill-archive.ts",
+    "status": "take"
+  },
+  {
+    "id": "S137-13",
+    "area": "маркетплейс",
+    "change": "Флаг --scope project|global и печать назначения до записи",
+    "risk": "low",
+    "license": "MIT",
+    "source": "kilocode packages/kilo-docs/pages/customize/marketplace.md",
+    "status": "take"
+  },
+  {
+    "id": "S137-14",
+    "area": "маркетплейс",
+    "change": "Companion skills у MCP-сервера с receipts владения и удалением вместе с MCP",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "kilocode packages/opencode/src/kilocode/marketplace/companions.ts",
+    "status": "skip"
+  },
+  {
+    "id": "S137-15",
+    "area": "маркетплейс",
+    "change": "Обязательный sha256 + https-only + pin IP + запрет cross-origin — сохранить как преимущество",
+    "risk": "low",
+    "license": "—",
+    "source": "наш harness/src/harness/skills_marketplace.py",
+    "status": "ours-better"
+  },
+  {
+    "id": "S137-16",
+    "area": "права",
+    "change": "Path-glob правила allow/ask/deny с last-match-wins для read/write внутри workspace",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "kilocode docs/customize/agent-permissions.md",
+    "status": "take"
+  },
+  {
+    "id": "S137-17",
+    "area": "права",
+    "change": ".env и *.env.* спрашивать всегда, .env.example разрешать",
+    "risk": "low",
+    "license": "MIT",
+    "source": "kilocode docs/getting-started/settings/auto-approving-actions.md",
+    "status": "ours-better"
+  },
+  {
+    "id": "S137-18",
+    "area": "права",
+    "change": "doom_loop: при повторяющемся падении спрашивать владельца, а не останавливаться",
+    "risk": "low",
+    "license": "MIT",
+    "source": "kilocode packages/opencode/src/session/processor.ts:528",
+    "status": "skip"
+  },
+  {
+    "id": "S137-19",
+    "area": "режимы",
+    "change": "Plan-файл как единственная разрешённая запись в plan/read-only режиме",
+    "risk": "low",
+    "license": "MIT",
+    "source": "kilocode packages/opencode/src/kilocode/plan-file.ts",
+    "status": "take"
+  },
+  {
+    "id": "S137-20",
+    "area": "контекст",
+    "change": "Загрузка проектных инструкций (AGENTS.md, .harness/rules/*.md) с приоритетом project > user и redaction",
+    "risk": "low",
+    "license": "MIT",
+    "source": "kilocode docs/customize/custom-rules.md; packages/opencode/src/kilocode/rules-migrator.ts",
+    "status": "take"
+  },
+  {
+    "id": "S137-21",
+    "area": "промпт",
+    "change": "Модель-специфичные примеры вызова инструмента + фильтр по объявленным действиям",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/core/prompts.ts:1337-1400",
+    "status": "skip"
+  },
+  {
+    "id": "S137-22",
+    "area": "промпт",
+    "change": "Per-turn cap на число tool calls (model.maxToolCallsPerTurn)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/services/turn-tool-call-cap.ts",
+    "status": "skip"
+  },
+  {
+    "id": "S137-23",
+    "area": "лимиты",
+    "change": "Token-budget 30M по умолчанию у автономной цели",
+    "risk": "high",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/goals/goal-protocol.ts:44",
+    "status": "skip"
+  },
+  {
+    "id": "S137-24",
+    "area": "лимиты",
+    "change": "Verifier-окно 256000 байт / 8000 на запись",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "qwen-code docs/users/features/goals.md",
+    "status": "skip"
+  },
+  {
+    "id": "S137-25",
+    "area": "сессии/файлы",
+    "change": "Checkpoints-снапшоты с revert по сообщению",
+    "risk": "medium",
+    "license": "MIT",
+    "source": "kilocode packages/kilo-docs/pages/code-with-ai/features/checkpoints.md",
+    "status": "ours-better"
+  },
+  {
+    "id": "S137-26",
+    "area": "сессии",
+    "change": "Agent Manager: панель параллельных worktree-сессий",
+    "risk": "high",
+    "license": "MIT",
+    "source": "kilocode docs/automate/agent-manager.md",
+    "status": "skip"
+  },
+  {
+    "id": "S137-27",
+    "area": "CLI",
+    "change": "Скрыть/сгруппировать внутренние команды в --help (cycle, sidecar, parity, desktop-*, execution-policy, diagnostics)",
+    "risk": "low",
+    "license": "—",
+    "source": "наш docs/sqwidix-v0.1.3.7/shots/ours-help.txt",
+    "status": "take"
+  },
+  {
+    "id": "S137-28",
+    "area": "CLI",
+    "change": "/loop как cron-планировщик промптов в живой сессии",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "qwen-code docs/users/features/scheduled-tasks.md",
+    "status": "skip"
+  },
+  {
+    "id": "S137-29",
+    "area": "интеграции",
+    "change": "Chat-каналы (Telegram/Feishu/DingTalk/WeChat и др.) как поверхности",
+    "risk": "high",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/channels/",
+    "status": "skip"
+  },
+  {
+    "id": "S137-30",
+    "area": "телеметрия",
+    "change": "Opt-out телеметрии с приоритетами по клиентам",
+    "risk": "low",
+    "license": "MIT",
+    "source": "kilocode docs/getting-started/settings/product-telemetry.md",
+    "status": "ours-better"
+  },
+  {
+    "id": "S137-31",
+    "area": "безопасность",
+    "change": "Workspace trust gate для автономных режимов (goal/spawn/auto)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "qwen-code docs/users/features/approval-mode.md:127; packages/cli/src/ui/commands/goalCommand.ts",
+    "status": "take"
+  },
+  {
+    "id": "S137-32",
+    "area": "расширяемость",
+    "change": "Каталог плагинов (hooks/tools/providers) как в extension-системе",
+    "risk": "high",
+    "license": "Apache-2.0",
+    "source": "qwen-code packages/core/src/extension/",
+    "status": "skip"
+  }
+]

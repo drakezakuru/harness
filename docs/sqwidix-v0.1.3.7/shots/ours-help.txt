@@ -1,0 +1,33 @@
+usage: sqwidix [-h] [--version]
+               {review,cycle,diagnostics,desktop-workspace,run,chat,surfaces,sync,sessions,handoff,sidecar,server,self-install,parity,desktop-resources,execution-policy,plan,doctor,init,status,cancel,skills,code-search} ...
+
+Агентское ядро: интерактивный терминал — sqwidix chat, headless CLI — sqwidix
+run.
+
+positional arguments:
+  {review,cycle,diagnostics,desktop-workspace,run,chat,surfaces,sync,sessions,handoff,sidecar,server,self-install,parity,desktop-resources,execution-policy,plan,doctor,init,status,cancel,skills,code-search}
+    review              Review: код разработчика и два независимых отзыва
+                        клиентов
+    cycle               Артефакты и управление локальными циклами
+    diagnostics         Сохранить очищенные локальные диагностические данные
+    run                 Запустить или возобновить задачу (headless; `-` или
+                        пусто — промпт из stdin)
+    chat                Интерактивный терминальный режим (REPL)
+    sync                Синхронизация рабочей папки (preview, upload,
+                        download, diff, apply, rollback)
+    sessions            Управление и просмотр сессий
+    handoff             Терминальный статус и квитанция передачи сессии (даже
+                        после смерти агента)
+    server              Управление подключённым сервером и пресетами проверок
+    doctor              Диагностика конфига, ключей 0600, модели, JEV, SSH и
+                        (с [owner]) сервера
+    init                Инициализировать harness-проект в рабочей папке
+    status              Показать сессии проекта: активные или все
+    cancel              Отметить локальную сессию отменённой
+    skills              Облачный маркетплейс скиллов: поиск, установка и
+                        список
+    code-search         AST + BM25 поиск символов и функций в проекте
+
+options:
+  -h, --help            show this help message and exit
+  --version             show program's version number and exit
