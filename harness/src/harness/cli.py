@@ -328,11 +328,153 @@ def _cli_intake(env: _Env, goal: str, mode: str, session_id: str) -> str:
 
 
 def _cmd_run(env: _Env) -> int:
+    """`run` entry: keeps the legacy text/JSONL contract and adds `--output-format json` (S132-09)."""
+    args = env.args
+    output_format = getattr(args, "output_format", "text")
+    if getattr(args, "json", False) and output_format == "json":
+        env.err("ошибка: --json (JSONL) несовместим с --output-format json")
+        return EXIT_USAGE
+    if output_format == "json":
+        return _cmd_run_single_json(env)
+    if output_format == "jsonl":
+        args.json = True
+    if getattr(args, "json", False):
+        args.output_format = "jsonl"
+    return _cmd_run_impl(env)
+
+
+def _cmd_run_single_json(env: _Env) -> int:
+    """Run once, collect the internal JSONL stream, print one final object to stdout.
+
+    Diagnostics stay on stderr. The exit code is the real run code, so scripts
+    can use both the object and the process status.
+    """
+    import io
+    import time
+
+    args = env.args
+    real_stdout = env.stdout
+    real_stderr = env.stderr
+    buffer = io.StringIO()
+    stderr_lines: list[str] = []
+
+    class _TeeStderr:
+        def write(self, text: str) -> int:
+            stderr_lines.append(text)
+            return real_stderr.write(text)
+
+        def flush(self) -> None:
+            real_stderr.flush()
+
+    # The inner run keeps its codex-compatible JSONL machinery, but its events
+    # land in the buffer instead of the caller's stdout.
+    args.json = True
+    args.output_format = "jsonl"
+    env.stdout = buffer
+    env.stderr = _TeeStderr()
+    started = time.monotonic()
+    try:
+        code = _cmd_run_impl(env)
+    finally:
+        env.stdout = real_stdout
+        env.stderr = real_stderr
+        args.json = False
+        args.output_format = "json"
+    elapsed = round(max(0.0, time.monotonic() - started), 3)
+    stderr_tail = next((line.strip() for line in reversed(stderr_lines) if line.strip()), "")
+
+    def _human(message: str) -> str:
+        # Machine codes carry no spaces; prefer the last diagnostic line.
+        return stderr_tail if (not message or " " not in message) and stderr_tail else message
+
+    frames: list[dict[str, Any]] = []
+    for line in buffer.getvalue().splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            frames.append(item)
+
+    session_id = ""
+    response = ""
+    warnings: list[str] = []
+    stats: dict[str, Any] = {"steps": 0, "usd": 0.0, "tokens_in": 0, "tokens_out": 0, "duration_s": elapsed}
+    error: dict[str, Any] | None = None
+    for frame in frames:
+        kind = frame.get("type")
+        if kind == "thread.started":
+            session_id = str(frame.get("thread_id") or session_id)
+        elif kind == "item.completed":
+            item = frame.get("item") or {}
+            if item.get("type") == "agent_message" and item.get("text") is not None:
+                response = str(item.get("text") or "")
+            warnings.extend(str(value) for value in item.get("assumptions") or [] if str(value))
+        elif kind == "turn.completed":
+            usage = frame.get("usage") or {}
+            session_id = str(frame.get("session") or session_id)
+            stats.update(
+                steps=int(usage.get("steps") or 0),
+                usd=float(usage.get("usd") or 0.0),
+                tokens_in=int(usage.get("input_tokens") or 0),
+                tokens_out=int(usage.get("output_tokens") or 0),
+            )
+        elif kind == "turn.failed":
+            usage = frame.get("usage") or {}
+            if usage:
+                stats.update(
+                    steps=int(usage.get("steps") or 0),
+                    usd=float(usage.get("usd") or 0.0),
+                    tokens_in=int(usage.get("input_tokens") or 0),
+                    tokens_out=int(usage.get("output_tokens") or 0),
+                )
+            message = str((frame.get("error") or {}).get("message") or "")
+            error = {"type": str(frame.get("stop_reason") or "turn_failed"), "message": _human(message),
+                     "code": int(frame.get("exit_code") if frame.get("exit_code") is not None else code)}
+        elif kind == "error":
+            error = {"type": str(frame.get("code") or frame.get("message") or "error"),
+                     "message": _human(str(frame.get("message") or "")),
+                     "code": int(frame.get("exit_code") if frame.get("exit_code") is not None else code)}
+    if error is None and code != 0:
+        error = {"type": _error_type_for_exit(code), "message": stderr_tail, "code": code}
+
+    payload = {
+        "session_id": session_id,
+        "response": response,
+        "stats": stats,
+        "error": error,
+        "warnings": warnings,
+    }
+    _emit(payload, real_stdout)
+    return code
+
+
+def _error_type_for_exit(code: int) -> str:
+    return {EXIT_USAGE: "usage", EXIT_PARTIAL: "partial", EXIT_CONFLICT: "conflict",
+            EXIT_UNAVAILABLE: "unavailable", EXIT_UNKNOWN: "unknown", EXIT_INTERRUPTED: "interrupted"}.get(
+                code, "error")
+
+
+def _cmd_run_impl(env: _Env) -> int:
     args, cfg = env.args, env.cfg
     json_mode = args.json
     sink = Sink(json_mode, env.stdout, env.stderr)
     non_interactive = getattr(args, "non_interactive", False)
     intake_mode = getattr(args, "intake", "off")
+    ephemeral = bool(getattr(args, "ephemeral", False))
+    if ephemeral:
+        if args.resume:
+            return _project_error(env, "ephemeral_resume", "ошибка: --ephemeral несовместим с --resume "
+                                  "(эфемерная сессия не сохраняется)")
+        if cfg.server is not None and not args.offline:
+            return _project_error(env, "ephemeral_server", "ошибка: --ephemeral работает только локально "
+                                  "(--offline); серверная задача живёт на сервере")
+        if intake_mode in ("careful", "ultra"):
+            return _project_error(env, "ephemeral_intake", "ошибка: --ephemeral несовместим с интерактивным --intake")
+        if getattr(args, "detach", False):
+            return _project_error(env, "ephemeral_detach", "ошибка: --ephemeral несовместим с --detach")
     if non_interactive:
         if cfg.server is not None and not args.offline:
             return _project_error(env, "local_mode_required", "--non-interactive требует локального профиля или --offline")
@@ -448,7 +590,7 @@ def _cmd_run(env: _Env) -> int:
                 base_obs(seq, kind, text)
 
         deps = dataclasses.replace(deps, observer=observe)
-    sid = args.resume or new_session_id()
+    sid = args.resume or (f"eph-{new_session_id()}" if ephemeral else new_session_id())
     session_dir = Path(cfg.session.dir) / sid
     if args.resume:
         if not SESSION_ID.fullmatch(sid):
@@ -530,22 +672,28 @@ def _cmd_run(env: _Env) -> int:
             "questions_asked": 0 if non_interactive else len(questions),
             "defaults_used": defaults_used,
         }
-        session_dir.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(
-            session_dir / "task_contract.json",
-            json.dumps(contract, ensure_ascii=False, indent=2) + "\n",
-            mode=0o600,
-            create_parents=True,
-        )
+        if not ephemeral:
+            session_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(
+                session_dir / "task_contract.json",
+                json.dumps(contract, ensure_ascii=False, indent=2) + "\n",
+                mode=0o600,
+                create_parents=True,
+            )
         prompt = (
             f"{prompt}\n\n[Проект: {contract['project']}]\n"
             f"[Критерии приёмки: {contract['acceptance']}]\n"
             f"[Ограничения: {contract['constraints']}]\n"
             "[Порядок: план -> делегирование при необходимости -> проверка]"
         )
+    if ephemeral:
+        from .session import MemorySession
+        deps = dataclasses.replace(deps, session_factory=MemorySession, ephemeral=True)
     deps = dataclasses.replace(deps, stop_after_model=True, should_stop=cancel_fn)
 
     def resume_command() -> str:
+        if ephemeral:
+            return ""
         try:
             session = (deps.session_factory or Session)(Path(cfg.session.dir), sid)
             if session.read_checkpoint().get("finished") or read_cancel_marker(session_dir) is not None:
@@ -610,10 +758,10 @@ def _cmd_run(env: _Env) -> int:
     }
     if args.output_last_message:
         write_last_message(args.output_last_message, report.summary, sink)
-    terminal_links: dict[str, str] = {"session_dir": str(session_dir)}
+    terminal_links: dict[str, str] = {} if ephemeral else {"session_dir": str(session_dir)}
     if args.output_last_message:
         terminal_links["output"] = str(args.output_last_message)
-    if (session_dir / "task_contract.json").exists():
+    if not ephemeral and (session_dir / "task_contract.json").exists():
         terminal_links["contract"] = str(session_dir / "task_contract.json")
     report_md = session_dir / "report.md"
     report_path_str = (
@@ -1574,12 +1722,35 @@ def _cmd_owner_settings(env: _Env) -> int:
         return env.fail(exc, json_mode=args.json)
 
 
+def _cmd_config(env: _Env) -> int:
+    """`config dump`: effective profile, secrets redacted, no network (S138-11)."""
+    from . import config_dump
+
+    args = env.args
+    if getattr(args, "config_cmd", None) != "dump":
+        env.err("ошибка: неизвестная подкоманда config")
+        return EXIT_USAGE
+    if args.json and args.format == "toml":
+        env.err("ошибка: --json несовместим с --format toml")
+        return EXIT_USAGE
+    fmt = args.format or ("json" if args.json else "toml")
+    cfg = Config() if getattr(args, "default_config", False) else env.cfg
+    text = config_dump.dump_json(cfg) if fmt == "json" else config_dump.dump_toml(cfg)
+    env.stdout.write(text)
+    env.stdout.flush()
+    return EXIT_OK
+
+
 def _cmd_handoff(env: _Env) -> int:
     """Печатает долговечный терминальный статус сессии: точка чтения для следующего агента/роя."""
     args = env.args
     sid = args.session_id
     if not SESSION_ID.fullmatch(sid):
         env.err(f"недопустимое имя сессии: {sid!r}")
+        return EXIT_USAGE
+    if sid.startswith("eph-"):
+        # S132-10: an ephemeral run never wrote a session or a receipt.
+        env.err(f"сессия {sid} эфемерная: терминального статуса на диске нет")
         return EXIT_USAGE
     session_dir = Path(env.cfg.session.dir) / sid
     try:
@@ -2006,6 +2177,22 @@ def main(
         warnings.warn("The 'harness' command is deprecated; use 'sqwidix' instead", DeprecationWarning)
     parser = _build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if "--dump-default-config" in argv:
+        from . import config_dump
+        rest = [item for item in argv if item != "--dump-default-config"]
+        fmt = "toml"
+        if "--json" in rest:
+            fmt = "json"
+        if "--format" in rest:
+            index = rest.index("--format")
+            fmt = rest[index + 1] if index + 1 < len(rest) else ""
+        stdout = sys.stdout if stdout is None else stdout
+        if fmt not in ("toml", "json"):
+            print("ошибка: --dump-default-config принимает --format toml|json", file=sys.stderr)
+            return EXIT_USAGE
+        stdout.write(config_dump.dump_json(Config()) if fmt == "json" else config_dump.dump_toml(Config()))
+        stdout.flush()
+        return EXIT_OK
     if argv and argv[0] == "desktop-workspace":
         from .desktop_workspace import main as desktop_workspace_main
 
@@ -2122,8 +2309,10 @@ def main(
                 print(f"ошибка маркетплейса: {exc}", file=stderr)
             return EXIT_USAGE
 
+    default_config_only = (args.cmd == "config" and getattr(args, "config_cmd", None) == "dump"
+                           and bool(getattr(args, "default_config", False)))
     try:
-        cfg = _resolve_cli_config(args)
+        cfg = Config() if default_config_only else _resolve_cli_config(args)
     except (ConfigError, OSError) as exc:
         if args.cmd == "init":
             cfg = Config()
@@ -2131,6 +2320,11 @@ def main(
             print(f"ошибка конфигурации: {exc}", file=stderr)
             if args.cmd in {"run", *_PROJECT_HANDLERS} and args.json:
                 _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, stdout)
+            if args.cmd == "run" and getattr(args, "output_format", None) == "json":
+                _emit({"session_id": "", "response": "",
+                       "stats": {"steps": 0, "usd": 0.0, "tokens_in": 0, "tokens_out": 0, "duration_s": 0.0},
+                       "error": {"type": "invalid_config", "message": str(exc), "code": EXIT_USAGE},
+                       "warnings": []}, stdout)
             return EXIT_USAGE
 
     if owner_factory is None:
@@ -2141,7 +2335,7 @@ def main(
                environ, owner_factory, parser)
     handlers = {"run": _cmd_run, "chat": _cmd_chat, "sync": _cmd_sync, "sessions": _cmd_sessions,
                 "server": _cmd_server, "parity": _cmd_parity, "plan": _cmd_plan, "doctor": _cmd_doctor,
-                "handoff": _cmd_handoff,
+                "handoff": _cmd_handoff, "config": _cmd_config,
                 "desktop-resources": _cmd_owner_settings, "execution-policy": _cmd_owner_settings}
     handlers["self-install"] = _cmd_self_install
 

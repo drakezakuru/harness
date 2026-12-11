@@ -52,7 +52,9 @@ ACTIONS: dict[str, ActionSpec] = {
         ActionSpec("stage_finish", ("stage_id",), ("status", "summary"), handler="loop"),
         ActionSpec("todo_write", ("items",), handler="loop"),
         ActionSpec("todo_read", (), handler="loop"),
-        ActionSpec("ask_user", ("text",), ("options", "default", "why", "stage_id", "branch"), handler="loop"),
+        ActionSpec("ask_user", (), ("text", "options", "default", "why", "stage_id", "branch",
+                                    "questions", "header", "multiple", "custom", "background", "notes"),
+                   handler="loop"),
         ActionSpec("mcp_call", ("server", "tool"), ("arguments",), handler="loop"),
         ActionSpec("finish", ("summary",), ("report", "limitations", "partial", "assumptions"), handler="loop"),
     )
@@ -127,4 +129,34 @@ def validate(action_type: str, params: dict[str, Any]) -> Action:
                 raise ProtocolError(f"todo_write: priority пункта должен быть одним из {', '.join(TODO_PRIORITIES)}")
             cleaned.append({"content": content.strip(), "status": status, "priority": priority})
         params = {**params, "items": cleaned}
+    if action_type == "ask_user":
+        _validate_ask_user(params)
     return Action(action_type, dict(params))
+
+
+def _validate_ask_user(params: dict[str, Any]) -> None:
+    """S133-08/S139-01: one question or up to six structured questions."""
+    from harness.questions import QuestionError, normalize_options, normalize_questions
+
+    has_text = "text" in params
+    has_batch = "questions" in params
+    if has_text == has_batch:
+        raise ProtocolError("ask_user: нужен ровно один из параметров text или questions")
+    try:
+        if has_batch:
+            normalize_questions(params["questions"])
+            if any(key in params for key in ("options", "default")):
+                raise ProtocolError("ask_user: questions несовместим с options/default")
+            return
+        if not isinstance(params.get("text"), str) or not params["text"].strip():
+            raise ProtocolError("ask_user: text должен быть непустой строкой")
+        if params.get("options") is not None:
+            normalize_options(params["options"])
+        for key in ("multiple", "custom", "background"):
+            if key in params and type(params[key]) is not bool:
+                raise ProtocolError(f"ask_user: {key} должен быть true или false")
+        for key in ("header", "why", "notes"):
+            if key in params and not isinstance(params[key], str):
+                raise ProtocolError(f"ask_user: {key} должен быть строкой")
+    except QuestionError as exc:
+        raise ProtocolError(f"ask_user: {exc}") from None

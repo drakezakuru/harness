@@ -99,7 +99,8 @@ EVENT_SPECIFIC_FIELDS: dict[str, frozenset[str]] = {
     "waiting_children": frozenset(),
     "permission.request": frozenset({"permission_id", "action", "reason", "risk", "files", "expires_at"}),
     "permission.resolved": frozenset({"permission_id", "decision", "by"}),
-    "question": frozenset({"question_id", "text", "options", "default", "why", "step", "stage_id", "branch", "source"}),
+    "question": frozenset({"question_id", "text", "options", "default", "why", "step", "stage_id", "branch",
+                           "source", "header", "multiple", "custom", "background", "notes", "questions"}),
     "question.answered": frozenset({"question_id", "answer", "by"}),
     "steer.accepted": frozenset({"request_id", "kind"}),
     "steer.applied": frozenset({"request_id", "step"}),
@@ -331,6 +332,15 @@ def validate_command(raw: Any, *, state: str | None = None, permission: str | No
 
 
 def _validate_question_payload(raw: dict[str, Any]) -> None:
+    if raw.get("questions") not in (None, []):
+        from harness.questions import QuestionError, normalize_questions
+        try:
+            normalize_questions(raw["questions"])
+        except QuestionError as exc:
+            raise ProtocolValidationError("invalid_request", f"question.questions: {exc}") from None
+        if raw.get("options") or raw.get("default") is not None:
+            raise ProtocolValidationError("invalid_request", "question.questions conflicts with options/default")
+        return
     opts = raw.get("options")
     default = raw.get("default")
     if opts is not None:
@@ -340,14 +350,27 @@ def _validate_question_payload(raw: dict[str, Any]) -> None:
         for o in opts:
             if not isinstance(o, dict) or not isinstance(o.get("id"), str) or not isinstance(o.get("label"), str):
                 raise ProtocolValidationError("invalid_request", "option must be {id,label}")
+            extra = set(o) - {"id", "label", "preview", "notes"}
+            if extra:
+                raise ProtocolValidationError("invalid_request", f"unknown option fields: {sorted(extra)}")
             if (not 1 <= len(o["label"]) <= 200 or not 1 <= len(o["id"]) <= 200
                     or not o["id"].strip() or o["id"] in seen_ids):
                 raise ProtocolValidationError("invalid_request", "duplicate option id or invalid label length")
+            for text_key, limit in (("preview", 4000), ("notes", 1000)):
+                if text_key in o and (not isinstance(o[text_key], str) or len(o[text_key]) > limit):
+                    raise ProtocolValidationError("invalid_request", f"option.{text_key} must be a string <= {limit}")
             seen_ids.add(o["id"])
         if default is not None and (not isinstance(default, str) or default not in seen_ids):
             raise ProtocolValidationError("invalid_request", "question.default must match one of option ids")
     elif default is not None:
         raise ProtocolValidationError("invalid_request", "default provided without options")
+    for key in ("multiple", "custom", "background"):
+        if key in raw and type(raw[key]) is not bool:
+            raise ProtocolValidationError("invalid_request", f"question.{key} must be bool")
+    for key in ("header", "notes"):
+        if key in raw and raw[key] is not None and (
+                not isinstance(raw[key], str) or len(raw[key]) > (24 if key == "header" else 1000)):
+            raise ProtocolValidationError("invalid_request", f"question.{key} has invalid length")
 
 
 def _valid_finding(row: Any) -> bool:

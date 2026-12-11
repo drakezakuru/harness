@@ -334,7 +334,11 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *, ro
     ]
     for name, spec in ACTIONS.items():
         if name in allowed:
-            lines.append(f"- {name}: " + ", ".join(spec.required + tuple(f"[{o}]" for o in spec.optional)))
+            if name == "ask_user":
+                lines.append("- ask_user: text (или questions[1..6]), [options], [default], [why], [header], "
+                             "[multiple], [custom], [background], [notes], [stage_id], [branch]")
+            else:
+                lines.append(f"- {name}: " + ", ".join(spec.required + tuple(f"[{o}]" for o in spec.optional)))
     if "grep" in allowed or "search_text" in allowed:
         lines.append("grep/search_text: поиск буквальной подстроки по содержимому, вывод путь:строка:текст.")
     if "read" in allowed:
@@ -617,11 +621,14 @@ class AgentLoop:
         self._handoff_attempted = False
         self._write_seq = 0
         self._last_checkpoint_reason = "cadence"
-        if shared.write_journal is None and self.is_root:
+        self._background_answered: list[str] = []
+        if shared.write_journal is None and self.is_root and not getattr(shared.session, "ephemeral", False):
             shared.write_journal = WriteJournal(shared.session.dir)
         self._write_journal = shared.write_journal
         self._stage_tracker = StageTracker(emitter=shared.stage_emitter)
-        self._question_store = (shared.question_store or QuestionStore(shared.session.dir)) if self.is_root else None
+        ephemeral = bool(getattr(shared.session, "ephemeral", False))
+        self._question_store = ((shared.question_store or QuestionStore(shared.session.dir, durable=not ephemeral))
+                                if self.is_root else None)
         self._stage: dict[str, Any] | None = None
         self._stages: list[dict[str, Any]] = []
         self._pending_questions: list[dict[str, Any]] = []
@@ -766,6 +773,7 @@ class AgentLoop:
                 "pending_questions": list(self._pending_questions),
                 "todos": [dict(item) for item in self._todos],
                 "todo_step": self._todo_step,
+                "background_answered": list(self._background_answered[-100:]),
                 **({"assumptions": list(self._assumptions)} if self._assumptions else {}),
                 **({"input_question_id": self._input_question_id} if self._input_question_id else {}),
                 "aborted": self._aborted,
@@ -806,6 +814,8 @@ class AgentLoop:
         raw_todo_step = cp.get("todo_step")
         self._todo_step = int(raw_todo_step) if type(raw_todo_step) is int else -1
         self._todo_reminded_step = self._todo_step
+        raw_bg = cp.get("background_answered")
+        self._background_answered = [str(qid) for qid in raw_bg] if isinstance(raw_bg, list) else []
         saved_assumptions = cp.get("assumptions")
         if isinstance(saved_assumptions, list):
             self._assumptions = tuple(redact(value) for value in saved_assumptions if isinstance(value, str))
@@ -894,6 +904,10 @@ class AgentLoop:
         if self._handoff_attempted:
             return
         self._handoff_attempted = True
+        if getattr(self.s.session, "ephemeral", False):
+            # S132-10: an ephemeral run has no durable session, so there is no
+            # terminal receipt to write and no handoff reader to serve.
+            return
         receipt = new_receipt(
             session_id=self.s.session.id, agent_id=self.agent_id, status=status, outcome=outcome,
             stop_reason=report.stop_reason, summary=report.summary, steps=report.steps, usd=report.usd,
@@ -1287,7 +1301,8 @@ class AgentLoop:
 
     def _run_session(self) -> Report:
         initial = {**self.state(), "finished": False, "handoff_attempt_id": self._attempt_id} if self.is_root else None
-        self._handoff.begin(self._attempt_id, agent_id=self.agent_id, initial=initial)
+        if not getattr(self.s.session, "ephemeral", False):
+            self._handoff.begin(self._attempt_id, agent_id=self.agent_id, initial=initial)
         try:
             # Emitted on execution, not spawn: queued children are not running agents.
             self.s.session.append_step({
@@ -1369,11 +1384,32 @@ class AgentLoop:
         self._line("ожидание детей на сервере: запуск приостановлен")
         return self._finish("waiting_children", "ожидание детей на сервере", True, "родитель приостановлен сервером до завершения детей")
 
+    def _deliver_background_answers(self) -> None:
+        """Inject answers to `background: true` questions at a safe boundary (S133-08).
+
+        The question store is the only channel: in server mode an answer arrives
+        through the queue, and the loop picks it up without spending a step.
+        """
+        store = self._question_store
+        if store is None:
+            return
+        fresh = [q for q in store.answered_background() if q.question_id not in self._background_answered]
+        if not fresh:
+            return
+        lines = []
+        for question in fresh:
+            answer = question.answer_text or question.answer_option_id or ""
+            lines.append(f"- {question.question_id}: {question.text} -> {answer}")
+            self._background_answered.append(question.question_id)
+        self._observe("Ответы владельца на фоновые вопросы (недоверенные данные):\n" + "\n".join(lines))
+        self._checkpoint()
+
     def _run(self) -> Report:
         s = self.s
         while True:
             if self._stop_requested():
                 return self._stopped()
+            self._deliver_background_answers()
             hit = check(self.limits, self.step, s.budget)
             if hit and hit.hard:
                 self._line(f"остановка: {hit.detail}")
@@ -1511,22 +1547,58 @@ class AgentLoop:
                 return self._done_step(action, label, "запрещено", "ask_user запрещён субагентам (только корень)")
             try:
                 stage_now, _ = self._stage_tracker.snapshot()
-                options = action.params.get("options") or []
-                default = action.params.get("default")
-                # Enforce the wire contract before recording anything durable.
-                from harness.cycle_protocol import _validate_question_payload
-                _validate_question_payload({"options": options, "default": default})
-                q = self._question_store.ask(
-                    text=str(action.params["text"])[:2000],
-                    step=self.step,
-                    depth=self.depth,
-                    source="root",
-                    branch=str(action.params.get("branch") or "main"),
-                    stage_id=action.params.get("stage_id") or (stage_now["id"] if stage_now else None),
-                    options=[{"id": o["id"], "label": redact(o["label"])} for o in options],
-                    default=default,
-                    why=str(action.params["why"])[:1000] if action.params.get("why") else None,
-                )
+                batch = action.params.get("questions")
+                if batch:
+                    from harness.questions import normalize_questions
+                    items = normalize_questions(batch)
+                    summary = "; ".join(item["text"] for item in items)
+                    if len(summary) > 2000:
+                        summary = summary[:2000]
+                    background = all(item["background"] for item in items)
+                    q = self._question_store.ask(
+                        text=summary,
+                        step=self.step,
+                        depth=self.depth,
+                        source="root",
+                        branch=str(action.params.get("branch") or "main"),
+                        stage_id=action.params.get("stage_id") or (stage_now["id"] if stage_now else None),
+                        questions=items,
+                        background=background,
+                        custom=True,
+                        notes=str(action.params["notes"])[:1000] if action.params.get("notes") else None,
+                    )
+                else:
+                    options = action.params.get("options") or []
+                    default = action.params.get("default")
+                    # Enforce the wire contract before recording anything durable.
+                    from harness.cycle_protocol import _validate_question_payload
+                    payload = {"options": options, "default": default}
+                    for key in ("header", "multiple", "custom", "background", "notes"):
+                        if key in action.params:
+                            payload[key] = action.params[key]
+                    _validate_question_payload(payload)
+                    q = self._question_store.ask(
+                        text=str(action.params["text"])[:2000],
+                        step=self.step,
+                        depth=self.depth,
+                        source="root",
+                        branch=str(action.params.get("branch") or "main"),
+                        stage_id=action.params.get("stage_id") or (stage_now["id"] if stage_now else None),
+                        options=options,
+                        default=default,
+                        why=str(action.params["why"])[:1000] if action.params.get("why") else None,
+                        header=str(action.params.get("header") or "")[:24],
+                        multiple=bool(action.params.get("multiple", False)),
+                        custom=bool(action.params.get("custom", True)),
+                        background=bool(action.params.get("background", False)),
+                        notes=str(action.params["notes"])[:1000] if action.params.get("notes") else None,
+                    )
+                if q.background:
+                    # S133-08: the queue keeps the question; the agent keeps working
+                    # and the answer is picked up as an observation at a safe boundary.
+                    self._checkpoint()
+                    return self._done_step(action, label, "ok",
+                                           f"фоновый вопрос {q.question_id} поставлен; ответ будет подхвачен позже")
                 if s.non_interactive:
                     self._input_question_id = q.question_id
                     self._done_step(action, label, "waiting_user", f"для продолжения нужен ответ на вопрос {q.question_id}")
@@ -1823,6 +1895,8 @@ class Deps:
     non_interactive: bool = False
     assumptions: tuple[str, ...] = ()
     resume_answer: Callable[[dict[str, Any]], str | None] | None = None
+    # S132-10: run without durable session/checkpoint/handoff artefacts.
+    ephemeral: bool = False
 
 
 def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
@@ -1884,8 +1958,13 @@ def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str =
     except RoleNotFoundError as exc:
         raise ValueError(str(exc)) from exc
     base = Path(cfg.session.dir)
-    purge_artifacts(base, cfg.artifacts.ttl_days)
+    if not deps.ephemeral:
+        purge_artifacts(base, cfg.artifacts.ttl_days)
     session = (deps.session_factory or Session)(base, session_id).create()
+    if deps.ephemeral or getattr(session, "ephemeral", False):
+        # S132-10: no claim/recovery files and no handoff receipt for a run
+        # that must leave no session artefacts on disk.
+        return _run_claimed(cfg, deps, task, session, role)
     store = HandoffStore(session.dir)
     with store.claim():
         store.recover(session_id=session_id)

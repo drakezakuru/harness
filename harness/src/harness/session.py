@@ -168,6 +168,67 @@ class Session:
         return path
 
 
+class MemorySession(Session):
+    """Ephemeral session (S132-10): same in-process contract, nothing reaches the session dir.
+
+    The loop still appends steps, transcripts and checkpoints, but those writers
+    are no-ops. Large tool outputs that would normally become session artifacts
+    go to a private temporary directory that is removed at process exit, so the
+    session/checkpoint/handoff files themselves are never created.
+    """
+
+    ephemeral = True
+
+    def __init__(self, base_dir: Path, session_id: str) -> None:
+        # Bypass Session.__init__: it probes session.jsonl on disk and builds a
+        # path that must never be created.
+        if not SESSION_ID.match(session_id):
+            raise SessionError(f"недопустимое имя сессии: {session_id!r}")
+        self.id = session_id
+        self.dir = Path(base_dir) / session_id
+        self.artifacts = self.dir / "artifacts"
+        self._journal_lock = threading.Lock()
+        self._step_lock = threading.RLock()
+        self.observer: Callable[[int, str, str], None] | None = None
+        self._observed_seq = 0
+        self._artifact_root: Path | None = None
+
+    def create(self) -> "MemorySession":
+        return self
+
+    @property
+    def jev_log_path(self) -> None:  # type: ignore[override]
+        # JevLog(None) keeps events in memory; no jev.log is opened.
+        return None
+
+    def append_step(self, record: dict[str, Any]) -> None:
+        return None
+
+    def append_transcript(self, record: dict[str, Any]) -> None:
+        return None
+
+    def write_checkpoint(self, state: dict[str, Any]) -> None:
+        return None
+
+    def read_checkpoint(self) -> dict[str, Any]:
+        return {}
+
+    def save_artifact(self, name: str, data: bytes | str, suffix: str = ".txt") -> Path:
+        if self._artifact_root is None:
+            import atexit
+            import shutil
+            import tempfile
+
+            self._artifact_root = Path(tempfile.mkdtemp(prefix="sqwidix-ephemeral-"))
+            self.artifacts = self._artifact_root / "artifacts"
+            atexit.register(shutil.rmtree, self._artifact_root, True)
+        safe = re.sub(r"[^A-Za-z0-9_\-]", "_", name)[:40] or "artifact"
+        path = self.artifacts / f"{safe}-{uuid.uuid4().hex[:8]}{suffix}"
+        atomic_write_bytes(path, redact(data).encode("utf-8") if isinstance(data, str) else data,
+                           mode=0o600, create_parents=True)
+        return path
+
+
 def describe_step(record: dict[str, Any]) -> tuple[str, str]:
     """(kind, краткий текст) строки `session.jsonl` для общего журнала. Без тел инструментов: только действие и исход."""
     kind = str(record.get("kind") or ("step_done" if "action" in record else "step"))

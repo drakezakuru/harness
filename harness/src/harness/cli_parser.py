@@ -11,6 +11,40 @@ from .intake import INTAKE_MODES
 from .safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES
 from ._cycle_entry import add_cycle_parsers as _add_cycle_parsers
 
+# S137-27: everyday commands stay in the main help; infrastructure surfaces are
+# grouped into a separate section (and still parse/run exactly as before).
+INTERNAL_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("cycle", "Артефакты и управление локальными циклами"),
+    ("diagnostics", "Очищенные локальные диагностические данные"),
+    ("desktop-workspace", "Служебный мост рабочей папки для десктопа"),
+    ("sidecar", "Долгоживущий duplex stdio JSONL sidecar"),
+    ("parity", "Типизированные действия владельца (как у десктопа)"),
+    ("desktop-resources", "Лимиты ресурсов десктопа (show/set)"),
+    ("execution-policy", "Политика исполнения и модели (show/models/set)"),
+)
+_INTERNAL_NAMES = frozenset(name for name, _ in INTERNAL_COMMANDS)
+
+
+class SqwidixParser(argparse.ArgumentParser):
+    """Top-level parser whose help groups internal command surfaces (S137-27)."""
+
+    def format_help(self) -> str:
+        text = super().format_help().rstrip()
+        width = max(len(name) for name, _ in INTERNAL_COMMANDS)
+        lines = [text, "", "внутренние команды (служебные, работают как раньше):"]
+        lines.extend(f"  {name.ljust(width)}  {description}" for name, description in INTERNAL_COMMANDS)
+        return "\n".join(lines) + "\n"
+
+    def format_usage(self) -> str:
+        return super().format_usage()
+
+
+def _hide_internal_from_help(sub: argparse._SubParsersAction) -> None:
+    actions = getattr(sub, "_choices_actions", [])
+    for action in list(actions):
+        if getattr(action, "dest", None) in _INTERNAL_NAMES:
+            actions.remove(action)
+
 
 def _add_ssh(sp: argparse.ArgumentParser) -> None:
     sp.add_argument("--key-file")
@@ -53,12 +87,14 @@ def _add_local_capability_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = SqwidixParser(
         prog="sqwidix",
         description="Агентское ядро: интерактивный терминал — sqwidix chat, headless CLI — sqwidix run.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    parser.add_argument("--dump-default-config", action="store_true",
+                        help="напечатать конфигурацию по умолчанию (секретов нет) и выйти")
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     _add_review_parser(sub)
     _add_cycle_parsers(sub)
     sub.add_parser("desktop-workspace")
@@ -70,6 +106,10 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--config")
     run_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта: harness.toml и сессии берутся из неё")
     run_p.add_argument("--json", action="store_true", help="stdout — только JSONL-события (codex-совместимо), диагностика в stderr")
+    run_p.add_argument("--output-format", choices=("text", "json", "jsonl"), default="text",
+                       help="text — обычный вывод; json — один финальный JSON-объект; jsonl — как --json")
+    run_p.add_argument("--ephemeral", action="store_true",
+                       help="не писать сессию, чекпоинт и handoff на диск (CI/корпус)")
     run_p.add_argument("-o", "--output-last-message", metavar="FILE", help="записать последнее сообщение агента в файл")
     run_p.add_argument("--offline", action="store_true", help="локальный тестовый режим без сервера (явно)")
     run_p.add_argument("--non-interactive", action="store_true",
@@ -99,7 +139,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_local_capability_options(chat_p)
     _add_ssh(chat_p)
 
-    surf_p = sub.add_parser("surfaces")
+    surf_p = sub.add_parser("surfaces", help="Манифест поверхностей: CLI/TUI, опциональный web, панель")
     surf_p.add_argument("--json", action="store_true", help="стабильный манифест поверхностей в stdout")
 
     # 3. harness sync
@@ -236,7 +276,7 @@ def _build_parser() -> argparse.ArgumentParser:
     srv_clean.add_argument("--json", action="store_true")
 
     # 5c. harness self-install — install a worker on an existing server via SSH key+IP
-    sel_p = sub.add_parser("self-install")
+    sel_p = sub.add_parser("self-install", help="Установить воркер на существующий сервер по SSH")
     sel_sub = sel_p.add_subparsers(dest="self_cmd", required=True)
 
     def add_install_target(sp: argparse.ArgumentParser) -> None:
@@ -298,7 +338,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     sp.add_argument("--settings-json", required=True, help="полный settings из show с намеренными изменениями (JSON, не путь)")
 
     # 7. harness plan: plan docs -> backlog tasks (harness autopilot)
-    plan_p = sub.add_parser("plan")
+    plan_p = sub.add_parser("plan", help="Планы: извлечь этапы и задачи в backlog")
     plan_sub = plan_p.add_subparsers(dest="plan_cmd", required=True)
     plan_ingest_p = plan_sub.add_parser("ingest", help="Извлечь этапы/задачи из plan-доков в backlog")
     plan_ingest_p.add_argument("--root", action="append", default=[], metavar="DIR",
@@ -378,10 +418,22 @@ def _build_parser() -> argparse.ArgumentParser:
     sk_list.add_argument("--root", metavar="DIR", help="Каталог скиллов")
     sk_list.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
+    # 13. harness config: effective profile dump (S138-11), secrets redacted, no network.
+    config_p = sub.add_parser("config", help="Эффективная конфигурация (секреты скрыты, без сети)")
+    config_sub = config_p.add_subparsers(dest="config_cmd", required=True)
+    cfg_dump = config_sub.add_parser("dump", help="Напечатать эффективный профиль (TOML или JSON)")
+    cfg_dump.add_argument("--config")
+    cfg_dump.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта")
+    cfg_dump.add_argument("--format", choices=("toml", "json"), default=None, help="по умолчанию toml")
+    cfg_dump.add_argument("--json", action="store_true", help="то же, что --format json")
+    cfg_dump.add_argument("--default", "--dump-default-config", dest="default_config", action="store_true",
+                          help="только встроенные значения по умолчанию, без файла профиля")
+
     cs_p = sub.add_parser("code-search", help="AST + BM25 поиск символов и функций в проекте")
     cs_p.add_argument("query", help="Поисковый запрос")
     cs_p.add_argument("--workdir", metavar="DIR", default=".", help="Рабочая папка проекта")
     cs_p.add_argument("--limit", type=int, default=10, help="Максимум результатов")
     cs_p.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
+    _hide_internal_from_help(sub)
     return parser
