@@ -217,14 +217,14 @@ export function CycleProvider({
     if (engineMode !== "real" || !client) return;
     let live = true;
     setStatusLoading(true);
-    setStatusUnavailable(false);
+    // A retry must not pretend the engine is back before the status call succeeds.
     const unsubscribe = client.onEvent(event => {
       if (event.kind === "cycle") dispatch({ type: "event", cycle: event.cycle, folderId: event.folderId, envelope: event.envelope });
       if (event.kind === "state" && event.op === "cycle.start") settleLaunch(event);
     });
     void client.invokeFrame("cycle.status").then(frame => {
       if (!Array.isArray(frame.cycles)) throw new Error("Invalid cycle status response.");
-      if (live) dispatch({ type: "statuses", rows: frame.cycles });
+      if (live) { setStatusUnavailable(false); dispatch({ type: "statuses", rows: frame.cycles }); }
     }).catch(e => { if (live) { setStatusUnavailable(true); setError(cycleError(e)); } }).finally(() => { if (live) setStatusLoading(false); });
     return () => { live = false; unsubscribe(); };
   }, [client, engineMode, settleLaunch, statusAttempt]);

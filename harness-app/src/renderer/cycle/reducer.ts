@@ -67,17 +67,28 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
   const end = (state: CycleState, reason: string, partial: boolean) => {
     r.state = state; r.stopReason = reason; r.partial = partial;
     r.pendingPlan = null; r.pendingQuestions = []; r.pendingPermission = null;
+    r.lastUserDecision = null;
   };
   const unblocked = (): CycleState => r.pendingQuestions.length ? "waiting_user" : r.pendingPermission ? "waiting_permission" : r.pendingPlan ? "waiting_plan" : "running";
   switch (w.event) {
     case "cycle.started": case "cycle.resumed": case "cycle.recovered":
       r.state = "running"; r.goal = str(w.goal, r.goal);
+      r.lastUserDecision = null;
       if (isPermissionMode(w.permission)) r.permission = w.permission;
       if (Array.isArray(w.stages)) r.stages = objects(w.stages).map(stage).filter(s => s.id);
       if (w.event === "cycle.recovered") r.recoveredWarning = str(w.warning) || null;
       break;
     case "plan.ready": r.pendingPlan = plan(w); r.state = "waiting_plan"; break;
-    case "plan.approved": case "plan.revised": case "plan.revise": case "plan.resolved":
+    case "plan.approved": {
+      const applies = !w.plan_id || r.pendingPlan?.plan_id === w.plan_id;
+      if (applies) {
+        r.pendingPlan = null;
+        if (w.decision === "revise") r.lastUserDecision = { kind: "plan_revise", step: r.step };
+        else if (w.decision === "approve") r.lastUserDecision = null;
+      }
+      r.state = unblocked(); break;
+    }
+    case "plan.revised": case "plan.revise": case "plan.resolved":
       if (!w.plan_id || r.pendingPlan?.plan_id === w.plan_id) r.pendingPlan = null;
       r.state = unblocked(); break;
     case "question": {
@@ -85,10 +96,14 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       if (q.question_id) r.pendingQuestions = upsert(r.pendingQuestions, q, item => item.question_id === q.question_id);
       r.state = "waiting_user"; break;
     }
-    case "question.answered": r.pendingQuestions = r.pendingQuestions.filter(q => q.question_id !== w.question_id); r.state = unblocked(); break;
+    case "question.answered": r.pendingQuestions = r.pendingQuestions.filter(q => q.question_id !== w.question_id); r.lastUserDecision = null; r.state = unblocked(); break;
     case "permission.request": r.pendingPermission = permission(w); r.state = "waiting_permission"; break;
     case "permission.resolved":
-      if (r.pendingPermission?.permission_id === w.permission_id) r.pendingPermission = null;
+      if (!r.pendingPermission || r.pendingPermission.permission_id === w.permission_id) {
+        r.pendingPermission = null;
+        if (w.decision === "deny") r.lastUserDecision = { kind: "permission_denied", step: r.step };
+        else if (w.decision !== undefined) r.lastUserDecision = null;
+      }
       r.state = unblocked(); break;
     case "stage.started": case "stage.finished": {
       const s = stage({ ...obj(w.stage), stage_id: w.stage_id, status: w.event === "stage.started" ? "running" : w.status, summary: w.summary });
@@ -97,6 +112,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
     }
     case "step": case "step.aborted": {
       if (!r.modelWait?.fallbackTo) r.modelWait = null;
+      if (r.lastUserDecision && r.step > r.lastUserDecision.step) r.lastUserDecision = null;
       const phase = w.event === "step.aborted" ? "aborted" : w.phase;
       if (phase === "started" || phase === "completed" || phase === "failed" || phase === "aborted") {
         const action = str(w.action);

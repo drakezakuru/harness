@@ -2,6 +2,8 @@ import { lazy, Suspense } from "react";
 import { useI18n } from "../../i18n";
 import { isTerminalCycle } from "../reducer";
 import { previewFolderToken, useOptionalCycle } from "../store";
+import CycleConnectionNotice from "./ConnectionRecoveryNotice";
+import ContextXray from "./ContextXray";
 import EngineBadge from "./EngineBadge";
 import FindingsCard from "./FindingsCard";
 import FollowupBanner from "./FollowupBanner";
@@ -38,6 +40,7 @@ export default function CyclePanel({
     <div className="cy-panel" aria-label={t("Cycle workspace panel", "Панель цикла")}>
       <EngineBadge />
       <GlobalCycleRail />
+      <CycleConnectionNotice />
       <StartCard
         folderId={folderId}
         folderName={folderName}
@@ -47,6 +50,7 @@ export default function CyclePanel({
       <PermissionCard key={`permission:${cycle.activeCycle?.cycle ?? "none"}:${cycle.activeCycle?.pendingPermission?.permission_id ?? ""}`} />
       <QuestionCard key={`question:${cycle.activeCycle?.cycle ?? "none"}:${cycle.activeCycle?.pendingQuestions[0]?.question_id ?? ""}`} />
       <StatusCard />
+      <ContextXray />
       <FindingsCard />
       {showRewind && <Suspense fallback={<p role="status">{t("Loading rewind timeline…", "Загрузка ленты отката…")}</p>}><RewindTimeline /></Suspense>}
       {folderToken && <FollowupBanner folderToken={folderToken} threadId={threadId} currentPermission={currentPermission} />}

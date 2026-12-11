@@ -195,6 +195,7 @@ export class FakeCycleTransport {
     r.state = "running";
     r.step += 1;
     r.lastSeq += 1;
+    r.lastUserDecision = decision === "revise" ? { kind: "plan_revise", step: r.step } : null;
     r.steps.push({
       step: r.step,
       action: decision === "approve" ? "plan.approve" : "plan.revise",
@@ -249,6 +250,7 @@ export class FakeCycleTransport {
     r.state = "running";
     r.step += 1;
     r.lastSeq += 1;
+    r.lastUserDecision = decision === "deny" ? { kind: "permission_denied", step: r.step } : null;
     r.steps.push({
       step: r.step,
       action: "permission.resolved",
