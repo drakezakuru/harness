@@ -282,10 +282,17 @@ def parse(data: dict[str, Any]) -> Config:
         raise ConfigError("[limits].tokens: бюджет по токенам в проекте не применяется (A20): "
                           "ограничивают только время и число шагов — используйте [limits].seconds и [limits].steps")
     lim = _section(data, "limits", {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth",
-                                    "seconds", "cycles", "protocol_errors"})
+                                    "seconds", "cycles", "protocol_errors", "repeated_actions",
+                                    "no_progress_steps"})
     protocol_errors = lim.get("protocol_errors", Limits().protocol_errors)
     if type(protocol_errors) is not int or not 3 <= protocol_errors <= 10:
         raise ConfigError(f"[limits].protocol_errors: нужно целое 3..10, получено {protocol_errors!r}")
+    repeated_actions = lim.get("repeated_actions", Limits().repeated_actions)
+    if type(repeated_actions) is not int or not 2 <= repeated_actions <= 10:
+        raise ConfigError(f"[limits].repeated_actions: нужно целое 2..10, получено {repeated_actions!r}")
+    no_progress_steps = lim.get("no_progress_steps", Limits().no_progress_steps)
+    if type(no_progress_steps) is not int or not 3 <= no_progress_steps <= 40:
+        raise ConfigError(f"[limits].no_progress_steps: нужно целое 3..40, получено {no_progress_steps!r}")
     limits = Limits(
         steps=_number("limits", "steps", lim.get("steps"), integer=True, allow_off=True),  # type: ignore[arg-type]
         minutes=_number("limits", "minutes", lim.get("minutes"), integer=False, allow_off=True),  # type: ignore[arg-type]
@@ -296,6 +303,8 @@ def parse(data: dict[str, Any]) -> Config:
         seconds=_number("limits", "seconds", lim.get("seconds"), integer=False, allow_off=True),  # type: ignore[arg-type]
         cycles=_number("limits", "cycles", lim.get("cycles"), integer=True, allow_off=True),  # type: ignore[arg-type]
         protocol_errors=protocol_errors,
+        repeated_actions=repeated_actions,
+        no_progress_steps=no_progress_steps,
     )
 
     w = _section(data, "workspace", {"root"})

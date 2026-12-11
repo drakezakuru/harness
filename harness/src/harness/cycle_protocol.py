@@ -33,14 +33,52 @@ STAGE_FINISHED_STATUSES = frozenset({"done", "failed", "partial", "aborted", "sk
 STOPPED_REASONS = frozenset({
     "user", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed",
     "dispute_unresolved", "model_error", "protocol_errors", "child_crash", "crash",
-    "window_close", "interrupt", "disconnect", "shutdown",
+    "window_close", "interrupt", "disconnect", "shutdown", "no_progress",
 })
 FINISHED_STOP_REASONS = frozenset({
     "finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted",
     "verification_failed", "dispute_unresolved", "error", "model_error",
-    "protocol_errors", "child_crash",
+    "protocol_errors", "child_crash", "no_progress",
 })
 ALIAS_FORBIDDEN_IN_OUTPUT = frozenset({"cycleId", "questionId", "optionIndex", "interrupted", "type"})
+
+# Cycle protocol texts (S133-05, S139-10, S139-12, S135-17, S139-06): these are
+# part of the loop protocol, not spawn-prompt advice, so they live here next to
+# the event/stop-reason schema and are reused by the loop and by tests.
+FINAL_TURN_PROTOCOL_TEXT = (
+    "ФИНАЛЬНЫЙ ХОД: мягкий лимит бюджета исчерпан, инструменты больше не исполняются. "
+    "Ответь действием finish; в summary текстом перечисли: что сделано, что осталось, что делать дальше. "
+    "Поставь partial=true. Любое действие, кроме finish, будет отклонено."
+)
+FINAL_TURN_ACTION_REJECT_TEXT = (
+    "Финальный ход: инструменты больше не исполняются. Допустим только finish с текстом: "
+    "что сделано, что осталось, что дальше."
+)
+LENGTH_INSTRUCTION_TEXT = (
+    "Ответ оборван лимитом вывода. Не извиняйся и не повторяй уже сказанное; разбей остаток на меньшие куски: "
+    "следующие действия и текст делай короче, вместо одного большого ответа — несколько последовательных."
+)
+TRUNCATED_WRITE_PROTOCOL_TEXT = (
+    "Аргументы мутирующего действия {action} обрезаны лимитом вывода: запись не выполнена. "
+    "JSON мутационных действий не восстанавливается и не чинится частично; пришли действие заново "
+    "полным и компактным."
+)
+REPEATED_ACTION_PROTOCOL_TEXT = (
+    "Повтор одного и того же действия {action} {count} раз подряд: результат не меняется и задачу это не продвигает. "
+    "Измени параметры (другой путь/шаблон), проверь факт иначе или заверши finish с честным итогом."
+)
+TODO_STALE_PROTOCOL_TEXT = (
+    "Список задач не обновлялся {steps} шагов. Если план изменился, обнови статусы через todo_write; "
+    "если пункт больше не нужен — убери его; не оставляй список устаревшим."
+)
+BUDGET_REMINDER_PROTOCOL_TEXT = (
+    "Остаток бюджета: {detail}. Планируй оставшиеся шаги и заверши finish, когда результат достигнут."
+)
+RESPONSE_STYLE_PROTOCOL_TEXT = (
+    "Стиль: ровно один JSON action/params без текста вокруг; наблюдения — только факты; "
+    "после записи проверь результат и заверши finish."
+)
+SYSTEM_REMINDER_PREFIX = "[SYSTEM-REMINDER]"
 
 ENVELOPE_FIELDS = frozenset({
     "v", "event", "event_id", "seq", "cycle", "session", "ts",

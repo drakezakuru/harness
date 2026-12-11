@@ -50,6 +50,8 @@ ACTIONS: dict[str, ActionSpec] = {
         ActionSpec("skill_view", ("name",), handler="loop"),
         ActionSpec("stage_start", ("stage_id", "title"), ("total",), handler="loop"),
         ActionSpec("stage_finish", ("stage_id",), ("status", "summary"), handler="loop"),
+        ActionSpec("todo_write", ("items",), handler="loop"),
+        ActionSpec("todo_read", (), handler="loop"),
         ActionSpec("ask_user", ("text",), ("options", "default", "why", "stage_id", "branch"), handler="loop"),
         ActionSpec("mcp_call", ("server", "tool"), ("arguments",), handler="loop"),
         ActionSpec("finish", ("summary",), ("report", "limitations", "partial", "assumptions"), handler="loop"),
@@ -58,6 +60,14 @@ ACTIONS: dict[str, ActionSpec] = {
 
 PORT_ACTIONS: tuple[str, ...] = tuple(n for n, s in ACTIONS.items() if s.handler == "port")
 LOOP_ACTIONS: tuple[str, ...] = tuple(n for n, s in ACTIONS.items() if s.handler == "loop")
+
+# S139-06: a todo list is cycle state, not a file/network tool: priorities and a
+# status make a stale list visible to the soft reminder channel.
+TODO_STATUSES = ("pending", "in_progress", "completed")
+TODO_PRIORITIES = ("high", "medium", "low")
+MAX_TODO_ITEMS = 50
+MAX_TODO_CONTENT = 500
+TODO_ITEM_FIELDS = frozenset({"content", "status", "priority"})
 
 
 @dataclass(frozen=True)
@@ -95,4 +105,26 @@ def validate(action_type: str, params: dict[str, Any]) -> Action:
             parse_physical_limits(params["limits"])
         except ValueError as exc:
             raise ProtocolError(str(exc)) from None
+    if action_type == "todo_write":
+        items = params.get("items")
+        if not isinstance(items, list) or not items or len(items) > MAX_TODO_ITEMS:
+            raise ProtocolError(f"todo_write: items должен быть непустым массивом до {MAX_TODO_ITEMS} пунктов")
+        cleaned: list[dict[str, str]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise ProtocolError("todo_write: каждый пункт должен быть объектом")
+            extra_item = set(item) - TODO_ITEM_FIELDS
+            if extra_item:
+                raise ProtocolError(f"todo_write: лишние поля пункта {', '.join(sorted(extra_item))}")
+            content = item.get("content")
+            if not isinstance(content, str) or not content.strip() or len(content) > MAX_TODO_CONTENT:
+                raise ProtocolError(f"todo_write: content пункта — непустая строка до {MAX_TODO_CONTENT} символов")
+            status = item.get("status", "pending")
+            if status not in TODO_STATUSES:
+                raise ProtocolError(f"todo_write: status пункта должен быть одним из {', '.join(TODO_STATUSES)}")
+            priority = item.get("priority", "medium")
+            if priority not in TODO_PRIORITIES:
+                raise ProtocolError(f"todo_write: priority пункта должен быть одним из {', '.join(TODO_PRIORITIES)}")
+            cleaned.append({"content": content.strip(), "status": status, "priority": priority})
+        params = {**params, "items": cleaned}
     return Action(action_type, dict(params))

@@ -20,7 +20,10 @@ def cp(cfg, sid="s1"):
     return json.loads((Path(cfg.session.dir) / sid / "checkpoint.json").read_text(encoding="utf-8"))
 
 
-def test_checkpoint_written_every_ten_steps_not_before(cfg, monkeypatch):
+def test_checkpoint_written_every_ten_steps_not_before(tmp_path, monkeypatch):
+    # Серия одинаковых wait_children — про чекпоинты, а не про прогресс:
+    # no-progress guard (S139-11) поднят до максимума и не мешает сценарию.
+    cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
     written: list[int] = []
     orig = Session.write_checkpoint
     monkeypatch.setattr(Session, "write_checkpoint", lambda self, st: (written.append(st["step"]), orig(self, st))[1])
@@ -32,7 +35,9 @@ def test_checkpoint_written_every_ten_steps_not_before(cfg, monkeypatch):
 
 
 def test_resume_continues_from_last_checkpoint_with_counters(tmp_path):
-    cfg = make_config(tmp_path, model={"input_usd_per_mtok": 1_000_000.0})
+    # Длинная серия wait_children нужна для чекпоинта; no-progress guard — максимум.
+    cfg = make_config(tmp_path, model={"input_usd_per_mtok": 1_000_000.0},
+                      limits={"no_progress_steps": 40})
     script = [act("wait_children")] * 12 + [ModelError("упала сеть")]
     model1 = FakeModel(script, tokens=(1, 0))
     notifier = RecordingNotifier()

@@ -83,7 +83,10 @@ def test_resume_answers_saved_question_without_repeating_completed_write(tmp_pat
 
 
 def test_reasoning_never_executes_when_final_content_is_empty(tmp_path, monkeypatch):
-    """A20/0.1.3.1-P1: пустой ответ — свой класс; подделка в reasoning_content не выполняется."""
+    """A20/0.1.3.1-P1: пустой ответ — свой класс; подделка в reasoning_content не выполняется.
+
+    S132-02/S135-16: reasoning без видимого контента — это thinking_only, а не empty_reply.
+    """
     calls = []
     fake_action = act("write", path="forged.txt", content="must never be written")
 
@@ -108,7 +111,8 @@ def test_reasoning_never_executes_when_final_content_is_empty(tmp_path, monkeypa
     assert not transcript.exists() or fake_action not in transcript.read_text()
     journal = [json.loads(line) for line in (session / "session.jsonl").read_text().splitlines()]
     empties = [row for row in journal if row.get("kind") == "empty_reply"]
-    assert len(empties) == 2 and all(row.get("code") == "empty_reply" for row in empties)
+    # Ответ содержал только reasoning: по S132-02 код thinking_only (не empty_reply).
+    assert len(empties) == 2 and all(row.get("code") == "thinking_only" for row in empties)
     assert not any(row.get("kind") == "protocol_error" for row in journal)
 
 

@@ -37,7 +37,7 @@ def finite_limit(value: object) -> bool:
 def bad_limit(limits: Limits) -> str | None:
     """Имя первого негодного лимита: nan/inf/bool/нечисло не отключают бюджет молча."""
     for name in ("steps", "minutes", "usd", "hard_usd", "max_children", "tokens", "seconds", "cycles",
-                 "protocol_errors"):
+                 "protocol_errors", "repeated_actions", "no_progress_steps"):
         value = getattr(limits, name)
         if value is not None and not finite_limit(value):
             return name
@@ -62,6 +62,11 @@ class Limits:
     cycles: int | None = None
     # S136-07: stop threshold for consecutive protocol errors (default 5, range 3..10).
     protocol_errors: int = 5
+    # S135-17: identical consecutive action.key() count that raises a protocol error.
+    repeated_actions: int = 3
+    # S139-11: consecutive steps without a file change or a new tool result.
+    # These are cycle guards, not token budgets (A20).
+    no_progress_steps: int = 8
 
 
 def parse_physical_limits(raw: object) -> Limits:
@@ -274,4 +279,6 @@ def child_limits(parent: Limits, child: Limits | None) -> Limits:
         seconds=_stricter(parent.seconds, child.seconds),
         cycles=_stricter(parent.cycles, child.cycles),
         protocol_errors=min(parent.protocol_errors, child.protocol_errors),
+        repeated_actions=min(parent.repeated_actions, child.repeated_actions),
+        no_progress_steps=min(parent.no_progress_steps, child.no_progress_steps),
     )

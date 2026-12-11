@@ -118,7 +118,8 @@ def status_for_stop(stop_reason: str, partial: bool) -> TerminalStatus:
     """Карта ``stop_reason`` цикла на терминальный статус контракта."""
     if stop_reason == "finish":
         return TerminalStatus.partial if partial else TerminalStatus.finished
-    if stop_reason in ("waiting_children", "permission_required", "secret_required", "input_required"):
+    if stop_reason in ("waiting_children", "permission_required", "secret_required", "input_required",
+                       "no_progress"):
         return TerminalStatus.partial
     if stop_reason in ("stopped", "cancelled"):
         return TerminalStatus.stopped

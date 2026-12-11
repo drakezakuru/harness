@@ -284,7 +284,10 @@ class ChildManager:
 
 
 _LIMITS_FIELDS = {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth", "tokens", "seconds", "cycles",
-                  "protocol_errors"}
+                  "protocol_errors", "repeated_actions", "no_progress_steps"}
+# S135-17 / S139-11: cycle-guard thresholds share the configured ranges; a snapshot
+# outside them cannot have come from config, so the whole snapshot is ignored.
+_LIMITS_RANGES = {"repeated_actions": (2, 10), "no_progress_steps": (3, 40)}
 
 
 def _parse_child_limits(raw: object, known_ids: set[str]) -> dict[str, Limits] | None:
@@ -311,6 +314,10 @@ def _parse_child_limits(raw: object, known_ids: set[str]) -> dict[str, Limits] |
                     return None
             elif key == "protocol_errors":
                 if type(item) is not int or item < 1:
+                    return None
+            elif key in _LIMITS_RANGES:
+                low, high = _LIMITS_RANGES[key]
+                if type(item) is not int or not low <= item <= high:
                     return None
             elif not finite_limit(item) or item <= 0:
                 return None
