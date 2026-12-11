@@ -55,8 +55,9 @@ models=$(sed -n 's/^model = "\(.*\)"/\1/p' "$key_profile" | head -1)
 base_url=$(sed -n 's/^base_url = "\(.*\)"/\1/p' "$key_profile" | head -1)
 key_file=$(sed -n 's/^key_file = "\(.*\)"/\1/p' "$key_profile" | head -1)
 {
-  printf '[model]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\ntimeout = %s\nmax_output_tokens = %s\nstream = %s\n' \
-    "$base_url" "$models" "$key_file" "$model_timeout" "$max_output" "$can_stream"
+  printf '[model]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\ntimeout = %s\nstream = %s\n' \
+    "$base_url" "$models" "$key_file" "$model_timeout" "$can_stream"
+  [[ "$max_output" != off ]] && printf 'max_output_tokens = %s\n' "$max_output"
   if [[ "$profile" == "model+mini" ]]; then
     printf '\n[model.mini]\nbase_url = "%s"\nmodel = "%s"\nkey_file = "%s"\n' "$base_url" "$models" "$key_file"
     # Only mirror limits the key profile pinned explicitly; without them the mini
@@ -66,7 +67,14 @@ key_file=$(sed -n 's/^key_file = "\(.*\)"/\1/p' "$key_profile" | head -1)
     [[ -n "$profile_stream" ]] && printf 'stream = %s\n' "$profile_stream"
   fi
   printf '\n[workspace]\nroot = "%s/work"\n[session]\ndir = "%s/sessions"\ncheckpoint_every = 1\n' "$case_dir" "$case_dir"
-  printf '[limits]\nseconds = %s\nsteps = %s\n' "$seconds" "$steps"
+  # Owner decision 2026-12-11: "off" means no budget at all for this case.
+  limits=()
+  [[ "$seconds" != off ]] && limits+=("seconds = $seconds")
+  [[ "$steps" != off ]] && limits+=("steps = $steps")
+  if [[ ${#limits[@]} -gt 0 ]]; then
+    printf '[limits]\n'
+    printf '%s\n' "${limits[@]}"
+  fi
 } > "$case_dir/profile.toml"
 printf '%s' "$prompt" > "$case_dir/prompt.txt"
 
@@ -79,6 +87,8 @@ def _limit(raw):
     raw = str(raw)
     if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
         raw = raw[1:-1]
+    if raw == "off":
+        return None
     return int(raw) if raw.isdigit() else raw
 json.dump({
     "captured_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat(),
@@ -86,7 +96,7 @@ json.dump({
     "variant": "canonical",
     "flags": ["run", "--offline", "--non-interactive", "--mode", "ultra", "--wait-window", str(_limit(can_wait_window)),
               "--json"],
-    "limits": {"seconds": int(seconds), "steps": int(steps), "model_timeout_s": _limit(model_timeout),
+    "limits": {"seconds": _limit(seconds), "steps": _limit(steps), "model_timeout_s": _limit(model_timeout),
                "max_output_tokens": _limit(max_output), "stream": can_stream == "true"},
     "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
 }, open(f"{case}/run.json", "w"), ensure_ascii=False, indent=1)
@@ -96,10 +106,17 @@ printf '%s START %s %s\n' "$(date -u +%FT%TZ)" "$profile" "$scenario" | tee "$ca
 rc=0
 start=$SECONDS
 cd "$source_dir/harness"
-PYTHONPATH="$PWD/src" timeout -k 5 $((seconds + 10)) "$python" -m sqwidix.cli run \
-  --offline --non-interactive --mode ultra --wait-window "$can_wait_window" \
-  --config "$case_dir/profile.toml" --json "$prompt" \
-  </dev/null >"$case_dir/events.jsonl" 2>"$case_dir/cli.log" || rc=$?
+if [[ "$seconds" == off ]]; then
+  PYTHONPATH="$PWD/src" "$python" -m sqwidix.cli run \
+    --offline --non-interactive --mode ultra --wait-window "$can_wait_window" \
+    --config "$case_dir/profile.toml" --json "$prompt" \
+    </dev/null >"$case_dir/events.jsonl" 2>"$case_dir/cli.log" || rc=$?
+else
+  PYTHONPATH="$PWD/src" timeout -k 5 $((seconds + 10)) "$python" -m sqwidix.cli run \
+    --offline --non-interactive --mode ultra --wait-window "$can_wait_window" \
+    --config "$case_dir/profile.toml" --json "$prompt" \
+    </dev/null >"$case_dir/events.jsonl" 2>"$case_dir/cli.log" || rc=$?
+fi
 printf '%s END %s cli_exit=%s wall=%ss\n' "$(date -u +%FT%TZ)" "$scenario" "$rc" "$((SECONDS - start))" | tee -a "$case_dir/outcome.txt"
 
 PYTHONPATH="$root" "$browser_python" "$root/checks/corpus.py" report \
