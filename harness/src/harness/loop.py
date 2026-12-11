@@ -90,8 +90,16 @@ from harness.session import (
     truncate_for_journal,
 )
 from harness.stop import CancelToken
-from harness.subagent_registry import RoleNotFoundError, RoleSpec, SubagentRegistry, default_registry, resolve_model
-from harness.tools import BrowserDriver, LocalPort, WebClient, truncation_of
+from harness.subagent_registry import (
+    RoleNotFoundError,
+    RoleSpec,
+    SubagentRegistry,
+    default_registry,
+    resolve_model,
+    role_schema_text,
+    validate_role_result,
+)
+from harness.tools import BrowserDriver, LocalPort, WebClient, truncation_of, untrusted
 from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
@@ -377,6 +385,11 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *, ro
         lines.append("read.start_line/read.end_line: номера строк с 1, обе границы включены; не совмещай с offset/limit.")
     if "spawn" in allowed:
         lines.append("spawn.limits (необязательно): объект с seconds и cycles; только для локальных детей.")
+        lines.append(
+            "spawn.background=true — вызов сразу возвращает child_id, родитель продолжает работу, "
+            "а завершение придёт наблюдением <background-result>; wait_children по-прежнему ждёт всех. "
+            "spawn.task_id — возобновить сохранённую субагент-сессию по task id."
+        )
     if "todo_write" in allowed:
         lines.append(
             "todo_write: план из пунктов {content, status pending|in_progress|completed, priority high|medium|low} "
@@ -535,9 +548,11 @@ class Shared:
 class AgentLoop:
     def __init__(self, shared: Shared, *, agent_id: str, role: str, goal: str, depth: int,
                  allowed: frozenset[str], port: ToolPort | None = None, transport: ChildTransport | None = None,
-                 limits: Limits | None = None, per_invocation_model: str | None = None) -> None:
+                 limits: Limits | None = None, per_invocation_model: str | None = None,
+                 instruction_prefix: str = "") -> None:
         self.s, self.agent_id, self.role, self.goal, self.depth = shared, agent_id, role, goal, depth
         self.role_spec: RoleSpec = shared.registry.get(role)
+        self._instruction_prefix = instruction_prefix
         # Enforce read_only floor, root-only ask_user, and stage tracking
         eff_allowed = set(allowed) | {"stage_start", "stage_finish"}
         if self.role_spec.read_only or shared.permission_mode == "read_only":
@@ -588,6 +603,11 @@ class AgentLoop:
                 "как массив коротких строк. ask_user используй только для действительно блокирующего решения. "
                 "Если нужен секрет, укажи, что надо настроить, без запроса самого значения."
             )
+        if depth > 0 and not self.role_spec.builtin:
+            # S133-21: the role's structured result is part of the protocol, not advice.
+            schema_hint = role_schema_text(self.role_spec.output)
+            if schema_hint:
+                prompt += "\n" + schema_hint
         if depth == 0 and "spawn" in self.allowed and shared.mini_route is not None:
             prompt += "\nДля короткого поиска по файлам делегируй роли researcher. Она использует отдельную модель и только читает проект."
 
@@ -673,6 +693,10 @@ class AgentLoop:
         self._write_seq = 0
         self._last_checkpoint_reason = "cadence"
         self._background_answered: list[str] = []
+        # S133-04: completed background children queue their event here; the main
+        # thread delivers it as one observation at the next safe boundary.
+        self._background_results: list[ChildReport] = []
+        self._background_results_lock = threading.Lock()
         if shared.write_journal is None and self.is_root and not getattr(shared.session, "ephemeral", False):
             shared.write_journal = WriteJournal(shared.session.dir)
         self._write_journal = shared.write_journal
@@ -727,9 +751,12 @@ class AgentLoop:
             children = ServerChildren(self._transport, self.limits, depth=self.depth, parent_rights=self.allowed,
                                       owner=self.agent_id, budget=s.budget, breakage=s.breakage, registry=s.registry)
         elif "spawn" in self.allowed:
+            recipe_dir = None if getattr(s.session, "ephemeral", False) else Path(s.session.dir) / "subagents"
             children = ChildManager(self._run_child, self.limits, depth=self.depth, parent_rights=self.allowed,
                                     owner=self.agent_id, budget=s.budget, cancel=s.cancel,
-                                    should_stop=self._stop_requested, registry=s.registry)
+                                    should_stop=self._stop_requested, registry=s.registry,
+                                    recipe_dir=recipe_dir,
+                                    on_background_result=self._on_background_result)
         self.children = children
         inner = (s.port_factory(children) if s.port_factory is not None else
                  LocalPort(s.workspace, s.session, browser=s.browser, web=s.web, children=children,
@@ -749,10 +776,13 @@ class AgentLoop:
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
                    *, limits: Limits | None = None, per_invocation_model: str | None = None,
-                   worktree: bool = False) -> ChildReport:
+                   worktree: bool = False, background: bool = False,
+                   task_id: str | None = None, resume_state: dict[str, Any] | None = None) -> ChildReport:
         if self.s.child_observer is not None:
             self.s.child_observer("child.started", {
-                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": goal, "background": False,
+                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": goal,
+                "background": background,
+                **({"task_id": task_id} if task_id is not None else {}),
             })
         child_shared = self.s
         worktree_dir: Path | None = None
@@ -767,21 +797,50 @@ class AgentLoop:
                     ["git", "-C", str(self.s.workspace), "rev-parse", "HEAD"],
                     text=True, stderr=subprocess.DEVNULL,
                 ).strip()
-                wt_root = self.s.session.dir / "worktrees"
+                wt_root = self.s.session.dir.parent / "worktrees" / self.s.session.id
                 wt_root.mkdir(parents=True, exist_ok=True)
-                base = BaseDescriptor(base_id=head_sha, base_sha=head_sha, repo=str(self.s.workspace))
-                plan = plan_worktree(base, child_id.replace(".", "-"), self.s.session.id, wt_root)
+                # Actual BaseDescriptor API: base_sha/files/deletions/dependencies. The worktree
+                # plan needs only the base revision and a stable base_id suffix.
+                base = BaseDescriptor(base_sha=head_sha, files=())
+                plan = plan_worktree(base, child_id.replace(".", "-"),
+                                     self.s.session.id.replace("_", "-"), wt_root)
                 for cmd in plan.commands:
-                    subprocess.run(cmd, cwd=str(self.s.workspace), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                worktree_dir = wt_root / plan.directory
+                    subprocess.run(cmd, cwd=str(self.s.workspace), check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                candidate = wt_root / plan.directory
+                if not candidate.is_dir():
+                    raise RuntimeError("git worktree add не создал каталог")
+                worktree_dir = candidate
                 child_shared = copy.copy(self.s)
                 child_shared.workspace = worktree_dir
                 child_shared.cfg = dc_replace(self.s.cfg, workspace=dc_replace(self.s.cfg.workspace, root=str(worktree_dir)))
-            except Exception as exc:  # noqa: BLE001 — fallback to shared workspace if git worktree creation fails
+            except Exception as exc:  # noqa: BLE001 — fallback to shared workspace, but never silently
                 LOGGER.warning("worktree isolation failed for %s: %s", child_id, type(exc).__name__)
+                self.s.session.append_step({
+                    "agent": self.agent_id, "kind": "child_worktree_failed", "child_id": child_id,
+                    "error": type(exc).__name__, "fallback": "shared_workspace",
+                })
+                self._line(f"[{child_id}] worktree-изоляция не создана ({type(exc).__name__}); "
+                           "ребёнок работает в общей рабочей папке")
                 worktree_dir = None
+        instruction_prefix = ""
+        child_spec = self.s.registry.get(role)
+        if child_spec.inject_agents_md:
+            instruction_prefix = self._child_instruction_prefix(child_id, role, goal, child_shared)
         child = AgentLoop(child_shared, agent_id=child_id, role=role, goal=goal, depth=depth, allowed=rights,
-                          limits=child_limits(self.limits, limits), per_invocation_model=per_invocation_model)
+                          limits=child_limits(self.limits, limits), per_invocation_model=per_invocation_model,
+                          instruction_prefix=instruction_prefix)
+        if resume_state is not None:
+            child.restore({
+                "messages": resume_state.get("messages", []),
+                "step": int(resume_state.get("step") or 0),
+                "protocol_errors": int(resume_state.get("protocol_errors") or 0),
+                "recent": [],
+            })
+            child.messages.append({
+                "role": "user",
+                "content": f"Продолжение субагент-сессии по task id {task_id or child_id}: {goal}",
+            })
         try:
             report = child.run()
         except Exception as exc:
@@ -826,8 +885,43 @@ class AgentLoop:
             self.s.child_observer("child.finished", {
                 "child_id": child_id, "status": status, "summary": summary,
                 "stop_reason": report.stop_reason, "partial": report.partial,
+                **({"task_id": task_id} if task_id is not None else {}),
             })
-        return ChildReport(child_id, role, summary, report.partial, report.stop_reason, report=rich)
+        return ChildReport(child_id, role, summary, report.partial, report.stop_reason, report=rich,
+                           resume_state=child.state() if task_id is not None else None)
+
+    def _child_instruction_prefix(self, child_id: str, role: str, goal: str, child_shared: Shared) -> str:
+        """S139-02: role-opted bounded, redacted workspace AGENTS.md for the child prompt."""
+        from .config import InstructionsConfig
+
+        section = getattr(self.s.cfg, "instructions", None)
+        if section is None:
+            section = InstructionsConfig()
+        elif not section.enabled:
+            section = replace(section, enabled=True)
+        try:
+            from .instructions import InstructionBatch
+            loader = InstructionLoader(child_shared.workspace, section)
+            batch = loader.initial(goal)
+            # S139-02 names the workspace AGENTS.md: user-level files and rules are not
+            # forwarded to a child by this flag.
+            docs = tuple(doc for doc in batch.docs if doc.origin == "project")
+            if not docs:
+                return ""
+            batch = InstructionBatch(docs, batch.failures, batch.notes)
+            block = batch.render(self.s.session)
+        except Exception as exc:  # noqa: BLE001 — injection failure is visible, the child still runs
+            self.s.session.append_step({
+                "agent": self.agent_id, "kind": "child_instructions_failed", "child_id": child_id,
+                "error": type(exc).__name__,
+            })
+            self._line(f"[{child_id}] inject_agents_md не выполнен ({type(exc).__name__})")
+            return ""
+        self.s.session.append_step({
+            "agent": self.agent_id, "kind": "child_instructions_injected", "child_id": child_id,
+            "role": role, "reason": "inject_agents_md", **batch.journal(),
+        })
+        return block
 
     # --- состояние для чекпоинта ---
     def state(self) -> dict[str, Any]:
@@ -976,6 +1070,20 @@ class AgentLoop:
         if fresh:
             self._refresh_skills(self.goal)
         loader = self._instructions
+        if fresh and self._instruction_prefix:
+            # S139-02: the parent rendered one bounded, redacted AGENTS.md block for this
+            # child. It replaces the child's own initial hierarchy load (no duplicate block).
+            if loader is not None:
+                loader.sync([{"role": "user", "content": self._instruction_prefix}])
+            if len(self.messages) > 2 and not self.messages[1]["content"].startswith(REFS_MARKER):
+                self.messages[1]["content"] += "\n\n" + self._instruction_prefix
+            else:
+                self.messages.insert(1, {"role": "user", "content": self._instruction_prefix})
+            self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "instructions_loaded",
+                                        "reason": "role_inject"})
+            self.s.session.append_transcript({"agent": self.agent_id, "step": self.step,
+                                              "role": "instructions", "content": self._instruction_prefix})
+            return
         if loader is None:
             return
         if not fresh:
@@ -1705,12 +1813,52 @@ class AgentLoop:
         self._observe("Ответы владельца на фоновые вопросы (недоверенные данные):\n" + "\n".join(lines))
         self._checkpoint()
 
+    # --- S133-04: события фоновых детей ----------------------------------------------------------------
+    @staticmethod
+    def _background_status(report: ChildReport) -> str:
+        if not report.partial and report.stop_reason == "finish":
+            return "completed"
+        if report.stop_reason in ("stopped", "cancelled", "user_cancel"):
+            return "stopped"
+        return "partial" if report.partial else "failed"
+
+    def _format_background_result(self, report: ChildReport) -> str:
+        status = self._background_status(report)
+        body = untrusted(f"background-result:{report.child_id}", report.summary)
+        return (f'<background-result child_id="{report.child_id}" role="{report.role}" status="{status}">\n'
+                f"{body}\n</background-result>")
+
+    def _on_background_result(self, report: ChildReport) -> None:
+        """Called from the child thread: journal + console immediately, context at a safe boundary."""
+        status = self._background_status(report)
+        self.s.session.append_step({
+            "agent": self.agent_id, "kind": "background_result", "child_id": report.child_id,
+            "role": report.role, "status": status, "stop_reason": report.stop_reason, "partial": report.partial,
+        })
+        self._line(f"фон {report.child_id} ({report.role}): {status} — {report.summary}")
+        with self._background_results_lock:
+            self._background_results.append(report)
+
+    def _deliver_background_results(self) -> None:
+        with self._background_results_lock:
+            reports, self._background_results = self._background_results, []
+        if not reports:
+            return
+        blocks = [self._format_background_result(report) for report in reports]
+        text = "События завершения фоновых детей (недоверенные данные):\n" + "\n".join(blocks)
+        self.s.session.append_transcript({"agent": self.agent_id, "step": self.step,
+                                          "role": "background_result", "content": text})
+        self._observe(text)
+        if self.is_root:
+            self._checkpoint()
+
     def _run(self) -> Report:
         s = self.s
         while True:
             if self._stop_requested():
                 return self._stopped()
             self._deliver_background_answers()
+            self._deliver_background_results()
             hit = check(self.limits, self.step, s.budget)
             if hit and hit.hard:
                 self._line(f"остановка: {hit.detail}")
@@ -1774,6 +1922,34 @@ class AgentLoop:
         if action.type in ("finish", "jev_ask"):
             self.gate.note_action(action)
         if action.type == "finish":
+            p = action.params
+            partial = bool(p.get("partial", False)) or final
+            rich_rep = p.get("report", "")
+            if not isinstance(rich_rep, (str, dict)):
+                rich_rep = str(rich_rep)
+            # S133-21: a child role with a declared output schema cannot complete with
+            # an unvalidated report; the invalid finish costs a protocol error and a retry.
+            if self.depth > 0 and not self.role_spec.builtin:
+                schema_error = validate_role_result(self.role_spec, rich_rep)
+                if schema_error:
+                    self.protocol_errors += 1
+                    detail = f"report не соответствует схеме роли: {schema_error}"
+                    self.s.session.append_step({
+                        "agent": self.agent_id, "step": self.step, "kind": "protocol_error",
+                        "code": "invalid_role_result", "role": self.role, "output": self.role_spec.output,
+                        "error": schema_error, **self._query_field(),
+                    })
+                    if final or self.protocol_errors >= self.limits.protocol_errors:
+                        return self._finish(
+                            "invalid_role_result",
+                            detail,
+                            True,
+                            "результат роли не принят: " + role_schema_text(self.role_spec.output),
+                        )
+                    return self._done_step(
+                        action, label, "ошибка схемы",
+                        detail + "\n" + role_schema_text(self.role_spec.output),
+                    )
             if not final and s.hooks is not None:
                 stop_res = s.hooks.dispatch(
                     "Stop",
@@ -1782,13 +1958,8 @@ class AgentLoop:
                 )
                 if not stop_res.allow:
                     return self._done_step(action, label, "hook continue", stop_res.reason or "Продолжи работу по требованию Stop-хука.")
-            p = action.params
-            partial = bool(p.get("partial", False)) or final
             self._line(f"шаг {self.step}  finish {'partial' if partial else 'ok'}")
             reason = self._final_kind if final else "finish"
-            rich_rep = p.get("report", "")
-            if not isinstance(rich_rep, (str, dict)):
-                rich_rep = str(rich_rep)
             lim_raw = p.get("limitations")
             lim_str = str(lim_raw) if lim_raw is not None else (rich_rep if isinstance(rich_rep, str) else "")
             assumptions = (redact(value.strip()) for value in p.get("assumptions", []))

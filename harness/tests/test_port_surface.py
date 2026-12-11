@@ -110,11 +110,13 @@ class RecordingPort(ToolPort):
         return self._rec("web_fetch", url=url)
 
     def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
-              model: str | None = None, worktree: bool = False) -> str:
-        return self._rec("spawn", role=role, goal=goal, limits=limits, model=model, worktree=worktree)
+              model: str | None = None, worktree: bool = False,
+              background: bool = False, task_id: str | None = None) -> str:
+        return self._rec("spawn", role=role, goal=goal, limits=limits, model=model, worktree=worktree,
+                         background=background, task_id=task_id)
 
-    def wait_children(self) -> str:
-        return self._rec("wait_children")
+    def wait_children(self, child_id: str | None = None) -> str:
+        return self._rec("wait_children", child_id=child_id)
 
 
 SAMPLE_PARAMS: dict[str, dict[str, Any]] = {
