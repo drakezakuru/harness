@@ -1,0 +1,101 @@
+$ ls -la /home/deck/.zcode
+загалом 76
+drwxr-xr-x  14 deck deck  4096 лис 24 18:21 .
+drwx------ 238 deck deck 12288 гру 11 14:13 ..
+drwxr-xr-x   2 deck deck  4096 гру 11 15:43 agents
+-rw-r--r--   1 deck deck  2151 лис 10 18:16 AGENTS.md
+drwx------   7 deck deck  4096 гру  1 19:03 backup
+drwxr-xr-x  14 deck deck  4096 гру  5 17:26 cli
+drwxr-xr-x   2 deck deck  4096 вер  4 22:43 export-log-stage
+drwxr-xr-x   3 deck deck  4096 вер  4 22:43 feedback
+drwxr-xr-x   2 deck deck  4096 лип 15 14:55 plugin-workspace
+drwxr-xr-x   3 deck deck  4096 лис 23 14:40 preinstalled-tools
+drwxr-xr-x   2 deck deck  4096 лис 24 18:21 secrets
+drwxr-xr-x  25 deck deck  4096 гру 11 14:37 skills
+drwxr-xr-x   3 deck deck  4096 лип 31 15:28 tmp
+drwxr-xr-x   9 deck deck 12288 гру 11 16:58 v2
+drwxr-xr-x   3 deck deck  4096 лип 31 15:21 workspace
+
+$ ls /home/deck/.zcode/cli
+agents
+artifacts
+config.json
+config.json.backup-20261004-025425
+config.json.backup-20261004-030626
+config.json.backup-20261004-032336
+config.json.bak-20261105-234323
+config.json.bak-fimo-20261022-234121
+config.json.bak-ideople-20261112-095239
+config.json.bak-lazyweb
+config.json.bak-lazyweb-20261205
+config.json.bak-tinyfish-20261011-221959
+db
+exec
+image-cache
+log
+memories
+memory-diagnostics
+node-fallback
+plugins
+rollout
+video-cache
+
+$ ls /home/deck/.zcode/agents
+architect-reviewer.md
+backend-developer.md
+blender-3d-artist.md
+code-reviewer.md
+debugger.md
+graphics-engineer.md
+orchestrator.md
+performance-engineer.md
+security-auditor.md
+test-automator.md
+ui-designer.md
+
+$ ls /home/deck/.zcode/skills
+agent-worklog
+archify
+artex
+design-resources
+desktop-watch
+figma
+freebuff-orchestrator
+ghost-editor
+graphify
+hidden-prompt-forensics
+higgsfield-brandkit
+higgsfield-faceless-video
+higgsfield-generate
+higgsfield-marketplace-cards
+higgsfield-product-photoshoot
+higgsfield-soul-id
+higgsfield-video-explainer
+higgsfield-websites
+higgsfield-youtube-thumbnail
+hyperframes
+hyperframes-cli
+hyperframes-registry
+lazyweb
+lazyweb-apply-design-best-practices
+lazyweb-growth-backlog
+lazyweb-growth-report
+lazyweb-growth-score
+lazyweb-search-experiments
+lazyweb-search-flows
+lazyweb-search-screens
+lazyweb-update
+media-use
+motion-graphics
+motionsites-prompts
+openmontage
+orcfull
+remotion-best-practices
+remotion-create
+remotion-to-hyperframes
+reverse-any-video
+review-ladder
+slideshow
+style-sampling
+video-edit
+wayland-desktop

@@ -1,0 +1,164 @@
+[
+  {
+    "id": "S139-01",
+    "area": "interface/checkpoints",
+    "change": "ask_user options gain a preview (markdown snippet/mockup) and owner notes; TUI shows them side by side",
+    "risk": "low",
+    "license": "closed (UX-only)",
+    "source": "ZCode AskUserQuestion",
+    "status": "take"
+  },
+  {
+    "id": "S139-02",
+    "area": "subagents",
+    "change": "role markdown gains disallowed_tools (deny-list narrowing the allow-list) and inject_agents_md (bounded, redacted workspace AGENTS.md in the child prompt)",
+    "risk": "low",
+    "license": "closed (UX-only)",
+    "source": "ZCode ~/.zcode/agents/*.md frontmatter",
+    "status": "take"
+  },
+  {
+    "id": "S139-03",
+    "area": "tools",
+    "change": "background tool run (run_in_background) with a completion event in journal/chat and a stop command (TaskStop analogue)",
+    "risk": "medium",
+    "license": "closed (UX-only)",
+    "source": "ZCode Bash run_in_background, TaskStop",
+    "status": "take"
+  },
+  {
+    "id": "S139-04",
+    "area": "multimodal",
+    "change": "optional read of an image artifact into the model context (PNG/JPG) when the provider supports vision; screenshots still land in artifacts",
+    "risk": "medium",
+    "license": "closed (UX-only)",
+    "source": "ZCode Read images/video",
+    "status": "take"
+  },
+  {
+    "id": "S139-05",
+    "area": "network",
+    "change": "web_fetch via a cheap mini model with summarization and cache",
+    "risk": "medium",
+    "license": "closed (UX-only)",
+    "source": "ZCode WebFetch (15-min cache, small fast model)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S139-06",
+    "area": "planning",
+    "change": "todo with priorities plus system reminders about a stale list (soft turn correction)",
+    "risk": "low",
+    "license": "closed (UX-only)",
+    "source": "ZCode TodoWrite/TodoRead + reminders",
+    "status": "take"
+  },
+  {
+    "id": "S139-07",
+    "area": "plugins",
+    "change": "plugin package format over skills_marketplace: manifest (name, version, skills, commands, mcp, hooks) with several components per package, SHA-256 verified install",
+    "risk": "medium",
+    "license": "closed (UX-only)",
+    "source": "ZCode .zcode-plugin/plugin.json and marketplaces (289+67)",
+    "status": "take"
+  },
+  {
+    "id": "S139-08",
+    "area": "interface",
+    "change": "Word/PDF/PPTX/XLSX viewer panels with show_in_viewer and quote highlighting",
+    "risk": "high",
+    "license": "closed (UX-only)",
+    "source": "ZCode plugin ui.surfaces + documents/pdf/presentations/spreadsheets",
+    "status": "skip"
+  },
+  {
+    "id": "S139-09",
+    "area": "mcp",
+    "change": "auto-connect MCP servers from the workspace scope",
+    "risk": "high",
+    "license": "closed (UX-only)",
+    "source": "ZCode zcode-guide (workspace MCP trusted by default)",
+    "status": "ours-better"
+  },
+  {
+    "id": "S139-10",
+    "area": "protocol",
+    "change": "system-reminder channel in cycle observations: todo, remaining time/steps, response style, as a separate observation type that does not spend a step",
+    "risk": "low",
+    "license": "closed (UX-only)",
+    "source": "ZCode system reminders",
+    "status": "take"
+  },
+  {
+    "id": "S139-11",
+    "area": "protocol",
+    "change": "no-progress stop: N consecutive steps without file changes and without a new tool result end in an honest finish partial (root only)",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "Codebuff turn-progress (40 steps)",
+    "status": "take"
+  },
+  {
+    "id": "S139-12",
+    "area": "tools",
+    "change": "truncated-write guard: refuse a write/str_replace whose arguments were cut off (unclosed JSON, finish_reason=length); never repair JSON for mutating tools",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "Codebuff truncated-write-guard",
+    "status": "take"
+  },
+  {
+    "id": "S139-13",
+    "area": "subagents",
+    "change": "explicit spawn guards: per-call spawn limit (6) and a live tree limit (20) on top of max_children/max_depth",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "Codebuff MAX_SPAWN_AGENTS_PER_CALL / MAX_LIVE_SUBAGENTS_PER_ROOT",
+    "status": "take"
+  },
+  {
+    "id": "S139-14",
+    "area": "trust",
+    "change": "y/N trust gate for repository .agents/mcp.json with control-character escaping and a 0600 store",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "Codebuff agent-dir-trust",
+    "status": "ours-better"
+  },
+  {
+    "id": "S139-15",
+    "area": "protocol",
+    "change": "auto-repair of malformed tool-call JSON and aliases for invented tool names before the protocol error counter",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "Codebuff repair-tool-json, TOOL_NAME_ALIASES",
+    "status": "skip"
+  },
+  {
+    "id": "S139-16",
+    "area": "tools",
+    "change": "terminal command broker (process-group root, self-reap) and shell-mismatch hints",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "Codebuff run-terminal-command",
+    "status": "skip"
+  },
+  {
+    "id": "S139-17",
+    "area": "skills",
+    "change": "skill_view returns the skill base directory so scripts/, references/, assets/ resolve against the skill directory, not the workspace",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "Codebuff formatSkillContent (skill resource paths)",
+    "status": "take"
+  },
+  {
+    "id": "S139-18",
+    "area": "planning",
+    "change": "action that writes a plan file and hands it to the owner for review (waiting_plan pause, continue on plan.approve)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "Codebuff create_plan + end_turn",
+    "status": "take"
+  }
+]

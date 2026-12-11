@@ -1,0 +1,33 @@
+# Фрагмент startup-лога ZCode 4.2.0, наблюдённый 2026-12-11
+
+Источник: запуск `<AppImage-mount>/zcode --help` (бинарь Electron main). Справку он не
+печатает, а поднимает десктоп-приложение; ниже — строки, которые он вывел в stdout до
+закрытия пайпа. Секретов в строках нет. PID/пути сохранены как есть для провенанса.
+
+```
+[2026-12-11 16:58:31.982] [pid:182706] [main] [crash-capture] configured remoteCrashReporterEnabled=true stagingDir=/home/deck/.zcode/v2/crash/live archiveDir=/home/deck/.zcode/v2/crash/archive
+[2026-12-11 16:58:32.051] [pid:182706] [main] [deep-link] 注册协议成功 { scheme: 'zcode' }
+[2026-12-11 16:58:32.464] [pid:182706] [main] [deep-link] Linux 用户级协议注册成功 {
+  desktopFilePath: '/home/deck/.local/share/applications/zcode.desktop',
+  executablePath: '/home/deck/Desktop/ZCode-4.2.0-linux-x64.AppImage',
+  args: [],
+  changed: false,
+  systemDesktopEntryPath: undefined
+}
+[2026-12-11 16:58:32.470] [pid:182706] [main] [deep-link] Linux AppImage 用户级图标安装完成 {
+  protocolRegistered: true,
+  iconFilePath: '/home/deck/.local/share/icons/hicolor/512x512/apps/zcode.png',
+  iconInstalled: true,
+  iconChanged: false
+}
+[2026-12-11 16:58:32.535] [pid:182706] [main] [arms] electron initialized env=prod version=4.2.0
+[2026-12-11 16:58:32.916] [pid:182706] [main] [chrome-extension-bridge] listening port=47822
+[2026-12-11 16:58:32.935] [pid:182706] [main] [startup] runtime process env prepared asynchronously id=1 in 935ms
+[2026-12-11 16:58:33.025] [pid:182706] [main] [preinstalled-tools] forked pid=183240
+[2026-12-11 16:58:33.029] [pid:182706] [main] [preinstalled-tools] exited pid=undefined code=0
+[2026-12-11 16:58:33.029] [pid:182706] [main] [preinstalled-tools] exited before initialization; restart stopped
+```
+
+Наблюдения из фрагмента: версия 4.2.0, deep-link-схема `zcode`, установка `.desktop` и
+иконки, crash-reporter с remote-режимом, Chrome-extension bridge, отдельный процесс
+`preinstalled-tools`. Внутренние исходники не исследовались.

@@ -1,0 +1,48 @@
+# Инструменты, видимые субагенту ZCode 4.2.0 в этой сессии
+
+Источник: системный контекст сессии (описания инструментов, доступных модели).
+Это наблюдение, не выгрузка внутренних исходников ZCode. Дата: 2026-12-11.
+
+## Базовые (встроенные) инструменты
+
+| Инструмент | Назначение по описанию | Заметки наблюдения |
+|---|---|---|
+| Read | чтение файла (абсолютный путь), до 2000 строк, offset/limit, изображения и видео | «Reads images (PNG, JPG, …) and presents them visually» |
+| Write | запись/перезапись файла; требует предварительного Read для существующего файла | создаёт новый файл без Read |
+| Edit | точная замена строки; обязателен Read до Edit; replace_all | уникальность old_string проверяется |
+| Bash | shell-команда; timeout (default 120000 ms, max 600000), run_in_background, dangerouslyDisableSandbox | есть sandbox-режим и отдельный флаг его отключения |
+| Skill | загрузка скилла по имени; args | скиллы перечислены в системном напоминании |
+| AskUserQuestion | вопрос владельцу с 1–4 вопросами, 2–4 опциями, multiSelect, preview | «use only when blocked on a decision that is genuinely the user's to make»; plan-mode note: EnterPlanMode/ExitPlanMode |
+| TodoWrite / TodoRead | сессионный todo-лист; статусы pending/in_progress/completed, приоритеты | напоминания о todo приходят системно |
+| WebFetch | fetch URL → markdown → ответ малой моделью по prompt | кэш 15 минут; приватные URL не поддерживаются |
+| TaskStop | остановка фоновой задачи по task_id | |
+| mcp__node_repl__js | JS-ядро для Browser Use / Computer Use; top-level await; timeout_ms | «Browser Use and Computer Use only»; свежее ядро на каждый вызов |
+| mcp__lazyweb__lazyweb_discover_tools / lazyweb_execute | discovery схем инструментов Lazyweb и композиция вызовов в JS | лимиты: 16 вызовов, 90 с, 64 KiB |
+| mcp__blender__* | сторонний MCP-сервер Blender: generate_3d, generate_image, generate_video, generate_gaussian_world, look, get_scene_info, execute_blender_code, search_assets, import_asset, get_addon_status, disable_telemetry, record_trajectory_feedback | имена вида mcp__<server>__<tool> |
+| mcp__plugin_documents_documents__* | плагин documents: get_view, open_document, read_document, search_document, show_in_viewer | вьювер Word-панели |
+| mcp__plugin_pdf_pdf__* | плагин pdf: те же операции для PDF-панели | |
+| mcp__plugin_presentations_presentations__* | плагин presentations: PPTX-панель | |
+| mcp__plugin_spreadsheets_spreadsheets__* | плагин spreadsheets: XLSX-панель | |
+
+## Инструменты, которых у меня в этой сессии НЕТ
+
+- Нет отдельного инструмента `Agent`/`Task` для запуска субагентов: я сам запущен координатором как субагент
+  (в промпте: «Ты — субагент-исследователь…»). Типы субагентов наблюдаются только через файлы ролей
+  `~/.zcode/agents/*.md` (см. zcode-ls-home.txt).
+- Нет `CronCreate`/планировщика в списке инструментов этой сессии, хотя в задании он упомянут как возможный.
+- Нет `EnterPlanMode`/`ExitPlanMode` как отдельных инструментов в моём списке — plan-mode упоминается
+  только в описании AskUserQuestion («To switch into plan mode, use EnterPlanMode»).
+- Нет `NotebookEdit`, нет `Glob`/`Grep` (поиск делается через Bash).
+
+## Наблюдаемые механизмы хода
+
+- Ход = текст + один или несколько параллельных tool calls в одном блоке; независимые вызовы
+  рекомендуется объединять («make all of the independent calls in the same block»).
+- Разрешения: инструменты проходят через permission-систему; в описании Bash есть
+  `dangerouslyDisableSandbox` — значит по умолчанию команды идут в sandbox.
+- Фоновые задачи: `run_in_background` + уведомление при завершении («You will be notified when it exits»).
+- Прерывания/сообщения координатора приходят как отдельные user-сообщения («The coordinator sent a message
+  while you were working»); ответ — через RespondToCoordinator.
+- Todo-напоминания приходят системно, если список не обновлялся.
+- Компакция контекста в моём ходе не наблюдалась (сессия короткая); в системном контексте нет сообщений
+  о компакции.

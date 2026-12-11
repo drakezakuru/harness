@@ -1,0 +1,61 @@
+# Манифесты официальных плагинов ZCode (публичные .zcode-plugin/plugin.json)
+# Источник: /home/deck/.zcode/cli/plugins/cache/zcode-plugins-official/*/; вывод машинный, 2026-12-11
+# Версия выбрана как максимальная по числовым компонентам.
+
+android-emulator: name=android-emulator version=0.1.3 license=MIT skills=skills mcp=['android-emulator'] ui_surfaces=[]
+  desc: Provides Android development workflows and emulator automation for ZCode.
+
+browser-use: name=browser-use version=0.5.3 license=MIT skills=skills mcp=[] ui_surfaces=[]
+  desc: Built-in browser automation runtime and guidance for Desktop IAB and explicitly enabled CLI-managed headless CDP: open, navigate, inspect, click, type, screenshot, record workspace WebM videos, and verify web pages and local dev targets.
+
+computer-use: name=computer-use version=0.6.6 license=Apache-2.0 skills=skills mcp=[] ui_surfaces=[]
+  desc: Computer Use: automate desktop apps with mouse, keyboard, and UI element control.
+
+design: name=design version=0.8.0 license=Apache-2.0 skills=./skills mcp=[] ui_surfaces=[]
+  desc: Design workflow for UI, web, app prototypes and HTML decks, delivered as workspace files.
+
+document-skills: name=document-skills version=0.1.5 license=SEE LICENSE IN skills/docx/LICENSE.txt skills=skills mcp=['image_search'] ui_surfaces=[]
+  desc: Built-in DOCX and PDF document production skills, published as an official ZCode plugin.
+
+documents: name=documents version=0.2.10 license=Apache-2.0 skills=skills mcp=['documents'] ui_surfaces=['documents']
+  desc: DOCX document production skills and a Word viewer panel, published as an official ZCode plugin.
+
+image-search: name=image-search version=0.1.1 license=Apache-2.0 skills=None mcp=['image_search'] ui_surfaces=[]
+  desc: Official ZCode image search MCP server for finding illustrations and reference images.
+
+ios-simulator: name=ios-simulator version=0.1.0 license=MIT skills=skills mcp=['ios-simulator'] ui_surfaces=[]
+  desc: Provides iOS development workflows and simulator automation for ZCode.
+
+node-repl-host: name=node-repl-host version=0.7.2 license=MIT skills=None mcp=[] ui_surfaces=[]
+  desc: Shared node_repl runtime host for ZCode official capabilities. Not user-facing: it carries no skill and appears in no marketplace listing; Browser Use and Computer Use enable it and contribute their own skills, docs and runtime assets.
+
+pdf: name=pdf version=0.2.11 license=Apache-2.0 skills=skills mcp=['pdf'] ui_surfaces=['pdf']
+  desc: PDF production skills and a PDF viewer panel, published as an official ZCode plugin.
+
+plugin-creator: name=plugin-creator version=0.1.1 license=MIT skills=skills mcp=[] ui_surfaces=[]
+  desc: Develop and validate ZCode plugins through a local dev marketplace, installation, trials and updates.
+
+presentations: name=presentations version=0.2.10 license=Apache-2.0 skills=skills mcp=['presentations'] ui_surfaces=['presentations']
+  desc: PPTX presentation production skills and a PowerPoint viewer panel, published as an official ZCode plugin.
+
+restore-legacy-sessions: name=restore-legacy-sessions version=0.1.0 license=MIT skills=skills mcp=[] ui_surfaces=[]
+  desc: Select and restore legacy ACP-era ZCode sessions into the new ZCode task and session store.
+
+skill-creator: name=skill-creator version=0.1.0 license=MIT skills=skills mcp=[] ui_surfaces=[]
+  desc: Create, edit, and iterate local ZCode skills.
+
+spreadsheets: name=spreadsheets version=0.2.10 license=Apache-2.0 skills=skills mcp=['spreadsheets'] ui_surfaces=['spreadsheets']
+  desc: XLSX spreadsheet production skills and an Excel viewer panel, published as an official ZCode plugin.
+
+visualize: name=visualize version=0.1.2 license=Apache-2.0 skills=skills mcp=[] ui_surfaces=[]
+  desc: Create interactive explanations, charts and design previews in ZCode conversations.
+
+zcode-cua: name=zcode-cua version=0.5.12 license=MIT skills=skills mcp=['computer-use'] ui_surfaces=[]
+  desc: Computer Use: automate desktop apps with mouse, keyboard, and UI element control.
+
+zcode-guide: name=zcode-guide version=0.3.0 license=MIT skills=skills mcp=[] ui_surfaces=[]
+  desc: ZCode usage and self-diagnosis guide: teaches agents and users how to configure MCP servers, commands, skills, hooks, and plugins, and how to locate and fix configuration problems for each.
+
+zcode-site: name=zcode-site version=0.5.1 license=MIT skills=skills mcp=['sites'] ui_surfaces=['sites']
+  desc: Publish new or throwaway web projects to ZCode Sites for a quick preview or share link, and manage the site.
+

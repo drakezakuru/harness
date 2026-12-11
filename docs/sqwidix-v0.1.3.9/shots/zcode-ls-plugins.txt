@@ -1,0 +1,108 @@
+$ ls /home/deck/.zcode/cli/plugins/cache/zcode-plugins-official
+android-emulator
+browser-use
+computer-use
+design
+documents
+document-skills
+image-search
+ios-simulator
+node-repl-host
+pdf
+plugin-creator
+presentations
+restore-legacy-sessions
+skill-creator
+spreadsheets
+visualize
+zcode-cua
+zcode-guide
+zcode-site
+
+== browser-use versions ==
+0.1.0
+0.3.0
+0.4.0
+0.4.1
+0.4.2
+0.5.1
+0.5.2
+0.5.3
+== computer-use versions ==
+0.5.13
+0.5.14
+0.6.1
+0.6.3
+0.6.4
+0.6.5
+0.6.6
+== documents versions ==
+0.1.7
+0.1.8
+0.2.0
+0.2.1
+0.2.10
+0.2.2
+== pdf versions ==
+0.1.7
+0.1.8
+0.2.1
+0.2.11
+0.2.2
+0.2.3
+== presentations versions ==
+0.1.7
+0.1.8
+0.2.0
+0.2.1
+0.2.10
+0.2.2
+== spreadsheets versions ==
+0.1.7
+0.1.8
+0.2.0
+0.2.1
+0.2.10
+0.2.2
+== zcode-guide versions ==
+0.1.0
+0.2.0
+0.3.0
+== node-repl-host versions ==
+0.6.0
+0.6.1
+0.7.0
+0.7.1
+0.7.2
+== skill-creator versions ==
+0.1.0
+== plugin-creator versions ==
+0.1.1
+== zcode-site versions ==
+0.4.2
+0.5.0
+0.5.1
+== design versions ==
+0.7.2
+0.8.0
+== visualize versions ==
+0.1.0
+0.1.1
+0.1.2
+== image-search versions ==
+0.1.1
+== android-emulator versions ==
+0.1.0
+0.1.1
+0.1.3
+== ios-simulator versions ==
+0.1.0
+== zcode-cua versions ==
+0.5.12
+== document-skills versions ==
+0.1.0
+0.1.2
+0.1.4
+0.1.5
+== restore-legacy-sessions versions ==
+0.1.0
