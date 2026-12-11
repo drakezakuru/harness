@@ -1,0 +1,148 @@
+{
+ "surveyed_at": "2026-12-11",
+ "source": "docs/sqwidix-deferred/BACKLOG.md (28 deferred from decisions.json 0.1.4.0)",
+ "method": "AskUserQuestion, 7 rounds x 4, each item asked individually (owner rule)",
+ "vocabulary": "take = взять в указанную версию серии; deferred = оставить в очереди",
+ "decisions": {
+  "S132-06": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "виджет (вопреки рекомендации отложить — берём policy.toml вместе с S133-02)"
+  },
+  "S133-02": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "владелец: «версия 01401 да берем»"
+  },
+  "S133-03": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "виджет"
+  },
+  "S133-06": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "владелец: «в 01402»"
+  },
+  "S133-09": {
+   "decision": "take",
+   "target": "0.1.4.0.3",
+   "note": "владелец: «в 01.4.0.3»"
+  },
+  "S133-10": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "виджет"
+  },
+  "S133-11": {
+   "decision": "take",
+   "target": "0.1.4.0.3",
+   "note": "владелец: «1403»"
+  },
+  "S133-13": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "виджет"
+  },
+  "S134-02": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "виджет"
+  },
+  "S134-05": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "виджет"
+  },
+  "S133-14": {
+   "decision": "take",
+   "target": "0.1.4.0.4",
+   "note": "владелец: «в 0.1404»"
+  },
+  "S134-01": {
+   "decision": "take",
+   "target": "0.1.4.0.4",
+   "note": "владелец: «тоже» (к 0.1404)"
+  },
+  "S135-18": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "виджет"
+  },
+  "S134-09": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "виджет"
+  },
+  "S134-15": {
+   "decision": "take",
+   "target": "0.1.4.0.5",
+   "note": "владелец: «01405»"
+  },
+  "S136-08": {
+   "decision": "deferred",
+   "target": null,
+   "note": "оставить отложенным (виджет)"
+  },
+  "S137-05": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "виджет"
+  },
+  "S137-06": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "виджет"
+  },
+  "S137-11": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "виджет"
+  },
+  "S137-16": {
+   "decision": "take",
+   "target": "0.1.4.0.1",
+   "note": "владелец переспросил и выбрал «В 0.1.4.0.1»"
+  },
+  "S138-01": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "виджет"
+  },
+  "S138-02": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "виджет"
+  },
+  "S138-03": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "виджет"
+  },
+  "S138-04": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "виджет"
+  },
+  "S138-05": {
+   "decision": "take",
+   "target": "0.1.4.0.5",
+   "note": "виджет"
+  },
+  "S138-06": {
+   "decision": "take",
+   "target": "0.1.4.0.5",
+   "note": "виджет"
+  },
+  "S138-09": {
+   "decision": "take",
+   "target": "0.1.4.0.6",
+   "note": "владелец: «01406»"
+  },
+  "S139-07": {
+   "decision": "take",
+   "target": "0.1.4.0.2",
+   "note": "виджет"
+  }
+ }
+}
