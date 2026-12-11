@@ -1,0 +1,236 @@
+[
+  {
+    "id": "S132-01",
+    "area": "error-handling",
+    "change": "Перед решением «пустой финальный текст» нормализовать невидимый контент: убрать zero-width (U+200B–U+200D, U+FEFF, U+200E, U+200F) и HTML-комментарии, затем trim; пусто после нормализации — empty_final, иначе обычный разбор JSON",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "gemini-cli packages/core/src/core/geminiChat.ts:1799-1814",
+    "status": "take"
+  },
+  {
+    "id": "S132-02",
+    "area": "error-handling",
+    "change": "Разделить коды протокола: thinking_only (в ответе только <think>/reasoning) и blocked_by_finish_reason (safety/recitation/content_filter/other) вместо общего empty_final/invalid_json; code и finish_reason — в session.jsonl",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "gemini-cli geminiChat.ts:385-407, utils/constants.ts:20-40",
+    "status": "take"
+  },
+  {
+    "id": "S132-03",
+    "area": "error-handling",
+    "change": "В событие protocol_error писать provider response_id (если провайдер его отдаёт) рядом с finish_reason и кодом — чтобы K2 разбирался по журналу",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex protocol/src/error.rs:127-137 (ResponseIncompleteError)",
+    "status": "take"
+  },
+  {
+    "id": "S132-04",
+    "area": "error-handling",
+    "change": "Опциональный повтор на empty_final: один повтор того же запроса с nudge-строкой в конце messages (не в system), счётчик ошибок протокола не сбрасывается; по умолчанию off, K2 считается по строгому счётчику",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "gemini-cli geminiChat.ts:316-380,1170-1190 (applyRetryNudge)",
+    "status": "take"
+  },
+  {
+    "id": "S132-05",
+    "area": "approvals",
+    "change": "«Второе мнение»: при JEV p_no 0.4–0.6 и разрушительном действии — read-only ревьюер с жёстким лимитом времени 30 с, вердикт в jev.log; пороги 0.6/0.4 не меняются",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "codex core/src/guardian/*, ext/guardian-reviewer/src/lib.rs:95 (REVIEW_TIMEOUT 90s)",
+    "status": "take"
+  },
+  {
+    "id": "S132-06",
+    "area": "approvals",
+    "change": "Декларативные правила .harness/policy.toml: prefix/regex → allow|deny|ask, deny убирает действие из списка, предложенного модели; линейные шаблоны с ограничением длины и числа правил",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "gemini-cli docs/reference/policy-engine.md",
+    "status": "take"
+  },
+  {
+    "id": "S132-07",
+    "area": "approvals",
+    "change": "Класс «только человек» (human): правило, которое не может удовлетворить ни JEV, ни авто-ревьюер — только явное подтверждение владельца; в non-interactive — permission_required и остановка",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex execpolicy-rules/src/decision.rs:9-19 (PromptUser)",
+    "status": "take"
+  },
+  {
+    "id": "S132-08",
+    "area": "sandbox",
+    "change": "Защита метаданных внутри workspace (.git, .harness, harness.toml и др.) как read-only подпутей",
+    "risk": "low",
+    "license": "—",
+    "source": "codex protocol/src/protocol.rs WritableRoot; gemini-cli services/sandboxManager.ts:198-211",
+    "status": "ours-better"
+  },
+  {
+    "id": "S132-09",
+    "area": "headless",
+    "change": "run --output-format json — один финальный объект {session_id, response, stats, error, warnings} для простых скриптов; JSONL остаётся при --json",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "gemini-cli packages/core/src/output/json-formatter.ts:14-46",
+    "status": "take"
+  },
+  {
+    "id": "S132-10",
+    "area": "headless",
+    "change": "run --ephemeral — не писать сессию/чекпоинт на диск (CI/корпус); handoff для эфемерной сессии отвечает кодом 2",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex exec/src/cli.rs:72-73",
+    "status": "take"
+  },
+  {
+    "id": "S132-11",
+    "area": "headless",
+    "change": "run --output-schema FILE — JSON Schema для finish-пейлоада, fail-closed при несоответствии",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "codex exec/src/cli.rs:85-86",
+    "status": "skip"
+  },
+  {
+    "id": "S132-12",
+    "area": "sessions",
+    "change": "/rewind — выбор «разговор+файлы / только разговор / только файлы» поверх checkpoint.json и write-journal receipts",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "gemini-cli docs/cli/rewind.md",
+    "status": "take"
+  },
+  {
+    "id": "S132-13",
+    "area": "sessions",
+    "change": "Явный маркер усечения при сохранении усечённого наблюдения в session.jsonl/transcript",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex rollout/src/policy.rs:14-30 (PERSISTED_*_TRUNCATION_MARKER)",
+    "status": "take"
+  },
+  {
+    "id": "S132-14",
+    "area": "sessions",
+    "change": "Сжатие старых транскриптов (gzip) по TTL с читаемым хвостом",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex rollout/src/compression.rs:26 (.zst)",
+    "status": "skip"
+  },
+  {
+    "id": "S132-15",
+    "area": "protocol",
+    "change": "JSON-RPC 2.0 фасад поверх sidecar для внешних клиентов",
+    "risk": "high",
+    "license": "Apache-2.0",
+    "source": "codex app-server-protocol/src/rpc.rs:1-2",
+    "status": "skip"
+  },
+  {
+    "id": "S132-16",
+    "area": "memory",
+    "change": "Иерархия AGENTS.md: корень проекта (маркер .git) → cwd, AGENTS.override.md, fallback-имена, с пометкой untrusted в промпте",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "codex core/src/agents_md.rs:1-26",
+    "status": "take"
+  },
+  {
+    "id": "S132-17",
+    "area": "memory",
+    "change": "Бюджет байт на проектные инструкции (project_doc_max_bytes = 32 KiB)",
+    "risk": "low",
+    "license": "—",
+    "source": "codex config/src/config_toml.rs:76",
+    "status": "skip"
+  },
+  {
+    "id": "S132-18",
+    "area": "interface",
+    "change": "/status показывает токены (in/out) рядом с USD и шагами",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex /status + exec/src/exec_events.rs:62-78",
+    "status": "take"
+  },
+  {
+    "id": "S132-19",
+    "area": "error-handling",
+    "change": "Отдельный класс «обрыв стрима» с отбрасыванием частичного текста (уже реализовано в _read_sse)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex core/src/session/turn.rs:3551-3556",
+    "status": "ours-better"
+  },
+  {
+    "id": "S132-20",
+    "area": "error-handling",
+    "change": "Сообщение с временем повтора (UTC) при 429/Retry-After — в консоль и handoff",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex core/src/responses_retry.rs:44-68",
+    "status": "take"
+  },
+  {
+    "id": "S132-21",
+    "area": "approvals",
+    "change": "Сессионный кэш «не спрашивать для команд, начинающихся с X»",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex tui snapshot approval_modal_exec (option 2), with_cached_approval",
+    "status": "ours-better"
+  },
+  {
+    "id": "S132-22",
+    "area": "sandbox",
+    "change": "Маскирование .env/.env.* и .git в песочнице",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "gemini-cli packages/core/src/services/sandboxManager.ts:198-211",
+    "status": "ours-better"
+  },
+  {
+    "id": "S132-23",
+    "area": "sandbox",
+    "change": "bwrap --unshare-all/--share-net для изоляции инструментов",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "gemini-cli packages/core/src/sandbox/linux/bwrapArgsBuilder.ts:38-46",
+    "status": "skip"
+  },
+  {
+    "id": "S132-24",
+    "area": "protocol",
+    "change": "Явный предохранитель витков агентного цикла (MAX_TURNS=100)",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "gemini-cli packages/core/src/core/client.ts:86",
+    "status": "ours-better"
+  },
+  {
+    "id": "S132-25",
+    "area": "error-handling",
+    "change": "Не ретраить семантические ошибки, только транспортные",
+    "risk": "low",
+    "license": "Apache-2.0",
+    "source": "codex core/src/responses_retry.rs:71-86",
+    "status": "ours-better"
+  },
+  {
+    "id": "S132-26",
+    "area": "sessions",
+    "change": "/restore через теневой git-репозиторий",
+    "risk": "medium",
+    "license": "Apache-2.0",
+    "source": "gemini-cli docs/cli/checkpointing.md",
+    "status": "ours-better"
+  }
+]

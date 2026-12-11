@@ -1,0 +1,7 @@
+usage: sqwidix execution-policy [-h] {show,models,set} ...
+
+positional arguments:
+  {show,models,set}
+
+options:
+  -h, --help         show this help message and exit
