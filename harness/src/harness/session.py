@@ -20,6 +20,12 @@ CHECKPOINT_VERSION = 3  # 3: v3 fields (write_seq/stage/pending_questions/aborte
 READABLE_VERSIONS = (1, 2, 3)
 SESSION_ID = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 DAY_S = 86400
+# Append-only per-mutation checkpoint history (S135-08/S132-12). One line per write_seq;
+# the first checkpoint of a write (before_write) is the rewind-visible conversation state.
+CHECKPOINT_HISTORY = "checkpoints.jsonl"
+# Only the pre-publication checkpoint is captured. `after_write`/`write` is the same conversation
+# state and would duplicate the row; a stale `write` reason restored on resume must not mint a point.
+REWIND_CHECKPOINT_REASONS = frozenset({"before_write"})
 
 
 class SessionError(RuntimeError):
@@ -47,6 +53,7 @@ class Session:
                 self._observed_seq = sum(1 for _ in fh)
         except OSError:
             self._observed_seq = 0
+        self._rewind_seqs = read_rewind_seqs(self.dir)
 
     def create(self) -> "Session":
         self.artifacts.mkdir(parents=True, exist_ok=True)
@@ -95,6 +102,50 @@ class Session:
         data = _clean({"version": CHECKPOINT_VERSION, **state})
         payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
         atomic_write_bytes(self.checkpoint_path, payload, mode=0o600, create_parents=True)
+        try:
+            self._remember_rewind_point(data)
+        except (OSError, TypeError, ValueError):
+            # Rewind history is additive evidence; a full disk or a bad state must not cost the checkpoint itself.
+            pass
+
+    def _remember_rewind_point(self, data: dict[str, Any]) -> None:
+        """Дописать состояние чекпоинта в append-only `checkpoints.jsonl` на каждую мутацию (S135-08).
+
+        Пишем только первый чекпоинт данной записи (`before_write`), чтобы разговор в точке rewind
+        соответствовал состоянию до публикации записи; `write`-чекпоинт того же seq — дубль.
+        """
+        reason = str(data.get("last_checkpoint_reason") or "")
+        write_seq = data.get("write_seq")
+        if reason not in REWIND_CHECKPOINT_REASONS or type(write_seq) is not int or write_seq < 1:
+            return
+        with self._journal_lock:
+            if write_seq in self._rewind_seqs:
+                return
+            record = {
+                "kind": "rewind_point",
+                "write_seq": write_seq,
+                "step": data.get("step") if type(data.get("step")) is int else 0,
+                "reason": reason,
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "session_seq": self._observed_seq,
+                "checkpoint": data,
+            }
+            line = json.dumps(_clean(record), ensure_ascii=False, default=str) + "\n"
+            # The history mirrors checkpoint.json (messages may contain session state), so keep it 0600.
+            fd = os.open(self.dir / CHECKPOINT_HISTORY, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                    fh.write(line)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except BaseException:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+            self._rewind_seqs.add(write_seq)
 
     def read_checkpoint(self) -> dict[str, Any]:
         try:
@@ -135,6 +186,45 @@ def describe_step(record: dict[str, Any]) -> tuple[str, str]:
     else:
         text = f"{agent}: {kind}"
     return re.sub(r"[^a-z0-9_]", "_", kind.lower())[:64], text[:1000]
+
+
+def read_rewind_history(session_dir: Path) -> list[dict[str, Any]]:
+    """Valid `rewind_point` rows in checkpoint order; malformed or torn rows are skipped, not trusted.
+
+    The file is append-only: a rewind never deletes or rewrites earlier points.
+    """
+    path = Path(session_dir) / CHECKPOINT_HISTORY
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    seen: set[int] = set()
+    rows: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("kind") != "rewind_point":
+            continue
+        seq, checkpoint = row.get("write_seq"), row.get("checkpoint")
+        if (type(seq) is not int or not 1 <= seq <= 2147483647 or seq in seen
+                or not isinstance(checkpoint, dict) or checkpoint.get("version") not in READABLE_VERSIONS
+                or not isinstance(checkpoint.get("messages"), list)):
+            continue
+        if type(row.get("step")) is not int or row["step"] < 0:
+            row["step"] = 0
+        if type(row.get("session_seq")) is not int or row["session_seq"] < 0:
+            row["session_seq"] = 0
+        seen.add(seq)
+        rows.append(row)
+    return rows
+
+
+def read_rewind_seqs(session_dir: Path) -> set[int]:
+    return {int(row["write_seq"]) for row in read_rewind_history(session_dir)}
 
 
 def _clean(value: Any) -> Any:

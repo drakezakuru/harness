@@ -155,7 +155,7 @@ def run_chat_repl(
                 continue
 
             if line.startswith("/"):
-                should_exit, code = _handle_slash(state, line, out_fn)
+                should_exit, code = _handle_slash(state, line, out_fn, input_fn)
                 if should_exit:
                     return code
                 continue
@@ -212,7 +212,8 @@ def _confirm_with(input_fn: Callable[[str], str], out_fn: Callable[[str], None])
     return confirm
 
 
-def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]) -> tuple[bool, int]:
+def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None],
+                  input_fn: Callable[[str], str] | None = None) -> tuple[bool, int]:
     parts = line.split()
     cmd = parts[0].lower()
     args = parts[1:]
@@ -237,6 +238,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /skills [поиск|list]       — список установленных скиллов или поиск в маркетплейсе\n"
             "  /branch [имя|switch <имя>] — ветки чата (создать, переключить, список)\n"
             "  /undo [checkpoint_id]      — откатить файлы к последнему чекпоинту\n"
+            "  /rewind [list|<seq> [both|conversation|files]] — точки write-journal: разговор и/или файлы\n"
             "  /dict [термин=описание]    — словарь терминов проекта\n"
             "  /diff [staging_id]         — сводка локального diff скачанного staging\n"
             "  /quit, /exit               — выход из чата"
@@ -318,6 +320,117 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             out_fn(f"откат выполнен ({len(restored)} файл(ов)): {', '.join(restored)}")
         except Exception as exc:  # noqa: BLE001
             out_fn(f"undo недоступен: {redact(str(exc))}")
+        return False, 0
+
+    if cmd == "/rewind":
+        # S132-12: выбор «разговор+файлы / только разговор / только файлы» поверх checkpoint.json
+        # и write-journal receipts; S135-09: fork вместо удаления истории.
+        from ..rewind import SessionRewind
+
+        base = Path(state.cfg.session.dir)
+        sid = state.active_session_id
+        if not sid:
+            items = list_sessions(base)
+            sid = items[-1]["session_id"] if items else None
+        if not sid:
+            out_fn("нет сессий: сначала выполните задачу.")
+            return False, 0
+
+        def show_points(selectable: bool) -> None:
+            out_fn(f"точки rewind сессии {sid} (новые сверху):")
+            for index, point in enumerate(reversed(points), 1):
+                conv = f"да ({point['conversation_messages']})" if point["conversation"] else "нет"
+                prefix = f"[{index}] " if selectable else ""
+                out_fn(f"  {prefix}seq={point['write_seq']}  шаг={point['step']}  "
+                       f"файл={point.get('path') or '-'}  разговор={conv}")
+
+        try:
+            rewind = SessionRewind(base / sid, Path(state.cfg.workspace.root))
+            points = rewind.points()
+            if not points:
+                out_fn(f"в сессии {sid} нет точек rewind (журнал записей пуст).")
+                return False, 0
+            if args and args[0].lower() == "list":
+                show_points(selectable=False)
+                return False, 0
+            selected = None
+            mode = ""
+            if args:
+                try:
+                    seq = int(args[0])
+                except ValueError:
+                    out_fn("использование: /rewind [list|<seq> [both|conversation|files]]")
+                    return False, 0
+                selected = next((p for p in points if p["write_seq"] == seq), None)
+                if selected is None:
+                    out_fn(f"точки seq={seq} нет; /rewind list покажет доступные.")
+                    return False, 0
+                aliases = {"both": "both", "all": "both", "conversation": "task", "task": "task",
+                           "talk": "task", "files": "files", "file": "files"}
+                if len(args) > 1:
+                    mode = aliases.get(args[1].lower(), "")
+                    if not mode:
+                        out_fn("режим: both (разговор+файлы), conversation (только разговор) или files (только файлы)")
+                        return False, 0
+            if input_fn is None:
+                out_fn("выбор недоступен в этом режиме; используйте /rewind <seq> <both|conversation|files>.")
+                return False, 0
+            if selected is None:
+                show_points(selectable=True)
+                try:
+                    choice = input_fn("номер точки (q — отмена): ").strip().lower()
+                except EOFError:
+                    choice = "q"
+                if choice in ("q", ""):
+                    out_fn("отменено.")
+                    return False, 0
+                if not choice.isdigit() or not 1 <= int(choice) <= len(points):
+                    out_fn("неверный номер точки.")
+                    return False, 0
+                selected = points[len(points) - int(choice)]  # список показан новыми сверху
+            if not mode:
+                out_fn("что восстановить?\n  1) разговор+файлы\n  2) только разговор\n  3) только файлы")
+                try:
+                    choice = input_fn("вариант [1]: ").strip()
+                except EOFError:
+                    choice = ""
+                mode = {"1": "both", "2": "task", "3": "files", "": "both"}.get(choice, "")
+                if not mode:
+                    out_fn("неверный вариант.")
+                    return False, 0
+            seq = int(selected["write_seq"])
+            if mode in ("task", "both") and not selected["conversation"]:
+                out_fn(f"для seq={seq} нет снимка разговора; доступен только /rewind {seq} files")
+                return False, 0
+            if mode in ("files", "both") and not selected["files_available"]:
+                out_fn(f"для seq={seq} нет проверенных версий файлов; доступен только /rewind {seq} conversation")
+                return False, 0
+            affected = selected["tracked_files"]
+            if mode in ("files", "both"):
+                try:
+                    affected = len(rewind.plan_files(seq))
+                except Exception:  # noqa: BLE001 — предпросмотр не должен ломать подтверждение
+                    pass
+            try:
+                answer = input_fn(f"применить rewind к seq={seq} ({mode}, файлов: {affected})? [y/N] ").strip().lower()
+            except EOFError:
+                answer = ""
+            if answer not in ("y", "yes", "д", "да"):
+                out_fn("отменено.")
+                return False, 0
+            outcome = rewind.restore(seq, mode)
+            if mode in ("files", "both"):
+                out_fn(f"файлы: восстановлено={len(outcome.restored)}, удалено={len(outcome.deleted)}, "
+                       f"оставлено={len(outcome.kept)}, конфликтов={len(outcome.conflicts)}")
+                if outcome.conflicts:
+                    out_fn("конфликты (внешние правки не тронуты): " + ", ".join(outcome.conflicts))
+            if outcome.fork:
+                out_fn(f"разговор: fork {outcome.fork} (событие restore #{outcome.event_seq}); "
+                       f"продолжить: /resume {outcome.fork}")
+            else:
+                out_fn(f"событие restore #{outcome.event_seq} добавлено в журнал; история не удалена.")
+        except Exception as exc:  # noqa: BLE001 — команда не должна ронять REPL
+            out_fn(f"rewind недоступен: {redact(str(exc))}")
         return False, 0
 
     if cmd == "/dict":

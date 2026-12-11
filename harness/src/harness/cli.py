@@ -6,7 +6,7 @@
 - `harness cancel [SESSION] [--workdir DIR] [--reason TEXT] [--last] [--json]` — отменить локальную сессию
 - `harness chat` (REPL; server REPL when `[owner]`+`[server]` are configured, local offline REPL otherwise)
 - `harness sync preview|upload|download|diff|apply|rollback`
-- `harness sessions list|show|export|resume|fork|archive|unarchive|status|events|steer|pause|unpause|cancel`
+- `harness sessions list|show|export|resume|fork|rewind|restore|archive|unarchive|status|events|steer|pause|unpause|cancel`
 - `harness server status|worker|check|clean`
 - `harness handoff SESSION [--config FILE] [--json]`
 - `harness plan ingest [--root DIR]... [--out FILE] [--json]` (plan docs -> deduplicated backlog tasks)
@@ -931,6 +931,9 @@ def _cmd_sessions_server(env: _Env) -> int:
             return EXIT_OK
         if cmd in ("archive", "unarchive"):
             return _unavailable(env, f"{cmd}: у серверного контракта нет такой операции (не имитируется)", json_mode)
+        if cmd in ("rewind", "restore"):
+            return _unavailable(env, "sessions rewind/restore работает с локальными чекпоинтами и write-journal; "
+                                     "используйте --offline", json_mode)
         sid = _resolve_session(env, client)
         if cmd in ("resume", "fork"):
             if sid is None:
@@ -1093,11 +1096,123 @@ def _newest_local(base: Path) -> str | None:
     return items[-1]["session_id"] if items else None
 
 
+def _rewind_mode(args) -> str:
+    if getattr(args, "both", False):
+        return "both"
+    if getattr(args, "task", False):
+        return "task"
+    return "files"
+
+
+def _cmd_sessions_rewind(env: _Env, base: Path) -> int:
+    """`sessions rewind --list|--to SEQ [--files|--task|--both] [--dry-run]` (F: S132-12/S135-08/S135-09)."""
+    from .port import ToolError
+    from .rewind import SessionRewind
+
+    args = env.args
+    sid = getattr(args, "session_id", None) or (_newest_local(base) if getattr(args, "last", False) else None)
+    if not sid:
+        env.err("ошибка: укажите session_id или --last")
+        return EXIT_USAGE
+    if not SESSION_ID.fullmatch(str(sid)):
+        env.err(f"ошибка: недопустимый id сессии: {str(sid)!r}")
+        return EXIT_USAGE
+    session_dir = base / str(sid)
+    if not session_dir.is_dir():
+        env.err(f"ошибка: сессия {sid} не найдена")
+        return EXIT_USAGE
+    try:
+        rewind = SessionRewind(session_dir, Path(env.cfg.workspace.root))
+        points = rewind.points()
+        if args.list or args.to is None:
+            if getattr(args, "json", False):
+                _emit({"type": "sessions.rewind.list", "session_id": str(sid), "points": points}, env.stdout)
+                return EXIT_OK
+            if not points:
+                env.out("точек rewind нет: журнал записей пуст или отсутствует.")
+                return EXIT_OK
+            env.out(f"точки rewind сессии {sid} (write_seq — шаг — файл — разговор):")
+            for point in points:
+                ts = f"  время={point['ts']}" if point.get("ts") else ""
+                affected = point.get("path") or "-"
+                conv = f"да ({point['conversation_messages']})" if point["conversation"] else "нет"
+                env.out(f"  seq={point['write_seq']}  шаг={point['step']}  файл={affected}{ts}  "
+                        f"разговор={conv}  файлов_в_истории={point['tracked_files']}")
+            return EXIT_OK
+
+        seq, mode = int(args.to), _rewind_mode(args)
+        by_seq = {int(point["write_seq"]): point for point in points}
+        target = by_seq.get(seq)
+        if target is None:
+            env.err(f"ошибка: точки rewind seq={seq} нет (--list покажет доступные)")
+            return EXIT_USAGE
+        if mode in ("task", "both") and not target["conversation"]:
+            env.err(f"ошибка: для seq={seq} нет снимка разговора; доступен только --files")
+            return EXIT_UNAVAILABLE
+        if mode in ("files", "both") and not target["files_available"]:
+            env.err(f"ошибка: для seq={seq} нет проверенных версий файлов; доступен только --task")
+            return EXIT_UNAVAILABLE
+        if not args.dry_run and not args.yes:
+            # An injected input_fn is an explicit confirmation channel (tests/automation); the
+            # real process also needs a TTY so a pipe cannot silently accept a destructive rewind.
+            if not env.stdin.isatty() and env.input_fn is input:
+                env.err("ошибка: подтверждение недоступно без TTY; повторите с --yes (или сначала --dry-run)")
+                return EXIT_USAGE
+            try:
+                answer = env.input_fn(f"rewind к seq={seq} ({mode}): продолжить? [y/N] ").strip().lower()
+            except EOFError:
+                answer = ""
+            if answer not in ("y", "yes", "д", "да"):
+                env.out("отменено.")
+                return EXIT_OK
+
+        outcome = rewind.restore(seq, mode, dry_run=bool(args.dry_run))
+        if getattr(args, "json", False):
+            _emit({"type": "sessions.rewind.preview" if outcome.dry_run else "sessions.rewind",
+                   "session_id": str(sid), "mode": outcome.mode, "to_write_seq": outcome.write_seq,
+                   "dry_run": outcome.dry_run, "plan": list(outcome.plan),
+                   "restored": list(outcome.restored), "deleted": list(outcome.deleted),
+                   "kept": list(outcome.kept), "conflicts": list(outcome.conflicts),
+                   "fork": outcome.fork, "event_seq": outcome.event_seq,
+                   "conversation_messages": outcome.conversation_messages}, env.stdout)
+            return EXIT_OK if outcome.dry_run or not outcome.conflicts else EXIT_CONFLICT
+
+        if outcome.dry_run:
+            env.out(f"rewind (dry-run) к seq={seq}, шаг={target['step']}, режим={mode}:")
+            for item in outcome.plan:
+                env.out(f"  файл {item['path']}: {item['status']} ({item['reason']})")
+            if mode in ("task", "both"):
+                env.out(f"  разговор: {outcome.conversation_messages} сообщений — будет создан fork")
+            env.out("  файлы и история не изменены.")
+            return EXIT_OK
+        env.out(f"rewind выполнен: seq={seq}, шаг={target['step']}, режим={mode}")
+        if mode in ("files", "both"):
+            env.out(f"  файлы: восстановлено={len(outcome.restored)}, удалено={len(outcome.deleted)}, "
+                    f"оставлено={len(outcome.kept)}, конфликтов={len(outcome.conflicts)}")
+            if outcome.restored:
+                env.out("  восстановлены: " + ", ".join(outcome.restored))
+            if outcome.deleted:
+                env.out("  удалены: " + ", ".join(outcome.deleted))
+            if outcome.conflicts:
+                env.err("  конфликты (внешние правки — не тронуты): " + ", ".join(outcome.conflicts))
+        if outcome.fork:
+            env.out(f"  fork разговора: {outcome.fork} (оригинал не изменён; добавлено событие restore #{outcome.event_seq})")
+            env.out(f"  продолжить: harness sessions resume {outcome.fork}")
+        else:
+            env.out(f"  событие restore #{outcome.event_seq} добавлено в журнал сессии (история не удалена)")
+        return EXIT_CONFLICT if outcome.conflicts else EXIT_OK
+    except (ToolError, SessionError, OSError) as exc:
+        env.err(f"ошибка rewind: {exc}")
+        return EXIT_USAGE
+
+
 def _cmd_sessions_local(env: _Env) -> int:
     args, cfg = env.args, env.cfg
     base = Path(cfg.session.dir)
     cmd = args.sessions_cmd
     try:
+        if cmd in ("rewind", "restore"):
+            return _cmd_sessions_rewind(env, base)
         if cmd == "list":
             items = list_sessions(base)
             if getattr(args, "json", False):
