@@ -1,0 +1,231 @@
+# WORK — единый план работ 0.1.4.0 (собирающая версия)
+
+Сгенерировано из `proposals-registry.json` (решения владельца: 75 accepted / 55 rejected / 28 deferred / 43 keep).
+Пункты «не брать» и «у нас лучше» — отдельно в `REVIEW-SKIP.md`; отложенные — в `docs/sqwidix-deferred/BACKLOG.md`.
+
+## Правила (не нарушать)
+
+- **A20**: бюджет — только время (`seconds`) и шаги (`steps`/`cycles`); `tokens` не лимит ни на одном входе (конфиг, cycle-команды, spawn). Никаких «уложись в N КБ» в промптах и проверках.
+- Код — только MIT/Apache-2.0/BSD. AGPL/FSL/GPL — чтение UX, без копирования кода и фрагментов.
+- Ключи — только в файлах 0600 вне git; секреты не логировать. Дополнительная платная квота и новый маршрут — отдельное решение владельца.
+- Прогоны и полные сьюты — только на `amazon-kokoleka` и GitHub Actions. Числа — только из машинных источников (`result.json`, отчёты).
+- Каждая фаза — свой worktree/branch от вершины `v0.1.4.0-work`; merge последовательно; перед merge — зелёные затронутые тесты + четыре guard.
+
+## Фаза A — движок 0.1.3.1 (P0/P1/P2) + A20-зачистка
+
+*сделано: a11408f*
+
+- [x] **S132-01** · error-handling · риск low · Apache-2.0 · `gemini-cli packages/core/src/core/geminiChat.ts:1799-1814`
+      Перед решением «пустой финальный текст» нормализовать невидимый контент: убрать zero-width (U+200B–U+200D, U+FEFF, U+200E, U+200F) и HTML-комментарии, затем trim; пусто после нормализации — empty_final, иначе обычный разбор JSON
+- [x] **S132-02** · error-handling · риск low · Apache-2.0 · `gemini-cli geminiChat.ts:385-407, utils/constants.ts:20-40`
+      Разделить коды протокола: thinking_only (в ответе только <think>/reasoning) и blocked_by_finish_reason (safety/recitation/content_filter/other) вместо общего empty_final/invalid_json; code и finish_reason — в session.jsonl
+- [x] **S132-03** · error-handling · риск low · Apache-2.0 · `codex protocol/src/error.rs:127-137 (ResponseIncompleteError)`
+      В событие protocol_error писать provider response_id (если провайдер его отдаёт) рядом с finish_reason и кодом — чтобы K2 разбирался по журналу
+- [x] **S132-04** · error-handling · риск medium · Apache-2.0 · `gemini-cli geminiChat.ts:316-380,1170-1190 (applyRetryNudge)`
+      Опциональный повтор на empty_final: один повтор того же запроса с nudge-строкой в конце messages (не в system), счётчик ошибок протокола не сбрасывается; по умолчанию off, K2 считается по строгому счётчику
+- [x] **S132-20** · error-handling · риск low · Apache-2.0 · `codex core/src/responses_retry.rs:44-68`
+      Сообщение с временем повтора (UTC) при 429/Retry-After — в консоль и handoff
+- [x] **S138-07** · errors/retry · риск low · MIT · `DSH (dsh-llm-retry, ResolvedRetryPolicy)`
+      Политика ретраев на маршрут: exponential backoff + jitter, maxRetries, retryableCodes, Retry-After; сейчас в model.py фиксированный retry_delay_s=1.0.
+- [x] **S138-08** · errors/empty · риск low · MIT · `DSH (llm-streaming.md: EMPTY_RESPONSE)`
+      Пустой ответ (finish=stop, нет контента) — отдельный retryable-класс EMPTY_RESPONSE, не ошибка протокола и не штраф K2 (уточняет V131-P1).
+- [x] **S136-07** · протокол · риск low · MIT · `M: max_consecutive_format_errors=3; W: max_requeries=3`
+      Сделать порог ошибок протокола настраиваемым (limits.protocol_errors, дефолт 5, диапазон 3-10), чтобы сравнивать 3 (как у них) и 5 без правки кода
+- [x] **S133-15** · Безопасность · риск medium · n/a (наш код) · `Sqwidix 2f3ccc2: jev.py, контракт §4; сравнение с opencode/flecten`
+      JEV оставить, но в local-first профиле разрешить явное [jev] mode = off с предупреждением в doctor и отчёте: у конкурентов безопасность детерминирована (правила плюс человек), JEV — наш дополнительный слой. В server/careful — по-прежнему обязателен.
+- [ ] остаток S133-15: строка-warning «JEV выключен (решение владельца)» в отчёте/final item, не только в doctor
+
+## Фаза B — K2/errors в цикле: повтор, повторы действий, обрывы, no-progress, reminder
+
+- [ ] **S135-16** · errors · риск low · Apache-2.0 · `cline@271201e: sdk/packages/llms/src/providers/middleware/retry-empty-response.ts`
+      Один retry на пустой ответ до первого контента, с агрегацией usage и запретом retry после первого part
+- [ ] **S135-17** · errors · риск low · Apache-2.0 · `cline@271201e: apps/vscode/src/core/prompts/responses.ts (repeatedToolCall)`
+      Детект одинаковых действий подряд: после N идентичных action.key() — наблюдение и счётчик ошибок протокола
+- [ ] **S139-12** · tools · риск low · Apache-2.0 · `Codebuff truncated-write-guard`
+      truncated-write guard: refuse a write/str_replace whose arguments were cut off (unclosed JSON, finish_reason=length); never repair JSON for mutating tools
+- [ ] **S139-11** · protocol · риск medium · Apache-2.0 · `Codebuff turn-progress (40 steps)`
+      no-progress stop: N consecutive steps without file changes and without a new tool result end in an honest finish partial (root only)
+- [ ] **S133-05** · Ошибки · риск low · MIT · `opencode v2.5.1: session/runner/llm.ts (MAX_STEPS_PROMPT, CONTINUE_AFTER_OUTPUT_LIMIT)`
+      На последнем шаге мягкого лимита — явный текст: инструменты больше не исполняются, ответь текстом, что сделано, что осталось, что дальше. При обрыве по length — отдельная инструкция не извиняться, не повторяться, разбить остаток на меньшие куски. Оба текста — часть протокола, не промпт-совет.
+- [ ] **S139-10** · protocol · риск low · closed (UX-only) · `ZCode system reminders`
+      system-reminder channel in cycle observations: todo, remaining time/steps, response style, as a separate observation type that does not spend a step
+- [ ] **S134-11** · errors · риск low · Apache-2.0 · `goose: crates/goose/src/output_token_limit.rs (69c60d3)`
+      Классификация остановки по лимиту вывода: Partial/Empty/Reasoning — различать факт, не вводить лимит
+- [ ] **S139-06** · planning · риск low · closed (UX-only) · `ZCode TodoWrite/TodoRead + reminders`
+      todo with priorities plus system reminders about a stale list (soft turn correction)
+
+## Фаза C — наблюдаемость, журнал, таймауты инструментов
+
+- [ ] **S136-03** · наблюдаемость · риск low · MIT · `W: agent/agents.py:1220-1233, поле query в шаге траектории`
+      Писать в журнал шага точный вход модели (query), как .traj SWE-agent: сейчас session.jsonl хранит действие и наблюдение, но не полный запрос
+- [ ] **S136-04** · конвейер · риск low · MIT · `W: attempt_autosubmission_after_error, agents.py:823-868`
+      При фатальной остановке (5 ошибок протокола, жёсткий лимит, падение) собирать git diff рабочей папки в артефакт сессии и прикладывать к отчёту
+- [ ] **S136-05** · исполнение · риск low · MIT · `W: execution_timeout=30, max_consecutive_execution_timeouts=3, total_execution_timeout=1800 (tools/tools.py:139-151); M: timeout=30`
+      Явный таймаут на инструмент (по умолчанию 30 с) и остановка после 3 последовательных таймаутов; сейчас таймауты точечные (web/browser/git), общего счётчика нет
+- [ ] **S136-06** · исполнение · риск low · MIT · `M: environments/local.py:72-92, _run с killpg(SIGKILL)`
+      При таймауте инструмента убивать группу процессов (start_new_session=True + killpg), а не только лидера; сейчас subprocess.run(timeout=...) в execution_base.py убивает только процесс
+- [ ] **S136-09** · качество кода · риск low · MIT · `W: ACI-линтер, docs/background/aci.md`
+      После write/patch файла .py возвращать в наблюдение результат ast.parse (точная ошибка синтаксиса), не блокируя запись
+- [ ] **S132-13** · sessions · риск low · Apache-2.0 · `codex rollout/src/policy.rs:14-30 (PERSISTED_*_TRUNCATION_MARKER)`
+      Явный маркер усечения при сохранении усечённого наблюдения в session.jsonl/transcript
+- [ ] **S132-18** · interface · риск low · Apache-2.0 · `codex /status + exec/src/exec_events.rs:62-78`
+      /status показывает токены (in/out) рядом с USD и шагами
+
+## Фаза D — UI-статусы и восстановление связи
+
+- [ ] **S134-16** · ui · риск low · MIT · `OpenHands: src/types/agent-state.tsx (73d5cea)`
+      Расширенная карта состояний: rate_limited, awaiting_user_confirmation, user_rejected отдельными статусами
+- [ ] **S134-21** · ui · риск low · MIT · `OpenHands: src/components/features/chat/connection-recovery-notice.tsx (73d5cea)`
+      Connection recovery notice: grace-период, still reconnecting, кнопка Retry
+- [ ] **S134-28** · ui · риск low · Apache-2.0 · `goose: ui/desktop/src/components/context_xray/ (69c60d3)`
+      Context X-Ray: показать состав контекста и использование окна без введения лимитов
+
+## Фаза E — headless/CLI и вопросы владельцу
+
+- [ ] **S132-09** · headless · риск low · Apache-2.0 · `gemini-cli packages/core/src/output/json-formatter.ts:14-46`
+      run --output-format json — один финальный объект {session_id, response, stats, error, warnings} для простых скриптов; JSONL остаётся при --json
+- [ ] **S132-10** · headless · риск low · Apache-2.0 · `codex exec/src/cli.rs:72-73`
+      run --ephemeral — не писать сессию/чекпоинт на диск (CI/корпус); handoff для эфемерной сессии отвечает кодом 2
+- [ ] **S138-11** · config/dump · риск low · MIT · `DSH (--dump-config / --dump-default-config)`
+      `sqwidix config dump` (и --dump-default-config) с редакцией секретов и без сети; правило «неизвестный ключ — ошибка запуска» сохраняется.
+- [ ] **S137-27** · CLI · риск low · — · `наш docs/sqwidix-v0.1.3.7/shots/ours-help.txt`
+      Скрыть/сгруппировать внутренние команды в --help (cycle, sidecar, parity, desktop-*, execution-policy, diagnostics)
+- [ ] **S139-01** · interface/checkpoints · риск low · closed (UX-only) · `ZCode AskUserQuestion`
+      ask_user options gain a preview (markdown snippet/mockup) and owner notes; TUI shows them side by side
+- [ ] **S133-08** · Вопросы · риск low · MIT + AGPL-3.0 (UX-only) · `opencode v2.5.1: tool/plugin/question.ts, packages/schema/src/form.ts; flecten v0.2.6 (UX): docs/TOOLS.md`
+      Расширить ask_user: до 6 структурированных вопросов с header, options, multiple, custom (свой ответ), background: true (агент продолжает, ответ приходит асинхронно как steer). Ответы — недоверенные данные; молчание не согласие.
+
+## Фаза F — сессии, чекпоинты, rewind
+
+- [ ] **S132-12** · sessions · риск medium · Apache-2.0 · `gemini-cli docs/cli/rewind.md`
+      /rewind — выбор «разговор+файлы / только разговор / только файлы» поверх checkpoint.json и write-journal receipts
+- [ ] **S135-08** · checkpoints · риск medium · Apache-2.0 · `cline@271201e: sdk/packages/core/src/hooks/checkpoint-hooks.ts; docs/core-workflows/checkpoints.mdx`
+      Чекпоинт на каждую мутирующую запись и CLI sessions rewind --list/--to <seq> поверх существующего rewind.py
+- [ ] **S135-09** · checkpoints · риск medium · Apache-2.0 · `cline@271201e: docs/core-workflows/checkpoints.mdx; sdk/packages/core/src/session/checkpoint-restore.ts`
+      Три режима восстановления: files / task-only / both, с append-only restore-событием и fork вместо удаления истории
+
+## Фаза G — инструкции, правила, контекст
+
+- [ ] **S132-16** · memory · риск medium · Apache-2.0 · `codex core/src/agents_md.rs:1-26`
+      Иерархия AGENTS.md: корень проекта (маркер .git) → cwd, AGENTS.override.md, fallback-имена, с пометкой untrusted в промпте
+- [ ] **S133-07** · Контекст · риск low · MIT · `opencode v2.5.1: instructions.mdx`
+      Иерархия AGENTS.md: глобальный, проект, вложенные; подгрузка вложенных по мере чтения/листинга, дедупликация, порядок ближайший первым, fallback CLAUDE.md. Это новый загрузчик инструкций; project_memory.py (quote-verified facts.json) не трогать — это другой слой.
+- [ ] **S135-10** · rules · риск low · Apache-2.0 · `cline@271201e: docs/customization/cline-rules.mdx`
+      Условные правила по glob-путям (paths frontmatter) для AGENTS.md и skills; невалидный frontmatter — fail-closed
+- [ ] **S137-20** · контекст · риск low · MIT · `kilocode docs/customize/custom-rules.md; packages/opencode/src/kilocode/rules-migrator.ts`
+      Загрузка проектных инструкций (AGENTS.md, .harness/rules/*.md) с приоритетом project > user и redaction
+- [ ] **S135-14** · context · риск low · Apache-2.0 · `cline@271201e: docs/core-workflows/working-with-files.mdx`
+      @path и @dir/ в задаче и чате: файл как untrusted_content, папка — список и содержимое через artifact offload
+- [ ] **S135-15** · context · риск medium · Apache-2.0 · `cline@271201e: sdk/packages/core/src/extensions/context/agentic-compaction.ts; docs/features/auto-compact.mdx`
+      Модельная компакция с цепочкой предыдущих summary, извлечением file-ops и сохранением стабильного префикса; механическая — fallback
+
+## Фаза H — plan/goal режимы и маршруты моделей
+
+- [ ] **S133-01** · Режимы · риск low · MIT · `opencode v2.5.1: packages/core/src/plugin/plan.ts, agents.mdx`
+      Добавить plan-режим в sqwidix chat: --mode plan и /plan /build. В plan разрешены чтение, поиск, web, ask_user, finish; write запрещён везде, кроме одного каталога планов (например <session>/plan/); spawn — только read-only роли. В системный промпт — инструкция не реализовывать, а попросить переключиться. Режим — свойство сессии, не глобальный конфиг.
+- [ ] **S135-06** · modes · риск medium · Apache-2.0 · `cline@271201e: docs/core-workflows/plan-and-act.mdx; sdk/packages/shared/src/prompt/cline.ts; sdk/packages/core/src/extensions/tools/command-guard.ts`
+      Жёсткая read-only Plan-фаза: --mode plan, только read/grep/search/web/ask/finish, plan-артефакт, явный переход в act
+- [ ] **S137-19** · режимы · риск low · MIT · `kilocode packages/opencode/src/kilocode/plan-file.ts`
+      Plan-файл как единственная разрешённая запись в plan/read-only режиме
+- [ ] **S139-18** · planning · риск low · Apache-2.0 · `Codebuff create_plan + end_turn`
+      action that writes a plan file and hands it to the owner for review (waiting_plan pause, continue on plan.approve)
+- [ ] **S137-01** · цель · риск medium · Apache-2.0 · `qwen-code packages/core/src/goals/goal-runtime.ts; docs/users/features/goals.md`
+      Goal-режим: /goal с objective, независимый verifier по транскрипту, no-progress 3, остановка только по времени/шагам (без токенов)
+- [ ] **S137-02** · цель · риск medium · Apache-2.0 · `qwen-code packages/core/src/goals/goal-verifier.ts`
+      Verifier требует свежее tool-доказательство (цитата вывода/exit code); нет доказательства — «not yet», цикл продолжается
+- [ ] **S137-03** · цель · риск low · Apache-2.0 · `qwen-code packages/core/src/goals/goal-protocol.ts (pause reasons)`
+      Пауза всегда с причиной: interrupted / verifier_failed / no_progress / limit — в отчёте, stop_reason и TUI
+- [ ] **S137-04** · идеи · риск low · Apache-2.0 · `qwen-code /goal-draft + наш harness/src/harness/ideas.py`
+      Подключить ideas.py как read-only goal-draft: карточки цели с checks, owner-gate перед запуском (сейчас модуль мёртвый)
+- [ ] **S135-07** · modes · риск low · Apache-2.0 · `aider@5dc9490: aider/coders/architect_coder.py; aider/args.py`
+      Раздельные маршруты [model.architect] и [model.editor]: план — архитектор, применение — редактор, fallback на основную модель
+
+## Фаза I — субагенты
+
+- [ ] **S133-04** · Субагенты · риск medium · MIT · `opencode v2.5.1: tool/plugin/subagent.ts, agents.mdx`
+      Фоновый spawn: вызов возвращает child_id сразу, родитель получает событие завершения (в консоль/сессию — background-result), может продолжать работу; wait_children остаётся блокирующим для сценария дождаться всех. Продолжение ребёнка — по child_id.
+- [ ] **S133-21** · Субагенты · риск low · AGPL-3.0 (UX-only) · `flecten v0.2.6 (UX): docs/PROMPTS.md (роли Explore/Implement/Review)`
+      Структурированный результат роли: JSON-схема на роль (summary, files, findings, openQuestions; filesChanged, testsRun, blockers; verdict, findings, evidence) с валидацией на завершении. Лимиты — только шаги/время, без токенов (A20).
+- [ ] **S134-18** · multi-agent · риск medium · Apache-2.0 · `goose: crates/goose/src/agents/subagent_handler.rs, platform_extensions/summon.rs (69c60d3)`
+      Субагент-сессия с сохранённым recipe и max_turns, возобновляемая по task id
+- [ ] **S139-02** · subagents · риск low · closed (UX-only) · `ZCode ~/.zcode/agents/*.md frontmatter`
+      role markdown gains disallowed_tools (deny-list narrowing the allow-list) and inject_agents_md (bounded, redacted workspace AGENTS.md in the child prompt)
+- [ ] **S139-13** · subagents · риск low · Apache-2.0 · `Codebuff MAX_SPAWN_AGENTS_PER_CALL / MAX_LIVE_SUBAGENTS_PER_ROOT`
+      explicit spawn guards: per-call spawn limit (6) and a live tree limit (20) on top of max_children/max_depth
+
+## Фаза J — инструменты
+
+- [ ] **S135-01** · repo-map · риск medium · Apache-2.0 · `aider@5dc9490: aider/repomap.py; aider/website/docs/repomap.md`
+      Добавить read-only инструмент code-map: символы файлов, граф ссылок, PageRank-ранжирование, сигнатуры топ-N; без token-budget, размер через artifact offload
+- [ ] **S135-02** · edit-protocol · риск medium · Apache-2.0 · `aider@5dc9490: aider/coders/editblock_coder.py; aider/coders/search_replace.py; aider/coders/editblock_prompts.py`
+      Добавить действие edit с SEARCH/REPLACE-блоками: точное совпадение, допуск ведущих пробелов, Did-you-mean, счётчик неудач, fallback на write после 3
+- [ ] **S139-03** · tools · риск medium · closed (UX-only) · `ZCode Bash run_in_background, TaskStop`
+      background tool run (run_in_background) with a completion event in journal/chat and a stop command (TaskStop analogue)
+- [ ] **S139-17** · skills · риск low · Apache-2.0 · `Codebuff formatSkillContent (skill resource paths)`
+      skill_view returns the skill base directory so scripts/, references/, assets/ resolve against the skill directory, not the workspace
+- [ ] **S135-04** · git · риск low · Apache-2.0 · `aider@5dc9490: aider/repo.py; aider/website/docs/git.md`
+      Опциональный auto-commit после успешного батча правок: детерминированное сообщение, trailer Co-authored-by, по умолчанию off, без push
+
+## Фаза K — провайдеры, approvals, ACP, MCP
+
+- [ ] **S134-04** · providers · риск medium · MIT · `OpenHands: docs.openhands.dev llm-profiles.md, settings/llm-settings (73d5cea)`
+      LLM-профили: сохранённые конфигурации, переключение посреди сессии (/model, tool switch_llm), валидация профиля бэкендом
+- [ ] **S132-07** · approvals · риск low · Apache-2.0 · `codex execpolicy-rules/src/decision.rs:9-19 (PromptUser)`
+      Класс «только человек» (human): правило, которое не может удовлетворить ни JEV, ни авто-ревьюер — только явное подтверждение владельца; в non-interactive — permission_required и остановка
+- [ ] **S135-12** · approvals · риск medium · Apache-2.0 · `cline@271201e: docs/features/auto-approve.mdx; apps/vscode/src/shared/AutoApprovalSettings.ts`
+      Политика auto-approve по классам действий (read project/all, write project/all, browser, MCP) при сохранении JEV для опасного
+- [ ] **S134-25** · security · риск low · Apache-2.0 · `goose: crates/goose/src/agents/extension_config.rs (69c60d3)`
+      Секреты ACP-клиента держать только в памяти (GOOSE_CLIENT_SECRET_*), не писать на диск
+- [ ] **S134-07** · acp · риск medium · Apache-2.0 · `goose: crates/goose/src/acp/server.rs, documentation/docs/oi-kit/acp (69c60d3)`
+      ACP-сервер на stdio: initialize, session.new/load/cancel, session/update (agent_message_chunk, tool_call, tool_call_update), session.requestPermission, переиспользуя наш JSON-цикл
+- [ ] **S134-08** · mcp · риск medium · Apache-2.0 · `goose: crates/goose/src/agents/extension_config.rs, crates/oi-kit-agent/src/extension.rs (69c60d3)`
+      Streamable HTTP MCP за network_gate: per-server allowlist, redaction, запрет в read_only — сейчас HTTP только probe
+
+## Фаза L — скиллы и мультимодальность
+
+- [ ] **S137-12** · маркетплейс · риск low · MIT · `kilocode packages/opencode/src/kilocode/marketplace/skill-archive.ts`
+      Строгая проверка tar-архива скилла для мультифайловых скиллов: один корень, без symlink/hardlink/traversal, name = id, YAML без eval
+- [ ] **S137-13** · маркетплейс · риск low · MIT · `kilocode packages/kilo-docs/pages/customize/marketplace.md`
+      Флаг --scope project|global и печать назначения до записи
+- [ ] **S139-04** · multimodal · риск medium · closed (UX-only) · `ZCode Read images/video`
+      optional read of an image artifact into the model context (PNG/JPG) when the provider supports vision; screenshots still land in artifacts
+
+## Фаза M — архитектура, docs, workspace trust
+
+- [ ] **S136-01** · архитектура · риск medium · MIT · `M: mini-swe-agent agents/default.py 190 строк, линейная история, no tools other than bash`
+      Выделить минимальный исполнимый профиль: одно JSON-действие за ход, линейная история, лимиты только шаги/секунды, без sidecar/distributed/desktop/TUI; держать его зелёным отдельным тестом как эталон достаточности
+- [ ] **S136-02** · архитектура · риск medium · MIT · `M: ядро без продуктовых импортов; S: наш слой`
+      Развязать ядро и продуктовые плоскости: loop.py импортирует server_children (loop.py:60); вынести ChildTransport/ServerChildren в инъекцию и закрепить тест-инвариант «ядро не импортирует server_*, sidecar, distributed, tui, desktop, skills»
+- [ ] **S136-10** · архитектура · риск low · MIT · `W: batch на ThreadPoolExecutor (442 строки); M: batch 275 строк`
+      Не наращивать distributed/ (3402 строки): пометить как optional-плоскость, исключить из минимального профиля, развивать только при реальном втором узле
+- [ ] **S138-10** · docs/extensions · риск low · MIT · `DSH (architecture.md: Where new behavior goes)`
+      Таблица «куда добавлять поведение» (goal -> mechanism) для наших точек расширения: docs/harness/РАСШИРЕНИЯ.md, сверяемая тестом с ACTIONS, хуками и командами.
+- [ ] **S137-31** · безопасность · риск low · Apache-2.0 · `qwen-code docs/users/features/approval-mode.md:127; packages/cli/src/ui/commands/goalCommand.ts`
+      Workspace trust gate для автономных режимов (goal/spawn/auto)
+
+## Гейт 0.1.4.0 (DoD)
+
+- [ ] Корпус CAN-01..03 × профили model и model+mini на `amazon-kokoleka`: K1 6/6 finish, K2 ≤2 protocol errors, K3 ≤8 шагов; `empty_replies` видим в summary.
+- [ ] Матрица `scripts/run-bench-matrix.sh` — 10/10.
+- [ ] Четыре guard: `scripts/check-docs` + `gen_secret_paths.py --check`; `scripts/secret_scan.py`; `scripts/rename_guard.py`.
+- [ ] Полный Python-сьют на стенде (без `server_deps`/`browser_artifacts`) + `server_deps` в CI; harness-app `vitest` и `pnpm typecheck`.
+- [ ] Зелёные `acceptance.yml` и `nightly.yml` на финальном SHA ветки.
+- [ ] Аннотированный тег `v0.1.4.0` → Draft Release (18 вложений) → независимая проверка: isDraft, скачивание, `sha256sum --check --strict` 14/14 OK, `cosign verify-blob` (identity `.../release-desktop.yml@refs/tags/v0.1.4.0`), версия/архитектуры, docs совпадают с тегом.
+- [ ] Публикация релиза — отдельное решение владельца (не входит в DoD сборки).
+
+## Карта делегирования
+
+| Волна | Параллельно | Условия |
+|---|---|---|
+| Волна 1 — сделана | A (движок) | a11408f (эта ветка) |
+| Волна 2 | B (loop/model) ∥ D (harness-app UI) ∥ F (sessions/rewind/cli) | 3 агента; файлы не пересекаются: B — loop.py/model.py, D — harness-app/src, F — sessions/rewind/cli |
+| Волна 3 | C (execution/session/cli-status) ∥ E (cli headless/ask_user) ∥ G (instructions/context) | C и E делят cli.py — E берёт только новые подкоманды, C — вывод статуса; merge C→E последовательно при конфликте |
+| Волна 4 | H (моды/plan/goal) ∥ I (children/roles) ∥ L (skills/multimodal) | H после B и G (loop-хуки), I — children.py/roles, L — skills |
+| Волна 5 | J (actions/tools) ∥ K (providers/acp/mcp) ∥ M (архитектура/docs) | J после I (spawn guards), K — новые модули, M — docs/структура |
+
+Правило merge: каждая ветка мержится в `v0.1.4.0-work` по очереди после зелёных затронутых тестов и guard; полный гейт — один раз на финальном SHA.
+
+## Журнал
+
+- 2026-12-11: Фаза A закоммичена — `a11408f` (движок 0.1.3.1 P0/P1/P2 + A20; Python 2557 passed, vitest 422 passed, 4 guard зелёные).
+
