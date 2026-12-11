@@ -73,11 +73,13 @@
 
 ## Фаза D — UI-статусы и восстановление связи
 
-- [ ] **S134-16** · ui · риск low · MIT · `OpenHands: src/types/agent-state.tsx (73d5cea)`
+*сделано: c99c0a0 (merge 07ca70b), vitest 433/433 + typecheck чисто*
+
+- [x] **S134-16** · ui · риск low · MIT · `OpenHands: src/types/agent-state.tsx (73d5cea)`
       Расширенная карта состояний: rate_limited, awaiting_user_confirmation, user_rejected отдельными статусами
-- [ ] **S134-21** · ui · риск low · MIT · `OpenHands: src/components/features/chat/connection-recovery-notice.tsx (73d5cea)`
+- [x] **S134-21** · ui · риск low · MIT · `OpenHands: src/components/features/chat/connection-recovery-notice.tsx (73d5cea)`
       Connection recovery notice: grace-период, still reconnecting, кнопка Retry
-- [ ] **S134-28** · ui · риск low · Apache-2.0 · `goose: ui/desktop/src/components/context_xray/ (69c60d3)`
+- [x] **S134-28** · ui · риск low · Apache-2.0 · `goose: ui/desktop/src/components/context_xray/ (69c60d3)`
       Context X-Ray: показать состав контекста и использование окна без введения лимитов
 
 ## Фаза E — headless/CLI и вопросы владельцу
@@ -228,4 +230,7 @@
 ## Журнал
 
 - 2026-12-11: Фаза A закоммичена — `a11408f` (движок 0.1.3.1 P0/P1/P2 + A20; Python 2557 passed, vitest 422 passed, 4 guard зелёные).
+- 2026-12-11: Фаза D сдана агентом и слита — `c99c0a0` (merge `07ca70b`): UI-статусы, connection recovery, Context X-Ray; vitest 433/433, typecheck чисто.
+- 2026-12-11: B и F пережили рестарт рантайма (правки в worktree целы), возобновлены; merge — после их отчётов.
+- 2026-12-11: опрос 28 отложенных завершён (7 раундов по 4): 27 взято в 0.1.4.0.1–0.1.4.0.6, S136-08 оставлен; план — `docs/sqwidix-v0.1.4.0.1/PLAN.md` + `decisions.json` (`c421e88`), там же фича автодробления планов и волна перепоиска ~50 харнессов после .1.
 
