@@ -63,6 +63,8 @@ class ChatReplState:
     # One confirmation callback for the whole REPL: a resumed turn asks exactly like a new turn.
     confirm: Callable[[str, str], bool] | None = None
     model_override: str | None = None
+    # S134-04: the applied LLM profile (its route already replaced cfg.model).
+    model_profile: str | None = None
     active_branch: str = "main"
     branches: dict[str, list[str]] = field(default_factory=lambda: {"main": []})
     dictionary: dict[str, str] = field(default_factory=dict)
@@ -337,7 +339,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /resume <session_id>       — возобновить прерванную сессию с чекпоинта\n"
             "  /clear                     — сбросить активный контекст в REPL\n"
             "  /new                       — начать новую сессию\n"
-            "  /model [имя]               — показать или переключить модель сессии\n"
+            "  /model [имя|профиль]       — показать, переключить модель или применить LLM-профиль\n"
             "  /skills [list|install <имя> [project|global]] — скиллы: список, установка, поиск\n"
             "  /branch [имя|switch <имя>] — ветки чата (создать, переключить, список)\n"
             "  /undo [checkpoint_id]      — откатить файлы к последнему чекпоинту\n"
@@ -356,11 +358,34 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
 
     if cmd == "/model":
         if args:
-            state.model_override = args[0]
-            out_fn(f"модель сессии переключена на: {state.model_override}")
+            name = args[0]
+            if name in state.cfg.model_profiles:
+                # S134-04: a saved profile is validated by the backend before it is
+                # applied; a failed probe prints one clear line and changes nothing.
+                from ..llm_profiles import switch_profile
+
+                result = switch_profile(state.cfg, name)
+                if not result.ok or result.model is None or result.config is None:
+                    out_fn(f"LLM-профиль {name} не применён: {result.detail}")
+                    return False, 0
+                state.cfg = replace(state.cfg, model=result.config)
+                state.deps = replace(state.deps, model=result.model)
+                state.model_profile, state.model_override = name, None
+                out_fn(f"LLM-профиль {name} применён: {result.config.model} ({result.detail})")
+            else:
+                state.model_override = args[0]
+                state.model_profile = None
+                out_fn(f"модель сессии переключена на: {state.model_override}")
         else:
             cur = state.model_override or state.cfg.model.model
-            out_fn(f"модель: {cur} (используйте /model <имя> для смены)")
+            line = f"модель: {cur} (используйте /model <имя> для смены)"
+            if state.model_profile:
+                line = f"модель: {cur} (профиль {state.model_profile}; используйте /model <имя> для смены)"
+            if state.cfg.model_profiles:
+                from ..llm_profiles import describe_profiles
+
+                line += f"\nпрофили: {describe_profiles(state.cfg)}"
+            out_fn(line)
         return False, 0
 
     if cmd == "/skills":

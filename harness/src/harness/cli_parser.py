@@ -22,6 +22,7 @@ INTERNAL_COMMANDS: tuple[tuple[str, str], ...] = (
     ("parity", "Типизированные действия владельца (как у десктопа)"),
     ("desktop-resources", "Лимиты ресурсов десктопа (show/set)"),
     ("execution-policy", "Политика исполнения и модели (show/models/set)"),
+    ("acp", "ACP-сервер на stdio (Agent Client Protocol)"),
 )
 _INTERNAL_NAMES = frozenset(name for name, _ in INTERNAL_COMMANDS)
 
@@ -148,6 +149,13 @@ def _build_parser() -> argparse.ArgumentParser:
     chat_p.add_argument("--offline", action="store_true")
     _add_local_capability_options(chat_p)
     _add_ssh(chat_p)
+
+    # S134-07: ACP (Agent Client Protocol) server over stdio.
+    acp_p = sub.add_parser("acp", help="ACP-сервер на stdio (initialize, session/*, requestPermission)")
+    acp_p.add_argument("--config")
+    acp_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта")
+    acp_p.add_argument("--mode", choices=("careful", "ultra"), default="careful")
+    _add_local_capability_options(acp_p)
 
     surf_p = sub.add_parser("surfaces", help="Манифест поверхностей: CLI/TUI, опциональный web, панель")
     surf_p.add_argument("--json", action="store_true", help="стабильный манифест поверхностей в stdout")

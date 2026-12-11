@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from harness.actions import ACTIONS, Action, ProtocolError, validate
+from harness.approvals import ApprovalPolicy
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
@@ -74,8 +75,6 @@ from harness.safety import (
     MODE_PROMPT_HINT,
     READ_ONLY_TOOLS,
     danger_reason,
-    guard_reason,
-    needs_confirmation,
     redact,
     secret_reason,
 )
@@ -181,7 +180,7 @@ MAX_SEEN_RESULTS = 512
 # (finish, questions, todo/stage bookkeeping) are not evidence.
 NON_EVIDENCE_ACTIONS = frozenset({
     "finish", "ask_user", "plan_write", "todo_write", "todo_read",
-    "stage_start", "stage_finish", "jev_ask",
+    "stage_start", "stage_finish", "jev_ask", "switch_llm",
 })
 MAX_GOAL_EVIDENCE_ITEMS = 200
 # Plan-state tools (stages, questions, todo) are part of the harness protocol, not a role
@@ -558,7 +557,9 @@ class Shared:
                  folder_token: str | None = None,
                  child_observer: Callable[[str, dict[str, Any]], None] | None = None,
                  non_interactive: bool = False, assumptions: tuple[str, ...] = (),
-                 resume_answer: Callable[[dict[str, Any]], str | None] | None = None) -> None:
+                 resume_answer: Callable[[dict[str, Any]], str | None] | None = None,
+                 llm_switch: Callable[[str], Any] | None = None,
+                 action_observer: Callable[[dict[str, Any]], None] | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
@@ -587,6 +588,12 @@ class Shared:
         self.steer = steer
         self.heartbeat = heartbeat
         self.cfg, self.model, self.bridge, self.session, self.budget = cfg, model, bridge, session, budget
+        # S132-07/S135-12: policy is parsed once from the trusted host config.
+        self.approval_policy = ApprovalPolicy.from_config(cfg)
+        # S134-04: session model switch (CLI validates via backend before applying).
+        self.llm_switch = llm_switch
+        # S134-07: ACP tool_call/tool_call_update notifications (action start/finish).
+        self.action_observer = action_observer
         self.log, self.metrics, self.browser, self.web, self.notifier, self.out = log, metrics, browser, web, notifier, out
         self.should_stop = should_stop
         self.workspace = Path(cfg.workspace.root)
@@ -630,6 +637,9 @@ class AgentLoop:
         if depth == 0:
             if shared.mcp_call is not None and not self.role_spec.read_only and shared.permission_mode != "read_only":
                 eff_allowed.add("mcp_call")
+            # S134-04: the root may switch the session model to a saved profile.
+            if shared.llm_switch is not None and shared.permission_mode != "read_only":
+                eff_allowed.add("switch_llm")
             # Legacy callers retain root questions. In a sidecar, custom roles opt in explicitly.
             if shared.question_handler is None or self.role_spec.builtin or self.role_spec.can_ask_user:
                 eff_allowed.add("ask_user")
@@ -2061,6 +2071,8 @@ class AgentLoop:
                                 True, "остановка без обходных путей; решение о продолжении за владельцем")
         if action.type in ("finish", "jev_ask"):
             self.gate.note_action(action)
+        # S134-07: the action is about to run (ACP tool_call notification).
+        self._notify_action("start", action, label)
         if action.type == "finish":
             p = action.params
             partial = bool(p.get("partial", False)) or final
@@ -2131,6 +2143,8 @@ class AgentLoop:
                 return self._done_step(action, label, "ok", content)
             except (ValueError, OSError) as exc:
                 return self._done_step(action, label, "ошибка", f"Ошибка инструмента: {exc}")
+        if action.type == "switch_llm":
+            return self._switch_llm(action, label)
         if action.type == "stage_start":
             try:
                 tot_raw = action.params.get("total")
@@ -2240,9 +2254,9 @@ class AgentLoop:
                 return self._done_step(action, label, "ошибка", f"Ошибка ask_user: {exc}")
         danger = danger_reason(action, s.workspace)
         secret = secret_reason(action, s.workspace)
-        guard = guard_reason(action, s.workspace)
-        ask = guard or ("MCP tool calls require explicit approval" if action.type == "mcp_call" else
-                        needs_confirmation(s.approval_mode, action, danger, secret))
+        # S132-07/S135-12: human-only first, then SAFETY floor, then mode; auto-approve
+        # may clear only a mode-driven question, never the floor or the human class.
+        ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
         self._set_activity(f"проверяю разрешение: {self._progress_action(action)}")
         if ask is not None and not self._confirm(action, label, ask):
             return self._approval_block(action, label, ask, secret)
@@ -2268,9 +2282,7 @@ class AgentLoop:
                     return self._done_step(action, label, "запрещено роли", "Это действие тебе не разрешено.")
                 danger = danger_reason(action, s.workspace)
                 secret = secret_reason(action, s.workspace)
-                guard = guard_reason(action, s.workspace)
-                ask = guard or ("MCP tool calls require explicit approval" if action.type == "mcp_call" else
-                                needs_confirmation(s.approval_mode, action, danger, secret))
+                ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
                 if ask is not None and not self._confirm(action, label, ask):
                     return self._approval_block(action, label, ask, secret)
                 decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
@@ -2422,11 +2434,54 @@ class AgentLoop:
                 return json.dumps(redact(str(p[k])), ensure_ascii=False)[:60]
         return ""
 
+    # --- S134-04: переключение сессии на сохранённый LLM-профиль ---
+    def _switch_llm(self, action: Action, label: str) -> Report | None:
+        """Проверить профиль бэкендом и применить; ошибка — понятная строка, профиль не меняется."""
+        switcher = self.s.llm_switch
+        if switcher is None:
+            return self._done_step(action, label, "ошибка",
+                                   "Переключение LLM недоступно в этом запуске (профили не подключены).")
+        name = str(action.params["profile"])
+        self._set_activity("проверяю LLM-профиль")
+        try:
+            result = switcher(name)
+        except Exception as exc:  # noqa: BLE001 — сбой переключателя не роняет цикл
+            return self._done_step(action, label, "ошибка",
+                                   redact(f"LLM-профиль не применён: {type(exc).__name__}"))
+        if not getattr(result, "ok", False) or getattr(result, "model", None) is None:
+            detail = redact(str(getattr(result, "detail", "профиль не проверен")))
+            return self._done_step(action, label, "ошибка", f"LLM-профиль не применён: {detail}")
+        self.model, self.model_config = result.model, result.config
+        self.model_route = f"profile:{result.name}"
+        if self.is_root:
+            # Later turns and children of this session use the switched route.
+            self.s.model = result.model
+            self.s.cfg = replace(self.s.cfg, model=result.config)
+        self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "model.switched",
+                                    "profile": result.name, "model": result.config.model,
+                                    **self._query_field()})
+        return self._done_step(
+            action, label, "ok",
+            f"Модель переключена на профиль {result.name}: {result.config.model} ({result.detail}). "
+            "Следующие шаги идут через этот маршрут.",
+        )
+
     @staticmethod
     def _progress_action(action: Action) -> str:
         # Never publish URLs, queries, selectors, or questions as progress.
         path = action.params.get("path")
         return f"{action.type} {json.dumps(redact(path), ensure_ascii=False)}" if isinstance(path, str) else action.type
+
+    def _notify_action(self, phase: str, action: Action, label: str, note: str = "") -> None:
+        """S134-07: событие действия для внешнего протокола (ACP); сбой наблюдателя не влияет на цикл."""
+        hook = self.s.action_observer
+        if hook is None:
+            return
+        try:
+            hook({"phase": phase, "agent": self.agent_id, "step": self.step, "action": action.type,
+                  "label": label, "note": note})
+        except Exception:  # noqa: BLE001 — протокол не должен ронять исполнение
+            pass
 
     # --- S133-01/S135-06/S137-19/S139-18: plan artifact and owner review ---
     def _save_plan(self, params: dict[str, Any]) -> PlanArtifact:
@@ -2636,6 +2691,8 @@ class AgentLoop:
     def _done_step(self, action: Action, label: str, note: str, observation: str) -> None:
         self._set_activity(self._progress_action(action))
         self._line(f"шаг {self.step}  {label:<40} {note}")
+        # S134-07: finished action (ACP tool_call_update notification).
+        self._notify_action("done", action, label, note)
         self.recent.append(StepRecord(label, observation[:240]))
         self.recent = self.recent[-3:]
         # S132-13: усечённое наблюдение помечается в журнале явно (маркер — часть записи);
@@ -2727,6 +2784,10 @@ class Deps:
     non_interactive: bool = False
     assumptions: tuple[str, ...] = ()
     resume_answer: Callable[[dict[str, Any]], str | None] | None = None
+    # S134-04: (profile name) -> SwitchResult; the CLI probes the backend and builds the transport.
+    llm_switch: Callable[[str], Any] | None = None
+    # S134-07: action start/finish events for ACP tool_call/tool_call_update notifications.
+    action_observer: Callable[[dict[str, Any]], None] | None = None
     # S132-10: run without durable session/checkpoint/handoff artefacts.
     ephemeral: bool = False
 
@@ -2774,7 +2835,8 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     before_write=deps.before_write, write_observer=deps.write_observer,
                     project_commands=deps.project_commands, mcp_call=deps.mcp_call, folder_token=deps.folder_token,
                     child_observer=deps.child_observer, non_interactive=deps.non_interactive,
-                    assumptions=deps.assumptions, resume_answer=deps.resume_answer)
+                    assumptions=deps.assumptions, resume_answer=deps.resume_answer,
+                    llm_switch=deps.llm_switch, action_observer=deps.action_observer)
     allowed = registry.allowed_tools(role, is_root=True) | PLAN_STATE_TOOLS
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}

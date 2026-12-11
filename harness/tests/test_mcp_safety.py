@@ -27,28 +27,43 @@ def test_config_rejects_unknown_fields_and_masks_secrets() -> None:
 
 
 @pytest.mark.parametrize("overrides", [
-    {"transport": "http", "url": "https://mcp.example.invalid/"},
     {"url": "https://mcp.example.invalid/"},
     {"headers": {"Fixture-Header": "synthetic-value"}},
+    {"allowed_hosts": ["mcp.example.invalid"]},
 ])
-def test_runnable_config_rejects_http_and_probe_fields(overrides: dict) -> None:
+def test_stdio_config_rejects_http_fields(overrides: dict) -> None:
     config = {"name": "docs", "transport": "stdio", "command": "local-docs", **overrides}
-    with pytest.raises(McpError, match="probe only"):
+    with pytest.raises(McpError, match="does not accept"):
         McpServerConfig.from_dict(config)
 
 
-def test_gate_rejects_http_even_if_parser_is_bypassed() -> None:
-    executor = Mock()
-    config = McpServerConfig(name="remote", transport="stdio", command="local-docs", allowed_tools=frozenset({"lookup"}))
-    object.__setattr__(config, "transport", "http")  # Simulate a non-stdio config bypassing construction validation.
-    with pytest.raises(McpError, match="probe only"):
-        McpGate([config]).call_tool("remote", "lookup", executor)
-    executor.assert_not_called()
+def test_http_config_is_accepted_but_masks_header_values() -> None:
+    cfg = McpServerConfig.from_dict({
+        "name": "remote",
+        "transport": "http",
+        "url": "https://mcp.example.invalid/mcp",
+        "headers": {"Fixture-Header": "synthetic-value"},
+        "allowed_tools": ["lookup"],
+    })
+    pub = cfg.public_view()
+    assert pub["header_keys"] == ["Fixture-Header"]
+    assert "synthetic-value" not in str(pub)
+    assert pub["allowed_hosts"] == ["mcp.example.invalid"]
+    assert cfg.transport == "http"
 
 
-def test_runnable_config_constructor_rejects_http() -> None:
-    with pytest.raises(McpError, match="probe only"):
+def test_http_config_requires_an_endpoint() -> None:
+    with pytest.raises(McpError, match="requires url"):
         McpServerConfig(name="remote", transport="http")
+
+
+def test_gate_dispatches_http_config_to_its_executor() -> None:
+    executor = Mock(return_value="ok")
+    config = McpServerConfig(name="remote", transport="http", url="https://mcp.example.invalid/mcp",
+                             allowed_tools=frozenset({"lookup"}))
+    out = McpGate([config]).call_tool("remote", "lookup", executor)
+    assert "ok" in out
+    executor.assert_called_once_with(config, "lookup")
 
 
 def test_mcp_denied_in_read_only_waiting_plan_and_subagents(tmp_path: Path) -> None:

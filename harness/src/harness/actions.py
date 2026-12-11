@@ -56,6 +56,9 @@ ACTIONS: dict[str, ActionSpec] = {
                                     "questions", "header", "multiple", "custom", "background", "notes"),
                    handler="loop"),
         ActionSpec("mcp_call", ("server", "tool"), ("arguments",), handler="loop"),
+        # S134-04: switch the session to a saved LLM profile; the loop validates it
+        # with a backend probe before applying and never applies a failed profile.
+        ActionSpec("switch_llm", ("profile",), handler="loop"),
         # S139-18: writes the one allowed plan file and hands it to the owner.
         ActionSpec("plan_write", ("plan",), ("summary", "files_planned", "risks", "checks"), handler="loop"),
         ActionSpec("finish", ("summary",), ("report", "limitations", "partial", "assumptions"), handler="loop"),

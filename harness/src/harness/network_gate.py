@@ -108,12 +108,16 @@ class NetworkGate:
         enabled: bool = True,
         ask_fn: Any = None,
         clock: Any = None,
+        allow_loopback: bool = False,
     ) -> None:
         self._app_data_dir = Path(app_data_dir) if app_data_dir else None
         self._folder_token = folder_token
         self._enabled = enabled
         self._ask_fn = ask_fn
         self._clock = clock or time.time
+        # S134-08: a host-run local MCP endpoint may be loopback; the default
+        # stays "no loopback" and the owner opts in explicitly.
+        self._allow_loopback = bool(allow_loopback)
         self._session_hosts: set[str] = set()
         self._project_grants: dict[str, float] = {}
         self._load_project_grants()
@@ -175,7 +179,7 @@ class NetworkGate:
         """Check gate & resolve validated public IP; raises NetworkDeniedError on deny."""
         if not self._enabled:
             raise NetworkDeniedError("сетевой доступ в цикле отключён (network=denied)")
-        parts, ip_str = resolve_and_validate_public_ip(url)
+        parts, ip_str = resolve_and_validate_public_ip(url, allow_loopback=self._allow_loopback)
         host = (parts.hostname or "").casefold()
         now = self._clock()
         if host in self._session_hosts:

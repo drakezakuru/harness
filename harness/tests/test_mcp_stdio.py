@@ -231,7 +231,7 @@ def test_executor_cannot_accept_workspace_or_nonallowlisted_config(fixture_stdio
 
 
 @pytest.mark.parametrize("override", [
-    {"transport": "http", "url": "https://mcp.example.invalid/"},
+    {"transport": "http"},  # S134-08: HTTP is accepted, but only with its own url
     {"transport": None}, {"env": {}}, {"headers": {}}, {"url": "https://example.invalid/"},
     {"command": "python"}, {"args": "not-a-list"}, {"allowed_tools": ["bad name"]}, {"enabled": 1},
 ])

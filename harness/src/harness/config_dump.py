@@ -51,6 +51,11 @@ def config_to_dict(cfg: Config) -> dict[str, Any]:
     limits = data.get("limits")
     if isinstance(limits, dict):
         limits.pop("tokens", None)
+    # S134-04: the dataclass keeps profiles under `model_profiles`; the input
+    # schema names the section `[profiles.<name>]`, so the dump round-trips it.
+    profiles = data.pop("model_profiles", None)
+    if isinstance(profiles, dict) and profiles:
+        data["profiles"] = profiles
     for optional in ("notify", "server", "owner"):
         if data.get(optional) is None:
             data.pop(optional, None)
@@ -152,6 +157,10 @@ def _toml_section(lines: list[str], path: list[str], data: Mapping[str, Any]) ->
             # sub-sections; plain dicts of arrays stay inline below.
             lines.append(f"[{'.'.join([*path, key])}]")
             for item_key, item_value in value.items():
+                if isinstance(item_value, Mapping):
+                    # Inline nested table (e.g. a profile route); absent None keys
+                    # mean "unset" in the loader and are omitted.
+                    item_value = {k: v for k, v in item_value.items() if v is not None}
                 lines.append(f"{item_key} = {_toml_value(item_value)}")
             lines.append("")
             continue
