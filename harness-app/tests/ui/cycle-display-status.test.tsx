@@ -1,0 +1,128 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { LanguageProvider } from "../../src/renderer/i18n";
+import { CycleProvider } from "../../src/renderer/cycle/store";
+import StatusCard from "../../src/renderer/cycle/components/StatusCard";
+import { deriveDisplayStatus, displayStatusLabel } from "../../src/renderer/cycle/display-status";
+import { newRealRun, projectCycleEvent } from "../../src/renderer/cycle/reducer";
+import type { CycleRunSnapshot } from "../../src/renderer/cycle/types";
+
+afterEach(() => { cleanup(); localStorage.clear(); });
+
+function event(snap: CycleRunSnapshot, seq: number, name: string, fields: Record<string, unknown> = {}) {
+  return projectCycleEvent(snap, { v: 1, event: name, seq, ...fields });
+}
+
+function renderStatus(snap: CycleRunSnapshot) {
+  render(
+    <LanguageProvider>
+      <CycleProvider initialEngineMode="fake" initialRuns={[snap]}>
+        <StatusCard />
+      </CycleProvider>
+    </LanguageProvider>,
+  );
+}
+
+describe("S134-16 extended cycle status map", () => {
+  it("maps pending confirmations without inventing protocol states", () => {
+    let snap = newRealRun("c-confirm", "f-1", "repo");
+    snap = event(snap, 1, "permission.request", {
+      permission_id: "p-1", action: "write", reason: "edit file", risk: "medium", files: ["src/app.ts"],
+    });
+    expect(snap.state).toBe("waiting_permission");
+    expect(deriveDisplayStatus(snap)).toBe("awaiting_user_confirmation");
+    expect(displayStatusLabel("awaiting_user_confirmation", "en")).toBe("Awaiting your confirmation");
+    expect(displayStatusLabel("awaiting_user_confirmation", "ru")).toBe("Ждёт вашего подтверждения");
+
+    let plan = newRealRun("c-plan", "f-1", "repo");
+    plan = event(plan, 1, "plan.ready", { plan_id: "pl-1", summary: "Plan", files_planned: [] });
+    expect(plan.state).toBe("waiting_plan");
+    expect(deriveDisplayStatus(plan)).toBe("awaiting_user_confirmation");
+
+    let question = newRealRun("c-question", "f-1", "repo");
+    question = event(question, 1, "question", { question_id: "q-1", text: "Which file?" });
+    expect(deriveDisplayStatus(question)).toBe("waiting_user");
+  });
+
+  it("shows rate_limited only while a provider retry is a rate-limit wait", () => {
+    let snap = newRealRun("c-rate", "f-1", "repo");
+    snap = event(snap, 1, "cycle.started");
+    snap = event(snap, 2, "provider.retry", {
+      attempt: 1, max_attempts: 3, delay_ms: 2000, reason: "rate_limit, HTTP 429", model: "m1",
+    });
+    expect(snap.modelWait?.reason).toContain("429");
+    expect(deriveDisplayStatus(snap)).toBe("rate_limited");
+
+    snap = event(snap, 3, "provider.fallback", { from_model: "m1", to_model: "m2", reason: "rate_limit" });
+    expect(deriveDisplayStatus(snap)).toBe("running");
+
+    let quota = newRealRun("c-quota", "f-1", "repo");
+    quota = event(quota, 1, "cycle.started");
+    quota = event(quota, 2, "provider.retry", { attempt: 1, max_attempts: 2, delay_ms: 100, reason: "quota_exhausted, HTTP 429" });
+    expect(deriveDisplayStatus(quota)).toBe("rate_limited");
+
+    let server = newRealRun("c-server", "f-1", "repo");
+    server = event(server, 1, "cycle.started");
+    server = event(server, 2, "provider.retry", { attempt: 1, max_attempts: 2, delay_ms: 100, reason: "server_error, HTTP 502" });
+    expect(deriveDisplayStatus(server)).toBe("running");
+  });
+
+  it("turns a denied permission into user_rejected until the agent starts the next step", () => {
+    let snap = newRealRun("c-deny", "f-1", "repo");
+    snap = event(snap, 1, "permission.request", {
+      step: 2, permission_id: "p-1", action: "write", reason: "edit file", risk: "high", files: ["src/app.ts"],
+    });
+    snap = event(snap, 2, "permission.resolved", { step: 2, permission_id: "p-1", decision: "deny", by: "owner" });
+    expect(snap.state).toBe("running");
+    expect(snap.lastUserDecision).toEqual({ kind: "permission_denied", step: 2 });
+    expect(deriveDisplayStatus(snap)).toBe("user_rejected");
+
+    snap = event(snap, 3, "permission.request", {
+      step: 2, permission_id: "p-2", action: "write", reason: "another edit", risk: "medium", files: [],
+    });
+    expect(deriveDisplayStatus(snap)).toBe("awaiting_user_confirmation");
+    snap = event(snap, 4, "permission.resolved", { step: 2, permission_id: "p-2", decision: "allow_once", by: "owner" });
+    expect(snap.lastUserDecision).toBeNull();
+    expect(deriveDisplayStatus(snap)).toBe("running");
+  });
+
+  it("treats a revised plan as user_rejected and leaves terminal truth untouched", () => {
+    let snap = newRealRun("c-revise", "f-1", "repo");
+    snap = event(snap, 1, "plan.ready", { step: 3, plan_id: "pl-1", summary: "Plan", files_planned: [] });
+    snap = event(snap, 2, "plan.approved", { step: 3, plan_id: "pl-1", decision: "revise" });
+    expect(snap.state).toBe("running");
+    expect(deriveDisplayStatus(snap)).toBe("user_rejected");
+
+    snap = event(snap, 3, "step", { step: 3, action: "read", phase: "started" });
+    expect(deriveDisplayStatus(snap)).toBe("user_rejected"); // same step: still the rejection notice
+    snap = event(snap, 4, "step", { step: 4, action: "write", phase: "started" });
+    expect(snap.lastUserDecision).toBeNull();
+    expect(deriveDisplayStatus(snap)).toBe("running");
+
+    let terminal = event(newRealRun("c-term", "f-1", "repo"), 1, "stopped", { reason: "crash" });
+    terminal = { ...terminal, lastUserDecision: { kind: "permission_denied", step: 4 } };
+    expect(deriveDisplayStatus(terminal)).toBe("crashed");
+  });
+
+  it("renders the extended badge and the rejection banner", () => {
+    let waiting = newRealRun("c-badge", "f-1", "repo");
+    waiting = event(waiting, 1, "permission.request", {
+      permission_id: "p-1", action: "write", reason: "edit file", risk: "medium", files: [],
+    });
+    renderStatus(waiting);
+    const badge = screen.getByText("Awaiting your confirmation");
+    expect(badge.getAttribute("data-state")).toBe("waiting_permission");
+    expect(badge.getAttribute("data-status")).toBe("awaiting_user_confirmation");
+    cleanup();
+
+    let denied = newRealRun("c-banner", "f-1", "repo");
+    denied = event(denied, 1, "permission.request", {
+      permission_id: "p-1", action: "write", reason: "edit file", risk: "medium", files: [],
+    });
+    denied = event(denied, 2, "permission.resolved", { permission_id: "p-1", decision: "deny" });
+    renderStatus(denied);
+    expect(screen.getByTestId("user-rejected-banner").textContent).toContain("You rejected the agent's request");
+    expect(screen.getByText("Rejected by you").getAttribute("data-status")).toBe("user_rejected");
+  });
+});

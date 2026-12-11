@@ -1,9 +1,10 @@
 import { useI18n } from "../../i18n";
 import { useCycle } from "../store";
+import { deriveDisplayStatus, displayStatusLabel } from "../display-status";
 
 export default function GlobalCycleRail() {
   const { runs, stopCycle, stopAllCycles } = useCycle();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const activeRuns = runs.filter((r) => !["stopped", "completed", "error", "crashed"].includes(r.state));
 
   if (runs.length === 0) return null;
@@ -27,7 +28,7 @@ export default function GlobalCycleRail() {
           return (
             <li key={r.cycle} data-folder={r.folderId}>
               <span>
-                <strong>{r.folderName}</strong> · {r.state} (step {r.step})
+                <strong>{r.folderName}</strong> · {displayStatusLabel(deriveDisplayStatus(r), language)} (step {r.step})
               </span>
               {running && (
                 <button type="button" onClick={() => void stopCycle(r.cycle, "graceful")}>

@@ -167,6 +167,12 @@ export interface ModelWaitState {
   fallbackTo?: string;
 }
 
+/** S134-16: the owner's last rejection, kept only until the agent moves on. */
+export interface CycleUserDecision {
+  kind: "permission_denied" | "plan_revise";
+  step: number;
+}
+
 export interface CycleRunSnapshot {
   cycle: string;
   folderId: string;
@@ -206,5 +212,6 @@ export interface CycleRunSnapshot {
   summary?: string | null;
   limitations?: string[];
   modelWait?: ModelWaitState | null;
+  lastUserDecision?: CycleUserDecision | null;
   modelsUsed: string[];
 }

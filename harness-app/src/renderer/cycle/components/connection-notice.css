@@ -1,0 +1,24 @@
+.cy-connection-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-inline-start: 3px solid var(--accent, #5b8cff);
+  background: var(--surface-elevated, #121a2a);
+}
+
+.cy-connection-notice .cy-connection-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cy-connection-notice .cy-connection-detail {
+  color: var(--muted, #8996b3);
+  overflow-wrap: anywhere;
+}
+
+.cy-connection-notice button {
+  flex: none;
+}

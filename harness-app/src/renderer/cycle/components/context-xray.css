@@ -1,0 +1,38 @@
+.cy-xray .cy-xray-body {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.cy-xray h4 {
+  margin: 4px 0 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted, #8996b3);
+}
+
+.cy-xray dl {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.cy-xray dl > div {
+  display: contents;
+}
+
+.cy-xray dt {
+  color: var(--muted, #8996b3);
+}
+
+.cy-xray dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.cy-xray .cy-xray-note {
+  margin: 4px 0 0;
+  color: var(--muted, #8996b3);
+}

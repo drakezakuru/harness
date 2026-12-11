@@ -3,27 +3,16 @@ import { ChevronDown, ChevronRight, Square } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { useCycle } from "../store";
 import { isTerminalCycle } from "../reducer";
+import {
+  STATE_LABELS_RU,
+  deriveDisplayStatus,
+  displayStatusDetail,
+  displayStatusLabel,
+} from "../display-status";
 import CycleArtifacts from "./CycleArtifacts";
 import type { CycleStage, CycleState } from "../types";
 
 import "./status-card.css";
-
-const stateLabelsRu: Record<CycleState, string> = {
-  idle: "Готов к запуску",
-  starting: "Запуск",
-  running: "Выполняется",
-  waiting_plan: "Ожидает плана",
-  waiting_user: "Ожидает ответа",
-  waiting_permission: "Ожидает разрешения",
-  waiting_children: "Ожидает субагентов",
-  waiting_review: "Ожидает проверки",
-  stopping: "Останавливается",
-  stopped: "Остановлен",
-  completed: "Завершён",
-  error: "Ошибка",
-  crashed: "Связь потеряна",
-  recovering: "Восстанавливается",
-};
 
 const detailsRu: Record<string, string> = {
   pending: "ожидает", running: "выполняется", done: "пройден", failed: "ошибка",
@@ -121,7 +110,7 @@ export function formatTerminalHeadline(
   if (state === "stopped") {
     return language === "ru" ? "Остановлено" : "Stopped";
   }
-  return language === "ru" ? stateLabelsRu[state] : state;
+  return language === "ru" ? STATE_LABELS_RU[state] : state;
 }
 
 export default function StatusCard() {
@@ -136,6 +125,9 @@ export default function StatusCard() {
   const real = engineMode === "real";
   const pendingModel = activeCycle.modelWait;
   const canResume = real && isTerminal && activeCycle.state !== "completed" && activeCycle.isPausedWithCheckpoint;
+  // S134-16: the badge shows the presentation status, while data-state keeps the transport truth.
+  const displayStatus = deriveDisplayStatus(activeCycle);
+  const displayDetail = displayStatusDetail(displayStatus, language);
 
   return (
     <section
@@ -153,10 +145,21 @@ export default function StatusCard() {
             activeCycle.summary ?? activeCycle.errorMessage,
           )}
         </h3>
-        <span className="badge" data-state={activeCycle.state}>
-          {language === "ru" ? stateLabelsRu[activeCycle.state] : activeCycle.state}
+        <span
+          className="badge"
+          data-state={activeCycle.state}
+          data-status={displayStatus}
+          title={displayDetail ?? undefined}
+        >
+          {displayStatusLabel(displayStatus, language)}
         </span>
       </header>
+
+      {displayStatus === "user_rejected" && displayDetail && (
+        <div className="cy-banner cy-rejection" role="status" data-testid="user-rejected-banner">
+          {displayDetail}
+        </div>
+      )}
 
       {activeCycle.errorMessage && <p className="cy-warning" role="alert">{activeCycle.errorMessage}</p>}
 
