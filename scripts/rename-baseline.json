@@ -4,9 +4,6 @@
       "env:HARNESS_CLI": 1,
       "env:HARNESS_E2E_ELECTRON": 1
     },
-    ".github/workflows/nightly.yml": {
-      "env:HARNESS_API_KEY": 1
-    },
     "backend/swarmdeck/runtime/composite.py": {
       "env:HARNESS_PREFIX": 2
     },
@@ -33,16 +30,6 @@
     },
     "checks/corpus.py": {
       "env:HARNESS_API_KEY": 1
-    },
-    "controller/autopilot.py": {
-      "env:HARNESS_AGENT_GB": 2,
-      "env:HARNESS_CPU_QUOTA": 1,
-      "env:HARNESS_MAX_OPENCODE": 2,
-      "env:HARNESS_MAX_SLOTS": 2,
-      "env:HARNESS_MEM_MAX": 1,
-      "env:HARNESS_MODEL": 1,
-      "env:HARNESS_RUN": 1,
-      "env:HARNESS_WORKTIMEOUT": 1
     },
     "deploy/harness-autopilot/backlog_gate.py": {
       "env:HARNESS_AUTOPILOT_BASE": 1
@@ -1185,9 +1172,6 @@
       "brand:Harness Desktop": 1,
       "brand:harness-desktop": 1
     },
-    "harness-app/src/main/model-credentials.ts": {
-      "env:HARNESS_API_KEY": 1
-    },
     "harness-app/src/main/runner.ts": {
       "env:HARNESS_JSON": 1,
       "env:HARNESS_OWNER_PASSWORD": 1
@@ -1393,7 +1377,10 @@
       "import:from harness": 1
     },
     "harness/src/harness/memory_runtime.py": {
-      "import:from harness": 5
+      "import:from harness": 6
+    },
+    "harness/src/harness/minimal.py": {
+      "import:from harness": 3
     },
     "harness/src/harness/model.py": {
       "import:from harness": 2
@@ -1482,16 +1469,13 @@
       "import:from harness": 3
     },
     "harness/src/harness/server_children.py": {
-      "import:from harness": 7
+      "import:from harness": 8
     },
     "harness/src/harness/server_model.py": {
       "import:from harness": 1
     },
     "harness/src/harness/server_runtime.py": {
       "import:from harness": 9
-    },
-    "harness/src/harness/server_tools.py": {
-      "import:from harness": 2
     },
     "harness/src/harness/session.py": {
       "import:from harness": 2
@@ -1541,11 +1525,8 @@
     "harness/src/harness/tools.py": {
       "import:from harness": 20
     },
-    "harness/src/harness/tui/__init__.py": {
-      "import:from harness": 9
-    },
-    "harness/src/harness/tui/chat_repl.py": {
-      "import:from harness": 16
+    "harness/src/harness/trust.py": {
+      "import:from harness": 2
     },
     "harness/src/harness/upload_client.py": {
       "import:from harness": 5
@@ -1564,6 +1545,9 @@
     },
     "harness/src/harness/write_journal.py": {
       "import:from harness": 5
+    },
+    "harness/tests/_m_imports.py": {
+      "env:HARNESS_ROOT": 4
     },
     "harness/tests/test_cli_project.py": {
       "env:HARNESS_ROOT": 5
@@ -1594,12 +1578,15 @@
       "env:HARNESS_INSTALLED_PYTHON": 1,
       "import:import harness": 1
     },
+    "harness/tests/test_phase_m_architecture.py": {
+      "env:HARNESS_ROOT": 9,
+      "import:from harness": 2
+    },
+    "harness/tests/test_phase_m_minimal.py": {
+      "env:HARNESS_ROOT": 2
+    },
     "harness/tests/test_redaction.py": {
       "env:HARNESS_OWNER_PASSWORD": 1
-    },
-    "harness/tests/test_roles_eval_benchmark.py": {
-      "env:HARNESS_API_KEY": 1,
-      "env:HARNESS_LIVE_CONFIG": 2
     },
     "harness/tests/test_rust_profile_supervisor.py": {
       "env:HARNESS_ROOT": 1
