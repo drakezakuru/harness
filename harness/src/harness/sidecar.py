@@ -28,7 +28,10 @@ from harness.actions import Action
 from harness.arbiter import ArbiterEscalator
 from harness.config import Config, ModelConfig, load as load_config
 from harness.atomic_write import atomic_write_text, safe_open_read_bytes
-from harness.cycle import CycleBusy, CycleProtocolError, CycleRegistry, EventLedger, GlobalCycleRegistry, folder_token_for, utc_now_iso
+from harness.cycle import (
+    CycleBusy, CycleProtocolError, CycleRegistry, EventLedger, GlobalCycleRegistry,
+    SimpleCycleHistory, SimpleWriteJournal, folder_token_for, utc_now_iso,
+)
 from harness.cycle_protocol import (
     DEFAULT_UNTIL_STOP_MINUTES,
     DEFAULT_UNTIL_STOP_STEPS,
@@ -193,6 +196,11 @@ class SidecarServer:
         self.registry: CycleRegistry | None = None
         self.token: Any = None
         self.ledger: EventLedger | None = None
+        # S133-13: `simple` skips the cycle registry/ledger; events stay in memory,
+        # every step writes a best-effort workspace snapshot under the session dir.
+        self.cycle_profile: str = cfg.cycle.profile
+        self.simple_history: SimpleCycleHistory | None = None
+        self._event_seq: int = 0
         self.steer_store: SteerStore | None = None
         self.cancel: CancelToken | None = None
         self.limits_dict: dict[str, Any] = {}
@@ -259,7 +267,9 @@ class SidecarServer:
         effect: str | None = None,
     ) -> dict[str, Any] | None:
         with self._state_lock:
-            if self.ledger is None or self.cycle_id is None:
+            if self.cycle_id is None:
+                return None
+            if self.ledger is None and self.cycle_profile != "simple":
                 return None
             ev: dict[str, Any] = {
                 "v": 1,
@@ -282,9 +292,17 @@ class SidecarServer:
             if effect is not None:
                 ev["effect"] = effect
 
-            ev["seq"] = self.ledger.last_seq() + 1
-            validate_event(ev)
-            persisted = self.ledger.emit(ev)
+            if self.ledger is not None:
+                ev["seq"] = self.ledger.last_seq() + 1
+                validate_event(ev)
+                persisted = self.ledger.emit(ev)
+            else:
+                # Simple profile: the wire protocol is unchanged, but events are not
+                # persisted into a cycle ledger (no events.jsonl, no cycle directory).
+                self._event_seq += 1
+                ev["seq"] = self._event_seq
+                validate_event(ev)
+                persisted = dict(ev)
             nxt_state, nxt_partial = reduce_cycle_state(self.state, persisted)
             self.state = nxt_state
             if nxt_state in TERMINAL_CYCLE_STATES:
@@ -293,6 +311,20 @@ class SidecarServer:
             self._write_json_line(persisted)
             self._cond.notify_all()
             return persisted
+
+    def _capture_simple_snapshot(self, step: int) -> None:
+        """Best-effort per-step snapshot; a failure is reported, never fatal (`S133-13`)."""
+        if self.simple_history is None:
+            return
+        try:
+            self.simple_history.capture(step)
+        except Exception as exc:  # noqa: BLE001 — the step must survive a snapshot failure
+            self._log_err(f"simple snapshot skipped at step {step}: {type(exc).__name__}")
+            self._emit_event("error", {
+                "code": "snapshot_failed",
+                "message": f"snapshot_failed: {type(exc).__name__}",
+                "fatal": False,
+            }, step=step)
 
     def _rpc_ok(self, cmd_id: str, cmd: str, result: dict[str, Any]) -> dict[str, Any]:
         resp = {"v": 1, "id": cmd_id, "ok": True, "cmd": cmd, "result": result}
@@ -546,14 +578,21 @@ class SidecarServer:
         aborted = False
         effect = "none"
         journal: WriteJournal | None = None
+        advanced = self.cycle_profile == "advanced"
         try:
-            assert self.registry is not None and self.token is not None and self.ledger is not None
+            if advanced:
+                assert self.registry is not None and self.token is not None and self.ledger is not None
             assert self.steer_store is not None and self.cancel is not None and self.session_dir is not None
             assert self._role_registry is not None and self._cycle_dir is not None
-            journal = WriteJournal(self._cycle_dir, authority=self.registry.write_authority(self.token.cycle_id))
-            if self.permission_mode != "read_only":
-                journal.recover(self.workspace)
-                journal.collect_orphans()
+            if advanced:
+                journal = WriteJournal(self._cycle_dir, authority=self.registry.write_authority(self.token.cycle_id))
+                if self.permission_mode != "read_only":
+                    journal.recover(self.workspace)
+                    journal.collect_orphans()
+            else:
+                # Simple has no rewind/rollback receipts; atomic writes and checkpoints stay.
+                journal = SimpleWriteJournal()
+            folder_token = self.token.folder_token if self.token is not None else folder_token_for(self.workspace)
             net_mode = start_cmd["network"]
 
             def network_ask(action: str, _url: str, host: str) -> str:
@@ -600,6 +639,8 @@ class SidecarServer:
                     self._emit_event("checkpoint", {"step": self.step, "path": "checkpoint.json", "reason": "cadence", "durable": True}, step=self.step)
                 else:
                     self._emit_event("step", {"step": self.step, "action": kind[:80], "phase": "completed", "note": redact(summary)[:200]}, step=self.step)
+                if not advanced:
+                    self._capture_simple_snapshot(self.step)
 
             wait_window_s = float(getattr(effective_cfg, "model_wait_window_s", 0.0) or 0.0)
 
@@ -719,10 +760,11 @@ class SidecarServer:
                     confirm_action=self._confirm_action if not read_only_phase else None,
                     cancel=self.cancel, stop_after_model=True,
                     should_stop=self._should_stop,
-                    registry=self._role_registry, folder_token=self.token.folder_token,
+                    registry=self._role_registry, folder_token=folder_token,
                     question_store=self._question_store,
                     write_journal=journal,
-                    checkpoint_observer=checkpoint, write_observer=write_done, before_write=before_write,
+                    checkpoint_observer=checkpoint, write_observer=write_done,
+                    before_write=before_write if advanced else None,
                     allowed_tools=allowed,
                     phase=phase,
                     plan_gate=self._plan_gate if phase == "plan" else None,
@@ -732,6 +774,11 @@ class SidecarServer:
                     stage_emitter=self._on_stage_event,
                     question_handler=self._question_handler,
                 )
+
+            def pre_edit_snapshot():
+                # Advanced keeps the pre-edit cycle snapshot contract; simple relies on
+                # the per-step history captured by `_observer` instead.
+                return self._ensure_snapshot() if advanced else None
 
             assert self.session_id is not None
             base_sid = self.session_id
@@ -761,7 +808,7 @@ class SidecarServer:
                     plan_content = str(report.report.get("plan_content") or "")
                     self.plan_approved = True
                     self._switch_session(state_dir, f"{base_sid}-exec", keep_steer=True)
-                    manifest = self._ensure_snapshot()
+                    manifest = pre_edit_snapshot()
                     executed = True
                     report = run_task(
                         effective_cfg, _make_run_deps(None, read_only_phase=False, phase="build"),
@@ -803,7 +850,7 @@ class SidecarServer:
                         self.plan_approved = True
                         phase_offset = self.step
                         self._switch_session(state_dir, f"{base_sid}-exec", keep_steer=True)
-                        manifest = self._ensure_snapshot()
+                        manifest = pre_edit_snapshot()
                         executed = True
                         report = run_task(effective_cfg, _make_run_deps(None, read_only_phase=False),
                                           f"{goal}\nOwner-approved plan: {previous}", self.session_id, role=role)
@@ -813,7 +860,7 @@ class SidecarServer:
                         report = replace(report, partial=True, stop_reason="budget_exceeded", limitations="plan revision limit")
                         break
             else:
-                manifest = self._ensure_snapshot()
+                manifest = pre_edit_snapshot()
                 executed = True
                 read_only = self.permission_mode == "read_only"
                 resume_phase = (("plan" if run_mode in ("plan", "architect") else "build")
@@ -1261,15 +1308,32 @@ class SidecarServer:
                 self._rpc_err(cmd_id, "start", "forbidden", "read_only requires external state directory")
                 return
 
-            reg = CycleRegistry(ws, state_dir=state_dir, read_only=(perm == "read_only"))
+            advanced = self.cycle_profile == "advanced"
+            reg: CycleRegistry | None = None
+            token: Any = None
+            recovered: dict[str, Any] | None = None
+            global_registry: GlobalCycleRegistry | None = None
+            ledger: EventLedger | None = None
+            cycle_dir: Path | None = None
+            session_dir = state_dir / sid
             try:
-                cycle_dir = reg.cycle_dir(cmd["cycle"])
-                if not resume and ((state_dir / sid / "checkpoint.json").exists() or (cycle_dir / "events.jsonl").exists()
-                                   or (cmd.get("plan_before_edit") and (state_dir / f"{sid}-plan1" / "checkpoint.json").exists())):
-                    self._rpc_err(cmd_id, "start", "invalid_request", "existing cycle or session requires resume")
-                    return
-                # CycleRegistry MUST be claimed BEFORE HandoffStore inside run_task/resume_task.
-                token, recovered = reg.claim(str(cmd["cycle"]), sid)
+                if advanced:
+                    reg = CycleRegistry(ws, state_dir=state_dir, read_only=(perm == "read_only"))
+                    cycle_dir = reg.cycle_dir(cmd["cycle"])
+                    if not resume and ((session_dir / "checkpoint.json").exists() or (cycle_dir / "events.jsonl").exists()
+                                       or (cmd.get("plan_before_edit") and (state_dir / f"{sid}-plan1" / "checkpoint.json").exists())):
+                        self._rpc_err(cmd_id, "start", "invalid_request", "existing cycle or session requires resume")
+                        return
+                    # CycleRegistry MUST be claimed BEFORE HandoffStore inside run_task/resume_task.
+                    token, recovered = reg.claim(str(cmd["cycle"]), sid)
+                else:
+                    # S133-13 simple: no cycle registry/ledger and no cycle directory.
+                    cycle_dir = session_dir / "artifacts"
+                    if not resume and ((session_dir / "checkpoint.json").exists()
+                                       or (session_dir / "snapshots" / "index.json").exists()
+                                       or (cmd.get("plan_before_edit") and (state_dir / f"{sid}-plan1" / "checkpoint.json").exists())):
+                        self._rpc_err(cmd_id, "start", "invalid_request", "existing cycle or session requires resume")
+                        return
             except CycleBusy:
                 self.exit_code = 3
                 self._rpc_err(cmd_id, "start", "cycle_busy", "another cycle is active for this workspace")
@@ -1279,10 +1343,13 @@ class SidecarServer:
                 self._rpc_err(cmd_id, "start", "cycle_unavailable", f"cannot claim cycle: {type(exc).__name__}")
                 return
 
-            global_registry = GlobalCycleRegistry(state_dir)
             try:
-                ledger = EventLedger(cycle_dir)
-                session_dir = state_dir / sid
+                if advanced:
+                    assert cycle_dir is not None
+                    ledger = EventLedger(cycle_dir)
+                    global_registry = GlobalCycleRegistry(state_dir)
+                else:
+                    self._event_seq = 0
                 if resume:
                     if not session_dir.is_dir() or session_dir.is_symlink():
                         raise SessionError("missing or unsafe resume session")
@@ -1308,22 +1375,27 @@ class SidecarServer:
                 else:
                     resume_cp = {}
                 steer_store, question_store = SteerStore(session_dir), QuestionStore(session_dir)
-                global_registry.register(token)
+                if advanced:
+                    assert global_registry is not None and token is not None
+                    global_registry.register(token)
             except Exception as exc:
-                try:
-                    reg.release(token, status="stopped")
-                except (OSError, CycleProtocolError, ToolError):
-                    self._log_err("failed to release uninitialized cycle")
+                if advanced and reg is not None and token is not None:
+                    try:
+                        reg.release(token, status="stopped")
+                    except (OSError, CycleProtocolError, ToolError):
+                        self._log_err("failed to release uninitialized cycle")
                 code = "checkpoint_unreadable" if isinstance(exc, SessionError) else "cycle_unavailable"
                 self._rpc_err(cmd_id, "start", code, str(exc) if isinstance(exc, SessionError) else f"failed to initialize cycle: {type(exc).__name__}")
                 return
             self.registry, self._global_registry, self.token = reg, global_registry, token
             self._cycle_dir = cycle_dir
-            self._stop_signal_path = global_registry.stop_signal_path(token)
+            self._stop_signal_path = (
+                global_registry.stop_signal_path(token) if advanced and global_registry is not None and token is not None else None
+            )
             self._role_registry = workspace_roles
             self._cycle_mcp_servers, self._cycle_mcp_executor = mcp_servers, mcp_executor
             self.ledger = ledger
-            self.cycle_id = token.cycle_id
+            self.cycle_id = token.cycle_id if token is not None else str(cmd["cycle"])
             self.workspace = ws
             self.session_id, self.session_dir = sid, session_dir
             self.steer_store, self._question_store = steer_store, question_store
@@ -1340,13 +1412,16 @@ class SidecarServer:
             self._permission_deadline = None
             self._perm_decisions.clear()
             self._session_allow_actions.clear()
-            previous_rows = ledger.read_from() if resume else []
+            previous_rows = ledger.read_from() if resume and ledger is not None else []
             self._tokens_used = sum(int(ev.get("tokens_in", 0)) + int(ev.get("tokens_out", 0)) for ev in previous_rows if ev.get("event") == "usage")
             self._tokens_used = max(self._tokens_used, resume_cp.get("tokens_total", 0) or 0)
             self._usd_used = max(sum(float(ev.get("usd") or 0) for ev in previous_rows if ev.get("event") == "usage"),
                                  resume_cp.get("usd", 0) or 0)
             self._model_steps_used = max(sum(ev.get("event") == "usage" for ev in previous_rows), resume_cp.get("step", 0) or 0)
-            self.step = max((ev.get("step", 0) or 0 for ev in previous_rows), default=0)
+            self.step = max(
+                max((ev.get("step", 0) or 0 for ev in previous_rows), default=0),
+                int(resume_cp.get("step", 0) or 0) if not advanced else 0,
+            )
             self._warned_limits.clear()
             self._models_used.clear()
             self._children.clear()
@@ -1376,6 +1451,14 @@ class SidecarServer:
             self._draining = False
             self._clean_close = False
             self._fatal_limit_reason = None
+            if advanced:
+                self.simple_history = None
+            else:
+                try:
+                    self.simple_history = SimpleCycleHistory(session_dir / "snapshots", ws)
+                except Exception as exc:  # noqa: BLE001 — a broken history must not block the run
+                    self.simple_history = None
+                    self._log_err(f"simple cycle history unavailable: {type(exc).__name__}")
             duration = min(lim.get("seconds", math.inf), lim.get("minutes", math.inf) * 60.0)
             self._deadline_at = self._cycle_started_at + duration if math.isfinite(duration) else None
 
@@ -1430,6 +1513,16 @@ class SidecarServer:
                     {"previous_cycle": recovered["previous_cycle"], "checkpoint": {"step": 0}, "warning": recovered["warning"]},
                     step=0,
                 )
+            if not advanced:
+                if self.simple_history is None:
+                    self._emit_event("error", {
+                        "code": "snapshot_failed",
+                        "message": "snapshot_failed: history_unavailable",
+                        "fatal": False,
+                    }, step=self.step)
+                elif not resume or not self.simple_history.entries:
+                    # Baseline before the first write; a resume with existing history keeps its cursor.
+                    self._capture_simple_snapshot(self.step)
 
             t = threading.Thread(target=self._run_cycle_worker, args=(cmd, eff_cfg), daemon=True, name="harness-sidecar-worker")
             self._worker = t
@@ -1634,7 +1727,7 @@ class SidecarServer:
                 "session": self.session_id,
                 "state": self.state,
                 "step": self.step,
-                "last_seq": self.ledger.last_seq() if self.ledger else 0,
+                "last_seq": self.ledger.last_seq() if self.ledger else self._event_seq,
                 "stage": dict(self._current_stage) if self._current_stage else None,
                 "children": list(self._children.values()),
                 "pending_questions": [q.to_public_dict() for q in self._question_store.pending()

@@ -6,7 +6,7 @@ import argparse
 
 from . import __version__, plan_ingest
 from .check_catalog import CHECK_PRESETS
-from .config import ModelConfig
+from .config import CYCLE_PROFILES, ModelConfig
 from .intake import INTAKE_MODES
 from .modes import MODE_PHASE_ALIASES
 from .safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES
@@ -104,6 +104,13 @@ def _add_compare_parser(sub) -> None:
                           help="Одна JSON-квитанция в stdout")
 
 
+def _add_cycle_profile_option(parser: argparse.ArgumentParser) -> None:
+    """S133-13: per-run override of `[cycle] profile`; the config stays the default."""
+    parser.add_argument("--cycle-profile", choices=sorted(CYCLE_PROFILES), default=None,
+                        help="профиль цикла на этот запуск: simple (снапшот на шаг, /undo,/redo) "
+                             "или advanced (реестр циклов, ledger, rollback/rewind/export)")
+
+
 def _add_local_capability_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--network", choices=("denied", "gate"), default="denied",
                         help="сеть для инструментов: по умолчанию запрещена, gate требует явного допуска")
@@ -153,6 +160,7 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="проверка цели: contains:<текст> | regex:<шаблон> | absent:<текст> | exit:<код> (повторяемая)")
     run_p.add_argument("--unsafe-auto", action="store_true", help=argparse.SUPPRESS)
     run_p.add_argument("--important", action="store_true")
+    _add_cycle_profile_option(run_p)
     _add_local_capability_options(run_p)
     run_p.add_argument("--intake", choices=("off", "auto", *sorted(INTAKE_MODES)), default="off",
                        help="off — без интервью; careful — глубокий опрос и одобрение feature-идей перед задачей; ultra — то же без вопросов")
@@ -172,6 +180,7 @@ def _build_parser() -> argparse.ArgumentParser:
     chat_p.add_argument("--phase", choices=("plan", "build"), default=None, help=argparse.SUPPRESS)
     chat_p.add_argument("--session", help="локальная сессия или UUID серверной задачи")
     chat_p.add_argument("--offline", action="store_true")
+    _add_cycle_profile_option(chat_p)
     _add_local_capability_options(chat_p)
     _add_ssh(chat_p)
 
@@ -180,6 +189,7 @@ def _build_parser() -> argparse.ArgumentParser:
     acp_p.add_argument("--config")
     acp_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта")
     acp_p.add_argument("--mode", choices=("careful", "ultra"), default="careful")
+    _add_cycle_profile_option(acp_p)
     _add_local_capability_options(acp_p)
 
     surf_p = sub.add_parser("surfaces", help="Манифест поверхностей: CLI/TUI, опциональный web, панель")
@@ -279,6 +289,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sidecar_p.add_argument("--json", action="store_true", required=True, help="JSONL протокол (обязателен)")
     sidecar_p.add_argument("--trusted-command", action="append", default=[], metavar="NAME=SHA256")
     sidecar_p.add_argument("--trusted-mcp-file", metavar="FILE")
+    _add_cycle_profile_option(sidecar_p)
 
     # 5. harness server
     srv_p = sub.add_parser("server", help="Управление подключённым сервером и пресетами проверок")

@@ -738,3 +738,238 @@ class EventLedger:
             seen.add(ev_id)
             out.append(dict(ev))
         return out
+
+
+class UndoUnavailable(RuntimeError):
+    """No previous step snapshot is available (`S133-13` simple profile)."""
+
+    code = "undo_unavailable"
+
+
+class UndoConflict(RuntimeError):
+    """The workspace changed after the current step snapshot; undo would overwrite it."""
+
+    code = "undo_conflict"
+
+
+class RedoUnavailable(RuntimeError):
+    """No next step snapshot is available (`S133-13` simple profile)."""
+
+    code = "redo_unavailable"
+
+
+class RedoConflict(RuntimeError):
+    """The workspace changed after the current step snapshot; redo would overwrite it."""
+
+    code = "redo_conflict"
+
+
+class SimpleWriteJournal:
+    """No-op write journal for the `simple` profile.
+
+    The atomic writer still receives a transaction (compare-and-swap, durable
+    publication and checkpoint callbacks), but no `writes.jsonl`/version blobs
+    are stored: rewind and rollback are `advanced`-profile features.
+    """
+
+    def __init__(self) -> None:
+        self._seq = 0
+
+    @contextmanager
+    def transaction(self, rel: str, before: bytes | None, before_mode: int | None,
+                    after: bytes, after_mode: int, before_identity: Any, *, step: int,
+                    checkpoint_cb=None):
+        self._seq += 1
+        seq = self._seq
+        if checkpoint_cb:
+            checkpoint_cb("before_write", seq)
+        yield
+        if checkpoint_cb:
+            checkpoint_cb("after_write", seq)
+
+    def resume_warnings(self) -> list[str]:
+        return []
+
+    def recover(self, workspace: Path) -> None:
+        return None
+
+    def collect_orphans(self) -> int:
+        return 0
+
+
+@dataclass(frozen=True)
+class StepSnapshot:
+    snapshot_id: str
+    step: int
+    created_at: float
+
+
+class SimpleCycleHistory:
+    """Per-step workspace snapshots for the `simple` cycle profile (`S133-13`).
+
+    Unlike the `advanced` profile there is no cycle registry or event ledger
+    dependency: every step stores a verified snapshot, and `undo`/`redo` move one
+    step through that append-only list. Session state is a single JSON index
+    written atomically. A dirty workspace is never overwritten silently.
+    """
+
+    INDEX_VERSION = 1
+
+    def __init__(self, root: Path, workspace: Path) -> None:
+        self.root = Path(os.path.abspath(root))
+        self.workspace = Path(os.path.abspath(workspace))
+        if self.root.is_symlink():
+            raise CycleProtocolError("simple cycle history must not be a symlink")
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self._entries: list[StepSnapshot] = []
+        self._cursor = 0
+        self._next_id = 1
+        self._load()
+
+    @property
+    def entries(self) -> tuple[StepSnapshot, ...]:
+        return tuple(self._entries)
+
+    @property
+    def cursor(self) -> int:
+        return self._cursor
+
+    @property
+    def index_path(self) -> Path:
+        return self.root / "index.json"
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "profile": "simple",
+            "entries": len(self._entries),
+            "cursor": self._cursor,
+            "step": self._entries[self._cursor].step if self._entries else None,
+            "can_undo": self._cursor > 0,
+            "can_redo": self._cursor < len(self._entries) - 1,
+        }
+
+    def _load(self) -> None:
+        if self.index_path.is_symlink():
+            raise CycleProtocolError("simple cycle state must not be a symlink")
+        if not self.index_path.is_file():
+            return
+        try:
+            raw = json.loads(self.index_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise CycleProtocolError("invalid simple cycle state") from exc
+        if not isinstance(raw, dict) or raw.get("v") != self.INDEX_VERSION:
+            raise CycleProtocolError("invalid simple cycle state")
+        rows = raw.get("entries")
+        if not isinstance(rows, list):
+            raise CycleProtocolError("invalid simple cycle state")
+        entries: list[StepSnapshot] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise CycleProtocolError("invalid simple cycle state")
+            snapshot_id, step, created_at = row.get("id"), row.get("step"), row.get("created_at")
+            if (not isinstance(snapshot_id, str) or not _cycle_id_component(snapshot_id)
+                    or type(step) is not int or step < 0
+                    or not isinstance(created_at, int | float)):
+                raise CycleProtocolError("invalid simple cycle state")
+            entries.append(StepSnapshot(snapshot_id, step, float(created_at)))
+        cursor = raw.get("cursor", len(entries) - 1 if entries else 0)
+        if type(cursor) is not int or not 0 <= cursor < max(1, len(entries)):
+            raise CycleProtocolError("invalid simple cycle state")
+        self._entries = entries
+        self._cursor = cursor
+        next_id = raw.get("next_id")
+        if type(next_id) is not int or next_id < 1:
+            next_id = len(entries) + 1
+        self._next_id = max(next_id, len(entries) + 1)
+
+    def _save(self) -> None:
+        payload = json.dumps({
+            "v": self.INDEX_VERSION,
+            "cursor": self._cursor,
+            "next_id": self._next_id,
+            "entries": [
+                {"id": entry.snapshot_id, "step": entry.step, "created_at": entry.created_at}
+                for entry in self._entries
+            ],
+        }, ensure_ascii=False, indent=2) + "\n"
+        atomic_write_text(self.index_path, payload, workspace=self.root, mode=0o600, create_parents=True)
+
+    def capture(self, step: int) -> StepSnapshot | None:
+        """Snapshot the workspace after `step`; returns `None` when that step is already stored.
+
+        Raises on failure: callers decide whether a snapshot failure ends the run
+        (the simple profile is best effort and must keep the step alive).
+        """
+        from harness.snapshot import create_snapshot
+
+        if type(step) is not int or step < 0:
+            raise ValueError("invalid step for a workspace snapshot")
+        if self._entries and self._cursor == len(self._entries) - 1 and self._entries[-1].step == step:
+            return None
+        if self._cursor < len(self._entries) - 1:
+            # A new step after undo branches the history; redo entries are no longer reachable.
+            self._entries = self._entries[: self._cursor + 1]
+        snapshot_id = f"snap-{self._next_id:06d}"
+        entry_dir = self.root / "entries" / snapshot_id
+        manifest = create_snapshot(self.workspace, entry_dir, snapshot_id,
+                                   read_only=False, update_gitignore=False,
+                                   exclude_paths=(self.root,))
+        if manifest.cycle_id != snapshot_id:
+            raise CycleProtocolError("simple snapshot ID mismatch")
+        entry = StepSnapshot(snapshot_id, step, float(manifest.created_at))
+        self._entries.append(entry)
+        self._next_id += 1
+        self._cursor = len(self._entries) - 1
+        self._save()
+        return entry
+
+    def _manifest(self, entry: StepSnapshot):
+        from harness.snapshot import load_snapshot_manifest
+
+        return load_snapshot_manifest(self.root / "entries" / entry.snapshot_id, cycle_id=entry.snapshot_id)
+
+    def _assert_clean(self, entry: StepSnapshot, *, action: str) -> None:
+        from harness.snapshot import scan_workspace
+
+        expected = {item.path: item.sha256 for item in self._manifest(entry).files}
+        actual = scan_workspace(self.workspace, exclude_paths=(self.root,))
+        if actual == expected:
+            return
+        changed = sorted(set(actual) ^ set(expected) | {
+            path for path in set(actual) & set(expected) if actual[path] != expected[path]
+        })
+        conflict = UndoConflict if action == "undo" else RedoConflict
+        raise conflict(
+            f"{action}: рабочая папка изменилась после шага {entry.step}; "
+            f"откат не выполнен (изменено: {', '.join(changed[:5])})"
+        )
+
+    def _restore(self, target_index: int, *, action: str) -> tuple[list[str], list[str]]:
+        from harness.snapshot import restore_snapshot
+
+        if not 0 <= target_index < len(self._entries):
+            raise IndexError("simple snapshot index out of range")
+        current = self._entries[self._cursor]
+        target = self._entries[target_index]
+        self._assert_clean(current, action=action)
+        current_manifest = self._manifest(current)
+        target_manifest = self._manifest(target)
+        return restore_snapshot(
+            self.workspace, self.root / "entries" / target.snapshot_id, target_manifest, current_manifest,
+        )
+
+    def undo(self) -> tuple[list[str], list[str]]:
+        if self._cursor <= 0:
+            raise UndoUnavailable("undo_unavailable: нет предыдущего шага для отката")
+        restored, deleted = self._restore(self._cursor - 1, action="undo")
+        self._cursor -= 1
+        self._save()
+        return restored, deleted
+
+    def redo(self) -> tuple[list[str], list[str]]:
+        if self._cursor >= len(self._entries) - 1:
+            raise RedoUnavailable("redo_unavailable: нет следующего шага для повтора")
+        restored, deleted = self._restore(self._cursor + 1, action="redo")
+        self._cursor += 1
+        self._save()
+        return restored, deleted
