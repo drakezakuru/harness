@@ -1,0 +1,74 @@
+/* SPDX-License-Identifier: MIT */
+sq-conversation-review {
+  display: grid;
+  grid-template-columns: minmax(0,var(--thread)) 22px minmax(0,1fr);
+  color: #213c35;
+  background: #fdfefa;
+  font: 1rem/1.6 system-ui, sans-serif;
+  container-type: inline-size;
+  border-block: 1px solid #ccd8cc;
+  overflow-wrap: anywhere;
+}
+sq-conversation-review section {
+  min-width: 0;
+  padding: 1rem;
+}
+sq-conversation-review > section:first-child { background: #eff5ec; }
+sq-conversation-review h2 {
+  margin: 0;
+  font-size: .92rem;
+  letter-spacing: .02em;
+}
+sq-conversation-review :is(p,li) { white-space: pre-wrap; }
+sq-conversation-review ul { list-style: none; padding: 0; margin: 0; }
+sq-conversation-review li { border-bottom: 1px solid #dbe3d8; padding-block: .65rem; }
+sq-conversation-review [role="separator"] {
+  cursor: col-resize;
+  touch-action: none;
+  background: linear-gradient(#9baea3,#9baea3) center / 3px 42px no-repeat;
+}
+sq-conversation-review [role="separator"]:hover { background-color: #e3ede0; }
+sq-conversation-review [role="tablist"] {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid #ccd8cc;
+}
+sq-conversation-review [role="tab"] {
+  flex: none;
+  color: #455951;
+  cursor: pointer;
+  font: inherit;
+  padding: .65rem .55rem;
+  font-size: .92rem;
+  background: transparent;
+  border: 0;
+  border-bottom: 3px solid transparent;
+}
+sq-conversation-review [aria-selected="true"] {
+  color: #154635;
+  border-bottom-color: #276e50;
+  text-shadow: 0 0 .35px currentColor;
+}
+sq-conversation-review :focus-visible { outline: 2px solid #845218; outline-offset: -3px; }
+sq-conversation-review [role="tabpanel"] { padding: .8rem 0; }
+@container (width < 680px) {
+  sq-conversation-review > section { grid-column: 1 / -1; }
+  sq-conversation-review [role="separator"] { display: none; }
+}
+
+/* Styles for the standalone example only. */
+body.review-example {
+  margin: 0;
+  background: #f8faf7;
+  color: #19382d;
+  font: 1rem/1.55 system-ui, sans-serif;
+}
+.review-example main {
+  max-width: 90rem;
+  margin: 4vh auto;
+  padding-inline: clamp(.75rem,2vw,2rem);
+}
+.review-example h1 { font-size: clamp(1.5rem,3vw,2.2rem); margin: 0; }
+.review-example p:first-of-type { margin-block-start: .6rem; }
+.review-example main > p { color: #51645d; margin-block-end: 1.75rem; }
