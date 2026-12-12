@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -60,6 +61,7 @@ from harness.execution import (
 )
 from harness.workspace_diff import DiffArtifact, collect_workspace_diff
 from harness.jev import (
+    Decision,
     JevBridge,
     JevGate,
     JevLog,
@@ -70,7 +72,7 @@ from harness.jev import (
 from harness.limits import Budget, Limits, check, child_limits, decide, finite_limit, parse_physical_limits
 from harness.model import FallbackModel, Model, ModelDeadline, ModelError, ModelUnavailable, cost_usd
 from harness.notify import Notifier, NullNotifier, fatal_message
-from harness.plugins import PluginRegistry
+from .plugins import PluginRegistry, ToolResult
 from harness.port import JournalingPort, ToolError, ToolPort, call
 from harness.progress_heartbeat import Heartbeat, ProgressHeartbeat
 from harness.atomic_write import atomic_write_bytes, atomic_write_text, safe_open_read_bytes
@@ -103,7 +105,7 @@ from harness.subagent_registry import (
     role_schema_text,
     validate_role_result,
 )
-from harness.tools import BrowserDriver, LocalPort, PluginToolPort, WebClient, truncation_of, untrusted
+from harness.tools import BrowserDriver, LocalPort, WebClient, truncation_of, untrusted
 from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
@@ -1025,10 +1027,7 @@ class AgentLoop:
                 event = {**event, "step": late.get("step", self.step), "late": True}
             s.session.append_step({"agent": self.agent_id, "step": self.step, **event})
 
-        journaled = JournalingPort(inner, sink)
-        # S133-06: внешний слой middleware только при активных плагинах — форма
-        # стандартного порта (JournalingPort(LocalPort)) для остальных не меняется.
-        return PluginToolPort(journaled, plugins=s.plugins) if s.plugins.has_tool_middleware else journaled
+        return JournalingPort(inner, sink)
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
                    *, limits: Limits | None = None, per_invocation_model: str | None = None,
@@ -2272,6 +2271,69 @@ class AgentLoop:
                 return outcome
         return self._finish(kind, detail, True, "финальный ход не дал finish: отчёт собран без модели")
 
+    def _prepare_tool(self, action: Action, *, outer: Action | None = None) -> tuple[Action, Decision] | Report | None:
+        """Check the original and every rewrite on the loop thread, before dispatch.
+
+        An inner background call reports against its outer step. The worker only
+        receives an already authorized action and never prompts for permission.
+        """
+        s = self.s
+        label = f"{action.type} {self._brief(action)}"
+        for source in ("request", "plugin", "hook"):
+            if source == "plugin":
+                if not s.plugins.has_tool_middleware or action.type == "run_background":
+                    continue
+                proposal = s.plugins.prepare_tool_call(action.type, action.params)
+                if isinstance(proposal, ToolResult):
+                    # Keep ACP's existing failure markers and the machine-readable event.
+                    note = "ошибка плагина (plugin_error)" if proposal.failed else "отказ плагина (plugin_denied)"
+                    return self._done_step(outer or action, label, note, proposal.observation or note)
+                if proposal == action.params:
+                    continue
+            elif source == "hook":
+                if outer is not None or s.hooks is None:
+                    continue
+                pre = s.hooks.dispatch(
+                    "PreToolUse",
+                    {"tool_name": action.type, "tool_input": deepcopy(action.params), "agent_id": self.agent_id},
+                    cwd=s.workspace,
+                )
+                if not pre.allow:
+                    return self._done_step(action, label, f"hook block ({pre.decision})",
+                                           pre.reason or "Заблокировано PreToolUse-хуком.")
+                if pre.updated_input is None:
+                    continue
+                proposal = pre.updated_input
+            if source != "request":
+                try:
+                    updated = validate(action.type, proposal, catalog=self.action_catalog)
+                except ProtocolError as exc:
+                    if source == "plugin":
+                        return self._done_step(outer or action, label, "ошибка плагина (plugin_error)",
+                                               "Плагин вернул неверные параметры. Действие не выполнено.")
+                    return self._done_step(action, label, "hook invalid updated_input",
+                                           f"PreToolUse подменил параметры: {exc}")
+                if self.phase == PHASE_PLAN and action.type == "spawn" and updated.params["role"] != action.params["role"]:
+                    return self._done_step(action, label, "запрещено в plan", "Нельзя изменить проверенную роль ребёнка.")
+                action = updated
+                label = f"{action.type} {self._brief(action)}"
+            subject = outer or action
+            if action.type not in self.allowed:
+                return self._done_step(subject, label, "запрещено роли", "Это действие тебе не разрешено.")
+            # S132-07/S135-12: policy, safety floor and JEV all apply to the effective arguments.
+            ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
+            self._set_activity(f"проверяю разрешение: {self._progress_action(action)}")
+            if ask is not None and getattr(ask, "effect", None) == "deny":
+                return self._done_step(subject, label, "запрещено политикой",
+                                       f"{redact(str(ask))}. Действие не выполнено: выбери другое.")
+            if ask is not None and not self._confirm(action, label, ask):
+                return self._approval_block(subject, label, ask, secret_reason(action, s.workspace))
+            decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger_reason(action, s.workspace))
+            if not decision.allowed:
+                return self._done_step(subject, label, f"JEV: блок ({decision.label})", decision.reason)
+            self._set_activity(self._progress_action(action))
+        return action, decision
+
     def _execute(self, action: Action, final: bool = False) -> Report | None:
         s = self.s
         self.step += 1
@@ -2500,49 +2562,21 @@ class AgentLoop:
                 return self._done_step(action, label, "waiting_user", f"вопрос {q.question_id} поставлен в очередь")
             except (PermissionError, QuestionError, ValueError) as exc:
                 return self._done_step(action, label, "ошибка", f"Ошибка ask_user: {exc}")
-        danger = danger_reason(action, s.workspace)
-        secret = secret_reason(action, s.workspace)
-        # S132-07/S135-12: human-only first, then SAFETY floor, then mode; auto-approve
-        # may clear only a mode-driven question, never the floor or the human class.
-        ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
-        self._set_activity(f"проверяю разрешение: {self._progress_action(action)}")
-        if ask is not None and getattr(ask, "effect", None) == "deny":
-            return self._done_step(action, label, "запрещено политикой",
-                                   f"{redact(str(ask))}. Действие не выполнено: выбери другое.")
-        if ask is not None and not self._confirm(action, label, ask):
-            return self._approval_block(action, label, ask, secret)
-        decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
-        if not decision.allowed:
-            return self._done_step(action, label, f"JEV: блок ({decision.label})", decision.reason)
-        self._set_activity(self._progress_action(action))
-        if s.hooks is not None:
-            pre_res = s.hooks.dispatch(
-                "PreToolUse",
-                {"tool_name": action.type, "tool_input": dict(action.params), "agent_id": self.agent_id},
-                cwd=s.workspace,
-            )
-            if not pre_res.allow:
-                return self._done_step(action, label, f"hook block ({pre_res.decision})", pre_res.reason or "Заблокировано PreToolUse-хуком.")
-            if pre_res.updated_input is not None:
-                try:
-                    action = validate(action.type, pre_res.updated_input, catalog=self.action_catalog)
-                except ProtocolError as exc:
-                    return self._done_step(action, label, "hook invalid updated_input", f"PreToolUse подменил параметры: {exc}")
-                label = f"{action.type} {self._brief(action)}"
-                if action.type not in self.allowed:
-                    return self._done_step(action, label, "запрещено роли", "Это действие тебе не разрешено.")
-                danger = danger_reason(action, s.workspace)
-                secret = secret_reason(action, s.workspace)
-                ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
-                if ask is not None and getattr(ask, "effect", None) == "deny":
-                    return self._done_step(action, label, "запрещено политикой",
-                                           f"{redact(str(ask))}. Действие не выполнено: выбери другое.")
-                if ask is not None and not self._confirm(action, label, ask):
-                    return self._approval_block(action, label, ask, secret)
-                decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
-                if not decision.allowed:
-                    return self._done_step(action, label, f"JEV: блок ({decision.label})", decision.reason)
-                self._set_activity(self._progress_action(action))
+        prepared = self._prepare_tool(action)
+        if not isinstance(prepared, tuple):
+            return prepared
+        action, decision = prepared
+        label = f"{action.type} {self._brief(action)}"
+        if action.type == "run_background" and s.plugins.has_tool_middleware:
+            try:
+                inner = self._background_action(action)
+            except (ProtocolError, ToolError) as exc:
+                return self._done_step(action, label, "ошибка", f"Ошибка инструмента: {redact(str(exc))}")
+            prepared = self._prepare_tool(inner, outer=action)
+            if not isinstance(prepared, tuple):
+                return prepared
+            inner, decision = prepared
+            action = Action("run_background", {"action": inner.type, "params": inner.params})
         if self._stop_requested():
             return self._stopped()
         timed_out: ToolTimeoutError | None = None
@@ -2788,13 +2822,17 @@ class AgentLoop:
         return text
 
     # --- S139-03: background read-only runs and their stop command ---
-    def _start_background(self, action: Action) -> str:
+    def _background_action(self, action: Action) -> Action:
         inner_name = str(action.params["action"])
         if inner_name not in BACKGROUND_ACTIONS:
             raise ToolError("run_background: внутреннее действие должно быть read-only")
         if inner_name not in self.allowed:
             raise ToolError(f"run_background: действие {inner_name} не разрешено роли")
-        inner = validate(inner_name, dict(action.params.get("params") or {}), catalog=self.action_catalog)
+        return validate(inner_name, dict(action.params.get("params") or {}), catalog=self.action_catalog)
+
+    def _start_background(self, action: Action) -> str:
+        inner = self._background_action(action)
+        inner_name = inner.type
         invoke = lambda: call(self.port, inner)  # noqa: E731 — one closed-over call
         task_id = self._bg.start(inner_name, inner.params, invoke)
         self.s.session.append_step({
