@@ -8,7 +8,7 @@
 - Делегирование child-разговором: `target`, `isolation`, обязательный `brief`, `isolation_note` при деградации, `parent_conversation_id`; worktree-изоляция без тихого перехода в shared.
 - Инструменты и контекст: `sqwidix compare` (Arena-lite) с diff/метриками и ручным `pick`; несколько источников скиллов (`sqwidix`/`claude`, `0600`, HTTPS-only); path-triggered rules в `extended_content` результата инструмента с dedupe.
 - Исправления интеграции: события прав больше не создают псевдо-агента в `sessions list`; worktree-план вынесен в ядро (S136-02); user-level path-rules не теряются при включённых `[instructions]`.
-- Release: тег `v0.1.4.0.1` соответствует внутренней semver-версии `0.1.4.1`; артефакты 0.1.4.1.
+- Release: тег `v0.1.4.0.1` соответствует внутренней semver-версии `0.1.5`; артефакты 0.1.5 (Cargo принимает только три числовых компонента).
 
 ## v0.1.4.0
 

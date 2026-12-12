@@ -66,8 +66,9 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" = tag ]]; then
             case "$GITHUB_REF_NAME" in
               "v$version"|"v$version.0") ;;
-              # Очередь 0.1.4.0.N соответствует внутренней semver 0.1.4.N.
-              v0.1.4.0.*) test "$GITHUB_REF_NAME" = "v0.1.4.0.${version##*.}" ;;
+              # Очередь 0.1.4.0.N соответствует внутренней semver 0.1.(4+N):
+              # Cargo принимает только три числовых компонента.
+              v0.1.4.0.*) n=${GITHUB_REF_NAME##*.}; test "$version" = "0.1.$((4 + n))" ;;
               *) exit 1 ;;
             esac
           fi

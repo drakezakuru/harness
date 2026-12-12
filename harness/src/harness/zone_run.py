@@ -340,8 +340,11 @@ class ZoneRunner:
 
     # --- git --------------------------------------------------------------------------------------------
     def _git(self, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+        # Детерминированная identity: merge в integration-worktree создаёт коммит,
+        # а на чистом CI-раннере git user.name/email не настроены.
         return subprocess.run(
-            ["git", "-C", str(cwd or self.repo), *args],
+            ["git", "-c", "user.name=sqwidix", "-c", "user.email=sqwidix@localhost",
+             "-C", str(cwd or self.repo), *args],
             capture_output=True, text=True, timeout=_GIT_TIMEOUT_S, check=False,
         )
 
