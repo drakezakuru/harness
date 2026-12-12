@@ -133,7 +133,7 @@ export interface CycleContextValue {
   resolvePermission: (cycleId: string, permissionId: string, decision: PermissionDecision, note?: string) => Promise<boolean>;
   steerCycle: (cycleId: string, text: string) => Promise<boolean>;
   triageFinding: (cycleId: string, findingId: string, action: "fix" | "dismiss" | "clarify", note?: string) => Promise<void>;
-  updateLimits: (cycleId: string, extraTokens: number) => Promise<void>;
+  updateLimits: (cycleId: string, extraMinutes: number) => Promise<void>;
   stopCycle: (cycleId: string, mode?: "graceful" | "interrupt") => Promise<void>;
   stopAllCycles: () => Promise<void>;
   followupsFor: (folderToken: string, threadId: string) => { items: FollowupTask[]; frozen: boolean };
@@ -352,7 +352,6 @@ export function CycleProvider({
             ...params, cycle: cycleId, network: draft.network,
             ...(resume ? { resume: true } : {}),
             ...(draft.deadlineKind === "minutes" ? { deadlineMinutes: draft.deadlineMinutes } : {}),
-            ...(draft.maxTokens !== undefined ? { limitsJson: JSON.stringify({ tokens: draft.maxTokens }) } : {}),
           }, targetFolder, { permission: draft.permission });
           launchStreams.current.set(streamId, { cycle: cycleId, previous: resume ?? undefined });
           const early = earlyStreamEnd.current.get(streamId);
@@ -435,11 +434,12 @@ export function CycleProvider({
         ...(action === "fix" && finding?.verified_location && finding.file ? { safeRelPath: finding.file } : {}) })
       : fakeTransport?.triageFinding(id, findingId, action, note));
   };
-  const updateLimits: CycleContextValue["updateLimits"] = async (id, extraTokens) => {
+  const updateLimits: CycleContextValue["updateLimits"] = async (id, extraMinutes) => {
     const target = targetFor(id);
     if (!target) return;
-    const tokens = Math.max(target.usage.tokens_in + target.usage.tokens_out, target.launchDraft?.maxTokens ?? 0) + extraTokens;
-    await runAction(() => engineMode === "real" ? command("cycle.limitsUpdate", id, { limitsJson: JSON.stringify({ tokens }) }) : fakeTransport?.updateLimits(id, extraTokens));
+    // A20: budgets are time and steps, never tokens.
+    const minutes = (target.launchDraft?.deadlineMinutes ?? 30) + extraMinutes;
+    await runAction(() => engineMode === "real" ? command("cycle.limitsUpdate", id, { limitsJson: JSON.stringify({ minutes }) }) : fakeTransport?.updateLimits(id, extraMinutes));
   };
   const stopCycle: CycleContextValue["stopCycle"] = async (id, mode = "graceful") => {
     await runAction(() => engineMode === "real" ? command("cycle.stop", id, { stopMode: mode, reason: "user" }) : fakeTransport?.stop(id, mode));

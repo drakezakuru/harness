@@ -95,7 +95,6 @@ export function applyPresetWithMonotonicity(
     deadlineMinutes: prev?.deadlineMinutes ?? 30,
     network: "denied",
     usageTracked: prev?.usageTracked ?? false,
-    maxTokens: prev?.maxTokens,
     maxUsd: prev?.maxUsd,
     skill: prev?.skill,
     slashCommand: prev?.slashCommand,

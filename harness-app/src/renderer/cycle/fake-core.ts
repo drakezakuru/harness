@@ -291,12 +291,12 @@ export class FakeCycleTransport {
     return { ...r };
   }
 
-  updateLimits(cycleId: string, extraTokens: number): CycleRunSnapshot {
+  updateLimits(cycleId: string, extraMinutes: number): CycleRunSnapshot {
     const r = this.runs.get(cycleId);
     if (!r) throw new Error("cycle_not_found");
     r.budgetWarning = null;
     r.step += 1;
-    r.steps.push({ step: r.step, action: "limits.update", phase: "completed", note: `+${extraTokens} tokens` });
+    r.steps.push({ step: r.step, action: "limits.update", phase: "completed", note: `+${extraMinutes} min` });
     this.notify();
     return { ...r };
   }

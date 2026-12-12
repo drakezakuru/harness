@@ -42,7 +42,6 @@ export interface CycleDraft {
   deadlineMinutes: number;
   network: "denied" | "gate";
   usageTracked: boolean;
-  maxTokens?: number;
   maxUsd?: number;
   skill?: string;
   slashCommand?: string;

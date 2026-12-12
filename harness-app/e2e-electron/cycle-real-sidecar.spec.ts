@@ -246,7 +246,7 @@ async function configure(page: Page, workspace: string, profile: Profile, waitWi
   await settings.getByRole("button", { name: "Close settings" }).click();
 }
 
-async function start(page: Page, goal: string, plan: boolean, mode: "ask" | "read_only" = "ask", tokenLimit = "10000", minutes = "1") {
+async function start(page: Page, goal: string, plan: boolean, mode: "ask" | "read_only" = "ask", minutes = "1") {
   await page.getByRole("button", { name: "Cycle", exact: true }).click();
   const card = page.getByRole("region", { name: "Cycle launch configuration" });
   await card.getByLabel("Goal", { exact: true }).fill(goal);
@@ -256,7 +256,6 @@ async function start(page: Page, goal: string, plan: boolean, mode: "ask" | "rea
   await network.selectOption("denied");
   await expect(network).toHaveValue("denied");
   await card.getByLabel("Minutes (1..1440)", { exact: true }).fill(minutes);
-  await card.getByLabel("Token limit (optional)", { exact: true }).fill(tokenLimit);
   await card.getByRole("checkbox", { name: "Plan before edit (read-only first)" }).setChecked(plan);
   await card.getByRole("button", { name: "Start", exact: true }).click();
 }
@@ -291,7 +290,7 @@ async function verifyFallbackAndChildren(native: NativeSession, mock: Awaited<Re
   );
   const seen = new Set((await native.events()).map(e => e.cycle));
   seen.add(previousCycle);
-  await start(page, "Review message.txt using the fallback provider.", false, "ask", "60000", "5");
+  await start(page, "Review message.txt using the fallback provider.", false, "ask", "5");
   const fallback = await observed(native, "provider.fallback", e => !seen.has(e.cycle));
   expect(fallback.to_model).toBe(mock.fallbackModel);
   expect(fallback.reason).toBe("quota_exhausted");
@@ -566,7 +565,9 @@ test("Electron and the real sidecar: provider errors, confirmed quota and cancel
       await start(native.page, "Read message.txt and finish.", false, "read_only", "60000", "5");
       const fin = await observed(native, "finished", () => true);
       expect(fin.stop_reason).toBe("model_error");
-      expect(mock.chatCalls()).toBe(1);
+      // S138-07: 5xx is transient and retried; auth/quota/not-found are not.
+      if (code >= 500) expect(mock.chatCalls()).toBeGreaterThan(1);
+      else expect(mock.chatCalls()).toBe(1);
       await expect(native.page.locator(".cy-status-card h3")).toContainText(expectedText);
     } finally {
       if (native) {
@@ -619,7 +620,7 @@ test("Electron opt-in provider smoke: bounded edit, artifacts, and read-only res
     native = await launch(root, workspace, profile, pauseWorkspace);
     const page = native.page;
     await configure(page, workspace, profile);
-    await start(page, editGoal + " The change is unambiguous; do not ask questions. Finish after the one write.", true, "ask", "90000", "5");
+    await start(page, editGoal + " The change is unambiguous; do not ask questions. Finish after the one write.", true, "ask", "5");
     const plan = await observed(native, "plan.ready", () => true, providerTimeout);
     expect(Array.isArray(plan.files_planned) && plan.files_planned.length === 1 && plan.files_planned[0] === file).toBe(true);
     expect(await readFile(target, "utf8")).toBe(initial);
@@ -638,7 +639,7 @@ test("Electron opt-in provider smoke: bounded edit, artifacts, and read-only res
     const lifecycleGoal = "Ask the owner one short, free-text question about whether to use the fixture wording. " +
       "After the question returns any result (including cancellation on restart), immediately finish. " +
       "Do not repeat the question, read or write files, run commands, or use the network.";
-    await start(page, lifecycleGoal, false, "read_only", "60000", "5");
+    await start(page, lifecycleGoal, false, "read_only", "5");
     const paused = await observed(native, "question", e => e.cycle !== plan.cycle, providerTimeout);
     await expect(ownerQuestion(page)).toBeVisible();
     expect((await native.events()).some(e => e.event === "permission.request" && e.cycle === paused.cycle)).toBe(false);

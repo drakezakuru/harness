@@ -25,8 +25,7 @@ export default function StartCard({
 
   const real = engineMode === "real";
   const hasBoundFolder = Boolean(folderId && UUID_RE.test(folderId));
-  const tokensValid = draft.maxTokens === undefined || (Number.isSafeInteger(draft.maxTokens) && draft.maxTokens > 0);
-  const canStart = draft.goal.trim().length >= 1 && draft.goal.length <= 20_000 && tokensValid && !busy && (!real || (hasBoundFolder && !midCycleLocked && !resumeFolderMismatch && !statusLoading && !statusUnavailable));
+  const canStart = draft.goal.trim().length >= 1 && draft.goal.length <= 20_000 && !busy && (!real || (hasBoundFolder && !midCycleLocked && !resumeFolderMismatch && !statusLoading && !statusUnavailable));
 
   return (
     <section
@@ -149,9 +148,6 @@ export default function StartCard({
             <option value="denied">{t("Denied", "Запрещена")}</option>
             <option value="gate">{t("Require approval", "По разрешению")}</option>
           </select>
-        </label>
-        <label>{t("Token limit (optional)", "Лимит токенов (необязательно)")}
-          <input type="number" min={1} step={1} value={draft.maxTokens ?? ""} onChange={e => updateDraft({ maxTokens: e.currentTarget.value ? Number(e.currentTarget.value) : undefined })} />
         </label>
       </div>
       {real && !hasBoundFolder && <p role="status">{t("Choose a workspace folder before starting a real cycle.", "Выберите рабочую папку перед запуском реального цикла.")}</p>}

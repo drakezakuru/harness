@@ -227,7 +227,7 @@ export default function StatusCard() {
               `Бюджет достиг ${activeCycle.budgetWarning.pct}% (${detailLabel(activeCycle.budgetWarning.limit_kind, language)}).`,
             )}
           </span>
-          <button type="button" onClick={() => void updateLimits(activeCycle.cycle, 50_000)}>
+          <button type="button" onClick={() => void updateLimits(activeCycle.cycle, 5)}>
             {t("Raise limit", "Изменить лимит")}
           </button>
           <button type="button" onClick={() => void stopCycle(activeCycle.cycle, "graceful")}>

@@ -191,14 +191,13 @@ async function configure(web, native, workspace, model, dataDir) {
   await web.click(settings, "Close settings");
 }
 
-async function start(web, goal, plan, mode, minutes = "2", tokens = "10000") {
+async function start(web, goal, plan, mode, minutes = "2") {
   await web.click("body", "Cycle");
   await web.input(launchCard, "Goal", goal);
   await web.input(launchCard, "Cycle permission mode", mode);
   await web.input(launchCard, "Network policy", "denied");
   await web.input(launchCard, "Deadline mode", "minutes");
   await web.input(launchCard, "Minutes (1..1440)", minutes);
-  await web.input(launchCard, "Token limit (optional)", tokens);
   const name = "Plan before edit (read-only first)";
   const check = await web.locate(launchCard, "input[type=checkbox]", name);
   if (await web.eval(el => el.checked, check) !== plan) await web.click(launchCard, name, "input[type=checkbox]");
@@ -257,7 +256,7 @@ async function verifyProviderParity(web, native, model) {
   await reliabilitySettings(web, native, "0");
   const handled = new Set((await web.eval(() => window.__sqwidixNativeTestTrace)).map(e => e.cycle));
   async function run(mode = "read_only") {
-    await start(web, goal, false, mode, "5", "60000");
+    await start(web, goal, false, mode, "5");
     const cycle = await observed(web, "cycle.started", e => !handled.has(e.cycle));
     handled.add(cycle.cycle);
     return sameCycle(cycle);
