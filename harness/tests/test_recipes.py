@@ -65,6 +65,19 @@ def test_complete_schema_and_one_pass_params():
     assert parse_recipe({"version": 1, "title": "test", "prompt": "run"}).deeplink is False
 
 
+def test_parameter_defaults_apply_when_absent_and_never_overridden_by_required():
+    recipe = parse_recipe(raw(parameters=[
+        {"name": "module", "required": True},
+        {"name": "other", "default": "units"},
+    ]))
+    assert recipe.parameters[1].default == "units"
+    assert render(recipe, {"module": "core"}) == "Run core / units"
+    assert render(recipe, {"module": "core", "other": "custom"}) == "Run core / custom"
+    # Non-string scalars are rendered as text; bool stays lowercase.
+    recipe = parse_recipe(raw(parameters=[{"name": "module"}, {"name": "other", "default": True}]))
+    assert render(recipe, {"module": "core"}) == "Run core / true"
+
+
 @pytest.mark.parametrize("change", [
     {"version": 2}, {"version": True}, {"version": "1"}, {"description": None},
     {"title": " "}, {"title": 1}, {"prompt": None}, {"prompt": ""}, {"prompt": "{{bad}}"},
@@ -72,7 +85,10 @@ def test_complete_schema_and_one_pass_params():
     {"extra": 0}, {"deeplink": 1}, {"deeplink": "yes"},
     {"parameters": {}}, {"parameters": [{"name": "module"}, {"name": "module"}]},
     {"parameters": [{"name": "module", "required": 1}]},
-    {"parameters": [{"name": "module", "default": "x"}]}, {"parameters": [{"name": "x.a"}]},
+    {"parameters": [{"name": "module", "default": []}]},
+    {"parameters": [{"name": "module", "required": True, "default": "x"}]},
+    {"parameters": [{"name": "module", "default": "sk-live-1234567890abcdef"}]},
+    {"parameters": [{"name": "x.a"}]},
     {"extensions": "mcp:foo"}, {"extensions": ["mcp:"]}, {"extensions": ["mcp:*"]},
     {"extensions": ["skill:../x"]}, {"extensions": ["unknown:x"]}, {"extensions": [1]},
     {"extensions": ["plugin:unit", "unit"]}, {"settings": []}, {"retry": None},

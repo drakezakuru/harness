@@ -48,6 +48,7 @@ class Parameter:
     name: str
     required: bool
     description: str
+    default: str | None = None
 
 
 @dataclass(frozen=True)
@@ -108,13 +109,35 @@ def _parameters(raw: Any) -> tuple[Parameter, ...]:
         raise RecipeError(field="parameters")
     declared = {}
     for item in raw:
-        spec = _fields(item, "name required description", "parameters")
+        spec = _fields(item, "name required description default", "parameters")
         name = _string(spec.get("name"), "name")
         if not _NAME.fullmatch(name) or name in declared:
             raise RecipeError(_PARAM_ERROR)
-        declared[name] = Parameter(name, _flag(spec.get("required", False), "required"),
-                                   _string(spec.get("description", ""), "description", optional=True))
+        required = _flag(spec.get("required", False), "required")
+        default = _parameter_default(spec.get("default")) if "default" in spec else None
+        # A parameter with a default is optional by definition; `required + default`
+        # is ambiguous and could silently change what the author asked for.
+        if required and default is not None:
+            raise RecipeError(_PARAM_ERROR)
+        declared[name] = Parameter(name, required,
+                                   _string(spec.get("description", ""), "description", optional=True),
+                                   default)
     return tuple(declared.values())
+
+
+def _parameter_default(value: Any) -> str:
+    """Scalar default, rendered as text. Containers/None and secrets are rejected."""
+    if isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        text = repr(value)
+    elif isinstance(value, str):
+        text = value
+    else:
+        raise RecipeError(_PARAM_ERROR)
+    if len(text) > 4096 or not text.isprintable() or contains_secret(text):
+        raise RecipeError(_PARAM_ERROR)
+    return text
 
 
 def _extension(value: str) -> tuple[str, str]:
@@ -212,10 +235,11 @@ def render(recipe: Recipe, params: Mapping[str, str]) -> str:
     if set(params) - declared or any(not isinstance(v, str) or not v.isprintable() or contains_secret(v)
                                      for v in params.values()):
         raise RecipeError(_PARAM_ERROR)
+    defaults = {p.name: p.default for p in recipe.parameters if p.default is not None}
     if any(p.required and not params.get(p.name, "").strip() for p in recipe.parameters):
         raise RecipeError(_PARAM_ERROR)
     # A callback, not a replacement string: backslashes and nested placeholders stay literal.
-    prompt = _SLOT.sub(lambda slot: params.get(slot[1], ""), recipe.prompt)
+    prompt = _SLOT.sub(lambda slot: params.get(slot[1], defaults.get(slot[1], "")), recipe.prompt)
     if not prompt.strip() or contains_secret(prompt):
         raise RecipeError(_PARAM_ERROR)
     return prompt
