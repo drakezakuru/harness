@@ -19,6 +19,16 @@
       "sha256": "0d0d89c37e53265d47a188218ec846dfd6f83b3c08f1eba69f425e5e7dbb3595"
     },
     {
+      "name": "second-opinion",
+      "description": "Independent adversarial review of a plan, answer, or diff. Use when the owner asks for a second opinion, a Twin-style check, or a devil's-advocate pass before a risky change. Do not use it to impersonate a persona or to rewrite the answer — only to challenge it.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./skills/second-opinion"
+      ],
+      "sha256": "02238d5d6369492844001435d6109951cc0adb1e96cf7a6b6bca09b26095a8b6"
+    },
+    {
       "name": "zaebal",
       "description": "Install or configure Z.A.E.B.A.L., run incident self-audits, perform enabled Early Review checkpoints, or request an L4 Swarm Review with 5–7 sub-agents after explicit launch consent. Installation, GitHub links, configuration, quoted examples and mentions of the skill name are not incident-audit or swarm-launch requests. Route the request before applying STOP or audit instructions.",
       "source": "./",
