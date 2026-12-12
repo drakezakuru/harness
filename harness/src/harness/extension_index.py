@@ -37,8 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness.plugin_capabilities import require_consent
-from harness.plugin_package import (
+from .plugin_capabilities import require_consent
+from .plugin_package import (
     MAX_PACKAGE_BYTES,
     PLUGIN_MANIFEST_NAME,
     SCOPES as PACKAGE_SCOPES,
@@ -47,11 +47,11 @@ from harness.plugin_package import (
     install_plugin_package,
     parse_plugin_package,
 )
-from harness.plugins import PLUGIN_ID_RE, EnginesSpec, PluginEnginesError, PluginError, harness_version
-from harness.port import ToolError
+from .plugins import PLUGIN_ID_RE, EnginesSpec, PluginEnginesError, PluginError, harness_version
+from .port import ToolError
 
 if TYPE_CHECKING:  # guard: продуктовый модуль импортируется только лениво, в функциях
-    from harness.skills_marketplace import InstalledSkill, MarketplaceSkill
+    from .skills_marketplace import InstalledSkill, MarketplaceSkill
 
 KINDS: tuple[str, ...] = ("skill", "mcp", "hook", "command", "plugin")
 COMPONENT_KINDS: tuple[str, ...] = ("mcp", "hook", "command")
@@ -102,7 +102,7 @@ class ExtensionIndex:
     registry_url: str | None = None
 
     def search(self, query: str, *, kind: str | None = None, limit: int = 20) -> list["MarketplaceSkill"]:
-        from harness.skills_marketplace import rank_marketplace_skills
+        from .skills_marketplace import rank_marketplace_skills
 
         if kind is not None and kind not in KINDS:
             _raise("index_kind_invalid", f"неизвестный kind {kind!r}; допустимо: {', '.join(KINDS)}")
@@ -147,7 +147,7 @@ def _build_index(entries: Iterable["MarketplaceSkill"], registry_url: str | None
 
 def parse_extension_index(payload: Any) -> ExtensionIndex:
     """Разобрать смешанный индекс. Строгие новые поля — в `parse_marketplace_index`."""
-    from harness.skills_marketplace import MarketplaceError, parse_marketplace_index
+    from .skills_marketplace import MarketplaceError, parse_marketplace_index
 
     try:
         entries = parse_marketplace_index(payload)
@@ -158,7 +158,7 @@ def parse_extension_index(payload: Any) -> ExtensionIndex:
 
 def fetch_extension_index(registry_url: str | None = None, *, timeout: float = 10.0) -> ExtensionIndex:
     """Скачать индекс по HTTPS (localhost — тестовый путь) и разобрать его."""
-    from harness.skills_marketplace import MarketplaceError, default_registry_url, fetch_marketplace_index
+    from .skills_marketplace import MarketplaceError, default_registry_url, fetch_marketplace_index
 
     url = registry_url or default_registry_url()
     try:
@@ -202,7 +202,7 @@ def check_extension_engines(entry: "MarketplaceSkill", *, current_version: str |
 
 def _require_expected_sha(entry: "MarketplaceSkill", expected_sha256: str | None) -> str:
     """SHA-256 записи: явный аргумент или обязательное поле индекса, до сети."""
-    from harness.skills_marketplace import MarketplaceError, require_sha256
+    from .skills_marketplace import MarketplaceError, require_sha256
 
     if expected_sha256 is None:
         try:
@@ -222,7 +222,7 @@ def _require_expected_sha(entry: "MarketplaceSkill", expected_sha256: str | None
 
 
 def _resolve_package_url(registry_url: str, entry: "MarketplaceSkill") -> str:
-    from harness.skills_marketplace import MarketplaceError, resolve_component_url
+    from .skills_marketplace import MarketplaceError, resolve_component_url
 
     reference = entry.archive or entry.url
     if not reference:
@@ -244,7 +244,7 @@ def _resolve_package_url(registry_url: str, entry: "MarketplaceSkill") -> str:
 
 
 def _resolve_component_url(registry_url: str, entry: "MarketplaceSkill") -> str:
-    from harness.skills_marketplace import MarketplaceError, resolve_component_url
+    from .skills_marketplace import MarketplaceError, resolve_component_url
 
     reference = entry.url or entry.path
     if not reference:
@@ -422,7 +422,7 @@ def install_extension_entry(
     `sha256` проверяется до скачивания и до записи (аргумент `expected_sha256` —
     для интегратора, который уже сверил запись); при ошибке частичных файлов нет.
     """
-    from harness.skills_marketplace import MarketplaceError
+    from .skills_marketplace import MarketplaceError
 
     kind = getattr(entry, "kind", "")
     if kind not in KINDS:
@@ -435,7 +435,7 @@ def install_extension_entry(
     expected = _require_expected_sha(entry, expected_sha256)
     check_extension_engines(entry)
     if registry_url is None:
-        from harness.skills_marketplace import default_registry_url
+        from .skills_marketplace import default_registry_url
 
         registry_url = default_registry_url()
     try:
@@ -472,7 +472,7 @@ def _install_skill_entry(
     target: str,
     home: Path | None,
 ) -> ExtensionInstall:
-    from harness.skills_marketplace import install_marketplace_entry
+    from .skills_marketplace import install_marketplace_entry
 
     installed = install_marketplace_entry(
         entry,
@@ -506,7 +506,7 @@ def _install_plugin_entry(
     timeout: float,
     expected: str,
 ) -> ExtensionInstall:
-    from harness.skills_marketplace import fetch_verified_bytes
+    from .skills_marketplace import fetch_verified_bytes
 
     if workspace is None:
         _raise("extension_workspace_required", "для установки kind=plugin нужен workspace проекта")
@@ -561,7 +561,7 @@ def _install_component_entry(
     timeout: float,
     expected: str,
 ) -> ExtensionInstall:
-    from harness.skills_marketplace import fetch_verified_bytes
+    from .skills_marketplace import fetch_verified_bytes
 
     if workspace is None:
         _raise("extension_workspace_required", f"для установки kind={entry.kind} нужен workspace проекта")

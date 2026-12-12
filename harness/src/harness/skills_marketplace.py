@@ -48,6 +48,8 @@ from harness.skills_archive import (
     validate_skill_archive,
 )
 
+from .port import ToolError
+
 DEFAULT_REGISTRY_URL = "https://raw.githubusercontent.com/drakezakuru/harness/refs/heads/main/skills/skills-index.json"
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 MAX_SKILL_BYTES = 512 * 1024
@@ -357,7 +359,7 @@ def _resolve_engines(item: Mapping[str, Any]) -> str:
     if not text:
         return ""
     # Ленивый импорт: marketplace — продуктовая плоскость, plugins — ядро; цикл импортов не нужен.
-    from harness.plugins import EnginesSpec, PluginEnginesError
+    from .plugins import EnginesSpec, PluginEnginesError
 
     try:
         EnginesSpec.parse(text)
@@ -582,8 +584,8 @@ def _load_index_entries(index_file: Path) -> list[dict[str, Any]]:
 
 
 def _write_index_entry(destination: InstallDestination, match: MarketplaceSkill, digest: str, *,
-                       archive: bool, files: int | None = None) -> None:
-    """Записать/обновить запись скилла в skills-index.json корня (атомарно)."""
+                       archive: bool, output: Path, files: int | None = None) -> None:
+    """Подготовить обновлённый skills-index.json; действующий индекс пока не меняем."""
     entries = [s for s in _load_index_entries(destination.index_file) if s.get("name") != match.name]
     entry: dict[str, Any] = {
         "name": match.name,
@@ -598,7 +600,7 @@ def _write_index_entry(destination: InstallDestination, match: MarketplaceSkill,
         entry["files"] = int(files or 0)
     entries.append(entry)
     atomic_write_text(
-        destination.index_file,
+        output,
         json.dumps({"version": 1, "skills": entries}, ensure_ascii=False, indent=2) + "\n",
         mode=0o600,
         create_parents=True,
@@ -609,48 +611,132 @@ def _managed_by_marketplace(destination: InstallDestination, slug: str) -> bool:
     return any(entry.get("name") == slug for entry in _load_index_entries(destination.index_file))
 
 
-def _publish_archive(destination: InstallDestination, slug: str, files: Mapping[str, bytes]) -> None:
-    """S137-12: распаковать проверенный архив в staging и атомарно опубликовать каталог скилла.
+@dataclass
+class _Publication:
+    """Перенос одного подготовленного файла/каталога; резерв остаётся вне staging."""
 
-    Существующий каталог скилла заменяется только если он записан маркетплейсом
-    (есть в skills-index.json корня); чужой каталог и symlink не трогаются.
-    """
-    root = destination.root
-    root.mkdir(parents=True, exist_ok=True)
-    if destination.skill_dir.exists() or destination.skill_dir.is_symlink():
-        info = destination.skill_dir.lstat()
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            raise MarketplaceError(f"назначение {destination.skill_dir} — symlink или не каталог; установка отменена")
-        if not _managed_by_marketplace(destination, slug):
-            raise MarketplaceError(
-                f"каталог {destination.skill_dir} уже существует и не записан маркетплейсом; "
-                "удалите или переименуйте его, прежде чем ставить скилл"
-            )
-    staging = root / f".{slug}.stage-{uuid.uuid4().hex[:8]}"
-    retired: Path | None = None
+    staged: Path
+    target: Path
+    previous: Path | None = None
+    published: bool = False
+
+    def publish(self) -> None:
+        if self.target.exists():
+            backup = self.target.with_name(f".{self.target.name}.old-{uuid.uuid4().hex}")
+            os.rename(self.target, backup)
+            self.previous = backup
+        os.rename(self.staged, self.target)
+        self.published = True
+
+    def restore(self) -> None:
+        if self.published:
+            os.rename(self.target, self.staged)
+        if self.previous is not None:
+            os.rename(self.previous, self.target)
+
+    def discard_previous(self) -> None:
+        if self.previous is None:
+            return
+        if self.previous.is_dir():
+            shutil.rmtree(self.previous, ignore_errors=True)
+        else:
+            self.previous.unlink(missing_ok=True)
+
+
+def _make_dirs(path: Path, created: list[Path]) -> None:
+    if path.is_dir():
+        return
+    if not path.parent.is_dir() and path.parent != path:
+        _make_dirs(path.parent, created)
+    path.mkdir()
+    created.append(path)
+
+
+def _check_output_file(path: Path) -> None:
     try:
-        staging.mkdir(parents=True, exist_ok=False)
-        for rel in sorted(files):
-            atomic_write_bytes(staging / rel, files[rel], workspace=staging, mode=0o600, create_parents=True)
-        if destination.skill_dir.exists():
-            retired = root / f".{slug}.old-{uuid.uuid4().hex[:8]}"
-            os.rename(destination.skill_dir, retired)
-        try:
-            os.rename(staging, destination.skill_dir)
-        except OSError:
-            if retired is not None and not destination.skill_dir.exists():
-                os.rename(retired, destination.skill_dir)  # вернуть прежний каталог на место
-                retired = None
-            raise
-    except MarketplaceError:
-        shutil.rmtree(staging, ignore_errors=True)
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise MarketplaceError("назначение — ссылка или не обычный файл", code="index_write_failed")
+
+
+def _publish_skills(
+    destinations: tuple[InstallDestination, ...],
+    match: MarketplaceSkill,
+    digest: str,
+    files: Mapping[str, bytes],
+    *,
+    archive: bool,
+) -> None:
+    """Подготовить все назначения, затем опубликовать скиллы и индексы одной транзакцией."""
+    created: list[Path] = []
+    stages: list[Path] = []
+    changes: list[_Publication] = []
+    committed = False
+    try:
+        for dest in destinations:
+            _check_output_file(dest.index_file)
+            if dest.skill_dir.is_symlink() or (dest.skill_dir.exists() and not dest.skill_dir.is_dir()):
+                raise MarketplaceError("назначение скилла — symlink или не каталог; установка отменена")
+            if archive and dest.skill_dir.exists() and not _managed_by_marketplace(dest, match.name):
+                raise MarketplaceError("каталог скилла уже существует и не записан маркетплейсом")
+            _make_dirs(dest.root, created)
+            stage = dest.root / f".{match.name}.stage-{uuid.uuid4().hex}"
+            stage.mkdir(mode=0o700)
+            stages.append(stage)
+            payload = stage / "payload"
+            if archive:
+                payload.mkdir()
+                for rel in sorted(files):
+                    atomic_write_bytes(payload / rel, files[rel], workspace=payload, mode=0o600, create_parents=True)
+                target = dest.skill_dir
+            else:
+                target = dest.skill_dir / "SKILL.md"
+                _check_output_file(target)
+                atomic_write_bytes(payload, files["SKILL.md"], mode=0o600)
+            index = stage / "skills-index.json"
+            _write_index_entry(dest, match, digest, archive=archive, files=len(files), output=index)
+            changes.extend((_Publication(payload, target), _Publication(index, dest.index_file)))
+
+        for change in changes:
+            _make_dirs(change.target.parent, created)
+            change.publish()
+        committed = True
+    except BaseException as exc:
+        failures: list[str] = []
+        for change in reversed(changes):
+            try:
+                change.restore()
+            except OSError:
+                # Не трогаем резерв, если вернуть его на место не удалось.
+                failures.append((change.previous or change.target).name)
+        if failures:
+            message = "откат скилла не завершён; проверьте: " + ", ".join(failures)
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                exc.add_note(message)
+                raise
+            raise MarketplaceError(message, code="index_recovery_required") from None
+        if isinstance(exc, (OSError, ToolError)):
+            raise MarketplaceError(
+                f"не удалось записать скилл {match.name}: {type(exc).__name__}", code="index_write_failed",
+            ) from None
         raise
-    except OSError as exc:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise MarketplaceError(f"не удалось записать скилл в {destination.skill_dir}: {exc}") from exc
     finally:
-        if retired is not None:
-            shutil.rmtree(retired, ignore_errors=True)
+        for stage in stages:
+            shutil.rmtree(stage, ignore_errors=True)
+        if not committed:
+            for directory in reversed(created):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+    # Удалять старые экземпляры можно только после публикации всех индексов.
+    for change in changes:
+        try:
+            change.discard_previous()
+        except OSError:
+            pass
 
 
 def install_marketplace_skill(
@@ -738,33 +824,7 @@ def _install_from_archive(
     except SkillArchiveError as exc:
         raise MarketplaceError(f"скилл {slug}: архив отклонён — {exc.code}: {exc.detail}", code=exc.code) from exc
 
-    installed_paths: list[Path] = []
-    target_names: list[str] = []
-    primary: InstallDestination | None = None
-    try:
-        for destination in destinations:
-            _publish_archive(destination, slug, archive.files)
-            installed_paths.extend(destination.skill_dir / rel for rel in sorted(archive.files))
-            target_names.append(destination.target)
-            _write_index_entry(destination, match, digest, archive=True, files=len(archive.files))
-            if primary is None:
-                primary = destination
-    except MarketplaceError:
-        raise
-    except OSError as exc:
-        raise MarketplaceError(f"не удалось записать скилл {slug}: {exc}", code="index_write_failed") from exc
-    assert primary is not None
-    return InstalledSkill(
-        name=slug,
-        skill_dir=primary.skill_dir,
-        skill_file=primary.skill_dir / "SKILL.md",
-        index_file=primary.index_file,
-        sha256=digest,
-        targets=tuple(target_names),
-        installed_paths=tuple(installed_paths),
-        scope=scope,
-        destinations=destinations,
-    )
+    return _finish_install(destinations, match, digest, scope, archive.files, archive=True)
 
 
 def _install_single_file(
@@ -788,27 +848,23 @@ def _install_single_file(
             f"скилл {slug}: SKILL.md отклонён — {exc.code}: {exc.detail}", code=exc.code,
         ) from exc
 
-    installed_paths: list[Path] = []
-    target_names: list[str] = []
-    primary: InstallDestination | None = None
-    for destination in destinations:
-        destination.root.mkdir(parents=True, exist_ok=True)
-        skill_file = destination.skill_dir / "SKILL.md"
-        atomic_write_text(skill_file, text, mode=0o600, create_parents=True)
-        installed_paths.append(skill_file)
-        target_names.append(destination.target)
-        _write_index_entry(destination, match, digest, archive=False)
-        if primary is None:
-            primary = destination
-    assert primary is not None
+    return _finish_install(destinations, match, digest, scope, {"SKILL.md": content}, archive=False)
+
+
+def _finish_install(
+    destinations: tuple[InstallDestination, ...], match: MarketplaceSkill, digest: str,
+    scope: str, files: Mapping[str, bytes], *, archive: bool,
+) -> InstalledSkill:
+    _publish_skills(destinations, match, digest, files, archive=archive)
+    primary = destinations[0]
     return InstalledSkill(
-        name=slug,
+        name=match.name,
         skill_dir=primary.skill_dir,
         skill_file=primary.skill_dir / "SKILL.md",
         index_file=primary.index_file,
         sha256=digest,
-        targets=tuple(target_names),
-        installed_paths=tuple(installed_paths),
+        targets=tuple(dest.target for dest in destinations),
+        installed_paths=tuple(dest.skill_dir / rel for dest in destinations for rel in sorted(files)),
         scope=scope,
         destinations=destinations,
     )

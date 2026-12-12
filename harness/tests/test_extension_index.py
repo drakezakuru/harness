@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+import tarfile
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+from sqwidix import skills_marketplace as marketplace
 from sqwidix.extension_index import (
     ExtensionIndexError,
     check_extension_engines,
@@ -661,3 +663,118 @@ def test_marketplace_skill_install_still_works_for_legacy_index(
     })
     installed = install_marketplace_skill("legacy", registry_url=url, target_root=tmp_path / "root")
     assert installed.skill_file.read_bytes() == skill_md
+
+
+# --- Транзакция skill: только синтетические файлы в tmp_path ----------------------------
+
+def _local_skill_index(monkeypatch: pytest.MonkeyPatch, *, archive: bool) -> str:
+    data = b"---\nname: demo\ndescription: Example\n---\n# Demo\n"
+    entry = _entry("demo")
+    path = "/demo/SKILL.md"
+    if archive:
+        entry["archive"] = "demo.tar"
+        path = "/demo.tar"
+        output = BytesIO()
+        with tarfile.open(fileobj=output, mode="w") as bundle:
+            info = tarfile.TarInfo("demo/SKILL.md")
+            info.size = len(data)
+            bundle.addfile(info, BytesIO(data))
+        data = output.getvalue()
+    entry["sha256"] = _sha(data)
+    return _mock_registry(monkeypatch, {"/index.json": _index([entry]), path: data})
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_skill_index_write_failure_leaves_no_partial_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive: bool,
+) -> None:
+    url = _local_skill_index(monkeypatch, archive=archive)
+    write_index = marketplace._write_index_entry
+
+    def fail_after_write(*args, **kwargs):
+        write_index(*args, **kwargs)
+        raise OSError("fixture diagnostic")
+
+    monkeypatch.setattr(marketplace, "_write_index_entry", fail_after_write)
+    with pytest.raises(ExtensionIndexError) as caught:
+        install_extension("demo", registry_url=url, workspace=tmp_path)
+    assert not list(tmp_path.iterdir())
+    assert "fixture diagnostic" not in str(caught.value)
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_skill_publication_rolls_back_all_destinations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive: bool,
+) -> None:
+    url = _local_skill_index(monkeypatch, archive=archive)
+    first = tmp_path / ".harness" / "skills"
+    second = tmp_path / ".claude" / "skills"
+    (first / "demo").mkdir(parents=True)
+    old_index = b'{"version":1,"skills":[{"name":"demo"}]}'
+    (first / "skills-index.json").write_bytes(old_index)
+    (first / "demo" / "SKILL.md").write_bytes(b"# Previous")
+    (first / "demo" / "notes.md").write_bytes(b"Notes")
+    rename = marketplace.os.rename
+
+    def fail_second_index(src, dst, *args, **kwargs):
+        if Path(dst) == second / "skills-index.json":
+            raise OSError("fixture diagnostic")
+        return rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(marketplace.os, "rename", fail_second_index)
+    with pytest.raises(ExtensionIndexError) as caught:
+        install_extension("demo", registry_url=url, workspace=tmp_path, target="all")
+    assert caught.value.code == "index_write_failed"
+    assert "fixture diagnostic" not in str(caught.value)
+    assert list(tmp_path.iterdir()) == [first.parent]
+    assert (first / "skills-index.json").read_bytes() == old_index
+    assert (first / "demo" / "SKILL.md").read_bytes() == b"# Previous"
+    assert (first / "demo" / "notes.md").read_bytes() == b"Notes"
+    assert not list(first.rglob(".*"))
+
+
+def test_skill_failed_archive_restore_retains_original(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    url = _local_skill_index(monkeypatch, archive=True)
+    root = tmp_path / ".harness" / "skills"
+    (root / "demo").mkdir(parents=True)
+    old_index = b'{"version":1,"skills":[{"name":"demo"}]}'
+    (root / "skills-index.json").write_bytes(old_index)
+    (root / "demo" / "SKILL.md").write_bytes(b"# Previous")
+    rename = marketplace.os.rename
+
+    def fail_publish_and_restore(src, dst, *args, **kwargs):
+        if Path(dst) == root / "demo":
+            raise OSError("fixture diagnostic")
+        return rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(marketplace.os, "rename", fail_publish_and_restore)
+    with pytest.raises(ExtensionIndexError) as caught:
+        install_extension("demo", registry_url=url, workspace=tmp_path)
+    assert caught.value.code == "index_recovery_required"
+    backup, = root.glob(".demo.old-*")
+    assert (backup / "SKILL.md").read_bytes() == b"# Previous"
+    assert (root / "skills-index.json").read_bytes() == old_index
+    assert not list(root.glob(".demo.stage-*"))
+    assert backup.name in str(caught.value)
+    assert str(tmp_path) not in str(caught.value)
+    assert "fixture diagnostic" not in str(caught.value)
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_skill_successful_reinstall_preserves_other_index_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive: bool,
+) -> None:
+    url = _local_skill_index(monkeypatch, archive=archive)
+    root = tmp_path / ".harness" / "skills"
+    (root / "demo").mkdir(parents=True)
+    (root / "skills-index.json").write_bytes(b'{"version":1,"skills":[{"name":"other"},{"name":"demo"}]}')
+    (root / "demo" / "SKILL.md").write_bytes(b"# Previous")
+    notes = root / "demo" / "notes.md"
+    notes.write_bytes(b"Notes")
+    result = install_extension("demo", registry_url=url, workspace=tmp_path)
+    assert (result.path / "SKILL.md").read_bytes().endswith(b"# Demo\n")
+    assert notes.exists() is not archive
+    entries = json.loads(result.index_file.read_bytes())["skills"]
+    assert [entry["name"] for entry in entries] == ["other", "demo"]
+    assert entries[1]["sha256"] == result.sha256
+    assert not list(root.rglob(".*"))
