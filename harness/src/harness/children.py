@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .atomic_write import atomic_write_text
-from harness.execution_base import BaseDescriptor, WorktreePlan, plan_zone_worktree
+from harness.zone_worktree import ZoneWorktreePlan, plan_zone_worktree
 from harness.limits import Budget, Limits, child_limits, finite_limit
 from harness.port import ToolError
 from harness.safety import redact
@@ -225,7 +225,7 @@ def _git(argv: Sequence[str], *, cwd: Path | str | None = None) -> subprocess.Co
     )
 
 
-def _git_worktree_add(repo: Path, plan: WorktreePlan) -> Path:
+def _git_worktree_add(repo: Path, plan: ZoneWorktreePlan) -> Path:
     """Выполнить только ``git worktree add`` из плана; каталог обязан появиться."""
     target = Path(plan.commands[0][-2]) if plan.commands else Path(plan.directory)
     if plan.commands:
@@ -656,7 +656,7 @@ class ChildManager:
             raise ToolError(f"worktree_unavailable: каталог {desired.name} уже существует")
         try:
             plan = plan_zone_worktree(
-                BaseDescriptor(base_sha=full_base, files=()), run_id, zone_id, worktrees_root,
+                full_base, run_id, zone_id, worktrees_root,
             )
             worktree = _git_worktree_add(repo, plan)
         except ToolError:

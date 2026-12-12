@@ -211,6 +211,28 @@ def test_user_level_last_and_project_rule_wins_over_user_rule(tmp_path):
     assert block.index("ПРАВИЛО PYTHON (project)") < block.index("USER-GLOBAL")  # проект раньше пользовательского
 
 
+def test_user_path_rule_stays_loaded_while_project_path_rule_is_skipped(tmp_path):
+    """C1-PR/B1-I: project path-rules owned by PathRuleEngine; user-level rules keep loading."""
+    from sqwidix.instructions import InstructionLoader
+
+    home = tmp_path / "home" / ".sqwidix"
+    (home / "rules").mkdir(parents=True)
+    (home / "rules" / "user-path.md").write_text(
+        '---\npaths: ["src/**/*.py"]\n---\nUSER-PATH-RULE', encoding="utf-8")
+    cfg = _config(tmp_path, instructions={"user_dir": str(home)})
+    ws = _ws(cfg)
+    (ws / ".harness" / "rules").mkdir(parents=True)
+    (ws / ".harness" / "rules" / "project-path.md").write_text(
+        '---\npaths: ["src/**/*.py"]\n---\nPROJECT-PATH-RULE', encoding="utf-8")
+    loader = InstructionLoader.from_config(cfg, ws)
+    assert loader is not None
+    loader.initial("задача")
+    batch = loader.on_touch(files=["src/a.py"])
+    texts = [doc.text for doc in batch.docs]
+    assert any("USER-PATH-RULE" in text for text in texts)
+    assert not any("PROJECT-PATH-RULE" in text for text in texts)
+
+
 def test_identical_content_is_included_once(tmp_path):
     cfg = _config(tmp_path, instructions={"user_dir": "off"})
     ws = _ws(cfg)

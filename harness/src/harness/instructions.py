@@ -682,11 +682,12 @@ class InstructionLoader:
         if error:
             self._fail(label, error)
             return None
-        if doc is not None and doc.paths is not None:
-            # S134-05: a rule with `paths:` is a path-triggered rule; PathRuleEngine owns
-            # that channel and injects it into the matching tool result's extended content.
-            # Loading it here as well would inject the same rule twice when [instructions]
-            # is enabled. Rules without `paths:` stay ordinary project rules.
+        if doc is not None and doc.paths is not None and origin == "project":
+            # S134-05: a project rule with `paths:` is a path-triggered rule; PathRuleEngine
+            # owns that channel and injects it into the matching tool result's extended
+            # content. Loading it here as well would inject the same rule twice when
+            # [instructions] is enabled. User-level rules (origin="user") are not scanned by
+            # PathRuleEngine (its scope is the workspace), so they keep loading as before.
             return None
         return doc
 

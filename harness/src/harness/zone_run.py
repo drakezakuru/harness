@@ -30,7 +30,7 @@ from typing import Any
 
 from .atomic_write import atomic_write_text
 from .children import ChildManager, ChildReport
-from .execution_base import BaseDescriptor, plan_zone_worktree
+from .zone_worktree import plan_zone_worktree
 from .port import ToolError
 from .safety import redact
 from .zone_merge import CheckOutcome, ZoneMergeError, evaluate_merge, plan_merge
@@ -501,7 +501,7 @@ class ZoneRunner:
         if exists.returncode == 0:
             raise ZoneRunError("integration_branch_exists", "ветка интеграции уже существует")
         plan = plan_zone_worktree(
-            BaseDescriptor(base_sha=self._base, files=()), self._run_id, "integration", self.worktrees_root,
+            self._base, self._run_id, "integration", self.worktrees_root,
         )
         result = subprocess.run(
             list(plan.commands[0]), cwd=str(self.repo), capture_output=True, text=True,

@@ -62,7 +62,6 @@ _SAFE_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _EXCLUDE_DIRS = frozenset({".git", ".hg", ".svn", ".venv", "venv", "__pycache__", "node_modules", ".mypy_cache", ".ruff_cache", ".pytest_cache"})
 _EXCLUDE_GLOBS = ("*.pyc", "*.pyo", "*.swp", "*~")
 _STATUS_KIND = {"A": "added", "M": "modified", "D": "deleted", "R": "renamed", "C": "copied", "T": "type_changed"}
-_REF_FORBIDDEN = ("..", "@{", "//", "\\", " ", "\x00", "\n", "\t")
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 Opener = Callable[[str, float], Any]
@@ -531,32 +530,6 @@ def plan_worktree(
         return WorktreePlan(branch, directory, ())
     command = ("git", "worktree", "add", "-b", branch, str(Path(worktrees_root) / directory), base.base_sha)
     return WorktreePlan(branch, directory, (command,))
-
-
-def plan_zone_worktree(
-    base: BaseDescriptor,
-    run_id: str,
-    zone_id: str,
-    worktrees_root: Path,
-    *,
-    branch: str | None = None,
-    directory: str | None = None,
-) -> WorktreePlan:
-    """F-01 4.3.6: plan one zone worktree ``zones/<run_id>/<zone_id>``; argv only, never executed.
-
-    The directory is flat under ``worktrees_root`` (the run owns that root); the branch keeps
-    the run and zone id. ``branch``/``directory`` are only for a pre-existing plan.
-    """
-    run = _safe_part(run_id, "run_id")
-    zone = _safe_part(zone_id, "zone_id")
-    ref = branch if branch is not None else f"zones/{run}/{zone}"
-    if not isinstance(ref, str) or any(part in ref for part in _REF_FORBIDDEN) or ref.endswith("/"):
-        raise BaseError("branch")
-    name = directory if directory is not None else zone
-    if not isinstance(name, str) or name in {".", ".."} or "/" in name or "\\" in name:
-        raise BaseError("directory")
-    command = ("git", "worktree", "add", "-b", ref, str(Path(worktrees_root) / name), base.base_sha)
-    return WorktreePlan(ref, name, (command,))
 
 
 def assert_within(path: Path, root: Path) -> Path:
