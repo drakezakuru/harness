@@ -228,7 +228,12 @@ def test_disabled_commands_skip_loading_without_granting_hash_trust(ws: Path) ->
 
 
 def test_mcp_profile_is_explicit_private_and_filtered(ws: Path) -> None:
-    profile = put(ws.parent / "profiles/mcp.json", {"servers": {"docs": {
+    # The profile's directory components must be owner-controlled; the default
+    # umask on some CI hosts is 002 (0775), so pin the private mode explicitly.
+    profile_dir = ws.parent / "profiles"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    profile_dir.chmod(0o700)
+    profile = put(profile_dir / "mcp.json", {"servers": {"docs": {
         "transport": "http", "url": "https://docs.example.invalid/", "headers": {"X-Test": "value"},
     }}})
     profile.chmod(0o600)

@@ -126,3 +126,10 @@ Draft Release собран и независимо проверены вложе
   `docs/sqwidix-v0.1.4.0.2/PHASES.md`: 9/9 пунктов, 7 зон (P1-CORE, P2-VIEW, P3-CAP, P4-INDEX,
   R1-REC, C1-CYCLE, B1-BENCH) + D1, волны W1–W4. W1: P1-CORE (плагины/engines) ∥ B1-BENCH
   (code-edit). Внутренняя версия — `0.1.6`, тег — `v0.1.4.0.2`. Публикация — стоп-точка владельца.
+
+- Проверка очереди 2026-12-12 21:20: 0.1.4.0.2 — **все 7 зон слиты** в `v0.1.4.0-work`
+  (P1-CORE, B1-BENCH, P3-CAP, C1-CYCLE, P4-INDEX, R1-REC, P2-VIEW), плюс проверочные фиксы
+  (P1/P3/B1/C1/P4) и docs/версия `0.1.6`. Интеграция: `[plugins]` CLI/гейт загрузчиков,
+  `recipe` CLI и `default`, docs-список команд обновлён, Rust cycle-test переведён на simple
+  по умолчанию. Guard'ы зелёные (secret_scan 185/0, rename 495). Идёт D1 на `9e5c2c5`:
+  полный сьют, корпус CAN 6/6 + EDIT-01, матрица, CI на финальном SHA. Публикация — стоп-точка.
