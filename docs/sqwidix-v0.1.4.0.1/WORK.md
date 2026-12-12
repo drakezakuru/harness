@@ -41,6 +41,9 @@
   `MATRIX-FINAL rc=0`, 10/10. Корпус: `model CAN-02` безлимитно — finish, 6 шагов, pe=1,
   артефакт `patrol_static`; `model+mini CAN-02` с лимитами зависал на первом ответе модели и
   запущен безлимитно (решение владельца о снятии лимитов для CAN-02).
+- 2026-12-12: тег `v0.1.4.0.1` → run 48978179456 success; Draft независимо проверен:
+  18 вложений (имена/размеры 18/18), sha256 14/14 OK, cosign Verified OK, DEB/AppStream `0.1.5`
+  (amd64/arm64), AppImage x86-64/AArch64, документы побайтово = тег. Публикация не выполнялась.
 
 ## Гейт D1
 
@@ -52,3 +55,4 @@
 | Guard'ы | чисто (secret_scan 185/0, rename 495) |
 | `acceptance.yml` | 48974100641 — 5/5 success |
 | `nightly.yml` | 48974100643 — success |
+| Тег и Draft | `v0.1.4.0.1` (объект `563ac10` → `03aeaf1`); run 48978179456 success; Draft проверен: 18 вложений (18/18 размеров), sha256 14/14, cosign Verified OK, `0.1.5` amd64/arm64, AppImage x86-64/AArch64, docs = тег; публикация не выполнялась |
