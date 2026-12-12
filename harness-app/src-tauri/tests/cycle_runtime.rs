@@ -389,7 +389,9 @@ async fn rust_duplex_runs_the_production_engine_with_an_offline_model() {
     assert_eq!(finished["stop_reason"], "finish");
     assert_eq!(finished["partial"], false);
     assert_eq!(fs::read_to_string(&target).unwrap(), "approved fixture edit\n");
-    assert!(folder.path.join(".harness/cycles/offline-real-engine/writes.jsonl").is_file());
+    // S133-13: the default simple profile keeps per-step snapshots in the session
+    // directory and deliberately does not create a cycle ledger/writes.jsonl.
+    assert!(!folder.path.join(".harness/cycles/offline-real-engine/writes.jsonl").exists());
     assert_eq!(frame(host.status(&[folder.clone()], Some(cycle)).unwrap())["state"], "completed");
     host.close().await;
     assert_reaped(&folder.path);
