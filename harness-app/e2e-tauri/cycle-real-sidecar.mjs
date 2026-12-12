@@ -272,7 +272,9 @@ async function verifyProviderParity(web, native, model) {
     Object.assign(model.failures, { status: statusCode, calls: 0, code });
     const match = await run();
     assert.equal((await observed(web, "finished", match)).stop_reason, "model_error");
-    assert.equal(model.failures.calls, 1, `HTTP ${statusCode} retried in strict mode`);
+    // S138-07: 5xx is transient and retried; auth/quota/not-found are not.
+    if (statusCode >= 500) assert.ok(model.failures.calls > 1, `HTTP ${statusCode} not retried as transient`);
+    else assert.equal(model.failures.calls, 1, `HTTP ${statusCode} must not be retried`);
     await web.content(`${status} h3`, heading);
   }
   await reliabilitySettings(web, native, "30");
