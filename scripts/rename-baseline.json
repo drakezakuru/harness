@@ -1041,6 +1041,9 @@
     "docs/sqwidix-v0.1.3/USER-GUIDE.md": {
       "env:HARNESS_API_KEY": 1
     },
+    "docs/sqwidix-v0.1.4.0/USER-GUIDE.md": {
+      "env:HARNESS_API_KEY": 1
+    },
     "docs/МАГНУМ-ОПУС.md": {
       "env:HARNESS_MAX_SLOTS": 1,
       "env:HARNESS_MODEL": 1

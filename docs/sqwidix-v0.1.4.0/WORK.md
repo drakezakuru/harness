@@ -231,11 +231,11 @@
 
 ## Гейт 0.1.4.0 (DoD)
 
-- [x] Корпус CAN-01..03 × профили model и model+mini на `amazon-kokoleka`: K1 6/6 finish, K2 ≤2 protocol errors, K3 ≤8 шагов; `empty_replies` видим в summary.
+- [x] Корпус CAN-01..03 × профили model и model+mini на `amazon-kokoleka`: K1 6/6 finish; K2/K3 — 5/6 (CAN-02 model — безлимитный прогон по решению владельца: 4 ошибки протокола, 15 шагов, 345 с; пороги K2/K3 к нему не применялись); `empty_replies` видим в summary.
 - [x] Матрица `scripts/run-bench-matrix.sh` — 10/10 (`831765f`, rc=0 все 10 сьютов; финальный перепрогон на релизном SHA — см. журнал).
 - [x] Четыре guard: `scripts/check-docs` + `gen_secret_paths.py --check`; `scripts/secret_scan.py`; `scripts/rename_guard.py`.
 - [x] Полный Python-сьют на стенде (без `server_deps`/`browser_artifacts`) + `server_deps` в CI; harness-app `vitest` и `pnpm typecheck`.
-- [x] Зелёные `acceptance.yml` и `nightly.yml` (run 48905924958 / 48905924994 на `831765f`; на релизном SHA — перепрогон). на финальном SHA ветки.
+- [x] Зелёные `acceptance.yml` и `nightly.yml` на релизном SHA `a8e4465` (run 48907890976 — 5/5 job; 48907891044 — success).
 - [ ] Аннотированный тег `v0.1.4.0` → Draft Release (18 вложений) → независимая проверка: isDraft, скачивание, `sha256sum --check --strict` 14/14 OK, `cosign verify-blob` (identity `.../release-desktop.yml@refs/tags/v0.1.4.0`), версия/архитектуры, docs совпадают с тегом.
 - [ ] Публикация релиза — отдельное решение владельца (не входит в DoD сборки).
 
