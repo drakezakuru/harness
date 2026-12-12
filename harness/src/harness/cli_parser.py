@@ -381,7 +381,7 @@ def _build_parser() -> argparse.ArgumentParser:
                     sp.add_argument("--settings-json", required=True, help="полный settings из show с намеренными изменениями (JSON, не путь)")
 
     # 7. harness plan: plan docs -> backlog tasks (harness autopilot)
-    plan_p = sub.add_parser("plan", help="Планы: извлечь этапы и задачи в backlog")
+    plan_p = sub.add_parser("plan", help="Планы: backlog (`ingest`) и зоны F-01 (`split`/`run`)")
     plan_sub = plan_p.add_subparsers(dest="plan_cmd", required=True)
     plan_ingest_p = plan_sub.add_parser("ingest", help="Извлечь этапы/задачи из plan-доков в backlog")
     plan_ingest_p.add_argument("--root", action="append", default=[], metavar="DIR",
@@ -392,6 +392,22 @@ def _build_parser() -> argparse.ArgumentParser:
     plan_ingest_p.add_argument("--gate-none", action="store_true", help="отключить owner-гейт (только для тестов)")
     plan_ingest_p.add_argument("--large-title-chars", type=int, default=plan_ingest.DEFAULT_LARGE_TITLE_CHARS,
                                help="порог крупной задачи (по умолчанию 120)")
+
+    # F-01 4.3.7: split a WORK-like plan into zones/briefs; run executes waves 2–3 and merge.
+    plan_split_p = plan_sub.add_parser("split", help="Разбить план на зоны: брифы и zones.json в <session>/zones/")
+    plan_split_p.add_argument("--plan", metavar="FILE", help="markdown-план WORK.md (по умолчанию последний plan-<N>.md сессии)")
+    plan_split_p.add_argument("--zone-map", metavar="FILE", help="zone-map.toml (по умолчанию zone-map.toml рабочей папки)")
+    plan_split_p.add_argument("--run-id", help="слаг run [a-z0-9-] (по умолчанию генерируется)")
+    plan_split_p.add_argument("--session", help="id сессии; по умолчанию самая новая локальная")
+    plan_split_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта")
+    plan_split_p.add_argument("--config")
+    plan_split_p.add_argument("--json", action="store_true", help="одна JSON-квитанция в stdout")
+    plan_run_p = plan_sub.add_parser("run", help="Выполнить зоны волнами 2–3 и последовательный merge")
+    plan_run_p.add_argument("--run-id", help="слаг run из plan split (по умолчанию последний)")
+    plan_run_p.add_argument("--session", help="id сессии; по умолчанию самая новая локальная")
+    plan_run_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта")
+    plan_run_p.add_argument("--config")
+    plan_run_p.add_argument("--json", action="store_true", help="одна JSON-квитанция в stdout")
 
     # 8. harness doctor
     doc_p = sub.add_parser("doctor", help="Диагностика конфига, ключей 0600, модели, JEV, SSH и (с [owner]) сервера")
