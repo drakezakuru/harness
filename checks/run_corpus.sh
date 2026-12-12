@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# Run the canonical CAN corpus with one command.
+# Run the canonical CAN corpus (and the EDIT-01 code-editing scenario).
 #
 # Usage:
 #   checks/run_corpus.sh SOURCE_DIR KEY_PROFILE OUT_ROOT
-#     [--profile model|model+mini] [--scenario CAN-01|CAN-02|CAN-03]
-#     [--retry-failed] [--dry-run] [--python PY] [--browser-python BP]
+#     [--profile model|model+mini] [--scenario CAN-01|CAN-02|CAN-03|EDIT-01]
+#     [--sandbox local|docker] [--retry-failed] [--dry-run] [--python PY]
+#     [--browser-python BP]
 #
 # Env: SQWIDIX_CAN_SHA, SQWIDIX_CAN_SECONDS, SQWIDIX_CAN_STEPS,
 #      SQWIDIX_CAN_MODEL_TIMEOUT, SQWIDIX_LLM_HEALTH=0|1 (default 1),
-#      BROWSER_PYTHON.
+#      SQWIDIX_EDIT_SANDBOX=local|docker (default local), BROWSER_PYTHON.
+#
+# EDIT-01 is the code-editing scenario: it runs once with the `model` profile,
+# takes one model attempt plus at most one second chance, and is judged by
+# green tests + diff guard (calc.py only). Docker is never a silent fallback:
+# an unavailable daemon is recorded as `sandbox_unavailable`.
 #
 # Health gate: `corpus.py health --config KEY_PROFILE` runs before every case;
 # an unavailable provider skips the case without spending tokens and logs
@@ -23,7 +29,7 @@ set -uo pipefail
 umask 077
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 if [[ $# -lt 3 ]]; then
@@ -38,15 +44,18 @@ shift 3
 
 profiles=()
 scenarios=()
+profiles_explicit=0
 retry_failed=0
 dry_run=0
 python=python3
 browser_python=${BROWSER_PYTHON:-}
+sandbox=${SQWIDIX_EDIT_SANDBOX:-local}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --profile) [[ $# -ge 2 ]] || { echo "run_corpus: --profile needs a value" >&2; exit 2; }; profiles+=("$2"); shift 2 ;;
+    --profile) [[ $# -ge 2 ]] || { echo "run_corpus: --profile needs a value" >&2; exit 2; }; profiles+=("$2"); profiles_explicit=1; shift 2 ;;
     --scenario) [[ $# -ge 2 ]] || { echo "run_corpus: --scenario needs a value" >&2; exit 2; }; scenarios+=("$2"); shift 2 ;;
+    --sandbox) [[ $# -ge 2 ]] || { echo "run_corpus: --sandbox needs a value" >&2; exit 2; }; sandbox=$2; shift 2 ;;
     --retry-failed) retry_failed=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --python) [[ $# -ge 2 ]] || { echo "run_corpus: --python needs a value" >&2; exit 2; }; python=$2; shift 2 ;;
@@ -63,6 +72,7 @@ done
 manifest="$source_dir/checks/corpus/can-corpus.json"
 runner="$source_dir/checks/run_can.sh"
 corpus_tool="$source_dir/checks/corpus.py"
+code_edit_tool="$source_dir/checks/code_edit.py"
 [[ -d "$source_dir/harness" ]] || { echo "run_corpus: SOURCE_DIR has no harness/: $source_dir" >&2; exit 2; }
 [[ -f "$manifest" ]] || { echo "run_corpus: no corpus manifest: $manifest" >&2; exit 2; }
 [[ -x "$runner" || -f "$runner" ]] || { echo "run_corpus: no checks/run_can.sh in $source_dir" >&2; exit 2; }
@@ -76,10 +86,27 @@ for profile in "${profiles[@]}"; do
 done
 for scenario in "${scenarios[@]}"; do
   case "$scenario" in
-    CAN-01|CAN-02|CAN-03) ;;
-    *) echo "run_corpus: unknown scenario: $scenario (CAN-01..CAN-03)" >&2; exit 2 ;;
+    CAN-01|CAN-02|CAN-03|EDIT-01) ;;
+    *) echo "run_corpus: unknown scenario: $scenario (CAN-01..CAN-03|EDIT-01)" >&2; exit 2 ;;
   esac
+  if [[ "$scenario" == "EDIT-01" ]]; then
+    [[ -f "$code_edit_tool" ]] || { echo "run_corpus: no checks/code_edit.py in $source_dir" >&2; exit 2; }
+    [[ -f "$source_dir/checks/fixtures/code-edit/calc.py" ]] || {
+      echo "run_corpus: no checks/fixtures/code-edit fixture in $source_dir" >&2; exit 2; }
+    if [[ "$profiles_explicit" == 1 ]]; then
+      for profile in "${profiles[@]}"; do
+        if [[ "$profile" != "model" ]]; then
+          echo "run_corpus: EDIT-01 runs once with profile model (got $profile)" >&2
+          exit 2
+        fi
+      done
+    fi
+  fi
 done
+case "$sandbox" in
+  local|docker) ;;
+  *) echo "run_corpus: unknown sandbox: $sandbox (local|docker)" >&2; exit 2 ;;
+esac
 
 seconds=${SQWIDIX_CAN_SECONDS:-240}
 steps=${SQWIDIX_CAN_STEPS:-8}
@@ -96,6 +123,11 @@ health_enabled=${SQWIDIX_LLM_HEALTH:-1}
 plan_lines=()
 for profile in "${profiles[@]}"; do
   for scenario in "${scenarios[@]}"; do
+    # EDIT-01 is one run on the single `model` route (Q6: an additional scenario,
+    # CAN KPI are untouched); skip the duplicated mini profile silently.
+    if [[ "$scenario" == "EDIT-01" && "$profile" != "model" ]]; then
+      continue
+    fi
     plan_lines+=("$profile $scenario")
   done
 done
@@ -107,6 +139,7 @@ if [[ "$dry_run" == 1 ]]; then
   echo "  out:      $out_root"
   echo "  sha:      $sha"
   echo "  limits:   seconds=$seconds steps=$steps model_timeout=$model_timeout"
+  echo "  sandbox:  $sandbox"
   echo "  health:   $([[ "$health_enabled" == 1 ]] && echo on || echo off)"
   echo "  retry:    $([[ "$retry_failed" == 1 ]] && echo on || echo off)"
   echo "  cases:    ${#plan_lines[@]}"
@@ -129,11 +162,21 @@ run_case() {
   local started rc
   started=$(date -u +%FT%TZ)
   log_line "START profile=$profile scenario=$scenario prefix=${prefix:-none}"
-  SQWIDIX_CAN_CASE_PREFIX="$prefix" SQWIDIX_CAN_SHA="$sha" \
-    SQWIDIX_CAN_SECONDS="$seconds" SQWIDIX_CAN_STEPS="$steps" \
-    SQWIDIX_CAN_MODEL_TIMEOUT="$model_timeout" BROWSER_PYTHON="$browser_python" \
-    bash "$runner" "$source_dir" "$key_profile" "$out_root" "$profile" "$scenario" "$python" >> "$log" 2>&1
-  rc=$?
+  if [[ "$scenario" == "EDIT-01" ]]; then
+    local case_dir
+    case_dir="$out_root/${prefix:-}${profile}-${scenario}-$(date -u +%H%M%S)"
+    SQWIDIX_CAN_SHA="$sha" "$python" "$code_edit_tool" run \
+      --case "$case_dir" --profile "$key_profile" --source "$source_dir" \
+      --seconds "$seconds" --steps "$steps" --sandbox "$sandbox" \
+      --model-timeout "$model_timeout" >> "$log" 2>&1
+    rc=$?
+  else
+    SQWIDIX_CAN_CASE_PREFIX="$prefix" SQWIDIX_CAN_SHA="$sha" \
+      SQWIDIX_CAN_SECONDS="$seconds" SQWIDIX_CAN_STEPS="$steps" \
+      SQWIDIX_CAN_MODEL_TIMEOUT="$model_timeout" BROWSER_PYTHON="$browser_python" \
+      bash "$runner" "$source_dir" "$key_profile" "$out_root" "$profile" "$scenario" "$python" >> "$log" 2>&1
+    rc=$?
+  fi
   log_line "END profile=$profile scenario=$scenario rc=$rc started=$started"
   return "$rc"
 }
@@ -154,10 +197,21 @@ unfinished=0
 skipped=0
 for profile in "${profiles[@]}"; do
   for scenario in "${scenarios[@]}"; do
+    # EDIT-01 is a single run on the `model` route (see plan_lines).
+    if [[ "$scenario" == "EDIT-01" && "$profile" != "model" ]]; then
+      continue
+    fi
     if ! health_gate; then
       skipped=$((skipped + 1))
       log_line "SKIP profile=$profile scenario=$scenario reason=provider_unavailable"
       continue
+    fi
+    if [[ "$scenario" == "EDIT-01" && "$sandbox" == "docker" ]]; then
+      if ! timeout 10 docker info >/dev/null 2>&1; then
+        skipped=$((skipped + 1))
+        log_line "SKIP profile=$profile scenario=$scenario reason=sandbox_unavailable"
+        continue
+      fi
     fi
     if ! run_case "$profile" "$scenario" ""; then
       unfinished=$((unfinished + 1))
@@ -217,7 +271,11 @@ for case in sorted(path for path in root.iterdir() if path.is_dir()):
         total += 1
         continue
     total += 1
-    if result.get("stop_reason") == "finish" and (result.get("cli") or {}).get("exit_code") == 0:
+    if result.get("scenario") == "EDIT-01":
+        # EDIT-01 is judged by green tests + diff guard, not by the final reply.
+        if (result.get("artifact_check") or {}).get("passed") is True:
+            finish += 1
+    elif result.get("stop_reason") == "finish" and (result.get("cli") or {}).get("exit_code") == 0:
         finish += 1
 print(f"{total} {finish}")
 PY
