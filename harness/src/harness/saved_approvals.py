@@ -472,7 +472,7 @@ class SavedApprovals:
             self._emit({
                 "event": EVENT_SAVE_REFUSED,
                 "scope": "session" if effective == CHOICE_SESSION else SCOPE,
-                "action": getattr(action, "type", "?"),
+                "action_type": getattr(action, "type", "?"),
                 "choice": effective,
                 "reason": redact(refusal)[:300],
             })
@@ -502,7 +502,7 @@ class SavedApprovals:
             self._emit({
                 "event": EVENT_SAVE_REFUSED,
                 "scope": SCOPE,
-                "action": entry.action,
+                "action_type": entry.action,
                 "choice": CHOICE_ALWAYS,
                 "reason": redact(f"store не записан: {type(exc).__name__}")[:300],
             })
@@ -511,7 +511,7 @@ class SavedApprovals:
         self._emit({
             "event": EVENT_SAVED,
             "scope": SCOPE,
-            "action": entry.action,
+            "action_type": entry.action,
             "resource": entry.kind,
             "pattern": redact(entry.pattern)[:MAX_PATTERN_CHARS],
             "epoch": entry.epoch,

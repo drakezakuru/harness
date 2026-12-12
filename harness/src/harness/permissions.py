@@ -537,7 +537,7 @@ class PermissionPolicy:
                     self._emit({
                         "event": EVENT_ALLOW_IGNORED_UNTRUSTED,
                         "scope": "workspace",
-                        "action": rule.action,
+                        "action_type": rule.action,
                         "effect": rule.effect,
                         "rule": redact(rule.raw),
                         "reason": "рабочая папка не помечена доверенной",
@@ -596,7 +596,7 @@ class PermissionPolicy:
             raise ValueError(f"неизвестный эффект решения {effect!r}")
         self._emit({
             "event": name,
-            "action": getattr(action, "type", "?"),
+            "action_type": getattr(action, "type", "?"),
             "effect": effect,
             "source": source,
             "origin": rule.origin if rule is not None else None,
@@ -613,7 +613,7 @@ class PermissionPolicy:
             "event": EVENT_RULE_LOADED,
             "scope": rule.source,
             "origin": rule.origin,
-            "action": rule.action,
+            "action_type": rule.action,
             "resource": rule.resource,
             "effect": rule.effect,
             "rule": redact(rule.raw),

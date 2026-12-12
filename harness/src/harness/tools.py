@@ -671,7 +671,10 @@ class LocalPort(ToolPort):
     # --- порождение ---
     def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
               model: str | None = None, worktree: bool = False,
-              background: bool = False, task_id: str | None = None) -> str:
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str:
         if self._children is None:
             raise ToolError("порождение недоступно")
         if model is not None and (not isinstance(model, str) or not model.strip()):
@@ -682,6 +685,17 @@ class LocalPort(ToolPort):
             raise ToolError("background должен быть булевым значением")
         if task_id is not None and (not isinstance(task_id, str) or not task_id.strip()):
             raise ToolError("task_id должен быть непустой строкой")
+        if target not in {"local", "cloud"}:
+            raise ToolError("target должен быть local или cloud")
+        if isolation not in {"shared", "worktree"}:
+            raise ToolError("isolation должен быть shared или worktree")
+        if brief is not None and not isinstance(brief, dict):
+            raise ToolError("brief должен быть объектом")
+        if isolation_note is not None and (not isinstance(isolation_note, str) or not isolation_note.strip()):
+            raise ToolError("isolation_note должен быть непустой строкой")
+        if parent_conversation_id is not None and (
+                not isinstance(parent_conversation_id, str) or not parent_conversation_id.strip()):
+            raise ToolError("parent_conversation_id должен быть непустой строкой")
         parsed = None
         if limits is not None:
             try:
@@ -699,6 +713,16 @@ class LocalPort(ToolPort):
             kwargs["background"] = True
         if task_id is not None:
             kwargs["task_id"] = task_id.strip()
+        if target != "local":
+            kwargs["target"] = target
+        if isolation != "shared":
+            kwargs["isolation"] = isolation
+        if brief is not None:
+            kwargs["brief"] = brief
+        if isolation_note is not None:
+            kwargs["isolation_note"] = isolation_note.strip()
+        if parent_conversation_id is not None:
+            kwargs["parent_conversation_id"] = parent_conversation_id.strip()
         return self._children.spawn(role, goal, **kwargs)
 
     def wait_children(self, child_id: str | None = None) -> str:

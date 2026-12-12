@@ -118,9 +118,14 @@ class RecordingPort(ToolPort):
 
     def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
               model: str | None = None, worktree: bool = False,
-              background: bool = False, task_id: str | None = None) -> str:
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str:
         return self._rec("spawn", role=role, goal=goal, limits=limits, model=model, worktree=worktree,
-                         background=background, task_id=task_id)
+                         background=background, task_id=task_id, target=target, isolation=isolation,
+                         brief=brief, isolation_note=isolation_note,
+                         parent_conversation_id=parent_conversation_id)
 
     def wait_children(self, child_id: str | None = None) -> str:
         return self._rec("wait_children", child_id=child_id)

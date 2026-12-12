@@ -99,9 +99,18 @@ class ServerToolPort(ToolPort):
 
     def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
               model: str | None = None, worktree: bool = False,
-              background: bool = False, task_id: str | None = None) -> str:
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str:
         if limits is not None:
             raise ToolError("physical_tree_budget_unavailable")
+        if target == "cloud":
+            raise ToolError("target_unavailable: облачный транспорт не настроен")
+        if isolation == "worktree" or brief is not None or isolation_note is not None:
+            raise ToolError("worktree_unavailable: изоляция worktree доступна только локально")
+        if parent_conversation_id is not None and not str(parent_conversation_id).strip():
+            raise ToolError("parent_conversation_id должен быть непустой строкой")
         if self._children is None:
             return self._call(unavailable)
         return self._children.spawn(role, goal, model=model, worktree=worktree,

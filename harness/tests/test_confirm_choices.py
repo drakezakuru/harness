@@ -212,7 +212,7 @@ def test_permission_policy_events_reach_the_session_journal(tmp_path: Path) -> N
     assert "permission_rule_loaded" in kinds
     assert "permission_denied" in kinds
     denied = next(record for record in records if record.get("kind") == "permission_denied")
-    assert denied["action"] == "write" and denied["effect"] == "deny"
+    assert denied["action_type"] == "write" and denied["effect"] == "deny"
     assert "secret-body" not in json.dumps(records, ensure_ascii=False)
 
 

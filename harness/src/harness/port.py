@@ -67,7 +67,10 @@ class ToolPort(abc.ABC):
     @abc.abstractmethod
     def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
               model: str | None = None, worktree: bool = False,
-              background: bool = False, task_id: str | None = None) -> str: ...
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str: ...
 
     @abc.abstractmethod
     def wait_children(self, child_id: str | None = None) -> str: ...
@@ -152,7 +155,10 @@ class JournalingPort(ToolPort):
 
     def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
               model: str | None = None, worktree: bool = False,
-              background: bool = False, task_id: str | None = None) -> str:
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str:
         kwargs: dict[str, Any] = {"role": role, "goal": goal}
         if limits is not None:
             kwargs["limits"] = limits
@@ -164,6 +170,16 @@ class JournalingPort(ToolPort):
             kwargs["background"] = True
         if task_id is not None:
             kwargs["task_id"] = task_id
+        if target != "local":
+            kwargs["target"] = target
+        if isolation != "shared":
+            kwargs["isolation"] = isolation
+        if brief is not None:
+            kwargs["brief"] = brief
+        if isolation_note is not None:
+            kwargs["isolation_note"] = isolation_note
+        if parent_conversation_id is not None:
+            kwargs["parent_conversation_id"] = parent_conversation_id
         return self._run("spawn", **kwargs)
 
     def wait_children(self, child_id: str | None = None) -> str:
