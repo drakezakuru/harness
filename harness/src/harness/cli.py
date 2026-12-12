@@ -366,12 +366,57 @@ def _confirm_callback(env: _Env) -> Callable[[str, str], bool | str]:
     return confirm
 
 
+def _cmd_plugins(env: _Env) -> int:
+    """S138-02: local metadata and state do not require a provider or project config."""
+    from .plugin_discovery import discover_plugins
+    from .plugins import PluginError
+    from .plugins_store import set_enabled
+
+    args = env.args
+    cmd = args.plugins_cmd
+    try:
+        root = _project_workdir(args)
+        if cmd in {"enable", "disable"}:
+            on = cmd == "enable"
+            set_enabled(root, args.name, enable=on)
+            if args.json:
+                _emit({"ok": True, "pattern": args.name, "enabled": on}, env.stdout)
+            else:
+                env.out(("Включено: " if on else "Отключено: ") + args.name)
+            return EXIT_OK
+        profile = Path(args.trusted_mcp_file) if args.trusted_mcp_file else None
+        catalog = discover_plugins(root, trusted_mcp_file=profile)
+        if cmd == "inspect":
+            item = catalog.inspect(args.name)
+            if args.json:
+                _emit(item, env.stdout)
+            else:
+                env.out(json.dumps(item, ensure_ascii=False, indent=2))
+        else:
+            items = [item.view(catalog.patterns) for item in catalog.entries]
+            if args.json:
+                _emit({"plugins": items}, env.stdout)
+            else:
+                env.out("id\ttype\tenabled\tversion\tengines\tsha256\tpath\tsource")
+                for item in items:
+                    env.out("\t".join(str(value) for value in item.values()))
+        return EXIT_OK
+    except (PluginError, OSError, RuntimeError, ValueError) as exc:
+        code = exc.code if isinstance(exc, PluginError) else "plugin_discovery_error"
+        if args.json:
+            _emit({"ok": False, "error": code}, env.stdout)
+        else:
+            env.err(f"Ошибка расширений: {code}")
+        return EXIT_USAGE
+
+
 def _cmd_recipe(env: _Env) -> int:
     """S134-09: data-only subcommands are independent of config and provider setup."""
     from copy import copy
 
     from . import recipes
-    from .plugins import PluginRegistry
+    from .plugin_discovery import discover_plugins
+    from .plugins import PluginError, PluginRegistry
     from .recipe_yaml import RecipeYamlError
     from .trust import TrustStore
 
@@ -412,9 +457,24 @@ def _cmd_recipe(env: _Env) -> int:
         ):
             raise recipes.RecipeError("recipe_check_rejected")
 
+        def extensions() -> tuple[PluginRegistry, tuple[str, ...]]:
+            registered = getattr(env.deps, "plugins", None)
+            workspace = Path(env.cfg.workspace.root)
+            if not recipe.extensions or not workspace.is_dir():
+                return registered or PluginRegistry.builtin(), ()
+            if not TrustStore().is_trusted(workspace):
+                raise recipes.RecipeError("recipe_permission_required")
+            try:
+                return discover_plugins(workspace).recipe_registry(registered)
+            except PluginError as exc:
+                raise recipes.RecipeError(exc.code) from None
+
         def attempt(prompt: str, cfg: Config) -> int:
             if prompt == "-":  # 'run -' is special: never read stdin on behalf of a file.
                 raise recipes.RecipeError("recipe_parameter_invalid")
+            # Rules may have changed since a previous attempt. Recheck before the runner.
+            if recipe.extensions:
+                recipes.validate_extensions(recipe, *extensions())
             child = copy(env)
             child.cfg = cfg
             child.args = env.parser.parse_args(["run", "--offline", "--ephemeral"])
@@ -423,11 +483,9 @@ def _cmd_recipe(env: _Env) -> int:
             child.args.mode = recipe.settings.permission_mode
             return _cmd_run(child)
 
-        registry = getattr(env.deps, "plugins", None)
-        if registry is None:
-            registry = PluginRegistry.builtin()
+        registry, patterns = extensions()
         return recipes.run_recipe(
-            recipe, params, env.cfg, registry=registry, runner=attempt,
+            recipe, params, env.cfg, registry=registry, patterns=patterns, runner=attempt,
             emit=lambda event: _emit(event, env.stderr),
             max_steps=args.max_steps, max_seconds=args.max_seconds,
         )
@@ -2223,7 +2281,7 @@ def _cmd_doctor(env: _Env) -> int:
 
 def _resolve_cli_config(args: argparse.Namespace) -> Config:
     """Явный конфиг, выбранная/инициализированная папка или прежние defaults."""
-    if getattr(args, "cmd", None) == "init" or (args.cmd == "recipe" and args.recipe_cmd != "run"):
+    if getattr(args, "cmd", None) in {"init", "plugins"} or (args.cmd == "recipe" and args.recipe_cmd != "run"):
         return Config()
     workdir = getattr(args, "workdir", None)
     if (workdir is None and args.cmd in {"run", "status", "review", "cancel", "recipe"}
@@ -2923,6 +2981,7 @@ def main(
                 "desktop-resources": _cmd_owner_settings, "execution-policy": _cmd_owner_settings}
     handlers["self-install"] = _cmd_self_install
     handlers["recipe"] = _cmd_recipe
+    handlers["plugins"] = _cmd_plugins
 
     def _cmd_sidecar(e: _Env) -> int:
         from .sidecar import SidecarServer

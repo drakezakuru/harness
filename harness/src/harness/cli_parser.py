@@ -104,6 +104,25 @@ def _add_compare_parser(sub) -> None:
                           help="Одна JSON-квитанция в stdout")
 
 
+def _add_plugins_parser(sub) -> None:
+    parser = sub.add_parser("plugins", help="Локальные расширения и правила включения проекта")
+    commands = parser.add_subparsers(dest="plugins_cmd", required=True)
+    for name, help_text in (
+        ("list", "Показать локальные расширения без сети"),
+        ("inspect", "Манифест, совместимость и статус без запуска расширения"),
+        ("enable", "Включить по идентификатору или маске (* и ?)"),
+        ("disable", "Отключить по идентификатору или маске (* и ?)"),
+    ):
+        command = commands.add_parser(name, help=help_text, allow_abbrev=False)
+        command.add_argument("--workdir", metavar="DIR", help="Доверенная папка проекта")
+        command.add_argument("--json", action="store_true", help="Один JSON-объект в stdout")
+        if name in ("list", "inspect"):
+            command.add_argument("--trusted-mcp-file", metavar="FILE", type=str,
+                                 help="Явно выбранный внешний профиль 0600 вместо проектного mcp.json")
+        if name != "list":
+            command.add_argument("name", metavar="ID" if name == "inspect" else "ID_OR_GLOB")
+
+
 def _add_recipe_parser(sub) -> None:
     recipe = sub.add_parser("recipe", help="Локальные рецепты: проверка, подстановка, запуск и ссылка")
     commands = recipe.add_subparsers(dest="recipe_cmd", required=True)
@@ -155,6 +174,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_review_parser(sub)
     _add_compare_parser(sub)
     _add_recipe_parser(sub)
+    _add_plugins_parser(sub)
     _add_cycle_parsers(sub)
     sub.add_parser("desktop-workspace")
 
