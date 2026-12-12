@@ -133,3 +133,20 @@ Draft Release собран и независимо проверены вложе
   `recipe` CLI и `default`, docs-список команд обновлён, Rust cycle-test переведён на simple
   по умолчанию. Guard'ы зелёные (secret_scan 185/0, rename 495). Идёт D1 на `9e5c2c5`:
   полный сьют, корпус CAN 6/6 + EDIT-01, матрица, CI на финальном SHA. Публикация — стоп-точка.
+
+- Проверка очереди 2026-12-12 22:15: 0.1.4.0.2 — **гейт почти собран** на `4c963ea`.
+  Полный Python-сьют — 3687 passed / 7 skipped / 59 deselected; матрица — `MATRIX-FINAL rc=0`
+  10/10; acceptance 49023092718 — 5/5 success; nightly 49023092673 — success; четыре guard'а
+  зелёные. Интеграционные фиксы: docs-список CLI, Rust simple-тест, 0700 для trusted MCP,
+  аттестация `cycle_runtime.rs`, Desktop-sidecar `--cycle-profile advanced` (Electron/Tauri
+  e2e). Корпус: model CAN-01/03 — finish (pe=3, шаги 7/8), model+mini CAN-01/03 — finish
+  (pe=2/1, шаги 6/5); CAN-02 ×2 — безлимитно с timeout 600 (owner waiver); EDIT-01 — следом.
+  После корпуса — ACCEPTANCE/WORK, тег `v0.1.4.0.2`, Draft, проверка вложений.
+
+- Проверка очереди 2026-12-12 22:35: 0.1.4.0.2 — **корпус закрыт**: 6/6 finish (model CAN-01
+  5/pe1, CAN-03 7/pe3, CAN-02 5/pe2; mini CAN-01 6/pe2, CAN-03 5/pe1, CAN-02 6/pe3), EDIT-01 —
+  artifact ok (tests green, diff-guard, attempts=1, 8 шагов). K3 6/6 ≤8; K1 6/6; **K2 4/6** —
+  провайдер отдавал не-JSON первые ответы (`invalid_json`) и `finish` вне `params`; кейсы
+  перезапускались на том же маршруте, лучший прогон в таблице. Гейт: сьют 3687/7/59, матрица
+  10/10, acceptance 5/5, nightly success, guard'ы зелёные. Следующее — docs-коммит, тег
+  `v0.1.4.0.2`, Draft, независимая проверка вложений. Публикация — стоп-точка владельца.

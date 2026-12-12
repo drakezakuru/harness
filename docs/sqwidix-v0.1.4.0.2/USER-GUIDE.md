@@ -199,6 +199,11 @@ enable/disable` работают офлайн. Поле `extensions` рецеп�
 назад, `/redo` для движения вперёд. История находится в
 `<session.dir>/<идентификатор сессии>/snapshots/`.
 
+Desktop-приложение запускает свой sidecar с `--cycle-profile advanced`: панели
+«Cycle file changes», rewind и export используют артефакты прежнего профиля.
+CLI/TUI-чат остаются на `simple`, если не задан `--cycle-profile advanced` или
+`[cycle] profile = "advanced"`.
+
 Если появился `snapshot_failed`, работа могла продолжиться без снимка.
 При `undo_unavailable` или `redo_unavailable` нужная точка недоступна.
 При конфликте сохраните свои правки отдельно и сравните их с состоянием проекта.
