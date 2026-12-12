@@ -163,7 +163,7 @@ def test_docker_prefix_is_networkless_nonroot_and_readonly(tmp_path):
     )
     assert command[0] == "docker" and "run" in command
     assert command[command.index("--network") + 1] == "none"
-    assert "--read-only" in command
+    assert "--read-only" in command and "--pull=never" in command
     user = command[command.index("--user") + 1]
     assert user != "0:0" and all(part.isdigit() for part in user.split(":"))
     assert f"{work}:/work:rw" in command
@@ -220,7 +220,7 @@ def test_local_commands_are_offline_and_limits_are_time_and_steps_only(tmp_path)
 
 
 def test_generated_profile_parses_with_only_time_and_step_limits(tmp_path):
-    from harness.config import load
+    from sqwidix.config import load
 
     route = {
         "base_url": "http://127.0.0.1:9/v1", "model": "test/model",
@@ -257,7 +257,7 @@ def _run_case_fixture(tmp_path: Path) -> tuple[dict, Path]:
     (work / "harness" / "src" / "harness" / "__init__.py").write_text(
         '__version__ = "0.1.5"\n', encoding="utf-8")
     key_file = tmp_path / "key"
-    key_file.write_text("SQWIDIX_API_KEY=TOP-SECRET-VALUE\n", encoding="utf-8")
+    key_file.write_text("synthetic-fixture-marker\n", encoding="utf-8")
     profile = tmp_path / "profile.toml"
     profile.write_text(
         '[model]\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "test/model"\n'
@@ -292,7 +292,7 @@ def test_run_case_reports_second_chance_through_corpus_json(tmp_path):
     assert meta["baseline"] == meta["prepared"]["details"]["head"]
     assert meta["follow_up"]["passed"] is True
     for name in ("code_edit.json", "result.json", "run.json", "profile.toml", "outcome.txt"):
-        assert "TOP-SECRET-VALUE" not in (case / name).read_text(encoding="utf-8")
+        assert "synthetic-fixture-marker" not in (case / name).read_text(encoding="utf-8")
 
 
 def test_run_case_records_docker_unavailable_as_an_explicit_status(tmp_path):
@@ -401,3 +401,114 @@ def test_docker_sandbox_runs_the_fixture_when_available(tmp_path):
     assert prepared["passed"] is True
     shutil.copyfile(REFERENCE, work / "calc.py")
     assert code_edit.run_tests(work, sandbox="docker")["passed"] is True
+
+
+def test_block_unexpected_changes_before_evaluation_and_report(tmp_path, monkeypatch):
+    case = tmp_path / "case"
+    work, prepared = _prepare(case)
+    (case / "code_edit.json").write_text(json.dumps({"baseline": prepared["head"]}))
+    (work / "README.md").write_text("Updated example\n")
+    code_edit._git(work, "add", "README.md")
+    code_edit._git(work, "commit", "-qm", "document example")
+    real_process = code_edit._run_process
+
+    def git_only(cmd, **kwargs):
+        assert cmd[0] == "git", "unexpected changes must stop tests and model retries"
+        return real_process(cmd, **kwargs)
+
+    monkeypatch.setattr(code_edit, "_run_process", git_only)
+    evaluation = code_edit.evaluate(work, command=["unused"])
+    assert evaluation["reason"] == "unexpected_changes"
+    assert evaluation["attempts"] == 1 and evaluation["follow_up"] is None
+    report = corpus.collect_case(case, "EDIT-01")
+    assert report["artifact_check"]["reason"] == "unexpected_changes"
+    assert report["diff_guard"]["unexpected"] == ["README.md"]
+    assert report["artifact"]["sha256"] is None and report["artifact"]["bytes"] is None
+
+
+def test_recheck_before_follow_up_and_before_final_tests(tmp_path, monkeypatch):
+    work, _ = _prepare(tmp_path)
+    original = code_edit.run_tests
+    calls = []
+
+    def tests(*args, **kwargs):
+        calls.append("test")
+        result = original(*args, **kwargs)
+        (work / "notes.txt").write_text("example")
+        return result
+
+    def retry(*args, **kwargs):
+        calls.append("retry")
+        (work / "notes.txt").write_text("example")
+        return {"passed": True, "reason": "ok"}
+
+    monkeypatch.setattr(code_edit, "run", retry)
+    monkeypatch.setattr(code_edit, "run_tests", tests)
+    assert code_edit.evaluate(work, command=["unused"])["reason"] == "unexpected_changes"
+    assert calls == ["test"]
+    (work / "notes.txt").unlink()
+    monkeypatch.setattr(code_edit, "run_tests", original)
+    result = code_edit.evaluate(work, command=["unused"])
+    assert result["reason"] == "unexpected_changes" and result["attempts"] == 2
+    assert result["tests_final"]["reason"] == "unexpected_changes"
+    assert calls == ["test", "retry"]
+
+
+def test_missing_local_image_is_not_a_test_failure(tmp_path, monkeypatch):
+    calls = []
+
+    def local_probe(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.setattr(shutil, "which", lambda binary: binary)
+    monkeypatch.setattr(subprocess, "run", local_probe)
+    result = code_edit.prepare(tmp_path / "work", sandbox="docker", image="fixture:absent")
+    assert result["reason"] == "sandbox_unavailable"
+    assert len(calls) == 1 and calls[0][1:3] == ["image", "inspect"]
+    assert calls[0][-1] == "fixture:absent"
+    assert not (tmp_path / "work").exists()
+
+
+def test_image_disappearing_after_preflight_never_retries(tmp_path, monkeypatch):
+    work, _ = _prepare(tmp_path)
+    monkeypatch.setattr(code_edit, "docker_available", lambda *args: True)
+    real_process = code_edit._run_process
+    launches = []
+
+    def local_process(cmd, **kwargs):
+        if cmd[0] == "git":
+            return real_process(cmd, **kwargs)
+        assert cmd[0] == "docker" and "--pull=never" in cmd
+        launches.append(cmd)
+        return {"command": cmd, "exit_code": 125, "timed_out": False,
+                "duration_s": 0.0, "stdout_tail": "", "stderr_tail": "",
+                "reason": "exit_nonzero"}
+
+    monkeypatch.setattr(code_edit, "_run_process", local_process)
+    result = code_edit.evaluate(work, sandbox="docker", command=["unused"])
+    assert result["reason"] == "sandbox_unavailable"
+    assert result["attempts"] == 1 and result["follow_up"] is None
+    assert len(launches) == 1
+
+
+def test_corpus_checks_sandbox_before_provider(tmp_path):
+    source = _source_tree(tmp_path)
+    profile = tmp_path / "empty.toml"
+    profile.write_text("")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    # Only local shell utilities are present. Neither Docker nor a provider can run.
+    for name in ("date", "mkdir", "tee", "tr", "cut", "timeout"):
+        (tools / name).symlink_to(shutil.which(name))
+    out = tmp_path / "out"
+    proc = subprocess.run(
+        [shutil.which("bash"), str(RUN_CORPUS), str(source), str(profile), str(out),
+         "--scenario", "EDIT-01", "--sandbox", "docker", "--python", sys.executable],
+        env={"PATH": str(tools), "SQWIDIX_CAN_SHA": "fixture", "SQWIDIX_LLM_HEALTH": "1"},
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 1
+    log = (out / "orchestrator.log").read_text()
+    assert "reason=sandbox_unavailable" in log
+    assert "provider_unavailable" not in log
