@@ -21,12 +21,19 @@ from pathlib import Path
 from typing import Any
 
 from harness.atomic_write import safe_open_read_bytes
-# The new import is relative on purpose: the reviewed legacy-identifier inventory of this
-# file (scripts/rename_guard.py) counts absolute `harness` imports.
-from .instructions import InstructionError, glob_matches, has_frontmatter, path_mentions, rule_frontmatter
 from harness.safety import redact
 from harness.secret_paths import is_secret_path, is_secret_read_denied
 from harness.tools import untrusted
+
+from .instructions import (
+    InstructionError,
+    glob_matches,
+    has_frontmatter,
+    path_mentions,
+    rule_frontmatter,
+)
+from .plugin_discovery import allowed, sidecar, skill_manifest, skill_records
+from .plugins_store import enabled, load_patterns
 
 LOGGER = logging.getLogger(__name__)
 
@@ -69,17 +76,27 @@ def _description(meta: dict[str, Any], body: str, fallback: str) -> str:
 class SkillsProgressiveIndex:
     """Bounded skill index with safe progressive `skill_view` loading and caching."""
 
-    def __init__(self, roots: Sequence[Path], *, max_index_bytes: int = MAX_INDEX_BYTES) -> None:
-        self.roots = [Path(os.path.realpath(r)) for r in roots if Path(r).exists()]
+    def __init__(self, roots: Sequence[Path], *, max_index_bytes: int = MAX_INDEX_BYTES,
+                 workspace: Path | None = None) -> None:
+        candidates = [Path(r).absolute() for r in roots]
+        self._workspace = workspace or next(
+            (r.parent.parent for r in candidates if r.name == "skills" and r.parent.name == ".harness"), None,
+        )
+        self.roots = [r for r in candidates if r.is_dir() and not r.is_symlink()
+                      and r.resolve(strict=True) == r and not is_secret_path(str(r))]
         self.max_index_bytes = min(int(max_index_bytes), MAX_INDEX_BYTES)
         self._entries: dict[str, SkillIndexEntry] = {}
         self._cache: dict[str, str] = {}
         self._scan()
 
     def _scan(self) -> None:
+        patterns = load_patterns(self._workspace) if self._workspace is not None else ()
         for root in self.roots:
             if not root.is_dir() or root.is_symlink():
                 continue
+            if not allowed(sidecar(root), patterns):
+                continue
+            records = skill_records(root)
             for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
                 # Prune symlinked directories & hidden/VCS directories
                 dirnames[:] = sorted(
@@ -93,7 +110,7 @@ class SkillsProgressiveIndex:
                     continue
                 rel_dir = Path(dirpath).relative_to(root)
                 name = rel_dir.name if str(rel_dir) != "." else root.name
-                if not _SLUG.fullmatch(name):
+                if not _SLUG.fullmatch(name) or not enabled(name, patterns):
                     continue
                 if name in self._entries:
                     LOGGER.debug("duplicate skill %r skipped at %s", name, skill_file)
@@ -102,8 +119,10 @@ class SkillsProgressiveIndex:
                 if is_secret_path(rel_file) or is_secret_read_denied(rel_file):
                     continue
                 try:
-                    raw, _, _ = safe_open_read_bytes(root, rel_file, max_bytes=_HEAD_BYTES)
+                    raw, digest, _ = safe_open_read_bytes(root, rel_file, max_bytes=_HEAD_BYTES)
                 except OSError:
+                    continue
+                if not allowed(skill_manifest(root, skill_file.parent, digest, records), patterns):
                     continue
                 meta, body, error = _frontmatter(raw.decode("utf-8", errors="replace"), name)
                 paths = meta.get("paths")
@@ -198,6 +217,8 @@ class SkillsProgressiveIndex:
         """Load one skill body safely on demand; caches verified result."""
         if not isinstance(name, str) or not _SLUG.fullmatch(name):
             raise ValueError(f"недопустимое имя навыка: {name!r}")
+        if self._workspace is not None and not enabled(name, load_patterns(self._workspace)):
+            raise ValueError("навык отключён в рабочей папке")
         if name in self._cache:
             return self._cache[name]
         entry = self._entries.get(name)

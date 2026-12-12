@@ -888,7 +888,7 @@ def workspace_capabilities(
         roots.append(Path(cfg.skills.root))
     if roots:
         try:
-            skills = SkillsProgressiveIndex(roots, max_index_bytes=cfg.skills.context_budget_tokens * 4)
+            skills = SkillsProgressiveIndex(roots, workspace=workspace, max_index_bytes=cfg.skills.context_budget_tokens * 4)
         except (OSError, ValueError, ToolError):
             warn("skills_index")
     if trusted_commands and not marker.is_symlink():

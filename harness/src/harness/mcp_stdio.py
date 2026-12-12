@@ -6,6 +6,7 @@ McpGate; only the loader below may supply configurations to this executor.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,9 @@ from pathlib import Path
 from typing import Any
 
 from harness.mcp import McpError, McpServerConfig
+
+from .plugins_store import enabled, load_patterns, workspace_root
+from .secret_paths import is_secret_path
 
 _MAX_FILE_BYTES = 64 * 1024
 _MAX_SERVERS = 32
@@ -160,23 +164,32 @@ def _read_server(name: str, entry: Any, workspace: Path) -> McpServerConfig:
                                _executable_identity=identity)
 
 
+def _trusted_profile(path: Path, *, workspace: Path) -> tuple[dict[str, Any], str]:
+    """Read owner-selected data only. Do not resolve or execute a configured command."""
+    _require_platform()
+    if is_secret_path(str(path)):
+        raise McpError("Invalid trusted MCP profile path.")
+    raw = _read_config(_absolute_external(path, workspace))
+    data = _json(raw)
+    if not isinstance(data, dict) or set(data) != {"servers"} or not isinstance(data["servers"], dict):
+        raise McpError("Trusted MCP config requires a named servers object.")
+    if len(data["servers"]) > _MAX_SERVERS:
+        raise McpError("Trusted MCP config has too many servers.")
+    return data["servers"], hashlib.sha256(raw).hexdigest()
+
+
 def load_trusted_mcp_file(path: Path, *, workspace: Path) -> tuple[McpServerConfig, ...]:
     """Read the explicit `--trusted-mcp-file` for this workspace; never auto-discover it.
 
     Supports both transports: `stdio` (verified executable) and `http` (S134-08,
     executed only through the network gate).
     """
-    _require_platform()
     try:
-        workspace = Path(workspace).resolve(strict=True)
-        if not workspace.is_dir():
-            raise McpError("Trusted MCP requires a valid bound workspace.")
-        data = _json(_read_config(_absolute_external(path, workspace)))
-        if not isinstance(data, dict) or set(data) != {"servers"} or not isinstance(data["servers"], dict):
-            raise McpError("Trusted MCP config requires a named servers object.")
-        if len(data["servers"]) > _MAX_SERVERS:
-            raise McpError("Trusted MCP config has too many servers.")
-        return tuple(_read_server(name, entry, workspace) for name, entry in sorted(data["servers"].items()))
+        workspace = workspace_root(workspace)
+        patterns = load_patterns(workspace)
+        servers, _ = _trusted_profile(path, workspace=workspace)
+        return tuple(_read_server(name, entry, workspace) for name, entry in sorted(servers.items())
+                     if enabled(name, patterns))
     except McpError:
         raise
     except (OSError, ValueError, RuntimeError):

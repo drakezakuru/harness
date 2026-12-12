@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +9,15 @@ from typing import Any
 
 from harness.atomic_write import safe_open_read_bytes
 from harness.safety import redact
-from harness.subagent_registry import SubagentRegistry, default_registry, parse_role_markdown
+from harness.subagent_registry import (
+    SubagentRegistry,
+    default_registry,
+    parse_role_markdown,
+)
+
+from .plugin_discovery import allowed, sidecar
+from .plugins_store import enabled, load_patterns
+from .secret_paths import is_secret_path
 
 _CMD_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 _INLINE_SHELL_RE = re.compile(r"!\s*`[^`]+`")
@@ -49,15 +56,20 @@ def load_project_commands(
     """Load `.harness/commands/*.md` safely with containment and optional sha256 trust."""
     reg = registry or default_registry()
     cmd_root = Path(workspace) / ".harness" / "commands"
-    if not cmd_root.is_dir() or cmd_root.is_symlink():
+    if not cmd_root.is_dir() or cmd_root.is_symlink() or cmd_root.parent.is_symlink():
+        return {}
+    patterns = load_patterns(workspace)
+    if not allowed(sidecar(cmd_root), patterns):
         return {}
     out: dict[str, ProjectCommand] = {}
     for item in sorted(cmd_root.iterdir()):
-        if not item.name.endswith(".md") or item.is_symlink():
+        if not item.name.endswith(".md") or item.is_symlink() or is_secret_path(item.name):
             continue
         stem = item.stem
         if not _CMD_SLUG.fullmatch(stem):
             raise CommandError(f"invalid command filename: {item.name}")
+        if not enabled(stem, patterns):
+            continue
         raw, digest, _ = safe_open_read_bytes(cmd_root, item.name, max_bytes=MAX_CMD_BYTES)
         if trusted_hashes is not None:
             expected = trusted_hashes.get(stem)
