@@ -4,6 +4,7 @@
 - `harness status [SESSION] [--workdir DIR] [--all] [--json]` — активные сессии проекта
 - `harness review [SESSION] [--workdir DIR] [-o FILE] [--json]` — открыть отчёт сессии (Markdown)
 - `harness cancel [SESSION] [--workdir DIR] [--reason TEXT] [--last] [--json]` — отменить локальную сессию
+- `sqwidix recipe validate|render|run|deeplink FILE` — локальные декларативные рецепты
 - `harness chat` (REPL; server REPL when `[owner]`+`[server]` are configured, local offline REPL otherwise)
 - `harness sync preview|upload|download|diff|apply|rollback`
 - `harness sessions list|show|export|resume|fork|rewind|restore|archive|unarchive|status|events|steer|pause|unpause|cancel`
@@ -363,6 +364,82 @@ def _confirm_callback(env: _Env) -> Callable[[str, str], bool | str]:
             return False
 
     return confirm
+
+
+def _cmd_recipe(env: _Env) -> int:
+    """S134-09: data-only subcommands are independent of config and provider setup."""
+    from copy import copy
+
+    from . import recipes
+    from .plugins import PluginRegistry
+    from .recipe_yaml import RecipeYamlError
+    from .trust import TrustStore
+
+    args = env.args
+    cmd = args.recipe_cmd
+    root = _project_workdir(args).absolute()
+    try:
+        params = recipes.parse_params(getattr(args, "param", ()))
+        if cmd == "deeplink":
+            env.out(recipes.make_deeplink(root, args.file, params))
+            return EXIT_OK
+        if cmd in ("validate", "render") and not args.workdir and Path(args.file).is_absolute():
+            # An explicit standalone file may be inspected, not run or shared.
+            if is_secret_path(args.file) or is_vcs_or_config_path(args.file):
+                raise recipes.RecipeError("recipe_path_rejected")
+            root = Path(args.file).parent
+        recipe = recipes.load_recipe(root, args.file)
+        if cmd == "validate":
+            if args.json:
+                _emit({"ok": True, "version": recipe.version, "parameters": len(recipe.parameters),
+                       "extensions": len(recipe.extensions), "deeplink": recipe.deeplink}, env.stdout)
+            else:
+                env.out("Рецепт корректен")
+            return EXIT_OK
+        if cmd == "render":
+            text = recipes.render(recipe, params)
+            env.stdout.write(text if text.endswith("\n") else text + "\n")
+            env.stdout.flush()
+            return EXIT_OK
+
+        if not TrustStore().is_trusted((root / args.file).parent):
+            raise recipes.RecipeError("recipe_permission_required")
+        # An editable project file must not authorize its own executable check.
+        if recipe.retry.success_check and (
+            not args.config or Path(args.config).is_symlink()
+            or Path(args.config).resolve().is_relative_to(Path(env.cfg.workspace.root).resolve())
+            or Path(args.config).resolve().is_relative_to(root.resolve())
+        ):
+            raise recipes.RecipeError("recipe_check_rejected")
+
+        def attempt(prompt: str, cfg: Config) -> int:
+            if prompt == "-":  # 'run -' is special: never read stdin on behalf of a file.
+                raise recipes.RecipeError("recipe_parameter_invalid")
+            child = copy(env)
+            child.cfg = cfg
+            child.args = env.parser.parse_args(["run", "--offline", "--ephemeral"])
+            # The rendered text is never reparsed as CLI switches.
+            child.args.prompt = prompt
+            child.args.mode = recipe.settings.permission_mode
+            return _cmd_run(child)
+
+        registry = getattr(env.deps, "plugins", None)
+        if registry is None:
+            registry = PluginRegistry.builtin()
+        return recipes.run_recipe(
+            recipe, params, env.cfg, registry=registry, runner=attempt,
+            emit=lambda event: _emit(event, env.stderr),
+            max_steps=args.max_steps, max_seconds=args.max_seconds,
+        )
+    except (recipes.RecipeError, RecipeYamlError) as exc:
+        if args.json:
+            error = {"ok": False, "error": exc.code}
+            if isinstance(exc, RecipeYamlError):
+                error["line"] = exc.line
+            _emit(error, env.stdout)
+        else:
+            env.err(f"Ошибка рецепта: {exc}")
+        return EXIT_USAGE
 
 
 def _cmd_run(env: _Env) -> int:
@@ -2146,10 +2223,10 @@ def _cmd_doctor(env: _Env) -> int:
 
 def _resolve_cli_config(args: argparse.Namespace) -> Config:
     """Явный конфиг, выбранная/инициализированная папка или прежние defaults."""
-    if getattr(args, "cmd", None) == "init":
+    if getattr(args, "cmd", None) == "init" or (args.cmd == "recipe" and args.recipe_cmd != "run"):
         return Config()
     workdir = getattr(args, "workdir", None)
-    if (workdir is None and args.cmd in {"run", "status", "review", "cancel"}
+    if (workdir is None and args.cmd in {"run", "status", "review", "cancel", "recipe"}
             and args.config is None and (Path.cwd() / ".harness" / "project.json").is_file()):
         workdir = str(Path.cwd())
     if workdir is not None:
@@ -2845,6 +2922,7 @@ def main(
                 "handoff": _cmd_handoff, "config": _cmd_config,
                 "desktop-resources": _cmd_owner_settings, "execution-policy": _cmd_owner_settings}
     handlers["self-install"] = _cmd_self_install
+    handlers["recipe"] = _cmd_recipe
 
     def _cmd_sidecar(e: _Env) -> int:
         from .sidecar import SidecarServer

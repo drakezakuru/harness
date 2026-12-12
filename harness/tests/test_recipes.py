@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from dataclasses import replace
@@ -287,3 +288,84 @@ def test_bounded_argv_and_minimal_environment(local, monkeypatch):
     assert argv == ["/usr/bin/pytest", "-q"]
     assert kwargs["cwd"] == Path(local.workspace.root) and kwargs["timeout"] == 23
     assert set(kwargs["env"]) == {"PATH", "PYTHONSAFEPATH", "PYTHONNOUSERSITE", "PYTEST_DISABLE_PLUGIN_AUTOLOAD"}
+
+
+def cli_call(*args):
+    from sqwidix import cli
+
+    stdout, stderr = io.StringIO(), io.StringIO()
+    code = cli.main(["recipe", *args], stdin=io.StringIO(), stdout=stdout, stderr=stderr)
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def test_cli_data_commands_do_not_load_config_or_run(source, monkeypatch):
+    from sqwidix import cli
+
+    root, file = source
+    monkeypatch.setattr(cli, "resolve_config", lambda *_: pytest.fail("unexpected config"))
+    monkeypatch.setattr(cli, "_cmd_run", lambda *_: pytest.fail("unexpected runner"))
+    common = (file, "--workdir", str(root))
+    code, out, err = cli_call("validate", *common, "--json")
+    assert (code, err) == (0, "")
+    assert out == '{"ok":true,"version":1,"parameters":2,"extensions":0,"deeplink":true}\n'
+    assert cli_call("render", *common, "--param", "module=core") == (0, "Run core / \n", "")
+    code, url, err = cli_call("deeplink", *common, "--param", "module=core")
+    assert (code, err) == (0, "")
+    assert parse_deeplink(root, url.strip()) == (file, {"module": "core"})
+    (root / file).write_text("version: 1\nprompt: !invalid data\n")
+    code, out, err = cli_call("validate", *common, "--json")
+    assert code == 2 and err == ""
+    assert json.loads(out) == {"ok": False, "error": "recipe_yaml_unsupported", "line": 2}
+
+
+def test_cli_run_reuses_headless_without_injecting_flags(source, monkeypatch):
+    from sqwidix import cli
+
+    root, file = source
+    host = root.parent / "host.toml"
+    host.write_text('[workspace]\nroot = "."\n[verification.allowlist]\nunits = ["pytest", "-q"]\n')
+    (root / file).write_text(json.dumps(raw(prompt="{{module}}", extensions=["builtin.policy"],
+                                           settings={"max_steps": 20, "max_seconds": 600},
+                                           retry={"success_check": "shell:pytest -q", "on_failure": "retry",
+                                                  "max_retries": 1})))
+    calls = []
+    results = iter((1, 0))
+
+    def fake_headless(env):
+        assert env.args.cmd == "run" and env.args.offline and env.args.ephemeral
+        assert env.args.network == "denied" and env.args.mode == "careful" and not env.args.unsafe_auto
+        assert env.cfg.limits.steps == 5 and env.cfg.limits.seconds == 180
+        assert Path(env.cfg.workspace.root) == root
+        calls.append(env.args.prompt)
+        return 0
+
+    monkeypatch.setattr(cli, "_cmd_run", fake_headless)
+    monkeypatch.setattr(cli, "_default_deps", lambda *_a, **_k: pytest.fail("provider must not start"))
+    monkeypatch.setattr(recipes.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(recipes, "run_bounded", lambda argv, **kw: subprocess.CompletedProcess(argv, next(results)))
+    code, out, err = cli_call("run", file, "--workdir", str(root), "--config", str(host),
+                              "--param", "module=--unsafe-auto", "--max-steps", "5", "--max-seconds", "180")
+    assert code == 0 and out == "" and calls == ["--unsafe-auto", "--unsafe-auto"]
+    assert "--unsafe-auto" not in err
+    assert [json.loads(line)["type"] for line in err.splitlines()] == [
+        "recipe_started", "recipe_retry", "recipe_finished",
+    ]
+
+
+def test_cli_rejects_untrusted_missing_and_self_authorized_checks(source, monkeypatch):
+    from sqwidix import cli
+
+    root, file = source
+    monkeypatch.setattr(cli, "_cmd_run", lambda *_: pytest.fail("unexpected runner"))
+    args = ("run", file, "--workdir", str(root), "--param", "module=core")
+    (root / file).write_text(json.dumps(raw(extensions=["mcp:unknown"])))
+    code, out, err = cli_call(*args)
+    assert code == 2 and "recipe_extension_missing" in err
+    (root / file).write_text(json.dumps(raw(retry={"success_check": "shell:pytest -q"})))
+    (root / "harness.toml").write_text('[workspace]\nroot = "."\n[verification.allowlist]\nunit = ["pytest", "-q"]\n')
+    code, out, err = cli_call(*args)
+    assert code == 2 and "recipe_check_rejected" in err
+    (root / file).write_text(json.dumps(raw()))
+    TrustStore().untrust(root)
+    code, out, err = cli_call(*args)
+    assert code == 2 and "recipe_permission_required" in err

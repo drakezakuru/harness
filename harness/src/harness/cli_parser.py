@@ -104,6 +104,30 @@ def _add_compare_parser(sub) -> None:
                           help="Одна JSON-квитанция в stdout")
 
 
+def _add_recipe_parser(sub) -> None:
+    recipe = sub.add_parser("recipe", help="Локальные рецепты: проверка, подстановка, запуск и ссылка")
+    commands = recipe.add_subparsers(dest="recipe_cmd", required=True)
+    for name, help_text in (
+        ("validate", "Проверить YAML/JSON и схему без запуска"),
+        ("render", "Подставить параметры в текст задачи"),
+        ("run", "Выполнить в доверенной папке текущим локальным профилем"),
+        ("deeplink", "Выдать ссылку внутри рабочей папки, не выполняя рецепт"),
+    ):
+        command = commands.add_parser(name, help=help_text, allow_abbrev=False)
+        command.set_defaults(json=False)
+        command.add_argument("file", metavar="FILE")
+        command.add_argument("--workdir", metavar="DIR", help="Папка проекта с рецептом")
+        if name == "validate":
+            command.add_argument("--json", action="store_true", help="Выдать результат проверки в JSON")
+        else:
+            command.add_argument("--param", action="append", default=[], metavar="NAME=VALUE",
+                                 help="Один параметр рецепта; можно повторять")
+        if name == "run":
+            command.add_argument("--config", help="Конфиг хоста; для проверок требуется verification.allowlist")
+            command.add_argument("--max-steps", type=int, metavar="N", help="Предел шагов на попытку (1..500)")
+            command.add_argument("--max-seconds", type=int, metavar="N", help="Предел секунд на попытку (60..86400)")
+
+
 def _add_cycle_profile_option(parser: argparse.ArgumentParser) -> None:
     """S133-13: per-run override of `[cycle] profile`; the config stays the default."""
     parser.add_argument("--cycle-profile", choices=sorted(CYCLE_PROFILES), default=None,
@@ -130,6 +154,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     _add_review_parser(sub)
     _add_compare_parser(sub)
+    _add_recipe_parser(sub)
     _add_cycle_parsers(sub)
     sub.add_parser("desktop-workspace")
 
