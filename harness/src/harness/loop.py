@@ -11,13 +11,13 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from harness.actions import ACTIONS, BACKGROUND_ACTIONS, Action, ProtocolError, validate
+from harness.actions import ACTIONS, BACKGROUND_ACTIONS, Action, ActionSpec, ProtocolError, merged_catalog, validate
 from harness.approvals import ApprovalPolicy
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
@@ -70,6 +70,7 @@ from harness.jev import (
 from harness.limits import Budget, Limits, check, child_limits, decide, finite_limit, parse_physical_limits
 from harness.model import FallbackModel, Model, ModelDeadline, ModelError, ModelUnavailable, cost_usd
 from harness.notify import Notifier, NullNotifier, fatal_message
+from harness.plugins import PluginRegistry
 from harness.port import JournalingPort, ToolError, ToolPort, call
 from harness.progress_heartbeat import Heartbeat, ProgressHeartbeat
 from harness.atomic_write import atomic_write_bytes, atomic_write_text, safe_open_read_bytes
@@ -102,7 +103,7 @@ from harness.subagent_registry import (
     role_schema_text,
     validate_role_result,
 )
-from harness.tools import BrowserDriver, LocalPort, WebClient, truncation_of, untrusted
+from harness.tools import BrowserDriver, LocalPort, PluginToolPort, WebClient, truncation_of, untrusted
 from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
@@ -245,7 +246,7 @@ def normalize_visible(text: str) -> str:
     return _THINK_PREFIX.sub("", without_zero, count=1).strip()
 
 
-def parse_action(text: str) -> Action:
+def parse_action(text: str, *, catalog: Mapping[str, ActionSpec] | None = None) -> Action:
     """Ответ модели — ровно один JSON-объект `{"action": ..., "params": {...}}`; всё остальное — ошибка протокола."""
     cleaned = normalize_visible(text)
     if not cleaned:
@@ -283,7 +284,7 @@ def parse_action(text: str) -> Action:
         raise ProtocolError(f"лишние поля: {', '.join(sorted(extra))}")
     if "params" not in data and not params:
         raise ProtocolError(f"{data['action']}: отсутствует поле params")
-    return validate(data["action"], params)
+    return validate(data["action"], params, catalog=catalog)
 
 
 ACTION_RESPONSE_FORMAT = (
@@ -410,7 +411,8 @@ def protocol_correction(code: str, error: str, finish_reason: str | None, reply_
 def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *,
                   role_spec: RoleSpec | None = None, phase: str = PHASE_BUILD,
                   goal: GoalSpec | None = None,
-                  advertised: frozenset[str] | None = None) -> str:
+                  advertised: frozenset[str] | None = None,
+                  extra_actions: tuple[ActionSpec, ...] = ()) -> str:
     """Базовый промпт уровня харнесса: action-first (стиль Codex/Claude Code), без лишних отказов и переспросов.
 
     Режим задаёт только политику подтверждений; жёсткие границы (секреты/разрушительные действия,
@@ -434,6 +436,10 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *,
                              "[multiple], [custom], [background], [notes], [stage_id], [branch]")
             else:
                 lines.append(f"- {name}: " + ", ".join(spec.required + tuple(f"[{o}]" for o in spec.optional)))
+    # S133-06: действия, зарегистрированные плагинами, рекламируются только при праве роли.
+    for spec in extra_actions:
+        if spec.name in visible:
+            lines.append(f"- {spec.name}: " + ", ".join(spec.required + tuple(f"[{o}]" for o in spec.optional)))
     if "grep" in visible or "search_text" in visible:
         lines.append("grep/search_text: поиск буквальной подстроки по содержимому, вывод путь:строка:текст.")
     if phase == PHASE_PLAN:
@@ -616,7 +622,9 @@ class Shared:
                  autonomous: bool = False, workspace_trusted: bool | None = None,
                  # F-01 4.3.7: explicit one-run opt-in for plan_split/plan_run when
                  # [plan_split].enabled=false (CLI `plan run`). None -> config value.
-                 plan_split_enabled: bool | None = None) -> None:
+                 plan_split_enabled: bool | None = None,
+                 # S133-06: программный реестр плагинов; None -> builtin (пустые хуки).
+                 plugins: PluginRegistry | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
@@ -680,6 +688,10 @@ class Shared:
         self.workspace_trusted = workspace_trusted
         configured = bool(getattr(getattr(cfg, "plan_split", None), "enabled", False))
         self.plan_split_enabled = configured if plan_split_enabled is None else bool(plan_split_enabled)
+        # S133-06: реестр обязателен по типу, но пустой builtin — допустимое значение;
+        # каталог действий собирается один раз и делится с детьми.
+        self.plugins = plugins or PluginRegistry.builtin()
+        self.action_catalog = merged_catalog(self.plugins)
 
     def _record_permission_event(self, event: dict[str, Any]) -> None:
         """A1-Z2: событие политики прав/сохранённых решений — строка session.jsonl.
@@ -708,6 +720,12 @@ class AgentLoop:
                  instruction_prefix: str = "") -> None:
         self.s, self.agent_id, self.role, self.goal, self.depth = shared, agent_id, role, goal, depth
         self.role_spec: RoleSpec = shared.registry.get(role)
+        # S133-06: общий реестр и каталог действий (встроенные + зарегистрированные плагинами).
+        self.plugins = shared.plugins
+        self.action_catalog = shared.action_catalog
+        self._plugin_actions = tuple(
+            spec for name, spec in self.action_catalog.items() if name not in ACTIONS
+        )
         self._instruction_prefix = instruction_prefix
         # S133-01/S135-06: the phase is enforced at the action table, not in the prompt.
         self.phase = shared.phase if shared.phase in (PHASE_PLAN, PHASE_BUILD) else PHASE_BUILD
@@ -787,7 +805,8 @@ class AgentLoop:
                             enabled=getattr(shared.cfg.jev, "mode", "off") != "off")
         prompt = system_prompt(role, self.allowed, shared.approval_mode, role_spec=self.role_spec,
                                phase=self.phase, goal=shared.goal_spec if depth == 0 else None,
-                               advertised=shared.approval_policy.advertised_actions(self.allowed))
+                               advertised=shared.approval_policy.advertised_actions(self.allowed),
+                               extra_actions=self._plugin_actions)
         if shared.non_interactive:
             prompt += (
                 "\nЗапуск без оператора. Для обратимых решений выбери разумные значения в рамках задачи, "
@@ -802,6 +821,11 @@ class AgentLoop:
                 prompt += "\n" + schema_hint
         if depth == 0 and "spawn" in self.allowed and shared.mini_route is not None:
             prompt += "\nДля короткого поиска по файлам делегируй роли researcher. Она использует отдельную модель и только читает проект."
+        # S133-06: трансформации промпта — детерминированная цепочка плагинов до запроса модели.
+        prompt = shared.plugins.transform_prompt(
+            prompt,
+            {"role": role, "mode": shared.approval_mode, "phase": self.phase, "agent_id": agent_id},
+        )
 
         # 3-layer prompt cache: messages[0] stays byte-identical (stable); dynamic context/memory/skills go into context user message.
         context_blocks: list[str] = []
@@ -1001,7 +1025,10 @@ class AgentLoop:
                 event = {**event, "step": late.get("step", self.step), "late": True}
             s.session.append_step({"agent": self.agent_id, "step": self.step, **event})
 
-        return JournalingPort(inner, sink)
+        journaled = JournalingPort(inner, sink)
+        # S133-06: внешний слой middleware только при активных плагинах — форма
+        # стандартного порта (JournalingPort(LocalPort)) для остальных не меняется.
+        return PluginToolPort(journaled, plugins=s.plugins) if s.plugins.has_tool_middleware else journaled
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
                    *, limits: Limits | None = None, per_invocation_model: str | None = None,
@@ -1960,7 +1987,7 @@ class AgentLoop:
         if self.s.stop_after_model and self._stop_requested():
             return self._stopped()
         try:
-            action = parse_action(reply.text)
+            action = parse_action(reply.text, catalog=self.action_catalog)
         except ProtocolError as exc:
             self.protocol_errors += 1
             self.step += 1
@@ -2498,7 +2525,7 @@ class AgentLoop:
                 return self._done_step(action, label, f"hook block ({pre_res.decision})", pre_res.reason or "Заблокировано PreToolUse-хуком.")
             if pre_res.updated_input is not None:
                 try:
-                    action = validate(action.type, pre_res.updated_input)
+                    action = validate(action.type, pre_res.updated_input, catalog=self.action_catalog)
                 except ProtocolError as exc:
                     return self._done_step(action, label, "hook invalid updated_input", f"PreToolUse подменил параметры: {exc}")
                 label = f"{action.type} {self._brief(action)}"
@@ -2767,7 +2794,7 @@ class AgentLoop:
             raise ToolError("run_background: внутреннее действие должно быть read-only")
         if inner_name not in self.allowed:
             raise ToolError(f"run_background: действие {inner_name} не разрешено роли")
-        inner = validate(inner_name, dict(action.params.get("params") or {}))
+        inner = validate(inner_name, dict(action.params.get("params") or {}), catalog=self.action_catalog)
         invoke = lambda: call(self.port, inner)  # noqa: E731 — one closed-over call
         task_id = self._bg.start(inner_name, inner.params, invoke)
         self.s.session.append_step({
@@ -3382,6 +3409,8 @@ class Deps:
     permission_mode: str | None = None
     cancel: CancelToken | None = None
     registry: SubagentRegistry | None = None
+    # S133-06: программные точки расширения; None -> PluginRegistry.builtin().
+    plugins: PluginRegistry | None = None
     project_memory: Any = None
     skills_index: Any = None
     role_model_factory: Callable[[str], tuple[Model, ModelConfig]] | None = None
@@ -3473,7 +3502,7 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     llm_switch=deps.llm_switch, action_observer=deps.action_observer,
                     children_factory=deps.children_factory,
                     autonomous=deps.autonomous, workspace_trusted=deps.workspace_trusted,
-                    plan_split_enabled=deps.plan_split_enabled)
+                    plan_split_enabled=deps.plan_split_enabled, plugins=deps.plugins)
     allowed = registry.allowed_tools(role, is_root=True) | PLAN_STATE_TOOLS
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}

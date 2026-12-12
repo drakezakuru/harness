@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -85,6 +86,14 @@ ACTIONS: dict[str, ActionSpec] = {
 PORT_ACTIONS: tuple[str, ...] = tuple(n for n, s in ACTIONS.items() if s.handler == "port")
 LOOP_ACTIONS: tuple[str, ...] = tuple(n for n, s in ACTIONS.items() if s.handler == "loop")
 
+
+def merged_catalog(registry: Any | None = None) -> dict[str, ActionSpec]:
+    """S133-06: таблица действий плюс спеки плагинов; перекрытие встроенного имени — ошибка."""
+    catalog = dict(ACTIONS)
+    if registry is not None:
+        registry.register_actions(catalog)
+    return catalog
+
 # S139-06: a todo list is cycle state, not a file/network tool: priorities and a
 # status make a stale list visible to the soft reminder channel.
 TODO_STATUSES = ("pending", "in_progress", "completed")
@@ -120,8 +129,9 @@ class Action:
         return self.type + ":" + json.dumps(self.params, sort_keys=True, ensure_ascii=False, default=str)
 
 
-def validate(action_type: str, params: dict[str, Any]) -> Action:
-    spec = ACTIONS.get(action_type)
+def validate(action_type: str, params: dict[str, Any], *,
+             catalog: Mapping[str, ActionSpec] | None = None) -> Action:
+    spec = (ACTIONS if catalog is None else catalog).get(action_type)
     if spec is None:
         raise ProtocolError(f"неизвестное действие: {action_type!r}", code="unknown_action")
     missing = [p for p in spec.required if p not in params]
