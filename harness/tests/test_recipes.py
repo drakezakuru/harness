@@ -11,16 +11,16 @@ from urllib.parse import quote
 
 import pytest
 
-from harness import recipes
-from harness.config import Config, ModelConfig, PermissionsConfig, VerificationConfig, WorkspaceConfig
-from harness.limits import Limits
-from harness.plugins import PluginManifest, PluginRegistry
-from harness.recipe_yaml import MAX_BYTES, RecipeYamlError
-from harness.recipes import (
+from sqwidix import recipes
+from sqwidix.config import Config, ModelConfig, PermissionsConfig, VerificationConfig, WorkspaceConfig
+from sqwidix.limits import Limits
+from sqwidix.plugins import PluginManifest, PluginRegistry
+from sqwidix.recipe_yaml import MAX_BYTES, RecipeYamlError
+from sqwidix.recipes import (
     RecipeError, check_argv, load_recipe, make_deeplink, parse_deeplink, parse_params,
     parse_recipe, render, run_config, run_recipe, validate_extensions,
 )
-from harness.trust import TRUST_STORE_ENV, TrustStore
+from sqwidix.trust import TRUST_STORE_ENV, TrustStore
 
 
 def raw(**overrides):

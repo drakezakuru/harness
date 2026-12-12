@@ -5,7 +5,7 @@ import random
 
 import pytest
 
-from harness.recipe_yaml import MAX_BYTES, MAX_DEPTH, MAX_KEY, RecipeYamlError, loads
+from sqwidix.recipe_yaml import MAX_BYTES, MAX_DEPTH, MAX_KEY, RecipeYamlError, loads
 
 
 def test_mapping_comments_quotes_list_and_literal():
