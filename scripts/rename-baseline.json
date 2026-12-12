@@ -1229,7 +1229,7 @@
       "import:from harness": 2
     },
     "harness/src/harness/approvals.py": {
-      "import:from harness": 2
+      "import:from harness": 3
     },
     "harness/src/harness/arbiter.py": {
       "import:from harness": 2
@@ -1259,7 +1259,7 @@
     "harness/src/harness/config.py": {
       "env:HARNESS_API_KEY": 1,
       "env:HARNESS_OWNER_PASSWORD": 1,
-      "import:from harness": 4
+      "import:from harness": 5
     },
     "harness/src/harness/config_dump.py": {
       "import:from harness": 2
@@ -1404,6 +1404,9 @@
       "import:from harness": 1
     },
     "harness/src/harness/patch.py": {
+      "import:from harness": 3
+    },
+    "harness/src/harness/permissions.py": {
       "import:from harness": 3
     },
     "harness/src/harness/persistent_worker.py": {
