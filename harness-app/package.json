@@ -1,7 +1,7 @@
 {
   "name": "sqwidix-desktop",
   "productName": "Sqwidix",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Sqwidix desktop workspace for local projects and agent cycles",
   "license": "AGPL-3.0-or-later",

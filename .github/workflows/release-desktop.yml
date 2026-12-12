@@ -63,7 +63,7 @@ jobs:
           SQWIDIX_ARCH: ${{ matrix.arch }}
         run: |
           version=$(node -p 'require("./harness-app/package.json").version')
-          if [[ "$GITHUB_REF_TYPE" = tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          if [[ "$GITHUB_REF_TYPE" = tag ]]; then test "$GITHUB_REF_NAME" = "v$version" || test "$GITHUB_REF_NAME" = "v$version.0"; fi
           bundle="harness-app/src-tauri/target/$RUST_TARGET/release/bundle"
           mkdir dist-release
           shopt -s nullglob
