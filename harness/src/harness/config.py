@@ -222,7 +222,7 @@ class CycleConfig:
     profile: str = "simple"
 
     def __post_init__(self) -> None:
-        if self.profile not in CYCLE_PROFILES:
+        if not isinstance(self.profile, str) or self.profile not in CYCLE_PROFILES:
             raise ValueError(f"unknown cycle profile: {self.profile!r}")
 
 
@@ -526,7 +526,7 @@ def _cycle_section(data: dict[str, Any]) -> CycleConfig:
     """S133-13: strict `[cycle]`; unknown keys and unknown profile values are startup errors."""
     section = _section(data, "cycle", {"profile"})
     profile = section.get("profile", CycleConfig.profile)
-    if profile not in CYCLE_PROFILES:
+    if not isinstance(profile, str) or profile not in CYCLE_PROFILES:
         raise ConfigError(
             f"[cycle].profile: нужно 'simple' или 'advanced', получено {profile!r}"
         )

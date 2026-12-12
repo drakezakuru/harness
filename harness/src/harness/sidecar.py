@@ -30,8 +30,9 @@ from harness.config import Config, ModelConfig, load as load_config
 from harness.atomic_write import atomic_write_text, safe_open_read_bytes
 from harness.cycle import (
     CycleBusy, CycleProtocolError, CycleRegistry, EventLedger, GlobalCycleRegistry,
-    SimpleCycleHistory, SimpleWorkspaceLock, SimpleWriteJournal, folder_token_for, utc_now_iso,
+    folder_token_for, utc_now_iso,
 )
+from .simple_cycle import SimpleCycleHistory, SimpleWorkspaceLock, SimpleWriteJournal
 from harness.cycle_protocol import (
     DEFAULT_UNTIL_STOP_MINUTES,
     DEFAULT_UNTIL_STOP_STEPS,

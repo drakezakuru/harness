@@ -15,7 +15,7 @@ from ..client_session import (
     QUIET, TERMINAL, FollowResult, StateStore, describe, fetch_run_outputs, follow, human_line,
 )
 from ..config import Config
-from ..cycle import (
+from ..simple_cycle import (
     RedoConflict, RedoUnavailable, SimpleCycleHistory, SimpleWriteJournal, UndoConflict, UndoUnavailable,
 )
 from ..goal import GoalError, GoalSpec, parse_checks
@@ -29,7 +29,7 @@ from ..observability import ProgressPhase, render_progress_line
 from ..project_intake import ProjectIntake
 from ..safety import redact
 from ..saved_approvals import CONFIRM_PROMPT, owner_answer
-from ..session import SessionError, new_session_id
+from ..session import SESSION_ID, SessionError, new_session_id
 from ..sync_preview import offline_upload_preview
 from . import (
     ALLOWED_PRESETS,
@@ -282,13 +282,13 @@ def _simple_history_for(state: ChatReplState) -> SimpleCycleHistory | None:
     """Load the current turn's simple history (also after a REPL restart with --session)."""
     if state.cycle_history is not None:
         return state.cycle_history
-    if not state.active_session_id:
+    if not state.active_session_id or not SESSION_ID.fullmatch(state.active_session_id):
+        return None
+    root = Path(state.cfg.session.dir) / state.active_session_id / "snapshots"
+    if not (root / "index.json").is_file():
         return None
     try:
-        state.cycle_history = SimpleCycleHistory(
-            Path(state.cfg.session.dir) / state.active_session_id / "snapshots",
-            Path(state.cfg.workspace.root),
-        )
+        state.cycle_history = SimpleCycleHistory(root, Path(state.cfg.workspace.root))
     except Exception:  # noqa: BLE001 — an unavailable history is reported by the command
         return None
     return state.cycle_history
@@ -893,21 +893,22 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             out_fn("использование: /resume <session_id>")
             return False, 0
         sid = args[0]
-        if state.cfg.cycle.profile == "simple":
-            # The resumed session owns its snapshot history; a previous turn's history must not leak in.
-            state.cycle_history = None
-            try:
-                history = SimpleCycleHistory(
-                    Path(state.cfg.session.dir) / sid / "snapshots", Path(state.cfg.workspace.root),
-                )
-                if not history.entries:
-                    history.capture(0)
-                state.cycle_history = history
-            except Exception as exc:  # noqa: BLE001 — resume itself must still run
-                out_fn(f"snapshot_failed на шаге 0: {type(exc).__name__}")
+        history = None
+        if state.cfg.cycle.profile == "simple" and SESSION_ID.fullmatch(sid):
+            session_dir = Path(state.cfg.session.dir) / sid
+            if (session_dir / "checkpoint.json").is_file():
+                try:
+                    history = SimpleCycleHistory(session_dir / "snapshots", Path(state.cfg.workspace.root))
+                    if not history.entries:
+                        history.capture(0)
+                except Exception as exc:  # noqa: BLE001 — resume itself must still run
+                    history = None
+                    out_fn(f"snapshot_failed на шаге 0: {type(exc).__name__}")
         try:
-            report = resume_task(state.effective_cfg(), state.turn_deps(), sid)
-            state.active_session_id = sid
+            # Keep the current session and its undo stack together until resume succeeds.
+            deps = replace(state, cycle_history=history).turn_deps()
+            report = resume_task(state.effective_cfg(), deps, sid)
+            state.active_session_id, state.cycle_history = sid, history
             state.account_report(report)
             state.last_report = report
             out_fn(

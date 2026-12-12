@@ -14,7 +14,8 @@ import pytest
 
 from sqwidix import cli
 from sqwidix.config import Config, ConfigError, CycleConfig, ModelConfig, SessionConfig, WorkspaceConfig, parse
-from sqwidix.cycle import CycleBusy, CycleRegistry, SimpleWorkspaceLock
+from sqwidix.cycle import CycleBusy, CycleRegistry
+from sqwidix.simple_cycle import SimpleWorkspaceLock
 from sqwidix.cycle_protocol import validate_event
 from sqwidix.limits import Limits
 from sqwidix.loop import Deps
@@ -277,7 +278,7 @@ def test_simple_lock_is_released_after_stop(tmp_path: Path) -> None:
 
 
 def test_simple_snapshot_failure_does_not_fail_the_step(tmp_path: Path, monkeypatch) -> None:
-    import harness.snapshot as snapshot_module
+    from sqwidix import snapshot as snapshot_module
 
     def fail(*_args, **_kwargs):
         raise OSError("snapshot boom")

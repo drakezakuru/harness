@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from sqwidix.config import Config, ModelConfig, SessionConfig, WorkspaceConfig
-from sqwidix.cycle import (
+from sqwidix.simple_cycle import (
     RedoConflict,
     RedoUnavailable,
     SimpleCycleHistory,
@@ -154,7 +154,7 @@ def test_state_is_atomic_and_a_new_instance_sees_the_same_cursor(tmp_path: Path)
 
 
 def test_turn_without_undoable_step_reports_unavailable(tmp_path: Path, monkeypatch) -> None:
-    import harness.snapshot as snapshot_module
+    from sqwidix import snapshot as snapshot_module
 
     ws = _workspace(tmp_path)
     (ws / "a.txt").write_text("x\n", encoding="utf-8")
