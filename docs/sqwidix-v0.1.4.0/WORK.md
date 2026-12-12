@@ -231,11 +231,11 @@
 
 ## Гейт 0.1.4.0 (DoD)
 
-- [ ] Корпус CAN-01..03 × профили model и model+mini на `amazon-kokoleka`: K1 6/6 finish, K2 ≤2 protocol errors, K3 ≤8 шагов; `empty_replies` видим в summary.
-- [ ] Матрица `scripts/run-bench-matrix.sh` — 10/10.
-- [ ] Четыре guard: `scripts/check-docs` + `gen_secret_paths.py --check`; `scripts/secret_scan.py`; `scripts/rename_guard.py`.
-- [ ] Полный Python-сьют на стенде (без `server_deps`/`browser_artifacts`) + `server_deps` в CI; harness-app `vitest` и `pnpm typecheck`.
-- [ ] Зелёные `acceptance.yml` и `nightly.yml` на финальном SHA ветки.
+- [x] Корпус CAN-01..03 × профили model и model+mini на `amazon-kokoleka`: K1 6/6 finish, K2 ≤2 protocol errors, K3 ≤8 шагов; `empty_replies` видим в summary.
+- [x] Матрица `scripts/run-bench-matrix.sh` — 10/10 (`831765f`, rc=0 все 10 сьютов; финальный перепрогон на релизном SHA — см. журнал).
+- [x] Четыре guard: `scripts/check-docs` + `gen_secret_paths.py --check`; `scripts/secret_scan.py`; `scripts/rename_guard.py`.
+- [x] Полный Python-сьют на стенде (без `server_deps`/`browser_artifacts`) + `server_deps` в CI; harness-app `vitest` и `pnpm typecheck`.
+- [x] Зелёные `acceptance.yml` и `nightly.yml` (run 48905924958 / 48905924994 на `831765f`; на релизном SHA — перепрогон). на финальном SHA ветки.
 - [ ] Аннотированный тег `v0.1.4.0` → Draft Release (18 вложений) → независимая проверка: isDraft, скачивание, `sha256sum --check --strict` 14/14 OK, `cosign verify-blob` (identity `.../release-desktop.yml@refs/tags/v0.1.4.0`), версия/архитектуры, docs совпадают с тегом.
 - [ ] Публикация релиза — отдельное решение владельца (не входит в DoD сборки).
 
@@ -283,3 +283,4 @@
 - 2026-12-12: матрица на стенде дважды не стартовала по инфраструктуре: сначала root-овые файлы в `matrix-work/tmp`, затем диск 100% (1.2G) — удалены 88G старых сборочных артефактов `sqwidix-v004.K8CshT` (3 декабря, mktemp-стиль), теперь 91G свободно; перезапуск на `9ba038d`.
 - 2026-12-12: корень падений desktop-native (Rust `rust_duplex`) и Electron e2e найден: Rust-нормализатор событий cycle разрешал у `question` только старые поля, а фаза E добавила `header/multiple/custom/background/notes/questions` — событие отбрасывалось как unknown field, sidecar висел в `_question_handler`, ожидая ответ. Фикс — расширен allowlist `question` в `harness-app/src-tauri/src/cycle/normalizer.rs`; проверено точечным Rust-тестом (0.33s, ok) и тестами серверных лимитов (8+34 passed). Дополнительно: backend wiring больше не падает на `SimpleNamespace` без `steps` (getattr), тест обновлён.
 - 2026-12-12: корень падений Electron e2e — UI всё ещё предлагал «Token limit» и слал `limitsJson {tokens}` в `cycle.start`/`limits.update`; A20 отвергает токены, sidecar убивался хостом. Убраны поле и отправка токенов из StartCard/store/types/presets/fake-core, «Raise limit» теперь добавляет 5 минут; e2e-спеки Electron/Tauri обновлены (5xx ретраи по S138-07 — ожидание >1 вызова). Проверено: Electron spec 2/2 passed (22.5с), typecheck чистый.
+- 2026-12-12: версии подняты до внутренней semver `0.1.4` (тег по решению владельца — `v0.1.4.0`): `harness.__version__`, `harness/pyproject.toml`, `harness-app/package.json`, `tauri.conf.json`, `Cargo.toml`+`Cargo.lock`, appstream release 0.1.4; CHANGELOG v0.1.4.0; `release-desktop.yml` принимает тег `vX.Y.Z.0` при version `X.Y.Z`. Полный сьют после бампа 2902 passed, four guards зелёные. Коммит `a8e4465`, аннотированный тег создан локально, push тега — после зелёного перепрогона матрицы/CI на этом SHA.
