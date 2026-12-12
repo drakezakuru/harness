@@ -18,7 +18,7 @@ from sqwidix.plugin_package import (
     install_plugin_package,
     parse_plugin_package,
 )
-from sqwidix.plugins import harness_version
+from sqwidix.plugins import PluginManifestError, harness_version
 
 DEFAULT_FILES: dict[str, bytes] = {
     "skills/demo/SKILL.md": b"---\nname: demo\ndescription: Demo skill\n---\n# Demo\n",
@@ -363,6 +363,16 @@ def test_managed_reinstall_replaces_directory(tmp_path: Path):
     assert records[0]["sha256"] == sha256(second_data)
 
 
+@pytest.mark.parametrize("archive", [tar_archive, zip_archive])
+@pytest.mark.parametrize("names", [("notes", "notes/day.md"), ("notes/day.md", "notes"), ("Notes", "notes/day.md")])
+def test_archive_file_cannot_also_be_a_parent(archive, names):
+    files = {**DEFAULT_FILES, **dict.fromkeys(names, b"Demo")}
+    data = archive(files=files)
+    with pytest.raises(PluginPackageError) as exc:
+        parse_plugin_package(data, expected_sha256=sha256(data))
+    assert exc.value.code == "plugin_duplicate_path"
+
+
 def test_duplicate_component_path_rejected(tmp_path: Path):
     manifest_obj = default_manifest(components={
         "skills": ["skills/demo/SKILL.md", "skills/demo/SKILL.md"],
@@ -486,6 +496,26 @@ def test_incompatible_engines_rejected(tmp_path: Path):
     assert_no_traces(tmp_path)
 
 
+def test_package_exact_engine_exemption_is_visible_and_preserved(tmp_path: Path):
+    version = harness_version()
+    data = tar_archive(default_manifest(engines={"sqwidix": ">=99.0.0"}, exempt=[version]))
+    events = []
+    result = install(data, tmp_path, emit=events.append)
+    assert [event["event"] for event in events] == ["plugin_engines_exempt"]
+    assert events[0]["current"] == version
+    assert result.to_dict()["engines_event"] == "plugin_engines_exempt"
+    assert json.loads((result.plugin_dir / "plugin.json").read_bytes())["exempt"] == [version]
+    with pytest.raises(PluginPackageError) as exc:
+        parse_plugin_package(data, expected_sha256=sha256(data), current_version="98.0.0")
+    assert exc.value.code == "plugin_engines_incompatible"
+
+
+def test_package_engine_exemption_requires_exact_version():
+    data = tar_archive(default_manifest(exempt=[">=1.0.0"]))
+    with pytest.raises(PluginManifestError):
+        parse_plugin_package(data, expected_sha256=sha256(data))
+
+
 def test_consent_missing_lists_all_capabilities(tmp_path: Path):
     manifest_obj = default_manifest(capabilities=["fs.write", "tools.override"])
     with pytest.raises(CapabilityError) as exc:
@@ -535,6 +565,87 @@ def test_new_sha_requires_new_consent(tmp_path: Path):
 
 
 # --- атомарность и секреты ---
+
+@pytest.mark.parametrize("restore_fails", [False, True])
+def test_managed_rollback_keeps_original_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restore_fails):
+    first = install(tar_archive(files={**DEFAULT_FILES, "original.txt": b"original"}), tmp_path)
+    root = first.plugin_dir.parent
+    store = plugin_package.consent_store_path(tmp_path)
+    before = first.index_file.read_bytes(), store.read_bytes()
+    rename = plugin_package.os.rename
+    write_index = plugin_package._write_index
+
+    def fail_after_index_write(*args, **kwargs):
+        write_index(*args, **kwargs)
+        raise PluginPackageError("plugin_index_invalid", "fixture diagnostic")
+
+    def rename_with_restore_check(src, dst, *args, **kwargs):
+        if restore_fails and Path(src).name.startswith(".demo.pack.old-"):
+            raise OSError("fixture diagnostic")
+        return rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(plugin_package, "_write_index", fail_after_index_write)
+    monkeypatch.setattr(plugin_package.os, "rename", rename_with_restore_check)
+    with pytest.raises(PluginPackageError) as exc:
+        install(tar_archive(default_manifest(version="2.0.0")), tmp_path)
+
+    assert (first.index_file.read_bytes(), store.read_bytes()) == before
+    assert not list(root.glob(".demo.pack.stage-*"))
+    backups = list(root.glob(".demo.pack.old-*"))
+    if restore_fails:
+        assert exc.value.code == "plugin_recovery_required"
+        assert not first.plugin_dir.exists()
+        assert len(backups) == 1
+        original = backups[0]
+        assert original.name in str(exc.value)
+        assert str(tmp_path) not in str(exc.value)
+        assert "fixture diagnostic" not in str(exc.value)
+    else:
+        assert exc.value.code == "plugin_index_invalid"
+        assert not backups
+        original = first.plugin_dir
+    assert (original / "original.txt").read_bytes() == b"original"
+
+
+def test_rollback_preserves_existing_empty_consent_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    store = plugin_package.consent_store_path(tmp_path)
+    store.parent.mkdir()
+    before = b'{"version": 1, "consents": []}'
+    store.write_bytes(before)
+
+    def fail_index(*args, **kwargs):
+        raise PluginPackageError("plugin_index_invalid")
+
+    monkeypatch.setattr(plugin_package, "_write_index", fail_index)
+    with pytest.raises(PluginPackageError) as exc:
+        install(tar_archive(), tmp_path)
+    assert exc.value.code == "plugin_index_invalid"
+    assert store.read_bytes() == before
+    assert not project_root(tmp_path).exists()
+
+
+def test_rollback_reports_metadata_restore_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    first = install(tar_archive(), tmp_path)
+    write_bytes = plugin_package.atomic_write_bytes
+
+    def fail_index(*args, **kwargs):
+        raise PluginPackageError("plugin_index_invalid")
+
+    def fail_index_restore(path, *args, **kwargs):
+        if path == first.index_file:
+            raise OSError("fixture diagnostic")
+        return write_bytes(path, *args, **kwargs)
+
+    monkeypatch.setattr(plugin_package, "_write_index", fail_index)
+    monkeypatch.setattr(plugin_package, "atomic_write_bytes", fail_index_restore)
+    with pytest.raises(PluginPackageError) as exc:
+        install(tar_archive(default_manifest(version="2.0.0")), tmp_path)
+    assert exc.value.code == "plugin_recovery_required"
+    assert "index" in exc.value.detail
+    assert "fixture diagnostic" not in str(exc.value)
+    assert str(tmp_path) not in str(exc.value)
+    assert json.loads((first.plugin_dir / "plugin.json").read_bytes())["version"] == "1.0.0"
+
 
 def test_rollback_leaves_no_partial_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def boom(*_args, **_kwargs):

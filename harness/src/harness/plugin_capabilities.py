@@ -23,9 +23,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import atomic_write_text
-from harness.plugins import PLUGIN_ID_RE, PluginError
-from harness.port import ToolError
+from .atomic_write import atomic_write_text
+from .plugins import PLUGIN_ID_RE, PluginError
+from .port import ToolError
 
 # Порядок — канонический: в таком виде capabilities пишутся в отчёт, store и
 # сообщение об отсутствующем согласии.

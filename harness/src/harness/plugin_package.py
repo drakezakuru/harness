@@ -32,25 +32,25 @@ import unicodedata
 import uuid
 import zipfile
 import zlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import atomic_write_bytes, atomic_write_text
-from harness.plugin_capabilities import (
+from .atomic_write import atomic_write_bytes, atomic_write_text
+from .plugin_capabilities import (
+    MAX_CONSENT_STORE_BYTES,
     ConsentRecord,
     consent_store_path,
     grant_consent,
     load_consents,
     require_consent,
-    save_consents,
     utc_now_iso,
     validate_capabilities,
 )
-from harness.plugins import PluginError, PluginManifest, check_engines
-from harness.port import ToolError
+from .plugins import PluginError, PluginManifest, check_engines
+from .port import ToolError
 
 PLUGIN_MANIFEST_NAME = "plugin.json"
 INDEX_NAME = "plugins-index.json"
@@ -66,7 +66,7 @@ MAX_PATH_CHARS = 1024
 MAX_COMPONENT_ITEMS = 256
 MAX_DESCRIPTION_CHARS = 4000
 
-MANIFEST_KEYS = frozenset({"name", "version", "description", "engines", "capabilities", "components"})
+MANIFEST_KEYS = frozenset({"name", "version", "description", "engines", "exempt", "capabilities", "components"})
 COMPONENT_KEYS = frozenset({"skills", "commands", "mcp", "hooks"})
 
 _GZIP_MAGIC = b"\x1f\x8b"
@@ -128,6 +128,8 @@ class PluginPackage:
     components: PackageComponents
     files: Mapping[str, bytes]
     sha256: str
+    exempt: tuple[str, ...] = ()
+    engines_event: str | None = None
 
     def file_names(self) -> tuple[str, ...]:
         return tuple(sorted(self.files))
@@ -139,6 +141,7 @@ class PluginPackage:
             "version": self.version,
             "description": self.description,
             "engines": {"sqwidix": self.engines},
+            **({"exempt": list(self.exempt)} if self.exempt else {}),
             "capabilities": list(self.capabilities),
             "components": self.components.to_dict(),
         }
@@ -149,6 +152,8 @@ class PluginPackage:
             "version": self.version,
             "description": self.description,
             "engines": self.engines,
+            **({"exempt": list(self.exempt)} if self.exempt else {}),
+            **({"engines_event": self.engines_event} if self.engines_event else {}),
             "capabilities": list(self.capabilities),
             "components": self.components.to_dict(),
             "files": list(self.file_names()),
@@ -170,6 +175,7 @@ class InstalledPlugin:
     components: PackageComponents
     files: tuple[str, ...]
     consent: ConsentRecord
+    engines_event: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -183,6 +189,7 @@ class InstalledPlugin:
             "components": self.components.to_dict(),
             "files": list(self.files),
             "consent": self.consent.to_dict(),
+            **({"engines_event": self.engines_event} if self.engines_event else {}),
         }
 
 
@@ -195,7 +202,7 @@ def _safe_path(raw: Any, *, code: str = "plugin_path_invalid") -> tuple[str, str
     guard продукта трактует префикс ``harness.skills*`` как плоскость skills, а
     ``skills_archive`` — чистый core-модуль на stdlib.
     """
-    from harness.skills_archive import SkillArchiveError, check_component
+    from .skills_archive import SkillArchiveError, check_component
 
     if not isinstance(raw, str) or not raw:
         raise PluginPackageError(code, "путь должен быть непустой строкой")
@@ -228,13 +235,19 @@ def _claim_path(
         raise PluginPackageError("plugin_duplicate_path", _clean(rel))
     if folded in keys and keys[folded] != rel:
         raise PluginPackageError("plugin_duplicate_path", f"коллизия имён: {_clean(rel)} и {_clean(keys[folded])}")
-    parts = rel.split("/")
-    for depth in range(2, len(parts)):
-        parent = "/".join(parts[:depth])
-        if parent in files:
-            raise PluginPackageError("plugin_duplicate_path", f"родитель {_clean(parent)} — файл")
     keys[folded] = rel
     return rel
+
+
+def _check_ancestors(files: Mapping[str, bytes], keys: Mapping[str, str]) -> None:
+    """Проверяем после чтения: файл и его потомок могут идти в любом порядке."""
+    for folded, rel in keys.items():
+        while "/" in folded:
+            folded = folded.rpartition("/")[0]
+            rel = rel.rpartition("/")[0]
+            parent = keys.get(folded)
+            if parent is not None and (parent in files or parent != rel):
+                raise PluginPackageError("plugin_duplicate_path", f"конфликт родителя: {_clean(rel)}")
 
 
 # --- чтение архива ---
@@ -285,6 +298,7 @@ def _read_tar(data: bytes) -> tuple[dict[str, bytes], set[str]]:
         raise
     except (tarfile.TarError, OSError, EOFError, ValueError, zlib.error) as exc:
         raise PluginPackageError("plugin_package_format", f"tar.gz не прочитался ({type(exc).__name__})") from exc
+    _check_ancestors(files, keys)
     return files, dirs
 
 
@@ -336,6 +350,7 @@ def _read_zip(data: bytes) -> tuple[dict[str, bytes], set[str]]:
         raise
     except (zipfile.BadZipFile, OSError, RuntimeError, zlib.error, ValueError) as exc:
         raise PluginPackageError("plugin_package_format", f"zip не прочитался ({type(exc).__name__})") from exc
+    _check_ancestors(files, keys)
     return files, dirs
 
 
@@ -427,7 +442,8 @@ def _parse_components(value: Any) -> PackageComponents:
 
 def _parse_manifest(
     payload: Mapping[str, Any], current_version: str | None,
-) -> tuple[str, str, str, str, tuple[str, ...], PackageComponents]:
+    emit: Callable[[dict[str, Any]], None] | None,
+) -> tuple[PluginManifest, str, PackageComponents, str | None]:
     unknown = sorted(set(payload) - MANIFEST_KEYS)
     if unknown:
         raise PluginPackageError("plugin_manifest_invalid", f"неизвестные ключи манифеста: {', '.join(unknown)}")
@@ -470,11 +486,12 @@ def _parse_manifest(
         kind="package",
         engines=engines,
         capabilities=capabilities,
+        exempt=payload.get("exempt", ()),
     )
-    check = check_engines(manifest, current=current_version)
+    check = check_engines(manifest, current=current_version, emit=emit)
     if not check.ok:
         raise PluginPackageError(check.event or "plugin_engines_invalid", check.detail)
-    return manifest.id, manifest.version, description, engines, capabilities, components
+    return manifest, description, components, check.event
 
 
 def _verify_sha256(data: bytes, expected: Any) -> str:
@@ -492,6 +509,7 @@ def parse_plugin_package(
     *,
     expected_sha256: str,
     current_version: str | None = None,
+    emit: Callable[[dict[str, Any]], None] | None = None,
 ) -> PluginPackage:
     """Проверить zip/tar.gz целиком в памяти. Никакой записи на диск не делает."""
     if not isinstance(data, (bytes, bytearray)):
@@ -507,17 +525,19 @@ def parse_plugin_package(
     if manifest_raw is None:
         raise PluginPackageError("plugin_manifest_missing", f"в корне архива нет {PLUGIN_MANIFEST_NAME}")
     parsed = _decode_manifest(manifest_raw)
-    plugin_id, version, description, engines, capabilities, components = _parse_manifest(parsed, current_version)
+    manifest, description, components, event = _parse_manifest(parsed, current_version, emit)
     for rel in components.paths():
         if rel in dirs or rel not in files:
             raise PluginPackageError("plugin_component_invalid", f"компонент {_clean(rel)} отсутствует в архиве")
     body = {rel: content for rel, content in files.items() if rel != PLUGIN_MANIFEST_NAME}
     return PluginPackage(
-        id=plugin_id,
-        version=version,
+        id=manifest.id,
+        version=manifest.version,
         description=description,
-        engines=engines,
-        capabilities=capabilities,
+        engines=manifest.engines,
+        exempt=manifest.exempt,
+        engines_event=event,
+        capabilities=manifest.capabilities,
         components=components,
         files=body,
         sha256=digest,
@@ -681,6 +701,7 @@ def install_plugin_package(
     consent: str | Iterable[str] = (),
     home: Path | None = None,
     now: datetime | None = None,
+    emit: Callable[[dict[str, Any]], None] | None = None,
 ) -> InstalledPlugin:
     """Установить пакет: staging → atomic rename, consent-гейт и откат при любой ошибке."""
     if scope not in SCOPES:
@@ -692,7 +713,7 @@ def install_plugin_package(
     if harness_dir.is_symlink():
         raise PluginPackageError("plugin_install_failed", ".harness — symlink; установка отменена")
 
-    package = parse_plugin_package(_read_source(source), expected_sha256=expected_sha256)
+    package = parse_plugin_package(_read_source(source), expected_sha256=expected_sha256, emit=emit)
     granted = require_consent(package.capabilities, consent, plugin_id=package.id)
 
     root = _plugin_root(workspace_path, scope, home)
@@ -705,24 +726,31 @@ def install_plugin_package(
     _validate_destination(root, target, records, package.id)
 
     store_path = consent_store_path(workspace_path)
-    prior_consents = load_consents(store_path)
+    load_consents(store_path)  # Проверка формата до изменения файлов пакета.
+    consent_preimage = _read_preimage(
+        store_path, max_bytes=MAX_CONSENT_STORE_BYTES, code="capability_store_invalid", what="store согласий",
+    )
 
     staging: Path | None = None
     retired: Path | None = None
     published = False
+    consent_touched = index_touched = False
     created_dirs: list[Path] = []
     try:
         created_dirs = _mkdir_chain(root)
-        staging = root / f".{package.id}.stage-{uuid.uuid4().hex[:8]}"
-        staging.mkdir()
+        candidate = root / f".{package.id}.stage-{uuid.uuid4().hex[:8]}"
+        candidate.mkdir()
+        staging = candidate
         _write_staging(staging, package)
         if target.exists():
-            retired = root / f".{package.id}.old-{uuid.uuid4().hex[:8]}"
-            os.rename(target, retired)
+            backup = root / f".{package.id}.old-{uuid.uuid4().hex[:8]}"
+            os.rename(target, backup)
+            retired = backup
         os.rename(staging, target)
         staging = None
         published = True
 
+        consent_touched = True
         consent_record = grant_consent(
             store_path, package.id, package.sha256, granted, now=now,
         )
@@ -738,40 +766,49 @@ def install_plugin_package(
         }
         updated = dict(records)
         updated[package.id] = record
+        index_touched = True
         _write_index(index_file, updated)
     except BaseException as exc:
-        if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
-        if published:
-            shutil.rmtree(target, ignore_errors=True)
-        if retired is not None and retired.exists():
+        failures: list[str] = []
+        for transient in (staging, target if published else None):
+            if transient is not None:
+                try:
+                    shutil.rmtree(transient)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    failures.append("cleanup")
+        if retired is not None:
             try:
                 os.rename(retired, target)
             except OSError:
-                shutil.rmtree(retired, ignore_errors=True)
-        try:
-            if index_preimage is None:
-                if index_file.exists() or index_file.is_symlink():
-                    os.unlink(index_file)
-            else:
-                atomic_write_bytes(index_file, index_preimage, mode=0o600)
-        except (OSError, ToolError):
-            pass
-        try:
-            if prior_consents:
-                save_consents(store_path, prior_consents)
-            elif store_path.exists() or store_path.is_symlink():
-                os.unlink(store_path)
-        except (OSError, PluginError):
-            pass
+                # Это единственная исходная копия. Не удалять её даже при двойном сбое.
+                failures.insert(0, f"исходный каталог: {retired.name}")
+        for touched, path, preimage, label in (
+            (index_touched, index_file, index_preimage, "index"),
+            (consent_touched, store_path, consent_preimage, "consent"),
+        ):
+            if not touched:
+                continue
+            try:
+                if preimage is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_write_bytes(path, preimage, mode=0o600)
+            except (OSError, ToolError):
+                failures.append(label)
         for directory in reversed(created_dirs):
             try:
                 directory.rmdir()
             except OSError:
                 pass
-        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
-            raise
-        if isinstance(exc, PluginError):
+        if failures:
+            error = PluginPackageError("plugin_recovery_required", "откат не завершён: " + ", ".join(failures))
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                exc.add_note(str(error))
+                raise
+            raise error from None
+        if isinstance(exc, (KeyboardInterrupt, SystemExit, PluginError)):
             raise
         raise PluginPackageError("plugin_install_failed", f"установка не удалась ({type(exc).__name__})") from exc
     if retired is not None:
@@ -789,6 +826,7 @@ def install_plugin_package(
         components=package.components,
         files=installed_files,
         consent=consent_record,
+        engines_event=package.engines_event,
     )
 
 
