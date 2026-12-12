@@ -1507,6 +1507,9 @@
     "harness/src/harness/skills_progressive.py": {
       "import:from harness": 4
     },
+    "harness/src/harness/skills_sources.py": {
+      "import:from harness": 3
+    },
     "harness/src/harness/snapshot.py": {
       "import:from harness": 3
     },
