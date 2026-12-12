@@ -15,3 +15,6 @@ src-tauri/gen/
 *.pem
 *.key
 uv.lock
+# A1-Z2: project-store сохранённых подтверждений — только локально, режим 0600.
+.harness/approvals.json
+.harness/approvals.json.*
