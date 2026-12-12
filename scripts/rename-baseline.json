@@ -1365,7 +1365,7 @@
       "import:from harness": 3
     },
     "harness/src/harness/loop.py": {
-      "import:from harness": 34
+      "import:from harness": 35
     },
     "harness/src/harness/mcp.py": {
       "import:from harness": 5
@@ -1457,6 +1457,9 @@
       "import:from harness": 1
     },
     "harness/src/harness/safety.py": {
+      "import:from harness": 2
+    },
+    "harness/src/harness/saved_approvals.py": {
       "import:from harness": 2
     },
     "harness/src/harness/secret_paths.py": {

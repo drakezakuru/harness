@@ -317,3 +317,22 @@ def test_reject_survives_a_checkpoint_and_resets_in_a_new_session(tmp_path: Path
     assert restored.rejected is True
     fresh = make_book(cfg)
     assert fresh.rejected is False
+
+
+def test_approvals_saved_and_store_config_keys(tmp_path: Path) -> None:
+    """PHASES 3.3.6: [approvals].saved/store объявлены и строго разбираются."""
+    from sqwidix.config import ConfigError, parse
+
+    base = {"workspace": {"root": str(tmp_path)}}
+    cfg = parse({**base, "approvals": {"saved": False, "store": ".harness/custom.json"}})
+    assert cfg.approvals.saved is False
+    assert cfg.approvals.store == ".harness/custom.json"
+    defaults = parse(base)
+    assert defaults.approvals.saved is True
+    assert defaults.approvals.store == str(STORE_RELATIVE_PATH)
+    with pytest.raises(ConfigError):
+        parse({**base, "approvals": {"saved": "yes"}})
+    with pytest.raises(ConfigError):
+        parse({**base, "approvals": {"store": "/etc/approvals.json"}})
+    with pytest.raises(ConfigError):
+        parse({**base, "approvals": {"store": "../approvals.json"}})

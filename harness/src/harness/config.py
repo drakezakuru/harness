@@ -235,6 +235,9 @@ class ApprovalConfig:
 
     human_only: tuple[str, ...] = ()
     auto_approve: tuple[str, ...] = ()
+    # S133-03/A1-Z2: сохранённые решения once/always/reject и project-store.
+    saved: bool = True
+    store: str = ".harness/approvals.json"
 
 
 @dataclass(frozen=True)
@@ -444,7 +447,7 @@ def _profiles_section(data: dict[str, Any]) -> dict[str, ModelConfig]:
 
 def _approvals_section(data: dict[str, Any]) -> ApprovalConfig:
     """S132-07/S135-12: human-only правила и auto-approve по классам; неизвестное — ошибка."""
-    section = _section(data, "approvals", {"human_only", "auto_approve"})
+    section = _section(data, "approvals", {"human_only", "auto_approve", "saved", "store"})
     def entries(key: str) -> tuple[str, ...]:
         value = section.get(key, [])
         if not isinstance(value, list) or len(value) > 64:
@@ -464,7 +467,16 @@ def _approvals_section(data: dict[str, Any]) -> ApprovalConfig:
             validate_auto_class(name)
         except ValueError as exc:
             raise ConfigError(f"[approvals].auto_approve: {exc}") from None
-    return ApprovalConfig(human_only=human, auto_approve=auto)
+    saved = section.get("saved", True)
+    if not isinstance(saved, bool):
+        raise ConfigError("[approvals].saved: нужен bool")
+    store = section.get("store", ".harness/approvals.json")
+    if not isinstance(store, str) or not store.strip() or len(store) > 256:
+        raise ConfigError("[approvals].store: нужен непустой относительный путь до 256 символов")
+    store_path = Path(store)
+    if store_path.is_absolute() or ".." in store_path.parts:
+        raise ConfigError("[approvals].store: путь должен быть относительным и внутри workspace")
+    return ApprovalConfig(human_only=human, auto_approve=auto, saved=saved, store=store)
 
 
 def _permissions_section(data: dict[str, Any]) -> PermissionsConfig:

@@ -672,7 +672,9 @@ class Shared:
             return
         record = dict(event)
         record.setdefault("kind", record.get("event") or "permission_event")
-        record.setdefault("agent", "permissions")
+        # A1-Z2 fix: не подставлять псевдо-агента. agent_summaries() считает
+        # каждый встреченный agent отдельным агентом, и "permissions" давал
+        # ложного третьего агента в sessions list. Атрибуция — по kind/step.
         try:
             session.append_step(record)
         except Exception:  # noqa: BLE001 — журнал не должен ронять исполнение
