@@ -45,6 +45,7 @@ from harness.handoff import (
     status_for_stop,
 )
 from harness.hooks import HookEngine
+from harness.saved_approvals import CHOICE_REJECT, SavedApprovals, normalize_choice
 from harness.stages import StageTracker
 from harness.questions import QuestionError, QuestionStore
 from harness.write_journal import WriteJournal
@@ -562,7 +563,7 @@ class Shared:
                  notifier: Notifier, out: Callable[[str], None],
                  should_stop: Callable[[], bool] | None = None, steer: SteerTransport | None = None,
                  port_factory: Callable[[ChildStrategy | None], ToolPort] | None = None,
-                 approval_mode: str | None = None, confirm: Callable[[str, str], bool] | None = None,
+                 approval_mode: str | None = None, confirm: Callable[[str, str], bool | str] | None = None,
                  stop_after_model: bool = False, heartbeat: ProgressHeartbeat | None = None,
                  breakage: BreakageReporter | None = None, *, unsafe_auto: bool = False,
                  permission_mode: str | None = None, cancel: CancelToken | None = None,
@@ -580,7 +581,7 @@ class Shared:
                  question_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
                  question_store: QuestionStore | None = None,
                  write_journal: WriteJournal | None = None,
-                 confirm_action: Callable[[Action, str, str], bool] | None = None,
+                 confirm_action: Callable[[Action, str, str], bool | str] | None = None,
                  repair_target: str | None = None,
                  repair_digest: str | None = None,
                  checkpoint_observer: Callable[[int, str], None] | None = None,
@@ -626,15 +627,20 @@ class Shared:
         self.steer = steer
         self.heartbeat = heartbeat
         self.cfg, self.model, self.bridge, self.session, self.budget = cfg, model, bridge, session, budget
+        self.workspace = Path(cfg.workspace.root)
         # S132-07/S135-12: policy is parsed once from the trusted host config.
-        self.approval_policy = ApprovalPolicy.from_config(cfg)
+        # A1-Z2: каждое решение политики (deny/ask/allow, загрузка правил) пишется
+        # в session.jsonl — без параметров действий и тел секретов.
+        self.approval_policy = ApprovalPolicy.from_config(cfg, event_sink=self._record_permission_event)
+        # S133-03/A1-Z2: once/always/reject с project-store и эпохой политики.
+        self.saved_approvals = SavedApprovals.for_config(
+            cfg, self.workspace, event_sink=self._record_permission_event)
         # S134-04: session model switch (CLI validates via backend before applying).
         self.llm_switch = llm_switch
         # S134-07: ACP tool_call/tool_call_update notifications (action start/finish).
         self.action_observer = action_observer
         self.log, self.metrics, self.browser, self.web, self.notifier, self.out = log, metrics, browser, web, notifier, out
         self.should_stop = should_stop
-        self.workspace = Path(cfg.workspace.root)
         self.lock = threading.Lock()
         self.read_tracker = ReadTracker()
         self.hooks = hooks if hooks is not None else HookEngine()
@@ -654,6 +660,23 @@ class Shared:
         # S137-31: автономный запуск без доверия не начинается (fail-closed).
         self.autonomous = bool(autonomous)
         self.workspace_trusted = workspace_trusted
+
+    def _record_permission_event(self, event: dict[str, Any]) -> None:
+        """A1-Z2: событие политики прав/сохранённых решений — строка session.jsonl.
+
+        Пишутся только поля события (эффект, источник, правило, эпоха), без
+        параметров действия и тел секретов. Сбой журнала не меняет решение.
+        """
+        session = getattr(self, "session", None)
+        if session is None:
+            return
+        record = dict(event)
+        record.setdefault("kind", record.get("event") or "permission_event")
+        record.setdefault("agent", "permissions")
+        try:
+            session.append_step(record)
+        except Exception:  # noqa: BLE001 — журнал не должен ронять исполнение
+            LOGGER.warning("Не удалось записать событие прав в журнал сессии")
 
 
 class AgentLoop:
@@ -1126,6 +1149,10 @@ class AgentLoop:
                 # S133-01/S135-06: the phase is session state, not global config.
                 "phase": self.phase,
                 "model_route": self.model_route,
+                # S133-03: reject сессии и allow_session переживают resume в той же эпохе.
+                # Это состояние сессии корня: ребёнок не перезаписывает его своим чекпоинтом.
+                **({"saved_approvals": self.s.saved_approvals.state()}
+                   if self.is_root and getattr(self.s, "saved_approvals", None) is not None else {}),
                 **({"goal_spec": self._goal.to_dict()} if self._goal is not None else {}),
                 **({"pending_plan": self._pending_plan.checkpoint_payload()} if self._pending_plan is not None else {}),
                 **({"children": self.children.state()} if self.children is not None else {})}
@@ -1181,6 +1208,10 @@ class AgentLoop:
             self.phase = str(saved_phase)
         self.allowed = (plan_allowed(self._build_allowed, root=self.is_root)
                         if self.phase == PHASE_PLAN else self._build_allowed)
+        # S133-03: reject и allow_session — свойства сессии; в новой эпохе они не действуют.
+        book = getattr(self.s, "saved_approvals", None)
+        if book is not None and self.is_root:
+            book.restore(cp.get("saved_approvals"))
         # S137-01: a goal survives resume unless the caller supplied a new one.
         if self._goal is None:
             self._goal = GoalSpec.from_dict(cp.get("goal_spec"))
@@ -2674,18 +2705,56 @@ class AgentLoop:
         return {"query": self._query_ref} if self._query_ref else {}
 
     def _confirm(self, action: Action, label: str, reason: str) -> bool:
+        """Спросить владельца с выбором once/always/reject (S133-03).
+
+        Сохранённое `always`/`allow_session` снимает **только режимный** вопрос:
+        `deny`, `human_only`, явный `ask` политики и жёсткий пол SAFETY до сюда
+        не доходят или не подавляются. Старый bool-confirm продолжает работать:
+        `True` = «один раз», `False` = отказ текущему действию (не всей сессии).
+        """
         if self.s.non_interactive:
             return False
+        book = getattr(self.s, "saved_approvals", None)
+        if book is not None and book.rejected:
+            # reject сессии: остальные ожидающие подтверждения отклоняются без вопроса.
+            return False
+        if (book is not None and getattr(reason, "effect", "ask") != "deny"
+                and getattr(reason, "source", "mode") == "mode"):
+            saved = book.match(action)
+            if saved is not None:
+                self.s.approval_policy.permissions.record_decision(
+                    action, effect="allow", source=saved,
+                    reason="сохранённое решение владельца (эпоха совпадает)" if saved == "always"
+                    else "разрешение на текущую сессию")
+                return True
         if self.s.confirm_action is not None:
-            return self.s.confirm_action(action, label, reason)
-        return self.s.confirm is not None and self.s.confirm(label, reason)
+            answer: object = self.s.confirm_action(action, label, reason)
+        elif self.s.confirm is not None:
+            answer = self.s.confirm(label, reason)
+        else:
+            answer = False
+        choice = normalize_choice(answer)
+        if choice is None:
+            return False
+        if book is None:
+            return True
+        effective = book.choose(choice, action, reason)
+        # always может быть отклонён (deny/human_only/пол/нет ресурса): действие
+        # всё равно разрешено один раз, сохранения нет — событие approval_save_refused.
+        return effective != CHOICE_REJECT
 
     def _approval_block(self, action: Action, label: str, ask: str, secret: str | None) -> Report | None:
+        book = getattr(self.s, "saved_approvals", None)
+        rejected = book is not None and book.rejected
         if self.s.non_interactive:
             reason = "secret_required" if secret else "permission_required"
             summary = redact(f"требуется участие владельца для {action.type}: {ask}")
             self._done_step(action, label, reason, f"{summary}. Действие не выполнено. При возобновлении запроси разрешение заново.")
             return self._finish(reason, summary, True)
+        if rejected:
+            return self._done_step(action, label, "отказ: сессия отклоняет подтверждения",
+                                   "Владелец выбрал reject: все подтверждения этой сессии отклоняются "
+                                   "до новой сессии или явного сброса. Выбери действие без подтверждения.")
         return self._done_step(action, label, f"отказ владельца ({ask})", "Владелец не разрешил это действие. Выбери другое.")
 
     def _brief(self, action: Action) -> str:
@@ -3006,7 +3075,7 @@ class Deps:
     should_stop: Callable[[], bool] | None = None  # опрашивается в начале каждого шага и перед каждым вызовом модели
     port_factory: Callable[[ChildStrategy | None], ToolPort] | None = None
     approval_mode: str | None = None  # ultra — рутину сам, жёсткий пол (destroy/секреты); careful — каждое изменение; None -> fail-closed
-    confirm: Callable[[str, str], bool] | None = None  # (действие, причина) -> разрешено; None при ask — отказ
+    confirm: Callable[[str, str], bool | str] | None = None  # bool (старые адаптеры) или once/always/reject; None при ask — отказ
     heartbeat_interval_s: float | None | Literal["config"] = "config"
     session_factory: Callable[[Path, str], Session] | None = None  # SQLite-сессия вместо файловой по умолчанию
     stop_after_model: bool = False  # локальный CLI не исполняет ответ после запроса отмены
@@ -3034,7 +3103,7 @@ class Deps:
     question_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     question_store: QuestionStore | None = None
     write_journal: WriteJournal | None = None
-    confirm_action: Callable[[Action, str, str], bool] | None = None
+    confirm_action: Callable[[Action, str, str], bool | str] | None = None
     repair_target: str | None = None
     repair_digest: str | None = None
     checkpoint_observer: Callable[[int, str], None] | None = None

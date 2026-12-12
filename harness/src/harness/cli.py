@@ -94,6 +94,7 @@ from .atomic_write import atomic_write_text
 from .profile import ProfileError
 from .project import cancel_session, init_project, read_cancel_marker, resolve_config, session_state, session_views
 from .safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
+from .saved_approvals import CONFIRM_PROMPT, owner_answer
 from .secret_paths import is_secret_path, is_vcs_or_config_path
 from .self_install import (
     MODE_SELF_INSTALL,
@@ -343,6 +344,25 @@ def _cli_intake(env: _Env, goal: str, mode: str, session_id: str) -> str:
                     store=Path(env.cfg.session.dir) / f"intake-{session_id}.json")
     env.err(f"spec одобрена (режим={skill.mode.value}, идей={len(skill.ideas)}); начинаю реализацию")
     return skill.handoff()
+
+
+def _confirm_callback(env: _Env) -> Callable[[str, str], bool | str]:
+    """S133-03/A1-Z2: `once`/`always`/`reject` для владельца.
+
+    `o`/`y` — один раз (прежний bool-confirm), `a` — сохранить always для
+    конкретного ресурса действия, `r` — отклонить все ожидающие подтверждения
+    сессии, `n`/пусто — отказ только текущему действию. Без TTY не спрашивает.
+    """
+    def confirm(action: str, reason: str) -> bool | str:
+        if not getattr(env.stdin, "isatty", lambda: False)():
+            return False
+        env.err(redact(f"Подтвердите действие: {action} ({reason})"))
+        try:
+            return owner_answer(env.input_fn(CONFIRM_PROMPT))
+        except (EOFError, OSError):
+            return False
+
+    return confirm
 
 
 def _cmd_run(env: _Env) -> int:
@@ -614,16 +634,7 @@ def _cmd_run_impl(env: _Env) -> int:
     if owns_model and wait_window_s > 0:
         deps = dataclasses.replace(deps, model=_local_model(cfg, wait_window_s=wait_window_s, on_wait=_on_model_wait))
     if deps.confirm is None and not unsafe_auto and not non_interactive:
-        def confirm(action: str, reason: str) -> bool:
-            if not getattr(env.stdin, "isatty", lambda: False)():
-                return False
-            env.err(redact(f"Подтвердите действие: {action} ({reason})"))
-            try:
-                return is_approve(env.input_fn("Разрешить один раз? [y/N] "))
-            except (EOFError, OSError):
-                return False
-
-        deps = dataclasses.replace(deps, confirm=confirm)
+        deps = dataclasses.replace(deps, confirm=_confirm_callback(env))
     if args.resume and not non_interactive and deps.resume_answer is None:
         def resume_answer(question: dict[str, Any]) -> str | None:
             if not getattr(env.stdin, "isatty", lambda: False)():

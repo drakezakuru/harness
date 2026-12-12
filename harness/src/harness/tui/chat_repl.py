@@ -25,6 +25,7 @@ from ..loop import Deps, Report, resume_task, run_task
 from ..observability import ProgressPhase, render_progress_line
 from ..project_intake import ProjectIntake
 from ..safety import redact
+from ..saved_approvals import CONFIRM_PROMPT, owner_answer
 from ..session import SessionError, new_session_id
 from ..sync_preview import offline_upload_preview
 from . import (
@@ -61,7 +62,7 @@ class ChatReplState:
     last_report: Report | None = None
     last_intake: IntakeSkill | None = None
     # One confirmation callback for the whole REPL: a resumed turn asks exactly like a new turn.
-    confirm: Callable[[str, str], bool] | None = None
+    confirm: Callable[[str, str], bool | str] | None = None
     model_override: str | None = None
     # S134-04: the applied LLM profile (its route already replaced cfg.model).
     model_profile: str | None = None
@@ -236,11 +237,13 @@ def run_chat_repl(
         )
 
 
-def _confirm_with(input_fn: Callable[[str], str], out_fn: Callable[[str], None]) -> Callable[[str, str], bool]:
-    def confirm(label: str, reason: str) -> bool:
+def _confirm_with(input_fn: Callable[[str], str], out_fn: Callable[[str], None]
+                  ) -> Callable[[str, str], bool | str]:
+    """S133-03/A1-Z2: меню once/always/reject; `y`/`n` старого вида продолжают работать."""
+    def confirm(label: str, reason: str) -> bool | str:
         out_fn(f"требуется подтверждение: {label} ({reason})")
         try:
-            return input_fn("разрешить? [y/N] ").strip().lower() in ("y", "yes", "д", "да")
+            return owner_answer(input_fn(CONFIRM_PROMPT))
         except EOFError:
             return False
 
