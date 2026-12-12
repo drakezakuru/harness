@@ -400,12 +400,15 @@ def protocol_correction(code: str, error: str, finish_reason: str | None, reply_
 
 def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *,
                   role_spec: RoleSpec | None = None, phase: str = PHASE_BUILD,
-                  goal: GoalSpec | None = None) -> str:
+                  goal: GoalSpec | None = None,
+                  advertised: frozenset[str] | None = None) -> str:
     """Базовый промпт уровня харнесса: action-first (стиль Codex/Claude Code), без лишних отказов и переспросов.
 
     Режим задаёт только политику подтверждений; жёсткие границы (секреты/разрушительные действия,
-    недоверенный контент) в промпте зафиксированы независимо от «циферблата».
+    недоверенный контент) в промпте зафиксированы независимо от «циферблата». `advertised` —
+    действия после вычета `deny` правил прав (S133-02); исполнение всё равно проверяет `deny`.
     """
+    visible = allowed if advertised is None else advertised
     lines = [
         f"Ты агент с ролью {role}. Работаешь action-first, в стиле Codex/Claude Code: сначала действуй инструментом и проверяй фактом, затем объясняй.",
         f"РОЛЬ ({role}): {role_spec.prompt}" if role_spec is not None and role_spec.prompt else f"РОЛЬ ({role})",
@@ -416,52 +419,52 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *,
         "Доступные действия:",
     ]
     for name, spec in ACTIONS.items():
-        if name in allowed:
+        if name in visible:
             if name == "ask_user":
                 lines.append("- ask_user: text (или questions[1..6]), [options], [default], [why], [header], "
                              "[multiple], [custom], [background], [notes], [stage_id], [branch]")
             else:
                 lines.append(f"- {name}: " + ", ".join(spec.required + tuple(f"[{o}]" for o in spec.optional)))
-    if "grep" in allowed or "search_text" in allowed:
+    if "grep" in visible or "search_text" in visible:
         lines.append("grep/search_text: поиск буквальной подстроки по содержимому, вывод путь:строка:текст.")
     if phase == PHASE_PLAN:
         lines.append(PLAN_MODE_PROMPT)
     if goal is not None and goal.checks:
         lines.append(GOAL_MODE_PROMPT)
         lines.append("Проверки цели: " + "; ".join(check.raw for check in goal.checks))
-    if "read" in allowed:
+    if "read" in visible:
         lines.append("read.start_line/read.end_line: номера строк с 1, обе границы включены; не совмещай с offset/limit.")
-    if "spawn" in allowed:
+    if "spawn" in visible:
         lines.append("spawn.limits (необязательно): объект с seconds и cycles; только для локальных детей.")
         lines.append(
             "spawn.background=true — вызов сразу возвращает child_id, родитель продолжает работу, "
             "а завершение придёт наблюдением <background-result>; wait_children по-прежнему ждёт всех. "
             "spawn.task_id — возобновить сохранённую субагент-сессию по task id."
         )
-    if "todo_write" in allowed:
+    if "todo_write" in visible:
         lines.append(
             "todo_write: план из пунктов {content, status pending|in_progress|completed, priority high|medium|low} "
             "(priority по умолчанию medium); todo_read — текущий список. Для многошаговой задачи веди список "
             "и обновляй статусы по ходу: устаревший список вернётся системным напоминанием."
         )
-    if PLAN_WRITE_ACTION in allowed:
+    if PLAN_WRITE_ACTION in visible:
         lines.append(
             "plan_write: plan (полный markdown-план, обязателен), [summary], [files_planned], [risks], [checks]. "
             "Это единственная запись в режиме plan; файл уходит владельцу на ревью и сессия встаёт на паузу."
         )
-    if "code_map" in allowed:
+    if "code_map" in visible:
         lines.append(
             "code_map: read-only карта проекта — символы файлов, граф ссылок и PageRank; query персонализирует "
             "ранжирование, path сужает каталог, top задаёт число файлов. Сигнатуры — в топ-N, тела не выводятся; "
             "большая карта выносится в артефакт, а не режется по токенам."
         )
-    if "edit" in allowed:
+    if "edit" in visible:
         lines.append(
             "edit: точная правка файла блоками SEARCH/REPLACE (или blocks=[{search, replace}]); SEARCH копируй "
             "из read без изменений — допускается только другой ведущий отступ. Неудача вернёт Did you mean; "
             "после 3 неудач подряд перепиши файл целиком через write."
         )
-    if "run_background" in allowed:
+    if "run_background" in visible:
         lines.append(
             "run_background: action + params для read/grep/search_text/search_files/web_search/web_fetch/code_map; "
             "шаг не блокируется, завершение придёт событием, остановка — stop_background task_id."
@@ -731,7 +734,8 @@ class AgentLoop:
                             agent=agent_id, on_failure=self._report_jev_failure,
                             enabled=getattr(shared.cfg.jev, "mode", "off") != "off")
         prompt = system_prompt(role, self.allowed, shared.approval_mode, role_spec=self.role_spec,
-                               phase=self.phase, goal=shared.goal_spec if depth == 0 else None)
+                               phase=self.phase, goal=shared.goal_spec if depth == 0 else None,
+                               advertised=shared.approval_policy.advertised_actions(self.allowed))
         if shared.non_interactive:
             prompt += (
                 "\nЗапуск без оператора. Для обратимых решений выбери разумные значения в рамках задачи, "
@@ -2361,6 +2365,9 @@ class AgentLoop:
         # may clear only a mode-driven question, never the floor or the human class.
         ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
         self._set_activity(f"проверяю разрешение: {self._progress_action(action)}")
+        if ask is not None and getattr(ask, "effect", None) == "deny":
+            return self._done_step(action, label, "запрещено политикой",
+                                   f"{redact(str(ask))}. Действие не выполнено: выбери другое.")
         if ask is not None and not self._confirm(action, label, ask):
             return self._approval_block(action, label, ask, secret)
         decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
@@ -2386,6 +2393,9 @@ class AgentLoop:
                 danger = danger_reason(action, s.workspace)
                 secret = secret_reason(action, s.workspace)
                 ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
+                if ask is not None and getattr(ask, "effect", None) == "deny":
+                    return self._done_step(action, label, "запрещено политикой",
+                                           f"{redact(str(ask))}. Действие не выполнено: выбери другое.")
                 if ask is not None and not self._confirm(action, label, ask):
                     return self._approval_block(action, label, ask, secret)
                 decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger)
