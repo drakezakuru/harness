@@ -246,18 +246,12 @@ def _resolve_archive_url(registry_url: str, entry: MarketplaceSkill) -> str:
     return _validate_url(f"{base}/{reference}")
 
 
-def fetch_marketplace_index(
-    registry_url: str | None = None,
-    *,
-    timeout: float = 10.0,
-) -> list[MarketplaceSkill]:
-    url = _validate_url(registry_url or default_registry_url())
-    raw = _fetch_bytes(url, max_bytes=MAX_INDEX_BYTES, timeout=timeout)
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise MarketplaceError(f"битый JSON индекса: {exc}") from exc
-    items = payload.get("skills") if isinstance(payload, dict) else None
+def parse_marketplace_index(payload: Mapping[str, Any]) -> list[MarketplaceSkill]:
+    """Разобрать уже декодированный sqwidix-индекс `{"skills": [...]}`.
+
+    S137-11: общий разбор для одиночного реестра и нескольких источников; формат один и тот же.
+    """
+    items = payload.get("skills") if isinstance(payload, Mapping) else None
     if not isinstance(items, list):
         raise MarketplaceError("в индексе отсутствует массив skills")
     out: list[MarketplaceSkill] = []
@@ -284,14 +278,13 @@ def fetch_marketplace_index(
     return out
 
 
-def search_marketplace(
+def rank_marketplace_skills(
     query: str,
+    entries: list[MarketplaceSkill],
     *,
-    registry_url: str | None = None,
     limit: int = 20,
-    timeout: float = 10.0,
 ) -> list[MarketplaceSkill]:
-    entries = fetch_marketplace_index(registry_url, timeout=timeout)
+    """S137-11: единое ранжирование запроса для одиночного реестра и поиска по источникам."""
     q_tokens = set(_TOKEN_RE.findall(query.lower()))
     if not q_tokens:
         return entries[:limit]
@@ -305,6 +298,33 @@ def search_marketplace(
             scored.append((score, entry))
     scored.sort(key=lambda pair: (-pair[0], pair[1].name))
     return [entry for _, entry in scored[:limit]]
+
+
+def fetch_marketplace_index(
+    registry_url: str | None = None,
+    *,
+    timeout: float = 10.0,
+) -> list[MarketplaceSkill]:
+    url = _validate_url(registry_url or default_registry_url())
+    raw = _fetch_bytes(url, max_bytes=MAX_INDEX_BYTES, timeout=timeout)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise MarketplaceError(f"битый JSON индекса: {exc}") from exc
+    if not isinstance(payload, Mapping):
+        raise MarketplaceError("в индексе отсутствует массив skills")
+    return parse_marketplace_index(payload)
+
+
+def search_marketplace(
+    query: str,
+    *,
+    registry_url: str | None = None,
+    limit: int = 20,
+    timeout: float = 10.0,
+) -> list[MarketplaceSkill]:
+    entries = fetch_marketplace_index(registry_url, timeout=timeout)
+    return rank_marketplace_skills(query, entries, limit=limit)
 
 
 def _load_index_entries(index_file: Path) -> list[dict[str, Any]]:

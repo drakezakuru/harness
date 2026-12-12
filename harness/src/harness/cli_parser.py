@@ -480,6 +480,25 @@ def _build_parser() -> argparse.ArgumentParser:
     sk_list.add_argument("--config", help="путь TOML-профиля (для --scope project)")
     sk_list.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
+    # S137-11: несколько источников реестра скиллов (sqwidix / claude).
+    sk_sources = skills_sub.add_parser("sources", help="Источники реестра скиллов: add/list/remove")
+    sk_sources_sub = sk_sources.add_subparsers(dest="sources_cmd", required=True)
+    sk_src_add = sk_sources_sub.add_parser("add", help="Добавить источник реестра (HTTPS)")
+    sk_src_add.add_argument("url", help="URL JSON-индекса источника")
+    sk_src_add.add_argument("--name", required=True, metavar="SLUG", help="Короткое имя источника")
+    sk_src_add.add_argument(
+        "--format",
+        choices=("sqwidix", "claude"),
+        default="sqwidix",
+        help="Формат индекса: sqwidix (по умолчанию) или claude",
+    )
+    sk_src_add.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
+    sk_src_list = sk_sources_sub.add_parser("list", help="Показать источники реестра")
+    sk_src_list.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
+    sk_src_remove = sk_sources_sub.add_parser("remove", help="Удалить источник реестра по имени")
+    sk_src_remove.add_argument("name", metavar="SLUG", help="Имя источника")
+    sk_src_remove.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
+
     # 13. harness config: effective profile dump (S138-11), secrets redacted, no network.
     config_p = sub.add_parser("config", help="Эффективная конфигурация (секреты скрыты, без сети)")
     config_sub = config_p.add_subparsers(dest="config_cmd", required=True)

@@ -2523,6 +2523,13 @@ def main(
             plan_marketplace_install,
             search_marketplace,
         )
+        from .skills_sources import (
+            SkillsSourcesError,
+            add_source,
+            load_sources,
+            remove_source,
+            search_sources,
+        )
 
         def _skills_workspace(args: argparse.Namespace) -> Path:
             """S137-13: корень рабочей папки проекта для scope=project — из эффективного конфига."""
@@ -2541,13 +2548,73 @@ def main(
             ]
 
         try:
+            if args.skills_cmd == "sources":
+                if args.sources_cmd == "add":
+                    source = add_source(args.url, name=args.name, format=args.format)
+                    payload = {
+                        "source": source.public_dict(),
+                        "sources": [item.public_dict() for item in load_sources()],
+                    }
+                    if args.json:
+                        _emit(payload, stdout)
+                    else:
+                        print(
+                            f"добавлен источник {source.name}: {source.public_dict()['url']} "
+                            f"(format={source.format})",
+                            file=stdout,
+                        )
+                    return EXIT_OK
+                if args.sources_cmd == "list":
+                    items = load_sources()
+                    if args.json:
+                        _emit({"sources": [item.public_dict() for item in items]}, stdout)
+                    elif not items:
+                        print("источники реестра не заданы", file=stdout)
+                    else:
+                        for item in items:
+                            state = "enabled" if item.enabled else "disabled"
+                            print(
+                                f"{item.name}\t{item.format}\t{state}\t{item.public_dict()['url']}",
+                                file=stdout,
+                            )
+                    return EXIT_OK
+                if args.sources_cmd == "remove":
+                    removed = remove_source(args.name)
+                    remaining = [item.public_dict() for item in load_sources()]
+                    if args.json:
+                        _emit({"removed": removed.name, "sources": remaining}, stdout)
+                    else:
+                        print(f"удалён источник {removed.name}", file=stdout)
+                    return EXIT_OK
             if args.skills_cmd == "search":
-                found = search_marketplace(args.query, registry_url=args.registry, limit=args.limit)
-                if args.json:
-                    _emit({"skills": [s.to_dict() for s in found]}, stdout)
+                if args.registry:
+                    found = search_marketplace(args.query, registry_url=args.registry, limit=args.limit)
+                    payload = {"skills": [skill.to_dict() for skill in found]}
                 else:
-                    for s in found:
-                        print(f"{s.name}: {s.description}", file=stdout)
+                    configured = load_sources()
+                    if configured:
+                        # S137-11: источники в порядке name; дубликаты и ошибки — в отчёт.
+                        payload = search_sources(
+                            args.query, sources=configured, limit=args.limit
+                        ).to_dict()
+                    else:
+                        found = search_marketplace(args.query, registry_url=None, limit=args.limit)
+                        payload = {"skills": [skill.to_dict() for skill in found]}
+                if args.json:
+                    _emit(payload, stdout)
+                else:
+                    for item in payload["skills"]:
+                        origin = item.get("source")
+                        suffix = f" [{origin}:{item.get('format')}]" if origin else ""
+                        print(f"{item['name']}: {item.get('description', '')}{suffix}", file=stdout)
+                    for conflict in payload.get("conflicts", []):
+                        print(
+                            f"конфликт: {conflict['name']} — выбран {conflict['winner']}, "
+                            f"пропущен {conflict['ignored']}",
+                            file=stdout,
+                        )
+                    for error in payload.get("errors", []):
+                        print(f"источник {error['source']}: {error['error']}", file=stderr)
                 return EXIT_OK
             if args.skills_cmd == "install":
                 scope = getattr(args, "scope", "global")
@@ -2611,6 +2678,12 @@ def main(
                     for item in items:
                         print(f"{item.get('name')}: {item.get('description', '')}", file=stdout)
                 return EXIT_OK
+        except SkillsSourcesError as exc:
+            if args.json:
+                _emit({"type": "error", "message": str(exc)}, stdout)
+            else:
+                print(f"ошибка источников: {exc}", file=stderr)
+            return EXIT_USAGE
         except MarketplaceError as exc:
             if args.json:
                 _emit({"type": "error", "message": str(exc)}, stdout)
