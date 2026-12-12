@@ -15,6 +15,7 @@ from sqwidix.skills_marketplace import (
     MarketplaceError,
     install_marketplace_skill,
     list_installed_skills,
+    parse_marketplace_index,
     search_marketplace,
 )
 
@@ -41,7 +42,7 @@ def _serve_files(files: dict[str, bytes]):
     return server, f"http://127.0.0.1:{server.server_port}"
 
 
-def _mock_https(monkeypatch, files: dict[str, bytes]) -> str:
+def _mock_https(monkeypatch, files: dict[str, bytes], calls: list[str] | None = None) -> str:
     import socket
 
     base = "https://skills.example.test"
@@ -51,6 +52,8 @@ def _mock_https(monkeypatch, files: dict[str, bytes]) -> str:
     )
 
     def fake_fetch(url: str, *, max_bytes: int, timeout: float = 10.0) -> bytes:
+        if calls is not None:
+            calls.append(url)
         assert url.startswith(base + "/")
         rel = url[len(base):]
         if rel not in files:
@@ -127,7 +130,8 @@ def test_install_rejects_bad_sha256_and_unsafe_slug(tmp_path: Path, monkeypatch:
     with pytest.raises(MarketplaceError, match="недопустимое имя"):
         install_marketplace_skill("../evil", registry_url=reg_url, target_root=tmp_path)
     with pytest.raises(MarketplaceError, match="https"):
-        search_marketplace("audit", registry_url="http://127.0.0.1:9999/skills-index.json")
+        # localhost по http — явный тестовый путь (S138-04); публичный http отвергается.
+        search_marketplace("audit", registry_url="http://example.com/skills-index.json")
 
 
 def test_cli_skills_search_install_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -167,3 +171,130 @@ def test_cli_skills_search_install_list(tmp_path: Path, monkeypatch: pytest.Monk
     rc = cli_main(["skills", "list", "--root", str(tmp_path), "--json"], stdout=out)
     assert rc == 0
     assert json.loads(out.getvalue())["skills"][0]["name"] == "cloud-demo"
+
+
+# --- S138-04: общий индекс расширений и обязательный sha256 ------------------------------
+
+def test_index_model_kind_version_engines_icon_and_backward_compat() -> None:
+    payload = {
+        "version": 1,
+        "skills": [
+            {"name": "legacy", "description": "old index", "tags": [], "path": "legacy"},
+            {
+                "name": "mcp-demo",
+                "description": "MCP server",
+                "tags": ["mcp"],
+                "path": "mcp-demo.json",
+                "kind": "mcp",
+                "version": "1.2.3",
+                "engines": ">=0.1.0 <0.2.0",
+                "icon": "assets/mcp.svg",
+            },
+        ],
+    }
+    entries = {entry.name: entry for entry in parse_marketplace_index(payload)}
+    assert entries["legacy"].kind == "skill"
+    assert entries["legacy"].version is None and entries["legacy"].engines == ""
+    assert entries["legacy"].to_dict()["kind"] == "skill"
+    mcp = entries["mcp-demo"]
+    assert (mcp.kind, mcp.version, mcp.engines, mcp.icon) == (
+        "mcp", "1.2.3", ">=0.1.0 <0.2.0", "assets/mcp.svg",
+    )
+    assert mcp.to_dict()["icon"] == "assets/mcp.svg"
+
+
+def test_index_rejects_unknown_kind_bad_version_bad_engines_and_icon_traversal() -> None:
+    def code_for(**fields) -> str:
+        entry = {"name": "demo", "description": "x", "tags": [], "path": "demo", **fields}
+        with pytest.raises(MarketplaceError) as caught:
+            parse_marketplace_index({"version": 1, "skills": [entry]})
+        return caught.value.code
+
+    assert code_for(kind="extension") == "index_kind_invalid"
+    assert code_for(version="1.0") == "index_version_invalid"
+    assert code_for(engines=">=banana") == "index_engines_invalid"
+    assert code_for(icon="../escape.svg") == "index_icon_invalid"
+    assert code_for(icon="/absolute.svg") == "index_icon_invalid"
+    assert code_for(icon="https://evil.example/icon.svg") == "index_icon_invalid"
+    assert code_for(icon="icons/../../escape.svg") == "index_icon_invalid"
+    valid = parse_marketplace_index({"version": 1, "skills": [
+        {"name": "demo", "description": "x", "tags": [], "path": "demo", "icon": "assets/icon.svg"},
+    ]})
+    assert valid[0].icon == "assets/icon.svg"
+
+
+def test_install_requires_sha256_before_component_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    index = json.dumps({
+        "version": 1,
+        "skills": [{"name": "nosha", "description": "no sha", "tags": [], "path": "nosha"}],
+    }).encode("utf-8")
+    calls: list[str] = []
+    base = _mock_https(monkeypatch, {"/skills-index.json": index}, calls=calls)
+    with pytest.raises(MarketplaceError) as caught:
+        install_marketplace_skill("nosha", registry_url=f"{base}/skills-index.json", target_root=tmp_path / "root")
+    assert caught.value.code == "index_sha256_required"
+    assert calls == [f"{base}/skills-index.json"]
+    assert not (tmp_path / "root" / "nosha").exists()
+    assert not (tmp_path / "root" / "skills-index.json").exists()
+
+
+def test_install_rejects_cross_origin_and_http_component_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    skill_md = b"# Demo\n"
+    digest = hashlib.sha256(skill_md).hexdigest()
+    base = "https://skills.example.test"
+    monkeypatch.setattr(
+        "sqwidix.network_gate.socket.getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))],
+    )
+    calls: list[str] = []
+    index_body: dict[str, bytes] = {}
+
+    def fake_fetch(url: str, *, max_bytes: int, timeout: float = 10.0) -> bytes:
+        calls.append(url)
+        if url.endswith("skills-index.json"):
+            return index_body["index"]
+        raise AssertionError("payload не должен скачиваться до проверки URL")
+
+    monkeypatch.setattr("sqwidix.skills_marketplace._fetch_bytes", fake_fetch)
+    index_body["index"] = json.dumps({
+        "version": 1,
+        "skills": [{"name": "demo", "description": "x", "tags": [], "path": "demo",
+                    "url": "https://evil.example/skill.md", "sha256": digest}],
+    }).encode("utf-8")
+    with pytest.raises(MarketplaceError) as caught:
+        install_marketplace_skill("demo", registry_url=f"{base}/skills-index.json", target_root=tmp_path)
+    assert caught.value.code == "index_origin_forbidden"
+    assert calls == [f"{base}/skills-index.json"]
+    assert not (tmp_path / "demo").exists()
+
+    calls.clear()
+    index_body["index"] = json.dumps({
+        "version": 1,
+        "skills": [{"name": "demo", "description": "x", "tags": [], "path": "demo",
+                    "url": "http://example.com/skill.md", "sha256": digest}],
+    }).encode("utf-8")
+    with pytest.raises(MarketplaceError) as caught:
+        install_marketplace_skill("demo", registry_url=f"{base}/skills-index.json", target_root=tmp_path)
+    assert caught.value.code == "index_url_invalid"
+    assert calls == [f"{base}/skills-index.json"]
+    assert not (tmp_path / "demo").exists()
+
+
+def test_skills_install_picks_skill_entry_when_mixed_index_has_same_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skill_md = b"# Demo skill\n"
+    index = json.dumps({
+        "version": 1,
+        "skills": [
+            {"name": "demo", "description": "mcp entry", "tags": [], "path": "demo.json",
+             "kind": "mcp", "sha256": "0" * 64},
+            {"name": "demo", "description": "skill entry", "tags": [], "path": "demo",
+             "sha256": hashlib.sha256(skill_md).hexdigest()},
+        ],
+    }).encode("utf-8")
+    base = _mock_https(monkeypatch, {"/skills-index.json": index, "/demo/SKILL.md": skill_md})
+    installed = install_marketplace_skill("demo", registry_url=f"{base}/skills-index.json", target_root=tmp_path)
+    assert installed.skill_file.read_bytes() == skill_md
