@@ -68,3 +68,5 @@
 | Guard'ы | чисто: secret_scan 185 attested / 0 unapproved; rename 495 файлов; check-docs и gen_secret_paths — 0 |
 | `acceptance.yml` | 49023092718 — **success, 5/5 job** на `4c963ea` |
 | `nightly.yml` | 49023092673 — **success** на `4c963ea` |
+| Тег и Draft | `v0.1.4.0.2` (объект на `be17439`, diff с `4c963ea` — docs); run 49029414467 success; Draft проверен: 18 вложений (18/18 размеров), sha256 14/14, cosign Verified OK, `0.1.6` amd64/arm64, AppImage x86-64/AArch64, docs = тег; публикация не выполнялась |
+| K2 (внешнее качество) | **4/6**: провайдер отдавал 1–3 не-JSON первых ответа (`invalid_json`) и `finish` вне `params`; все 6 прогонов finish, артефакты ok; кейсы перезапускались на том же маршруте |
