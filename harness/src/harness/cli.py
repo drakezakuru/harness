@@ -2115,6 +2115,55 @@ def _newest_session_view(base: Path) -> dict | None:
     return views[-1] if views else None
 
 
+def _cmd_compare_pick(args: argparse.Namespace, stdout, stderr) -> int:
+    """S137-05: ручной выбор победителя; конфиг проекта для этого не нужен."""
+    from .compare import CompareError, pick_winner, resolve_out_dir
+
+    try:
+        receipt = pick_winner(resolve_out_dir(args.out), args.run_id)
+    except (CompareError, OSError, ValueError) as exc:
+        if args.json:
+            _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, stdout)
+        else:
+            print(f"ошибка compare: {exc}", file=stderr)
+        return EXIT_USAGE
+    if args.json:
+        _emit(receipt, stdout)
+    else:
+        print(f"победитель: {receipt['winner']}", file=stdout)
+        print(f"отчёт: {receipt['compare_md']}", file=stdout)
+    return EXIT_OK
+
+
+def _cmd_compare(env: _Env) -> int:
+    """S137-05/S137-06: прогоны по сохранённым профилям, diff и метрики, без автовыбора."""
+    from . import compare as compare_impl
+
+    args = env.args
+    try:
+        report = compare_impl.run_compare(
+            env.cfg,
+            args.task_file or "",
+            list(args.profile or []),
+            runs=args.runs,
+            out=args.out,
+            keep=args.keep,
+            allow_copy=args.allow_copy,
+        )
+        out_dir = compare_impl.resolve_out_dir(args.out)
+    except compare_impl.CompareError as exc:
+        if args.json:
+            _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, env.stdout)
+        else:
+            env.err(f"ошибка compare: {exc}")
+        return EXIT_USAGE
+    if args.json:
+        _emit(report, env.stdout)
+    else:
+        env.out(compare_impl.format_summary(report, out_dir))
+    return EXIT_OK
+
+
 def _cmd_review(env: _Env) -> int:
     args, cfg = env.args, env.cfg
     base = Path(cfg.session.dir)
@@ -2185,6 +2234,7 @@ def _cmd_cancel(env: _Env) -> int:
 
 _PROJECT_HANDLERS: dict[str, Callable[[_Env], int]] = {
     "init": _cmd_init, "status": _cmd_status, "review": _cmd_review, "cancel": _cmd_cancel,
+    "compare": _cmd_compare,
 }
 
 
@@ -2405,6 +2455,15 @@ def main(
     if local_handler := config_free_handlers.get(args.cmd):
         try:
             return local_handler(args, stdout)
+        except KeyboardInterrupt:
+            print("прервано", file=stderr)
+            return EXIT_INTERRUPTED
+        except BrokenPipeError:
+            return EXIT_OK
+
+    if args.cmd == "compare" and getattr(args, "compare_cmd", None) == "pick":
+        try:
+            return _cmd_compare_pick(args, stdout, stderr)
         except KeyboardInterrupt:
             print("прервано", file=stderr)
             return EXIT_INTERRUPTED

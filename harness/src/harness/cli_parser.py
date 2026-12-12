@@ -80,6 +80,30 @@ def _add_review_parser(sub) -> None:
     rev_session.add_argument("--json", action="store_true", help="один JSON-объект в stdout (state + report)")
 
 
+def _add_compare_parser(sub) -> None:
+    """S137-05: Arena-lite — N прогонов одной задачи по сохранённым [profiles.<name>]."""
+    cmp_p = sub.add_parser("compare", help="Сравнение моделей: прогоны одной задачи в изолированных workdir")
+    cmp_p.add_argument("--task-file", metavar="FILE", help="Файл задачи (Markdown): один текст всем профилям")
+    cmp_p.add_argument("--profile", action="append", default=[], metavar="NAME",
+                       help="Сохранённый [profiles.<name>]; можно повторить для нескольких моделей")
+    cmp_p.add_argument("--runs", type=int, default=1, metavar="N", help="Прогонов на профиль (по умолчанию 1)")
+    cmp_p.add_argument("--out", metavar="DIR", help="Каталог отчёта compare.json/compare.md")
+    cmp_p.add_argument("--keep", action="store_true", help="Оставить workdir и журналы сессий прогонов")
+    cmp_p.add_argument("--allow-copy", action="store_true",
+                       help="Разрешить копию не-git папки (diff через difflib, method=copy)")
+    cmp_p.add_argument("--config")
+    cmp_p.add_argument("--workdir", metavar="DIR", help="Основная рабочая папка проекта")
+    cmp_p.add_argument("--json", action="store_true", help="Один JSON-объект отчёта в stdout")
+    cmp_sub = cmp_p.add_subparsers(dest="compare_cmd")
+    cmp_pick = cmp_sub.add_parser("pick", help="Вручную выбрать победителя прогона")
+    cmp_pick.add_argument("run_id")
+    # SUPPRESS: `compare --out D pick id` и `compare pick id --out D` читают один и тот же dest.
+    cmp_pick.add_argument("--out", metavar="DIR", default=argparse.SUPPRESS,
+                          help="Каталог отчёта (по умолчанию — последний compare)")
+    cmp_pick.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                          help="Одна JSON-квитанция в stdout")
+
+
 def _add_local_capability_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--network", choices=("denied", "gate"), default="denied",
                         help="сеть для инструментов: по умолчанию запрещена, gate требует явного допуска")
@@ -98,6 +122,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="напечатать конфигурацию по умолчанию (секретов нет) и выйти")
     sub = parser.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
     _add_review_parser(sub)
+    _add_compare_parser(sub)
     _add_cycle_parsers(sub)
     sub.add_parser("desktop-workspace")
 
