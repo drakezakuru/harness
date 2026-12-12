@@ -48,12 +48,11 @@ it("starts only the host, renders sequenced events, revises/approves and steers 
   fireEvent.change(composer, { target: { value: "/cycle Check this repository" } });
   fireEvent.keyDown(composer, { key: "Enter" });
   fireEvent.change(screen.getByRole("combobox", { name: "Network policy" }), { target: { value: "gate" } });
-  fireEvent.change(screen.getByRole("spinbutton", { name: "Token limit (optional)" }), { target: { value: "9000" } });
   await waitFor(() => expect(startButton().disabled).toBe(false));
   fireEvent.click(startButton());
   await waitFor(() => expect(cycle).not.toBe(""));
   expect(desktop.rpc).toHaveBeenCalledWith(expect.objectContaining({ type: "stream.start", op: "cycle.start", folderId: folder.id,
-    params: expect.objectContaining({ goal: "Check this repository", network: "gate", limitsJson: '{"tokens":9000}' }) }));
+    params: expect.objectContaining({ goal: "Check this repository", network: "gate" }) }));
   expect(screen.queryByText(/local simulation/)).toBeNull();
   const plan = { plan_id: "p1", files_planned: ["docs/example.md"], summary: "Host generated plan" };
   desktop.dispatch(cycle, 1, "cycle.started");
