@@ -1,0 +1,10 @@
+# Фикстура F-01: area → файлы владения и точечные переопределения по ID пункта.
+
+[areas]
+acceptance = ["harness/src/harness/acceptance_board.py", "harness/tests/test_acceptance_board.py"]
+"документация" = ["docs/harness/PLAN-SPLIT.md"]
+cli = ["harness/src/harness/planner_cli.py"]
+"хранилище" = ["harness/src/harness/planner_store.py"]
+
+[items.S140-02]
+files = ["harness/src/harness/planner_merge.py", "harness/tests/test_planner_merge.py"]
