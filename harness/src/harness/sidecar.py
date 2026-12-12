@@ -30,7 +30,7 @@ from harness.config import Config, ModelConfig, load as load_config
 from harness.atomic_write import atomic_write_text, safe_open_read_bytes
 from harness.cycle import (
     CycleBusy, CycleProtocolError, CycleRegistry, EventLedger, GlobalCycleRegistry,
-    SimpleCycleHistory, SimpleWriteJournal, folder_token_for, utc_now_iso,
+    SimpleCycleHistory, SimpleWorkspaceLock, SimpleWriteJournal, folder_token_for, utc_now_iso,
 )
 from harness.cycle_protocol import (
     DEFAULT_UNTIL_STOP_MINUTES,
@@ -200,6 +200,7 @@ class SidecarServer:
         # every step writes a best-effort workspace snapshot under the session dir.
         self.cycle_profile: str = cfg.cycle.profile
         self.simple_history: SimpleCycleHistory | None = None
+        self.simple_lock: SimpleWorkspaceLock | None = None
         self._event_seq: int = 0
         self.steer_store: SteerStore | None = None
         self.cancel: CancelToken | None = None
@@ -311,6 +312,16 @@ class SidecarServer:
             self._write_json_line(persisted)
             self._cond.notify_all()
             return persisted
+
+    def _release_simple_lock(self) -> None:
+        """Release the simple-profile workspace lock once, without failing the terminal path."""
+        lock, self.simple_lock = self.simple_lock, None
+        if lock is None:
+            return
+        try:
+            lock.release()
+        except Exception as exc:  # noqa: BLE001 — a failed release becomes a stale lock
+            self._log_err(f"simple workspace lock release skipped: {type(exc).__name__}")
 
     def _capture_simple_snapshot(self, step: int) -> None:
         """Best-effort per-step snapshot; a failure is reported, never fatal (`S133-13`)."""
@@ -981,6 +992,8 @@ class SidecarServer:
                 self._global_registry = None
                 self._stop_signal_path = None
                 self.token = None
+            if not advanced:
+                self._release_simple_lock()
             try:
                 self._hooks.dispatch_with_budget(
                     "SessionEnd",
@@ -1334,6 +1347,11 @@ class SidecarServer:
                                        or (cmd.get("plan_before_edit") and (state_dir / f"{sid}-plan1" / "checkpoint.json").exists())):
                         self._rpc_err(cmd_id, "start", "invalid_request", "existing cycle or session requires resume")
                         return
+                    # One lightweight workspace lock replaces CycleRegistry.claim here.
+                    lock = SimpleWorkspaceLock(state_dir, ws, str(cmd["cycle"]))
+                    if lock.acquire():
+                        self._log_err("stale simple workspace lock recovered")
+                    self.simple_lock = lock
             except CycleBusy:
                 self.exit_code = 3
                 self._rpc_err(cmd_id, "start", "cycle_busy", "another cycle is active for this workspace")
@@ -1384,6 +1402,8 @@ class SidecarServer:
                         reg.release(token, status="stopped")
                     except (OSError, CycleProtocolError, ToolError):
                         self._log_err("failed to release uninitialized cycle")
+                if not advanced:
+                    self._release_simple_lock()
                 code = "checkpoint_unreadable" if isinstance(exc, SessionError) else "cycle_unavailable"
                 self._rpc_err(cmd_id, "start", code, str(exc) if isinstance(exc, SessionError) else f"failed to initialize cycle: {type(exc).__name__}")
                 return
@@ -1526,7 +1546,12 @@ class SidecarServer:
 
             t = threading.Thread(target=self._run_cycle_worker, args=(cmd, eff_cfg), daemon=True, name="harness-sidecar-worker")
             self._worker = t
-            t.start()
+            try:
+                t.start()
+            except Exception:
+                self._worker = None
+                self._release_simple_lock()
+                raise
 
     def _handle_steer(self, cmd: dict[str, Any]) -> None:
         cmd_id = cmd["id"]
@@ -1807,6 +1832,9 @@ class SidecarServer:
                     # Do not manufacture terminal/checkpoint evidence if the in-flight provider is still draining.
                     self._log_err("shutdown drain expired; worker not yet terminal")
                     self.exit_code = 1
+            if self._worker is None or not self._worker.is_alive():
+                # Normal close: the worker's finally already released; this covers an idle server.
+                self._release_simple_lock()
         finally:
             if in_main:
                 if prev_int is not None:

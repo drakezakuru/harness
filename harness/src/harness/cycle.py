@@ -22,7 +22,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import ConflictError, atomic_write_bytes, atomic_write_text, safe_open_read_bytes
+from harness.atomic_write import (
+    ConflictError, atomic_write_bytes, atomic_write_text, safe_open_read_bytes, safe_unlink,
+)
 from harness.port import ToolError
 
 LOGGER = logging.getLogger(__name__)
@@ -241,6 +243,9 @@ class CycleRegistry:
         """Non-blocking claim of the per-folder cycle lock. Must run BEFORE HandoffStore.claim()."""
         if self._fd is not None:
             raise CycleBusy("registry instance already holds an active cycle")
+        # S133-13: a live simple-profile writer on the same workspace is exclusive too.
+        if SimpleWorkspaceLock(self.state_dir, self.project_root, cycle_id).is_held_by_live_process():
+            raise CycleBusy(f"simple workspace lock busy for {self.folder_token}")
         fd = self._acquire_lock_nonblocking()
         recovered: dict[str, Any] | None = None
         try:
@@ -762,6 +767,110 @@ class RedoConflict(RuntimeError):
     """The workspace changed after the current step snapshot; redo would overwrite it."""
 
     code = "redo_conflict"
+
+
+class SimpleWorkspaceLock:
+    """Lightweight per-workspace lock for the `simple` profile (`S133-13`).
+
+    It replaces `CycleRegistry.claim` for concurrency control without creating a
+    cycle directory, token or event ledger. The only artifact is a `0600` lock
+    file in the host state directory, named by the workspace folder token. The
+    lock is taken with an atomic exclusive create, an owner is alive only when
+    both PID and `/proc` start time match, and stale/broken locks are recovered.
+    """
+
+    MAX_LOCK_BYTES = 4096
+
+    def __init__(self, state_dir: Path, workspace: Path, cycle_id: str) -> None:
+        self.state_dir = Path(os.path.realpath(state_dir))
+        self.workspace = Path(os.path.realpath(workspace))
+        self.folder_token = folder_token_for(self.workspace)
+        self.cycle_id = _cycle_id_component(cycle_id)
+        self.path = self.state_dir / f"cycle-{_token_hex(self.folder_token)}.lock"
+        self._digest: str | None = None
+
+    def is_held_by_live_process(self) -> bool:
+        """Read-only probe: True only for an unchanged lock with a live PID/start time."""
+        try:
+            raw, _, _ = safe_open_read_bytes(
+                self.state_dir, self.path.name, max_bytes=self.MAX_LOCK_BYTES,
+            )
+        except ToolError:
+            return False
+        return self._owner_alive(raw)
+
+    @staticmethod
+    def _owner_alive(raw: bytes) -> bool:
+        try:
+            data = json.loads(raw)
+        except (UnicodeDecodeError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
+        pid, start = data.get("pid"), data.get("process_start_time")
+        if type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start:
+            return False
+        return is_pid_alive(pid, start)
+
+    def acquire(self) -> bool:
+        """Take the lock; return True when a stale lock was recovered."""
+        # An advanced-profile writer on the same workspace is exclusive too; its
+        # token is read without creating a cycle directory here.
+        try:
+            prior = CycleRegistry(self.workspace, state_dir=self.state_dir)._read_current_token()
+        except (OSError, ValueError):
+            prior = None
+        if (prior is not None and prior.status not in TERMINAL_TOKEN_STATUSES
+                and is_pid_alive(prior.pid, prior.start_time)):
+            raise CycleBusy(f"workspace lock busy for {self.folder_token}")
+        own_start = process_start_time(os.getpid())
+        if not own_start:
+            # Without a verifiable start time another process could mistake this
+            # live lock for stale; refuse instead of risking a second writer.
+            raise CycleProtocolError("cannot establish process start time for the workspace lock")
+        self.state_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        payload = (json.dumps({
+            "pid": os.getpid(),
+            "process_start_time": own_start,
+            "cycle": self.cycle_id,
+            "created_at": utc_now_iso(),
+        }, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        recovered = False
+        for _ in range(8):
+            try:
+                raw, digest, _ = safe_open_read_bytes(
+                    self.state_dir, self.path.name, max_bytes=self.MAX_LOCK_BYTES,
+                )
+            except ToolError as exc:
+                if not isinstance(exc.__cause__, FileNotFoundError):
+                    raise
+                try:
+                    receipt = atomic_write_bytes(
+                        self.path, payload, workspace=self.state_dir, mode=0o600, expect_missing=True,
+                    )
+                except ConflictError:
+                    continue  # another starter won the exclusive create
+                self._digest = receipt.result_sha256
+                return recovered
+            if self._owner_alive(raw):
+                raise CycleBusy(f"workspace lock busy for {self.folder_token}")
+            try:
+                removed = safe_unlink(self.state_dir, self.path.name, expected_sha256=digest)
+            except ConflictError:
+                continue  # lock changed while we were deciding it was stale
+            if removed:
+                recovered = True
+        raise CycleBusy(f"workspace lock is contended for {self.folder_token}")
+
+    def release(self) -> bool:
+        """Remove only our own unchanged lock; safe to call repeatedly."""
+        digest, self._digest = self._digest, None
+        if digest is None:
+            return False
+        try:
+            return safe_unlink(self.state_dir, self.path.name, expected_sha256=digest)
+        except (ConflictError, ToolError, OSError):
+            return False
 
 
 class SimpleWriteJournal:
