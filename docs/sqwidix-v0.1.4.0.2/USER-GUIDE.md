@@ -37,7 +37,9 @@ sqwidix recipe deeplink review.yaml --param module=calc
 - `render` выводит текст задачи. Для каждого параметра укажите отдельный
   `--param имя=значение`. Неизвестное или повторное имя, пропуск обязательного
   значения либо незакрытый шаблон дают `recipe_parameter_invalid`. Подстановка
-  однократная: шаблоны внутри самого значения не раскрываются.
+  однократная: шаблоны внутри самого значения не раскрываются. Необязательный
+  параметр может иметь `default` (строку, число или bool); `required: true`
+  вместе с `default` — ошибка схемы.
 - `deeplink` выдаёт `sqwidix://recipe/run?file=review.yaml&param.module=calc`.
   Ссылка содержит путь и значения параметров, а не содержимое файла. Она не
   запускает задачу. Не передавайте конфиденциальные данные в параметрах.
@@ -154,12 +156,40 @@ retry:
   в проекте или `~/.config/sqwidix/plugins/<id>/` для глобальной области.
   В корне соответствующей области находится `plugins-index.json`.
 
-### Команды плагинов (P2): интеграция ожидается
+### Команды плагинов
 
-В этой редакции руководства подключение команд управления плагинами к CLI ещё
-не подтверждено. В обычном CLI рецепты пока проверяют встроенный реестр.
-Поле `extensions` перечисляет требования, ничего не устанавливает и не включает.
-При запуске отсутствующий, отключённый или несовместимый компонент останавливает
+Локальный каталог и переключатели не ходят в сеть и не запускают код расширений:
+
+```bash
+sqwidix plugins list --workdir DIR [--json]
+sqwidix plugins inspect ID --workdir DIR [--json]
+sqwidix plugins enable ID_OR_GLOB --workdir DIR
+sqwidix plugins disable ID_OR_GLOB --workdir DIR
+```
+
+`list` показывает `id`, тип (skill/command/hook/mcp/plugin), `enabled`, версию,
+`engines`, sha256, путь и источник. `inspect` печатает манифест, права, статус
+совместимости и причину включённости. Значения `env`/заголовков MCP не печатаются —
+только имена. Встроенные `builtin.policy` и `builtin.redaction` отключить нельзя
+(`plugin_protected`). Переключатели хранятся в `.harness/plugins.toml` (`0600`),
+побеждает последнее правило, `-` перед маской выключает; отключённые команды,
+MCP-серверы и скиллы не загружаются.
+
+Поиск и установка используют только HTTPS-индекс с обязательным sha256:
+
+```bash
+sqwidix plugins search QUERY --registry HTTPS_URL [--kind KIND] [--json]
+sqwidix plugins install NAME --registry HTTPS_URL --scope project \
+  --consent "fs.write" [--json]
+sqwidix plugins install ./local.zip --workdir DIR --sha256 HEX \
+  --consent "fs.write"
+```
+
+Перед установкой проверяются `engines`, safe-path, sha256 и явное согласие на
+каждое право. Без `--consent` установка отклоняется (`capability_consent_required`).
+`search/install` — единственные команды, которым нужна сеть; `list/inspect/
+enable/disable` работают офлайн. Поле `extensions` рецепта проверяется по этому же
+каталогу: отсутствующий, отключённый или несовместимый компонент останавливает
 задачу до обращения к модели.
 
 ## Снимки и откат в интерактивной сессии

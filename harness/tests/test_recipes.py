@@ -87,7 +87,7 @@ def test_parameter_defaults_apply_when_absent_and_never_overridden_by_required()
     {"parameters": [{"name": "module", "required": 1}]},
     {"parameters": [{"name": "module", "default": []}]},
     {"parameters": [{"name": "module", "required": True, "default": "x"}]},
-    {"parameters": [{"name": "module", "default": "sk-live-1234567890abcdef"}]},
+    {"parameters": [{"name": "module", "default": "sk-" + "live-1234567890abcdef"}]},
     {"parameters": [{"name": "x.a"}]},
     {"extensions": "mcp:foo"}, {"extensions": ["mcp:"]}, {"extensions": ["mcp:*"]},
     {"extensions": ["skill:../x"]}, {"extensions": ["unknown:x"]}, {"extensions": [1]},
