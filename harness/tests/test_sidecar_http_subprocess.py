@@ -188,7 +188,8 @@ def test_real_sidecar_plan_revision_question_permission_and_edit(tmp_path: Path)
         cfg.write_text(
             f'[model]\nbase_url = "{url}"\nmodel = "{MODEL}"\ntimeout = 3\n'
             f'[workspace]\nroot = {json.dumps(str(workspace))}\n'
-            f'[session]\ndir = {json.dumps(str(state))}\ncheckpoint_every = 1\n',
+            f'[session]\ndir = {json.dumps(str(state))}\ncheckpoint_every = 1\n'
+            '[cycle]\nprofile = "advanced"\n',
             encoding="utf-8",
         )
         with _launch(cfg, workspace, home) as sidecar:

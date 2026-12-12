@@ -2830,6 +2830,10 @@ def main(
                        "warnings": []}, stdout)
             return EXIT_USAGE
 
+    # S133-13: `--cycle-profile` overrides `[cycle] profile` for this run only.
+    if getattr(args, "cycle_profile", None):
+        cfg = dataclasses.replace(cfg, cycle=dataclasses.replace(cfg.cycle, profile=args.cycle_profile))
+
     if owner_factory is None:
         def owner_factory(config: Config):
             return open_owner_client(config, environ=environ)

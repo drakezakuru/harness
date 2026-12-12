@@ -210,6 +210,22 @@ class VerificationConfig:
     allowlist: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
+# S133-13: `simple` is the default cycle profile (per-step workspace snapshots +
+# /undo//redo); `advanced` keeps the full CycleRegistry/ledger/rollback/rewind surface.
+CYCLE_PROFILES = frozenset({"simple", "advanced"})
+
+
+@dataclass(frozen=True)
+class CycleConfig:
+    """S133-13: cycle profile selection, strict (`[cycle] profile`)."""
+
+    profile: str = "simple"
+
+    def __post_init__(self) -> None:
+        if self.profile not in CYCLE_PROFILES:
+            raise ValueError(f"unknown cycle profile: {self.profile!r}")
+
+
 def _default_plan_split() -> Any:
     """F-01 config defaults live in zone_run; imported lazily to keep config.py a leaf module."""
     from .zone_run import PlanSplitConfig
@@ -278,6 +294,8 @@ class Config:
     verification: VerificationConfig = field(default_factory=VerificationConfig)
     tools: ToolsConfig = field(default_factory=ToolsConfig)
     git: GitConfig = field(default_factory=GitConfig)
+    # S133-13: `simple` snapshots the workspace per step; `advanced` keeps cycle artifacts.
+    cycle: CycleConfig = field(default_factory=CycleConfig)
     # S134-04: named saved LLM routes (`[profiles.<name>]`), switchable mid-session.
     model_profiles: dict[str, ModelConfig] = field(default_factory=dict)
     # S132-07/S135-12: human-only rules and per-class auto-approve.
@@ -504,6 +522,17 @@ def _permissions_section(data: dict[str, Any]) -> PermissionsConfig:
     ))
 
 
+def _cycle_section(data: dict[str, Any]) -> CycleConfig:
+    """S133-13: strict `[cycle]`; unknown keys and unknown profile values are startup errors."""
+    section = _section(data, "cycle", {"profile"})
+    profile = section.get("profile", CycleConfig.profile)
+    if profile not in CYCLE_PROFILES:
+        raise ConfigError(
+            f"[cycle].profile: нужно 'simple' или 'advanced', получено {profile!r}"
+        )
+    return CycleConfig(profile=str(profile))
+
+
 def _plan_split_section(data: dict[str, Any]) -> Any:
     """F-01 4.3.10: strict `[plan_split]`; tokens/max_kb/context_kb and unknown keys are errors."""
     from .zone_run import PlanSplitConfigError, parse_plan_split_config
@@ -518,7 +547,7 @@ def _plan_split_section(data: dict[str, Any]) -> Any:
 
 
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "profiles", "approvals", "permissions", "plan_split"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "cycle", "profiles", "approvals", "permissions", "plan_split"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -599,6 +628,7 @@ def parse(data: dict[str, Any]) -> Config:
     profiles = _profiles_section(data)
     approvals = _approvals_section(data)
     permissions = _permissions_section(data)
+    cycle = _cycle_section(data)
     plan_split = _plan_split_section(data)
     sk = _section(data, "skills", {"enabled", "root", "manifest_path", "context_budget_tokens", "max_skills"})
     skills = SkillsConfig(
@@ -736,7 +766,7 @@ def parse(data: dict[str, Any]) -> Config:
         context=c, skills=skills, web=WebConfig(**{k: web[k] for k in web}),
         instructions=instructions,
         model_profiles=profiles, approvals=approvals,
-        permissions=permissions,
+        permissions=permissions, cycle=cycle,
         plan_split=plan_split,
     )
 
