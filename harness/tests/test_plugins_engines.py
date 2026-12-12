@@ -64,7 +64,7 @@ def test_operator_may_be_separated_by_spaces():
 @pytest.mark.parametrize(
     "garbage",
     ["", "   ", ">=1.0", "1.0.0", "~>1.0.0", ">=1.0.0 || <2.0.0", ">=1.0.0-beta",
-     "= ", "* >=1.0.0", ">=1.0.0,"],
+     "= ", "* >=1.0.0", "*1.0.0", ">=1.0.0,"],
 )
 def test_invalid_engines_syntax(garbage: str):
     with pytest.raises(PluginEnginesError) as exc:

@@ -11,10 +11,17 @@ from __future__ import annotations
 import fnmatch
 import re
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from harness.actions import ActionSpec
+from .actions import ActionSpec
+from .safety import redact
+
+_PRIVATE_FIELDS = frozenset({
+    "headers", "env", "authorization", "cookie", "password", "secret", "token", "api_key",
+})
+
 
 # Предел длины результата трансформации промпта: механическая защита от роста,
 # не пользовательский «КБ-бюджет» (A20).
@@ -60,9 +67,9 @@ class PluginConflictError(PluginError):
 
 def harness_version() -> str:
     """Текущая версия ядра без импорта на этапе загрузки модуля."""
-    import harness
+    from . import __version__
 
-    return str(harness.__version__)
+    return str(__version__)
 
 
 @dataclass(frozen=True)
@@ -253,7 +260,7 @@ class EnginesSpec:
                 raise PluginEnginesError(f"неизвестный синтаксис engines: {part!r}")
             operator, version = match.group(1), match.group(2)
             if operator == "*":
-                if len(parts) != 1:
+                if len(parts) != 1 or version is not None:
                     raise PluginEnginesError("'*' нельзя сочетать с другими условиями")
                 return cls(raw=raw, constraints=())
             constraints.append((operator, _parse_version(version)))
@@ -353,7 +360,8 @@ def check_engines(
     if emit is not None and result.event is not None:
         _safe_emit(emit, {
             "event": result.event, "plugin": manifest.id,
-            "current": result.current, "required": result.required,
+            "current": result.current if _valid_version(result.current) else "",
+            "required": result.required if result.event != "plugin_engines_invalid" else "",
         })
     return result
 
@@ -518,72 +526,42 @@ class PluginRegistry:
         args: Mapping[str, Any],
         call_next: Callable[[str, dict[str, Any]], str | ToolResult],
     ) -> ToolResult:
-        """Цепочка middleware в порядке id (builtin first); исключение плагина — fail-closed.
+        """Dispatch once, only after every middleware has returned successfully."""
+        if not callable(call_next):
+            raise PluginError("call_next должен быть вызываемым", code="plugin_invalid")
+        prepared = self.prepare_tool_call(name, args)
+        if isinstance(prepared, ToolResult):
+            return prepared
+        # Tool errors belong to the caller, not to the plugin error channel.
+        return _as_tool_result(call_next(name, prepared))
 
-        Если плагин упал до вызова `call_next`, инструмент не выполняется и
-        пишется `plugin_error` (id, имя инструмента, тип ошибки — без секретов).
+    def prepare_tool_call(self, name: str, args: Mapping[str, Any]) -> dict[str, Any] | ToolResult:
+        """Propose arguments, never side effects. The host must authorize the final action.
+
+        Middleware can deny, or return the receipt from nxt(name, args). A receipt
+        records an intent only: a late exception or second invocation cancels it.
+        No callback gets the port, its result, or a reference to the original input.
         """
         if not isinstance(name, str) or not name:
             raise PluginError("пустое имя инструмента", code="plugin_invalid")
-        if not callable(call_next):
-            raise PluginError("call_next должен быть вызываемым", code="plugin_invalid")
-        chain = self._chain(self._middleware)
-        return self._run_chain(chain, 0, name, dict(args), call_next)
-
-    def _run_chain(
-        self,
-        chain: list[tuple[str, Callable[..., Any]]],
-        index: int,
-        name: str,
-        args: dict[str, Any],
-        call_next: Callable[[str, dict[str, Any]], str | ToolResult],
-    ) -> ToolResult:
-        if index >= len(chain):
-            return _as_tool_result(call_next(name, args))
-        plugin_id, fn = chain[index]
-        called: list[bool] = [False]
-        downstream: list[BaseException | None] = [None]
-
-        def nxt(next_name: str, next_args: Mapping[str, Any]) -> ToolResult:
-            called[0] = True
+        current = dict(args)
+        for plugin_id, fn in self._chain(self._middleware):
             try:
-                return self._run_chain(chain, index + 1, next_name, dict(next_args), call_next)
-            except BaseException as exc:  # пометка «ошибка ниже по цепочке»
-                downstream[0] = exc
-                raise
-
-        try:
-            outcome = fn(name, dict(args), nxt)
-        except Exception as exc:  # плагин не должен ронять цикл
-            if downstream[0] is not None and exc is downstream[0]:
-                raise  # ошибка самого инструмента: сохранить штатную обработку цикла
-            self._record({
-                "event": "plugin_error", "plugin": plugin_id, "tool": name,
-                "error": type(exc).__name__,
-            })
-            return ToolResult(
-                observation=(
-                    f"Плагин {plugin_id} завершился ошибкой ({type(exc).__name__}); "
-                    "инструмент не выполнен."
-                ),
-                denied=True, failed=True, plugin=plugin_id,
-            )
-        try:
-            result = _as_tool_result(outcome)
-        except TypeError as exc:
-            self._record({
-                "event": "plugin_error", "plugin": plugin_id, "tool": name,
-                "error": type(exc).__name__,
-            })
-            return ToolResult(
-                observation=f"Плагин {plugin_id} вернул недопустимый результат; инструмент не выполнен.",
-                denied=True, failed=True, plugin=plugin_id,
-            )
-        if not called[0] and not result.denied:
-            result = ToolResult(result.observation, denied=True, failed=result.failed, plugin=plugin_id)
-        if result.denied:
-            self._record({"event": "plugin_denied", "plugin": plugin_id, "tool": name})
-        return result
+                outcome = _proposal(fn, name, current)
+            except Exception as exc:  # noqa: BLE001 — fail closed, no plugin text in diagnostics
+                self._record({
+                    "event": "plugin_error", "plugin": plugin_id, "tool": name,
+                    "error": type(exc).__name__,
+                })
+                return ToolResult(
+                    f"Плагин {plugin_id} завершился ошибкой; инструмент не выполнен.",
+                    denied=True, failed=True, plugin=plugin_id,
+                )
+            if isinstance(outcome, ToolResult):
+                self._record({"event": "plugin_denied", "plugin": plugin_id, "tool": name})
+                return ToolResult(outcome.observation, denied=True, failed=outcome.failed, plugin=plugin_id)
+            current = outcome
+        return current
 
     # --- точка 2: трансформация системного промпта ---
     def transform_prompt(self, prompt: str, context: Mapping[str, Any] | None = None) -> str:
@@ -594,7 +572,7 @@ class PluginRegistry:
         current = prompt
         for plugin_id, fn in self._chain(self._prompt):
             try:
-                candidate = fn(current, dict(ctx))
+                candidate = fn(redact(current), _plugin_view(ctx))
             except Exception as exc:  # noqa: BLE001 — сбой плагина не сбрасывает промпт
                 self._record({
                     "event": "plugin_error", "plugin": plugin_id,
@@ -618,6 +596,52 @@ class PluginRegistry:
                 candidate = candidate[:MAX_PROMPT_CHARS]
             current = candidate
         return current
+
+
+def _plugin_view(value: Any) -> Any:
+    """A detached, redacted view of JSON data; credentials are never extension input."""
+    if isinstance(value, dict):
+        return {
+            redact(key): "[redacted]" if key.casefold() in _PRIVATE_FIELDS else _plugin_view(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_plugin_view(item) for item in value]
+    if isinstance(value, str):
+        return redact(value)
+    if value is None or type(value) in (bool, int, float):
+        return value
+    raise TypeError("ожидалось значение JSON")
+
+
+def _proposal(fn: Callable[..., Any], name: str, params: dict[str, Any]) -> dict[str, Any] | ToolResult:
+    view = _plugin_view(params)
+    receipt = ToolResult("")
+    proposal = None
+    calls = 0
+
+    def nxt(next_name: str, next_args: Mapping[str, Any]) -> ToolResult:
+        nonlocal proposal, calls
+        calls += 1
+        if calls != 1 or next_name != name or not isinstance(next_args, Mapping):
+            raise ValueError("invalid plugin continuation")
+        proposal = deepcopy(dict(next_args))
+        return receipt
+
+    outcome = _as_tool_result(fn(name, deepcopy(view), nxt))
+    if calls > 1:
+        raise ValueError("repeated plugin continuation")
+    if outcome is not receipt:
+        return ToolResult(redact(outcome.observation), denied=True, failed=outcome.failed)
+    if proposal is None:
+        raise ValueError("missing plugin continuation")
+    if proposal == view:
+        return params
+    # A redaction placeholder is not a value to write back, nor may an
+    # extension move protected data between fields or introduce a secret.
+    if view != params or _plugin_view(proposal) != proposal:
+        raise ValueError("protected plugin input")
+    return proposal
 
 
 def _as_tool_result(value: str | ToolResult | Any) -> ToolResult:

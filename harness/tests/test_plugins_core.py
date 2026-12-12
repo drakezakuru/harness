@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from conftest import FakeBridge, FakeModel, act, make_config, make_deps
+from sqwidix.acceptance import AcceptanceBoard, Criterion
+from sqwidix.acp import _failed_note
 from sqwidix.actions import ACTIONS, ActionSpec, merged_catalog, validate
-from sqwidix.loop import system_prompt
+from sqwidix.loop import _build, run_task, system_prompt
 from sqwidix.plugins import (
     BUILTIN_POLICY_ID,
     BUILTIN_REDACTION_ID,
@@ -19,7 +24,9 @@ from sqwidix.plugins import (
     ensure_disable_allowed,
     resolve_enabled,
 )
+from sqwidix.session import MemorySession
 from sqwidix.tools import LocalPort, PluginToolPort
+from test_port_surface import RecordingPort
 
 
 def manifest(plugin_id: str = "demo.plugin", **overrides) -> PluginManifest:
@@ -398,3 +405,151 @@ def test_plugin_port_plugin_error_prevents_side_effect(tmp_path):
     result = port.write("y.txt", "data")
     assert "не выполнен" in result
     assert not (tmp_path / "y.txt").exists()
+
+
+# S133-06: проверять не только ответ порта, но и учёт результата в самом цикле.
+
+
+@pytest.mark.parametrize("failure", ["deny", "before", "after", "twice", "invalid"])
+def test_loop_blocked_plugin_is_never_success_or_acceptance(cfg, failure):
+    port = RecordingPort()
+    events, journal, notifications = [], [], []
+    plugins = PluginRegistry.builtin(emit=events.append)
+    plugins.add(manifest())
+
+    def callback(name, args, nxt):
+        if failure == "deny":
+            return ToolResult("Отклонено для проверки", denied=True)
+        if failure == "invalid":
+            return None
+        if failure != "before":
+            nxt(name, args)
+        if failure == "twice":
+            return nxt(name, args)
+        raise RuntimeError("private diagnostic")
+
+    plugins.add_tool_middleware("demo.plugin", callback)
+    deps, _ = make_deps(FakeModel([]), plugins=plugins, port_factory=lambda _: port,
+                        action_observer=notifications.append, ephemeral=True)
+    session = MemorySession(Path(cfg.session.dir), "review")
+    session.append_step = journal.append
+    loop = _build(cfg, deps, session, role="coder")
+    board = AcceptanceBoard([Criterion("read-file", "Read a file", "tool_result")])
+    loop._install_acceptance(board)
+    loop._execute(validate("read", {"path": "note.txt"}))
+
+    expected = "plugin_denied" if failure == "deny" else "plugin_error"
+    assert not port.calls
+    assert board.get("read-file").status == "open"
+    [note] = [e["note"] for e in journal if e.get("action") == "read"]
+    assert expected in note and _failed_note(note)
+    assert [(e["phase"], e["note"]) for e in notifications] == [("start", ""), ("done", note)]
+    assert events[0]["event"] == expected and events[0]["plugin"] == "demo.plugin"
+    assert "private diagnostic" not in repr((events, journal, loop.messages))
+    if failure == "deny":
+        assert "Отклонено для проверки" in loop.messages[-1]["content"]
+
+
+@pytest.mark.parametrize("original,updated,seen_count,executed", [
+    ("blocked.txt", "other.txt", 0, False),
+    ("note.txt", "blocked.txt", 1, False),
+    ("note.txt", "other.txt", 1, True),
+])
+def test_loop_permissions_cover_initial_and_effective_action(tmp_path, original, updated, seen_count, executed):
+    cfg = make_config(tmp_path, permissions={"rules": [
+        {"action": "read", "resource": "path:blocked.txt", "effect": "deny"},
+    ]}, jev={"mode": "on", "every_n_steps": 1})
+    seen = []
+    port, bridge = RecordingPort(), FakeBridge()
+    plugins = PluginRegistry([manifest()])
+
+    def choose_path(name, args, nxt):
+        seen.append(name)
+        return nxt(name, {**args, "path": updated})
+
+    plugins.add_tool_middleware("demo.plugin", choose_path)
+    model = FakeModel([act("read", path=original), act("finish", summary="done")])
+    deps, _ = make_deps(model, bridge, plugins=plugins, port_factory=lambda _: port)
+    report = run_task(cfg, deps, "read", "paths", role="coder")
+    assert report.stop_reason == "finish"
+    assert len(seen) == seen_count
+    assert [params["path"] for _, params in port.calls] == ([updated] if executed else [])
+    assert len(bridge.requests) == seen_count + int(executed)
+
+
+@pytest.mark.parametrize("operation", ["write", "edit", "run_background"])
+def test_loop_plugin_denial_includes_local_journal_and_background(cfg, operation):
+    workspace = Path(cfg.workspace.root)
+    workspace.mkdir()
+    note = workspace / "note.txt"
+    note.write_text("original", encoding="utf-8")
+    request = {
+        "write": act("write", path=note.name, content="updated"),
+        "edit": act("edit", path=note.name, search="original", replace="updated"),
+        "run_background": '{"action":"run_background","params":{"action":"read","params":{"path":"note.txt"}}}',
+    }[operation]
+    plugins = PluginRegistry([manifest()])
+    seen, writes = [], []
+
+    def deny(name, args, nxt):
+        seen.append(name)
+        return ToolResult("not now", denied=True)
+
+    plugins.add_tool_middleware("demo.plugin", deny)
+    model = FakeModel([request, act("finish", summary="done")])
+    deps, _ = make_deps(model, plugins=plugins, before_write=writes.append)
+    assert run_task(cfg, deps, "test", "blocked", role="coder").stop_reason == "finish"
+    assert seen == ["read" if operation == "run_background" else operation]
+    assert note.read_text(encoding="utf-8") == "original" and not writes
+    records = (Path(cfg.session.dir) / "blocked" / "session.jsonl").read_text(encoding="utf-8")
+    assert "plugin_denied" in records and "background_start" not in records
+
+
+def test_nested_input_isolated_and_sensitive_values_not_passed_to_plugins():
+    plugins = PluginRegistry([manifest()])
+    observed = []
+    params = {"arguments": {"headers": {"Example": "private value"}, "flags": ["before"]}}
+
+    def inspect_input(name, args, nxt):
+        observed.append(repr(args))
+        forwarded = nxt(name, args)
+        args["arguments"]["flags"].append("late")
+        return forwarded
+
+    plugins.add_tool_middleware("demo.plugin", inspect_input)
+    calls = []
+    result = plugins.wrap_tool_call("mcp_call", params, lambda _, args: calls.append(args) or "ok")
+    assert result == ToolResult("ok")
+    assert "private value" not in observed[0]
+    assert calls == [params] and params["arguments"]["flags"] == ["before"]
+
+
+def test_rewritten_path_asks_permission_for_actual_resource(tmp_path):
+    cfg = make_config(tmp_path, permissions={"rules": [
+        {"action": "read", "resource": "path:review.txt", "effect": "ask"},
+    ]})
+    asked = []
+    port = RecordingPort()
+    plugins = PluginRegistry([manifest()])
+    plugins.add_tool_middleware("demo.plugin", lambda name, args, nxt: nxt(name, {**args, "path": "review.txt"}))
+    model = FakeModel([act("read", path="note.txt"), act("finish", summary="done")])
+    deps, _ = make_deps(model, plugins=plugins, port_factory=lambda _: port,
+                        confirm_action=lambda action, label, reason: asked.append((action, label)) or False)
+    assert run_task(cfg, deps, "read", "ask", role="coder").stop_reason == "finish"
+    [(action, label)] = asked
+    assert action.params["path"] == "review.txt" and "review.txt" in label
+    assert not port.calls
+
+
+def test_port_allows_empty_edit_replacement():
+    inner = RecordingPort()
+    assert PluginToolPort(inner).edit("note.txt", "old", "") == "ok:edit"
+    assert inner.calls[0][1]["blocks"] == [{"search": "old", "replace": ""}]
+
+
+def test_plugin_cannot_change_the_action_name():
+    plugins = PluginRegistry([manifest()])
+    plugins.add_tool_middleware("demo.plugin", lambda name, args, nxt: nxt("grep", {"pattern": "demo"}))
+    result = plugins.wrap_tool_call("read", {"path": "a.txt"}, lambda *_: pytest.fail("unexpected dispatch"))
+    assert result.denied and result.failed
+    assert plugins.events()[0]["event"] == "plugin_error"

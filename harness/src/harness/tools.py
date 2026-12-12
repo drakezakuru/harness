@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from harness.subagent_registry import SubagentRegistry
 
 from harness.atomic_write import WriteTransaction, atomic_write_bytes, safe_open_read_bytes
-from harness.actions import ProtocolError, validate
+from .actions import ProtocolError, validate
 from harness.children import ChildManager
 from harness.code_search import ReadTracker
 from .code_map import MAX_MAP_TOP, build_code_map
@@ -54,7 +54,7 @@ from harness.images import (
 )
 from harness.limits import parse_physical_limits
 from harness.network_gate import NetworkDeniedError, NetworkGate, fetch_pinned_public_bytes, resolve_and_validate_public_ip
-from harness.plugins import PluginRegistry
+from .plugins import PluginRegistry
 from harness.port import ToolError, ToolPort
 from harness.safety import redact
 from harness.secret_paths import assert_write_path_allowed, is_secret_read_denied, is_vcs_or_config_path
@@ -740,6 +740,8 @@ class LocalPort(ToolPort):
 class PluginToolPort(ToolPort):
     """S133-06: порт с точками расширения вокруг вызова инструмента.
 
+    Текстовый адаптер для самостоятельного порта. В цикле статус проверяется
+    до исполнения и записи результата через prepare_tool_call.
     Каждый вызов проходит цепочку `PluginRegistry.wrap_tool_call`; плагин может
     изменить параметры (они заново проверяются таблицей действий), вернуть отказ
     или вызвать инструмент дальше. Внешний код здесь не исполняется.
@@ -786,11 +788,9 @@ class PluginToolPort(ToolPort):
     def edit(self, path: str, search: str = "", replace: str = "",
              blocks: list[dict[str, str]] | None = None) -> str:
         kwargs: dict[str, Any] = {"path": path}
-        if search:
-            kwargs["search"] = search
-        if replace:
-            kwargs["replace"] = replace
-        if blocks is not None:
+        if blocks is None:
+            kwargs.update(search=search, replace=replace)
+        else:
             kwargs["blocks"] = blocks
         return self._run("edit", **kwargs)
 
