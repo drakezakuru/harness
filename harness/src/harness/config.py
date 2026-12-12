@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from harness.approvals import validate_approval_entry, validate_auto_class
 from harness.limits import Limits, finite_limit
+from harness.permissions import PermissionRuleError, parse_host_rules
 from harness.profile import ProfileError, ServerProfile
 from harness.progress_heartbeat import DEFAULT_INTERVAL_S
 
@@ -237,6 +238,17 @@ class ApprovalConfig:
 
 
 @dataclass(frozen=True)
+class PermissionsConfig:
+    """S133-02: упорядоченные правила `{action, resource, effect}`.
+
+    Сырые таблицы сохраняются для round-trip `config dump`; строгий разбор и
+    превращение в `PermissionRule` — в `harness.permissions` на каждом запуске.
+    """
+
+    rules: tuple[dict[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     jev: JevConfig = field(default_factory=JevConfig)
@@ -260,6 +272,8 @@ class Config:
     model_profiles: dict[str, ModelConfig] = field(default_factory=dict)
     # S132-07/S135-12: human-only rules and per-class auto-approve.
     approvals: ApprovalConfig = field(default_factory=ApprovalConfig)
+    # S133-02: ordered action/resource/effect rules checked before JEV.
+    permissions: PermissionsConfig = field(default_factory=PermissionsConfig)
     fallback_model: ModelConfig | None = None
     mini_model: ModelConfig | None = None
     # S135-07: separate plan/act routes. The architect answers the plan phase,
@@ -453,8 +467,24 @@ def _approvals_section(data: dict[str, Any]) -> ApprovalConfig:
     return ApprovalConfig(human_only=human, auto_approve=auto)
 
 
+def _permissions_section(data: dict[str, Any]) -> PermissionsConfig:
+    """S133-02: строгий `[permissions] rules`; неизвестное — ошибка запуска."""
+    section = _section(data, "permissions", {"rules"})
+    entries = section.get("rules", [])
+    try:
+        parse_host_rules(entries)
+    except PermissionRuleError as exc:
+        raise ConfigError(str(exc)) from None
+    if not entries:
+        return PermissionsConfig()
+    return PermissionsConfig(rules=tuple(
+        {"action": item["action"], "resource": item["resource"], "effect": item["effect"]}
+        for item in entries
+    ))
+
+
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "profiles", "approvals"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "profiles", "approvals", "permissions"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -534,6 +564,7 @@ def parse(data: dict[str, Any]) -> Config:
     instructions = _instructions_section(data)
     profiles = _profiles_section(data)
     approvals = _approvals_section(data)
+    permissions = _permissions_section(data)
     sk = _section(data, "skills", {"enabled", "root", "manifest_path", "context_budget_tokens", "max_skills"})
     skills = SkillsConfig(
         enabled=bool(sk.get("enabled", False)),
@@ -670,6 +701,7 @@ def parse(data: dict[str, Any]) -> Config:
         context=c, skills=skills, web=WebConfig(**{k: web[k] for k in web}),
         instructions=instructions,
         model_profiles=profiles, approvals=approvals,
+        permissions=permissions,
     )
 
 

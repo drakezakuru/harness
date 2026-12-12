@@ -103,7 +103,7 @@ def test_auto_approve_does_not_clear_the_safety_floor(tmp_path: Path) -> None:
 
 
 def test_auto_approve_keeps_jev_for_dangerous_actions(tmp_path: Path) -> None:
-    cfg = make_config(tmp_path, approvals={"auto_approve": ["write_project"]}, jev={"mode": "on"})
+    cfg = make_config(tmp_path, approvals={"auto_approve": ["write_project"]}, jev={"mode": "on", "every_n_steps": 1})
     bridge = FakeBridge([0.95])
     report, asked, lines = _run(cfg, [act("write", path="run.sh", content="rm -rf /tmp/x"),
                                       act("finish", summary="ok")], mode="ultra", answers=[True], bridge=bridge)
@@ -129,3 +129,62 @@ def test_policy_without_rules_changes_nothing(tmp_path: Path) -> None:
     policy = ApprovalPolicy.from_config(cfg)
     assert policy.human_reason(Action("write", {"path": "a", "content": "b"}), tmp_path) is None
     assert not policy.auto_approved(Action("read", {"path": "a"}), tmp_path)
+
+
+# --- S133-02: [permissions] в ApprovalPolicy --------------------------------------------
+
+
+def test_permissions_allow_clears_only_the_mode_question(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path, permissions={"rules": [
+        {"action": "write", "resource": "path:**", "effect": "allow"},
+    ]})
+    report, asked, _ = _run(cfg, [act("write", path="note.txt", content="x"), act("finish", summary="ok")],
+                            mode="careful")
+    assert report.stop_reason == "finish"
+    assert asked == []
+    assert (Path(cfg.workspace.root) / "note.txt").read_text(encoding="utf-8") == "x"
+
+
+def test_permissions_ask_forces_confirmation_even_in_ultra(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path, permissions={"rules": [
+        {"action": "write", "resource": "path:release/**", "effect": "ask"},
+    ]})
+    _, asked, _ = _run(cfg, [act("write", path="release/v1.txt", content="x"), act("finish", summary="ok")],
+                       mode="ultra", answers=[False])
+    assert len(asked) == 1 and "политика прав" in asked[0][1]
+    assert not (Path(cfg.workspace.root) / "release/v1.txt").exists()
+
+
+def test_permissions_deny_blocks_before_confirm_and_jev(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path, jev={"mode": "on", "every_n_steps": 1}, permissions={"rules": [
+        {"action": "write", "resource": "path:**", "effect": "deny"},
+    ]})
+    bridge = FakeBridge([0.0])
+    report, asked, lines = _run(cfg, [act("write", path="note.txt", content="x"), act("finish", summary="ok")],
+                                mode="careful", bridge=bridge)
+    assert report.stop_reason == "finish"
+    assert asked == [] and bridge.requests == []
+    assert not (Path(cfg.workspace.root) / "note.txt").exists()
+    assert any("запрещено политикой" in line for line in lines)
+
+
+def test_permissions_allow_does_not_clear_the_safety_floor(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path, permissions={"rules": [
+        {"action": "write", "resource": "path:**", "effect": "allow"},
+    ]})
+    _, asked, _ = _run(cfg, [act("write", path="run.sh", content="rm -rf /tmp/x"), act("finish", summary="ok")],
+                       mode="ultra", answers=[False])
+    assert len(asked) == 1 and "исполняемом файле" in asked[0][1]
+
+
+def test_permissions_untrusted_policy_allow_is_ignored_with_event(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    workspace = Path(cfg.workspace.root)
+    (workspace / ".harness").mkdir(parents=True, exist_ok=True)
+    (workspace / ".harness" / "policy.toml").write_text(
+        '[[rule]]\naction = "write"\nmatch = "prefix:docs/"\neffect = "allow"\n', encoding="utf-8")
+    policy = ApprovalPolicy.from_config(cfg, workspace_trusted=False)
+    assert policy.permissions.workspace_rules == ()
+    assert any(event["event"] == "policy_allow_ignored_untrusted" for event in policy.permissions.events)
+    reason = policy.confirmation_reason("careful", Action("write", {"path": "docs/x", "content": "x"}), workspace)
+    assert reason is not None and "режим careful" in reason

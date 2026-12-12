@@ -18,12 +18,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from harness.actions import ACTIONS
-from harness.safety import danger_reason, needs_confirmation, outside_workspace, secret_reason
+from harness.permissions import EventSink, PermissionPolicy, PermissionRule, linear_glob
+from harness.safety import danger_reason, needs_confirmation, outside_workspace, redact, secret_reason
 
 APPROVAL_CLASSES = frozenset({"read_project", "read_all", "write_project", "write_all", "browser", "mcp"})
 RULE_PARAMS = frozenset({"path", "label", "text", "url", "server", "tool"})
@@ -36,29 +37,6 @@ _PATH_READ_ACTIONS = frozenset({"read", "grep", "search_text", "search_files", "
 
 class ApprovalRuleError(ValueError):
     """Некорректное правило подтверждения — ошибка конфигурации, а не «пропуск»."""
-
-
-def linear_glob(pattern: str, value: str) -> bool:
-    """`*` и `?` без регэкспов и классов символов: предсказуемо и линейно."""
-    p = v = 0
-    star = -1
-    mark = 0
-    while v < len(value):
-        if p < len(pattern) and (pattern[p] == "?" or pattern[p] == value[v]):
-            p += 1
-            v += 1
-        elif p < len(pattern) and pattern[p] == "*":
-            star, mark = p, v
-            p += 1
-        elif star != -1:
-            p = star + 1
-            mark += 1
-            v = mark
-        else:
-            return False
-    while p < len(pattern) and pattern[p] == "*":
-        p += 1
-    return p == len(pattern)
 
 
 def action_class(action: Any, workspace: Path) -> str:
@@ -133,21 +111,51 @@ def validate_auto_class(name: str) -> None:
         )
 
 
+class ConfirmationReason(str):
+    """Строковая причина подтверждения с машинным эффектом.
+
+    Остаётся `str`, поэтому старые адаптеры и тесты продолжают работать, но цикл
+    видит `effect == "deny"` и не спрашивает владельца и не идёт в JEV.
+    """
+
+    effect: str
+    source: str
+    rule: PermissionRule | None
+    origin: str | None
+
+    def __new__(cls, text: str, *, effect: str = "ask", source: str = "mode",
+                rule: PermissionRule | None = None, origin: str | None = None) -> ConfirmationReason:
+        obj = super().__new__(cls, text)
+        obj.effect = effect
+        obj.source = source
+        obj.rule = rule
+        obj.origin = origin
+        return obj
+
+
 @dataclass(frozen=True)
 class ApprovalPolicy:
-    """Разобранная политика из `[approvals]`; пустая политика ничего не меняет."""
+    """Разобранная политика из `[approvals]` и `[permissions]`/`policy.toml`.
+
+    `permissions` — единый движок прав (S133-02): host-правила и workspace-политика
+    проверяются до JEV. Пустая политика ничего не меняет.
+    """
 
     human_only: tuple[ApprovalRule, ...] = ()
     auto_approve: frozenset[str] = frozenset()
+    permissions: PermissionPolicy = field(default_factory=PermissionPolicy)
 
     @classmethod
-    def from_config(cls, cfg: Any) -> ApprovalPolicy:
+    def from_config(cls, cfg: Any, *, workspace: str | Path | None = None,
+                    workspace_trusted: bool | None = None,
+                    event_sink: EventSink | None = None) -> ApprovalPolicy:
         section = getattr(cfg, "approvals", None)
-        if section is None:
-            return cls()
-        human = tuple(parse_approval_rule(entry) for entry in getattr(section, "human_only", ()))
-        auto = frozenset(getattr(section, "auto_approve", ()))
-        return cls(human_only=human, auto_approve=auto)
+        human = tuple(parse_approval_rule(entry) for entry in getattr(section, "human_only", ())) if section else ()
+        auto = frozenset(getattr(section, "auto_approve", ())) if section else frozenset()
+        permissions = PermissionPolicy.from_config(
+            cfg, workspace=workspace, workspace_trusted=workspace_trusted, event_sink=event_sink,
+        )
+        return cls(human_only=human, auto_approve=auto, permissions=permissions)
 
     def human_reason(self, action: Any, workspace: Path) -> str | None:
         """Причина подтверждения «только человек» или `None` (`S132-07`)."""
@@ -160,21 +168,53 @@ class ApprovalPolicy:
         """Класс действия в списке auto-approve (`S135-12`); `other` не подавляется никогда."""
         return action_class(action, workspace) in self.auto_approve
 
-    def confirmation_reason(self, approval_mode: str | None, action: Any, workspace: Path) -> str | None:
-        """Итоговая причина вопроса владельцу с учётом human-only и auto-approve.
+    def advertised_actions(self, actions: Any) -> frozenset[str]:
+        """Действия для prompt: `deny` на все ресурсы убирает действие из списка."""
+        return self.permissions.advertised_actions(actions)
 
-        Порядок: human-only (неподавляем) → жёсткий пол SAFETY (опасное/секрет,
-        auto-approve его не снимает) → режим подтверждения, который auto-approve
-        может снять только для класса действия.
+    def confirmation_reason(self, approval_mode: str | None, action: Any,
+                            workspace: Path) -> ConfirmationReason | None:
+        """Итоговое решение до JEV: deny → отказ, ask → вопрос, None → действие можно.
+
+        Порядок (3.3.2): `deny` правил → human-only → явный `ask` → жёсткий пол
+        SAFETY → явный `allow` (снимает только режимный вопрос) → режим и
+        auto-approve. `allow` не отменяет ни пол SAFETY, ни JEV.
         """
+        decision = self.permissions.decide(action, workspace)
+        if decision.effect == "deny":
+            reason = f"запрещено политикой прав ({decision.origin}: {redact(decision.rule.raw)})"
+            self.permissions.record_decision(action, effect="deny", source=decision.origin or "policy",
+                                             reason=reason, rule=decision.rule)
+            return ConfirmationReason(reason, effect="deny", source=decision.origin or "policy",
+                                      rule=decision.rule, origin=decision.origin)
+        human = self.human_reason(action, workspace)
+        if human is not None:
+            self.permissions.record_decision(action, effect="ask", source="human_only", reason=human)
+            return ConfirmationReason(human, source="human_only")
+        if decision.effect == "ask":
+            reason = f"политика прав требует подтверждения ({decision.origin}: {redact(decision.rule.raw)})"
+            self.permissions.record_decision(action, effect="ask", source=decision.origin or "policy",
+                                             reason=reason, rule=decision.rule)
+            return ConfirmationReason(reason, source=decision.origin or "policy",
+                                      rule=decision.rule, origin=decision.origin)
         danger = danger_reason(action, workspace)
         secret = secret_reason(action, workspace)
         guard = danger or secret
-        human = self.human_reason(action, workspace)
-        if human is not None:
-            return human
-        ask = guard or ("MCP tool calls require explicit approval" if action.type == "mcp_call"
-                        else needs_confirmation(approval_mode, action, danger, secret))
-        if ask is not None and guard is None and self.auto_approved(action, workspace):
+        if guard is not None:
+            self.permissions.record_decision(action, effect="ask", source="safety_floor", reason=guard)
+            return ConfirmationReason(guard, source="safety_floor")
+        if decision.effect == "allow":
+            self.permissions.record_decision(action, effect="allow", source=decision.origin or "policy",
+                                             reason=decision.reason, rule=decision.rule)
             return None
-        return ask
+        ask = ("MCP tool calls require explicit approval" if action.type == "mcp_call"
+               else needs_confirmation(approval_mode, action, danger, secret))
+        if ask is None:
+            self.permissions.record_decision(action, effect="allow", source="mode",
+                                             reason=f"режим {approval_mode or 'unknown'} не требует вопроса")
+            return None
+        if self.auto_approved(action, workspace):
+            self.permissions.record_decision(action, effect="allow", source="auto_approve", reason=ask)
+            return None
+        self.permissions.record_decision(action, effect="ask", source="mode", reason=ask)
+        return ConfirmationReason(ask, source="mode")
