@@ -35,7 +35,7 @@ MANIFEST_PATH = Path(__file__).with_name("corpus") / "can-corpus.json"
 FIXTURES = Path(__file__).with_name("fixtures") / "corpus"
 
 SVG_NS = "http://www.w3.org/2000/svg"
-_SCENARIO_ALIASES = {"CAN-01": "CAN-01", "CAN-02": "CAN-02", "CAN-03": "CAN-03"}
+_SCENARIO_ALIASES = {"CAN-01": "CAN-01", "CAN-02": "CAN-02", "CAN-03": "CAN-03", "EDIT-01": "EDIT-01"}
 # V131-P2: after patrol is toggled off, an ogre may ease back to its post before
 # resting; the "stopped" verdict samples the resting state, not the walk back.
 PATROL_SETTLE_MS = 1500
@@ -497,8 +497,29 @@ def check_clock(path: str | Path, shot_dir: str | Path | None = None) -> dict[st
         return _result(False, "browser_error", path=str(target), error=f"{type(exc).__name__}: {exc}")
 
 
+def _code_edit() -> Any:
+    """EDIT-01 lives in its own module; import it lazily to keep CAN checks standalone."""
+    try:
+        from checks import code_edit  # type: ignore[import-not-found]
+    except ImportError:
+        import code_edit  # type: ignore[no-redef]
+    return code_edit
+
+
+def _read_json_object(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def check_artifact(scenario: str, path: str | Path, shot_dir: str | Path | None = None) -> dict[str, Any]:
     key = scenario_for(scenario)
+    if key == "EDIT-01":
+        target = _resolve(path)
+        case = target.parent.parent if target.parent.name == "work" else target.parent
+        return _code_edit().check_case(case)
     if key == "CAN-01":
         return check_svg(path)
     if key == "CAN-02":
@@ -554,6 +575,10 @@ def _default_asset(scenario: str) -> str:
 
 def find_artifact(case: Path, scenario: str) -> Path:
     """Find the expected file, or any SVG for the filename-free CAN-01 prompt."""
+    if scenario == "EDIT-01":
+        # The artifact is the whole workdir check (tests + diff guard); calc.py is
+        # reported as the edited file so the journal keeps a stable path and sha256.
+        return case / "work" / "calc.py"
     expected = case / "work" / _default_asset(scenario)
     if expected.is_file():
         return expected
@@ -595,8 +620,12 @@ def collect_case(case: str | Path, scenario: str | None = None,
                                if row.get("ok") and row.get("tool")})
     artifact_path = _resolve(artifact) if artifact else find_artifact(case_dir, key)
     artifact_sha = sha256_file(artifact_path) if artifact_path.is_file() else None
-    check = (check_artifact(key, artifact_path, shot_dir) if artifact_path.is_file()
-             else _result(False, "missing_artifact", path=str(artifact_path)))
+    if key == "EDIT-01":
+        # The EDIT-01 artifact is green tests plus a clean diff guard, not a file.
+        check = _code_edit().check_case(case_dir)
+    else:
+        check = (check_artifact(key, artifact_path, shot_dir) if artifact_path.is_file()
+                 else _result(False, "missing_artifact", path=str(artifact_path)))
 
     cli = {
         "exit_code": final.get("exit_code"),
@@ -628,7 +657,7 @@ def collect_case(case: str | Path, scenario: str | None = None,
         "usage_known": usage.get("usage_known"),
         "usd": usage.get("usd"),
     }
-    return {
+    result = {
         "schema": 1,
         "captured_at": meta.get("captured_at"),
         "sha": meta.get("sha"),
@@ -649,13 +678,39 @@ def collect_case(case: str | Path, scenario: str | None = None,
         "artifact_check": check,
         "spend": spend,
     }
+    if key == "EDIT-01":
+        # Additive fields only: the CAN journal keeps its exact schema and rendering.
+        edit_meta = _read_json_object(case_dir / "code_edit.json")
+        details = check.get("details")
+        if not isinstance(details, dict):
+            details = {}
+        result.update(
+            sandbox=details.get("sandbox") or edit_meta.get("sandbox"),
+            attempts=details.get("attempts", edit_meta.get("attempts")),
+            tests_initial=details.get("tests_initial", edit_meta.get("tests_initial")),
+            tests_final=details.get("tests_final", edit_meta.get("tests_final")),
+            diff_guard=details.get("diff_guard", edit_meta.get("diff_guard")),
+            edit={
+                "scenario": "EDIT-01",
+                "sandbox": edit_meta.get("sandbox"),
+                "attempts": edit_meta.get("attempts"),
+                "tests_initial": edit_meta.get("tests_initial"),
+                "tests_final": edit_meta.get("tests_final"),
+                "diff_guard": edit_meta.get("diff_guard"),
+                "follow_up": edit_meta.get("follow_up"),
+                "prepared": edit_meta.get("prepared"),
+                "passed": edit_meta.get("passed"),
+                "reason": edit_meta.get("reason"),
+            },
+        )
+    return result
 
 
 def render_report(result: dict[str, Any]) -> str:
     cli = result["cli"]
     check = result["artifact_check"]
     spend = result["spend"]
-    return (
+    line = (
         f"{result['scenario']} profile={result.get('profile')} variant={result.get('variant')} "
         f"sha={result.get('sha')} cli_exit={cli['exit_code']} stop={cli['stop_reason']} "
         f"protocol_errors={cli['protocol_errors']} empty_replies={cli.get('empty_replies', 0)} "
@@ -663,6 +718,11 @@ def render_report(result: dict[str, Any]) -> str:
         f"steps={spend['steps']} tokens={spend['input_tokens']}/{spend['output_tokens']} "
         f"unknown={spend['unknown_usage_calls']} usd={spend['usd']}"
     )
+    if "attempts" in result:
+        guard = result.get("diff_guard") or {}
+        line += (f" attempts={result.get('attempts')} sandbox={result.get('sandbox')} "
+                 f"diff_guard={'ok' if guard.get('passed') else guard.get('reason', 'missing')}")
+    return line
 
 
 SUMMARY_FIELDS = (
