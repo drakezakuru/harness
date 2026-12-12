@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from harness.subagent_registry import SubagentRegistry
 
 from harness.atomic_write import WriteTransaction, atomic_write_bytes, safe_open_read_bytes
+from harness.actions import ProtocolError, validate
 from harness.children import ChildManager
 from harness.code_search import ReadTracker
 from .code_map import MAX_MAP_TOP, build_code_map
@@ -53,6 +54,7 @@ from harness.images import (
 )
 from harness.limits import parse_physical_limits
 from harness.network_gate import NetworkDeniedError, NetworkGate, fetch_pinned_public_bytes, resolve_and_validate_public_ip
+from harness.plugins import PluginRegistry
 from harness.port import ToolError, ToolPort
 from harness.safety import redact
 from harness.secret_paths import assert_write_path_allowed, is_secret_read_denied, is_vcs_or_config_path
@@ -733,6 +735,97 @@ class LocalPort(ToolPort):
                 raise ToolError("child_id должен быть непустой строкой")
             return self._children.wait_child(child_id.strip())
         return self._children.wait_children()
+
+
+class PluginToolPort(ToolPort):
+    """S133-06: порт с точками расширения вокруг вызова инструмента.
+
+    Каждый вызов проходит цепочку `PluginRegistry.wrap_tool_call`; плагин может
+    изменить параметры (они заново проверяются таблицей действий), вернуть отказ
+    или вызвать инструмент дальше. Внешний код здесь не исполняется.
+    """
+
+    def __init__(self, inner: ToolPort, *, plugins: PluginRegistry | None = None) -> None:
+        self._inner = inner
+        self.plugins = plugins or PluginRegistry.builtin()
+
+    def _run(self, name: str, **kwargs: Any) -> str:
+        params = {key: value for key, value in kwargs.items() if value is not None}
+        return self.plugins.wrap_tool_call(name, params, self._call).observation
+
+    def _call(self, name: str, params: dict[str, Any]) -> str:
+        try:
+            action = validate(name, dict(params))
+        except ProtocolError as exc:
+            raise ToolError(f"плагин изменил параметры действия: {exc}") from None
+        method = getattr(self._inner, action.type, None)
+        if method is None:
+            raise ToolError(f"действие {name} недоступно порту")
+        return method(**action.params)
+
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
+        return self._run("read", path=path, offset=offset, limit=limit,
+                         start_line=start_line, end_line=end_line)
+
+    def write(self, path: str, content: str) -> str:
+        return self._run("write", path=path, content=content)
+
+    def search_files(self, pattern: str, path: str = ".") -> str:
+        return self._run("search_files", pattern=pattern, path=path)
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        return self._run("grep", pattern=pattern, path=path)
+
+    def search_text(self, pattern: str, path: str = ".") -> str:
+        return self._run("search_text", pattern=pattern, path=path)
+
+    def code_map(self, query: str = "", path: str = ".", top: int = 20) -> str:
+        return self._run("code_map", query=query, path=path, top=top)
+
+    def edit(self, path: str, search: str = "", replace: str = "",
+             blocks: list[dict[str, str]] | None = None) -> str:
+        kwargs: dict[str, Any] = {"path": path}
+        if search:
+            kwargs["search"] = search
+        if replace:
+            kwargs["replace"] = replace
+        if blocks is not None:
+            kwargs["blocks"] = blocks
+        return self._run("edit", **kwargs)
+
+    def browser_open(self, url: str) -> str:
+        return self._run("browser_open", url=url)
+
+    def browser_click(self, selector: str, label: str = "") -> str:
+        return self._run("browser_click", selector=selector, label=label)
+
+    def browser_type(self, selector: str, text: str) -> str:
+        return self._run("browser_type", selector=selector, text=text)
+
+    def browser_screenshot(self) -> str:
+        return self._run("browser_screenshot")
+
+    def web_search(self, query: str, limit: int = 5) -> str:
+        return self._run("web_search", query=query, limit=limit)
+
+    def web_fetch(self, url: str) -> str:
+        return self._run("web_fetch", url=url)
+
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False,
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str:
+        return self._run("spawn", role=role, goal=goal, limits=limits, model=model,
+                         worktree=worktree, background=background, task_id=task_id,
+                         target=target, isolation=isolation, brief=brief,
+                         isolation_note=isolation_note,
+                         parent_conversation_id=parent_conversation_id)
+
+    def wait_children(self, child_id: str | None = None) -> str:
+        return self._run("wait_children", child_id=child_id)
 
 
 def canonical_write_path(workspace: Path, path: str, *, protected: tuple[Path, ...] = ()) -> str:
