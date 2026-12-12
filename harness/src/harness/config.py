@@ -210,6 +210,13 @@ class VerificationConfig:
     allowlist: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
+def _default_plan_split() -> Any:
+    """F-01 config defaults live in zone_run; imported lazily to keep config.py a leaf module."""
+    from .zone_run import PlanSplitConfig
+
+    return PlanSplitConfig()
+
+
 @dataclass(frozen=True)
 class GitConfig:
     """S135-04: optional auto-commit of the agent's own edits; off by default, never push.
@@ -284,6 +291,8 @@ class Config:
     architect_model: ModelConfig | None = None
     editor_model: ModelConfig | None = None
     model_wait_window_s: float | None = None
+    # F-01 4.3.10: strict `[plan_split]` (A20: only steps/seconds budgets).
+    plan_split: Any = field(default_factory=_default_plan_split)
 
 
 def _section(data: dict[str, Any], name: str, allowed: set[str]) -> dict[str, Any]:
@@ -495,8 +504,21 @@ def _permissions_section(data: dict[str, Any]) -> PermissionsConfig:
     ))
 
 
+def _plan_split_section(data: dict[str, Any]) -> Any:
+    """F-01 4.3.10: strict `[plan_split]`; tokens/max_kb/context_kb and unknown keys are errors."""
+    from .zone_run import PlanSplitConfigError, parse_plan_split_config
+
+    raw = data.get("plan_split", {})
+    if not isinstance(raw, dict):
+        raise ConfigError("[plan_split] должен быть разделом")
+    try:
+        return parse_plan_split_config(raw)
+    except PlanSplitConfigError as exc:
+        raise ConfigError(f"[plan_split] {exc}") from None
+
+
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "profiles", "approvals", "permissions"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "profiles", "approvals", "permissions", "plan_split"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -577,6 +599,7 @@ def parse(data: dict[str, Any]) -> Config:
     profiles = _profiles_section(data)
     approvals = _approvals_section(data)
     permissions = _permissions_section(data)
+    plan_split = _plan_split_section(data)
     sk = _section(data, "skills", {"enabled", "root", "manifest_path", "context_budget_tokens", "max_skills"})
     skills = SkillsConfig(
         enabled=bool(sk.get("enabled", False)),
@@ -714,6 +737,7 @@ def parse(data: dict[str, Any]) -> Config:
         instructions=instructions,
         model_profiles=profiles, approvals=approvals,
         permissions=permissions,
+        plan_split=plan_split,
     )
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import inspect
 import logging
 import math
 import re
@@ -66,7 +67,7 @@ from harness.jev import (
     StepRecord,
     write_summary,
 )
-from harness.limits import Budget, Limits, check, child_limits, decide, finite_limit
+from harness.limits import Budget, Limits, check, child_limits, decide, finite_limit, parse_physical_limits
 from harness.model import FallbackModel, Model, ModelDeadline, ModelError, ModelUnavailable, cost_usd
 from harness.notify import Notifier, NullNotifier, fatal_message
 from harness.port import JournalingPort, ToolError, ToolPort, call
@@ -109,6 +110,7 @@ from .model_orchestrator import Complexity, estimate_complexity
 # Phase G modules are imported relatively: the reviewed legacy-identifier inventory of this
 # file (scripts/rename_guard.py) counts absolute `harness` imports.
 from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact
+from .acceptance import AcceptanceBoard
 from .background import BackgroundTasks, format_background_event
 from .edit_blocks import SearchReplaceError, apply_search_replace, format_edit_error
 from .autocommit import AutoCommitter
@@ -134,8 +136,14 @@ from .modes import (
     PLAN_WRITTEN_TEXT,
     PlanArtifact,
     PlanModeError,
+    ZoneIntegrationError,
+    acceptance_contains_marker,
     artifact_from_checkpoint,
+    build_acceptance_board,
+    check_output_closes,
     plan_allowed,
+    run_split_zones,
+    split_plan_zones,
     write_plan_artifact,
 )
 
@@ -191,7 +199,7 @@ MAX_SEEN_RESULTS = 512
 # S137-02: only real tool results can prove a goal check; protocol-only actions
 # (finish, questions, todo/stage bookkeeping) are not evidence.
 NON_EVIDENCE_ACTIONS = frozenset({
-    "finish", "ask_user", "plan_write", "todo_write", "todo_read",
+    "finish", "ask_user", "plan_write", "plan_split", "plan_run", "todo_write", "todo_read",
     "stage_start", "stage_finish", "jev_ask", "switch_llm",
 })
 MAX_GOAL_EVIDENCE_ITEMS = 200
@@ -442,6 +450,11 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *,
             "а завершение придёт наблюдением <background-result>; wait_children по-прежнему ждёт всех. "
             "spawn.task_id — возобновить сохранённую субагент-сессию по task id."
         )
+        lines.append(
+            "spawn.target=local|cloud, spawn.isolation=shared|worktree, spawn.brief={objective, files, "
+            "done_when, checks}, spawn.isolation_note (обязателен при деградации worktree→shared), "
+            "spawn.parent_conversation_id — контракт делегирования S134-02; cloud без транспорта — отказ."
+        )
     if "todo_write" in visible:
         lines.append(
             "todo_write: план из пунктов {content, status pending|in_progress|completed, priority high|medium|low} "
@@ -533,6 +546,8 @@ class Report:
     # S133-15: the owner explicitly turned JEV off; the report carries that fact
     # so the run is never silently read as "second opinion checked".
     jev_off: bool = False
+    # S133-10: {revision, met, open, blocked} of the acceptance board, or None without criteria.
+    acceptance: dict[str, Any] | None = None
 
     @property
     def exit_code(self) -> int:
@@ -598,7 +613,10 @@ class Shared:
                  # S136-02: фабрика серверной стратегии детей вместо импорта server_children.
                  children_factory: Callable[..., ChildStrategy] | None = None,
                  # S137-31: автономный режим (goal/auto) допускается только в доверенной папке.
-                 autonomous: bool = False, workspace_trusted: bool | None = None) -> None:
+                 autonomous: bool = False, workspace_trusted: bool | None = None,
+                 # F-01 4.3.7: explicit one-run opt-in for plan_split/plan_run when
+                 # [plan_split].enabled=false (CLI `plan run`). None -> config value.
+                 plan_split_enabled: bool | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
@@ -660,6 +678,8 @@ class Shared:
         # S137-31: автономный запуск без доверия не начинается (fail-closed).
         self.autonomous = bool(autonomous)
         self.workspace_trusted = workspace_trusted
+        configured = bool(getattr(getattr(cfg, "plan_split", None), "enabled", False))
+        self.plan_split_enabled = configured if plan_split_enabled is None else bool(plan_split_enabled)
 
     def _record_permission_event(self, event: dict[str, Any]) -> None:
         """A1-Z2: событие политики прав/сохранённых решений — строка session.jsonl.
@@ -722,6 +742,13 @@ class AgentLoop:
             # The plan file is the one allowed write; give the root the action
             # even when the caller passed a narrower read-only override.
             eff_allowed.add(PLAN_WRITE_ACTION)
+        if depth == 0 and self.phase == PHASE_BUILD and shared.plan_split_enabled \
+                and shared.permission_mode != "read_only":
+            # F-01 4.3.7: plan_split/plan_run are root-only build-phase actions. They are
+            # absent in the Plan phase (the hard gate narrows to PLAN_ALLOWED_ACTIONS) and
+            # never handed to children; `[plan_split].enabled=false` keeps them hidden
+            # unless the caller opted in for one run (CLI `plan run`).
+            eff_allowed |= {"plan_split", "plan_run"}
         self._build_allowed = frozenset(eff_allowed)
         self.allowed = (plan_allowed(self._build_allowed, root=depth == 0)
                         if self.phase == PHASE_PLAN else self._build_allowed)
@@ -886,6 +913,8 @@ class AgentLoop:
         self._evidence: list[dict[str, Any]] = []
         # S139-18: the written plan waits for the owner's review.
         self._pending_plan: PlanArtifact | None = None
+        # S133-10: acceptance criteria of the current plan; None means "no criteria".
+        self._acceptance: AcceptanceBoard | None = None
         # S135-04: optional auto-commit of the agent's own batch of edits; root only, off by default.
         git_cfg = getattr(shared.cfg, "git", None)
         self._autocommit: AutoCommitter | None = None
@@ -977,7 +1006,8 @@ class AgentLoop:
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
                    *, limits: Limits | None = None, per_invocation_model: str | None = None,
                    worktree: bool = False, background: bool = False,
-                   task_id: str | None = None, resume_state: dict[str, Any] | None = None) -> ChildReport:
+                   task_id: str | None = None, resume_state: dict[str, Any] | None = None,
+                   zone: Any | None = None) -> ChildReport:
         if self.s.child_observer is not None:
             self.s.child_observer("child.started", {
                 "child_id": child_id, "parent": self.agent_id, "role": role, "goal": goal,
@@ -986,7 +1016,19 @@ class AgentLoop:
             })
         child_shared = self.s
         worktree_dir: Path | None = None
-        if worktree and (self.s.workspace / ".git").exists():
+        if zone is not None:
+            # F-01 4.3.7: a zone child works in the worktree ChildManager.spawn_zone made;
+            # the harness never creates a nested worktree and never falls back to shared.
+            import copy
+            from dataclasses import replace as dc_replace
+
+            worktree_dir = Path(zone.worktree)
+            if not worktree_dir.is_dir():
+                raise RuntimeError("zone worktree не найден")
+            child_shared = copy.copy(self.s)
+            child_shared.workspace = worktree_dir
+            child_shared.cfg = dc_replace(self.s.cfg, workspace=dc_replace(self.s.cfg.workspace, root=str(worktree_dir)))
+        elif worktree and (self.s.workspace / ".git").exists():
             import copy
             import subprocess
             from dataclasses import replace as dc_replace
@@ -1051,7 +1093,7 @@ class AgentLoop:
                 })
             raise
         finally:
-            if worktree_dir is not None and worktree_dir.exists():
+            if zone is None and worktree_dir is not None and worktree_dir.exists():
                 import subprocess
 
                 subprocess.run(
@@ -1087,8 +1129,14 @@ class AgentLoop:
                 "stop_reason": report.stop_reason, "partial": report.partial,
                 **({"task_id": task_id} if task_id is not None else {}),
             })
-        return ChildReport(child_id, role, summary, report.partial, report.stop_reason, report=rich,
-                           resume_state=child.state() if task_id is not None else None)
+        report_obj = ChildReport(child_id, role, summary, report.partial, report.stop_reason, report=rich,
+                                 resume_state=child.state() if task_id is not None else None)
+        # S133-10: a reviewer child with verdict != pass and findings reopens non-manual
+        # criteria in a new revision; a passing review is not a revision bump. Background
+        # reports are applied once by `_on_background_result`, not twice.
+        if not background:
+            self._apply_reviewer(report_obj)
+        return report_obj
 
     def _child_instruction_prefix(self, child_id: str, role: str, goal: str, child_shared: Shared) -> str:
         """S139-02: role-opted bounded, redacted workspace AGENTS.md for the child prompt."""
@@ -1157,6 +1205,7 @@ class AgentLoop:
                    if self.is_root and getattr(self.s, "saved_approvals", None) is not None else {}),
                 **({"goal_spec": self._goal.to_dict()} if self._goal is not None else {}),
                 **({"pending_plan": self._pending_plan.checkpoint_payload()} if self._pending_plan is not None else {}),
+                **({"acceptance": self._acceptance.to_dict()} if self._acceptance is not None else {}),
                 **({"children": self.children.state()} if self.children is not None else {})}
 
     def restore(self, cp: dict[str, Any]) -> None:
@@ -1226,6 +1275,19 @@ class AgentLoop:
             if self.phase == PHASE_BUILD and pending.content:
                 self.messages.append({"role": "user", "content": (
                     f"Одобренный владельцем план {pending.plan_id} ({pending.path}):\n{pending.content}")})
+        # S133-10: the board is checkpoint state. An older checkpoint without it rebuilds
+        # the criteria from the approved plan so finish is never silently ungated.
+        raw_acceptance = cp.get("acceptance")
+        restored = None
+        if isinstance(raw_acceptance, dict):
+            try:
+                restored = AcceptanceBoard.from_dict(raw_acceptance, emit=self._acceptance_event)
+            except ValueError:
+                restored = None
+        if restored is not None:
+            self._install_acceptance(restored if len(restored) else None)
+        elif pending is not None and pending.content:
+            self._install_acceptance(build_acceptance_board(pending.content, emit=self._acceptance_event))
         # S136-02: серверная стратегия помечена флагом remote — ядро не знает её класс.
         self._resume_pending = bool(getattr(self.children, "remote", False)) and bool((cp.get("children") or {}).get("waiting"))
         warn_extra = ""
@@ -1624,7 +1686,8 @@ class AgentLoop:
                         goal_verified=(self._goal_last.passed if self._goal_last is not None else None),
                         goal_checks=(len(self._goal.checks) if self._goal is not None else 0),
                         phase=self.phase,
-                        jev_off=self.s.cfg.jev.mode == "off")
+                        jev_off=self.s.cfg.jev.mode == "off",
+                        acceptance=(self._acceptance.report() if self._acceptance is not None else None))
         self.report = report
         self.s.session.append_step({"agent": self.agent_id, "kind": "report", **report.__dict__})
         if self.is_root:
@@ -1738,6 +1801,11 @@ class AgentLoop:
             self._unacked_steers.extend(i.override_id for i in fresh)
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "steer_in_context",
                                         "count": len(fresh), "request_ids": [i.override_id for i in fresh]})
+            # S133-10: a new owner steer invalidates old proofs; every non-manual criterion
+            # reopens in a new revision (event acceptance.revision, reason=steer).
+            previous_acceptance = self._acceptance.to_dict() if self._acceptance is not None else None
+            if self._acceptance is not None:
+                self._acceptance.apply_steer(reason="steer")
             try:
                 self._checkpoint()  # применение записано durable ДО ACK
             except Exception:
@@ -1745,6 +1813,8 @@ class AgentLoop:
                 self._unacked_steers = prev_unacked
                 self.goal = prev_goal
                 del self.messages[prev_len:]
+                if previous_acceptance is not None:
+                    self._install_acceptance(AcceptanceBoard.from_dict(previous_acceptance))
                 raise
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "steer_applied",
                                         "request_ids": [i.override_id for i in fresh]})
@@ -2100,6 +2170,7 @@ class AgentLoop:
     def _on_background_result(self, report: ChildReport) -> None:
         """Called from the child thread: journal + console immediately, context at a safe boundary."""
         status = self._background_status(report)
+        self._apply_reviewer(report)
         self.s.session.append_step({
             "agent": self.agent_id, "kind": "background_result", "child_id": report.child_id,
             "role": report.role, "status": status, "stop_reason": report.stop_reason, "partial": report.partial,
@@ -2242,6 +2313,12 @@ class AgentLoop:
                         action, label, "ошибка схемы",
                         detail + "\n" + role_schema_text(self.role_spec.output),
                     )
+            if self._acceptance is not None:
+                # S133-10: open/blocked required criteria are not proof; the step continues
+                # with an observation naming every criterion and the proof it needs.
+                gate = self._acceptance.finish_gate()
+                if not gate.allowed:
+                    return self._done_step(action, label, "finish заблокирован", gate.observation)
             if not final and s.hooks is not None:
                 stop_res = s.hooks.dispatch(
                     "Stop",
@@ -2322,6 +2399,10 @@ class AgentLoop:
             return self._done_step(action, label, "ok", self._render_todos())
         if action.type == PLAN_WRITE_ACTION:
             return self._plan_write(action, label)
+        if action.type == "plan_split":
+            return self._plan_split(action, label)
+        if action.type == "plan_run":
+            return self._plan_run(action, label)
         if action.type == "ask_user":
             if not self.is_root or self._question_store is None:
                 return self._done_step(action, label, "запрещено", "ask_user запрещён субагентам (только корень)")
@@ -2452,6 +2533,8 @@ class AgentLoop:
                     result = self._call_tool(lambda: s.mcp_call(*args, arguments), action)
                 else:
                     result = self._call_tool(lambda: s.mcp_call(*args), action)
+            elif action.type == "spawn":
+                result = self._call_tool(lambda: self._spawn_action(action), action)
             elif action.type == "edit":
                 result = self._execute_edit(action)
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
@@ -2633,6 +2716,49 @@ class AgentLoop:
         if s.write_observer is not None:
             s.write_observer(rel)
         return result
+
+    def _spawn_action(self, action: Action) -> str:
+        """S134-02: pass target/isolation/brief to the child strategy.
+
+        The journaling/local ports predate the delegation surface; when their `spawn`
+        signature cannot take the new parameters, the child strategy is called directly
+        (it validates them before any side effect) and the call is journalled here.
+        """
+        params = dict(action.params)
+        port_spawn = getattr(self.port, "spawn", None)
+        try:
+            signature = inspect.signature(port_spawn) if port_spawn is not None else None
+        except (TypeError, ValueError):
+            signature = None
+        accepts = signature is None and port_spawn is not None
+        if signature is not None:
+            names = {name for name, value in signature.parameters.items()
+                     if value.kind is not inspect.Parameter.VAR_KEYWORD}
+            accepts = any(value.kind is inspect.Parameter.VAR_KEYWORD
+                          for value in signature.parameters.values()) or set(params) <= names
+        if accepts:
+            return call(self.port, action)
+        children = self.children
+        if children is None:
+            raise ToolError("порождение недоступно")
+        kwargs: dict[str, Any] = {}
+        if "limits" in params:
+            kwargs["limits"] = parse_physical_limits(params["limits"])
+        if params.get("model") is not None:
+            kwargs["model"] = str(params["model"]).strip()
+        if params.get("worktree"):
+            kwargs["worktree"] = True
+        if params.get("background"):
+            kwargs["background"] = True
+        if params.get("task_id") is not None:
+            kwargs["task_id"] = str(params["task_id"]).strip()
+        for key in ("target", "isolation", "brief", "isolation_note", "parent_conversation_id"):
+            if params.get(key) is not None:
+                kwargs[key] = params[key]
+        text = children.spawn(str(params["role"]), str(params["goal"]), **kwargs)
+        self.s.session.append_step({"agent": self.agent_id, "step": self.step,
+                                    "tool": "spawn", "ok": True, "chars": len(text)})
+        return text
 
     # --- S139-03: background read-only runs and their stop command ---
     def _start_background(self, action: Action) -> str:
@@ -2819,6 +2945,8 @@ class AgentLoop:
     def _save_plan(self, params: dict[str, Any]) -> PlanArtifact:
         artifact = write_plan_artifact(self.s.session.dir, params)
         self._pending_plan = artifact
+        # S133-10: a new plan replaces the criteria of the previous revision.
+        self._install_acceptance(build_acceptance_board(artifact.content, emit=self._acceptance_event))
         self.s.session.append_step({
             "agent": self.agent_id, "step": self.step, "kind": "plan.ready",
             **artifact.protocol_payload(), "plan_path": artifact.path,
@@ -2887,6 +3015,155 @@ class AgentLoop:
         self._done_step(action, label, "plan stopped", written + " Владелец не одобрил план.")
         return self._finish("stopped", "ревью плана остановлено владельцем", True,
                             rich_report=artifact.review_payload(), pause_reason="interrupted")
+
+    # --- S133-10: критерии приёмки в цикле ---
+    def _install_acceptance(self, board: AcceptanceBoard | None) -> None:
+        """Install a board and route its events into the session journal."""
+        if board is not None:
+            board._emit_sink = self._acceptance_event  # noqa: SLF001 — events belong to the cycle
+        self._acceptance = board
+
+    def _acceptance_event(self, name: str, payload: Any) -> None:
+        fields = dict(payload)
+        # The board payload carries the criterion kind under `kind`; the journal row's
+        # `kind` is the event name (acceptance.opened/closed/...), never the criterion kind.
+        if "kind" in fields:
+            fields["criterion_kind"] = fields.pop("kind")
+        for key, value in list(fields.items()):
+            if isinstance(value, tuple):
+                fields[key] = [dict(item) if isinstance(item, dict) else item for item in value]
+        try:
+            self.s.session.append_step({
+                "agent": self.agent_id, "step": self.step, **fields, "kind": name,
+            })
+        except Exception:  # noqa: BLE001 — the journal must not break the cycle
+            LOGGER.warning("Не удалось записать событие критериев приёмки")
+
+    def _record_tool_acceptance(self, action: Action, observation: str) -> None:
+        """A successful tool call closes tool_result criteria and contains: proofs with the marker."""
+        board = self._acceptance
+        if board is None:
+            return
+        for criterion in board.criteria:
+            if not criterion.open:
+                continue
+            if criterion.kind == "tool_result":
+                board.record_tool_result(
+                    criterion.id, ok=True, step=self.step, action=action.type,
+                    evidence=observation,
+                )
+            elif criterion.kind == "check" and acceptance_contains_marker(criterion.text) is not None \
+                    and check_output_closes(criterion.text, passed=True, output=observation):
+                # contains:<маркер> closes only when the successful output really has it.
+                board.record_check(
+                    criterion.id, passed=True, check_id=None, step=self.step,
+                    evidence=observation,
+                )
+
+    def _record_zone_acceptance(self, result: Any) -> None:
+        """Close check criteria reported as met by merged zones (contains: still needs output)."""
+        board = self._acceptance
+        report = getattr(result, "report", None)
+        if board is None or not isinstance(report, dict):
+            return
+        by_id = {criterion.id: criterion for criterion in board.criteria}
+        for zone in report.get("zones", ()):
+            if not isinstance(zone, dict) or zone.get("status") != "merged":
+                continue
+            for entry in zone.get("acceptance", ()):
+                if not isinstance(entry, dict):
+                    continue
+                criterion = by_id.get(str(entry.get("id")))
+                if criterion is None or criterion.kind != "check" or not criterion.open:
+                    continue
+                output = str(entry.get("evidence") or "")
+                board.record_check(
+                    criterion.id,
+                    passed=check_output_closes(criterion.text, passed=entry.get("status") == "met", output=output),
+                    check_id=None, step=self.step,
+                    evidence=output or f"зона {zone.get('id')}: {entry.get('status')}",
+                )
+
+    def _apply_reviewer(self, report: ChildReport) -> bool:
+        """Reviewer with verdict != pass and findings bumps the revision (S133-10)."""
+        board = self._acceptance
+        if board is None:
+            return False
+        return board.apply_reviewer(report)
+
+    # --- F-01: plan_split / plan_run ---
+    def _plan_event(self, name: str, payload: dict[str, Any]) -> None:
+        try:
+            self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": name, **payload})
+        except Exception:  # noqa: BLE001 — журнал зон не должен ронять цикл
+            LOGGER.warning("Не удалось записать событие зон")
+
+    def _plan_file_text(self, rel: Any, name: str) -> str:
+        try:
+            raw, _, _ = safe_open_read_bytes(self.s.workspace, str(rel))
+        except (ToolError, OSError, ValueError) as exc:
+            raise ZoneIntegrationError(name, f"{name}: {exc}") from None
+        return raw.decode("utf-8", errors="replace")
+
+    def _plan_split(self, action: Action, label: str) -> Report | None:
+        """F-01: parse the plan, write briefs and zones.json under <session>/zones/."""
+        if not self.is_root or self.phase != PHASE_BUILD:
+            return self._done_step(action, label, "запрещено", "plan_split доступен только корню в build-фазе")
+        if self.s.permission_mode == "read_only":
+            return self._done_step(action, label, "запрещено", "plan_split запрещён в режиме read_only")
+        params = action.params
+        try:
+            plan_text = params.get("plan")
+            if plan_text is None and params.get("plan_file"):
+                plan_text = self._plan_file_text(params["plan_file"], "plan_file")
+            if plan_text is None and self._pending_plan is not None:
+                plan_text = self._pending_plan.content
+            if not isinstance(plan_text, str) or not plan_text.strip():
+                raise ZoneIntegrationError("empty_plan", "plan_split: нет плана (plan, plan_file или одобренный план)")
+            zone_map_text = (self._plan_file_text(params["zone_map_file"], "zone_map_file")
+                             if params.get("zone_map_file") else None)
+            report = split_plan_zones(
+                plan_text, session_dir=self.s.session.dir, workspace=self.s.workspace,
+                config=self.s.cfg.plan_split, allowlist=self.s.cfg.verification.allowlist,
+                zone_map_text=zone_map_text, run_id=params.get("run_id"),
+            )
+        except (ZoneIntegrationError, ValueError, OSError) as exc:
+            return self._done_step(action, label, "ошибка", f"Ошибка plan_split: {redact(str(exc))}")
+        if self._acceptance is None:
+            self._install_acceptance(build_acceptance_board(plan_text, emit=self._acceptance_event))
+        self._plan_event("plan.split.ready", {
+            "run_id": report["run_id"], "zones": len(report["zones"]),
+            "waves": len(report["waves"]), "plan_sha256": report["plan_sha256"],
+        })
+        summary = (f"plan_split {report['run_id']}: зон={len(report['zones'])}, "
+                   f"волн={len(report['waves'])}, base={report['base_sha'][:12]}, "
+                   f"zones.json=<session>/zones/{report['run_id']}/zones.json")
+        return self._done_step(action, label, "ok", summary)
+
+    def _plan_run(self, action: Action, label: str) -> Report | None:
+        """F-01: run waves 2–3 and the sequential merge for a split plan."""
+        if not self.is_root or self.phase != PHASE_BUILD:
+            return self._done_step(action, label, "запрещено", "plan_run доступен только корню в build-фазе")
+        if self.s.permission_mode == "read_only":
+            return self._done_step(action, label, "запрещено", "plan_run запрещён в режиме read_only")
+        manager = self.children
+        if manager is None or not callable(getattr(manager, "spawn_zone", None)):
+            return self._done_step(action, label, "ошибка",
+                                   "plan_run доступен только локальному корню с ChildManager")
+        try:
+            result = run_split_zones(
+                manager, session_dir=self.s.session.dir, workspace=self.s.workspace,
+                config=self.s.cfg.plan_split, allowlist=self.s.cfg.verification.allowlist,
+                run_id=action.params.get("run_id"), observer=self._plan_event,
+            )
+        except (ZoneIntegrationError, ValueError, OSError) as exc:
+            return self._done_step(action, label, "ошибка", f"Ошибка plan_run: {redact(str(exc))}")
+        self._record_zone_acceptance(result)
+        totals = result.report.get("totals", {}) if isinstance(result.report, dict) else {}
+        summary = (f"plan_run {result.run_id}: статус={result.status}, merged={totals.get('merged', 0)}, "
+                   f"failed={totals.get('failed', 0)}, rejected={totals.get('rejected', 0)}, "
+                   f"skipped={totals.get('skipped', 0)}, отчёт={result.zones_json}")
+        return self._done_step(action, label, "ok", summary)
 
     # --- S137-01/S137-02: goal verification over fresh tool evidence ---
     def _fresh_evidence(self) -> list[dict[str, Any]]:
@@ -3042,6 +3319,10 @@ class AgentLoop:
                                     **cut_fields, **self._query_field()})
         self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "observation",
                                           "content": journal_text, **cut_fields})
+        # S133-10: only a successful tool call in the current revision closes tool_result
+        # criteria; errors, protocol-only actions and stale revisions are not evidence.
+        if note.startswith("ok") and action.type not in NON_EVIDENCE_ACTIONS:
+            self._record_tool_acceptance(action, observation)
         # S134-05: path-triggered rules ride in the tool result (extended_content), not a new message.
         # The journal above keeps the bare observation: rule bodies never reach session/transcript files.
         model_observation = observation
@@ -3140,6 +3421,9 @@ class Deps:
     # S137-31: autonomous entry (goal/auto) only runs in a workspace the owner trusted.
     autonomous: bool = False
     workspace_trusted: bool | None = None  # None: gate not applicable (non-autonomous caller)
+    # F-01 4.3.7: explicit one-run opt-in for plan_split/plan_run (CLI `plan run`) even
+    # when `[plan_split].enabled=false`; None keeps the config value.
+    plan_split_enabled: bool | None = None
 
 
 def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
@@ -3188,7 +3472,8 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     assumptions=deps.assumptions, resume_answer=deps.resume_answer,
                     llm_switch=deps.llm_switch, action_observer=deps.action_observer,
                     children_factory=deps.children_factory,
-                    autonomous=deps.autonomous, workspace_trusted=deps.workspace_trusted)
+                    autonomous=deps.autonomous, workspace_trusted=deps.workspace_trusted,
+                    plan_split_enabled=deps.plan_split_enabled)
     allowed = registry.allowed_tools(role, is_root=True) | PLAN_STATE_TOOLS
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}

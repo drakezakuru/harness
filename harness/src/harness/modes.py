@@ -9,9 +9,13 @@ thing the agent may write.
 
 from __future__ import annotations
 
+import json
 import re
+import subprocess
 import uuid
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -264,4 +268,253 @@ def artifact_from_checkpoint(raw: Any) -> PlanArtifact | None:
         files_planned=tuple(x for x in files if isinstance(x, str)) if isinstance(files, list) else (),
         risks=tuple(x for x in risks if isinstance(x, str)) if isinstance(risks, list) else (),
         checks=tuple(x for x in checks if isinstance(x, str)) if isinstance(checks, list) else (),
+    )
+
+
+# --- S133-10: критерии приёмки ---
+_CONTAINS_PREFIX = "contains:"
+
+
+def acceptance_contains_marker(text: str) -> str | None:
+    """Marker of a ``contains:<маркер>`` criterion; None for every other criterion kind.
+
+    A ``contains:`` criterion is closed only by a successful check whose output contains
+    the marker — a passed check without that line is not proof.
+    """
+    raw = str(text or "").strip()
+    if not raw.lower().startswith(_CONTAINS_PREFIX):
+        return None
+    return raw[len(_CONTAINS_PREFIX):].strip()
+
+
+def check_output_closes(text: str, *, passed: bool, output: str = "") -> bool:
+    """Whether one check outcome closes a criterion: success and, for contains:, the marker."""
+    if not passed:
+        return False
+    marker = acceptance_contains_marker(text)
+    if marker is None:
+        return True
+    return bool(marker) and marker in str(output or "")
+
+
+def build_acceptance_board(plan_text: str, *, emit: Callable[[str, Mapping[str, Any]], None] | None = None):
+    """Criteria of a WORK-like plan (``acceptance:`` fields) as an ``AcceptanceBoard``.
+
+    Uses the same IDs as the zone briefs (``<item>/<index>``) so a zone report and the
+    root cycle speak about the same criteria. No items → None (task without criteria).
+    """
+    from .acceptance import AcceptanceBoard, Criterion
+    from .zone_plan import ZonePlanError, acceptance_kind, parse_plan_items
+
+    try:
+        items = parse_plan_items(plan_text or "")
+    except ZonePlanError:
+        # plan_write is free markdown: a text without WORK items simply has no criteria.
+        return None
+    criteria: list[Criterion] = []
+    for item in items:
+        for index, text in enumerate(item.acceptance, start=1):
+            kind = acceptance_kind(text)
+            criteria.append(Criterion(
+                id=f"{item.id}/{index}", text=text, kind=kind, required=True,
+                evidence=(),
+            ))
+    if not criteria:
+        return None
+    return AcceptanceBoard(criteria, emit=emit)
+
+
+# --- F-01: plan_split / plan_run ---
+ZONES_DIRNAME = "zones"
+PLAN_SPLIT_PLAN = "PLAN.md"
+ZONE_MAP_NAME = "ZONE-MAP.toml"
+_RUN_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
+
+
+class ZoneIntegrationError(ValueError):
+    """plan_split/plan_run refused before touching zones (no plan, no git, bad run id)."""
+
+    def __init__(self, code: str, message: str) -> None:
+        self.code = code
+        super().__init__(message)
+
+    def __str__(self) -> str:
+        return f"{self.code}: {super().__str__()}"
+
+
+def new_run_id() -> str:
+    return f"zr-{datetime.now(timezone.utc):%Y%m%d%H%M%S}-{uuid.uuid4().hex[:4]}"
+
+
+def validate_run_id(value: str | None) -> str:
+    if value is None:
+        return new_run_id()
+    if not isinstance(value, str) or _RUN_ID_RE.fullmatch(value) is None:
+        raise ZoneIntegrationError("invalid_run_id", "run_id должен быть слагом [a-z0-9-], до 64 символов")
+    return value
+
+
+def session_zones_dir(session_dir: str | Path) -> Path:
+    return Path(session_dir) / ZONES_DIRNAME
+
+
+def _git_head(workspace: Path) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(workspace), "rev-parse", "--verify", "HEAD^{commit}"],
+            capture_output=True, text=True, timeout=120.0, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ZoneIntegrationError("not_a_git_repo", f"git недоступен: {type(exc).__name__}") from None
+    if result.returncode != 0 or not result.stdout.strip():
+        raise ZoneIntegrationError("not_a_git_repo", "workspace не git-репозиторий или HEAD не разрешается")
+    return result.stdout.strip()
+
+
+def _zone_map(zone_map_text: str | None, workspace: Path):
+    from .zone_plan import load_zone_map, parse_zone_map
+
+    if zone_map_text is not None:
+        return parse_zone_map(zone_map_text)
+    candidate = Path(workspace) / "zone-map.toml"
+    if candidate.is_file():
+        return load_zone_map(candidate)
+    return None
+
+
+def split_plan_zones(
+    plan_text: str,
+    *,
+    session_dir: str | Path,
+    workspace: str | Path,
+    config: Any,
+    allowlist: Mapping[str, Any] | Sequence[str],
+    zone_map_text: str | None = None,
+    run_id: str | None = None,
+) -> dict[str, Any]:
+    """Parse a WORK-like plan, write ``<session>/zones/<run_id>/`` briefs and ``zones.json``.
+
+    The only write root is ``<session>/zones/``; the workspace is read for git HEAD and
+    the optional zone map. A plan without items or with a missing check fails closed.
+    """
+    from .zone_plan import BriefContext, brief_sha256, build_zone_plan, parse_plan_items, render_brief
+
+    text = str(plan_text or "").strip()
+    if not text:
+        raise ZoneIntegrationError("empty_plan", "plan_split: план пуст")
+    items = parse_plan_items(text)
+    if not items:
+        raise ZoneIntegrationError("empty_plan", "plan_split: в плане нет пунктов S1xx-xx")
+    parallel = int(getattr(config, "parallel", 3))
+    max_zones = int(getattr(config, "max_zones", 12))
+    plan = build_zone_plan(items, _zone_map(zone_map_text, Path(workspace)), parallel=parallel,
+                           max_zones=max_zones, allowlist=allowlist)
+    rid = validate_run_id(run_id)
+    base_sha = _git_head(Path(workspace))
+    run_dir = session_zones_dir(session_dir) / rid
+    run_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(run_dir / PLAN_SPLIT_PLAN, redact(text) + "\n", mode=0o600, create_parents=True)
+    if zone_map_text:
+        atomic_write_text(run_dir / ZONE_MAP_NAME, redact(zone_map_text), mode=0o600, create_parents=True)
+    worktrees_root = run_dir / "worktrees"
+    briefs: dict[str, str] = {}
+    zones: list[dict[str, Any]] = []
+    for zone in plan.zones:
+        context = BriefContext(
+            base_sha=base_sha, branch=f"zones/{rid}/{zone.id}",
+            worktree=str(worktrees_root / zone.id), run_id=rid, checks=allowlist,
+            integration_branch=f"zones/{rid}/integration",
+        )
+        brief = render_brief(zone, plan, context)
+        digest = brief_sha256(brief)
+        atomic_write_text(run_dir / zone.id / "BRIEF.md", brief, mode=0o600, create_parents=True)
+        briefs[zone.id] = digest
+        zones.append({
+            **zone.to_dict(), "brief_sha256": digest,
+            "brief": f"{zone.id}/BRIEF.md", "status": "planned",
+            "branch": context.branch, "worktree": context.worktree,
+        })
+    report: dict[str, Any] = {
+        "schema": 1,
+        "run_id": rid,
+        "plan_sha256": plan.plan_sha256,
+        "base_sha": base_sha,
+        "integration_branch": f"zones/{rid}/integration",
+        "status": "planned",
+        "config": {
+            "parallel": plan.parallel,
+            "max_zones": max_zones,
+            "zone_steps": getattr(config, "zone_steps", 60),
+            "zone_seconds": getattr(config, "zone_seconds", 1800.0),
+        },
+        "plan_file": PLAN_SPLIT_PLAN,
+        "zone_map": ZONE_MAP_NAME if zone_map_text else None,
+        "waves": [wave.to_dict() for wave in plan.waves],
+        "zones": zones,
+        "briefs": briefs,
+        "matcher": plan.matcher,
+    }
+    atomic_write_text(run_dir / "zones.json", redact(json.dumps(report, ensure_ascii=False, indent=2)) + "\n",
+                      mode=0o600, create_parents=True)
+    return report
+
+
+def latest_split_run(session_dir: str | Path) -> str | None:
+    """Newest ``<session>/zones/<run_id>`` that has a plan file, or None."""
+    root = session_zones_dir(session_dir)
+    try:
+        names = sorted(
+            (entry.name for entry in root.iterdir()
+             if entry.is_dir() and _RUN_ID_RE.fullmatch(entry.name) and (entry / PLAN_SPLIT_PLAN).is_file()),
+            reverse=True,
+        )
+    except OSError:
+        return None
+    return names[0] if names else None
+
+
+def load_split_run(session_dir: str | Path, run_id: str | None = None) -> tuple[Path, str, str | None]:
+    """`(run_dir, plan_text, zone_map_text)` of a split run; refuses a missing run."""
+    rid = latest_split_run(session_dir) if run_id is None else validate_run_id(run_id)
+    if rid is None:
+        raise ZoneIntegrationError("run_not_found", "в сессии нет размеченного плана: сначала plan split")
+    run_dir = session_zones_dir(session_dir) / rid
+    try:
+        plan_text = (run_dir / PLAN_SPLIT_PLAN).read_text(encoding="utf-8")
+    except OSError:
+        raise ZoneIntegrationError("run_not_found", f"нет {PLAN_SPLIT_PLAN} для run {rid}") from None
+    zone_map_text = None
+    candidate = run_dir / ZONE_MAP_NAME
+    if candidate.is_file():
+        try:
+            zone_map_text = candidate.read_text(encoding="utf-8")
+        except OSError:
+            zone_map_text = None
+    return run_dir, plan_text, zone_map_text
+
+
+def run_split_zones(
+    manager: Any,
+    *,
+    session_dir: str | Path,
+    workspace: str | Path,
+    config: Any,
+    allowlist: Mapping[str, Any] | Sequence[str],
+    run_id: str | None = None,
+    observer: Callable[[str, dict[str, Any]], None] | None = None,
+):
+    """Run waves 2–3 and the sequential merge for a plan written by ``plan_split``."""
+    from .zone_plan import build_zone_plan, parse_plan_items
+    from .zone_run import run_zone_plan
+
+    run_dir, plan_text, zone_map_text = load_split_run(session_dir, run_id)
+    items = parse_plan_items(plan_text)
+    if not items:
+        raise ZoneIntegrationError("empty_plan", "в сохранённом плане нет пунктов S1xx-xx")
+    plan = build_zone_plan(items, _zone_map(zone_map_text, Path(workspace)),
+                           parallel=int(getattr(config, "parallel", 3)),
+                           max_zones=int(getattr(config, "max_zones", 12)), allowlist=allowlist)
+    return run_zone_plan(
+        manager, repo=Path(workspace), plan=plan, zones_dir=run_dir, run_id=run_dir.name,
+        config=config, checks=allowlist, observer=observer,
     )

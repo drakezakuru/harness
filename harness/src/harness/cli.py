@@ -1905,7 +1905,38 @@ def _cmd_handoff(env: _Env) -> int:
         env.out(f"сессия {sid}: статус={receipt.status}, исход={receipt.outcome}, причина={receipt.stop_reason}")
         env.out(f"продолжение: {receipt.continuation.get('resume_command', 'нет')}")
     return EXIT_OK
-def _cmd_plan(env: _Env) -> int:
+def _plan_session(env: _Env) -> tuple[str, Path] | None:
+    """Session for `plan split`/`plan run`: explicit --session or the newest local one."""
+    base = Path(env.cfg.session.dir)
+    sid = getattr(env.args, "session", None)
+    if sid is not None:
+        if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+            env.err(f"недопустимое имя сессии: {sid!r}")
+            return None
+        if not (base / sid).is_dir():
+            env.err(f"нет локальной сессии {sid}")
+            return None
+        return sid, base / sid
+    newest = _newest_local(base)
+    if newest is None:
+        env.err("нет локальных сессий: создайте сессию или укажите --session")
+        return None
+    return newest, base / newest
+
+
+def _latest_plan_file(session_dir: Path) -> Path | None:
+    plan_dir = session_dir / "plan"
+    try:
+        files = [path for path in plan_dir.glob("plan-*.md")
+                 if path.is_file() and path.stem.split("-", 1)[-1].isdigit()]
+    except OSError:
+        return None
+    if not files:
+        return None
+    return max(files, key=lambda path: int(path.stem.split("-", 1)[1]))
+
+
+def _cmd_plan_ingest(env: _Env) -> int:
     args = env.args
     roots = list(args.root) if args.root else list(plan_ingest.default_plan_roots())
     if not roots:
@@ -1929,6 +1960,90 @@ def _cmd_plan(env: _Env) -> int:
                 f"(этапов={s['stages']}, заданий={s['tasks']}), дублей={s['duplicates']}, "
                 f"owner-gate={s['owner_gate']}, auto={s['auto']}, digest={payload['digest'][:16]}")
     return EXIT_OK
+
+
+def _cmd_plan_split(env: _Env) -> int:
+    """F-01: plan -> zones under <session>/zones/ + self-contained briefs."""
+    from .modes import ZoneIntegrationError, split_plan_zones
+
+    resolved = _plan_session(env)
+    if resolved is None:
+        return EXIT_USAGE
+    _sid, session_dir = resolved
+    args = env.args
+    plan_path = Path(args.plan).expanduser() if args.plan else _latest_plan_file(session_dir)
+    if plan_path is None:
+        env.err("нет плана: укажите --plan FILE или запишите план в сессии (plan_write)")
+        return EXIT_USAGE
+    try:
+        plan_text = plan_path.read_text(encoding="utf-8")
+        zone_map_text = Path(args.zone_map).expanduser().read_text(encoding="utf-8") if args.zone_map else None
+        report = split_plan_zones(
+            plan_text, session_dir=session_dir, workspace=Path(env.cfg.workspace.root),
+            config=env.cfg.plan_split, allowlist=env.cfg.verification.allowlist,
+            zone_map_text=zone_map_text, run_id=args.run_id,
+        )
+    except (ZoneIntegrationError, ValueError, OSError) as exc:
+        env.err(f"ошибка plan split: {exc}")
+        return EXIT_USAGE
+    if args.json:
+        _emit({"type": "plan.split.ready", **report}, env.stdout)
+    else:
+        env.out(f"plan split: run={report['run_id']}, зон={len(report['zones'])}, "
+                f"волн={len(report['waves'])}, base={report['base_sha'][:12]}, "
+                f"каталог={session_dir / 'zones' / report['run_id']}")
+    return EXIT_OK
+
+
+def _cmd_plan_run(env: _Env) -> int:
+    """F-01: run waves 2–3 and the sequential merge for a split plan."""
+    from .children import ChildManager
+    from .loop import _build
+    from .modes import ZoneIntegrationError, run_split_zones
+    from .subagent_registry import default_registry
+
+    resolved = _plan_session(env)
+    if resolved is None:
+        return EXIT_USAGE
+    _sid, session_dir = resolved
+    cfg = env.cfg
+    workspace = Path(cfg.workspace.root)
+    deps = env.deps or _local_deps_for_env(env)
+    try:
+        session = Session(Path(cfg.session.dir), _sid).create()
+        loop = _build(cfg, deps, session, role="lead")
+        rights = default_registry(workspace).allowed_tools("lead", is_root=True)
+        manager = ChildManager(loop._run_child, cfg.limits, depth=0, parent_rights=rights,
+                               owner="root", workspace=workspace)
+
+        def observer(name: str, payload: dict[str, Any]) -> None:
+            session.append_step({"agent": "root", "kind": name, **payload})
+
+        result = run_split_zones(
+            manager, session_dir=session_dir, workspace=workspace, config=cfg.plan_split,
+            allowlist=cfg.verification.allowlist, run_id=env.args.run_id, observer=observer,
+        )
+    except (ZoneIntegrationError, ValueError, OSError, SessionError) as exc:
+        env.err(f"ошибка plan run: {exc}")
+        return EXIT_USAGE
+    payload = result.to_dict()
+    if env.args.json:
+        _emit({"type": "plan.run.finished", **payload}, env.stdout)
+    else:
+        totals = payload.get("totals", {})
+        env.out(f"plan run {result.run_id}: статус={result.status}, merged={totals.get('merged', 0)}, "
+                f"failed={totals.get('failed', 0)}, rejected={totals.get('rejected', 0)}, "
+                f"skipped={totals.get('skipped', 0)}, отчёт={result.zones_json}")
+    return EXIT_OK if result.status == "completed" else EXIT_PARTIAL
+
+
+def _cmd_plan(env: _Env) -> int:
+    sub = getattr(env.args, "plan_cmd", None)
+    if sub == "split":
+        return _cmd_plan_split(env)
+    if sub == "run":
+        return _cmd_plan_run(env)
+    return _cmd_plan_ingest(env)
 
 
 def _cmd_doctor(env: _Env) -> int:
