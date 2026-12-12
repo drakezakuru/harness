@@ -1032,7 +1032,9 @@
         "sidecar",
         "--json",
         "--config",
-        "{config}"
+        "{config}",
+        "--cycle-profile",
+        "advanced"
       ],
       "kind": "stream",
       "folder": "required",

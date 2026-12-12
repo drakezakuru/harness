@@ -52,7 +52,7 @@ describe("bridge contract v2", () => {
       { goal: "Check cycle", permission: "ask", role: "lead", network: "denied" },
       ctx,
     );
-    expect(sidecar.argv).toEqual(["sidecar", "--json", "--config", ctx.config]);
+    expect(sidecar.argv).toEqual(["sidecar", "--json", "--config", ctx.config, "--cycle-profile", "advanced"]);
     expect(sidecar.argv).not.toContain("--detach");
   });
 

@@ -88,7 +88,7 @@
         "type": "stream.start", "op": "cycle.start", "folderId": "@FOLDER_ID@", "permission": "ask",
         "params": { "goal": "Exercise host parity", "permission": "ask", "role": "lead", "network": "denied", "cycle": "c-host-parity", "deadlineMinutes": 7 }
       },
-      "argv": ["sidecar", "--json", "--config", "@CONFIG@"],
+      "argv": ["sidecar", "--json", "--config", "@CONFIG@", "--cycle-profile", "advanced"],
       "stdin": { "v": 1, "cmd": "start", "cycle": "c-host-parity", "session": null, "resume": false, "workspace": "@WORKSPACE@", "folder_token": "@FOLDER_TOKEN@", "goal": "Exercise host parity", "role": "lead", "permission": "ask", "network": "denied", "deadline": { "kind": "minutes", "minutes": 7 }, "plan_before_edit": false },
       "frame": { "type": "cycle.start", "cycle": "c-host-parity", "session": "s-parity", "folderToken": "@FOLDER_TOKEN@" },
       "diagnosticLine": "parity core ready"
