@@ -1,5 +1,15 @@
 # Changelog Sqwidix
 
+## v0.1.4.0.1
+
+- Главная фича: автодробление широкого плана на зоны по владению файлами (union-find, пересечения — ошибка до spawn), волновой runner 2–3 зоны в изолированных worktree, самодостаточные брифы с sha256, последовательный merge с проверкой ownership и post-merge проверками, машинный отчёт `zones.json`/`PLAN-RUN.md`. Зоны запускает внутренний `spawn_zone`; модельный `spawn` не может породить `implementer`.
+- Права: единый движок `[permissions]` и `.harness/policy.toml` (prefix/glob/линейный regex, last-match-wins, `deny` до JEV, path-glob только внутри workspace); сохранённые решения `once/always/reject` с project-store `0600` и policy epoch; события прав пишутся в `session.jsonl`.
+- Приёмка: `AcceptanceBoard` с ревизиями — `tool_result` закрывается только успешным вызовом в текущей ревизии, steer и замечание ревьюера повышают ревизию, `finish` блокируется open/blocked критериями.
+- Делегирование child-разговором: `target`, `isolation`, обязательный `brief`, `isolation_note` при деградации, `parent_conversation_id`; worktree-изоляция без тихого перехода в shared.
+- Инструменты и контекст: `sqwidix compare` (Arena-lite) с diff/метриками и ручным `pick`; несколько источников скиллов (`sqwidix`/`claude`, `0600`, HTTPS-only); path-triggered rules в `extended_content` результата инструмента с dedupe.
+- Исправления интеграции: события прав больше не создают псевдо-агента в `sessions list`; worktree-план вынесен в ядро (S136-02); user-level path-rules не теряются при включённых `[instructions]`.
+- Release: тег `v0.1.4.0.1` соответствует внутренней semver-версии `0.1.4.1`; артефакты 0.1.4.1.
+
 ## v0.1.4.0
 
 - Собраны 75 принятых предложений из серии аудитов 0.1.3.2–0.1.3.9 (фазы A–M): A20 — бюджеты только время и шаги, токены нигде не лимит; пустые ответы и обрывы вывода — отдельные классы без штрафа K2; повторы действий, no-progress и truncated-write guard; system-reminder канал; финальный ход.
