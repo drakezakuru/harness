@@ -3042,7 +3042,20 @@ class AgentLoop:
                                     **cut_fields, **self._query_field()})
         self.s.session.append_transcript({"agent": self.agent_id, "step": self.step, "role": "observation",
                                           "content": journal_text, **cut_fields})
-        self._observe(observation)
+        # S134-05: path-triggered rules ride in the tool result (extended_content), not a new message.
+        # The journal above keeps the bare observation: rule bodies never reach session/transcript files.
+        model_observation = observation
+        if note.startswith("ok"):
+            engine = getattr(self, "_path_rules_engine", None)
+            if engine is None:
+                from .path_rules import PathRuleEngine
+
+                engine = PathRuleEngine(self.s.workspace, self.s.session)
+                self._path_rules_engine = engine
+            extra = engine.extended_content(action, agent_id=self.agent_id, step=self.step)
+            if extra:
+                model_observation = f"{observation}\n\n{extra}"
+        self._observe(model_observation)
         notice = self._pending_repeat_notice
         self._pending_repeat_notice = None
         if notice:
