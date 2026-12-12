@@ -5,6 +5,8 @@
 - `harness review [SESSION] [--workdir DIR] [-o FILE] [--json]` — открыть отчёт сессии (Markdown)
 - `harness cancel [SESSION] [--workdir DIR] [--reason TEXT] [--last] [--json]` — отменить локальную сессию
 - `sqwidix recipe validate|render|run|deeplink FILE` — локальные декларативные рецепты
+- `sqwidix plugins list|inspect|enable|disable` — локальные данные и правила проекта; hooks только для просмотра
+- `sqwidix plugins search|install` — явный запрос к индексу или установка локального архива по SHA-256
 - `harness chat` (REPL; server REPL when `[owner]`+`[server]` are configured, local offline REPL otherwise)
 - `harness sync preview|upload|download|diff|apply|rollback`
 - `harness sessions list|show|export|resume|fork|rewind|restore|archive|unarchive|status|events|steer|pause|unpause|cancel`
@@ -366,16 +368,123 @@ def _confirm_callback(env: _Env) -> Callable[[str, str], bool | str]:
     return confirm
 
 
+def _check_plugin_destination(root: Path, scope: str, kind: str, name: str) -> None:
+    from .plugin_discovery import discover_plugins
+    from .plugins import PLUGIN_ID_RE, PluginError
+    from .safety import contains_secret
+    from .skills_marketplace import default_cache_root
+
+    if not PLUGIN_ID_RE.fullmatch(name) or contains_secret(name) or is_secret_path(name):
+        raise PluginError("extension_name_invalid", "extension_name_invalid")
+    if name.startswith("builtin."):
+        raise PluginError("plugin_protected", "plugin_protected")
+    skill = kind == "skill"
+    if scope == "project":
+        base = root / ".harness" / ("skills" if skill else "plugins")
+    else:
+        base = default_cache_root() if skill else Path.home() / ".config/sqwidix/plugins"
+    target = base / name
+    index = base / ("skills-index.json" if skill else "plugins-index.json")
+    for path in (target, index, root / ".harness/plugin-consents.json"):
+        if (not path.is_absolute() or path.resolve() != path or is_secret_path(str(path))
+                or not str(path).isprintable() or contains_secret(str(path))):
+            raise PluginError("plugin_path_invalid", "plugin_path_invalid")
+    for entry in discover_plugins(root).entries:
+        if entry.manifest.id == name and (entry.source != scope or Path(entry.path).parent != target):
+            raise PluginError("plugin_duplicate_id", "plugin_duplicate_id")
+
+
+def _plugin_market(args: argparse.Namespace, root: Path) -> dict[str, Any]:
+    """P3/P4 own parsing, consent, integrity checks and transactional publishing."""
+    from . import extension_index
+    from .atomic_write import safe_open_read_bytes
+    from .plugin_capabilities import parse_consent
+    from .plugin_package import (
+        MAX_PACKAGE_BYTES,
+        install_plugin_package,
+        parse_plugin_package,
+    )
+    from .plugins import PLUGIN_ID_RE, PluginError
+    from .plugins_store import workspace_root
+    from .safety import contains_secret
+    from .skills_marketplace import DEFAULT_REGISTRY_URL, require_sha256
+
+    def index():
+        # Only this explicit command can contact the registry. Never derive it from project files.
+        url = args.registry if args.registry is not None else DEFAULT_REGISTRY_URL
+        if (not url.startswith("https://") or "?" in url or "#" in url or contains_secret(url)):
+            raise PluginError("index_url_invalid", "index_url_invalid")
+        return extension_index.fetch_extension_index(url)
+
+    if args.plugins_cmd == "search":
+        if not 1 <= args.limit <= 100:
+            raise PluginError("index_limit_invalid", "index_limit_invalid")
+        matches = index().search(args.query, kind=args.kind, limit=args.limit)
+        # Description/tags are searchable but not copied from the wire to terminal diagnostics.
+        return {"plugins": [
+            {"name": item.name, "kind": item.kind, "version": item.version, "engines": item.engines,
+             "sha256": require_sha256(item) if item.sha256 is not None else None}
+            for item in matches if PLUGIN_ID_RE.fullmatch(item.name) and not contains_secret(item.name)
+            and item.engines.isprintable() and not item.name.startswith("builtin.")
+        ]}
+    root = workspace_root(root, trusted=True)
+    consent = parse_consent(args.consent)
+    local = args.name.lower().endswith(extension_index.PACKAGE_SUFFIXES) or "/" in args.name
+    if local:
+        path = root / args.name
+        if (args.registry is not None or args.kind not in (None, "plugin") or not path.is_relative_to(root)
+                or ".." in path.parts or "\\" in args.name or is_secret_path(str(path))
+                or is_vcs_or_config_path(str(path.relative_to(root))) or path.resolve() != path):
+            raise PluginError("plugin_path_invalid", "plugin_path_invalid")
+        if not args.sha256:
+            raise PluginError("plugin_sha256_required", "plugin_sha256_required")
+        data = safe_open_read_bytes(root, path.relative_to(root), max_bytes=MAX_PACKAGE_BYTES)[0]
+        package = parse_plugin_package(data, expected_sha256=args.sha256)
+        _check_plugin_destination(root, args.scope, "plugin", package.id)
+        installed = install_plugin_package(data, expected_sha256=args.sha256, workspace=root,
+                                           scope=args.scope, consent=consent)
+        return {"name": installed.id, "kind": "plugin", "scope": installed.scope, "version": installed.version,
+                "sha256": installed.sha256, "path": str(installed.plugin_dir),
+                "capabilities": list(installed.capabilities)}
+
+    if not PLUGIN_ID_RE.fullmatch(args.name) or contains_secret(args.name):
+        raise PluginError("extension_name_invalid", "extension_name_invalid")
+    catalog = index()
+    entry = catalog.select(args.name, kind=args.kind)
+    require_sha256(entry)  # An explicit pin may tighten, never replace, required index integrity.
+    _check_plugin_destination(root, args.scope, entry.kind, entry.name)
+    result = extension_index.install_extension_entry(
+        entry, registry_url=catalog.registry_url, workspace=root, scope=args.scope, consent=consent,
+        expected_sha256=args.sha256,
+    )
+    return {"name": result.name, "kind": result.kind, "scope": result.scope, "version": result.version,
+            "sha256": result.sha256, "path": str(result.path),
+            "capabilities": list(result.package.capabilities) if result.package else []}
+
+
 def _cmd_plugins(env: _Env) -> int:
     """S138-02: local metadata and state do not require a provider or project config."""
+    from .extension_index import ExtensionIndexError
+    from .plugin_capabilities import CAPABILITIES, CapabilityError
     from .plugin_discovery import discover_plugins
     from .plugins import PluginError
     from .plugins_store import set_enabled
+    from .skills_marketplace import MarketplaceError
 
     args = env.args
     cmd = args.plugins_cmd
     try:
         root = _project_workdir(args)
+        if cmd in {"search", "install"}:
+            result = _plugin_market(args, root)
+            if args.json:
+                _emit(result, env.stdout)
+            elif cmd == "search":
+                for match in result["plugins"]:
+                    env.out(f"{match['name']}\t{match['kind']}\t{match['version'] or '-'}\t{match['engines'] or '*'}")
+            else:
+                env.out(f"Установлено: {result['name']} ({result['kind']}, {result['scope']}) → {result['path']}")
+            return EXIT_OK
         if cmd in {"enable", "disable"}:
             on = cmd == "enable"
             set_enabled(root, args.name, enable=on)
@@ -401,12 +510,21 @@ def _cmd_plugins(env: _Env) -> int:
                 for item in items:
                     env.out("\t".join(str(value) for value in item.values()))
         return EXIT_OK
-    except (PluginError, OSError, RuntimeError, ValueError) as exc:
-        code = exc.code if isinstance(exc, PluginError) else "plugin_discovery_error"
+    except BrokenPipeError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - transport exceptions have no common safe public base
+        # Transport errors may include private headers, URLs or arbitrary payloads.
+        # Only local machine codes and the four known capability names are public.
+        code = "extension_error" if cmd in {"search", "install"} else "plugin_discovery_error"
+        if (isinstance(exc, (PluginError, ExtensionIndexError, MarketplaceError))
+                and isinstance(exc.code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", exc.code)):
+            code = exc.code
+        cause = exc if isinstance(exc, CapabilityError) else exc.__cause__
+        missing = [c for c in CAPABILITIES if isinstance(cause, CapabilityError) and c in cause.missing]
         if args.json:
-            _emit({"ok": False, "error": code}, env.stdout)
+            _emit({"ok": False, "error": code, **({"missing": missing} if missing else {})}, env.stdout)
         else:
-            env.err(f"Ошибка расширений: {code}")
+            env.err(f"Ошибка расширений: {code}" + (": " + ", ".join(missing) if missing else ""))
         return EXIT_USAGE
 
 

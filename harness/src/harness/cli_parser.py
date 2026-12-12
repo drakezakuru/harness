@@ -105,13 +105,17 @@ def _add_compare_parser(sub) -> None:
 
 
 def _add_plugins_parser(sub) -> None:
-    parser = sub.add_parser("plugins", help="Локальные расширения и правила включения проекта")
+    from .extension_index import KINDS
+
+    parser = sub.add_parser("plugins", help="Каталог расширений, правила проекта, поиск и установка")
     commands = parser.add_subparsers(dest="plugins_cmd", required=True)
     for name, help_text in (
         ("list", "Показать локальные расширения без сети"),
         ("inspect", "Манифест, совместимость и статус без запуска расширения"),
         ("enable", "Включить по идентификатору или маске (* и ?)"),
         ("disable", "Отключить по идентификатору или маске (* и ?)"),
+        ("search", "Найти расширения в HTTPS-индексе"),
+        ("install", "Установить данные из индекса или локального архива, без запуска"),
     ):
         command = commands.add_parser(name, help=help_text, allow_abbrev=False)
         command.add_argument("--workdir", metavar="DIR", help="Доверенная папка проекта")
@@ -119,7 +123,18 @@ def _add_plugins_parser(sub) -> None:
         if name in ("list", "inspect"):
             command.add_argument("--trusted-mcp-file", metavar="FILE", type=str,
                                  help="Явно выбранный внешний профиль 0600 вместо проектного mcp.json")
-        if name != "list":
+        if name in ("search", "install"):
+            command.add_argument("--registry", metavar="HTTPS_URL", help="Адрес выбранного индекса")
+            command.add_argument("--kind", choices=KINDS, help="Тип расширения в индексе")
+        if name == "search":
+            command.add_argument("query", metavar="QUERY", help="Поиск по имени, описанию и тегам")
+            command.add_argument("--limit", type=int, default=20, help="Число результатов (1..100)")
+        elif name == "install":
+            command.add_argument("name", metavar="NAME_OR_FILE", help="Имя из индекса или архив внутри проекта")
+            command.add_argument("--scope", choices=("project", "global"), default="project")
+            command.add_argument("--consent", metavar="CAPS", default="", help="Явное согласие через запятую")
+            command.add_argument("--sha256", metavar="HEX", help="SHA-256 архива (для локального файла обязателен)")
+        elif name != "list":
             command.add_argument("name", metavar="ID" if name == "inspect" else "ID_OR_GLOB")
 
 
