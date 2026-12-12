@@ -1241,7 +1241,7 @@
       "import:from harness": 1
     },
     "harness/src/harness/children.py": {
-      "import:from harness": 4
+      "import:from harness": 7
     },
     "harness/src/harness/cli.py": {
       "env:HARNESS_OWNER_PASSWORD": 1
@@ -1561,6 +1561,9 @@
     "harness/tests/_m_imports.py": {
       "env:HARNESS_ROOT": 4
     },
+    "harness/tests/test_child_delegation.py": {
+      "import:from harness": 3
+    },
     "harness/tests/test_cli_project.py": {
       "env:HARNESS_ROOT": 5
     },
@@ -1612,6 +1615,9 @@
       "env:HARNESS_RUST_SUPERVISOR_BIN": 2,
       "env:HARNESS_SKILLS_REGISTRY_URL": 2,
       "env:HARNESS_SSH_KEY_FILE": 1
+    },
+    "harness/tests/test_zone_run.py": {
+      "import:from harness": 4
     },
     "meta/reports/H-BREAKAGE.md": {
       "env:HARNESS_BACKEND_INSTALLED_PYTHON": 1,
