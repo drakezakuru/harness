@@ -71,6 +71,32 @@ class MinimalWheelTest(unittest.TestCase):
                 self.assertEqual(audit({CLI: statement}), ["extra-only direct import"])
         self.assertEqual(audit({CLI: "def optional():\n    import example.remote"}), [])
 
+    def test_conditional_and_guarded_module_imports(self):
+        for block in (
+            "if True:\n    from . import desktop_resources",
+            "try:\n    from . import desktop_resources\nexcept ImportError:\n    pass",
+            "try:\n    pass\nexcept ImportError:\n    import harness.desktop_resources",
+            "try:\n    pass\nfinally:\n    import harness.desktop_resources",
+            "if flag:\n    pass\nelse:\n    import harness.desktop_resources",
+            "with context:\n    import harness.desktop_resources",
+            "for item in items:\n    import harness.desktop_resources",
+            "class Panel:\n    if flag:\n        import harness.desktop_resources",
+            "match mode:\n    case 'ui':\n        from . import desktop_resources",
+        ):
+            with self.subTest(block=block):
+                self.assertEqual(audit({CLI: block}), ["extra-only direct import"])
+                self.assertEqual(audit({PARSER: BASE[PARSER] + block}), ["extra-only direct import"])
+
+    def test_function_imports_remain_deferred(self):
+        for block in (
+            "def optional():\n    from . import desktop_resources",
+            "if flag:\n    async def optional():\n        import harness.desktop_resources",
+            "class Panel:\n    def show(self):\n        from . import desktop_resources",
+            "def optional():\n    class Panel:\n        import harness.desktop_resources",
+        ):
+            with self.subTest(block=block):
+                self.assertEqual(audit({CLI: block}), [])
+
     def test_extra_payload_even_if_not_imported(self):
         for path in ("harness/sidecar.py", "sqwidix/desktop/__init__.py",
                      "sqwidix-0.0.0.data/purelib/harness/server_tools.py"):

@@ -18,8 +18,13 @@ EXTRA_ONLY = re.compile(
 
 
 def _modules(source):
-    """Direct imports only; local imports in function bodies are not startup imports."""
-    for node in ast.parse(source).body:
+    """Inspect all module/class branches without evaluating guards or deferred bodies."""
+    pending = [ast.parse(source)]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        pending.extend(ast.iter_child_nodes(node))
         if isinstance(node, ast.Import):
             yield from (item.name for item in node.names)
         elif isinstance(node, ast.ImportFrom):
