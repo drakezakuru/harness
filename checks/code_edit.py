@@ -103,14 +103,14 @@ def git_available() -> bool:
     return shutil.which("git") is not None
 
 
-def docker_available(binary: str = "docker") -> bool:
-    """Return True only when a Docker daemon answers; a missing binary is False."""
+def docker_available(binary: str = "docker", image: str = DEFAULT_DOCKER_IMAGE) -> bool:
+    """Require a reachable daemon and a locally available image; never pull it."""
     path = shutil.which(binary)
     if path is None:
         return False
     try:
         proc = subprocess.run(
-            [path, "info", "--format", "{{.ServerVersion}}"],
+            [path, "image", "inspect", "--format", "{{.Id}}", "--", image],
             capture_output=True, text=True, timeout=10, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -118,10 +118,11 @@ def docker_available(binary: str = "docker") -> bool:
     return proc.returncode == 0
 
 
-def sandbox_status(sandbox: str, docker: str | None = None) -> dict[str, Any]:
+def sandbox_status(sandbox: str, docker: str | None = None,
+                   image: str | None = None) -> dict[str, Any]:
     if sandbox not in SANDBOXES:
         return {"sandbox": sandbox, "available": False, "reason": "unknown_sandbox"}
-    if sandbox == "docker" and not docker_available(docker or "docker"):
+    if sandbox == "docker" and not docker_available(docker or "docker", image or DEFAULT_DOCKER_IMAGE):
         return {"sandbox": sandbox, "available": False, "reason": "sandbox_unavailable"}
     return {"sandbox": sandbox, "available": True, "reason": "ok"}
 
@@ -225,7 +226,7 @@ def _docker_prefix(workdir: Path, *, docker: str, image: str,
         uid, gid = 65534, 65534
         _world_writable(workdir)
     cmd = [
-        docker, "run", "--rm", "--network", "none", "--read-only",
+        docker, "run", "--rm", "--pull=never", "--network", "none", "--read-only",
         "--user", f"{uid}:{gid}", "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges", "--pids-limit", "256",
         "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=64m",
@@ -241,14 +242,17 @@ def _docker_prefix(workdir: Path, *, docker: str, image: str,
 
 def run_tests(workdir: str | Path, *, sandbox: str = DEFAULT_SANDBOX, python: str | None = None,
               docker: str | None = None, image: str | None = None,
-              timeout: float = DEFAULT_TEST_TIMEOUT) -> dict[str, Any]:
-    """Run ``unittest`` in the workdir; docker wraps the same stdlib command."""
+              timeout: float = DEFAULT_TEST_TIMEOUT, base: str | None = None) -> dict[str, Any]:
+    """Run the fixture only after checking the allowed changes, including on retries."""
     wd = _resolve(workdir)
-    status = sandbox_status(sandbox, docker)
+    status = sandbox_status(sandbox, docker, image)
     if not status["available"]:
         return _result(False, status["reason"], workdir=str(wd), sandbox=sandbox)
     if not wd.is_dir():
         return _result(False, "missing_workdir", workdir=str(wd), sandbox=sandbox)
+    guard = diff_guard(wd, base=base)
+    if not guard["passed"]:
+        return _result(False, guard["reason"], sandbox=sandbox, diff_guard=guard)
     if sandbox == "docker":
         command = _docker_prefix(
             wd, docker=docker or "docker", image=image or DEFAULT_DOCKER_IMAGE,
@@ -259,7 +263,9 @@ def run_tests(workdir: str | Path, *, sandbox: str = DEFAULT_SANDBOX, python: st
         command = [python or sys.executable, "-B", "-m", "unittest", "-v", "test_calc"]
         cwd = wd
     proc = _run_process(command, cwd=cwd, env=_env(), timeout=timeout)
-    if proc["reason"] in {"command_not_found", "command_failed"}:
+    if sandbox == "docker" and proc["exit_code"] in {125, 126, 127}:
+        passed, reason = False, "sandbox_unavailable"
+    elif proc["reason"] in {"command_not_found", "command_failed"}:
         passed, reason = False, proc["reason"]
     elif proc["timed_out"]:
         passed, reason = False, "tests_timeout"
@@ -279,7 +285,7 @@ def prepare(workdir: str | Path, *, fixture: str | Path = FIXTURE,
             test_timeout: float = DEFAULT_TEST_TIMEOUT) -> dict[str, Any]:
     """Copy the fixture, commit it and verify that the tests fail."""
     wd = _resolve(workdir)
-    status = sandbox_status(sandbox, docker)
+    status = sandbox_status(sandbox, docker, image)
     if not status["available"]:
         return _result(False, status["reason"], sandbox=sandbox, workdir=str(wd))
     if not git_available():
@@ -314,8 +320,10 @@ def prepare(workdir: str | Path, *, fixture: str | Path = FIXTURE,
             return _result(False, "git_failed", workdir=str(wd), step=args[0],
                            stderr_tail=result["stderr_tail"])
     head = _git(wd, "rev-parse", "HEAD")
+    if head["exit_code"] != 0 or not head["stdout_tail"].strip():
+        return _result(False, "git_failed", workdir=str(wd), step="rev-parse")
     tests = run_tests(wd, sandbox=sandbox, python=python, docker=docker, image=image,
-                      timeout=test_timeout)
+                      timeout=test_timeout, base=head["stdout_tail"].strip())
     if tests["reason"] == "sandbox_unavailable":
         return _result(False, "sandbox_unavailable", sandbox=sandbox, workdir=str(wd))
     if tests["passed"]:
@@ -457,7 +465,7 @@ def run(workdir: str | Path, *, config: str | Path | None = None,
         session_dir: str | Path | None = None) -> dict[str, Any]:
     """Call the harness CLI for one attempt (local process or Docker container)."""
     wd = _resolve(workdir)
-    status = sandbox_status(sandbox, docker)
+    status = sandbox_status(sandbox, docker, image)
     if not status["available"]:
         return _result(False, status["reason"], workdir=str(wd), sandbox=sandbox)
     if not wd.is_dir():
@@ -491,7 +499,9 @@ def run(workdir: str | Path, *, config: str | Path | None = None,
         env = _env(_pythonpath_env(source_dir))
         proc = _run_process(base + args, cwd=wd, env=env, timeout=timeout,
                             stdout_path=events_path, stderr_path=log_path)
-    if proc["reason"] in {"command_not_found", "command_failed"}:
+    if sandbox == "docker" and proc["exit_code"] in {125, 126, 127}:
+        passed, reason = False, "sandbox_unavailable"
+    elif proc["reason"] in {"command_not_found", "command_failed"}:
         passed, reason = False, proc["reason"]
     elif proc["timed_out"]:
         passed, reason = False, "cli_timeout"
@@ -527,11 +537,11 @@ def evaluate(workdir: str | Path, *, second_chance: bool = True,
              timeout: float | None = None, test_timeout: float = DEFAULT_TEST_TIMEOUT,
              source_dir: str | Path | None = None, session_dir: str | Path | None = None,
              follow_events_path: str | Path | None = None,
-             follow_log_path: str | Path | None = None) -> dict[str, Any]:
+             follow_log_path: str | Path | None = None, base: str | None = None) -> dict[str, Any]:
     """Run the tests; on failure give the CLI one more attempt with the output."""
     wd = _resolve(workdir)
     tests_initial = run_tests(wd, sandbox=sandbox, python=python, docker=docker,
-                              image=image, timeout=test_timeout)
+                              image=image, timeout=test_timeout, base=base)
     attempts = 1
     tests_final = tests_initial
     follow_up: dict[str, Any] | None = None
@@ -540,16 +550,7 @@ def evaluate(workdir: str | Path, *, second_chance: bool = True,
             True, "ok", sandbox=sandbox, attempts=attempts, tests_initial=tests_initial,
             tests_final=tests_final, follow_up=None, second_chance=False,
         ), "attempts", "tests_initial", "tests_final", "follow_up")
-    if tests_initial["reason"] in {
-        "sandbox_unavailable", "unknown_sandbox", "missing_workdir", "tests_timeout",
-        "command_not_found", "command_failed",
-    }:
-        return _expose(_result(
-            False, tests_initial["reason"], sandbox=sandbox, attempts=attempts,
-            tests_initial=tests_initial, tests_final=tests_final, follow_up=None,
-            second_chance=False,
-        ), "attempts", "tests_initial", "tests_final", "follow_up")
-    if not second_chance:
+    if tests_initial["reason"] != "tests_failed" or not second_chance:
         return _expose(_result(
             False, tests_initial["reason"], sandbox=sandbox, attempts=attempts,
             tests_initial=tests_initial, tests_final=tests_final, follow_up=None,
@@ -562,6 +563,13 @@ def evaluate(workdir: str | Path, *, second_chance: bool = True,
             second_chance=True,
         ), "attempts", "tests_initial", "tests_final", "follow_up")
 
+    # The first test process may itself have changed the fixture.
+    guard = diff_guard(wd, base=base)
+    if not guard["passed"]:
+        return _expose(_result(
+            False, guard["reason"], sandbox=sandbox, attempts=attempts, diff_guard=guard,
+            tests_initial=tests_initial, tests_final=tests_final, follow_up=None, second_chance=False,
+        ), "attempts", "tests_initial", "tests_final", "follow_up", "diff_guard")
     follow_prompt = render_follow_up_prompt(tests_initial, prompt)
     follow_up = run(
         wd, config=config, command=command, prompt=follow_prompt, seconds=seconds, steps=steps,
@@ -570,8 +578,11 @@ def evaluate(workdir: str | Path, *, second_chance: bool = True,
         session_dir=session_dir,
     )
     attempts = 2
-    tests_final = run_tests(wd, sandbox=sandbox, python=python, docker=docker,
-                            image=image, timeout=test_timeout)
+    if follow_up["reason"] == "sandbox_unavailable":
+        tests_final = _result(False, "sandbox_unavailable", sandbox=sandbox)
+    else:
+        tests_final = run_tests(wd, sandbox=sandbox, python=python, docker=docker,
+                                image=image, timeout=test_timeout, base=base)
     passed = bool(tests_final["passed"])
     if passed:
         reason = "ok"
@@ -596,7 +607,7 @@ def _generated_path(name: str) -> bool:
 
 
 def diff_guard(workdir: str | Path, *, allowed: Sequence[str] = ALLOWED_CHANGES,
-               base: str = "HEAD") -> dict[str, Any]:
+               base: str | None = None) -> dict[str, Any]:
     """Accept changes to the allow-list only; generated caches are ignored.
 
     ``base`` is the baseline commit recorded by ``prepare``; comparing to it
@@ -607,6 +618,14 @@ def diff_guard(workdir: str | Path, *, allowed: Sequence[str] = ALLOWED_CHANGES,
         return _result(False, "git_unavailable", workdir=str(wd))
     if not (wd / ".git").exists():
         return _result(False, "git_unavailable", workdir=str(wd), error="not a git worktree")
+    # Standalone prepare/evaluate has no case metadata. Use the fixture's
+    # original commit, never the latest edited HEAD, and reject ambiguous roots.
+    if base is None:
+        history = _git(wd, "rev-list", "--max-parents=0", "HEAD")
+        roots = history["stdout_tail"].splitlines()
+        if history["exit_code"] != 0 or len(roots) != 1:
+            return _result(False, "git_failed", workdir=str(wd), step="rev-list")
+        base = roots[0]
     tracked = _git(wd, "diff", "--name-only", "-z", base, capture_full=True)
     if tracked["exit_code"] != 0:
         return _result(False, "git_failed", workdir=str(wd), base=base,
@@ -617,7 +636,8 @@ def diff_guard(workdir: str | Path, *, allowed: Sequence[str] = ALLOWED_CHANGES,
     raw = (tracked["stdout_full"] or "").split("\0") + (untracked["stdout_full"] or "").split("\0")
     names = [part for part in raw if part]
     changed = sorted({name for name in names if not _generated_path(name)})
-    unexpected = sorted(name for name in changed if name not in allowed)
+    unexpected = sorted(name for name in changed
+                        if name not in allowed or (wd / name).is_symlink() or not (wd / name).is_file())
     return _expose(_result(
         not unexpected, "ok" if not unexpected else "unexpected_changes",
         workdir=str(wd), base=base, changed=changed, unexpected=unexpected, allowed=list(allowed),
@@ -635,15 +655,19 @@ def check_case(case_dir: str | Path, *, sandbox: str | None = None,
     kind = sandbox or str(meta.get("sandbox") or DEFAULT_SANDBOX)
     if not workdir.is_dir():
         return _result(False, "missing_workdir", workdir=str(workdir), sandbox=kind)
+    if meta.get("reason") in {"sandbox_unavailable", "unknown_sandbox"}:
+        return _result(False, meta["reason"], sandbox=kind, attempts=meta.get("attempts"),
+                       tests_initial=meta.get("tests_initial"), tests_final=meta.get("tests_final"),
+                       diff_guard=None)
+    prepared = meta.get("prepared") if isinstance(meta.get("prepared"), dict) else {}
+    base = meta.get("baseline") or prepared.get("details", {}).get("head") or None
     tests = run_tests(workdir, sandbox=kind, python=python, docker=docker, image=image,
-                      timeout=test_timeout)
+                      timeout=test_timeout, base=base)
     if tests["reason"] in {"sandbox_unavailable", "unknown_sandbox"}:
         return _result(False, tests["reason"], sandbox=kind, attempts=meta.get("attempts"),
                        tests_initial=meta.get("tests_initial"), tests_final=tests,
                        diff_guard=None)
-    prepared = meta.get("prepared") if isinstance(meta.get("prepared"), dict) else {}
-    base = str(meta.get("baseline") or prepared.get("details", {}).get("head") or "HEAD")
-    guard = diff_guard(workdir, base=base)
+    guard = tests["details"].get("diff_guard") or diff_guard(workdir, base=base)
     passed = bool(tests["passed"] and guard["passed"])
     if passed:
         reason = "ok"
@@ -729,7 +753,7 @@ def run_case(case_dir: str | Path, *, profile: str | Path,
                                                     "steps": _limit_value(steps)},
         "started_at": _now(),
     }
-    status = sandbox_status(sandbox, docker)
+    status = sandbox_status(sandbox, docker, image)
     if not status["available"]:
         meta.update(passed=False, reason=status["reason"])
         return _finalize(case, meta, _result(False, status["reason"], case=str(case), sandbox=sandbox))
@@ -778,8 +802,11 @@ def run_case(case_dir: str | Path, *, profile: str | Path,
         source_dir=source_dir, events_path=case / "events.jsonl", log_path=case / "cli.log",
         session_dir=sessions,
     )
+    if first["reason"] == "sandbox_unavailable":
+        meta.update(passed=False, reason=first["reason"], first_attempt=_summary(first), attempts=1)
+        return _finalize(case, meta, _result(False, first["reason"], case=str(case), sandbox=sandbox))
     evaluation = evaluate(
-        workdir, second_chance=True, config=profile_path, command=command, prompt=prompt,
+        workdir, second_chance=True, config=profile_path, command=command, prompt=prompt, base=baseline,
         seconds=seconds, steps=steps, sandbox=sandbox, python=python, docker=docker, image=image,
         timeout=(float(seconds) + 60.0) if seconds not in (None, "off") else None,
         test_timeout=test_timeout, source_dir=source_dir, session_dir=sessions,

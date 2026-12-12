@@ -181,6 +181,11 @@ run_case() {
   return "$rc"
 }
 
+sandbox_gate() {
+  [[ "$1" != "EDIT-01" || "$sandbox" != "docker" ]] ||
+    timeout 10 docker image inspect python:3.14-slim >/dev/null 2>&1
+}
+
 health_gate() {
   if [[ "$health_enabled" != 1 ]]; then
     return 0
@@ -201,17 +206,15 @@ for profile in "${profiles[@]}"; do
     if [[ "$scenario" == "EDIT-01" && "$profile" != "model" ]]; then
       continue
     fi
+    if ! sandbox_gate "$scenario"; then
+      skipped=$((skipped + 1))
+      log_line "SKIP profile=$profile scenario=$scenario reason=sandbox_unavailable"
+      continue
+    fi
     if ! health_gate; then
       skipped=$((skipped + 1))
       log_line "SKIP profile=$profile scenario=$scenario reason=provider_unavailable"
       continue
-    fi
-    if [[ "$scenario" == "EDIT-01" && "$sandbox" == "docker" ]]; then
-      if ! timeout 10 docker info >/dev/null 2>&1; then
-        skipped=$((skipped + 1))
-        log_line "SKIP profile=$profile scenario=$scenario reason=sandbox_unavailable"
-        continue
-      fi
     fi
     if ! run_case "$profile" "$scenario" ""; then
       unfinished=$((unfinished + 1))
@@ -242,6 +245,10 @@ PY
 )
   while IFS=$'\t' read -r profile scenario; do
     [[ -n "${profile:-}" && -n "${scenario:-}" ]] || continue
+    if ! sandbox_gate "$scenario"; then
+      log_line "RETRY-SKIP profile=$profile scenario=$scenario reason=sandbox_unavailable"
+      continue
+    fi
     if ! health_gate; then
       log_line "RETRY-SKIP profile=$profile scenario=$scenario reason=provider_unavailable"
       continue

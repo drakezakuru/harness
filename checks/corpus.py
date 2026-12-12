@@ -517,7 +517,7 @@ def _read_json_object(path: Path) -> dict[str, Any]:
 def check_artifact(scenario: str, path: str | Path, shot_dir: str | Path | None = None) -> dict[str, Any]:
     key = scenario_for(scenario)
     if key == "EDIT-01":
-        target = _resolve(path)
+        target = Path(path).expanduser().absolute()
         case = target.parent.parent if target.parent.name == "work" else target.parent
         return _code_edit().check_case(case)
     if key == "CAN-01":
@@ -618,14 +618,18 @@ def collect_case(case: str | Path, scenario: str | None = None,
                      for row in journal if row.get("kind") == "empty_reply"]
     successful_tools = sorted({str(row["tool"]) for row in journal
                                if row.get("ok") and row.get("tool")})
-    artifact_path = _resolve(artifact) if artifact else find_artifact(case_dir, key)
-    artifact_sha = sha256_file(artifact_path) if artifact_path.is_file() else None
     if key == "EDIT-01":
-        # The EDIT-01 artifact is green tests plus a clean diff guard, not a file.
+        # Inspect the case before opening the edited file, including for a fresh report.
+        artifact_path = find_artifact(case_dir, key)
         check = _code_edit().check_case(case_dir)
+        guard = check["details"].get("diff_guard") or {}
+        has_artifact = guard.get("passed") is True and not artifact_path.is_symlink() and artifact_path.is_file()
     else:
-        check = (check_artifact(key, artifact_path, shot_dir) if artifact_path.is_file()
+        artifact_path = _resolve(artifact) if artifact else find_artifact(case_dir, key)
+        has_artifact = artifact_path.is_file()
+        check = (check_artifact(key, artifact_path, shot_dir) if has_artifact
                  else _result(False, "missing_artifact", path=str(artifact_path)))
+    artifact_sha = sha256_file(artifact_path) if has_artifact else None
 
     cli = {
         "exit_code": final.get("exit_code"),
@@ -673,7 +677,7 @@ def collect_case(case: str | Path, scenario: str | None = None,
         "artifact": {
             "path": str(artifact_path),
             "sha256": artifact_sha,
-            "bytes": artifact_path.stat().st_size if artifact_path.is_file() else None,
+            "bytes": artifact_path.stat().st_size if has_artifact else None,
         },
         "artifact_check": check,
         "spend": spend,
