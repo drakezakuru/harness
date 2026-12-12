@@ -659,7 +659,7 @@ def test_rollback_leaves_no_partial_files(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_secrets_from_mcp_file_do_not_leak_into_errors_or_index(tmp_path: Path):
-    secret = "sk-live-SECRET-VALUE"
+    secret = f"synthetic-mcp-fixture:{tmp_path.name}"
     mcp_payload = json.dumps({
         "mcpServers": {
             "demo": {
