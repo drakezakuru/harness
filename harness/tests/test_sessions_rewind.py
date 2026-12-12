@@ -7,7 +7,7 @@ from pathlib import Path
 
 from conftest import FakeModel, act, make_config, make_deps
 from sqwidix.cli import main
-from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.config import Config, CycleConfig, SessionConfig, WorkspaceConfig
 from sqwidix.loop import Deps, run_task
 from sqwidix.rewind import SessionRewind
 from sqwidix.session import CHECKPOINT_HISTORY, Session, read_rewind_history
@@ -223,7 +223,8 @@ def test_cli_rewind_list_dry_run_and_apply(tmp_path: Path, capsys) -> None:
 
 def test_chat_rewind_lists_and_applies(tmp_path: Path) -> None:
     ws, base, sid = _seed(tmp_path)
-    cfg = Config(workspace=WorkspaceConfig(root=str(ws)), session=SessionConfig(dir=str(base)))
+    cfg = Config(workspace=WorkspaceConfig(root=str(ws)), session=SessionConfig(dir=str(base)),
+                 cycle=CycleConfig(profile="advanced"))
     state = ChatReplState(cfg=cfg, deps=Deps(model=None), client=LocalOfflineSwarmdeckClient(cfg),
                           active_session_id=sid)  # type: ignore[arg-type]
     out: list[str] = []

@@ -15,6 +15,9 @@ from ..client_session import (
     QUIET, TERMINAL, FollowResult, StateStore, describe, fetch_run_outputs, follow, human_line,
 )
 from ..config import Config
+from ..simple_cycle import (
+    RedoConflict, RedoUnavailable, SimpleCycleHistory, SimpleWriteJournal, UndoConflict, UndoUnavailable,
+)
 from ..goal import GoalError, GoalSpec, parse_checks
 from ..ideas import GoalDraft, IdeaSelectionRequiredError
 from ..intake import INTAKE_MODES, IntakeError, IntakeSkill, conduct, is_approve
@@ -26,7 +29,7 @@ from ..observability import ProgressPhase, render_progress_line
 from ..project_intake import ProjectIntake
 from ..safety import redact
 from ..saved_approvals import CONFIRM_PROMPT, owner_answer
-from ..session import SessionError, new_session_id
+from ..session import SESSION_ID, SessionError, new_session_id
 from ..sync_preview import offline_upload_preview
 from . import (
     ALLOWED_PRESETS,
@@ -80,6 +83,9 @@ class ChatReplState:
     # S137-01: active goal (objective + machine checks).
     goal: GoalSpec | None = None
     plan_gate: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    # S133-13 simple profile: per-step workspace snapshots for /undo and /redo.
+    cycle_history: SimpleCycleHistory | None = None
+    cycle_snapshot_failed: Callable[[str], None] | None = None
 
     def account_report(self, report: Report) -> None:
         """Replace a session's cumulative contribution, including partial reports."""
@@ -99,10 +105,29 @@ class ChatReplState:
     def turn_deps(self) -> Deps:
         """Deps for every task turn (new or resumed): the current approval mode governs real confirmations.
 
-        The same live mode and confirmation callback are used for new and resumed local turns.
+        The same live mode and confirmation callback is used for new and resumed local turns.
+        In the simple cycle profile every observed step also captures a workspace snapshot.
         """
-        return replace(self.deps, approval_mode=self.approval_mode, confirm=self.confirm,
+        deps = replace(self.deps, approval_mode=self.approval_mode, confirm=self.confirm,
                        phase=self.phase, goal=self.goal, plan_gate=self.plan_gate)
+        if self.cfg.cycle.profile == "simple" and deps.write_journal is None:
+            # Simple does not use write-journal receipts (rewind/rollback stay advanced).
+            deps = replace(deps, write_journal=SimpleWriteJournal())
+        history = self.cycle_history
+        if history is None:
+            return deps
+        previous = deps.observer
+
+        def observe(seq: int, kind: str, summary: str) -> None:
+            if previous is not None:
+                previous(seq, kind, summary)
+            try:
+                history.capture(int(seq))
+            except Exception as exc:  # noqa: BLE001 — best effort, the step must not fail
+                if self.cycle_snapshot_failed is not None:
+                    self.cycle_snapshot_failed(f"snapshot_failed на шаге {seq}: {type(exc).__name__}")
+
+        return replace(deps, observer=observe)
 
 
 def intake_turn(
@@ -163,6 +188,7 @@ def run_chat_repl(
         confirm=_confirm_with(input_fn, out_fn),
         phase=phase if phase in (PHASE_PLAN, PHASE_BUILD) else PHASE_BUILD,
         plan_gate=_plan_review_with(input_fn, out_fn),
+        cycle_snapshot_failed=lambda message: out_fn(message),
     )
     out_fn(
         f"sqwidix chat (model={cfg.model.model}, mode={state.approval_mode}, phase={state.phase}) — "
@@ -197,6 +223,7 @@ def run_chat_repl(
 
         sid = new_session_id()
         state.active_session_id = sid
+        _begin_cycle_turn(state, sid, out_fn)
         state.history.append(line)
         task = line
         plan = state.pending_plan
@@ -235,6 +262,36 @@ def run_chat_repl(
             f"токены: in={report.tokens_in} out={report.tokens_out}"
             f"{'  [partial]' if report.partial else ''}{diff_line}"
         )
+
+
+def _begin_cycle_turn(state: ChatReplState, sid: str, out_fn: Callable[[str], None]) -> None:
+    """S133-13: a simple-profile turn starts with a baseline workspace snapshot."""
+    state.cycle_history = None
+    if state.cfg.cycle.profile != "simple":
+        return
+    try:
+        history = SimpleCycleHistory(Path(state.cfg.session.dir) / sid / "snapshots", Path(state.cfg.workspace.root))
+        history.capture(0)
+    except Exception as exc:  # noqa: BLE001 — snapshot errors never block the turn
+        out_fn(f"snapshot_failed на шаге 0: {type(exc).__name__}")
+        return
+    state.cycle_history = history
+
+
+def _simple_history_for(state: ChatReplState) -> SimpleCycleHistory | None:
+    """Load the current turn's simple history (also after a REPL restart with --session)."""
+    if state.cycle_history is not None:
+        return state.cycle_history
+    if not state.active_session_id or not SESSION_ID.fullmatch(state.active_session_id):
+        return None
+    root = Path(state.cfg.session.dir) / state.active_session_id / "snapshots"
+    if not (root / "index.json").is_file():
+        return None
+    try:
+        state.cycle_history = SimpleCycleHistory(root, Path(state.cfg.workspace.root))
+    except Exception:  # noqa: BLE001 — an unavailable history is reported by the command
+        return None
+    return state.cycle_history
 
 
 def _confirm_with(input_fn: Callable[[str], str], out_fn: Callable[[str], None]
@@ -345,7 +402,8 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /model [имя|профиль]       — показать, переключить модель или применить LLM-профиль\n"
             "  /skills [list|install <имя> [project|global]] — скиллы: список, установка, поиск\n"
             "  /branch [имя|switch <имя>] — ветки чата (создать, переключить, список)\n"
-            "  /undo [checkpoint_id]      — откатить файлы к последнему чекпоинту\n"
+            "  /undo [checkpoint_id]      — simple: предыдущий шаг; advanced: последний чекпоинт\n"
+            "  /redo                      — simple: вперёд к следующему шагу\n"
             "  /rewind [list|<seq> [both|conversation|files]] — точки write-journal: разговор и/или файлы\n"
             "  /dict [термин=описание]    — словарь терминов проекта\n"
             "  /diff [staging_id]         — сводка локального diff скачанного staging\n"
@@ -355,6 +413,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
 
     if cmd == "/new":
         state.active_session_id = None
+        state.cycle_history = None
         state.history.clear()
         out_fn("новая сессия: следующая строка начнёт новую задачу.")
         return False, 0
@@ -459,6 +518,23 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/undo":
+        if state.cfg.cycle.profile == "simple":
+            history = _simple_history_for(state)
+            if history is None or not history.entries:
+                out_fn("undo_unavailable: нет снапшота шага в этой сессии")
+                return False, 0
+            try:
+                restored, deleted = history.undo()
+            except (UndoUnavailable, UndoConflict) as exc:
+                out_fn(redact(str(exc)))
+                return False, 0
+            except Exception as exc:  # noqa: BLE001 — команда не должна ронять REPL
+                out_fn(f"undo недоступен: {type(exc).__name__}")
+                return False, 0
+            status = history.status()
+            out_fn(f"undo выполнен: шаг={status['step']}, восстановлено={len(restored)}, "
+                   f"удалено={len(deleted)}, можно redo={status['can_redo']}")
+            return False, 0
         from ..patch import TurnCheckpointStore
 
         try:
@@ -469,7 +545,32 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             out_fn(f"undo недоступен: {redact(str(exc))}")
         return False, 0
 
+    if cmd == "/redo":
+        if state.cfg.cycle.profile != "simple":
+            out_fn("redo_unavailable: redo доступен только в simple-профиле")
+            return False, 0
+        history = _simple_history_for(state)
+        if history is None or not history.entries:
+            out_fn("redo_unavailable: нет снапшота шага в этой сессии")
+            return False, 0
+        try:
+            restored, deleted = history.redo()
+        except (RedoUnavailable, RedoConflict) as exc:
+            out_fn(redact(str(exc)))
+            return False, 0
+        except Exception as exc:  # noqa: BLE001
+            out_fn(f"redo недоступен: {type(exc).__name__}")
+            return False, 0
+        status = history.status()
+        out_fn(f"redo выполнен: шаг={status['step']}, восстановлено={len(restored)}, "
+               f"удалено={len(deleted)}, можно undo={status['can_undo']}")
+        return False, 0
+
     if cmd == "/rewind":
+        if state.cfg.cycle.profile == "simple":
+            out_fn("rewind_unavailable: rewind использует write-journal и доступен только в advanced-профиле "
+                   "(в simple используйте /undo и /redo)")
+            return False, 0
         # S132-12: выбор «разговор+файлы / только разговор / только файлы» поверх checkpoint.json
         # и write-journal receipts; S135-09: fork вместо удаления истории.
         from ..rewind import SessionRewind
@@ -616,6 +717,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
 
     if cmd == "/clear":
         state.active_session_id = None
+        state.cycle_history = None
         state.history.clear()
         # Keep accounting (and its per-session baseline) across context resets.
         out_fn("контекст чата очищен.")
@@ -791,9 +893,22 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             out_fn("использование: /resume <session_id>")
             return False, 0
         sid = args[0]
+        history = None
+        if state.cfg.cycle.profile == "simple" and SESSION_ID.fullmatch(sid):
+            session_dir = Path(state.cfg.session.dir) / sid
+            if (session_dir / "checkpoint.json").is_file():
+                try:
+                    history = SimpleCycleHistory(session_dir / "snapshots", Path(state.cfg.workspace.root))
+                    if not history.entries:
+                        history.capture(0)
+                except Exception as exc:  # noqa: BLE001 — resume itself must still run
+                    history = None
+                    out_fn(f"snapshot_failed на шаге 0: {type(exc).__name__}")
         try:
-            report = resume_task(state.effective_cfg(), state.turn_deps(), sid)
-            state.active_session_id = sid
+            # Keep the current session and its undo stack together until resume succeeds.
+            deps = replace(state, cycle_history=history).turn_deps()
+            report = resume_task(state.effective_cfg(), deps, sid)
+            state.active_session_id, state.cycle_history = sid, history
             state.account_report(report)
             state.last_report = report
             out_fn(

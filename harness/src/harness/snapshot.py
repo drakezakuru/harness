@@ -13,6 +13,7 @@ import re
 import shutil
 import stat
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -122,6 +123,191 @@ def _matches_gitignore(rel_path: str, patterns: list[str]) -> bool:
     return False
 
 
+def _exclusion_roots(exclude_paths: tuple[Path, ...]) -> tuple[str, ...]:
+    roots: list[str] = []
+    for path in exclude_paths:
+        try:
+            roots.append(os.path.realpath(path))
+        except OSError:
+            continue
+    return tuple(roots)
+
+
+def _is_excluded_real(real: str, roots: tuple[str, ...]) -> bool:
+    return any(real == root or real.startswith(root + os.sep) for root in roots)
+
+
+def _iter_workspace_files(
+    ws: Path, *, exclude_paths: tuple[Path, ...] = ()
+):
+    """Yield tracked (`"file"`) and skipped (`"excluded"`) workspace entries.
+
+    The filter order is the snapshot contract: secrets/VCS, cache dirs, symlinks,
+    hardlinks, cross-device entries and `.gitignore` matches never reach a manifest.
+    """
+    gi_patterns = _load_gitignore_patterns(ws)
+    root_dev = os.lstat(ws).st_dev
+    excluded_roots = _exclusion_roots(exclude_paths)
+
+    for cur_root, dirs, names in os.walk(ws, followlinks=False):
+        cur_path = Path(cur_root)
+        rel_dir = cur_path.relative_to(ws)
+        kept_dirs: list[str] = []
+        for d in sorted(dirs):
+            rel_sub = (rel_dir / d).as_posix() if str(rel_dir) != "." else d
+            sub_path = cur_path / d
+            try:
+                dst = os.lstat(sub_path)
+            except OSError:
+                yield "excluded", rel_sub, "stat_error"
+                continue
+            if stat.S_ISLNK(dst.st_mode):
+                yield "excluded", rel_sub, "symlink"
+                continue
+            if dst.st_dev != root_dev:
+                yield "excluded", rel_sub, "cross_device"
+                continue
+            if d in _EXCLUDED_CACHE_DIRS:
+                yield "excluded", rel_sub, "cache_or_deps"
+                continue
+            if is_vcs_or_config_path(rel_sub) or is_secret_path(rel_sub):
+                yield "excluded", rel_sub, "secret_or_vcs"
+                continue
+            if _matches_gitignore(rel_sub, gi_patterns):
+                yield "excluded", rel_sub, "gitignore"
+                continue
+            if _is_excluded_real(os.path.realpath(sub_path), excluded_roots):
+                yield "excluded", rel_sub, "internal"
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+
+        for name in sorted(names):
+            rel_file = (rel_dir / name).as_posix() if str(rel_dir) != "." else name
+            fpath = cur_path / name
+            try:
+                fst = os.lstat(fpath)
+            except OSError:
+                yield "excluded", rel_file, "stat_error"
+                continue
+            if stat.S_ISLNK(fst.st_mode):
+                yield "excluded", rel_file, "symlink"
+                continue
+            if not stat.S_ISREG(fst.st_mode):
+                yield "excluded", rel_file, "non_regular"
+                continue
+            if fst.st_dev != root_dev:
+                yield "excluded", rel_file, "cross_device"
+                continue
+            if fst.st_nlink != 1:
+                yield "excluded", rel_file, "hardlink"
+                continue
+            if is_secret_path(rel_file) or is_vcs_or_config_path(rel_file):
+                yield "excluded", rel_file, "secret_or_vcs"
+                continue
+            if _matches_gitignore(rel_file, gi_patterns):
+                yield "excluded", rel_file, "gitignore"
+                continue
+            if _is_excluded_real(os.path.realpath(fpath), excluded_roots):
+                yield "excluded", rel_file, "internal"
+                continue
+            yield "file", rel_file, fst
+
+
+def scan_workspace(
+    workspace: Path,
+    *,
+    exclude_paths: tuple[Path, ...] = (),
+    with_modes: bool = False,
+) -> dict[str, str | tuple[str, int]]:
+    """Return the digest, optionally with permissions, for each included workspace file."""
+    ws = Path(workspace).resolve(strict=True)
+    found: dict[str, str | tuple[str, int]] = {}
+    for kind, rel, _ in _iter_workspace_files(ws, exclude_paths=exclude_paths):
+        if kind != "file":
+            continue
+        _, digest, st = safe_open_read_bytes(ws, rel, max_bytes=MAX_SNAPSHOT_BYTES)
+        found[rel] = (digest, stat.S_IMODE(st.st_mode) & 0o777) if with_modes else digest
+    return found
+
+
+def _publish_snapshot_change(
+    workspace: Path,
+    rel: str,
+    before: SnapshotFileEntry | None,
+    after: SnapshotFileEntry | None,
+    source: Path,
+) -> None:
+    """Apply one change, checking the same preimage on forward and compensating writes."""
+    identity = None
+    if before is not None:
+        _, digest, st = safe_open_read_bytes(workspace, rel, max_bytes=MAX_SNAPSHOT_BYTES)
+        if digest != before.sha256 or stat.S_IMODE(st.st_mode) & 0o777 != before.mode:
+            raise ToolError(f"файл изменился во время отката: {rel}")
+        identity = file_identity(st)
+    if after is None:
+        if before is None or not safe_unlink(workspace, rel, expected_sha256=before.sha256,
+                                             expected_identity=identity):
+            raise ToolError(f"не удалить {rel}: файл изменился во время отката")
+        return
+    if type(after.mode) is not int or not 0 <= after.mode <= 0o777:
+        raise ToolError("invalid snapshot mode")
+    atomic_write_bytes(
+        Path(rel), load_snapshot_blob(source, after), workspace=workspace, mode=after.mode,
+        expected_base_sha256=before.sha256 if before is not None else None,
+        expected_identity=identity, expect_missing=before is None, create_parents=True,
+    )
+
+
+def restore_snapshot(
+    workspace: Path,
+    snapshot_dir: Path,
+    target: SnapshotManifest,
+    current: SnapshotManifest | None = None,
+    *,
+    current_dir: Path | None = None,
+    commit: Callable[[], None] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Restore changed files and publish the cursor, or compensate in reverse order.
+
+    The caller verifies the full workspace first. Every write rechecks the file
+    preimage so compensating for an error cannot silently override another edit.
+    """
+    ws = Path(workspace)
+    source = Path(os.path.abspath(snapshot_dir))
+    prior = current_dir or (source.with_name(current.cycle_id) if current else source)
+    old = {entry.path: entry for entry in (current.files if current else ())}
+    new = {entry.path: entry for entry in target.files}
+    restored = [path for path, entry in new.items() if old.get(path) != entry]
+    deleted = [path for path in old if path not in new]
+    changes = restored + deleted
+    # Verify both directions before changing any files. Keep only paths, not
+    # another workspace-sized copy of the blobs, in memory.
+    for path in changes:
+        if path in new:
+            load_snapshot_blob(source, new[path])
+        if path in old:
+            load_snapshot_blob(prior, old[path])
+    applied: list[str] = []
+    try:
+        for path in changes:
+            _publish_snapshot_change(ws, path, old.get(path), new.get(path), source)
+            applied.append(path)
+        if commit is not None:
+            commit()
+    except BaseException as exc:
+        failed: list[str] = []
+        for path in reversed(applied):
+            try:
+                _publish_snapshot_change(ws, path, new.get(path), old.get(path), prior)
+            except (OSError, ValueError, ToolError):
+                failed.append(path)
+        if failed:
+            raise ToolError(f"неполный откат: не удалось вернуть {len(failed)} файлов") from exc
+        raise
+    return restored, deleted
+
+
 def ensure_harness_gitignored(workspace: Path) -> None:
     """Ensure `.harness/` is listed in `.gitignore` (only called in writable mode)."""
     gi = workspace / ".gitignore"
@@ -154,6 +340,7 @@ def create_snapshot(
     max_files: int = MAX_SNAPSHOT_FILES,
     read_only: bool = False,
     update_gitignore: bool = True,
+    exclude_paths: tuple[Path, ...] = (),
 ) -> SnapshotManifest:
     """Create a pre-write cycle snapshot manifest + blobs inside `cycle_dir`."""
     ws = Path(workspace).resolve(strict=True)
@@ -173,85 +360,31 @@ def create_snapshot(
         ensure_harness_gitignored(ws)
     blobs_dir.mkdir(mode=0o700, exist_ok=True)
 
-    gi_patterns = _load_gitignore_patterns(ws)
-    root_dev = os.lstat(ws).st_dev
-
     entries: list[SnapshotFileEntry] = []
     excluded: list[ExcludedEntry] = []
     total_bytes = 0
 
-    for cur_root, dirs, names in os.walk(ws, followlinks=False):
-        cur_path = Path(cur_root)
-        rel_dir = cur_path.relative_to(ws)
-        kept_dirs: list[str] = []
-        for d in sorted(dirs):
-            rel_sub = (rel_dir / d).as_posix() if str(rel_dir) != "." else d
-            sub_path = cur_path / d
-            try:
-                dst = os.lstat(sub_path)
-            except OSError:
-                excluded.append(ExcludedEntry(rel_sub, "stat_error"))
-                continue
-            if stat.S_ISLNK(dst.st_mode):
-                excluded.append(ExcludedEntry(rel_sub, "symlink"))
-                continue
-            if dst.st_dev != root_dev:
-                excluded.append(ExcludedEntry(rel_sub, "cross_device"))
-                continue
-            if d in _EXCLUDED_CACHE_DIRS:
-                excluded.append(ExcludedEntry(rel_sub, "cache_or_deps"))
-                continue
-            if is_vcs_or_config_path(rel_sub) or is_secret_path(rel_sub):
-                excluded.append(ExcludedEntry(rel_sub, "secret_or_vcs"))
-                continue
-            if _matches_gitignore(rel_sub, gi_patterns):
-                excluded.append(ExcludedEntry(rel_sub, "gitignore"))
-                continue
-            kept_dirs.append(d)
-        dirs[:] = kept_dirs
+    for kind, rel, value in _iter_workspace_files(ws, exclude_paths=exclude_paths):
+        if kind == "excluded":
+            excluded.append(ExcludedEntry(rel, str(value)))
+            continue
+        fst = value
 
-        for name in sorted(names):
-            rel_file = (rel_dir / name).as_posix() if str(rel_dir) != "." else name
-            fpath = cur_path / name
-            try:
-                fst = os.lstat(fpath)
-            except OSError:
-                excluded.append(ExcludedEntry(rel_file, "stat_error"))
-                continue
-            if stat.S_ISLNK(fst.st_mode):
-                excluded.append(ExcludedEntry(rel_file, "symlink"))
-                continue
-            if not stat.S_ISREG(fst.st_mode):
-                excluded.append(ExcludedEntry(rel_file, "non_regular"))
-                continue
-            if fst.st_dev != root_dev:
-                excluded.append(ExcludedEntry(rel_file, "cross_device"))
-                continue
-            if fst.st_nlink != 1:
-                excluded.append(ExcludedEntry(rel_file, "hardlink"))
-                continue
-            if is_secret_path(rel_file) or is_vcs_or_config_path(rel_file):
-                excluded.append(ExcludedEntry(rel_file, "secret_or_vcs"))
-                continue
-            if _matches_gitignore(rel_file, gi_patterns):
-                excluded.append(ExcludedEntry(rel_file, "gitignore"))
-                continue
+        if len(entries) >= max_files:
+            raise ToolError(f"превышен лимит файлов снимка ({max_files})")
+        if total_bytes + fst.st_size > max_bytes:
+            raise ToolError(f"превышен лимит объёма снимка ({max_bytes} байт)")
 
-            if len(entries) >= max_files:
-                raise ToolError(f"превышен лимит файлов снимка ({max_files})")
-            if total_bytes + fst.st_size > max_bytes:
-                raise ToolError(f"превышен лимит объёма снимка ({max_bytes} байт)")
-
-            raw, digest, real_st = safe_open_read_bytes(ws, rel_file, max_bytes=max_bytes - total_bytes)
-            total_bytes += len(raw)
-            entry = SnapshotFileEntry(rel_file, digest, len(raw), stat.S_IMODE(real_st.st_mode) & 0o777, f"{digest}.blob")
-            blob_path = blobs_dir / entry.blob
-            if blob_path.exists() or blob_path.is_symlink():
-                load_snapshot_blob(cdir, entry)
-            else:
-                _check_disk_space(blobs_dir, len(raw))
-                atomic_write_bytes(blob_path, raw, workspace=cdir, mode=0o600, expect_missing=True)
-            entries.append(entry)
+        raw, digest, real_st = safe_open_read_bytes(ws, rel, max_bytes=max_bytes - total_bytes)
+        total_bytes += len(raw)
+        entry = SnapshotFileEntry(rel, digest, len(raw), stat.S_IMODE(real_st.st_mode) & 0o777, f"{digest}.blob")
+        blob_path = blobs_dir / entry.blob
+        if blob_path.exists() or blob_path.is_symlink():
+            load_snapshot_blob(cdir, entry)
+        else:
+            _check_disk_space(blobs_dir, len(raw))
+            atomic_write_bytes(blob_path, raw, workspace=cdir, mode=0o600, expect_missing=True)
+        entries.append(entry)
 
     manifest = SnapshotManifest(
         schema_version=1,

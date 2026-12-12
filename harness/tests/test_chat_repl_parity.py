@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from sqwidix.config import Config, SessionConfig, WorkspaceConfig
+from sqwidix.config import Config, CycleConfig, SessionConfig, WorkspaceConfig
 from sqwidix.loop import Deps
 from sqwidix.patch import TurnCheckpointStore
 from sqwidix.tui import LocalOfflineSwarmdeckClient
@@ -15,7 +15,8 @@ def _make_state(tmp_path: Path) -> ChatReplState:
     ws.mkdir(parents=True, exist_ok=True)
     sess = tmp_path / "sessions"
     sess.mkdir(parents=True, exist_ok=True)
-    cfg = Config(workspace=WorkspaceConfig(root=str(ws)), session=SessionConfig(dir=str(sess)))
+    cfg = Config(workspace=WorkspaceConfig(root=str(ws)), session=SessionConfig(dir=str(sess)),
+                 cycle=CycleConfig(profile="advanced"))
     return ChatReplState(cfg=cfg, deps=Deps(model=None), client=LocalOfflineSwarmdeckClient(cfg))  # type: ignore[arg-type]
 
 

@@ -5,7 +5,7 @@ import io
 import json
 from pathlib import Path
 
-from sqwidix.config import ArtifactsConfig, Config, ModelConfig, SessionConfig, WorkspaceConfig
+from sqwidix.config import ArtifactsConfig, Config, CycleConfig, ModelConfig, SessionConfig, WorkspaceConfig
 from sqwidix.cycle import CycleRegistry, reconcile_cycle_state
 from sqwidix.limits import Limits
 from sqwidix.loop import Deps
@@ -25,8 +25,9 @@ class _FinishModel:
         )
 
 
-def _cfg(ws: Path, sdir: Path) -> Config:
+def _cfg(ws: Path, sdir: Path, *, profile: str = "simple") -> Config:
     return Config(
+        cycle=CycleConfig(profile=profile),
         model=ModelConfig(model="fake-local"),
         workspace=WorkspaceConfig(root=str(ws)),
         session=SessionConfig(dir=str(sdir)),
@@ -138,7 +139,7 @@ def test_reconcile_never_steals_live_cycle_lock_and_rejects_second_start(tmp_pat
         assert rec["status"] == "running"
 
         out = io.StringIO()
-        s2 = SidecarServer(_cfg(ws, sdir), stdin=io.StringIO(""), stdout=out, stderr=io.StringIO())
+        s2 = SidecarServer(_cfg(ws, sdir, profile="advanced"), stdin=io.StringIO(""), stdout=out, stderr=io.StringIO())
         s2.handle_command(
             json.dumps(
                 {
