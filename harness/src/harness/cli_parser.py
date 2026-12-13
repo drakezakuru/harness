@@ -311,6 +311,8 @@ def _build_parser() -> argparse.ArgumentParser:
     s_show.add_argument("--agent", help="Отфильтровать события конкретного агента (root, root.1...)")
     s_exp = sess("export", positional="session_id")
     s_exp.add_argument("--output", "-o", help="Путь для сохранения Markdown-отчёта")
+    s_card = sess("card", positional="session_id")
+    s_card.add_argument("--html", action="store_true", help="Вывести карточку итога как безопасный HTML")
     for name in ("resume", "fork"):
         sp = sess(name, optional_id=True)
         sp.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS")
