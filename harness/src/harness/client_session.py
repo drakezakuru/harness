@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -22,7 +23,6 @@ from typing import Any
 
 from harness._env import getenv
 from harness.config import Config, ConfigError, read_secret_file
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError, RunResult, UnsupportedOwnerOperation
 from harness.safety import redact
 
 from .exit_codes import (
@@ -45,11 +45,30 @@ _UNAVAILABLE_CODES = {"network_error", "dependency_unavailable", "authority_unav
 _USAGE_CODES = {"not_found", "validation_error", "unsupported_schema", "payload_too_large"}
 
 
+class RemotePluginUnavailableError(RuntimeError):
+    """Raised when a [server]/[owner] operation runs without sqwidix-remote installed."""
+
+
+def _require_owner_client_mod():
+    try:
+        from harness_remote import owner_client
+
+        return owner_client
+    except ModuleNotFoundError as exc:
+        raise RemotePluginUnavailableError(
+            "серверный режим ([server]/[owner]) требует пакета sqwidix-remote; "
+            "установите: pip install 'sqwidix[remote]'"
+        ) from exc
+
+
 def classify(exc: BaseException) -> tuple[int, str]:
     """(exit code, short machine code) of a client failure. Messages and bodies are never rendered."""
-    if isinstance(exc, UnsupportedOwnerOperation):
+    if isinstance(exc, RemotePluginUnavailableError):
+        return EXIT_UNAVAILABLE, "remote_plugin_unavailable"
+    oc_mod = sys.modules.get("harness_remote.owner_client")
+    if oc_mod is not None and isinstance(exc, oc_mod.UnsupportedOwnerOperation):
         return EXIT_UNAVAILABLE, "unsupported_by_server"
-    if isinstance(exc, OwnerClientError):
+    if oc_mod is not None and isinstance(exc, oc_mod.OwnerClientError):
         if exc.code == "operation_unknown":
             return EXIT_UNKNOWN, exc.code
         if exc.code in _CONFLICT_CODES:  # includes approval_required (403): a pending owner decision, not a failed login
@@ -76,7 +95,8 @@ def describe(exc: BaseException) -> str:
     """One safe line for stderr: status, code and correlation id only."""
     code, name = classify(exc)
     extra = ""
-    if isinstance(exc, OwnerClientError):
+    oc_mod = sys.modules.get("harness_remote.owner_client")
+    if oc_mod is not None and isinstance(exc, oc_mod.OwnerClientError):
         extra = (f" http={exc.status}" if exc.status else "") + (f" correlation_id={exc.correlation_id}" if exc.correlation_id else "")
         if exc.outcome_unknown:
             extra += " outcome_unknown=true"
@@ -95,13 +115,14 @@ def read_password(cfg: Config, environ: Mapping[str, str] | None = None) -> str:
 
 
 def open_owner_client(cfg: Config, *, environ: Mapping[str, str] | None = None, login: bool = True,
-                      allow_loopback_http: bool = False) -> HttpSwarmdeckClient:
+                      allow_loopback_http: bool = False) -> Any:
     """A logged-in owner client for `[owner]` (HTTPS; `allow_loopback_http` is a test-only argument, never an env switch)."""
     if cfg.owner is None:
         raise ConfigError("в конфигурации нет раздела [owner]: серверный режим не выбран")
+    oc_mod = _require_owner_client_mod()
     env = os.environ if environ is None else environ
     try:
-        client = HttpSwarmdeckClient(
+        client = oc_mod.HttpSwarmdeckClient(
             cfg.owner.api_base, timeout=cfg.owner.timeout,
             allow_loopback_http_for_tests=allow_loopback_http)
     except ValueError as exc:
@@ -109,9 +130,9 @@ def open_owner_client(cfg: Config, *, environ: Mapping[str, str] | None = None, 
     if login:
         try:
             client.login(read_password(cfg, env))
-        except OwnerClientError as exc:
+        except oc_mod.OwnerClientError as exc:
             if exc.code == "network_error":  # login only opens a session: a lost reply is plain unavailability, not an unknown effect
-                raise OwnerClientError(status=None, code="network_error", retryable=True) from None
+                raise oc_mod.OwnerClientError(status=None, code="network_error", retryable=True) from None
             raise
     return client
 
@@ -274,6 +295,7 @@ def follow(client: Any, task_id: str, emit: Callable[[dict[str, Any]], None], st
 
     Only reads are retried (`retryable` GETs). The cursor is persisted after each page was handed to `emit`
     (at-least-once across a crash). `cursor_expired` is raised, never reset silently."""
+    oc_mod = _require_owner_client_mod()
     result = FollowResult()
     state = store.load(task_id)
     cursor = state.get("cursor") if isinstance(state.get("cursor"), str) else None
@@ -285,7 +307,7 @@ def follow(client: Any, task_id: str, emit: Callable[[dict[str, Any]], None], st
             return result
         try:
             page = client.events(task_id, limit=200, cursor=cursor)
-        except OwnerClientError as exc:
+        except oc_mod.OwnerClientError as exc:
             if exc.code == "network_error" and not exc.outcome_unknown and failures < read_retries:
                 failures += 1
                 sleep(min(poll * failures, 5.0))
@@ -343,7 +365,8 @@ def _fail(sink: Sink, exc: BaseException, *, command_id: str | None = None) -> i
     code, name = classify(exc)
     message = describe(exc)
     sink.diag(f"ошибка: {message}")
-    if isinstance(exc, OwnerClientError) and exc.outcome_unknown and command_id:
+    oc_mod = sys.modules.get("harness_remote.owner_client")
+    if oc_mod is not None and isinstance(exc, oc_mod.OwnerClientError) and exc.outcome_unknown and command_id:
         sink.diag(f"результат неизвестен; повторите ТОТ ЖЕ запрос явно: --command-id {command_id}")
     sink.event({"type": "error", "message": message, "exit_code": code, "code": name})
     return code
@@ -368,12 +391,18 @@ def _result_entries(result: Any) -> list[dict[str, str]]:
     return changes
 
 
-def stage_run_output(cfg: Config, result: RunResult, *, staging_id: str, key_resolver: Any,
+def stage_run_output(cfg: Config, result: Any, *, staging_id: str, key_resolver: Any,
                      known_hosts_lines: Any, runner: Any, base_hashes: Mapping[str, str] | None = None,
                      input_ref: str | None = None):
     """Stage a verified delta and persist only baseline hashes proven to match its input revision."""
-    from harness.sync_preview import PreviewError, _root
-    from harness.sync_transport import TransportError, WorkspaceRevision, _save_local_revision, download_run_result, load_local_revision
+    from harness_remote.sync_preview import PreviewError, _root
+    from harness_remote.sync_transport import (
+        TransportError,
+        WorkspaceRevision,
+        _save_local_revision,
+        download_run_result,
+        load_local_revision,
+    )
 
     assert cfg.server is not None
     owner_id = cfg.server.owner_id
@@ -418,7 +447,8 @@ def fetch_run_outputs(cfg: Config, client: Any, run_ids: list[str], *, key_resol
     """Server result manifest -> verified download into a NEW staging -> local three-way diff. Never applies anything.
 
     Returns (exit code, summary). 3 = the diff has conflicts, 0 otherwise; failures are classified."""
-    from harness.sync_transport import TransportError, compute_local_diff
+    from harness_remote.owner_client import OwnerClientError
+    from harness_remote.sync_transport import TransportError, compute_local_diff
 
     assert cfg.server is not None
     result = None
@@ -467,8 +497,9 @@ def server_run(cfg: Config, client: Any, goal: str, opts: RunOptions, sink: Sink
                known_hosts_lines: Any, runner: Any, stop: threading.Event | None = None,
                sleep: Callable[[float], None] = time.sleep) -> int:
     """upload active revision -> create harness Task -> events -> results. Returns a classified exit code."""
-    from harness.sync_transport import snapshot_source
-    from harness.upload_client import UploadError, run_upload
+    from harness_remote.owner_client import OwnerClientError
+    from harness_remote.sync_transport import snapshot_source
+    from .upload_client import UploadError, run_upload
 
     store = StateStore(cfg)
     assert cfg.server is not None
@@ -539,13 +570,14 @@ def server_run(cfg: Config, client: Any, goal: str, opts: RunOptions, sink: Sink
 def watch_and_finish(cfg: Config, client: Any, task_id: str, opts: RunOptions, sink: Sink, *, store: StateStore,
                      key_resolver: Any, known_hosts_lines: Any, runner: Any, stop: threading.Event | None = None,
                      sleep: Callable[[float], None] = time.sleep) -> int:
+    oc_mod = _require_owner_client_mod()
     try:
         followed = follow(client, task_id, sink.event, store, stop=stop, poll=opts.poll, settle=opts.settle, sleep=sleep)
     except KeyboardInterrupt:
         sink.diag(f"наблюдение прервано; серверная задача {task_id} продолжается "
                   f"(harness sessions resume {task_id}; отмена только явно: harness sessions cancel {task_id})")
         return 130
-    except OwnerClientError as exc:
+    except oc_mod.OwnerClientError as exc:
         sink.diag(f"наблюдение потеряно; серверная задача {task_id} НЕ отменена: harness sessions resume {task_id}")
         return _fail(sink, exc)
     if followed.stopped:
@@ -553,13 +585,13 @@ def watch_and_finish(cfg: Config, client: Any, task_id: str, opts: RunOptions, s
         return EXIT_OK
     try:
         summary = client.task_result(task_id)
-    except OwnerClientError as exc:
+    except oc_mod.OwnerClientError as exc:
         return _fail(sink, exc)
     outcome = (summary or {}).get("outcome") if isinstance(summary, dict) else None
     snapshot = None
     try:
         snapshot = client.get_task(task_id)
-    except OwnerClientError:
+    except oc_mod.OwnerClientError:
         pass
     outcome = (snapshot or {}).get("result_outcome") or outcome
     text = (summary or {}).get("summary") if isinstance(summary, dict) else None
@@ -576,7 +608,7 @@ def watch_and_finish(cfg: Config, client: Any, task_id: str, opts: RunOptions, s
             rc, _ = fetch_run_outputs(cfg, client, followed.run_ids, key_resolver=key_resolver,
                                       known_hosts_lines=known_hosts_lines, runner=runner, base_hashes=base,
                                       input_ref=revision, sink=sink)
-        except OwnerClientError as exc:
+        except oc_mod.OwnerClientError as exc:
             rc = _fail(sink, exc)
         except Exception as exc:  # noqa: BLE001
             sink.diag(f"результат не получен: {type(exc).__name__}: {redact(str(exc))[:200]}")

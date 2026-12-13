@@ -63,7 +63,7 @@ jobs:
           cp -a "$python_prefix/." "$private_python/"
           chmod -R go-w "$private_python"
           export PATH="$private_python/bin:$PATH"
-          python3 -m pip install -e '.[dev]'
+          python3 -m pip install -e '.[dev]' -e ../harness-remote
           # Browser artifact checks must execute in CI (V13-B04/K8), never skip.
           python3 -m pip install playwright
           python3 -m playwright install --with-deps chromium
@@ -103,7 +103,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y openssh-server rsync
       - name: Install dontdo, harness, and backend[dev]
-        run: python3 -m pip install -e ./dontdo -e ./harness -e './backend[dev]' aiosqlite
+        run: python3 -m pip install -e ./dontdo -e ./harness -e ./harness-remote -e './backend[dev]' aiosqlite
       - name: Run harness server_deps tests
         working-directory: harness
         run: python3 -m pytest -m server_deps -q
@@ -169,7 +169,7 @@ jobs:
           rustup toolchain install 1.93.1 --profile minimal
           cargo +1.93.1 install --locked tauri-driver --version 2.0.5
           python3 -m venv "$RUNNER_TEMP/sqwidix-engine-tests"
-          "$RUNNER_TEMP/sqwidix-engine-tests/bin/python" -m pip install ./harness
+          "$RUNNER_TEMP/sqwidix-engine-tests/bin/python" -m pip install ./harness ./harness-remote
           printf 'SQWIDIX_CLI=%s\n' "$RUNNER_TEMP/sqwidix-engine-tests/bin/sqwidix" >> "$GITHUB_ENV"
       - name: Build renderer and verify native Rust behavior
         working-directory: harness-app

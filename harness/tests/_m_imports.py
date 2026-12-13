@@ -13,7 +13,7 @@ HARNESS_ROOT = TESTS_DIR.parent / "src" / "harness"
 PRODUCT_PREFIXES = ("server_", "desktop", "skills")
 PRODUCT_MODULES = frozenset({
     # CLI и его спутники
-    "cli", "cli_parser", "cycle_cli", "review_cli", "config_dump", "diagnostics", "_cycle_entry", "cycle_export",
+    "cli", "cli_parser", "cli_plugins", "cli_extras", "cycle_cli", "review_cli", "config_dump", "diagnostics", "_cycle_entry", "cycle_export",
     # клиенты сервера/владельца и синхронизация
     "client_session", "owner_client", "parity_client", "sync_transport", "upload_client", "worker_adapter",
     "offline_worker", "persistent_worker", "self_install", "self_install_worker",

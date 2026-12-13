@@ -146,7 +146,7 @@ if [[ -n "${SQWIDIX_MATRIX_PNPM:-}" ]]; then
   printf '#!/bin/bash\nexec %s "$@"\n' "$SQWIDIX_MATRIX_PNPM" > "$work_dir/bin/pnpm"
   chmod 700 "$work_dir/bin/pnpm"
 fi
-repo_imports="$src/harness/src:$src/backend:$src/dontdo/src"
+repo_imports="$src/harness/src:$src/harness-remote/src:$src/backend:$src/dontdo/src"
 state="$logs/state"
 : > "$state"
 
@@ -200,7 +200,7 @@ frontend() (
 desktop_engine() (
   rm -rf "$work_dir/desktop-engine"
   "$python" -m venv "$work_dir/desktop-engine" &&
-    "$work_dir/desktop-engine/bin/pip" install -q "$work_dir/engine-src/harness"
+    "$work_dir/desktop-engine/bin/pip" install -q "$work_dir/engine-src/harness" "$work_dir/engine-src/harness-remote"
 )
 rust() (
   cd "$src/harness-app/src-tauri" || return 1

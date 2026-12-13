@@ -67,11 +67,12 @@ def main() -> int:
         shutil.move(unpacked / "python", staged / "python")
         interpreter = staged / "python/bin/python3"
         run(sys.executable, "-I", "-m", "pip", "wheel", "--no-deps", "--wheel-dir", wheelhouse,
-            ROOT / "harness", cwd=tmp)
+            ROOT / "harness", ROOT / "harness-remote", cwd=tmp)
         wheels = list(wheelhouse.glob("sqwidix-*.whl"))
-        if len(wheels) != 1:
-            cli.error("expected exactly one Sqwidix wheel")
-        run(interpreter, "-I", "-m", "pip", "install", "--no-index", "--no-deps", wheels[0], cwd=tmp)
+        remote_wheels = list(wheelhouse.glob("sqwidix_remote-*.whl"))
+        if len(wheels) != 1 or len(remote_wheels) != 1:
+            cli.error("expected exactly one Sqwidix wheel and one Sqwidix-remote wheel")
+        run(interpreter, "-I", "-m", "pip", "install", "--no-index", "--no-deps", wheels[0], remote_wheels[0], cwd=tmp)
         site = next((staged / "python/lib").glob("python3.*/site-packages"))
         shutil.copytree(ROOT / "roles/local", site / "harness/local_roles")
         for name in ("secret_paths.json", "redaction-rules.json"):

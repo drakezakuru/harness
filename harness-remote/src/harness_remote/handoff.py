@@ -28,8 +28,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from harness.safety import redact
-from harness.session import SessionError, _clean
+from sqwidix.safety import redact
+from sqwidix.session import SessionError, _clean
 
 HANDOFF_VERSION = 1
 TERMINAL_LOG = "handoff.jsonl"

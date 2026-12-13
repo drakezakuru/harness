@@ -303,7 +303,10 @@ def test_live_e2e_cli_process_over_real_tls(tmp_path):
         Path(cfg).write_text(Path(cfg).read_text(encoding="utf-8").replace("https://owner.invalid", tls.url))
         env = {
             "PATH": Path(sys.executable).parent.as_posix(),
-            "PYTHONPATH": (REPO / "harness" / "src").as_posix(),
+            "PYTHONPATH": os.pathsep.join([
+                (REPO / "harness" / "src").as_posix(),
+                (REPO / "harness-remote" / "src").as_posix(),
+            ]),
             "SSL_CERT_FILE": str(tls.cert),
             "HARNESS_OWNER_PASSWORD": "synthetic-owner-password",
             "HOME": str(tmp_path),

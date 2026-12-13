@@ -16,14 +16,20 @@ from pathlib import Path
 from typing import Any
 
 from harness.config import Config
-from harness.self_install import MODE_SELF_INSTALL, contains_cloud_key
+from harness.safety import redact
 from harness.tui import DoctorCheck, DoctorReport
 
 MODE_LOCAL = "local"
+MODE_SELF_INSTALL = "server-self-install"
 DEFAULT_CONFIG_NAME = "harness-local.toml"
 _DEFAULT_MODEL = "local"
 _DEFAULT_MODEL_URL = "http://127.0.0.1:12040/v1"
 _DEFAULT_JEV_URL = "http://127.0.0.1:12043"
+
+
+def contains_cloud_key(text: str) -> bool:
+    """True when text carries a recognisable cloud provider credential."""
+    return redact(text) != text
 
 
 class LocalModeError(RuntimeError):

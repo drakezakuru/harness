@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from harness.secret_paths import is_secret_path, is_vcs_or_config_path
+from sqwidix.secret_paths import is_secret_path, is_vcs_or_config_path
 
 ROOT = Path(__file__).resolve().parents[3]
 CONTRACT_PATH = ROOT / "harness-app" / "src" / "shared" / "bridge-contract.json"

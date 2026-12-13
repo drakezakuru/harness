@@ -26,12 +26,16 @@ def _python(suffix: str) -> Path:
     return python
 
 
-def _run(argv: list[str], cwd: str) -> str:
+def _run_rc(argv: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env.pop("PYTHONHOME", None)
     env["PYTHONNOUSERSITE"] = "1"
-    result = subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, timeout=30)
+    return subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, timeout=30)
+
+
+def _run(argv: list[str], cwd: str) -> str:
+    result = _run_rc(argv, cwd)
     assert result.returncode == 0, f"{argv!r}\n{result.stdout}\n{result.stderr}"
     return result.stdout
 
@@ -69,8 +73,6 @@ def test_installed_core_cli_and_modules():
         _check_imports(python, cwd, [
             "sqwidix", "sqwidix.cli", "sqwidix.tui", "sqwidix.tui.chat_repl",
             "harness", "harness.cli", "harness.tui", "harness.tui.chat_repl",
-            "harness.sync_preview", "harness.sync_transport",
-            "harness.desktop_resources", "harness.execution_policy",
         ], ["sqwidix"])
         for first, second in (("sqwidix", "harness"), ("harness", "sqwidix")):
             _run([str(python), "-I", "-c", f"""
@@ -82,12 +84,21 @@ for suffix in ('', '.config', '.distributed.errors', '.tui.chat_repl', '.cli'):
     assert left is right is sys.modules[first + suffix] is sys.modules[second + suffix]
     assert left.__spec__.name == 'harness' + suffix
 assert sys.modules[first].__path__ is sys.modules[second].__path__
-try:
-    md.distribution('harness')
-except md.PackageNotFoundError:
-    pass
-else:
-    raise AssertionError('legacy distribution unexpectedly installed')
+for missing_dist in ('harness', 'sqwidix-remote'):
+    try:
+        md.distribution(missing_dist)
+    except md.PackageNotFoundError:
+        pass
+    else:
+        raise AssertionError(f'unexpected distribution installed in core: {{missing_dist}}')
+for extra_mod in ('harness_remote', 'harness.sync_preview', 'harness.sync_transport',
+                  'harness.desktop_resources', 'harness.execution_policy', 'harness.sidecar', 'harness.owner_client'):
+    try:
+        importlib.import_module(extra_mod)
+    except ModuleNotFoundError:
+        pass
+    else:
+        raise AssertionError(f'extra-only module unexpectedly present in core: {{extra_mod}}')
 entries = {{ep.name: ep for ep in md.distribution('sqwidix').entry_points if ep.group == 'console_scripts'}}
 assert entries['sqwidix'].load() is entries['harness'].load() is sys.modules['harness.cli'].main
 for name in ('secret_paths.json', 'redaction-rules.json', 'rust_supervisor.rs'):
@@ -96,30 +107,41 @@ for name in ('secret_paths.json', 'redaction-rules.json', 'rust_supervisor.rs'):
         output = _run([str(python), "-I", "-c", """
 import importlib.util, json
 print(json.dumps({n: importlib.util.find_spec(n) is not None
-                  for n in ('swarmdeck', 'dontdo', 'sqlalchemy', 'pydantic')}))
+                  for n in ('swarmdeck', 'dontdo', 'sqlalchemy', 'pydantic', 'harness_remote')}))
 """], cwd)
-        assert not any(json.loads(output).values()), "core venv must not borrow backend dependencies"
-        commands = [(), ("run",), ("chat",), ("doctor",), ("sync",),
-                    ("sessions",), ("server",)]
-        commands += [("sync", name) for name in ("preview", "upload", "download", "diff", "apply")]
+        assert not any(json.loads(output).values()), "core venv must not borrow backend or remote dependencies"
+        commands = [(), ("run",), ("chat",), ("sessions",), ("surfaces",), ("doctor",),
+                    ("init",), ("status",), ("cancel",), ("plan",)]
         commands += [("sessions", name) for name in ("list", "show", "export")]
-        commands += [("server", name) for name in ("status", "worker", "check", "clean")]
-        commands += [("desktop-resources", name) for name in ("show", "set")]
-        commands += [("execution-policy", name) for name in ("show", "models", "set")]
         for command in commands:
             output = _run([str(cli), *command, "--help"], cwd)
             assert "usage: sqwidix" in output and "--help" in output, command
             assert _run([str(legacy_cli), *command, "--help"], cwd) == output, command
         for module in ("sqwidix.cli", "harness.cli"):
             assert _run([str(python), "-I", "-m", module, "--help"], cwd) == _run([str(cli), "--help"], cwd)
+        for remote_cmd in (["sync", "preview"], ["server", "status"], ["sidecar", "--json"]):
+            res = _run_rc([str(cli), *remote_cmd], cwd)
+            assert res.returncode == 4 and "sqwidix-remote" in res.stderr, (remote_cmd, res.returncode, res.stderr)
 
 
 def test_installed_snapshot_worker_imports():
     python = _python("BACKEND_INSTALLED_PYTHON")
+    cli = python.parent / "sqwidix"
     with tempfile.TemporaryDirectory(prefix="harness-workers-installed-") as cwd:
         assert not Path(cwd).resolve().is_relative_to(Path(__file__).resolve().parents[2])
         _check_imports(python, cwd, [
             "sqwidix.offline_worker", "sqwidix.persistent_worker",
             "harness.offline_worker", "harness.persistent_worker",
+            "harness_remote.sync_preview", "harness_remote.sync_transport",
+            "harness.sync_preview", "harness.sync_transport",
+            "harness.desktop_resources", "harness.execution_policy",
             "swarmdeck.services.harness_bindings", "dontdo.guards", "aiosqlite",
-        ], ["sqwidix", "swarmdeck", "swarmdeck-dontdo"])
+        ], ["sqwidix", "sqwidix-remote", "swarmdeck", "swarmdeck-dontdo"])
+        remote_commands = [("sync",), ("server",), ("self-install",), ("parity",), ("handoff",)]
+        remote_commands += [("sync", name) for name in ("preview", "upload", "download", "diff", "apply")]
+        remote_commands += [("server", name) for name in ("status", "worker", "check", "clean")]
+        remote_commands += [("desktop-resources", name) for name in ("show", "set")]
+        remote_commands += [("execution-policy", name) for name in ("show", "models", "set")]
+        for command in remote_commands:
+            output = _run([str(cli), *command, "--help"], cwd)
+            assert "usage: sqwidix" in output and "--help" in output, command

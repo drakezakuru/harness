@@ -11,8 +11,8 @@ import hmac
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness.actions import Action
-from harness.safety import danger_reason, guard_reason, needs_confirmation, secret_reason
+from sqwidix.actions import Action
+from sqwidix.safety import danger_reason, guard_reason, needs_confirmation, secret_reason
 
 
 class RemoteModeError(PermissionError):

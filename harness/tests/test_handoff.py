@@ -451,7 +451,13 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
         (tmp_path / "input.txt").write_text("fixture", encoding="utf-8")
         session = tmp_path / "sessions" / "existing"
         command = [sys.executable, "-m", "sqwidix.cli"]
-        env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+        env = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join([
+                str(Path(__file__).resolve().parents[1] / "src"),
+                str(Path(__file__).resolve().parents[2] / "harness-remote" / "src"),
+            ]),
+        }
 
         def cli(*args):
             return subprocess.run([*command, *args, "--config", str(cfg)], env=env,

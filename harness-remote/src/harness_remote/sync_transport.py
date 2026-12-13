@@ -39,23 +39,23 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from harness.config import Config
-from harness.owner_client import RunResult
-from harness.profile import (
+from sqwidix.config import Config
+from .owner_client import RunResult
+from sqwidix.profile import (
     ProfileError,
     ServerProfile,
     host_address,
     host_fingerprint,
     label,
 )
-from harness.sync_preview import (
+from .sync_preview import (
     EXCLUDES,
     OfflinePreview,
     PreviewError,
     _root,
     offline_upload_preview,
 )
-from harness.workspace_manifest import (
+from sqwidix.workspace_manifest import (
     LEGACY_MANIFEST_FORMAT,
     MANIFEST_FORMAT,
     ManifestEntry,
@@ -410,27 +410,9 @@ def _sha256_file(path: Path) -> str:
 
 def compute_manifest_entries(root: Path, files: Sequence[str]) -> tuple[ManifestEntry, ...]:
     """Hash regular files under `root` into canonical manifest-v1 entries (path, size, sha256, mode)."""
-    raw: list[ManifestEntry] = []
-    for rel in sorted(files):
-        target = root / rel
-        try:
-            info = target.lstat()
-        except OSError:
-            raise TransportError("workspace file disappeared during manifest hashing") from None
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise TransportError("workspace file failed safety revalidation during hashing")
-        digest = _sha256_file(target)
-        try:
-            after = target.lstat()
-        except OSError:
-            raise TransportError("workspace file disappeared during manifest hashing") from None
-        if (after.st_size, after.st_mtime_ns, after.st_mode) != (info.st_size, info.st_mtime_ns, info.st_mode):
-            raise TransportError("workspace file changed during manifest hashing")
-        raw.append(ManifestEntry(rel, info.st_size, digest, stat.S_IMODE(info.st_mode)))
-    try:
-        return parse_entries(raw)
-    except ManifestError as exc:
-        raise TransportError(f"workspace manifest rejected: {exc}") from None
+    from sqwidix.workspace_manifest import compute_entries
+
+    return compute_entries(root, files, error_cls=TransportError)
 
 
 def compute_manifest_digest(root: Path, files: Sequence[str]) -> tuple[str, dict[str, str], int]:
@@ -1394,7 +1376,7 @@ def _image_hash(data: bytes | None) -> str | None:
 
 
 def _unified_image_diff(local: bytes | None, remote: bytes | None, rel: str) -> str:
-    from harness.safety import redact
+    from sqwidix.safety import redact
 
     if local == remote:
         return ""

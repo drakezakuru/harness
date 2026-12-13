@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 import threading
 import time
 import uuid
@@ -22,7 +23,6 @@ from ..goal import GoalError, GoalSpec, parse_checks
 from ..ideas import GoalDraft, IdeaSelectionRequiredError
 from ..intake import INTAKE_MODES, IntakeError, IntakeSkill, conduct, is_approve
 from ..modes import MODE_PHASE_ALIASES, PHASE_BUILD, PHASE_PLAN
-from ..owner_client import OwnerClientError
 from ..loop import Deps, Report, resume_task, run_task
 
 from ..observability import ProgressPhase, render_progress_line
@@ -30,7 +30,6 @@ from ..project_intake import ProjectIntake
 from ..safety import redact
 from ..saved_approvals import CONFIRM_PROMPT, owner_answer
 from ..session import SESSION_ID, SessionError, new_session_id
-from ..sync_preview import offline_upload_preview
 from . import (
     ALLOWED_PRESETS,
     SELECTABLE_CHAT_MODES,
@@ -798,11 +797,13 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             return False, 0
         staging_id = args[0] if args else "chat-preview"
         try:
-            from ..sync_transport import compute_local_diff
+            from harness_remote.sync_transport import compute_local_diff
 
             diff = compute_local_diff(state.cfg, owner_id=state.cfg.server.owner_id, staging_id=staging_id)
             out_fn(f"diff ({staging_id}): новых={len(diff.added)}, изменено={len(diff.modified)}, "
                    f"конфликтов={len(diff.conflicts)}, без изменений={len(diff.unchanged)}")
+        except ModuleNotFoundError:
+            out_fn("команда /diff требует пакета sqwidix-remote (pip install 'sqwidix[remote]').")
         except Exception as exc:  # noqa: BLE001
             out_fn(f"ошибка diff: {redact(str(exc))}")
         return False, 0
@@ -1033,6 +1034,8 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             return False, 0
         staging_id = args[0] if args else "chat-preview"
         try:
+            from harness_remote.sync_preview import offline_upload_preview
+
             prev = offline_upload_preview(
                 state.cfg,
                 owner_id=state.cfg.server.owner_id,
@@ -1042,6 +1045,8 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
                 f"sync preview ({staging_id}): файлов={len(prev.files)}, "
                 f"исключено={prev.excluded_count}, назначение={prev.destination}"
             )
+        except ModuleNotFoundError:
+            out_fn("команда /sync требует пакета sqwidix-remote (pip install 'sqwidix[remote]').")
         except Exception as exc:  # noqa: BLE001
             out_fn(f"ошибка preview: {exc}")
         return False, 0
@@ -1107,6 +1112,15 @@ HELP = (
     "  /new                    — отвязаться от задачи, сбросить черновик и начать новый чат (следующая строка начнёт новую)\n"
     "  /mode <ultra|careful|smart|always|never> /help /quit"
 )
+
+
+def _is_owner_client_error(exc: BaseException) -> bool:
+    mod = sys.modules.get("harness_remote.owner_client")
+    return mod is not None and isinstance(exc, mod.OwnerClientError)
+
+
+def _format_server_error(exc: BaseException) -> str:
+    return describe(exc) if _is_owner_client_error(exc) else f"{type(exc).__name__}: {redact(str(exc))[:200]}"
 
 
 class ServerChat:
@@ -1177,13 +1191,14 @@ class ServerChat:
                     self._finish_notice(task_id, res)
                 if res.logical not in TERMINAL:
                     self._check_question(task_id)
-            except OwnerClientError as exc:
-                if not disconnected:
-                    disconnected = True
-                    self.say(f"связь потеряна ({describe(exc)}); задача на сервере продолжается, ввод доступен, повтор через {self.poll:g} с")
             except Exception as exc:  # noqa: BLE001 — the watcher must never take the input loop down
-                self.say(f"наблюдение остановлено: {type(exc).__name__}: {redact(str(exc))[:200]}")
-                return
+                if _is_owner_client_error(exc):
+                    if not disconnected:
+                        disconnected = True
+                        self.say(f"связь потеряна ({describe(exc)}); задача на сервере продолжается, ввод доступен, повтор через {self.poll:g} с")
+                else:
+                    self.say(f"наблюдение остановлено: {type(exc).__name__}: {redact(str(exc))[:200]}")
+                    return
             stop.wait(self.poll)
 
     def _finish_notice(self, task_id: str, res: FollowResult) -> None:
@@ -1207,7 +1222,7 @@ class ServerChat:
             if info:
                 self.say(f"результат: файлов={info['files']}, конфликтов={len(info.get('conflicts', []))}; /diff")
         except Exception as exc:  # noqa: BLE001
-            self.say(f"результат не получен: {describe(exc) if isinstance(exc, OwnerClientError) else type(exc).__name__}")
+            self.say(f"результат не получен: {describe(exc) if _is_owner_client_error(exc) else type(exc).__name__}")
 
     def _check_question(self, task_id: str) -> None:
         q = self.client.task_question(task_id)
@@ -1297,7 +1312,7 @@ class ServerChat:
                     self._retry_id = cid
                 self._submit_launch(cid, record)
             except Exception as exc:  # noqa: BLE001
-                self.say(f"ошибка запуска: {describe(exc) if isinstance(exc, OwnerClientError) else type(exc).__name__ + ': ' + redact(str(exc))[:200]}")
+                self.say(f"ошибка запуска: {_format_server_error(exc)}")
                 with self._lifecycle_lock:
                     retry_id = self._retry_id
                 if retry_id:
@@ -1309,7 +1324,7 @@ class ServerChat:
         threading.Thread(target=go, daemon=True, name="harness-start").start()
 
     def _prepare_launch(self, cid: str, goal: str, profile: dict[str, str]) -> dict[str, Any] | None:
-        from ..sync_transport import snapshot_source
+        from harness_remote.sync_transport import snapshot_source
         from ..upload_client import run_upload
 
         label = "run-" + cid.replace("-", "")[:24]
@@ -1365,10 +1380,13 @@ class ServerChat:
         cmd, args = parts[0].lower(), parts[1:]
         try:
             return self._command(cmd, args, line)
-        except OwnerClientError as exc:
-            self.say(f"ошибка {cmd}: {describe(exc)}")
         except ValueError as exc:
             self.say(f"ошибка {cmd}: {redact(str(exc))}")
+        except Exception as exc:
+            if _is_owner_client_error(exc):
+                self.say(f"ошибка {cmd}: {describe(exc)}")
+            else:
+                raise
         return False, 0
 
     def _command(self, cmd: str, args: list[str], line: str) -> tuple[bool, int]:
@@ -1532,8 +1550,8 @@ class ServerChat:
         self.store.update(key, task_id=task, override_id=override, text_sha256=hashlib.sha256(text.encode()).hexdigest())
         try:
             receipt = self.client.steer(task, text, override_id=override)
-        except OwnerClientError as exc:
-            if not exc.outcome_unknown:
+        except Exception as exc:
+            if not _is_owner_client_error(exc) or not getattr(exc, "outcome_unknown", False):
                 raise
             return (f"результат неизвестен ({describe(exc)}); проверьте /status или повторите ТЕМ ЖЕ override_id={override} "
                     f"через harness sessions steer --override-id")

@@ -93,10 +93,12 @@ jobs:
             engine=$(find "$root" -path '*/sqwidix-engine/sqwidix' -type f)
             test -x "$engine"
             site="$(dirname "$engine")/python/lib/python3.14/site-packages/harness"
-            for module in sidecar.py snapshot.py write_journal.py rewind.py mcp.py \
+            remote_site="$(dirname "$engine")/python/lib/python3.14/site-packages/harness_remote"
+            for module in snapshot.py write_journal.py rewind.py mcp.py \
                           cli.py _cycle_entry.py exit_codes.py cycle_cli.py; do
               cmp "$site/$module" "harness/src/harness/$module"
             done
+            cmp "$remote_site/sidecar.py" "harness-remote/src/harness_remote/sidecar.py"
             # The lightweight cycle entry must not pull the owner client, loop or TUI.
             # Note: `engine` is the shell launcher for `-m sqwidix.cli`, so the check
             # must call the bundled interpreter directly.

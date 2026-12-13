@@ -22,15 +22,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dontdo.guards.harness_tools import HarnessToolDenied, WorkspaceTools
-from harness.config import Config, ModelConfig, SessionConfig, WorkspaceConfig
-from harness.limits import Limits, finite_limit
-from harness.loop import Deps, SteerTransport, resume_task, run_task
-from harness.server_children import ChildTransport, ServerChildren
-from harness.server_model import ServerChatReply, ServerModel
-from harness.server_tools import ServerToolPort
-from harness.session import SessionError
-from harness.subagent_registry import SubagentRegistry, default_registry
-from harness.workspace_manifest import (
+from sqwidix.config import Config, ModelConfig, SessionConfig, WorkspaceConfig
+from sqwidix.limits import Limits, finite_limit
+from sqwidix.loop import Deps, SteerTransport, resume_task, run_task
+from .server_children import ChildTransport, ServerChildren
+from .server_model import ServerChatReply, ServerModel
+from .server_tools import ServerToolPort
+from sqwidix.session import SessionError
+from sqwidix.subagent_registry import SubagentRegistry, default_registry
+from sqwidix.workspace_manifest import (
     ManifestEntry,
     ManifestError,
     canonical_bytes,

@@ -106,11 +106,13 @@ def test_ssh_paths_prefer_sqwidix_in_sync_and_self_install(tmp_path, monkeypatch
     args = argparse.Namespace()
     key, hosts = cli._resolve_ssh_inputs(args, key_resolver=None, known_hosts_lines=None, environ=environ)
     assert key(None) == new_key and hosts == ["first"]
-    monkeypatch.setattr(cli, "InstallTarget", lambda **options: options)
-    monkeypatch.setattr(cli, "SelfInstaller", lambda target, **options: options)
+    from harness_remote import cli_plugins as remote_plugins
+
+    monkeypatch.setattr(remote_plugins, "InstallTarget", lambda **options: options)
+    monkeypatch.setattr(remote_plugins, "SelfInstaller", lambda target, **options: options)
     args = argparse.Namespace(host="unused", user="unused", workspace="/unused", fingerprint="unused", port=22)
     env = SimpleNamespace(args=args, runner=None, environ=environ)
-    install = cli._installer_from_env(env)
+    install = remote_plugins._installer_from_env(env)
     assert install["key_file"] == new_key and install["known_hosts_file"] == str(new_hosts)
     args.key_file, args.known_hosts = old_key, str(old_hosts)
     key, hosts = cli._resolve_ssh_inputs(args, key_resolver=None, known_hosts_lines=None, environ=environ)

@@ -13,8 +13,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness.config import Config
-from harness.profile import ServerProfile, label
+from sqwidix.config import Config
+from sqwidix.profile import ServerProfile, label
 
 
 class PreviewError(ValueError):

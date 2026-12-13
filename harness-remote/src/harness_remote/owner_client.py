@@ -23,7 +23,7 @@ from typing import Any, Protocol
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from harness.check_catalog import (
+from sqwidix.check_catalog import (
     GIT_PRESETS,
     cleanup_keep,
     cleanup_preview_identity,
@@ -31,17 +31,8 @@ from harness.check_catalog import (
     observation_time,
     preset_name,
 )
-from harness.workspace_manifest import ManifestEntry, ManifestError, canonical_bytes, digest_of_bytes, parse_entries
-
-
-class SwarmdeckClient(Protocol):
-    """The existing control-plane interface, also implemented by injected adapters."""
-
-    def server_status(self, server_id: str) -> dict[str, Any]: ...
-    def worker_control(self, server_id: str, action: str) -> dict[str, Any]: ...
-    def run_check_preset(self, server_id: str, preset: str) -> dict[str, Any]: ...
-    def clean_staging(self, server_id: str, keep: int = 3) -> dict[str, Any]: ...  # server adapter: preview (+ execute=True)
-    def steer_agent(self, session_or_task_id: str, agent_id: str, text: str) -> dict[str, Any]: ...
+from sqwidix.tui import SwarmdeckClient
+from sqwidix.workspace_manifest import ManifestEntry, ManifestError, canonical_bytes, digest_of_bytes, parse_entries
 
 
 class OwnerClientError(RuntimeError):
@@ -405,26 +396,26 @@ class HttpSwarmdeckClient:
             raise OwnerClientError(status=200, code="invalid_response", outcome_unknown=method != "GET") from None
 
     def desktop_resources(self) -> dict:
-        from harness.desktop_resources import profile
+        from .desktop_resources import profile
         return self._settings_request("GET", "/api/harness/desktop-resource-profile", profile)
 
     def set_desktop_resources(self, *, expected_revision: str, command_id: str, limits: dict) -> dict:
-        from harness.desktop_resources import profile, update
+        from .desktop_resources import profile, update
         body = update(expected_revision, command_id, limits)
         receipt = self._settings_request("PUT", "/api/harness/desktop-resource-profile", profile, body)
         self._verify_settings_receipt(receipt, body, "limits")
         return receipt
 
     def execution_policy(self) -> dict:
-        from harness.execution_policy import policy
+        from .execution_policy import policy
         return self._settings_request("GET", "/api/autopilot/execution-policy", policy)
 
     def execution_models(self) -> dict:
-        from harness.execution_policy import models
+        from .execution_policy import models
         return self._settings_request("GET", "/api/autopilot/execution-models", models)
 
     def set_execution_policy(self, *, expected_revision: str, command_id: str, settings: dict) -> dict:
-        from harness.execution_policy import policy, update
+        from .execution_policy import policy, update
         body = update(expected_revision, command_id, settings)
         receipt = self._settings_request("PUT", "/api/autopilot/execution-policy", policy, body)
         self._verify_settings_receipt(receipt, body, "settings")

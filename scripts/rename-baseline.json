@@ -1222,6 +1222,10 @@
       "env:HARNESS_INSTALLED_PYTHON": 1,
       "env:HARNESS_LOCK_DIR": 2
     },
+    "harness/packaging_checks/test_minimal_cli_wheel.py": {
+      "import:from harness": 1,
+      "import:import harness": 8
+    },
     "harness/src/harness/acp.py": {
       "import:from harness": 8
     },

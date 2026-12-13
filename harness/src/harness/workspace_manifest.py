@@ -183,6 +183,38 @@ def hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def compute_entries(
+    root: Path,
+    files: Sequence[str],
+    *,
+    error_cls: type[Exception] = ManifestError,
+) -> tuple[ManifestEntry, ...]:
+    """Hash regular files under `root` into canonical manifest-v1 entries with TOCTOU checks."""
+    import stat
+
+    raw: list[ManifestEntry] = []
+    for rel in sorted(files):
+        target = root / rel
+        try:
+            info = target.lstat()
+        except OSError:
+            raise error_cls("workspace file disappeared during manifest hashing") from None
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise error_cls("workspace file failed safety revalidation during hashing")
+        digest = hash_file(target)
+        try:
+            after = target.lstat()
+        except OSError:
+            raise error_cls("workspace file disappeared during manifest hashing") from None
+        if (after.st_size, after.st_mtime_ns, after.st_mode) != (info.st_size, info.st_mtime_ns, info.st_mode):
+            raise error_cls("workspace file changed during manifest hashing")
+        raw.append(ManifestEntry(rel, info.st_size, digest, stat.S_IMODE(info.st_mode)))
+    try:
+        return parse_entries(raw)
+    except ManifestError as exc:
+        raise error_cls(f"workspace manifest rejected: {exc}") from None
+
+
 def register_payload(server_id: str, entries: Iterable[object]) -> dict[str, Any]:
     """Register command payload exactly as the server DTO expects it."""
     ordered = parse_entries(entries)

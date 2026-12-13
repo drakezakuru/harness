@@ -152,7 +152,7 @@ def _launch(config: Path, cwd: Path, home: Path) -> Iterator[_Sidecar]:
     env.update(
         HOME=str(home), USERPROFILE=str(home),
         XDG_CONFIG_HOME=str(home / "config"), XDG_DATA_HOME=str(home / "data"), XDG_STATE_HOME=str(home / "state"),
-        PYTHONPATH=os.pathsep.join(str(p) for p in (ROOT / "harness" / "src", ROOT)),
+        PYTHONPATH=os.pathsep.join(str(p) for p in (ROOT / "harness" / "src", ROOT / "harness-remote" / "src", ROOT)),
         PYTHONDONTWRITEBYTECODE="1",
     )
     with subprocess.Popen(

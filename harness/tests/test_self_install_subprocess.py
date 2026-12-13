@@ -57,8 +57,15 @@ def test_both_modes_through_subprocess(tmp_path):
                          " *) exit 98;;\nesac\n")
     ssh.chmod(0o700)
     systemctl.chmod(0o700)
-    env = {**os.environ, "HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin", "PYTHONPATH": str(
-        Path(__file__).resolve().parents[1] / "src")}
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{tools}:/usr/bin:/bin",
+        "PYTHONPATH": os.pathsep.join([
+            str(Path(__file__).resolve().parents[1] / "src"),
+            str(Path(__file__).resolve().parents[2] / "harness-remote" / "src"),
+        ]),
+    }
     env.pop("XDG_CONFIG_HOME", None)
     env.pop("XDG_STATE_HOME", None)
 

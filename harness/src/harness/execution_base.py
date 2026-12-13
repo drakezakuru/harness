@@ -41,10 +41,10 @@ from pathlib import Path
 from typing import Any
 
 from harness.execution import run_bounded
-from harness.sync_transport import compute_manifest_entries
 from harness.workspace_manifest import (
     ManifestEntry,
     ManifestError,
+    compute_entries,
     manifest_digest,
     validate_path,
 )
@@ -400,7 +400,7 @@ def build_base(
     root = Path(root)
     validate_sha(base_sha)
     files = collect_files(root, include, exclude)
-    entries = compute_manifest_entries(root, files)
+    entries = compute_entries(root, files, error_cls=BaseError)
     removed = tuple(deletions) if deletions is not None else deletions_from_git(root, base_sha, runner)
     lock = parse_dependency_files(root, dependency_files) if dependency_files else None
     return BaseDescriptor(base_sha, entries, removed, lock)
