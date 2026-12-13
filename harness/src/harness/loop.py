@@ -96,6 +96,7 @@ from harness.session import (
     truncate_for_journal,
 )
 from harness.stop import CancelToken
+from harness.summary_cards import SUMMARY_CARD_FILENAME, card_from_finish, card_to_json
 from harness.subagent_registry import (
     RoleNotFoundError,
     RoleSpec,
@@ -1671,7 +1672,8 @@ class AgentLoop:
     def _finish(self, reason: str, summary: str, partial: bool, limitations: str = "", *,
                 aborted: bool = False, abort_effect: str = "none", aborted_step: int | None = None,
                 rich_report: str | dict[str, Any] = "",
-                pause_reason: str | None = None) -> Report:
+                pause_reason: str | None = None,
+                finish_params: Mapping[str, Any] | None = None) -> Report:
         self._stop_heartbeat()  # drain an in-flight report before writing the terminal event
         self._aborted = bool(aborted)
         self._abort_effect = abort_effect
@@ -1720,6 +1722,8 @@ class AgentLoop:
             self._checkpoint(finished=(reason == "finish"), stop_reason=reason)
         self._emit_handoff(report)
         if self.is_root:
+            if reason == "finish" and not getattr(self.s.session, "ephemeral", False):
+                self._write_summary_card(report, finish_params=finish_params, elapsed_s=b.elapsed_s())
             if self.s.memory is not None:
                 try:
                     outcome = self.s.memory.record_outcome(self.goal, summary, limitations, steps=self.step,
@@ -1741,6 +1745,45 @@ class AgentLoop:
                 ok = self.s.notifier.send(f"{message}\nдеталь: {diagnostic.detail}\nдействие: {diagnostic.action}")
                 self._line(f"уведомление владельцу: {'отправлено' if ok else 'не отправлено'}")
         return report
+
+    def _write_summary_card(
+        self,
+        report: Report,
+        *,
+        finish_params: Mapping[str, Any] | None,
+        elapsed_s: float,
+    ) -> None:
+        """Best-effort atomic write of `<session>/summary-card.json` (0600) on finish."""
+        try:
+            params: Mapping[str, Any] = finish_params if finish_params is not None else {
+                "summary": report.summary,
+                "limitations": report.limitations,
+                "partial": report.partial,
+                "report": report.report,
+                "assumptions": list(report.assumptions),
+            }
+            card = card_from_finish(params, report, self.s.session.id, seconds=elapsed_s)
+            payload = card_to_json(card).encode("utf-8")
+            atomic_write_bytes(
+                Path(self.s.session.dir) / SUMMARY_CARD_FILENAME,
+                payload,
+                mode=0o600,
+                create_parents=True,
+            )
+            self.s.session.append_step({
+                "agent": self.agent_id,
+                "step": self.step,
+                "kind": "summary_card",
+                "path": SUMMARY_CARD_FILENAME,
+                "bytes": len(payload),
+            })
+        except Exception as exc:  # noqa: BLE001 — failure to write card must never break finish
+            self.s.session.append_step({
+                "agent": self.agent_id,
+                "step": self.step,
+                "kind": "summary_card_failed",
+                "error": type(exc).__name__,
+            })
 
     def _final_diff(self, reason: str) -> dict[str, Any] | None:
         """S136-04: при фатальной остановке корня — `git diff` рабочей папки в артефакт сессии.
@@ -2434,7 +2477,7 @@ class AgentLoop:
             lim_str = str(lim_raw) if lim_raw is not None else (rich_rep if isinstance(rich_rep, str) else "")
             assumptions = (redact(value.strip()) for value in p.get("assumptions", []))
             self._assumptions = tuple(dict.fromkeys((*self._assumptions, *assumptions)))
-            return self._finish(reason, str(p["summary"]), partial, lim_str, rich_report=rich_rep)
+            return self._finish(reason, str(p["summary"]), partial, lim_str, rich_report=rich_rep, finish_params=p)
         if action.type == "jev_ask":
             self._set_activity("ожидаю оценку JEV")
             verdict = self.gate.ask(self.step, str(action.params["question"]))
