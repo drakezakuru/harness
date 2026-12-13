@@ -1,0 +1,14 @@
+{
+  "version": "0.1.4.0.7",
+  "variant": "D",
+  "date": "2026-12-13",
+  "source": "owner",
+  "reason": "Сохранить исходную оболочку Electron и не сопровождать параллельно второй десктопный стек. Rust оставить только там, где без него не обойтись.",
+  "desktop": "electron",
+  "tauri_distribution": false,
+  "rust_policy": "only_if_required",
+  "implementation_requires": {
+    "version": "0.1.4.0.6",
+    "status": "done"
+  }
+}
