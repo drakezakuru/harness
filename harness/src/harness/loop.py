@@ -96,7 +96,7 @@ from harness.session import (
     truncate_for_journal,
 )
 from harness.stop import CancelToken
-from harness.summary_cards import SUMMARY_CARD_FILENAME, card_from_finish, card_to_json
+from .summary_cards import SUMMARY_CARD_FILENAME, card_from_finish, card_to_json
 from harness.subagent_registry import (
     RoleNotFoundError,
     RoleSpec,

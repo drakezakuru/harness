@@ -129,6 +129,7 @@ def test_steer_writes_steer_store_passes_transport_and_rejects_empty_or_secret(c
             ev.wait(0.02)
         return "/steer too late"
 
+    secret_token = "sk-" + "1234567890abcdef123456"
     code = chat_repl.run_chat_repl(
         cfg,
         deps,
@@ -136,8 +137,8 @@ def test_steer_writes_steer_store_passes_transport_and_rejects_empty_or_secret(c
             "/steer while idle",
             "run work",
             lambda: wait_started("/steer"),
-            "/steer sk-1234567890abcdef123456",
-            "/steer focus on tests sk-1234567890abcdef123456",
+            f"/steer {secret_token}",
+            f"/steer focus on tests {secret_token}",
             release_after,
             "/exit",
         ]),
@@ -150,13 +151,13 @@ def test_steer_writes_steer_store_passes_transport_and_rejects_empty_or_secret(c
     assert any("пустой текст директивы" in line for line in output)
     assert any("пустой текст после фильтрации секретов" in line for line in output)
     assert any("steer отправлен (сессия steer-s1): focus on tests [секрет вырезан]" in line for line in output)
-    assert "sk-1234567890abcdef123456" not in "\n".join(output)
+    assert secret_token not in "\n".join(output)
     assert captured_steers == ["focus on tests [секрет вырезан]"]
     steer_file = Path(cfg.session.dir) / "steer-s1" / "steer.jsonl"
     assert steer_file.is_file()
     raw = steer_file.read_text(encoding="utf-8")
     assert "focus on tests [секрет вырезан]" in raw
-    assert "sk-1234567890abcdef123456" not in raw
+    assert secret_token not in raw
     assert output[-2].startswith("steer_unavailable")
 
 
@@ -229,12 +230,14 @@ def test_worker_exception_redacted_keeps_repl_alive_and_drains_queue(cfg, monkey
     second_done = threading.Event()
     calls = []
 
+    secret_token = "sk-" + "1234567890abcdef123456"
+
     def flaky_run_task(_cfg, _turn_deps, task, sid):
         calls.append(task)
         if task == "boom":
             first_started.set()
             assert release_first.wait(5.0)
-            raise RuntimeError("boom sk-1234567890abcdef123456")
+            raise RuntimeError(f"boom {secret_token}")
         second_done.set()
         return Report("recovered", False, "finish", 1, 0.0, sid)
 
@@ -272,7 +275,7 @@ def test_worker_exception_redacted_keeps_repl_alive_and_drains_queue(cfg, monkey
     joined = "\n".join(output)
     assert "[worker] worker_error: RuntimeError" in joined
     assert "Traceback" not in joined
-    assert "sk-1234567890abcdef123456" not in joined
+    assert secret_token not in joined
     assert "[worker] итог: recovered" in joined
 
 

@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from html import escape
 from typing import Any
 
-from harness.safety import redact
+from .safety import redact
 
 CARD_VERSION = 1
 SUMMARY_CARD_FILENAME = "summary-card.json"
