@@ -284,7 +284,7 @@ def test_cli_chat_interactive_slash_commands_and_task(tmp_path: Path, capsys):
         ]
     )
 
-    rc = main(["chat", "--config", cfg], deps, input_fn=lambda _prompt: next(commands))
+    rc = main(["chat", "--blocking-turn", "--config", cfg], deps, input_fn=lambda _prompt: next(commands))
     assert rc == 0
     out = capsys.readouterr().out
     assert "Доступные слэш-команды:" in out
@@ -302,7 +302,7 @@ def test_chat_offline_with_server_profile_runs_the_local_turn(tmp_path: Path, ca
     deps, _ = make_deps(FakeModel([act("finish", summary="offline done")]), FakeBridge())
     commands = iter(["локальная задача"] + ["ответ"] * 10 + ["да"] * 4 + ["/exit"])
 
-    rc = main(["chat", "--offline", "--config", cfg], deps, input_fn=lambda _prompt: next(commands))
+    rc = main(["chat", "--offline", "--blocking-turn", "--config", cfg], deps, input_fn=lambda _prompt: next(commands))
 
     assert rc == 0
     captured = capsys.readouterr()

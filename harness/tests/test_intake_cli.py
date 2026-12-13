@@ -108,7 +108,7 @@ def test_chat_repl_careful_mode_conducts_intake_before_task(cfg, monkeypatch):
     output: list[str] = []
 
     code = chat_repl.run_chat_repl(cfg, deps, input_fn=lambda _p: next(inputs), out_fn=output.append,
-                                   approval_mode="careful")
+                                   approval_mode="careful", blocking_turn=True)
 
     assert code == 0 and len(goals) == 1 and "# Spec: сделать API" in goals[0]
     assert sum("intake-вопрос" in line for line in output) == 10
@@ -127,7 +127,8 @@ def test_chat_repl_ultra_mode_skips_questions(cfg, monkeypatch):
     def input_fn(_prompt: str) -> str:
         return next(inputs)
 
-    code = chat_repl.run_chat_repl(cfg, deps, input_fn=input_fn, out_fn=output.append, approval_mode="ultra")
+    code = chat_repl.run_chat_repl(cfg, deps, input_fn=input_fn, out_fn=output.append, approval_mode="ultra",
+                                   blocking_turn=True)
     assert code == 0 and len(goals) == 1 and "## Одобренные feature-идеи" in goals[0]
     assert not any("intake-вопрос" in line for line in output)
 
@@ -144,7 +145,7 @@ def test_intake_mode_reaches_run_task_approval_gate(cfg, monkeypatch):
     monkeypatch.setattr(chat_repl, "run_task", run)
     inputs = iter(["сделать API"] + ["ответ"] * 10 + ["y"] * 4 + ["/exit"])
     code = chat_repl.run_chat_repl(cfg, deps, input_fn=lambda _p: next(inputs), out_fn=lambda _x: None,
-                                   approval_mode="careful")
+                                   approval_mode="careful", blocking_turn=True)
     assert code == 0 and seen == ["careful"]
 
 
@@ -156,7 +157,8 @@ def test_chat_repl_mode_slash_command_enables_intake(cfg, monkeypatch):
     inputs = iter(["/mode careful", "сделать API"] + ["ответ"] * 10 + ["y"] * 4 + ["/exit"])
     output: list[str] = []
 
-    code = chat_repl.run_chat_repl(cfg, deps, input_fn=lambda _p: next(inputs), out_fn=output.append)
+    code = chat_repl.run_chat_repl(cfg, deps, input_fn=lambda _p: next(inputs), out_fn=output.append,
+                                   blocking_turn=True)
     assert code == 0 and len(goals) == 1 and "# Spec" in goals[0]
     assert any("режим подтверждения: careful" in line for line in output)
 

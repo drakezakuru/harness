@@ -240,6 +240,17 @@ def _build_parser() -> argparse.ArgumentParser:
     chat_p.add_argument("--phase", choices=("plan", "build"), default=None, help=argparse.SUPPRESS)
     chat_p.add_argument("--session", help="локальная сессия или UUID серверной задачи")
     chat_p.add_argument("--offline", action="store_true")
+    chat_p.add_argument(
+        "--blocking-turn",
+        action="store_true",
+        help="выполнять локальный ход синхронно (блокировать промпт до завершения задачи)",
+    )
+    chat_p.add_argument(
+        "--queue-limit",
+        type=int,
+        default=8,
+        help="максимальный размер очереди задач /queue (1..8, по умолчанию 8)",
+    )
     _add_cycle_profile_option(chat_p)
     _add_local_capability_options(chat_p)
     _add_ssh(chat_p)

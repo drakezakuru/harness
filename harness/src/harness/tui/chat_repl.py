@@ -47,6 +47,13 @@ from .chat_sessions import (
     read_session_records as read_session_records,
     read_session_records_with_skips as read_session_records_with_skips,
 )
+from .worker import (
+    DEFAULT_QUEUE_LIMIT,
+    WorkerController,
+    WorkerTask,
+    validate_queue_limit,
+    validate_task_text,
+)
 
 
 @dataclass
@@ -86,6 +93,7 @@ class ChatReplState:
     # S133-13 simple profile: per-step workspace snapshots for /undo and /redo.
     cycle_history: SimpleCycleHistory | None = None
     cycle_snapshot_failed: Callable[[str], None] | None = None
+    worker: WorkerController | None = None
 
     def account_report(self, report: Report) -> None:
         """Replace a session's cumulative contribution, including partial reports."""
@@ -164,6 +172,18 @@ def intake_turn(
     return skill.handoff()
 
 
+def _apply_pending_plan(state: ChatReplState, line: str) -> str:
+    task = line
+    plan = state.pending_plan
+    if state.phase == PHASE_BUILD and plan and not plan.get("used"):
+        content = str(plan.get("plan_content") or "")
+        if content:
+            task = (f"{line}\n\nОдобренный владельцем план {plan.get('plan_id')} "
+                    f"({plan.get('plan_path')}):\n{content}")
+        plan["used"] = True
+    return task
+
+
 def run_chat_repl(
     cfg: Config,
     deps: Deps,
@@ -174,10 +194,13 @@ def run_chat_repl(
     approval_mode: str = "careful",
     initial_session_id: str | None = None,
     phase: str | None = None,
+    blocking_turn: bool = False,
+    queue_limit: int = DEFAULT_QUEUE_LIMIT,
 ) -> int:
     """Interactive terminal chat session with slash commands (`/sync`, `/agents`, `/steer`, `/preset`, `/status`, `/resume`, `/clear`)."""
     if approval_mode not in SELECTABLE_CHAT_MODES:
         raise ValueError(f"неизвестный режим подтверждения: {approval_mode}")
+    validated_limit = validate_queue_limit(queue_limit)
     api = client or LocalOfflineSwarmdeckClient(cfg)
     state = ChatReplState(
         cfg=cfg,
@@ -190,78 +213,145 @@ def run_chat_repl(
         plan_gate=_plan_review_with(input_fn, out_fn),
         cycle_snapshot_failed=lambda message: out_fn(message),
     )
-    out_fn(
+    state_lock = threading.Lock()
+    worker: WorkerController | None = None
+    if not blocking_turn:
+        def _on_worker_complete(wtask: WorkerTask, report: Report) -> None:
+            with state_lock:
+                state.active_session_id = getattr(report, "session", wtask.session_id)
+                state.account_report(report)
+                state.last_report = report
+                _absorb_plan_report(state, report, worker.say if worker is not None else out_fn)
+
+        worker = WorkerController(
+            run_task_fn=lambda c, d, t, s: run_task(c, d, t, s),
+            out_fn=out_fn,
+            queue_limit=validated_limit,
+            on_complete=_on_worker_complete,
+            on_state_change=lambda s: setattr(state, "worker_status", s),
+        )
+        state.worker = worker
+        state.cycle_snapshot_failed = worker.say
+    say = worker.say if worker is not None else out_fn
+
+    say(
         f"sqwidix chat (model={cfg.model.model}, mode={state.approval_mode}, phase={state.phase}) — "
         "введите задачу или /help для списка команд."
     )
     if cfg.server is not None:
-        out_fn("локальный offline-режим: раздел [server] не используется, задача выполняется этой машиной.")
+        say("локальный offline-режим: раздел [server] не используется, задача выполняется этой машиной.")
 
-    while True:
-        try:
-            raw = input_fn("sqwidix> ")
-            line = raw.strip()
-            if not line:
-                continue
-
-            if line.startswith("/"):
-                should_exit, code = _handle_slash(state, line, out_fn, input_fn)
-                if should_exit:
-                    return code
-                continue
-        except EOFError:
-            out_fn("выход.")
-            return 0
-        except KeyboardInterrupt:
-            out_fn("\nпрервано.")
-            return 0
-
-        # Run a task turn
-        if not deps.model.check():
-            out_fn("модель недоступна: задача не начата")
-            return 2
-
-        sid = new_session_id()
-        state.active_session_id = sid
-        _begin_cycle_turn(state, sid, out_fn)
-        state.history.append(line)
-        task = line
-        plan = state.pending_plan
-        if state.phase == PHASE_BUILD and plan and not plan.get("used"):
-            content = str(plan.get("plan_content") or "")
-            if content:
-                task = (f"{line}\n\nОдобренный владельцем план {plan.get('plan_id')} "
-                        f"({plan.get('plan_path')}):\n{content}")
-            plan["used"] = True
-        effective = state.effective_cfg()
-        if state.approval_mode in INTAKE_MODES:
+    try:
+        while True:
             try:
-                task = intake_turn(effective, state, line, sid, input_fn, out_fn)
-            except (IntakeError, EOFError) as exc:
-                out_fn(f"intake прерван: {exc}")
-                continue
-        try:
-            report = run_task(effective, state.turn_deps(), task, sid)
-        except KeyboardInterrupt:
-            # Ctrl-C interrupts the turn (the session stays resumable); a second consecutive one leaves the REPL.
-            state.interrupts += 1
-            if state.interrupts >= 2:
-                out_fn(f"\nпрервано; сессия {sid} сохранена (/resume {sid}).")
+                raw = input_fn("sqwidix> ")
+                line = raw.strip()
+                if not line:
+                    continue
+                state.interrupts = 0
+
+                if line.startswith("/"):
+                    should_exit, code = _handle_slash(state, line, say, input_fn)
+                    if should_exit:
+                        return code
+                    continue
+            except EOFError:
+                say("выход.")
                 return 0
-            out_fn(f"\nход прерван; сессия {sid} сохранена (/resume {sid}). Ctrl-C ещё раз — выход.")
-            continue
-        state.interrupts = 0
-        state.account_report(report)
-        state.last_report = report
-        _absorb_plan_report(state, report, out_fn)
-        diff_line = f"\n{report.diff['note']}" if report.diff and report.diff.get("note") else ""
-        pause = f"  пауза: {report.pause_reason}" if report.pause_reason else ""
-        out_fn(
-            f"итог: {report.summary}\nсессия: {report.session}  шагов: {report.steps}  "
-            f"фаза: {report.phase}{pause}  потрачено: {report.usd:.4f} USD  "
-            f"токены: in={report.tokens_in} out={report.tokens_out}"
-            f"{'  [partial]' if report.partial else ''}{diff_line}"
-        )
+            except KeyboardInterrupt:
+                if worker is not None and worker.state in ("running", "stopping"):
+                    state.interrupts += 1
+                    st = worker.status()
+                    sid = st.session_id or state.active_session_id or "active"
+                    if state.interrupts >= 2:
+                        worker.stop(clear_queue=True, timeout=0.1)
+                        say(f"\nпрервано; сессия {sid} сохранена (/resume {sid}).")
+                        return 0
+                    worker.request_stop(clear_queue=False, mode="interrupt", reason="user")
+                    say(f"\nостановка воркера; сессия {sid} сохранена (/resume {sid}). Ctrl-C ещё раз — выход.")
+                    continue
+                say("\nпрервано.")
+                return 0
+
+            if worker is not None:
+                if worker.state != "idle":
+                    say("worker_busy: используйте /queue <текст> или /stop-worker")
+                    continue
+                err = validate_task_text(line)
+                if err is not None:
+                    say(err)
+                    continue
+                if not deps.model.check():
+                    say("модель недоступна: задача не начата")
+                    return 2
+                sid = new_session_id()
+                with state_lock:
+                    state.active_session_id = sid
+                    _begin_cycle_turn(state, sid, say)
+                    state.history.append(line)
+                    task = _apply_pending_plan(state, line)
+                    effective = state.effective_cfg()
+                if state.approval_mode in INTAKE_MODES:
+                    try:
+                        task = intake_turn(effective, state, line, sid, input_fn, say)
+                    except (IntakeError, EOFError) as exc:
+                        say(f"intake прерван: {exc}")
+                        continue
+                ok, msg = worker.submit(
+                    WorkerTask(
+                        session_id=sid,
+                        task_text=task,
+                        display_text=line,
+                        effective_cfg=effective,
+                        turn_deps=state.turn_deps(),
+                    )
+                )
+                if not ok:
+                    say(msg)
+                continue
+
+            # Run a synchronous task turn (`blocking_turn=True`)
+            if not deps.model.check():
+                say("модель недоступна: задача не начата")
+                return 2
+
+            sid = new_session_id()
+            state.active_session_id = sid
+            _begin_cycle_turn(state, sid, say)
+            state.history.append(line)
+            task = _apply_pending_plan(state, line)
+            effective = state.effective_cfg()
+            if state.approval_mode in INTAKE_MODES:
+                try:
+                    task = intake_turn(effective, state, line, sid, input_fn, say)
+                except (IntakeError, EOFError) as exc:
+                    say(f"intake прерван: {exc}")
+                    continue
+            try:
+                report = run_task(effective, state.turn_deps(), task, sid)
+            except KeyboardInterrupt:
+                # Ctrl-C interrupts the turn (the session stays resumable); a second consecutive one leaves the REPL.
+                state.interrupts += 1
+                if state.interrupts >= 2:
+                    say(f"\nпрервано; сессия {sid} сохранена (/resume {sid}).")
+                    return 0
+                say(f"\nход прерван; сессия {sid} сохранена (/resume {sid}). Ctrl-C ещё раз — выход.")
+                continue
+            state.interrupts = 0
+            state.account_report(report)
+            state.last_report = report
+            _absorb_plan_report(state, report, say)
+            diff_line = f"\n{report.diff['note']}" if report.diff and report.diff.get("note") else ""
+            pause = f"  пауза: {report.pause_reason}" if report.pause_reason else ""
+            say(
+                f"итог: {report.summary}\nсессия: {report.session}  шагов: {report.steps}  "
+                f"фаза: {report.phase}{pause}  потрачено: {report.usd:.4f} USD  "
+                f"токены: in={report.tokens_in} out={report.tokens_out}"
+                f"{'  [partial]' if report.partial else ''}{diff_line}"
+            )
+    finally:
+        if worker is not None:
+            worker.stop(clear_queue=True, timeout=0.1)
 
 
 def _begin_cycle_turn(state: ChatReplState, sid: str, out_fn: Callable[[str], None]) -> None:
@@ -385,7 +475,9 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
     if cmd == "/help":
         out_fn(
             "Доступные слэш-команды:\n"
-            "  /status                    — текущая сессия, модель, режим, расход USD и токены (in/out)\n"
+            "  /status                    — текущая сессия, модель, режим, статус воркера, очередь, расход USD и токены\n"
+            "  /queue [<текст>|clear]     — поставить задачу в очередь, показать очередь или очистить её\n"
+            "  /stop-worker [--clear]     — остановить текущий фоновый воркер (--clear очищает очередь)\n"
             "  /mode <ultra|careful|smart|always|never|plan|build|architect> — режим подтверждения или фаза сессии\n"
             "  /plan                      — жёсткий read-only Plan-режим (только чтение и plan-файл)\n"
             "  /build [задача]            — режим реализации; одобренный план подставляется в задачу\n"
@@ -393,7 +485,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /goal off                  — снять цель\n"
             "  /goal-draft <objective> --check ... — карточка цели (read-only) с owner-gate\n"
             "  /agents [session_id]       — показать дерево субагентов (root, root.1...)\n"
-            "  /steer <agent> <текст>     — отправить директиву субагенту\n"
+            "  /steer <текст>             — отправить директиву активному воркеру (или /steer <agent> <текст> в --blocking-turn)\n"
             "  /preset <имя>              — запустить серверный пресет (pytest, typecheck, test, build)\n"
             "  /sync [staging_id]         — показать preview синхронизации рабочей папки\n"
             "  /resume <session_id>       — возобновить прерванную сессию с чекпоинта\n"
@@ -726,13 +818,74 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
     if cmd == "/status":
         srv = state.cfg.server.server_id if state.cfg.server else "local"
         model_name = state.model_override or state.cfg.model.model
+        if state.worker is not None:
+            st = state.worker.status()
+            worker_label = st.state
+            worker_part = (
+                f" | worker: {st.state} | worker_session: {st.session_id or 'нет'}"
+                f" | elapsed: {st.elapsed_s:.1f}s | queue: {st.queue_len}/{st.queue_limit}"
+            )
+            if st.last_error:
+                worker_part += f" | last_error: {st.last_error}"
+            elif st.last_summary:
+                worker_part += f" | last_summary: {st.last_summary[:120]}"
+        else:
+            worker_label = state.worker_status
+            worker_part = ""
         out_fn(
             f"сессия: {state.active_session_id or 'нет'} | модель: {model_name} | "
             f"режим: {state.approval_mode} | фаза: {state.phase} | ветка: {state.active_branch} | "
-            f"цель: {'активна' if state.goal else 'нет'} | воркер: {state.worker_status} | сервер: {srv} | "
+            f"цель: {'активна' if state.goal else 'нет'} | воркер: {worker_label} | сервер: {srv} | "
             f"шагов: {state.last_steps} | расход: {state.last_usd:.4f} USD | "
             f"токены: in={state.last_tokens_in} out={state.last_tokens_out}"
+            f"{worker_part}"
         )
+        return False, 0
+
+    if cmd == "/queue":
+        if state.worker is None:
+            out_fn("очередь недоступна в режиме --blocking-turn.")
+            return False, 0
+        rest = line.split(maxsplit=1)[1].strip() if len(line.split(maxsplit=1)) > 1 else ""
+        if not rest:
+            items = state.worker.list_queue()
+            if not items:
+                out_fn(f"очередь пуста (0/{state.worker.queue_limit}).")
+            else:
+                rows = [f"очередь ({len(items)}/{state.worker.queue_limit}):"]
+                for pos, sid, preview in items:
+                    rows.append(f"  {pos}. [{sid}] {preview}")
+                out_fn("\n".join(rows))
+            return False, 0
+        if rest.lower() == "clear":
+            cleared = state.worker.clear_queue()
+            out_fn(f"очередь очищена (удалено: {cleared}).")
+            return False, 0
+        err = validate_task_text(rest)
+        if err is not None:
+            out_fn(err)
+            return False, 0
+        sid = new_session_id()
+        task = _apply_pending_plan(state, rest)
+        _, msg = state.worker.enqueue(
+            WorkerTask(
+                session_id=sid,
+                task_text=task,
+                display_text=rest,
+                effective_cfg=state.effective_cfg(),
+                turn_deps=state.turn_deps(),
+            )
+        )
+        out_fn(msg)
+        return False, 0
+
+    if cmd == "/stop-worker":
+        if state.worker is None:
+            out_fn("воркер не запущен (режим --blocking-turn).")
+            return False, 0
+        clear_queue = "--clear" in args
+        res = state.worker.stop(clear_queue=clear_queue)
+        out_fn(res.message)
         return False, 0
 
     if cmd == "/mode":
@@ -842,6 +995,11 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/steer":
+        if state.worker is not None:
+            rest = line.split(maxsplit=1)[1].strip() if len(line.split(maxsplit=1)) > 1 else ""
+            _, msg = state.worker.steer(rest)
+            out_fn(msg)
+            return False, 0
         if len(args) < 2:
             out_fn("использование: /steer <agent_id> <текст директивы>")
             return False, 0
@@ -889,6 +1047,9 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         return False, 0
 
     if cmd == "/resume":
+        if state.worker is not None and state.worker.state != "idle":
+            out_fn("worker_busy: дождитесь завершения воркера или используйте /stop-worker")
+            return False, 0
         if not args:
             out_fn("использование: /resume <session_id>")
             return False, 0

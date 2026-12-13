@@ -17,6 +17,7 @@ from sqwidix.tui import chat_repl
 def run_commands(cfg, deps, commands, **kwargs):
     commands = iter(commands)
     output = []
+    kwargs.setdefault("blocking_turn", True)
     code = chat_repl.run_chat_repl(
         cfg, deps, input_fn=lambda _: next(commands), out_fn=output.append, **kwargs
     )
@@ -192,7 +193,9 @@ def test_eof_and_keyboard_interrupt_exit_cleanly(cfg, monkeypatch, error, messag
         command = "/steer root inspect" if source == "steer" else "/preset pytest"
         monkeypatch.setattr(client, method, fail)
         input_fn = lambda _: command
-    assert chat_repl.run_chat_repl(cfg, deps, client=client, input_fn=input_fn, out_fn=output.append) == 0
+    assert chat_repl.run_chat_repl(
+        cfg, deps, client=client, input_fn=input_fn, out_fn=output.append, blocking_turn=True
+    ) == 0
     assert output[-1].strip() == message
     assert not any("отправлен" in line or "queued" in line for line in output)
 
