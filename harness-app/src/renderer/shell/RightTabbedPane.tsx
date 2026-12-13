@@ -5,10 +5,10 @@ import { useStudio, type StudioThread, type TabId } from "../studio";
 import AgentFace from "../components/AgentFace";
 import HiveGraph, { roleName } from "../components/HiveGraph";
 import { useParticipantNote } from "../studio/participantNotes";
-import ConversationTabsPanel from "./ConversationTabsPanel";
 import "../styles/inspectors.css";
 
 const StudioDiffViewer = lazy(() => import("../components/StudioDiffViewer"));
+const ConversationTabsPanel = lazy(() => import("./ConversationTabsPanel"));
 
 type Agent = StudioThread["agents"][number];
 type Translate = ReturnType<typeof useI18n>["t"];
@@ -187,7 +187,7 @@ export default function RightTabbedPane() {
       </div>;
     })}</div><button type="button" className="si-icon" title={reviewLabel} aria-label={reviewLabel} aria-pressed={tab === "review"} onClick={() => openTab("review")}><Layers size={16} /></button><button type="button" className="si-icon" title={hideLabel} aria-label={hideLabel} onClick={() => hidePane()}><PanelRightClose size={17} /></button></header>
     <div className="si-scroll" role="tabpanel" id={`${prefix}-content`} aria-labelledby={`${prefix}-tab-${tabs.indexOf(tab)}`} tabIndex={0}>
-      {tab === "diff" ? <Suspense fallback={<p role="status">{t("Loading diff…", "Загрузка изменений…")}</p>}><StudioDiffViewer /></Suspense> : tab === "nodes" ? <Nodes /> : tab === "swarm" ? <Swarm key={thread?.id} thread={thread} /> : tab === "plan" ? <LocalPlan thread={thread} /> : tab === "review" ? <ConversationTabsPanel /> : <LocalAgent key={`${thread?.id}:${tab}`} thread={thread} name={tab.slice(6)} />}
+      {tab === "diff" ? <Suspense fallback={<p role="status">{t("Loading diff…", "Загрузка изменений…")}</p>}><StudioDiffViewer /></Suspense> : tab === "nodes" ? <Nodes /> : tab === "swarm" ? <Swarm key={thread?.id} thread={thread} /> : tab === "plan" ? <LocalPlan thread={thread} /> : tab === "review" ? <Suspense fallback={<p role="status">{t("Loading materials…", "Загрузка материалов…")}</p>}><ConversationTabsPanel /></Suspense> : <LocalAgent key={`${thread?.id}:${tab}`} thread={thread} name={tab.slice(6)} />}
     </div>
   </aside>;
 }

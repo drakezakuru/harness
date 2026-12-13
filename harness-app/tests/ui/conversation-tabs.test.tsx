@@ -225,7 +225,7 @@ describe("S134-15 conversation inspection tabs", () => {
     expect(screen.getByRole("tabpanel").textContent).toBe("No data in this snapshot.");
   });
 
-  it("integrates into RightTabbedPane without breaking existing inspector tabs or leaking private app info", () => {
+  it("integrates into RightTabbedPane without breaking existing inspector tabs or leaking private app info", async () => {
     const state = makeStudio({ tab: "review", tabs: ["diff", "review"] });
     mockStudio.mockReturnValue(state);
     mockCycle.mockReturnValue({
@@ -250,7 +250,7 @@ describe("S134-15 conversation inspection tabs", () => {
 
     expect(screen.getByRole("tablist", { name: "Inspector tabs" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Materials", selected: true })).toBeTruthy();
-    const subTabs = within(screen.getByRole("tablist", { name: "Conversation materials" }));
+    const subTabs = within(await screen.findByRole("tablist", { name: "Conversation materials" }));
     expect(screen.getByText(/src\/shell\/ConversationTabsPanel\.tsx/)).toBeTruthy();
 
     fireEvent.click(subTabs.getByRole("tab", { name: "Commits" }));
