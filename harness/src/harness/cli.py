@@ -9,7 +9,7 @@
 - `sqwidix plugins search|install` — явный запрос к индексу или установка локального архива по SHA-256
 - `harness chat` (REPL; server REPL when `[owner]`+`[server]` are configured, local offline REPL otherwise)
 - `harness sync preview|upload|download|diff|apply|rollback`
-- `harness sessions list|show|export|resume|fork|rewind|restore|archive|unarchive|status|events|steer|pause|unpause|cancel`
+- `harness sessions list|show|export|card|resume|fork|rewind|restore|archive|unarchive|status|events|steer|pause|unpause|cancel`
 - `harness server status|worker|check|clean`
 - `harness handoff SESSION [--config FILE] [--json]`
 - `harness plan ingest [--root DIR]... [--out FILE] [--json]` (plan docs -> deduplicated backlog tasks)
@@ -47,6 +47,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import uuid
 import warnings
@@ -107,6 +108,7 @@ from .self_install import (
     default_manifest,
 )
 from .session import SESSION_ID, Session, SessionError, new_session_id
+from .summary_cards import CARD_VERSION, MAX_CARD_BYTES, SUMMARY_CARD_FILENAME, render_html
 from .surfaces import format_manifest, surface_manifest
 from .sync_preview import PreviewError, offline_upload_preview
 from .sync_transport import (
@@ -1476,6 +1478,8 @@ def _cmd_sessions_server(env: _Env) -> int:
         if cmd in ("rewind", "restore"):
             return _unavailable(env, "sessions rewind/restore работает с локальными чекпоинтами и write-journal; "
                                      "используйте --offline", json_mode)
+        if cmd == "card":
+            return _unavailable(env, "sessions card работает с локальными сессиями; используйте --offline", json_mode)
         sid = _resolve_session(env, client)
         if cmd in ("resume", "fork"):
             if sid is None:
@@ -1748,6 +1752,120 @@ def _cmd_sessions_rewind(env: _Env, base: Path) -> int:
         return EXIT_USAGE
 
 
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"unsupported JSON constant: {value}")
+
+
+def _read_local_summary_card(base: Path, sid: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Safely open and validate `<base>/<sid>/summary-card.json` without following symlinks."""
+    if not base.is_dir():
+        return None, "summary_card_missing"
+    session_dir = base / sid
+    card_path = session_dir / SUMMARY_CARD_FILENAME
+    if (os.path.lexists(session_dir) and session_dir.is_symlink()) or (
+        os.path.lexists(card_path) and card_path.is_symlink()
+    ):
+        return None, "summary_card_invalid_path"
+    base_resolved = base.resolve()
+    session_resolved = session_dir.resolve()
+    card_resolved = card_path.resolve()
+    if not session_resolved.is_relative_to(base_resolved) or not card_resolved.is_relative_to(base_resolved):
+        return None, "summary_card_invalid_path"
+    rel_card = str(Path(sid) / SUMMARY_CARD_FILENAME)
+    rel_resolved = str(card_resolved.relative_to(base_resolved))
+    if (
+        is_secret_path(sid)
+        or is_secret_path(rel_card)
+        or is_secret_path(rel_resolved)
+        or is_vcs_or_config_path(sid)
+        or is_vcs_or_config_path(rel_card)
+    ):
+        return None, "summary_card_invalid_path"
+    if not os.path.lexists(card_path):
+        return None, "summary_card_missing"
+
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    dir_fd = -1
+    file_fd = -1
+    try:
+        dir_fd = os.open(session_dir, dir_flags)
+        file_fd = os.open(SUMMARY_CARD_FILENAME, file_flags, dir_fd=dir_fd)
+        st = os.fstat(file_fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "summary_card_invalid_path"
+        if st.st_size > MAX_CARD_BYTES:
+            return None, "summary_card_too_large"
+        chunks = bytearray()
+        while len(chunks) <= MAX_CARD_BYTES:
+            chunk = os.read(file_fd, MAX_CARD_BYTES + 1 - len(chunks))
+            if not chunk:
+                break
+            chunks.extend(chunk)
+        if len(chunks) > MAX_CARD_BYTES:
+            return None, "summary_card_too_large"
+        raw = bytes(chunks)
+    except FileNotFoundError:
+        return None, "summary_card_missing"
+    except OSError:
+        return None, "summary_card_invalid_path"
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+        if dir_fd >= 0:
+            os.close(dir_fd)
+
+    try:
+        parsed = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+    except (UnicodeDecodeError, ValueError):
+        return None, "summary_card_invalid"
+    if not isinstance(parsed, dict):
+        return None, "summary_card_invalid"
+    if type(parsed.get("version")) is not int or parsed["version"] != CARD_VERSION:
+        return None, "summary_card_invalid"
+    if "summary" in parsed and not isinstance(parsed["summary"], str):
+        return None, "summary_card_invalid"
+    return parsed, None
+
+
+def _cmd_sessions_card(env: _Env, base: Path) -> int:
+    """`sessions card <session_id> [--json|--html]` (S133-11 / I1-CARD-CLI)."""
+    args = env.args
+    json_mode = bool(getattr(args, "json", False))
+    html_mode = bool(getattr(args, "html", False))
+
+    def _card_err(code: str, message: str) -> int:
+        env.err(f"ошибка: {message}")
+        if json_mode:
+            _emit({"type": "error", "code": code, "message": code, "exit_code": EXIT_USAGE}, env.stdout)
+        return EXIT_USAGE
+
+    if json_mode and html_mode:
+        env.err("ошибка: --json и --html несовместимы")
+        return EXIT_USAGE
+
+    sid = getattr(args, "session_id", None)
+    if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+        return _card_err("invalid_session_id", f"недопустимый id сессии: {str(sid)!r}")
+
+    card, err_code = _read_local_summary_card(base, sid)
+    if err_code is not None or card is None:
+        code = err_code or "summary_card_missing"
+        return _card_err(code, code)
+
+    if html_mode:
+        html_doc = render_html(card)
+        env.stdout.write(html_doc if html_doc.endswith("\n") else html_doc + "\n")
+        env.stdout.flush()
+        return EXIT_OK
+
+    if json_mode:
+        _emit(card, env.stdout)
+    else:
+        env.out(json.dumps(card, ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
 def _cmd_sessions_local(env: _Env) -> int:
     args, cfg = env.args, env.cfg
     base = Path(cfg.session.dir)
@@ -1755,6 +1873,8 @@ def _cmd_sessions_local(env: _Env) -> int:
     try:
         if cmd in ("rewind", "restore"):
             return _cmd_sessions_rewind(env, base)
+        if cmd == "card":
+            return _cmd_sessions_card(env, base)
         if cmd == "list":
             items = list_sessions(base)
             if getattr(args, "json", False):
