@@ -5,7 +5,7 @@
 /* Fixed to the client area: the shell needs neither a global body reset nor legacy styles. */
 .studio-shell {
   position: fixed; inset: 0; isolation: isolate; display: flex; align-items: stretch;
-  box-sizing: border-box; min-width: 0; min-height: 0; padding: 5px; overflow: hidden;
+  box-sizing: border-box; min-width: 0; min-inline-size: 0; min-height: 0; padding: 5px; overflow: hidden;
   background: var(--bg-shell); color: var(--fg-primary);
   font: var(--ui-font-size)/1.45 var(--font-sans); text-align: start;
 }
@@ -19,7 +19,7 @@
 :where(.st-sidebar, .st-palette, .st-rail, .st-notice) :where(button:disabled) { opacity: .38; cursor: default; }
 :where(.st-sidebar, .st-palette, .st-rail, .st-notice) .lucide { width: 16px; height: 16px; flex: none; stroke-width: 1.65; }
 .st-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.st-nav-frame, .st-inspector-frame, .st-canvas { min-width: 0; min-height: 0; }
+.st-nav-frame, .st-inspector-frame, .st-canvas { min-width: 0; min-inline-size: 0; min-height: 0; }
 .st-nav-frame { flex: 0 0 var(--st-left); }
 .st-canvas { flex: 1 1 0; display: flex; overflow: hidden; border-radius: var(--radius-panel); background: var(--bg-canvas); }
 .st-inspector-frame { flex: 0 0 var(--st-right); border-radius: var(--radius-panel); background: var(--bg-sidepane); }

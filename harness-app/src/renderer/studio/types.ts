@@ -1,4 +1,13 @@
-export type TabId = "diff" | "swarm" | "nodes" | "plan" | `agent:${string}`;
+export type ConversationTabKey =
+  | "files"
+  | "commits"
+  | "planner"
+  | "terminal"
+  | "browser"
+  | "usage"
+  | "project"
+  | "tasklist";
+export type TabId = "diff" | "swarm" | "nodes" | "plan" | "review" | `agent:${string}`;
 export type Theme = "system" | "zai-dark" | "dark" | "light" | "zai-light";
 export type AgentStatus = "idle" | "running" | "waiting" | "done" | "failed" | "stopped";
 export interface StudioMessage {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Command, Folder, FolderMinus, FolderOpen, FolderPlus, MessageSquare, MessageSquarePlus, Monitor, Network, PanelLeftClose, Pin, PinOff, Search, Settings, Square, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Command, Folder, FolderMinus, FolderOpen, FolderPlus, Layers, MessageSquare, MessageSquarePlus, Monitor, Network, PanelLeftClose, Pin, PinOff, Search, Settings, Square, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { useStudio } from "../studio";
 import AgentFace from "../components/AgentFace";
@@ -70,6 +70,7 @@ export default function LeftSidebar({ onToggle, onNavigate }: { onToggle: () => 
     </header>
     <nav className="st-actions" aria-label={t("Workspace", "Рабочая область")}>
       <button className="st-action" onClick={() => navigate(s.newThread)}><MessageSquarePlus /><span>{t("New thread", "Новый тред")}</span><kbd>Ctrl+N</kbd></button>
+      <button className="st-action" onClick={() => navigate(() => s.openTab("review"))}><Layers /><span>{t("Conversation materials", "Материалы разговора")}</span></button>
       <button className="st-action" onClick={() => navigate(() => s.openTab("nodes"))}><Network /><span>{t("Nodes and diagnostics", "Узлы и диагностика")}</span></button>
       <button className="st-action" onClick={() => s.setPalette(true)}><Command /><span>{t("Command Palette", "Палитра команд")}</span><kbd>Ctrl+K</kbd></button>
     </nav>
