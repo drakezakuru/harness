@@ -11,7 +11,7 @@ import RightTabbedPane from "./RightTabbedPane";
 
 const SettingsView = lazy(() => import("../settings/SettingsView"));
 
-const compactAt = 900, railWidth = 42, gutters = 24;
+const compactAt = 900, railWidth = 42, gutters = 24, defaultLeft = 264, defaultRight = 380;
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 const viewport = () => window.innerWidth;
 function watchSize(callback: () => void) {
@@ -19,17 +19,23 @@ function watchSize(callback: () => void) {
   return () => window.removeEventListener("resize", callback);
 }
 
-function Divider({ side, value, min, max, change }: { side: "left" | "right"; value: number; min: number; max: number; change: (n: number) => void }) {
+function Divider({ side, value, defaultValue, min, max, percent, change }: {
+  side: "left" | "right"; value: number; defaultValue: number; min: number; max: number; percent?: number; change: (n: number) => void;
+}) {
   const { t } = useI18n();
   const left = side === "left", sign = left ? 1 : -1;
   const drag = useRef<{ pointer: number; x: number; start: number } | null>(null);
+  const valueText = percent !== undefined
+    ? t(`${value} px (${percent}%)`, `${value} пикс. (${percent}%)`)
+    : t(`${value} px`, `${value} пикс.`);
   return <div className="st-divider" role="separator" aria-orientation="vertical" aria-controls={left ? "studio-navigation" : "studio-inspector"}
-    aria-label={left ? t("Navigation width", "Ширина навигации") : t("Inspector width", "Ширина инспектора")} tabIndex={0} aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-valuetext={t(`${value} px`, `${value} пикс.`)}
+    aria-label={left ? t("Navigation width", "Ширина навигации") : t("Inspector width", "Ширина инспектора")} tabIndex={0} aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-valuetext={valueText}
     onKeyDown={e => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const key = e.key.toLowerCase();
-      if (!["home", "end", "arrowleft", "arrowright"].includes(key)) return;
+      if (!["home", "end", "arrowleft", "arrowright", "enter"].includes(key)) return;
       e.preventDefault();
+      if (key === "enter") { change(clamp(defaultValue, min, max)); return; }
       change(clamp(key === "home" ? min : key === "end" ? max : value + sign * (key === "arrowleft" ? -1 : 1) * (e.shiftKey ? 32 : 8), min, max));
     }}
     onPointerDown={e => {
@@ -79,19 +85,22 @@ function PaneFrame({ id, overlay, label, className, children, inactive = false }
 export default function StudioShell() {
   const s = useStudio(), { t } = useI18n();
   const width = useSyncExternalStore(watchSize, viewport, () => 1280);
-  const [left, setLeft] = useState(264), [right, setRight] = useState(380);
+  const [left, setLeft] = useState(defaultLeft), [right, setRight] = useState(defaultRight);
   const [drawer, setDrawer] = useState(false);
   const compact = width < compactAt;
   const approvalIdentity = s.approval?.id ?? s.approval;
   const previousApproval = useRef<typeof approvalIdentity>(null);
   const revealApproval = approvalIdentity !== null && approvalIdentity !== previousApproval.current;
   const showNav = compact ? drawer && !revealApproval : s.sidebar;
-  const rightMax = Math.min(Math.floor(width * .55), width - (showNav ? left : railWidth) - 360 - gutters);
-  const requiresOverlay = !!s.tab && (compact || rightMax < 320);
+  const splitArea = Math.max(0, width - (showNav ? left : railWidth) - gutters);
+  const rightMin = Math.max(320, Math.round(splitArea * 0.30));
+  const rightMax = Math.min(Math.floor(splitArea * 0.65), splitArea - 360);
+  const requiresOverlay = !!s.tab && (compact || rightMax < rightMin);
   const showInspector = !!s.tab && !(revealApproval && requiresOverlay);
   const inspectorOverlay = showInspector && requiresOverlay;
   const hasOverlay = (compact && showNav) || inspectorOverlay;
-  const effectiveRight = inspectorOverlay ? Math.min(right, width - 12) : clamp(right, 320, rightMax);
+  const effectiveRight = inspectorOverlay ? Math.min(right, width - 12) : clamp(right, rightMin, rightMax);
+  const splitPct = splitArea > 0 ? Math.round((effectiveRight / splitArea) * 100) : 0;
   const closeDrawer = useCallback(() => setDrawer(false), []);
   useEffect(() => { if (!compact || approvalIdentity !== null) closeDrawer(); }, [compact, approvalIdentity, closeDrawer]);
   useLayoutEffect(() => {
@@ -136,7 +145,7 @@ export default function StudioShell() {
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
-  const vars = { "--st-left": `${left}px`, "--st-right": `${effectiveRight}px`, "--st-rail": `${railWidth}px` } as CSSProperties;
+  const vars = { "--st-left": `${left}px`, "--st-right": `${effectiveRight}px`, "--st-rail": `${railWidth}px`, "--st-split": `${splitPct}%` } as CSSProperties;
   return <ModelSetupProvider><div className="studio-shell" data-compact={compact || undefined} style={vars}>
     {(!showNav || compact) && <div className="st-rail" inert={hasOverlay}>
       <button type="button" className="st-icon" aria-label={t("Open navigation", "Открыть навигацию")} aria-expanded={showNav} title={t("Open navigation (Ctrl+B)", "Открыть навигацию (Ctrl+B)")} onClick={toggleNav}><PanelLeftOpen /></button>
@@ -148,10 +157,10 @@ export default function StudioShell() {
     {showNav && <PaneFrame id="studio-navigation" label={t("Navigation", "Навигация")} className="st-nav-frame" overlay={compact} inactive={inspectorOverlay && !drawer}>
       <LeftSidebar onToggle={toggleNav} onNavigate={closeDrawer} />
     </PaneFrame>}
-    {showNav && !compact && !inspectorOverlay && <Divider side="left" value={left} min={220} max={360} change={setLeft} />}
+    {showNav && !compact && !inspectorOverlay && <Divider side="left" value={left} defaultValue={defaultLeft} min={220} max={360} change={setLeft} />}
     <main className="st-canvas" inert={hasOverlay}><ConversationPane permission={<WorkspaceApproval />} /></main>
     {showInspector && <>
-      {!inspectorOverlay && <Divider side="right" value={effectiveRight} min={320} max={rightMax} change={setRight} />}
+      {!inspectorOverlay && <Divider side="right" value={effectiveRight} defaultValue={defaultRight} min={rightMin} max={rightMax} percent={splitPct} change={setRight} />}
       <PaneFrame id="studio-inspector" label={t("Inspector", "Инспектор")} className="st-inspector-frame" overlay={inspectorOverlay} inactive={compact && drawer}>
         <RightTabbedPane />
       </PaneFrame>

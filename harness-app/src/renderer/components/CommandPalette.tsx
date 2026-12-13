@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Command, CornerDownLeft, Folder, FolderPlus, GitCompareArrows, ListChecks, MessageSquare, MessageSquarePlus, Network, PanelRight, Search, Settings, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, Command, CornerDownLeft, Folder, FolderPlus, GitCompareArrows, Layers, ListChecks, MessageSquare, MessageSquarePlus, Network, PanelRight, Search, Settings, X, type LucideIcon } from "lucide-react";
 import { useStudio } from "../studio";
 import { useOptionalCycle } from "../cycle/store";
 import { useI18n } from "../i18n";
@@ -36,6 +36,7 @@ export default function CommandPalette({ onNavigate }: { onNavigate?: (revealCan
     action("cycle.start", ["Start cycle", "Запустить цикл"], ["Cycle", "Цикл"], ListChecks, () => cycle?.openStartCard({ currentPermission: s.permissionMode }), "cycle start цикл"),
     action("cycle.stopAll", ["Global stop", "Стоп всех циклов"], ["Stop all", "Стоп всех"], ListChecks, () => void cycle?.stopAllCycles(), "global stop цикл стоп"),
     action("inspector", ["Toggle inspector", "Переключить инспектор"], "Ctrl+J", PanelRight, s.togglePane, "panel панель"),
+    action("review", ["Conversation materials", "Материалы разговора"], ["Materials", "Материалы"], Layers, () => s.openTab("review"), "files commits planner terminal browser usage project tasklist обзор вкладки"),
     action("nodes", ["Nodes and diagnostics", "Узлы и диагностика"], ["Nodes", "Узлы"], Network, () => s.openTab("nodes"), "doctor"),
     action("plan", ["Thread plan", "План треда"], ["Plan", "План"], ListChecks, () => s.openTab("plan")),
     action("quality", ["Local QA review", "Локальная QA-проверка"], ["Studio", "Studio"], ListChecks, quality.revealReview, "work for 3 hours работай 3 часа"),

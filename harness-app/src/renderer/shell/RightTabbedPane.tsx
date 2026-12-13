@@ -1,10 +1,11 @@
 import { lazy, Suspense, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Activity, ArrowUpRight, BookOpen, ChevronRight, CircleAlert, CircleCheck, ClipboardList, FileDiff, GitFork, ListChecks, Monitor, NotebookPen, PanelRightClose, ScanLine, SquareStack, X } from "lucide-react";
+import { Activity, ArrowUpRight, BookOpen, ChevronRight, CircleAlert, CircleCheck, ClipboardList, FileDiff, GitFork, Layers, ListChecks, Monitor, NotebookPen, PanelRightClose, ScanLine, SquareStack, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { useStudio, type StudioThread, type TabId } from "../studio";
 import AgentFace from "../components/AgentFace";
 import HiveGraph, { roleName } from "../components/HiveGraph";
 import { useParticipantNote } from "../studio/participantNotes";
+import ConversationTabsPanel from "./ConversationTabsPanel";
 import "../styles/inspectors.css";
 
 const StudioDiffViewer = lazy(() => import("../components/StudioDiffViewer"));
@@ -34,6 +35,7 @@ function tabName(id: TabId, t: Translate) {
     case "swarm": return t("Swarm", "Рой");
     case "nodes": return t("Nodes", "Узлы");
     case "plan": return t("Plan", "План");
+    case "review": return t("Materials", "Материалы");
     default: return id.slice(6); // The agent name is authored data, even when it matches another tab's label.
   }
 }
@@ -172,19 +174,20 @@ export default function RightTabbedPane() {
     }
   }
   const hideLabel = t("Hide inspector", "Скрыть инспектор");
+  const reviewLabel = t("Conversation materials", "Материалы разговора");
   return <aside className="si-pane" aria-label={t("Studio inspector", "Инспектор студии")}>
     <header className="si-tabs-head"><div className="si-tabs" role="tablist" aria-label={t("Inspector tabs", "Вкладки инспектора")}>{tabs.map((id, i) => {
       const name = tabName(id, t), active = tab === id;
-      const Icon = id === "diff" ? FileDiff : id === "swarm" ? GitFork : id === "nodes" ? Monitor : ListChecks;
+      const Icon = id === "diff" ? FileDiff : id === "swarm" ? GitFork : id === "nodes" ? Monitor : id === "review" ? Layers : ListChecks;
       return <div className={`si-tab-group${active ? " si-active" : ""}`} key={id} role="presentation">
         <button type="button" role="tab" tabIndex={active ? 0 : -1} id={`${prefix}-tab-${i}`} aria-controls={active ? `${prefix}-content` : undefined} aria-selected={active} title={name}
           ref={el => { if (el) buttons.current.set(id, el); else buttons.current.delete(id); }} onClick={() => openTab(id)} onKeyDown={e => navigate(e, id)}>
           {id.startsWith("agent:") ? <AgentFace decorative name={name} size={16} /> : <Icon size={14} />}<span>{name}</span>
         </button><button className="si-tab-close" type="button" aria-label={t(`Close ${name}`, `Закрыть вкладку «${name}»`)} onClick={() => closeTab(id)}><X size={12} /></button>
       </div>;
-    })}</div><button type="button" className="si-icon" title={hideLabel} aria-label={hideLabel} onClick={() => hidePane()}><PanelRightClose size={17} /></button></header>
+    })}</div><button type="button" className="si-icon" title={reviewLabel} aria-label={reviewLabel} aria-pressed={tab === "review"} onClick={() => openTab("review")}><Layers size={16} /></button><button type="button" className="si-icon" title={hideLabel} aria-label={hideLabel} onClick={() => hidePane()}><PanelRightClose size={17} /></button></header>
     <div className="si-scroll" role="tabpanel" id={`${prefix}-content`} aria-labelledby={`${prefix}-tab-${tabs.indexOf(tab)}`} tabIndex={0}>
-      {tab === "diff" ? <Suspense fallback={<p role="status">{t("Loading diff…", "Загрузка изменений…")}</p>}><StudioDiffViewer /></Suspense> : tab === "nodes" ? <Nodes /> : tab === "swarm" ? <Swarm key={thread?.id} thread={thread} /> : tab === "plan" ? <LocalPlan thread={thread} /> : <LocalAgent key={`${thread?.id}:${tab}`} thread={thread} name={tab.slice(6)} />}
+      {tab === "diff" ? <Suspense fallback={<p role="status">{t("Loading diff…", "Загрузка изменений…")}</p>}><StudioDiffViewer /></Suspense> : tab === "nodes" ? <Nodes /> : tab === "swarm" ? <Swarm key={thread?.id} thread={thread} /> : tab === "plan" ? <LocalPlan thread={thread} /> : tab === "review" ? <ConversationTabsPanel /> : <LocalAgent key={`${thread?.id}:${tab}`} thread={thread} name={tab.slice(6)} />}
     </div>
   </aside>;
 }
