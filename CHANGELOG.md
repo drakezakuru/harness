@@ -1,8 +1,15 @@
 # Changelog Sqwidix
 
+## v0.1.4.0.4
+
+В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.8`.
+
+- Сокращение OSS-ядра CLI и вынос extra-плоскости (S133-14): в базовом пакете `sqwidix` оставлены 9 ключевых команд (`run`, `chat`, `sessions`, `surfaces`, `doctor`, `init`, `status`, `cancel`, `plan`), добавлен контракт плагинов `CliPlugin`/`CliContext` (`sqwidix.cli_plugins`), локальные `cli_extras` и отдельный пакет `sqwidix-remote` (`harness-remote/`) с 17 вынесенными модулями (`server`, `sync`, `self-install`, `parity`, `desktop-*`, `execution-policy`, `sidecar`, `handoff`) и проверкой `minimal_cli_wheel.py`.
+- Переключатель бэкендов в Desktop/Studio UI с per-backend scoping (S134-01): добавлены `backends.ts`, `BackendSwitcher.tsx`, изоляция настроек, LLM-профилей (API-ключи только в памяти), MCP, автоматизаций и режима cycle engine на бэкенд со строгой валидацией URL.
+
 ## v0.1.4.0.3
 
-В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.7`.
+Внутренняя версия ядра и Desktop: `0.1.7`.
 
 - Неблокирующий local turn в `sqwidix chat` (S133-09): задача выполняется в фоновом worker-потоке через `run_task`, промпт остаётся доступен; добавлены `/queue` (FIFO до 8 задач, `--queue-limit`), `/status`, `/steer` (через `SteerStore` + `LocalSteerTransport`), `/stop-worker [--clear]`, Ctrl-C семантика и флаг `--blocking-turn` для синхронного режима.
 - Структурированные карточки итога из `finish` (S133-11): `summary-card.json` (схема v1, атомарная запись `0600`, best-effort событие `summary_card` / `summary_card_failed`), команда `sqwidix sessions card <session_id> [--json|--html]`, безопасный HTML-рендеринг со строгим CSP и экранированием без скриптов.

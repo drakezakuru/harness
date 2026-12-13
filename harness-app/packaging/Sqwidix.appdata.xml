@@ -22,7 +22,7 @@
     <binary>sqwidix-desktop</binary>
   </provides>
   <releases>
-    <release version="0.1.7" date="2026-12-13"/>
+    <release version="0.1.8" date="2026-12-13"/>
     <release version="0.1.6" date="2026-12-12"/>
     <release version="0.1.5" date="2026-12-12"/>
     <release version="0.1.4" date="2026-12-12"/>
