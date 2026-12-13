@@ -27,23 +27,27 @@ from test_cli_server_wiring import NODE, ROOT, FakeOwnerServer, write_cfg
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl CLI is needed for the loopback TLS certificate")
 
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "harness"
+SQWIDIX_PACKAGE = Path(__file__).resolve().parents[1] / "src" / "sqwidix"
+REMOTE_PACKAGE = Path(__file__).resolve().parents[2] / "harness-remote" / "src" / "harness_remote"
 CHECKOUT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture(scope="module")
 def copied_install(tmp_path_factory):
-    """A private venv with a plain copy of the package in site-packages (what a non-editable install lays down)."""
+    """A private venv with a plain copy of the packages in site-packages (what a non-editable install lays down)."""
     root = tmp_path_factory.mktemp("installed-venv")
     venv.EnvBuilder(with_pip=False, clear=True, symlinks=True).create(root)
     python = root / "bin" / "python"
     site = next((root / "lib").glob("python*/site-packages"))
     shutil.copytree(PACKAGE, site / "harness", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(SQWIDIX_PACKAGE, site / "sqwidix", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(REMOTE_PACKAGE, site / "harness_remote", ignore=shutil.ignore_patterns("__pycache__"))
     return python
 
 
 def interpreters(copied_install):
     found = [("copied", copied_install)]
-    wheel = getenv("INSTALLED_PYTHON")
+    wheel = getenv("BACKEND_INSTALLED_PYTHON") or getenv("REMOTE_INSTALLED_PYTHON")
     if wheel:
         found.append(("wheel", Path(wheel).absolute()))
     return found

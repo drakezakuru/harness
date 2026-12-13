@@ -11,7 +11,7 @@ from pathlib import Path
 
 def main(root: Path) -> int:
     if len(sys.argv) > 1:
-        from harness.cli import main as cli_main
+        from sqwidix.cli import main as cli_main
 
         return cli_main(sys.argv[1:])
 

@@ -30,21 +30,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness.profile import (
+from sqwidix.local_mode import MODE_SELF_INSTALL, contains_cloud_key
+from sqwidix.profile import (
     ServerProfile,
     host_address,
     host_fingerprint,
     remote_workspace,
 )
-from harness.safety import redact
-from harness.sync_transport import (
+from sqwidix.safety import redact
+from .sync_transport import (
     Runner,
     build_ssh_argv,
     select_pinned_known_hosts,
     verify_ssh_key_file,
 )
-
-MODE_SELF_INSTALL = "server-self-install"
 
 _UNIT_NAME = "harness-worker.service"
 _UNIT_RELPATH = "etc/harness-worker.service"
@@ -56,19 +55,10 @@ class SelfInstallError(RuntimeError):
     """Fail-closed installer error; details are redacted before display."""
 
 
-def contains_cloud_key(text: str) -> bool:
-    """True when text carries a recognisable cloud provider credential.
-
-    Reuses the single redaction list from ``harness.safety`` instead of a second
-    secret grammar. Public core never ships such a value in a generated manifest.
-    """
-    return redact(text) != text
-
-
 def _has_credentials(path: str, text: str) -> bool:
     if path in {"runtime/harness/secret_paths.json", "runtime/harness/redaction-rules.json"}:
         return False
-    if path.startswith("runtime/harness/") and path.endswith(".py"):
+    if path.startswith(("runtime/harness/", "runtime/harness_remote/", "runtime/sqwidix/")) and path.endswith(".py"):
         # Scan literals rather than treating Python expressions such as
         # `token=self.session.token` as secrets in a config assignment.
         return any(contains_cloud_key(token.string.strip("\"'"))
@@ -195,7 +185,7 @@ def default_manifest(
         ManagedFile(_UNIT_RELPATH, unit),
         ManagedFile("runtime/launch.py", "import sys\nfrom pathlib import Path\n"
                     "sys.path.insert(0, str(Path(__file__).parent))\n"
-                    "from harness.self_install_worker import main\n"
+                    "from harness_remote.self_install_worker import main\n"
                     "raise SystemExit(main(Path(__file__).resolve().parents[1]))\n"),
         ManagedFile(
             "skills/swarmdeck/SKILL.md",
@@ -203,7 +193,9 @@ def default_manifest(
             "Run the standalone harness in local mode. No cloud keys and no server enrollment are required.\n",
         ),
     ]
-    package = Path(__file__).resolve().parent
+    import sqwidix
+
+    package = Path(sqwidix.__file__).resolve().parent
     for path in sorted(package.rglob("*.py")):
         files.append(ManagedFile(f"runtime/harness/{path.relative_to(package).as_posix()}",
                                  path.read_text(encoding="utf-8")))
@@ -211,6 +203,15 @@ def default_manifest(
         data_path = package / name
         if data_path.is_file():
             files.append(ManagedFile(f"runtime/harness/{name}", data_path.read_text(encoding="utf-8")))
+    sqwidix_pkg = package.parent / "sqwidix"
+    if sqwidix_pkg.is_dir():
+        for path in sorted(sqwidix_pkg.rglob("*.py")):
+            files.append(ManagedFile(f"runtime/sqwidix/{path.relative_to(sqwidix_pkg).as_posix()}",
+                                     path.read_text(encoding="utf-8")))
+    remote_pkg = Path(__file__).resolve().parent
+    for path in sorted(remote_pkg.rglob("*.py")):
+        files.append(ManagedFile(f"runtime/harness_remote/{path.relative_to(remote_pkg).as_posix()}",
+                                 path.read_text(encoding="utf-8")))
     for rel, content in sorted((skills or {}).items()):
         safe = rel
         if not safe.startswith("skills/") or not safe.endswith(".md"):

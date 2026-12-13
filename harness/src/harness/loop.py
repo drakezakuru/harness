@@ -37,15 +37,7 @@ from harness.cycle_protocol import (
     TODO_STALE_PROTOCOL_TEXT,
     TRUNCATED_WRITE_PROTOCOL_TEXT,
 )
-from harness.handoff import (
-    HandoffError,
-    HandoffStore,
-    Outcome,
-    TerminalStatus,
-    continuation_for,
-    new_receipt,
-    status_for_stop,
-)
+from contextlib import contextmanager
 from harness.hooks import HookEngine
 from harness.saved_approvals import CHOICE_REJECT, SavedApprovals, normalize_choice
 from harness.stages import StageTracker
@@ -716,6 +708,61 @@ class Shared:
             LOGGER.warning("Не удалось записать событие прав в журнал сессии")
 
 
+class _NoopHandoffStore:
+    def __init__(self, _dir: Path) -> None:
+        pass
+
+    @contextmanager
+    def claim(self):
+        yield
+
+    def recover(self, *, session_id: str) -> None:
+        pass
+
+    def begin(self, attempt_id: str, *, agent_id: str, initial: dict[str, Any] | None = None) -> None:
+        pass
+
+    def emit(self, receipt: Any, *, primary: bool = False) -> None:
+        pass
+
+    def load(self) -> None:
+        return None
+
+    def initial_checkpoint(self, _receipt_id: str) -> None:
+        return None
+
+
+def _handoff_support():
+    try:
+        from harness_remote import handoff as mod
+
+        return mod
+    except ModuleNotFoundError:
+        class _Fallback:
+            HandoffError = SessionError
+            HandoffStore = _NoopHandoffStore
+
+            class TerminalStatus:
+                died = "died"
+
+            class Outcome:
+                unknown = "unknown"
+
+            @staticmethod
+            def status_for_stop(stop_reason: str, partial: bool) -> str:
+                return "partial" if partial else stop_reason
+
+            @staticmethod
+            def continuation_for(*_args, **_kwargs) -> dict[str, Any]:
+                return {}
+
+            @staticmethod
+            def new_receipt(*_args, **_kwargs) -> dict[str, Any]:
+                return {}
+
+        return _Fallback()
+
+
 class AgentLoop:
     def __init__(self, shared: Shared, *, agent_id: str, role: str, goal: str, depth: int,
                  allowed: frozenset[str], port: ToolPort | None = None, transport: ChildTransport | None = None,
@@ -910,7 +957,8 @@ class AgentLoop:
         self._heartbeat_stop = threading.Event()
         self._heartbeat_thread: threading.Thread | None = None
         self._activity = ("готовлю задачу", goal, 0)
-        self._handoff = HandoffStore(shared.session.dir)
+        self._handoff_mod = _handoff_support()
+        self._handoff = self._handoff_mod.HandoffStore(shared.session.dir)
         self._attempt_id = uuid.uuid4().hex
         self._handoff_attempted = False
         self._write_seq = 0
@@ -1604,8 +1652,8 @@ class AgentLoop:
                 LOGGER.warning("Прогресс-отчёт: поток не уложился в дренаж при завершении")
             self._heartbeat_thread = None
 
-    def _write_handoff(self, report: Report, *, cause: str, status: TerminalStatus,
-                       outcome: Outcome | None, checkpoint_finished: bool) -> None:
+    def _write_handoff(self, report: Report, *, cause: str, status: Any,
+                       outcome: Any | None, checkpoint_finished: bool) -> None:
         """Записать терминальный статус и квитанцию. Сбой записи не меняет и не маскирует исход запуска."""
         if self._handoff_attempted:
             return
@@ -1614,12 +1662,13 @@ class AgentLoop:
             # S132-10: an ephemeral run has no durable session, so there is no
             # terminal receipt to write and no handoff reader to serve.
             return
-        receipt = new_receipt(
+        hm = self._handoff_mod
+        receipt = hm.new_receipt(
             session_id=self.s.session.id, agent_id=self.agent_id, status=status, outcome=outcome,
             stop_reason=report.stop_reason, summary=report.summary, steps=report.steps, usd=report.usd,
             cause=cause, receipt_id=self._attempt_id,
-            continuation=continuation_for(self.s.session.dir, self.s.session.id,
-                                          step=report.steps, reason=report.stop_reason),
+            continuation=hm.continuation_for(self.s.session.dir, self.s.session.id,
+                                             step=report.steps, reason=report.stop_reason),
             evidence={
                 "source": "agent_loop",
                 "agent_id": self.agent_id,
@@ -1631,13 +1680,14 @@ class AgentLoop:
         )
         try:
             self._handoff.emit(receipt, primary=self.is_root)
-        except (OSError, HandoffError) as exc:
+        except (OSError, hm.HandoffError) as exc:
             logging.getLogger(__name__).error("handoff receipt was not acknowledged: %s", type(exc).__name__)
             report.partial = True
             report.limitations = (report.limitations + " Терминальная квитанция не подтверждена.").strip()
 
     def _emit_handoff(self, report: Report, *, cause: str = "report") -> None:
-        self._write_handoff(report, cause=cause, status=status_for_stop(report.stop_reason, report.partial),
+        hm = self._handoff_mod
+        self._write_handoff(report, cause=cause, status=hm.status_for_stop(report.stop_reason, report.partial),
                             outcome=None, checkpoint_finished=(report.stop_reason == "finish"))
 
     def _record_terminal(self, report: Report, *, checkpoint_finished: bool) -> None:
@@ -1666,8 +1716,9 @@ class AgentLoop:
         )
         self.report = report
         self._record_terminal(report, checkpoint_finished=False)
-        self._write_handoff(report, cause=cause or f"death:{type(exc).__name__}", status=TerminalStatus.died,
-                            outcome=Outcome.unknown, checkpoint_finished=False)
+        hm = self._handoff_mod
+        self._write_handoff(report, cause=cause or f"death:{type(exc).__name__}", status=hm.TerminalStatus.died,
+                            outcome=hm.Outcome.unknown, checkpoint_finished=False)
 
     def _finish(self, reason: str, summary: str, partial: bool, limitations: str = "", *,
                 aborted: bool = False, abort_effect: str = "none", aborted_step: int | None = None,
@@ -3609,7 +3660,7 @@ def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str =
         # S132-10: no claim/recovery files and no handoff receipt for a run
         # that must leave no session artefacts on disk.
         return _run_claimed(cfg, deps, task, session, role)
-    store = HandoffStore(session.dir)
+    store = _handoff_support().HandoffStore(session.dir)
     with store.claim():
         store.recover(session_id=session_id)
         return _run_claimed(cfg, deps, task, session, role)
@@ -3658,13 +3709,14 @@ def resume_task(cfg: Config, deps: Deps, session_id: str) -> Report:
     session = (deps.session_factory or Session)(base, session_id)
     if not session.dir.is_dir():
         raise SessionError(f"у сессии {session_id} нет чекпоинта: возобновлять нечего")
-    store = HandoffStore(session.dir)
+    hm = _handoff_support()
+    store = hm.HandoffStore(session.dir)
     with store.claim():
         store.recover(session_id=session_id)
-        return _resume_claimed(cfg, deps, session, store)
+        return _resume_claimed(cfg, deps, session, store, hm)
 
 
-def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: HandoffStore) -> Report:
+def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: Any) -> Report:
     session_id = session.id
     session.observer = deps.observer
     receipt = store.load()
@@ -3680,7 +3732,7 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: HandoffSto
         cp = initial
     # `finished` is written before the receipt. A recovered orphan receipt for
     # exactly this attempt means that the finish was not acknowledged.
-    interrupted_finish = (receipt is not None and receipt.status is TerminalStatus.died
+    interrupted_finish = (receipt is not None and receipt.status is hm.TerminalStatus.died
                           and receipt.receipt_id == cp.get("handoff_attempt_id"))
     if cp.get("finished") and not interrupted_finish:
         raise SessionError(f"сессия {session_id} завершена штатно: возобновлять нечего")

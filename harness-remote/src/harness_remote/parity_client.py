@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from harness.owner_client import HttpSwarmdeckClient, OwnerClientError
+from .owner_client import HttpSwarmdeckClient, OwnerClientError
 
 CATALOG_VERSION = 1
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")

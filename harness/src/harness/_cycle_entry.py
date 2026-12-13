@@ -8,18 +8,19 @@ import sys
 from .exit_codes import EXIT_INTERRUPTED, EXIT_OK
 
 
-def add_cycle_parsers(sub) -> None:
-    def location_options(parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--workspace", "--workdir", metavar="DIR")
-        parser.add_argument("--state-dir", metavar="DIR")
-        parser.add_argument("--config")
-        parser.add_argument("--json", action="store_true", help="одна JSON-квитанция в stdout")
+def _location_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--workspace", "--workdir", metavar="DIR")
+    parser.add_argument("--state-dir", metavar="DIR")
+    parser.add_argument("--config")
+    parser.add_argument("--json", action="store_true", help="одна JSON-квитанция в stdout")
 
+
+def add_cycle_parser(sub) -> None:
     cycle = sub.add_parser("cycle", help="Артефакты и управление локальными циклами")
     commands = cycle.add_subparsers(dest="cycle_cmd", required=True)
     for name in ("snapshot", "diff", "rollback", "rewind-points", "ls", "stop-all", "export"):
         command = commands.add_parser(name)
-        location_options(command)
+        _location_options(command)
         if name in {"snapshot", "diff", "rollback", "rewind-points", "export"}:
             command.add_argument("--cycle", required=True, metavar="ID")
         if name == "snapshot":
@@ -36,10 +37,18 @@ def add_cycle_parsers(sub) -> None:
         elif name == "export":
             command.add_argument("--format", choices=("markdown", "json"), default="markdown")
             command.add_argument("--output", "-o", metavar="FILE")
+
+
+def add_diagnostics_parser(sub) -> None:
     diagnostics = sub.add_parser("diagnostics", help="Сохранить очищенные локальные диагностические данные")
-    location_options(diagnostics)
+    _location_options(diagnostics)
     diagnostics.add_argument("--cycle", metavar="ID")
     diagnostics.add_argument("--output", "-o", metavar="FILE")
+
+
+def add_cycle_parsers(sub) -> None:
+    add_cycle_parser(sub)
+    add_diagnostics_parser(sub)
 
 
 def run_artifact_command(args: argparse.Namespace, stdout, stderr) -> int:

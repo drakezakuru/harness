@@ -1,32 +1,11 @@
-"""CLI: `harness` with subcommands:
-- `harness init [--workdir DIR] [--force] [--json]` — создать структуру harness-проекта
-- `harness run [PROMPT|-] [--workdir DIR] [--resume SESSION] [--json] [-o FILE] [--offline] [--intake careful|ultra] [--detach] [--command-id UUID]`
-- `harness status [SESSION] [--workdir DIR] [--all] [--json]` — активные сессии проекта
-- `harness review [SESSION] [--workdir DIR] [-o FILE] [--json]` — открыть отчёт сессии (Markdown)
-- `harness cancel [SESSION] [--workdir DIR] [--reason TEXT] [--last] [--json]` — отменить локальную сессию
-- `sqwidix recipe validate|render|run|deeplink FILE` — локальные декларативные рецепты
-- `sqwidix plugins list|inspect|enable|disable` — локальные данные и правила проекта; hooks только для просмотра
-- `sqwidix plugins search|install` — явный запрос к индексу или установка локального архива по SHA-256
-- `harness chat` (REPL; server REPL when `[owner]`+`[server]` are configured, local offline REPL otherwise)
-- `harness sync preview|upload|download|diff|apply|rollback`
-- `harness sessions list|show|export|card|resume|fork|rewind|restore|archive|unarchive|status|events|steer|pause|unpause|cancel`
-- `harness server status|worker|check|clean`
-- `harness handoff SESSION [--config FILE] [--json]`
-- `harness plan ingest [--root DIR]... [--out FILE] [--json]` (plan docs -> deduplicated backlog tasks)
-- `harness parity list|run ACTION` (typed owner actions: chat, tasks, approvals, servers, models, keys, finance)
-- `harness doctor [--json] [--summary] [--test-generation]`
-- `harness surfaces [--json]` (harness-first: CLI/TUI primary, thin optional web, private panel outside OSS)
+"""CLI: `sqwidix` core commands (`run`, `chat`, `sessions`, `surfaces`, `doctor`, `init`, `status`, `cancel`, `plan`)
+and plugin dispatch via `sqwidix.cli_plugins`.
 
-Modes. With `[server]` and `[owner]` every command talks to the real owner API (cookie+CSRF, the password only from
-`SQWIDIX_OWNER_PASSWORD`, legacy `HARNESS_OWNER_PASSWORD`, or a 0600 file). `--offline` (or no `[server]`) is the separate local test mode. A `[server]` profile
-without `[owner]` never falls back to a local model.
+Modes. With `[server]` and `[owner]` every command talks to the owner API (requires `sqwidix-remote`; password only from
+`SQWIDIX_OWNER_PASSWORD`, legacy `HARNESS_OWNER_PASSWORD`, or a 0600 file). `--offline` (or no `[server]`) is the separate
+local mode. A `[server]` profile without `[owner]` never falls back to a local model.
 
-stdout carries only the final message or, with `--json`, JSONL events (codex-compatible: thread.started, turn.started,
-item.started/updated/completed, turn.completed, turn.failed, error); diagnostics go to stderr.
-
-Exit codes (see `harness.client_session.EXIT_CODES`): 0 success, 1 partial/failed task or check, 2 usage/configuration,
-3 conflict (stale revision, local diff conflicts, expired cursor), 4 unavailable (network, server dependency, unsupported
-by the server), 5 auth (401/403), 6 unknown (effect of a mutation not established), 130 interrupted (Ctrl-C).
+stdout carries only the final message or, with `--json`, JSONL events (codex-compatible); diagnostics go to stderr.
 """
 
 from __future__ import annotations
@@ -57,7 +36,9 @@ from typing import Any
 
 from . import plan_ingest
 from ._env import getenv
-from .observability import ProgressPhase, format_progress, render_progress_line
+from .atomic_write import atomic_write_text
+from .cli_parser import _build_parser as _build_parser
+from .cli_plugins import CliContext
 from .client_session import (
     EXIT_CONFLICT,
     EXIT_INTERRUPTED,
@@ -66,6 +47,7 @@ from .client_session import (
     EXIT_UNAVAILABLE,
     EXIT_UNKNOWN,
     EXIT_USAGE,
+    RemotePluginUnavailableError,
     RunOptions,
     Sink,
     StateStore,
@@ -82,51 +64,23 @@ from .config import Config, ConfigError, ModelConfig, load
 from .goal import GoalError, GoalSpec, parse_checks
 from .intake import IntakeError, IntakeMode, conduct, is_approve
 from .jev import HttpJevBridge
-from .local_mode import (
-    DEFAULT_CONFIG_NAME,
-    LocalModeError,
-    init_local,
-)
+from .local_mode import DEFAULT_CONFIG_NAME, LocalModeError, init_local
 from .loop import Deps, resume_task, run_task
 from .model import FallbackModel, HttpModel
 from .modes import MODE_PHASE_ALIASES, PHASE_BUILD, PHASE_PLAN, split_cli_mode
 from .notify import TelegramNotifier
-from .observability import agent_events
-from .handoff import HandoffBusy, HandoffError, load_handoff
-from .owner_client import OwnerClientError, UnsupportedOwnerOperation
-from .atomic_write import atomic_write_text
+from .observability import ProgressPhase, agent_events, format_progress, render_progress_line
 from .profile import ProfileError
 from .project import cancel_session, init_project, read_cancel_marker, resolve_config, session_state, session_views
 from .safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
 from .saved_approvals import CONFIRM_PROMPT, owner_answer
 from .secret_paths import is_secret_path, is_vcs_or_config_path
-from .self_install import (
-    MODE_SELF_INSTALL,
-    InstallTarget,
-    SelfInstaller,
-    SelfInstallError,
-    default_manifest,
-)
 from .session import SESSION_ID, Session, SessionError, new_session_id
 from .summary_cards import CARD_VERSION, MAX_CARD_BYTES, SUMMARY_CARD_FILENAME, render_html
 from .surfaces import format_manifest, surface_manifest
-from .sync_preview import PreviewError, offline_upload_preview
-from .sync_transport import (
-    KeyResolver,
-    Runner,
-    TransportError,
-    apply_local_diff,
-    compute_local_diff,
-    download_run_result,
-    download_staging,
-    dry_run_preview,
-    rollback_local_diff,
-    upload_staging,
-)
 from .tools import workspace_capabilities
 from .tui import (
     DoctorCheck,
-    LocalOfflineSwarmdeckClient,
     SwarmdeckClient,
     format_agent_tree,
     format_step_line,
@@ -139,8 +93,30 @@ from .tui.chat_repl import (
     run_chat_repl,
     run_server_repl,
 )
-from ._cycle_entry import run_artifact_command
-from .cli_parser import _build_parser as _build_parser
+
+REMOTE_COMMANDS: frozenset[str] = frozenset({
+    "sync",
+    "server",
+    "self-install",
+    "parity",
+    "desktop-resources",
+    "desktop-workspace",
+    "execution-policy",
+    "sidecar",
+    "handoff",
+})
+
+
+def _owner_error_types() -> tuple[type[BaseException], ...]:
+    mod = sys.modules.get("harness_remote.owner_client")
+    if mod is None:
+        return ()
+    return (mod.OwnerClientError, mod.UnsupportedOwnerOperation)
+
+
+def _is_owner_client_error(exc: BaseException) -> bool:
+    mod = sys.modules.get("harness_remote.owner_client")
+    return mod is not None and isinstance(exc, mod.OwnerClientError)
 
 
 def _local_model(
@@ -161,7 +137,7 @@ def _local_model(
 def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None,
                   trusted_commands: dict[str, str] | None = None, mcp_file: str | None = None) -> Deps:
     capabilities = workspace_capabilities(cfg, network_mode=network_mode,
-                                         ask_network=ask_network, trusted_commands=trusted_commands)
+                                          ask_network=ask_network, trusted_commands=trusted_commands)
     mcp_call = None
     if mcp_file:
         from .mcp import McpError, McpGate, mcp_executor
@@ -181,14 +157,11 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
             except McpError as exc:
                 raise ToolError(str(exc)) from None
 
-    # S135-07: plan -> architect, act -> editor; absent route falls back to main.
     route_factory = None
     if cfg.architect_model is not None or cfg.editor_model is not None:
         def route_factory(route_cfg: ModelConfig) -> tuple[HttpModel, ModelConfig]:
             return HttpModel(route_cfg, retry_max=route_cfg.retry_max, retry_base_s=route_cfg.retry_base_s), route_cfg
 
-    # S134-04: the agent may switch its session route to a saved profile; the
-    # switch probes the backend and is applied only after a successful probe.
     from .llm_profiles import switch_profile
 
     def llm_switch(name: str):
@@ -213,10 +186,17 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
 def _resolve_ssh_inputs(
     args: argparse.Namespace,
     *,
-    key_resolver: KeyResolver | None,
+    key_resolver: Callable[[str], Any] | None,
     known_hosts_lines: Sequence[str] | None,
     environ: Mapping[str, str] | None = None,
-) -> tuple[KeyResolver, Sequence[str]]:
+) -> tuple[Callable[[str], Any], Sequence[str]]:
+    try:
+        from harness_remote.sync_transport import TransportError
+    except ModuleNotFoundError as exc:
+        raise RemotePluginUnavailableError(
+            "работа с SSH/rsync требует пакета sqwidix-remote; установите: pip install 'sqwidix[remote]'"
+        ) from exc
+
     if key_resolver is None:
         key_file = getattr(args, "key_file", None) or getenv("SSH_KEY_FILE", environ)
         if not key_file:
@@ -294,17 +274,19 @@ class _Env:
         """(key_resolver, known_hosts_lines) or (None, None) when they were not supplied (resolved lazily by need)."""
         try:
             return self.require_ssh()
-        except TransportError:
-            return None, None
+        except Exception as exc:
+            if type(exc).__name__ == "TransportError":
+                return None, None
+            raise
 
     def fail(self, exc: BaseException, *, json_mode: bool = False) -> int:
         code, name = classify(exc)
         self.err(f"ошибка: {describe(exc)}")
         if json_mode:
             frame = {"type": "error", "message": describe(exc), "code": name, "exit_code": code}
-            if isinstance(exc, OwnerClientError):
-                frame.update(status=exc.status, code=exc.code, outcome_unknown=exc.outcome_unknown,
-                             login_required=exc.login_required)
+            if _is_owner_client_error(exc):
+                frame.update(status=exc.status, code=exc.code, outcome_unknown=exc.outcome_unknown,  # type: ignore[attr-defined]
+                             login_required=exc.login_required)  # type: ignore[attr-defined]
             _emit(frame, self.stdout)
         return code
 
@@ -352,12 +334,7 @@ def _cli_intake(env: _Env, goal: str, mode: str, session_id: str) -> str:
 
 
 def _confirm_callback(env: _Env) -> Callable[[str, str], bool | str]:
-    """S133-03/A1-Z2: `once`/`always`/`reject` для владельца.
-
-    `o`/`y` — один раз (прежний bool-confirm), `a` — сохранить always для
-    конкретного ресурса действия, `r` — отклонить все ожидающие подтверждения
-    сессии, `n`/пусто — отказ только текущему действию. Без TTY не спрашивает.
-    """
+    """S133-03/A1-Z2: `once`/`always`/`reject` для владельца."""
     def confirm(action: str, reason: str) -> bool | str:
         if not getattr(env.stdin, "isatty", lambda: False)():
             return False
@@ -368,256 +345,6 @@ def _confirm_callback(env: _Env) -> Callable[[str, str], bool | str]:
             return False
 
     return confirm
-
-
-def _check_plugin_destination(root: Path, scope: str, kind: str, name: str) -> None:
-    from .plugin_discovery import discover_plugins
-    from .plugins import PLUGIN_ID_RE, PluginError
-    from .safety import contains_secret
-    from .skills_marketplace import default_cache_root
-
-    if not PLUGIN_ID_RE.fullmatch(name) or contains_secret(name) or is_secret_path(name):
-        raise PluginError("extension_name_invalid", "extension_name_invalid")
-    if name.startswith("builtin."):
-        raise PluginError("plugin_protected", "plugin_protected")
-    skill = kind == "skill"
-    if scope == "project":
-        base = root / ".harness" / ("skills" if skill else "plugins")
-    else:
-        base = default_cache_root() if skill else Path.home() / ".config/sqwidix/plugins"
-    target = base / name
-    index = base / ("skills-index.json" if skill else "plugins-index.json")
-    for path in (target, index, root / ".harness/plugin-consents.json"):
-        if (not path.is_absolute() or path.resolve() != path or is_secret_path(str(path))
-                or not str(path).isprintable() or contains_secret(str(path))):
-            raise PluginError("plugin_path_invalid", "plugin_path_invalid")
-    for entry in discover_plugins(root).entries:
-        if entry.manifest.id == name and (entry.source != scope or Path(entry.path).parent != target):
-            raise PluginError("plugin_duplicate_id", "plugin_duplicate_id")
-
-
-def _plugin_market(args: argparse.Namespace, root: Path) -> dict[str, Any]:
-    """P3/P4 own parsing, consent, integrity checks and transactional publishing."""
-    from . import extension_index
-    from .atomic_write import safe_open_read_bytes
-    from .plugin_capabilities import parse_consent
-    from .plugin_package import (
-        MAX_PACKAGE_BYTES,
-        install_plugin_package,
-        parse_plugin_package,
-    )
-    from .plugins import PLUGIN_ID_RE, PluginError
-    from .plugins_store import workspace_root
-    from .safety import contains_secret
-    from .skills_marketplace import DEFAULT_REGISTRY_URL, require_sha256
-
-    def index():
-        # Only this explicit command can contact the registry. Never derive it from project files.
-        url = args.registry if args.registry is not None else DEFAULT_REGISTRY_URL
-        if (not url.startswith("https://") or "?" in url or "#" in url or contains_secret(url)):
-            raise PluginError("index_url_invalid", "index_url_invalid")
-        return extension_index.fetch_extension_index(url)
-
-    if args.plugins_cmd == "search":
-        if not 1 <= args.limit <= 100:
-            raise PluginError("index_limit_invalid", "index_limit_invalid")
-        matches = index().search(args.query, kind=args.kind, limit=args.limit)
-        # Description/tags are searchable but not copied from the wire to terminal diagnostics.
-        return {"plugins": [
-            {"name": item.name, "kind": item.kind, "version": item.version, "engines": item.engines,
-             "sha256": require_sha256(item) if item.sha256 is not None else None}
-            for item in matches if PLUGIN_ID_RE.fullmatch(item.name) and not contains_secret(item.name)
-            and item.engines.isprintable() and not item.name.startswith("builtin.")
-        ]}
-    root = workspace_root(root, trusted=True)
-    consent = parse_consent(args.consent)
-    local = args.name.lower().endswith(extension_index.PACKAGE_SUFFIXES) or "/" in args.name
-    if local:
-        path = root / args.name
-        if (args.registry is not None or args.kind not in (None, "plugin") or not path.is_relative_to(root)
-                or ".." in path.parts or "\\" in args.name or is_secret_path(str(path))
-                or is_vcs_or_config_path(str(path.relative_to(root))) or path.resolve() != path):
-            raise PluginError("plugin_path_invalid", "plugin_path_invalid")
-        if not args.sha256:
-            raise PluginError("plugin_sha256_required", "plugin_sha256_required")
-        data = safe_open_read_bytes(root, path.relative_to(root), max_bytes=MAX_PACKAGE_BYTES)[0]
-        package = parse_plugin_package(data, expected_sha256=args.sha256)
-        _check_plugin_destination(root, args.scope, "plugin", package.id)
-        installed = install_plugin_package(data, expected_sha256=args.sha256, workspace=root,
-                                           scope=args.scope, consent=consent)
-        return {"name": installed.id, "kind": "plugin", "scope": installed.scope, "version": installed.version,
-                "sha256": installed.sha256, "path": str(installed.plugin_dir),
-                "capabilities": list(installed.capabilities)}
-
-    if not PLUGIN_ID_RE.fullmatch(args.name) or contains_secret(args.name):
-        raise PluginError("extension_name_invalid", "extension_name_invalid")
-    catalog = index()
-    entry = catalog.select(args.name, kind=args.kind)
-    require_sha256(entry)  # An explicit pin may tighten, never replace, required index integrity.
-    _check_plugin_destination(root, args.scope, entry.kind, entry.name)
-    result = extension_index.install_extension_entry(
-        entry, registry_url=catalog.registry_url, workspace=root, scope=args.scope, consent=consent,
-        expected_sha256=args.sha256,
-    )
-    return {"name": result.name, "kind": result.kind, "scope": result.scope, "version": result.version,
-            "sha256": result.sha256, "path": str(result.path),
-            "capabilities": list(result.package.capabilities) if result.package else []}
-
-
-def _cmd_plugins(env: _Env) -> int:
-    """S138-02: local metadata and state do not require a provider or project config."""
-    from .extension_index import ExtensionIndexError
-    from .plugin_capabilities import CAPABILITIES, CapabilityError
-    from .plugin_discovery import discover_plugins
-    from .plugins import PluginError
-    from .plugins_store import set_enabled
-    from .skills_marketplace import MarketplaceError
-
-    args = env.args
-    cmd = args.plugins_cmd
-    try:
-        root = _project_workdir(args)
-        if cmd in {"search", "install"}:
-            result = _plugin_market(args, root)
-            if args.json:
-                _emit(result, env.stdout)
-            elif cmd == "search":
-                for match in result["plugins"]:
-                    env.out(f"{match['name']}\t{match['kind']}\t{match['version'] or '-'}\t{match['engines'] or '*'}")
-            else:
-                env.out(f"Установлено: {result['name']} ({result['kind']}, {result['scope']}) → {result['path']}")
-            return EXIT_OK
-        if cmd in {"enable", "disable"}:
-            on = cmd == "enable"
-            set_enabled(root, args.name, enable=on)
-            if args.json:
-                _emit({"ok": True, "pattern": args.name, "enabled": on}, env.stdout)
-            else:
-                env.out(("Включено: " if on else "Отключено: ") + args.name)
-            return EXIT_OK
-        profile = Path(args.trusted_mcp_file) if args.trusted_mcp_file else None
-        catalog = discover_plugins(root, trusted_mcp_file=profile)
-        if cmd == "inspect":
-            item = catalog.inspect(args.name)
-            if args.json:
-                _emit(item, env.stdout)
-            else:
-                env.out(json.dumps(item, ensure_ascii=False, indent=2))
-        else:
-            items = [item.view(catalog.patterns) for item in catalog.entries]
-            if args.json:
-                _emit({"plugins": items}, env.stdout)
-            else:
-                env.out("id\ttype\tenabled\tversion\tengines\tsha256\tpath\tsource")
-                for item in items:
-                    env.out("\t".join(str(value) for value in item.values()))
-        return EXIT_OK
-    except BrokenPipeError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - transport exceptions have no common safe public base
-        # Transport errors may include private headers, URLs or arbitrary payloads.
-        # Only local machine codes and the four known capability names are public.
-        code = "extension_error" if cmd in {"search", "install"} else "plugin_discovery_error"
-        if (isinstance(exc, (PluginError, ExtensionIndexError, MarketplaceError))
-                and isinstance(exc.code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", exc.code)):
-            code = exc.code
-        cause = exc if isinstance(exc, CapabilityError) else exc.__cause__
-        missing = [c for c in CAPABILITIES if isinstance(cause, CapabilityError) and c in cause.missing]
-        if args.json:
-            _emit({"ok": False, "error": code, **({"missing": missing} if missing else {})}, env.stdout)
-        else:
-            env.err(f"Ошибка расширений: {code}" + (": " + ", ".join(missing) if missing else ""))
-        return EXIT_USAGE
-
-
-def _cmd_recipe(env: _Env) -> int:
-    """S134-09: data-only subcommands are independent of config and provider setup."""
-    from copy import copy
-
-    from . import recipes
-    from .plugin_discovery import discover_plugins
-    from .plugins import PluginError, PluginRegistry
-    from .recipe_yaml import RecipeYamlError
-    from .trust import TrustStore
-
-    args = env.args
-    cmd = args.recipe_cmd
-    root = _project_workdir(args).absolute()
-    try:
-        params = recipes.parse_params(getattr(args, "param", ()))
-        if cmd == "deeplink":
-            env.out(recipes.make_deeplink(root, args.file, params))
-            return EXIT_OK
-        if cmd in ("validate", "render") and not args.workdir and Path(args.file).is_absolute():
-            # An explicit standalone file may be inspected, not run or shared.
-            if is_secret_path(args.file) or is_vcs_or_config_path(args.file):
-                raise recipes.RecipeError("recipe_path_rejected")
-            root = Path(args.file).parent
-        recipe = recipes.load_recipe(root, args.file)
-        if cmd == "validate":
-            if args.json:
-                _emit({"ok": True, "version": recipe.version, "parameters": len(recipe.parameters),
-                       "extensions": len(recipe.extensions), "deeplink": recipe.deeplink}, env.stdout)
-            else:
-                env.out("Рецепт корректен")
-            return EXIT_OK
-        if cmd == "render":
-            text = recipes.render(recipe, params)
-            env.stdout.write(text if text.endswith("\n") else text + "\n")
-            env.stdout.flush()
-            return EXIT_OK
-
-        if not TrustStore().is_trusted((root / args.file).parent):
-            raise recipes.RecipeError("recipe_permission_required")
-        # An editable project file must not authorize its own executable check.
-        if recipe.retry.success_check and (
-            not args.config or Path(args.config).is_symlink()
-            or Path(args.config).resolve().is_relative_to(Path(env.cfg.workspace.root).resolve())
-            or Path(args.config).resolve().is_relative_to(root.resolve())
-        ):
-            raise recipes.RecipeError("recipe_check_rejected")
-
-        def extensions() -> tuple[PluginRegistry, tuple[str, ...]]:
-            registered = getattr(env.deps, "plugins", None)
-            workspace = Path(env.cfg.workspace.root)
-            if not recipe.extensions or not workspace.is_dir():
-                return registered or PluginRegistry.builtin(), ()
-            if not TrustStore().is_trusted(workspace):
-                raise recipes.RecipeError("recipe_permission_required")
-            try:
-                return discover_plugins(workspace).recipe_registry(registered)
-            except PluginError as exc:
-                raise recipes.RecipeError(exc.code) from None
-
-        def attempt(prompt: str, cfg: Config) -> int:
-            if prompt == "-":  # 'run -' is special: never read stdin on behalf of a file.
-                raise recipes.RecipeError("recipe_parameter_invalid")
-            # Rules may have changed since a previous attempt. Recheck before the runner.
-            if recipe.extensions:
-                recipes.validate_extensions(recipe, *extensions())
-            child = copy(env)
-            child.cfg = cfg
-            child.args = env.parser.parse_args(["run", "--offline", "--ephemeral"])
-            # The rendered text is never reparsed as CLI switches.
-            child.args.prompt = prompt
-            child.args.mode = recipe.settings.permission_mode
-            return _cmd_run(child)
-
-        registry, patterns = extensions()
-        return recipes.run_recipe(
-            recipe, params, env.cfg, registry=registry, patterns=patterns, runner=attempt,
-            emit=lambda event: _emit(event, env.stderr),
-            max_steps=args.max_steps, max_seconds=args.max_seconds,
-        )
-    except (recipes.RecipeError, RecipeYamlError) as exc:
-        if args.json:
-            error = {"ok": False, "error": exc.code}
-            if isinstance(exc, RecipeYamlError):
-                error["line"] = exc.line
-            _emit(error, env.stdout)
-        else:
-            env.err(f"Ошибка рецепта: {exc}")
-        return EXIT_USAGE
 
 
 def _cmd_run(env: _Env) -> int:
@@ -637,11 +364,6 @@ def _cmd_run(env: _Env) -> int:
 
 
 def _cmd_run_single_json(env: _Env) -> int:
-    """Run once, collect the internal JSONL stream, print one final object to stdout.
-
-    Diagnostics stay on stderr. The exit code is the real run code, so scripts
-    can use both the object and the process status.
-    """
     import io
     import time
 
@@ -659,8 +381,6 @@ def _cmd_run_single_json(env: _Env) -> int:
         def flush(self) -> None:
             real_stderr.flush()
 
-    # The inner run keeps its codex-compatible JSONL machinery, but its events
-    # land in the buffer instead of the caller's stdout.
     args.json = True
     args.output_format = "jsonl"
     env.stdout = buffer
@@ -677,7 +397,6 @@ def _cmd_run_single_json(env: _Env) -> int:
     stderr_tail = next((line.strip() for line in reversed(stderr_lines) if line.strip()), "")
 
     def _human(message: str) -> str:
-        # Machine codes carry no spaces; prefer the last diagnostic line.
         return stderr_tail if (not message or " " not in message) and stderr_tail else message
 
     frames: list[dict[str, Any]] = []
@@ -693,7 +412,7 @@ def _cmd_run_single_json(env: _Env) -> int:
 
     session_id = ""
     response = ""
-    warnings: list[str] = []
+    warnings_list: list[str] = []
     stats: dict[str, Any] = {"steps": 0, "usd": 0.0, "tokens_in": 0, "tokens_out": 0, "duration_s": elapsed}
     error: dict[str, Any] | None = None
     for frame in frames:
@@ -704,7 +423,7 @@ def _cmd_run_single_json(env: _Env) -> int:
             item = frame.get("item") or {}
             if item.get("type") == "agent_message" and item.get("text") is not None:
                 response = str(item.get("text") or "")
-            warnings.extend(str(value) for value in item.get("assumptions") or [] if str(value))
+            warnings_list.extend(str(value) for value in item.get("assumptions") or [] if str(value))
         elif kind == "turn.completed":
             usage = frame.get("usage") or {}
             session_id = str(frame.get("session") or session_id)
@@ -740,7 +459,7 @@ def _cmd_run_single_json(env: _Env) -> int:
         "response": response,
         "stats": stats,
         "error": error,
-        "warnings": warnings,
+        "warnings": warnings_list,
     }
     _emit(payload, real_stdout)
     return code
@@ -753,7 +472,6 @@ def _error_type_for_exit(code: int) -> str:
 
 
 def _stats_diff(usage: dict[str, Any], stats: dict[str, Any]) -> None:
-    """S136-04: дифф рабочей папки из usage-кадра — в итоговый объект `--output-format json`."""
     if usage.get("diff_status"):
         stats["diff_status"] = str(usage["diff_status"])
         if usage.get("diff_artifact"):
@@ -807,7 +525,7 @@ def _cmd_run_impl(env: _Env) -> int:
             return _project_error(env, "owner_required", "ошибка конфигурации: профиль [server] требует раздел [owner] "
                                   "(no local fallback). Для локального теста явно укажите --offline")
         return _run_server(env, sink, prompt)
-    # explicit offline/local mode
+
     unsafe_auto = bool(getattr(args, "unsafe_auto", False))
     explicit_mode = getattr(args, "mode", None)
     try:
@@ -831,7 +549,6 @@ def _cmd_run_impl(env: _Env) -> int:
         selected_mode = "never"
     else:
         selected_mode = mode_approval or (intake_mode if intake_mode in APPROVAL_MODES else "careful")
-    # S137-31: автономные режимы (goal/auto/spawn) допускаются только в доверенной папке.
     autonomous_modes = [name for name, enabled in (
         ("goal", goal_spec is not None), ("auto", auto_mode or unsafe_auto)) if enabled]
     workspace_trusted: bool | None = None
@@ -870,12 +587,7 @@ def _cmd_run_impl(env: _Env) -> int:
         wait_seq += 1
         label = f"попытка {attempt}, пауза {delay_s:.1f}с"
         detail = f"ожидание модели ({reason}, {label})"
-        payload = format_progress(
-            ProgressPhase.WAITING_MODEL,
-            label=label,
-            detail=detail,
-            reason=reason,
-        )
+        payload = format_progress(ProgressPhase.WAITING_MODEL, label=label, detail=detail, reason=reason)
         payload["attempt"] = attempt
         payload["delay_s"] = round(delay_s, 3)
         line = render_progress_line(payload)
@@ -953,7 +665,6 @@ def _cmd_run_impl(env: _Env) -> int:
             env.err(f"intake прерван: {exc}")
             return EXIT_USAGE
     elif auto_mode and not args.resume:
-        from .atomic_write import atomic_write_text
         from .intake import assess_prompt_completeness
 
         explicit_project = bool(getattr(args, "workdir", None) or getattr(args, "config", None))
@@ -1034,7 +745,6 @@ def _cmd_run_impl(env: _Env) -> int:
             value = getattr(args, option, None)
             if value:
                 command.extend((f"--{option}", str(value)))
-        # S135-06: a plan pause continues explicitly in build, not in the same phase.
         mode_value = mode_override or getattr(args, "mode", None)
         if mode_value:
             command.extend(("--mode", str(mode_value)))
@@ -1056,10 +766,10 @@ def _cmd_run_impl(env: _Env) -> int:
             report = run_task(cfg, deps, prompt, sid, role=chosen_role)
         else:
             report = run_task(cfg, deps, prompt, sid)
-    except HandoffBusy as exc:
-        detail = f"сессия {sid} уже выполняется другим запуском; дождитесь его завершения или отмены ({exc})"
-        return _project_error(env, "session_busy", detail, EXIT_PARTIAL)
     except SessionError as exc:
+        if type(exc).__name__ == "HandoffBusy":
+            detail = f"сессия {sid} уже выполняется другим запуском; дождитесь его завершения или отмены ({exc})"
+            return _project_error(env, "session_busy", detail, EXIT_PARTIAL)
         env.err(f"ошибка сессии: {exc}")
         if json_mode:
             _emit({"type": "turn.failed", "error": {"message": str(exc)}, "exit_code": EXIT_USAGE}, env.stdout)
@@ -1077,6 +787,7 @@ def _cmd_run_impl(env: _Env) -> int:
             sink.event(cancel_payload)
             _emit({"type": "turn.failed", "error": {"message": "interrupted"}, "exit_code": EXIT_INTERRUPTED}, env.stdout)
         return EXIT_INTERRUPTED
+
     usage = {
         "input_tokens": int(getattr(report, "tokens_in", 0)),
         "cached_input_tokens": 0,
@@ -1089,7 +800,6 @@ def _cmd_run_impl(env: _Env) -> int:
         "steps": report.steps,
         "empty_replies": int(getattr(report, "empty_replies", 0)),
     }
-    # S136-04: дифф рабочей папки (если собран при остановке) — в машинный итог запуска.
     diff = report.diff or {}
     if diff:
         usage["diff_status"] = diff.get("status", "")
@@ -1122,7 +832,6 @@ def _cmd_run_impl(env: _Env) -> int:
         links=terminal_links,
         next_action=resume,
     )
-    # `phase` is reserved by ProgressPhase; the session mode uses its own key.
     terminal_payload["session_phase"] = report.phase
     if report.pause_reason:
         terminal_payload["pause_reason"] = report.pause_reason
@@ -1136,7 +845,6 @@ def _cmd_run_impl(env: _Env) -> int:
         }
         if report.pause_reason:
             item_payload["pause_reason"] = report.pause_reason
-        # S133-15: JEV off is an owner decision; the final item states it explicitly.
         if getattr(report, "jev_off", False):
             item_payload["warnings"] = [
                 "JEV выключен (решение владельца): опасные действия без второго мнения"
@@ -1192,10 +900,14 @@ def _run_server(env: _Env, sink: Sink, prompt: str) -> int:
     except KeyboardInterrupt:
         env.err("прервано в клиенте; серверная задача НЕ отменена (отмена: harness sessions cancel <task-uuid>)")
         return EXIT_INTERRUPTED
+    except RemotePluginUnavailableError as exc:
+        return env.fail(exc, json_mode=args.json)
     except ConfigError as exc:
         return _project_error(env, "invalid_config", f"ошибка конфигурации: {exc}")
-    except (OwnerClientError, UnsupportedOwnerOperation, ValueError) as exc:
-        return env.fail(exc, json_mode=args.json)
+    except Exception as exc:
+        if isinstance(exc, (ValueError, *_owner_error_types())):
+            return env.fail(exc, json_mode=args.json)
+        raise
 
 
 def _cmd_chat(env: _Env) -> int:
@@ -1217,12 +929,16 @@ def _cmd_chat(env: _Env) -> int:
             return EXIT_USAGE
         try:
             client = env.owner()
+            kr, kh = env.ssh()
+        except RemotePluginUnavailableError as exc:
+            return env.fail(exc)
         except ConfigError as exc:
             env.err(f"ошибка конфигурации: {exc}")
             return EXIT_USAGE
-        except (OwnerClientError, ValueError) as exc:
-            return env.fail(exc)
-        kr, kh = env.ssh()
+        except Exception as exc:
+            if isinstance(exc, (ValueError, *_owner_error_types())):
+                return env.fail(exc)
+            raise
         if args.session and not _is_uuid(args.session):
             env.err("ошибка: --session серверной задачи принимает UUID задачи")
             return EXIT_USAGE
@@ -1247,174 +963,6 @@ def _cmd_chat(env: _Env) -> int:
                          queue_limit=int(queue_limit))
 
 
-def _cmd_acp(env: _Env) -> int:
-    """S134-07/S134-25: ACP over stdio; client secrets come from the environment, memory only."""
-    from .acp import AcpServer
-    from .acp_secrets import ClientSecretStore
-
-    try:
-        deps = _default_deps(env.cfg, network_mode=getattr(env.args, "network", "denied"),
-                             ask_network=lambda *_: "deny",
-                             trusted_commands=_trusted_command_hashes(getattr(env.args, "trusted_command", ())),
-                             mcp_file=getattr(env.args, "trusted_mcp_file", None))
-    except ConfigError as exc:
-        env.err(f"ошибка конфигурации: {exc}")
-        return EXIT_USAGE
-    server = AcpServer(env.cfg, deps=deps, stdin=env.stdin, stdout=env.stdout,
-                       secrets=ClientSecretStore.from_environ(env.environ),
-                       approval_mode=getattr(env.args, "mode", "careful"))
-    return server.serve()
-
-
-def _apply_exit(applied, env: _Env, json_mode: bool, fail_on_conflict: bool) -> int:
-    if json_mode:
-        _emit({"type": "sync.apply", "staging_id": applied.staging_id, "status": applied.status, "applied": list(applied.applied),
-               "conflict_copies": list(applied.conflict_copies), "skipped": list(applied.skipped),
-               "conflicts": list(applied.conflicts), "rollback_id": applied.rollback_id, "errors": list(applied.errors)}, env.stdout)
-    else:
-        env.out(
-            f"apply ({applied.staging_id}): применено={len(applied.applied)}, "
-            f"сохранено конфликтных копий={len(applied.conflict_copies)}, "
-            f"пропущено={len(applied.skipped)}"
-        )
-        for c in applied.conflict_copies:
-            env.out(f"  конфликт сохранён рядом: {c}")
-    if applied.status != "complete" or applied.errors:
-        env.err(f"apply status={applied.status}; rollback_id={applied.rollback_id}")
-        for error in applied.errors:
-            env.err(error)
-        return EXIT_PARTIAL
-    if fail_on_conflict and (applied.conflicts or applied.conflict_copies):
-        return EXIT_CONFLICT
-    return EXIT_OK
-
-
-def _cmd_sync(env: _Env) -> int:
-    args, cfg = env.args, env.cfg
-    if cfg.server is None:
-        env.err("ошибка синхронизации: в конфигурации отсутствует раздел [server]")
-        return EXIT_USAGE
-    owner_id = args.owner_id or cfg.server.owner_id
-    staging_id = args.staging_id
-    json_mode = getattr(args, "json", False)
-    try:
-        if args.sync_cmd == "preview":
-            if args.live:
-                kr, kh = env.require_ssh()
-                res = dry_run_preview(cfg, owner_id=owner_id, staging_id=staging_id, key_resolver=kr,
-                                      known_hosts_lines=kh, runner=env.runner)
-                env.out(
-                    f"live preview ({staging_id}): кандидатов={len(res.preview.files)}, "
-                    f"добавлено={len(res.added)}, обновлено={len(res.updated)}, "
-                    f"исключено={res.preview.excluded_count}\nназначение: {res.preview.destination}"
-                )
-                return EXIT_OK
-            prev = offline_upload_preview(cfg, owner_id=owner_id, staging_id=staging_id)
-            if json_mode:
-                _emit({"type": "sync.preview", "staging_id": staging_id, "files": list(prev.files),
-                       "excluded": prev.excluded_count, "destination": prev.destination}, env.stdout)
-                return EXIT_OK
-            env.out(f"offline preview ({staging_id}): файлов={len(prev.files)}, "
-                    f"исключено={prev.excluded_count}\nназначение: {prev.destination}")
-            for f in prev.files:
-                env.out(f"  + {f}")
-            return EXIT_OK
-
-        if args.sync_cmd == "upload":
-            kr, kh = env.require_ssh()
-            if env.server_mode:
-                from .upload_client import UploadError, run_upload
-
-                try:
-                    out = run_upload(cfg, env.owner(), owner_id=owner_id, staging_label=staging_id, key_resolver=kr,
-                                     known_hosts_lines=kh, runner=env.runner)
-                except UploadError as exc:
-                    env.err(f"ошибка загрузки: {exc}")
-                    return EXIT_USAGE
-                if json_mode:
-                    _emit({"type": "sync.upload", "state": out.state, "upload_id": out.upload_id,
-                           "workspace_revision": out.workspace_revision, "manifest_sha256": out.manifest_sha256,
-                           "verified_manifest_sha256": out.verified_manifest_sha256, "error_code": out.error_code,
-                           "unknown_effect": out.unknown_effect, "source_changed": out.source_changed}, env.stdout)
-                else:
-                    env.out(f"upload: state={out.state} ревизия={out.workspace_revision} "
-                            f"sha256={out.manifest_sha256[:16]} upload_id={out.upload_id}")
-                if out.active:
-                    return EXIT_OK
-                if out.source_changed:
-                    return EXIT_CONFLICT
-                return EXIT_UNKNOWN if out.state == "unknown" else EXIT_PARTIAL
-            rev = upload_staging(cfg, owner_id=owner_id, staging_id=staging_id, key_resolver=kr,
-                                 known_hosts_lines=kh, runner=env.runner)
-            env.out(f"upload готов: ревизия={rev.revision}  файлов={rev.files_count}  "
-                    f"байт={rev.total_bytes}  sha256={rev.manifest_sha256[:16]}")
-            return EXIT_OK
-
-        if args.sync_cmd == "download":
-            kr, kh = env.require_ssh()
-            if env.server_mode:
-                if not args.run:
-                    env.err("ошибка: в серверном режиме скачивается результат прогона: harness sync download --run <run-uuid>")
-                    return EXIT_USAGE
-                if not _is_uuid(args.run):
-                    env.err("ошибка: --run должен быть UUID прогона")
-                    return EXIT_USAGE
-                result = env.owner().run_result(args.run)
-                dl = download_run_result(cfg, owner_id=owner_id, result=result, staging_id=staging_id,
-                                         key_resolver=kr, known_hosts_lines=kh, runner=env.runner, reuse_existing=True)
-                if json_mode:
-                    _emit({"type": "sync.download", "staging_id": staging_id, "run_id": result.run_id,
-                           "files": list(dl.download.files), "deleted": list(dl.deleted),
-                           "result_digest": dl.result_digest}, env.stdout)
-                else:
-                    env.out(f"download готов ({staging_id}): файлов={len(dl.download.files)} удалений={len(dl.deleted)} "
-                            f"в {dl.download.local_staging_dir}")
-                return EXIT_OK
-            dres = download_staging(cfg, owner_id=owner_id, staging_id=staging_id, key_resolver=kr,
-                                    known_hosts_lines=kh, runner=env.runner)
-            env.out(f"download готов ({dres.staging_id}): скачано файлов={len(dres.files)} в {dres.local_staging_dir}")
-            return EXIT_OK
-
-        if args.sync_cmd == "diff":
-            diff = compute_local_diff(cfg, owner_id=owner_id, staging_id=staging_id)
-            if json_mode:
-                _emit({"type": "sync.diff", **diff.to_dict()}, env.stdout)
-            else:
-                env.out(f"diff ({staging_id}): новых={len(diff.added)}, изменено={len(diff.modified)}, "
-                        f"конфликтов={len(diff.conflicts)}, без изменений={len(diff.unchanged)}")
-                for entry in diff.entries:
-                    if entry.status in {"added", "modified", "conflict"}:
-                        env.out(f"[{entry.status.upper()}] {entry.path}")
-                        if entry.unified_diff:
-                            env.out(entry.unified_diff.rstrip())
-            return EXIT_CONFLICT if args.fail_on_conflict and diff.conflicts else EXIT_OK
-
-        if args.sync_cmd == "apply":
-            applied = apply_local_diff(cfg, owner_id=owner_id, staging_id=staging_id,
-                                       selected_files=args.files if args.files else None)
-            return _apply_exit(applied, env, json_mode, args.fail_on_conflict)
-
-        if args.sync_cmd == "rollback":
-            rolled = rollback_local_diff(cfg, owner_id=owner_id, staging_id=staging_id, rollback_id=args.rollback_id)
-            if json_mode:
-                _emit({"type": "sync.rollback", "staging_id": staging_id, "status": rolled.status,
-                       "applied": list(rolled.applied), "errors": list(rolled.errors)}, env.stdout)
-            else:
-                env.out(f"rollback ({staging_id}): статус={rolled.status}, восстановлено={len(rolled.applied)}")
-            for error in rolled.errors:
-                env.err(error)
-            return EXIT_OK if rolled.status == "rolled_back" and not rolled.errors else EXIT_PARTIAL
-    except (PreviewError, TransportError) as exc:
-        env.err(f"ошибка синхронизации: {exc}")
-        return EXIT_USAGE
-    except (OwnerClientError, UnsupportedOwnerOperation) as exc:
-        return env.fail(exc, json_mode=json_mode)
-    except ConfigError as exc:
-        env.err(f"ошибка конфигурации: {exc}")
-        return EXIT_USAGE
-    return EXIT_USAGE
-
-
 def _server_task_view(task: dict) -> dict:
     ctx = task.get("harness_v1") or {}
     return {"task_id": task.get("task_id"), "state": task.get("state"), "role": task.get("role"),
@@ -1424,7 +972,6 @@ def _server_task_view(task: dict) -> dict:
 
 
 def _harness_tasks(client, *, limit: int = 100) -> list[dict]:
-    """Newest-first root harness tasks of the owner (the CLI's server-side 'sessions')."""
     items = client.list_tasks(limit=limit)["items"]
     return [t for t in items if t.get("harness_v1") and not t.get("parent_task_id")]
 
@@ -1481,24 +1028,23 @@ def _cmd_sessions_server(env: _Env) -> int:
         if cmd == "card":
             return _unavailable(env, "sessions card работает с локальными сессиями; используйте --offline", json_mode)
         sid = _resolve_session(env, client)
-        if cmd in ("resume", "fork"):
-            if sid is None:
-                env.err("ошибка: нет серверных сессий (--last) или не указан id")
-                return EXIT_USAGE
+        if cmd in ("resume", "fork") and sid is None:
+            env.err("ошибка: нет серверных сессий (--last) или не указан id")
+            return EXIT_USAGE
         if sid is None:
             env.err("ошибка: нужен UUID серверной задачи")
             return EXIT_USAGE
         if not _is_uuid(sid):
             env.err("ошибка: серверная сессия — это UUID задачи (локальные: --offline)")
             return EXIT_USAGE
-        if cmd == "show" or cmd == "status":
+        if cmd in ("show", "status"):
             task = client.get_task(sid)
             control = client.task_control(sid)
             tree = client.task_tree(sid) if cmd == "show" else None
             view = {"type": "session.status", **_server_task_view(task), "logical": control["logical"],
                     "physical": control["physical"]}
             if tree is not None:
-                view["tree"] = tree  # the machine form carries the same child labels (root.N -> Task UUID) as the tree
+                view["tree"] = tree
             if json_mode:
                 _emit(view, env.stdout)
             else:
@@ -1510,7 +1056,7 @@ def _cmd_sessions_server(env: _Env) -> int:
                         env.out(f"  root.{n} -> {child['task_id']} [{child.get('role')}] {child.get('state')}")
             return EXIT_OK
         if cmd == "events":
-            sink = Sink(True if json_mode else False, env.stdout, env.stderr)
+            sink = Sink(bool(json_mode), env.stdout, env.stderr)
             store = StateStore(cfg)
             if args.from_start:
                 client.reset_cursor(sid)
@@ -1524,8 +1070,6 @@ def _cmd_sessions_server(env: _Env) -> int:
             from .client_session import human_line
 
             lines = [f"# Серверная задача `{sid}`", ""]
-            # Export reads the whole journal from the start WITHOUT touching the persisted/shared event cursor, so it is
-            # repeatable and never makes `events` / `run --resume` skip events.
             client.reset_cursor(sid)
             try:
                 follow(client, sid, lambda o: lines.append(f"- {human_line(o)}"), _EphemeralState(), until_terminal=False)
@@ -1580,8 +1124,8 @@ def _cmd_sessions_server(env: _Env) -> int:
                 client.steer(sid, args.prompt, override_id=override)
             kr, kh = env.ssh()
             sink.event({"type": "thread.started", "thread_id": sid})
-            return watch_and_finish(cfg, client, sid, RunOptions(json_mode=json_mode, poll=max(0.05, args.poll_interval)), sink, store=StateStore(cfg),
-                                    key_resolver=kr, known_hosts_lines=kh, runner=env.runner)
+            return watch_and_finish(cfg, client, sid, RunOptions(json_mode=json_mode, poll=max(0.05, args.poll_interval)), sink,
+                                    store=StateStore(cfg), key_resolver=kr, known_hosts_lines=kh, runner=env.runner)
         if cmd == "fork":
             if not args.prompt:
                 env.err("ошибка: fork требует цель новой задачи (prompt)")
@@ -1606,20 +1150,22 @@ def _cmd_sessions_server(env: _Env) -> int:
             return EXIT_OK
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED
+    except RemotePluginUnavailableError as exc:
+        return env.fail(exc, json_mode=json_mode)
     except ConfigError as exc:
         env.err(f"ошибка конфигурации: {exc}")
         return EXIT_USAGE
-    except (OwnerClientError, UnsupportedOwnerOperation, ValueError, KeyError) as exc:
-        if isinstance(exc, KeyError):
-            env.err("ошибка: неожиданный ответ сервера")
-            return EXIT_UNKNOWN
-        return env.fail(exc, json_mode=json_mode)
+    except KeyError:
+        env.err("ошибка: неожиданный ответ сервера")
+        return EXIT_UNKNOWN
+    except Exception as exc:
+        if isinstance(exc, (ValueError, *_owner_error_types())):
+            return env.fail(exc, json_mode=json_mode)
+        raise
     return EXIT_USAGE
 
 
 class _EphemeralState:
-    """In-memory stand-in for StateStore: `follow` keeps its cursor here and nothing is persisted."""
-
     def __init__(self) -> None:
         self._data: dict[str, dict] = {}
 
@@ -1651,7 +1197,6 @@ def _rewind_mode(args) -> str:
 
 
 def _cmd_sessions_rewind(env: _Env, base: Path) -> int:
-    """`sessions rewind --list|--to SEQ [--files|--task|--both] [--dry-run]` (F: S132-12/S135-08/S135-09)."""
     from .port import ToolError
     from .rewind import SessionRewind
 
@@ -1699,8 +1244,6 @@ def _cmd_sessions_rewind(env: _Env, base: Path) -> int:
             env.err(f"ошибка: для seq={seq} нет проверенных версий файлов; доступен только --task")
             return EXIT_UNAVAILABLE
         if not args.dry_run and not args.yes:
-            # An injected input_fn is an explicit confirmation channel (tests/automation); the
-            # real process also needs a TTY so a pipe cannot silently accept a destructive rewind.
             if not env.stdin.isatty() and env.input_fn is input:
                 env.err("ошибка: подтверждение недоступно без TTY; повторите с --yes (или сначала --dry-run)")
                 return EXIT_USAGE
@@ -1757,7 +1300,6 @@ def _reject_json_constant(value: str) -> Any:
 
 
 def _read_local_summary_card(base: Path, sid: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Safely open and validate `<base>/<sid>/summary-card.json` without following symlinks."""
     if not base.is_dir():
         return None, "summary_card_missing"
     session_dir = base / sid
@@ -1829,7 +1371,6 @@ def _read_local_summary_card(base: Path, sid: str) -> tuple[dict[str, Any] | Non
 
 
 def _cmd_sessions_card(env: _Env, base: Path) -> int:
-    """`sessions card <session_id> [--json|--html]` (S133-11 / I1-CARD-CLI)."""
     args = env.args
     json_mode = bool(getattr(args, "json", False))
     html_mode = bool(getattr(args, "html", False))
@@ -1938,8 +1479,6 @@ def _cmd_sessions_local(env: _Env) -> int:
 
 
 def _normalize_last(env: _Env) -> int | None:
-    """`resume|fork --last [PROMPT]` (codex style): argparse fills the first positional into session_id, so with --last
-    that value is the prompt. Both a session id/prompt pair and --last is ambiguous -> usage error."""
     args = env.args
     if args.sessions_cmd not in ("resume", "fork") or not getattr(args, "last", False):
         return None
@@ -1959,333 +1498,7 @@ def _cmd_sessions(env: _Env) -> int:
     return _cmd_sessions_local(env)
 
 
-def _cmd_server(env: _Env) -> int:
-    args, cfg = env.args, env.cfg
-    try:
-        if env.server_mode:
-            api = env.owner() if env.client is None else env.client
-            srv_id = getattr(args, "server_id", None) or cfg.server.require_node_id()
-        else:
-            if (env.client is None and cfg.server is not None and not getattr(args, "offline", False)):
-                env.err("ошибка конфигурации: профиль [server] требует раздел [owner] (no local fallback); "
-                        "локальный адаптер — только --offline")
-                return EXIT_USAGE
-            api = env.client or LocalOfflineSwarmdeckClient(cfg)
-            srv_id = getattr(args, "server_id", None) or (cfg.server.server_id if cfg.server else "local")
-            if env.client is None:
-                env.err("локальный offline-адаптер (явный --offline или конфигурация без [server])")
-    except (OwnerClientError, UnsupportedOwnerOperation) as exc:
-        return env.fail(exc, json_mode=getattr(args, "json", False))
-    except (ConfigError, ProfileError) as exc:
-        env.err(f"ошибка конфигурации: {exc}")
-        return EXIT_USAGE
-    try:
-        if args.server_cmd == "status":
-            st = api.server_status(srv_id)
-            if getattr(args, "json", False):
-                _emit({"type": "server.status", "node": st}, env.stdout)
-                return EXIT_OK
-            if env.server_mode:
-                env.out(f"сервер: {st.get('node_id', srv_id)} ({st.get('host', 'unknown')}) | enabled={st.get('enabled')} | "
-                        f"approval={st.get('approval_state')} | last_seen={st.get('last_seen_at')} | метрики: {st.get('metrics')}")
-                env.err("это профиль и последние метрики узла, а не готовность модели или JEV")
-            else:
-                env.out(
-                    f"сервер: {st.get('server_id', srv_id)} ({st.get('host', 'unknown')}) | "
-                    f"воркер: {st.get('worker', 'unknown')} | CPU: {st.get('cpu_load', 0)} | "
-                    f"RAM: {st.get('ram_used_mb', 0)}/{st.get('ram_total_mb', 0)} MB | "
-                    f"диск свободно: {st.get('disk_free_gb', 0)} GB"
-                )
-            return EXIT_OK
-        if env.server_mode:
-            return _server_operation(env, api, srv_id)
-        if args.server_cmd == "worker":
-            res = api.worker_control(srv_id, args.action)
-            env.out(f"воркер на {srv_id}: действие={res['action']} -> статус={res['worker']}")
-            return EXIT_OK
-        if args.server_cmd == "check":
-            res = api.run_check_preset(srv_id, args.preset)
-            env.out(f"пресет проверки {res['preset']} на {srv_id}: {res['status']}")
-            return EXIT_OK
-        if args.server_cmd == "clean":
-            res = api.clean_staging(srv_id, keep=args.keep)
-            env.out(f"очистка staging на {srv_id}: оставлено={res['keep']}, удалено={res['removed']}")
-            return EXIT_OK
-    except (OwnerClientError, UnsupportedOwnerOperation) as exc:
-        return env.fail(exc)
-    except ConfigError as exc:
-        env.err(f"ошибка конфигурации: {exc}")
-        return EXIT_USAGE
-    except Exception as exc:  # noqa: BLE001
-        env.err(f"ошибка сервера: {exc}")
-        return EXIT_USAGE
-    return EXIT_USAGE
-
-
-_OPEN_OPERATION = ("queued", "running")
-
-
-def _operation_exit(view: dict) -> int:
-    """completed -> 0; failed (exit!=0, unavailable, deadline) -> 1; unknown or still open after the wait -> 6."""
-    state = view.get("state")
-    if state == "completed":
-        return EXIT_OK
-    if state == "failed":
-        return EXIT_PARTIAL
-    return EXIT_UNKNOWN
-
-
-def _evidence_line(view: dict) -> str:
-    parts = [f"операция={view.get('operation_id')}", f"состояние={view.get('state')}"]
-    if view.get("workspace_revision"):
-        parts.append(f"ревизия={view['workspace_revision']}")
-    if view.get("cwd_ref"):
-        parts.append(f"рабочая_копия={view['cwd_ref']}")
-    if view.get("exit_status") is not None:
-        parts.append(f"exit={view['exit_status']}")
-    if view.get("error_code"):
-        parts.append(f"причина={view['error_code']}")
-    if view.get("stdout_ref"):
-        parts.append(f"stdout={view['stdout_ref']}")
-    if view.get("stderr_ref"):
-        parts.append(f"stderr={view['stderr_ref']}")
-    return " | ".join(parts)
-
-
-def _cmd_parity(env: _Env) -> int:
-    """`harness parity list|run`: typed catalog actions over the owner API (no raw HTTP passthrough, see harness.parity_client)."""
-    from . import parity_client as pc
-
-    args = env.args
-    if args.parity_cmd == "list":
-        frame = pc.catalog_frame()
-        rows = [a for a in frame["actions"] if not args.area or a["area"] == args.area]
-        if args.json:
-            _emit({**frame, "actions": rows}, env.stdout)
-        else:
-            for a in rows:
-                env.out(f"{a['id']:<26} {a['kind']:<8} {a['method']:<6} {a['path']}  # {a['title']}")
-        return EXIT_OK
-    json_mode = args.json
-    try:
-        params = _parity_params(args)
-        action = pc.BY_ID.get(args.action)
-        if action is None:
-            raise pc.ParityError("неизвестное действие (harness parity list)")
-        if env.cfg.owner is None:
-            env.err("ошибка конфигурации: parity работает только с [owner] (серверный режим, без локального запасного пути)")
-            return EXIT_USAGE
-        if action.mutation:  # validate and show the command id BEFORE anything is sent
-            built = pc.build_request(args.action, params, revision=args.revision, command_id=args.command_id, confirmed=args.yes)
-            if built.command_id:
-                env.err(f"command_id={built.command_id}")
-            args.command_id = built.command_id or args.command_id
-        if action.style != "composite" and not action.mutation:
-            pc.build_request(args.action, params, revision=args.revision)  # validate before any login or request
-        client = env.owner()
-        frame = pc.run_action(client, args.action, params, revision=args.revision, command_id=args.command_id, confirmed=args.yes)
-    except pc.ParityError as exc:
-        env.err(f"ошибка: {exc}")
-        if json_mode:
-            _emit({"type": "error", "message": str(exc), "code": "invalid_argument", "exit_code": EXIT_USAGE}, env.stdout)
-        return EXIT_USAGE
-    except (OwnerClientError, UnsupportedOwnerOperation) as exc:
-        return env.fail(exc, json_mode=json_mode)
-    except (ConfigError, ProfileError) as exc:
-        env.err(f"ошибка конфигурации: {exc}")
-        return EXIT_USAGE
-    _emit(frame, env.stdout) if json_mode else env.out(json.dumps(frame.get("data", frame), ensure_ascii=False, indent=2))
-    return EXIT_OK
-
-
-def _parity_params(args: argparse.Namespace) -> dict:
-    from .parity_client import ParityError
-
-    params: dict = {}
-    if args.params_json:
-        try:
-            loaded = json.loads(args.params_json)
-        except ValueError:
-            raise ParityError("--params-json: нужен JSON-объект") from None
-        if not isinstance(loaded, dict):
-            raise ParityError("--params-json: нужен JSON-объект")
-        params.update(loaded)
-    for item in args.param:
-        name, sep, value = item.partition("=")
-        if not sep or not name:
-            raise ParityError(f"--param {item!r}: нужен вид ИМЯ=ЗНАЧЕНИЕ")
-        if name in params:
-            raise ParityError(f"--param {name}: параметр указан дважды")
-        params[name] = value
-    return params
-
-
-def _server_operation(env: _Env, api, srv_id: str) -> int:
-    """worker/check/clean against the owner API. Accepted is not completed: the exit code follows the operation's evidence."""
-    args = env.args
-    json_mode = getattr(args, "json", False)
-    wait = not getattr(args, "no_wait", False)
-    if args.server_cmd == "worker":
-        res = api.worker_control(srv_id, args.action, wait=wait)
-        view = res["operation"]
-        if json_mode:
-            _emit({"type": "server.worker", "operation": view}, env.stdout)
-        else:
-            after = (view.get("observation") or {}).get("after") or {}
-            env.out(f"воркер на {srv_id}: действие={args.action} -> {_evidence_line(view)}"
-                    + (f" | наблюдаемо: {after.get('state')} (pid={after.get('pid')}, {after.get('observed_at')})" if after else ""))
-            if view.get("state") in _OPEN_OPERATION:
-                env.err("команда принята сервером, но не завершена: итог — harness server worker с тем же --server-id позже")
-            if view.get("state") == "unknown":
-                env.err("исход не установлен: служба не подтвердила цель; проверьте `harness server status`/doctor")
-        return _operation_exit(view)
-    if args.server_cmd == "check":
-        res = api.run_check_preset(srv_id, args.preset, workspace_revision=args.revision, run_id=args.run_id,
-                                   deadline_s=args.deadline, wait=wait)
-        view = res["operation"]
-        if json_mode:
-            _emit({"type": "server.check", "operation": view}, env.stdout)
-        else:
-            env.out(f"пресет {args.preset} на {srv_id}: {_evidence_line(view)}")
-            for artifact in view.get("artifacts") or []:
-                env.out(f"  артефакт: {artifact.get('path')} ({artifact.get('size')} байт) -> {artifact.get('ref')}")
-            if view.get("state") in _OPEN_OPERATION:
-                env.err("команда принята сервером, но не завершена; сверьте итог по operation_id — harness server check с тем же --server-id позже")
-            if view.get("state") == "unknown":
-                env.err("исход не установлен: результат проверки не подтверждён; проверьте операцию по operation_id")
-        return _operation_exit(view)
-    preview = api.cleanup_preview(srv_id, args.keep)
-    items = preview["observation"]["items"]
-    if json_mode:
-        _emit({"type": "server.clean.preview", "operation": preview}, env.stdout)
-    else:
-        env.out(f"очистка на {srv_id}: кандидатов={len(items)} digest={preview['observation']['digest']} preview={preview['operation_id']}")
-        for item in items:
-            env.out(f"  {item['kind']}: {item['path']} ({item['fingerprint']['files']} файлов, {item['fingerprint']['bytes']} байт)")
-    if not args.execute:
-        if not json_mode:
-            env.err("это только preview: ничего не удалено; --execute исполняет ровно этот набор")
-        return EXIT_OK
-    done = api.cleanup_execute(preview, wait=wait)
-    if json_mode:
-        _emit({"type": "server.clean.execute", "operation": done}, env.stdout)
-    else:
-        counts = (done.get("observation") or {}).get("counts")
-        env.out(f"исполнение: {_evidence_line(done)}" + (f" | выполнено={counts['completed']} конфликтов={counts['conflict']} неизвестно={counts['unknown']}"
-                                                          if isinstance(counts, dict) else ""))
-        for item in (done.get("observation") or {}).get("items") or []:
-            if item.get("status") != "completed":
-                env.err(f"  {item['status']}: {item['path']} ({item.get('reason')})")
-        if done.get("state") in _OPEN_OPERATION:
-            env.err("очистка принята сервером, но не завершена; ничего не считать удалённым; итог — harness server clean позже")
-        if done.get("state") == "unknown":
-            env.err("исход не установлен: что именно удалено — неизвестно; сверьте операцию по operation_id до повтора")
-    return _operation_exit(done) if done.get("state") != "completed" else (
-        EXIT_PARTIAL if any(i.get("status") != "completed" for i in (done.get("observation") or {}).get("items") or []) else EXIT_OK)
-
-
-def _cmd_owner_settings(env: _Env) -> int:
-    args = env.args
-    try:
-        body = None
-        desktop = args.cmd == "desktop-resources"
-        if args.settings_cmd == "set":
-            from . import desktop_resources, execution_policy
-            if desktop:
-                body = desktop_resources.update(args.expected_revision, args.command_id, {
-                    "tasks_max": args.tasks_max, "memory_max_mib": args.memory_max_mib,
-                    "cpu_quota_percent": args.cpu_quota_percent,
-                })
-            else:
-                body = execution_policy.update(args.expected_revision, args.command_id,
-                                               execution_policy.settings_json(args.settings_json))
-        api = env.owner()
-        if desktop:
-            value = api.set_desktop_resources(**body) if body else api.desktop_resources()
-            kind = "desktop.resources"
-        elif args.settings_cmd == "models":
-            value, kind = api.execution_models(), "execution.models"
-        else:
-            value = api.set_execution_policy(**body) if body else api.execution_policy()
-            kind = "execution.policy"
-        if args.json:
-            _emit({"type": kind, **value, **({"command_id": body["command_id"]} if body else {})}, env.stdout)
-        else:
-            env.out(json.dumps(value, ensure_ascii=False, indent=2))
-            if args.settings_cmd != "models":
-                env.err("Изменения применяются только к новой работе; текущая работа не прерывается.")
-            if not desktop:
-                env.err("context_tokens — локальный порог сжатия, не lifetime-расход или гарантия ёмкости upstream. "
-                        "Резервные попытки — всего, не на каждую модель; declared не подтверждает работоспособность, available=null — неизвестно.")
-        return EXIT_OK
-    except (OwnerClientError, ConfigError, ValueError, UnsupportedOwnerOperation) as exc:
-        if isinstance(exc, OwnerClientError) and exc.outcome_unknown:
-            env.err("Исход неизвестен: сохраните тело и UUID; явный replay — только та же команда. show не является квитанцией команды.")
-        if isinstance(exc, ConfigError):
-            return env.fail(ValueError("owner configuration required"), json_mode=args.json)
-        if isinstance(exc, OwnerClientError):
-            # Error metadata is supplied by the remote peer. Never print its arbitrary
-            # code or correlation id, including when a TLS peer echoes a credential.
-            safe_codes = {"operation_unknown", "stale_revision", "idempotency_conflict", "unauthenticated",
-                          "forbidden", "validation_error", "network_error", "dependency_unavailable",
-                          "invalid_response", "unsupported_feature"}
-            safe = OwnerClientError(status=exc.status, code=("operation_unknown" if exc.outcome_unknown else
-                                    exc.code if exc.code in safe_codes else "remote_error"),
-                                    outcome_unknown=exc.outcome_unknown, login_required=exc.login_required)
-            return env.fail(safe, json_mode=args.json)
-        return env.fail(exc, json_mode=args.json)
-
-
-def _cmd_config(env: _Env) -> int:
-    """`config dump`: effective profile, secrets redacted, no network (S138-11)."""
-    from . import config_dump
-
-    args = env.args
-    if getattr(args, "config_cmd", None) != "dump":
-        env.err("ошибка: неизвестная подкоманда config")
-        return EXIT_USAGE
-    if args.json and args.format == "toml":
-        env.err("ошибка: --json несовместим с --format toml")
-        return EXIT_USAGE
-    fmt = args.format or ("json" if args.json else "toml")
-    cfg = Config() if getattr(args, "default_config", False) else env.cfg
-    text = config_dump.dump_json(cfg) if fmt == "json" else config_dump.dump_toml(cfg)
-    env.stdout.write(text)
-    env.stdout.flush()
-    return EXIT_OK
-
-
-def _cmd_handoff(env: _Env) -> int:
-    """Печатает долговечный терминальный статус сессии: точка чтения для следующего агента/роя."""
-    args = env.args
-    sid = args.session_id
-    if not SESSION_ID.fullmatch(sid):
-        env.err(f"недопустимое имя сессии: {sid!r}")
-        return EXIT_USAGE
-    if sid.startswith("eph-"):
-        # S132-10: an ephemeral run never wrote a session or a receipt.
-        env.err(f"сессия {sid} эфемерная: терминального статуса на диске нет")
-        return EXIT_USAGE
-    session_dir = Path(env.cfg.session.dir) / sid
-    try:
-        receipt = load_handoff(session_dir)
-    except HandoffBusy as exc:
-        env.err(str(exc))
-        return EXIT_PARTIAL
-    except HandoffError as exc:
-        env.err(f"терминальный статус не подтверждён: {exc}")
-        return EXIT_PARTIAL
-    if receipt is None:
-        env.err(f"у сессии {sid} ещё нет терминального статуса")
-        return EXIT_PARTIAL
-    if args.json:
-        _emit({"type": "handoff.terminal", **receipt.to_dict()}, env.stdout)
-    else:
-        env.out(f"сессия {sid}: статус={receipt.status}, исход={receipt.outcome}, причина={receipt.stop_reason}")
-        env.out(f"продолжение: {receipt.continuation.get('resume_command', 'нет')}")
-    return EXIT_OK
 def _plan_session(env: _Env) -> tuple[str, Path] | None:
-    """Session for `plan split`/`plan run`: explicit --session or the newest local one."""
     base = Path(env.cfg.session.dir)
     sid = getattr(env.args, "session", None)
     if sid is not None:
@@ -2342,7 +1555,6 @@ def _cmd_plan_ingest(env: _Env) -> int:
 
 
 def _cmd_plan_split(env: _Env) -> int:
-    """F-01: plan -> zones under <session>/zones/ + self-contained briefs."""
     from .modes import ZoneIntegrationError, split_plan_zones
 
     resolved = _plan_session(env)
@@ -2375,7 +1587,6 @@ def _cmd_plan_split(env: _Env) -> int:
 
 
 def _cmd_plan_run(env: _Env) -> int:
-    """F-01: run waves 2–3 and the sequential merge for a split plan."""
     from .children import ChildManager
     from .loop import _build
     from .modes import ZoneIntegrationError, run_split_zones
@@ -2440,21 +1651,22 @@ def _cmd_doctor(env: _Env) -> int:
         if cfg.jev.mode != "off":
             jev_check = lambda: bool(deps.bridge.reachable())  # type: ignore[union-attr]
     elif deps is None and not env.server_mode:
-        # The real CLI has no injected deps: doctor still checks the LOCAL model (the server profile is separate).
         try:
             model = _local_model(cfg)
         except ConfigError as exc:
             local_model_error = exc
         if cfg.jev.mode != "off":
             jev_check = HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout).reachable
-        # JEV off (owner decision 2026-12-11): no bridge probe — a warn row is appended below.
     owner_client = None
     auth_error: BaseException | None = None
     if env.server_mode:
         try:
             owner_client = env.owner()
-        except (OwnerClientError, ConfigError, ValueError) as exc:
-            auth_error = exc
+        except Exception as exc:
+            if isinstance(exc, (RemotePluginUnavailableError, ConfigError, ValueError, *_owner_error_types())):
+                auth_error = exc
+            else:
+                raise
     diagnose_catalog = getattr(model, "diagnose_catalog", None)
     probe_generation = getattr(model, "probe_generation", None)
     model_check = model.check if model is not None and diagnose_catalog is None else None
@@ -2468,7 +1680,6 @@ def _cmd_doctor(env: _Env) -> int:
     if diagnose_catalog is not None:
         catalog = diagnose_catalog()
         state = "маршрут /models доступен" if catalog.reachable else catalog.detail
-        # Retain the legacy model check ID for clients of the v1 report.
         doc.checks.append(DoctorCheck("model", catalog.reachable, state))
         found = catalog.state == "model_listed"
         doc.checks.append(DoctorCheck("model.id", found, f"{catalog.state} — {catalog.detail}",
@@ -2485,14 +1696,13 @@ def _cmd_doctor(env: _Env) -> int:
     if local_model_error is not None:
         doc.checks.append(DoctorCheck("model", False, f"локальная модель не настроена: {local_model_error}"))
     if env.server_mode and deps is None:
-        # Keep the sources apart: local model/JEV are not used against the server and were not checked here.
         doc.checks.append(DoctorCheck("model", True, "локальная модель не используется в серверном режиме (не проверено)",
                                       status="warn"))
         doc.checks.append(DoctorCheck("jev", True, "локальный JEV не используется в серверном режиме (не проверено)",
                                       status="warn"))
     if auth_error is not None:
-        detail = describe(auth_error) if isinstance(auth_error, OwnerClientError) else str(auth_error)
-        code = classify(auth_error)[0] if isinstance(auth_error, OwnerClientError) else EXIT_USAGE
+        detail = describe(auth_error) if (_is_owner_client_error(auth_error) or isinstance(auth_error, RemotePluginUnavailableError)) else str(auth_error)
+        code = classify(auth_error)[0] if (_is_owner_client_error(auth_error) or isinstance(auth_error, RemotePluginUnavailableError)) else EXIT_USAGE
         doc.checks.append(DoctorCheck("server.auth", False, detail, exit_code=code))
     notify_receipt = None
     if getattr(args, "notify_test", False):
@@ -2500,7 +1710,7 @@ def _cmd_doctor(env: _Env) -> int:
 
         pub = getattr(deps, "notify", None) if deps is not None else None
         if pub is None:
-            pub = lambda _text: True  # noqa: E731 — explicit --notify-test stub probe when no publisher injected
+            pub = lambda _text: True  # noqa: E731
         reporter = BreakageReporter(publish=pub, journal=None, retries=2)
         notify_receipt = reporter.notify_delivery("harness doctor --notify-test")
         doc.checks.append(DoctorCheck("notify_delivery", bool(notify_receipt["delivered"]),
@@ -2516,7 +1726,6 @@ def _cmd_doctor(env: _Env) -> int:
         env.out(doc.format())
     if doc.ok:
         return EXIT_OK
-    # a failed owner login/session keeps its own class (401/403 -> 5, network -> 4, config -> 2); other failures -> 1
     for c in doc.checks:
         if c.name == "server.auth" and c.state == "fail" and c.exit_code is not None:
             return c.exit_code
@@ -2524,7 +1733,6 @@ def _cmd_doctor(env: _Env) -> int:
 
 
 def _resolve_cli_config(args: argparse.Namespace) -> Config:
-    """Явный конфиг, выбранная/инициализированная папка или прежние defaults."""
     if getattr(args, "cmd", None) in {"init", "plugins"} or (args.cmd == "recipe" and args.recipe_cmd != "run"):
         return Config()
     workdir = getattr(args, "workdir", None)
@@ -2559,6 +1767,32 @@ def _session_state_line(view: dict) -> str:
     return (f"{view['session_id']}  {state}  фаза={view.get('phase', 'unknown')}  шагов={view.get('steps', 0)}  "
             f"агентов={view.get('agents_count', 0)}  usd={float(view.get('usd') or 0.0):.4f}  "
             f"цель={view.get('goal', '')}{reason}")
+
+
+def _init_offline(env: _Env) -> int:
+    args = env.args
+    workdir = _project_workdir(args)
+    workspace = args.workspace or str(workdir / "work")
+    sessions_dir = args.sessions
+    if sessions_dir is None:
+        ws_abs = os.path.abspath(workspace)
+        ws_tag = hashlib.sha256(ws_abs.encode("utf-8")).hexdigest()[:12]
+        sessions_dir = str(Path.home() / ".sqwidix" / "local-sessions" / ws_tag)
+    if args.model_key_file:
+        return _project_error(env, "invalid_config", "--model-key-file применяется без --offline")
+    try:
+        res = init_local(
+            config_path=args.config or str(workdir / DEFAULT_CONFIG_NAME), workspace=workspace, sessions=sessions_dir,
+            model=args.model, model_url=args.model_url, jev_url=args.jev_url, force=args.force,
+        )
+    except LocalModeError as exc:
+        env.err(f"ошибка локального режима: {exc}")
+        return EXIT_USAGE
+    if args.json:
+        _emit(res.to_dict(), env.stdout)
+    else:
+        env.out(f"локальный профиль: {res.status} | config={res.config_path} | workspace={res.workspace} | sessions={res.sessions}")
+    return EXIT_CONFLICT if res.status == "conflict" else EXIT_OK
 
 
 def _cmd_init(env: _Env) -> int:
@@ -2615,96 +1849,6 @@ def _cmd_status(env: _Env) -> int:
     return EXIT_OK
 
 
-def _newest_session_view(base: Path) -> dict | None:
-    views = session_views(base)
-    return views[-1] if views else None
-
-
-def _cmd_compare_pick(args: argparse.Namespace, stdout, stderr) -> int:
-    """S137-05: ручной выбор победителя; конфиг проекта для этого не нужен."""
-    from .compare import CompareError, pick_winner, resolve_out_dir
-
-    try:
-        receipt = pick_winner(resolve_out_dir(args.out), args.run_id)
-    except (CompareError, OSError, ValueError) as exc:
-        if args.json:
-            _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, stdout)
-        else:
-            print(f"ошибка compare: {exc}", file=stderr)
-        return EXIT_USAGE
-    if args.json:
-        _emit(receipt, stdout)
-    else:
-        print(f"победитель: {receipt['winner']}", file=stdout)
-        print(f"отчёт: {receipt['compare_md']}", file=stdout)
-    return EXIT_OK
-
-
-def _cmd_compare(env: _Env) -> int:
-    """S137-05/S137-06: прогоны по сохранённым профилям, diff и метрики, без автовыбора."""
-    from . import compare as compare_impl
-
-    args = env.args
-    try:
-        report = compare_impl.run_compare(
-            env.cfg,
-            args.task_file or "",
-            list(args.profile or []),
-            runs=args.runs,
-            out=args.out,
-            keep=args.keep,
-            allow_copy=args.allow_copy,
-        )
-        out_dir = compare_impl.resolve_out_dir(args.out)
-    except compare_impl.CompareError as exc:
-        if args.json:
-            _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, env.stdout)
-        else:
-            env.err(f"ошибка compare: {exc}")
-        return EXIT_USAGE
-    if args.json:
-        _emit(report, env.stdout)
-    else:
-        env.out(compare_impl.format_summary(report, out_dir))
-    return EXIT_OK
-
-
-def _cmd_review(env: _Env) -> int:
-    args, cfg = env.args, env.cfg
-    base = Path(cfg.session.dir)
-    try:
-        sid = args.session_id
-        if sid is None:
-            newest = _newest_session_view(base)
-            if newest is None:
-                env.err(f"нет сессий для отчёта в {base}; сначала `harness run`")
-                if args.json:
-                    _emit({"type": "error", "message": "no_sessions", "exit_code": EXIT_USAGE}, env.stdout)
-                return EXIT_USAGE
-            sid = newest["session_id"]
-        state = session_state(base, sid)
-        markdown = export_session_markdown(base, sid)
-    except SessionError as exc:
-        env.err(f"ошибка сессии: {exc}")
-        if args.json:
-            _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, env.stdout)
-        return EXIT_USAGE
-    if args.output:
-        Path(args.output).write_text(markdown, encoding="utf-8")
-    if args.json:
-        payload = {"type": "review", "session_id": sid, "state": state, "report": markdown}
-        if args.output:
-            payload["output"] = str(args.output)
-        _emit(payload, env.stdout)
-        return EXIT_OK
-    if args.output:
-        env.out(f"отчёт сохранён в {args.output}")
-    else:
-        env.stdout.write(markdown if markdown.endswith("\n") else markdown + "\n")
-        env.stdout.flush()
-    return EXIT_OK
-
-
 def _cmd_cancel(env: _Env) -> int:
     args, cfg = env.args, env.cfg
     base = Path(cfg.session.dir)
@@ -2737,140 +1881,12 @@ def _cmd_cancel(env: _Env) -> int:
     return EXIT_OK
 
 
-_PROJECT_HANDLERS: dict[str, Callable[[_Env], int]] = {
-    "init": _cmd_init, "status": _cmd_status, "review": _cmd_review, "cancel": _cmd_cancel,
-    "compare": _cmd_compare,
-}
-
-
 def _cmd_surfaces(args: argparse.Namespace, stdout) -> int:
     manifest = surface_manifest()
     if args.json:
         _emit(manifest, stdout)
     else:
         print(format_manifest(manifest), file=stdout)
-    return EXIT_OK
-
-
-def _cmd_trust(args: argparse.Namespace, stdout, stderr) -> int:
-    """S137-31: явная пометка доверия рабочей папке (0600-хранилище вне git)."""
-    from .trust import TrustStore, TrustStoreError, canonical_workspace
-
-    store = TrustStore()
-    if args.trust_cmd == "list":
-        entries = [str(path) for path in store.workspaces()]
-        if args.json:
-            _emit({"store": str(store.path), "trusted": entries}, stdout)
-        elif entries:
-            for entry in entries:
-                print(entry, file=stdout)
-        else:
-            print(f"доверенных папок нет (хранилище: {store.path})", file=stdout)
-        return EXIT_OK
-    target = canonical_workspace(args.path)
-    try:
-        if args.trust_cmd == "allow":
-            store.trust(target)
-            result = "allowed"
-        else:
-            result = "removed" if store.untrust(target) else "absent"
-    except TrustStoreError as exc:
-        print(f"ошибка: {exc}", file=stderr)
-        return EXIT_USAGE
-    payload = {"store": str(store.path), "workspace": str(target), "result": result}
-    if args.json:
-        _emit(payload, stdout)
-    elif result == "allowed":
-        print(f"доверенная папка: {target} (хранилище: {store.path})", file=stdout)
-    elif result == "removed":
-        print(f"отметка доверия снята: {target}", file=stdout)
-    else:
-        print(f"папка не была помечена: {target}", file=stdout)
-    return EXIT_OK
-
-
-def _init_offline(env: _Env) -> int:
-    args = env.args
-    workdir = _project_workdir(args)
-    workspace = args.workspace or str(workdir / "work")
-    sessions_dir = args.sessions
-    if sessions_dir is None:
-        ws_abs = os.path.abspath(workspace)
-        ws_tag = hashlib.sha256(ws_abs.encode("utf-8")).hexdigest()[:12]
-        sessions_dir = str(Path.home() / ".sqwidix" / "local-sessions" / ws_tag)
-    if args.model_key_file:
-        return _project_error(env, "invalid_config", "--model-key-file применяется без --offline")
-    try:
-        res = init_local(
-            config_path=args.config or str(workdir / DEFAULT_CONFIG_NAME), workspace=workspace, sessions=sessions_dir,
-            model=args.model, model_url=args.model_url, jev_url=args.jev_url, force=args.force,
-        )
-    except LocalModeError as exc:
-        env.err(f"ошибка локального режима: {exc}")
-        return EXIT_USAGE
-    if args.json:
-        _emit(res.to_dict(), env.stdout)
-    else:
-        env.out(f"локальный профиль: {res.status} | config={res.config_path} | workspace={res.workspace} | sessions={res.sessions}")
-    return EXIT_CONFLICT if res.status == "conflict" else EXIT_OK
-
-
-def _installer_from_env(env: _Env) -> SelfInstaller:
-    args = env.args
-    key_file = getattr(args, "key_file", None) or getenv("SSH_KEY_FILE", env.environ)
-    if not key_file:
-        raise SelfInstallError("нужен --key-file (или SQWIDIX_SSH_KEY_FILE)")
-    known_hosts = getattr(args, "known_hosts", None) or getenv("KNOWN_HOSTS", env.environ)
-    if not known_hosts or not Path(known_hosts).is_file():
-        raise SelfInstallError("нужен --known-hosts (или SQWIDIX_KNOWN_HOSTS)")
-    target = InstallTarget(
-        host=args.host, user=args.user, workspace=args.workspace,
-        fingerprint=args.fingerprint, port=args.port,
-    )
-    return SelfInstaller(target, runner=env.runner, key_file=key_file, known_hosts_file=known_hosts)
-
-
-def _cmd_self_install(env: _Env) -> int:
-    args = env.args
-    try:
-        installer = _installer_from_env(env)
-    except (SelfInstallError, ProfileError, TransportError) as exc:
-        env.err(f"ошибка self-install: {exc}")
-        return EXIT_USAGE
-    try:
-        if args.self_cmd == "doctor":
-            result = {"mode": MODE_SELF_INSTALL, "preflight": installer.preflight(), "ssh": {
-                "host": installer.target.host, "user": installer.target.user, "workspace": installer.target.workspace,
-            }}
-        elif args.self_cmd in {"plan", "apply"}:
-            skills: dict[str, str] = {}
-            skills_dir = getattr(args, "skills_dir", None)
-            if skills_dir:
-                base = Path(skills_dir)
-                if not base.is_dir():
-                    raise SelfInstallError(f"каталог skills не найден: {skills_dir}")
-                for path in sorted(base.rglob("*.md")):
-                    if path.is_symlink() or not path.is_file():
-                        raise SelfInstallError("skills должны быть обычными Markdown-файлами без симлинков")
-                    skills["skills/" + str(path.relative_to(base)).replace(os.sep, "/")] = path.read_text(encoding="utf-8")
-            manifest = default_manifest(installer.target, skills=skills, model=args.model,
-                                        model_url=args.model_url, jev_url=args.jev_url)
-            result = installer.apply(manifest, execute=args.self_cmd == "apply")
-        elif args.self_cmd == "verify":
-            result = installer.verify(args.install_id)
-        elif args.self_cmd == "rollback":
-            result = installer.rollback(args.install_id, execute=True)
-        else:
-            return EXIT_USAGE
-    except (SelfInstallError, OSError, UnicodeError) as exc:
-        env.err(f"self-install: {exc}")
-        return EXIT_UNAVAILABLE
-    if args.json:
-        _emit(result, env.stdout)
-    else:
-        env.out(f"self-install: {args.self_cmd} | " + json.dumps(result, ensure_ascii=False, sort_keys=True))
-    if args.self_cmd == "verify" and not result.get("in_sync", True):
-        return EXIT_PARTIAL
     return EXIT_OK
 
 
@@ -2895,13 +1911,26 @@ def _rewrite_chat_phase(argv: list[str]) -> list[str]:
     return out
 
 
+_PROJECT_COMMANDS: frozenset[str] = frozenset({"init", "status", "cancel"})
+_CORE_HANDLERS: dict[str, Callable[[_Env], int]] = {
+    "run": _cmd_run,
+    "chat": _cmd_chat,
+    "sessions": _cmd_sessions,
+    "plan": _cmd_plan,
+    "doctor": _cmd_doctor,
+    "init": _cmd_init,
+    "status": _cmd_status,
+    "cancel": _cmd_cancel,
+}
+
+
 def main(
     argv: Sequence[str] | None = None,
     deps: Deps | None = None,
     *,
     client: SwarmdeckClient | None = None,
-    runner: Runner = subprocess.run,
-    key_resolver: KeyResolver | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    key_resolver: Callable[[str], Any] | None = None,
     known_hosts_lines: Sequence[str] | None = None,
     input_fn: Callable[[str], str] = input,
     stdin=None,
@@ -2915,6 +1944,11 @@ def main(
     parser = _build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     argv = _rewrite_chat_phase(argv)
+
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    stderr = sys.stderr if stderr is None else stderr
+
     if "--dump-default-config" in argv:
         from . import config_dump
         rest = [item for item in argv if item != "--dump-default-config"]
@@ -2924,283 +1958,90 @@ def main(
         if "--format" in rest:
             index = rest.index("--format")
             fmt = rest[index + 1] if index + 1 < len(rest) else ""
-        stdout = sys.stdout if stdout is None else stdout
         if fmt not in ("toml", "json"):
-            print("ошибка: --dump-default-config принимает --format toml|json", file=sys.stderr)
+            print("ошибка: --dump-default-config принимает --format toml|json", file=stderr)
             return EXIT_USAGE
         stdout.write(config_dump.dump_json(Config()) if fmt == "json" else config_dump.dump_toml(Config()))
         stdout.flush()
         return EXIT_OK
-    if argv and argv[0] == "desktop-workspace":
-        from .desktop_workspace import main as desktop_workspace_main
 
-        return desktop_workspace_main(argv[1:], stdin=stdin, stdout=stdout)
-    if (argv and argv[0] == "review"
-            and (len(argv) == 1 or argv[1] not in {"start", "feedback", "integrate", "show", "session"})
-            and (len(argv) == 1 or argv[1] not in {"-h", "--help"})):
-        argv.insert(1, "session")
+    plugins = getattr(parser, "_cli_plugins", {})
+    if argv and argv[0] in REMOTE_COMMANDS and argv[0] not in plugins:
+        msg = (
+            f"ошибка: команда {argv[0]!r} требует пакета sqwidix-remote. "
+            "Установите: pip install 'sqwidix[remote]' (или sqwidix-remote)."
+        )
+        print(msg, file=stderr)
+        if "--json" in argv:
+            _emit({"type": "error", "code": "remote_plugin_unavailable", "message": msg, "exit_code": EXIT_UNAVAILABLE}, stdout)
+        return EXIT_UNAVAILABLE
+
+    if argv and (plugin := plugins.get(argv[0])) is not None:
+        if plugin.raw_dispatch is not None:
+            raw_rc = plugin.raw_dispatch(argv, stdin=stdin, stdout=stdout)
+            if raw_rc is not None:
+                return raw_rc
+        if plugin.preprocess_argv is not None:
+            argv = plugin.preprocess_argv(argv)
+
     args = parser.parse_args(argv)
-    stdin = sys.stdin if stdin is None else stdin
-    stdout = sys.stdout if stdout is None else stdout
-    stderr = sys.stderr if stderr is None else stderr
 
-    if args.cmd in {"cycle", "diagnostics"}:
-        return run_artifact_command(args, stdout, stderr)
-
-    if args.cmd == "trust":
+    if args.cmd == "surfaces":
         try:
-            return _cmd_trust(args, stdout, stderr)
+            return _cmd_surfaces(args, stdout)
         except KeyboardInterrupt:
             print("прервано", file=stderr)
             return EXIT_INTERRUPTED
         except BrokenPipeError:
             return EXIT_OK
 
-    config_free_handlers = {"surfaces": _cmd_surfaces}
-    if local_handler := config_free_handlers.get(args.cmd):
-        try:
-            return local_handler(args, stdout)
-        except KeyboardInterrupt:
-            print("прервано", file=stderr)
-            return EXIT_INTERRUPTED
-        except BrokenPipeError:
-            return EXIT_OK
+    if owner_factory is None:
+        def owner_factory(config: Config):
+            return open_owner_client(config, environ=environ)
 
-    if args.cmd == "compare" and getattr(args, "compare_cmd", None) == "pick":
-        try:
-            return _cmd_compare_pick(args, stdout, stderr)
-        except KeyboardInterrupt:
-            print("прервано", file=stderr)
-            return EXIT_INTERRUPTED
-        except BrokenPipeError:
-            return EXIT_OK
+    def make_env(cfg: Config) -> _Env:
+        return _Env(cfg, args, deps, client, runner, key_resolver, known_hosts_lines,
+                    input_fn, stdin, stdout, stderr, environ, owner_factory, parser)
 
-    if args.cmd == "review" and getattr(args, "review_cmd", None) != "session":
-        from .review_cli import run_review
-
-        try:
-            return run_review(args, stdout, stderr)
-        except KeyboardInterrupt:
-            print("прервано", file=stderr)
-            return EXIT_INTERRUPTED
-        except BrokenPipeError:
-            return EXIT_OK
-
-    if args.cmd == "code-search":
-        from .code_search import sniper_search
-
-        hits = sniper_search(Path(args.workdir), args.query, limit=args.limit)
-        payload = [
-            {
-                "path": h.path,
-                "line": h.line,
-                "score": h.score,
-                "symbol": h.symbol.name if h.symbol else None,
-                "kind": h.symbol.kind if h.symbol else None,
-                "snippet": h.snippet,
-            }
-            for h in hits
-        ]
-        if args.json:
-            _emit({"hits": payload}, stdout)
-        else:
-            for item in payload:
-                sym = f" [{item['kind']} {item['symbol']}]" if item["symbol"] else ""
-                print(f"{item['path']}:{item['line']}{sym} (score={item['score']})", file=stdout)
-        return EXIT_OK
-
-    if args.cmd == "skills":
-        from .skills_marketplace import (
-            MarketplaceError,
-            install_marketplace_skill,
-            list_installed_skills,
-            plan_marketplace_install,
-            search_marketplace,
-        )
-        from .skills_sources import (
-            SkillsSourcesError,
-            add_source,
-            load_sources,
-            remove_source,
-            search_sources,
-        )
-
-        def _skills_workspace(args: argparse.Namespace) -> Path:
-            """S137-13: корень рабочей папки проекта для scope=project — из эффективного конфига."""
-            workdir = getattr(args, "workdir", None) or str(Path.cwd())
-            cfg = resolve_config(workdir, getattr(args, "config", None))
-            return Path(cfg.workspace.root)
-
-        def _destinations_payload(plan) -> list[dict[str, str]]:
-            return [
-                {
-                    "target": d.target,
-                    "skill_dir": str(d.skill_dir),
-                    "index_file": str(d.index_file),
-                }
-                for d in plan.destinations
-            ]
-
-        try:
-            if args.skills_cmd == "sources":
-                if args.sources_cmd == "add":
-                    source = add_source(args.url, name=args.name, format=args.format)
-                    payload = {
-                        "source": source.public_dict(),
-                        "sources": [item.public_dict() for item in load_sources()],
-                    }
-                    if args.json:
-                        _emit(payload, stdout)
-                    else:
-                        print(
-                            f"добавлен источник {source.name}: {source.public_dict()['url']} "
-                            f"(format={source.format})",
-                            file=stdout,
-                        )
-                    return EXIT_OK
-                if args.sources_cmd == "list":
-                    items = load_sources()
-                    if args.json:
-                        _emit({"sources": [item.public_dict() for item in items]}, stdout)
-                    elif not items:
-                        print("источники реестра не заданы", file=stdout)
-                    else:
-                        for item in items:
-                            state = "enabled" if item.enabled else "disabled"
-                            print(
-                                f"{item.name}\t{item.format}\t{state}\t{item.public_dict()['url']}",
-                                file=stdout,
-                            )
-                    return EXIT_OK
-                if args.sources_cmd == "remove":
-                    removed = remove_source(args.name)
-                    remaining = [item.public_dict() for item in load_sources()]
-                    if args.json:
-                        _emit({"removed": removed.name, "sources": remaining}, stdout)
-                    else:
-                        print(f"удалён источник {removed.name}", file=stdout)
-                    return EXIT_OK
-            if args.skills_cmd == "search":
-                if args.registry:
-                    found = search_marketplace(args.query, registry_url=args.registry, limit=args.limit)
-                    payload = {"skills": [skill.to_dict() for skill in found]}
-                else:
-                    configured = load_sources()
-                    if configured:
-                        # S137-11: источники в порядке name; дубликаты и ошибки — в отчёт.
-                        payload = search_sources(
-                            args.query, sources=configured, limit=args.limit
-                        ).to_dict()
-                    else:
-                        found = search_marketplace(args.query, registry_url=None, limit=args.limit)
-                        payload = {"skills": [skill.to_dict() for skill in found]}
-                if args.json:
-                    _emit(payload, stdout)
-                else:
-                    for item in payload["skills"]:
-                        origin = item.get("source")
-                        suffix = f" [{origin}:{item.get('format')}]" if origin else ""
-                        print(f"{item['name']}: {item.get('description', '')}{suffix}", file=stdout)
-                    for conflict in payload.get("conflicts", []):
-                        print(
-                            f"конфликт: {conflict['name']} — выбран {conflict['winner']}, "
-                            f"пропущен {conflict['ignored']}",
-                            file=stdout,
-                        )
-                    for error in payload.get("errors", []):
-                        print(f"источник {error['source']}: {error['error']}", file=stderr)
-                return EXIT_OK
-            if args.skills_cmd == "install":
-                scope = getattr(args, "scope", "global")
-                workspace = _skills_workspace(args) if scope == "project" else None
-                plan = plan_marketplace_install(
-                    args.slug,
-                    target_root=Path(args.root) if args.root else None,
-                    target=getattr(args, "target", "harness"),
-                    scope=scope,
-                    workspace=workspace,
-                )
-                # S137-13: назначение печатается ДО сети и ДО записи — владелец видит, куда пишем.
-                if not args.json:
-                    for line in plan.lines():
-                        print(line, file=stdout)
-                if getattr(args, "dry_run", False):
-                    if args.json:
-                        _emit(
-                            {
-                                "dry_run": True,
-                                "name": plan.name,
-                                "scope": plan.scope,
-                                "destinations": _destinations_payload(plan),
-                            },
-                            stdout,
-                        )
-                    return EXIT_OK
-                res = install_marketplace_skill(
-                    args.slug,
-                    registry_url=args.registry,
-                    target_root=Path(args.root) if args.root else None,
-                    target=getattr(args, "target", "harness"),
-                    scope=scope,
-                    workspace=workspace,
-                )
-                if args.json:
-                    _emit(
-                        {
-                            "name": res.name,
-                            "skill_file": str(res.skill_file),
-                            "index_file": str(res.index_file),
-                            "sha256": res.sha256,
-                            "targets": list(res.targets),
-                            "installed_paths": [str(p) for p in res.installed_paths],
-                            "scope": res.scope,
-                            "destinations": _destinations_payload(plan),
-                        },
-                        stdout,
-                    )
-                else:
-                    print(f"установлен {res.name} -> {res.skill_dir}", file=stdout)
-                return EXIT_OK
-            if args.skills_cmd == "list":
-                scope = getattr(args, "scope", "global")
-                root = Path(args.root) if args.root else None
-                workspace = _skills_workspace(args) if scope == "project" and root is None else None
-                items = list_installed_skills(target_root=root, scope=scope, workspace=workspace)
-                if args.json:
-                    _emit({"skills": items, "scope": scope}, stdout)
-                else:
-                    for item in items:
-                        print(f"{item.get('name')}: {item.get('description', '')}", file=stdout)
-                return EXIT_OK
-        except SkillsSourcesError as exc:
-            if args.json:
-                _emit({"type": "error", "message": str(exc)}, stdout)
-            else:
-                print(f"ошибка источников: {exc}", file=stderr)
-            return EXIT_USAGE
-        except MarketplaceError as exc:
-            if args.json:
-                _emit({"type": "error", "message": str(exc)}, stdout)
-            else:
-                print(f"ошибка маркетплейса: {exc}", file=stderr)
-            return EXIT_USAGE
-        except (ConfigError, OSError) as exc:
-            if getattr(args, "json", False):
-                _emit({"type": "error", "message": f"ошибка конфигурации: {exc}"}, stdout)
-            else:
+    plugin = plugins.get(args.cmd)
+    if plugin is not None:
+        cfg = None
+        if plugin.needs_config:
+            try:
+                cfg = resolve_config(args.workdir, getattr(args, "config", None)) if getattr(args, "workdir", None) is not None else _resolve_cli_config(args)
+            except (ConfigError, OSError) as exc:
                 print(f"ошибка конфигурации: {exc}", file=stderr)
-            return EXIT_USAGE
+                if plugin.json_config_error and getattr(args, "json", False):
+                    _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, stdout)
+                return EXIT_USAGE
+            if getattr(args, "cycle_profile", None):
+                cfg = dataclasses.replace(cfg, cycle=dataclasses.replace(cfg.cycle, profile=args.cycle_profile))
+        ctx = CliContext(
+            args=args, cfg=cfg, deps=deps, client=client, runner=runner,
+            key_resolver=key_resolver, known_hosts_lines=known_hosts_lines,
+            input_fn=input_fn, stdin=stdin, stdout=stdout, stderr=stderr,
+            environ=environ, owner_factory=owner_factory, parser=parser,
+            emit=_emit, make_env=make_env, resolve_config=_resolve_cli_config,
+            project_workdir=_project_workdir, default_deps=_default_deps,
+            trusted_command_hashes=_trusted_command_hashes, cmd_run=_cmd_run,
+            is_uuid=_is_uuid, owner_error_types=_owner_error_types, newest_local=_newest_local,
+        )
+        try:
+            return plugin.handler(args, ctx)
+        except KeyboardInterrupt:
+            print("прервано", file=stderr)
+            return EXIT_INTERRUPTED
+        except BrokenPipeError:
+            return EXIT_OK
 
-    default_config_only = (args.cmd == "config" and getattr(args, "config_cmd", None) == "dump"
-                           and bool(getattr(args, "default_config", False)))
     try:
-        cfg = Config() if default_config_only else _resolve_cli_config(args)
+        cfg = _resolve_cli_config(args)
     except (ConfigError, OSError) as exc:
         if args.cmd == "init":
             cfg = Config()
         else:
             print(f"ошибка конфигурации: {exc}", file=stderr)
-            if args.cmd in {"run", *_PROJECT_HANDLERS} and args.json:
+            if args.cmd in {"run", *_PROJECT_COMMANDS} and args.json:
                 _emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, stdout)
             if args.cmd == "run" and getattr(args, "output_format", None) == "json":
                 _emit({"session_id": "", "response": "",
@@ -3209,50 +2050,13 @@ def main(
                        "warnings": []}, stdout)
             return EXIT_USAGE
 
-    # S133-13: `--cycle-profile` overrides `[cycle] profile` for this run only.
     if getattr(args, "cycle_profile", None):
         cfg = dataclasses.replace(cfg, cycle=dataclasses.replace(cfg.cycle, profile=args.cycle_profile))
 
-    if owner_factory is None:
-        def owner_factory(config: Config):
-            return open_owner_client(config, environ=environ)
-
-    env = _Env(cfg, args, deps, client, runner, key_resolver, known_hosts_lines, input_fn, stdin, stdout, stderr,
-               environ, owner_factory, parser)
-    handlers = {"run": _cmd_run, "chat": _cmd_chat, "sync": _cmd_sync, "sessions": _cmd_sessions,
-                "server": _cmd_server, "parity": _cmd_parity, "plan": _cmd_plan, "doctor": _cmd_doctor,
-                "handoff": _cmd_handoff, "config": _cmd_config,
-                "desktop-resources": _cmd_owner_settings, "execution-policy": _cmd_owner_settings}
-    handlers["self-install"] = _cmd_self_install
-    handlers["recipe"] = _cmd_recipe
-    handlers["plugins"] = _cmd_plugins
-
-    def _cmd_sidecar(e: _Env) -> int:
-        from .sidecar import SidecarServer
-
-        deps_fn = None
-        if e.deps is not None:
-            fixed = e.deps
-            deps_fn = lambda _cfg, _cmd: fixed
-        return SidecarServer(
-            e.cfg,
-            trusted_project_commands=_trusted_command_hashes(e.args.trusted_command),
-            trusted_mcp_file=Path(e.args.trusted_mcp_file) if e.args.trusted_mcp_file else None,
-            stdin=e.stdin if e.stdin is not None else sys.stdin,
-            stdout=e.stdout if e.stdout is not None else sys.stdout,
-            stderr=e.stderr if e.stderr is not None else sys.stderr,
-            deps_factory=deps_fn,
-        ).serve()
-
-    handlers["sidecar"] = _cmd_sidecar
-    handlers["acp"] = _cmd_acp
-    handler = handlers.get(args.cmd)
+    env = make_env(cfg)
+    handler = _CORE_HANDLERS.get(args.cmd)
     if handler is None:
-        # Project commands live in a separate map so this block stays merge-clean with branches
-        # that add a command to `handlers` on the lines above (e.g. `plan`/`surfaces`).
-        handler = _PROJECT_HANDLERS.get(args.cmd)
-        if handler is None:
-            return EXIT_USAGE
+        return EXIT_USAGE
     try:
         return handler(env)
     except KeyboardInterrupt:
@@ -3261,7 +2065,7 @@ def main(
     except BrokenPipeError:
         return EXIT_OK
     except (OSError, SessionError, ValueError) as exc:
-        if args.cmd in _PROJECT_HANDLERS:
+        if args.cmd in _PROJECT_COMMANDS:
             return _project_error(env, str(exc), f"ошибка: {exc}", classify(exc)[0])
         raise
 

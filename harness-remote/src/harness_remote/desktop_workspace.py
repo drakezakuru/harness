@@ -24,18 +24,18 @@ from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 from urllib.parse import SplitResult, urlsplit
 
-from harness.atomic_write import ConflictError, atomic_write_bytes, safe_open_read_bytes
-from harness.commands import ProjectCommand, load_project_commands, render_command_preview
-from harness.cycle import folder_token_for
-from harness.desktop_contract import NAME_RE, safe_rel_path
-from harness.hooks import VALID_HOOK_EVENTS
-from harness.mcp import McpError, McpServerConfig
-from harness.network_gate import NetworkDeniedError, resolve_and_validate_public_ip
-from harness.port import ToolError
-from harness.project_memory import ProjectMemoryStore
-from harness.safety import redact
-from harness.skills_progressive import MAX_SKILL_BYTES, SkillsProgressiveIndex
-from harness.subagent_registry import MAX_ROLE_BYTES, SubagentRegistry, default_registry, validate_custom_role_markdown
+from sqwidix.atomic_write import ConflictError, atomic_write_bytes, safe_open_read_bytes
+from sqwidix.commands import ProjectCommand, load_project_commands, render_command_preview
+from sqwidix.cycle import folder_token_for
+from .desktop_contract import NAME_RE, safe_rel_path
+from sqwidix.hooks import VALID_HOOK_EVENTS
+from sqwidix.mcp import McpError, McpServerConfig
+from sqwidix.network_gate import NetworkDeniedError, resolve_and_validate_public_ip
+from sqwidix.port import ToolError
+from sqwidix.project_memory import ProjectMemoryStore
+from sqwidix.safety import redact
+from sqwidix.skills_progressive import MAX_SKILL_BYTES, SkillsProgressiveIndex
+from sqwidix.subagent_registry import MAX_ROLE_BYTES, SubagentRegistry, default_registry, validate_custom_role_markdown
 
 _SECTIONS = ("skills", "hooks", "mcp", "subagents", "data-memory")
 _MAX_CONFIG_BYTES = 128 * 1024

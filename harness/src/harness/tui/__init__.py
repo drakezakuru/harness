@@ -226,7 +226,22 @@ def format_agent_tree(records: Iterable[Mapping[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-from ..owner_client import HttpSwarmdeckClient, SwarmdeckClient  # compatible re-export
+class SwarmdeckClient(Protocol):
+    """The existing control-plane interface, also implemented by injected adapters."""
+
+    def server_status(self, server_id: str) -> dict[str, Any]: ...
+    def worker_control(self, server_id: str, action: str) -> dict[str, Any]: ...
+    def run_check_preset(self, server_id: str, preset: str) -> dict[str, Any]: ...
+    def clean_staging(self, server_id: str, keep: int = 3) -> dict[str, Any]: ...
+    def steer_agent(self, session_or_task_id: str, agent_id: str, text: str) -> dict[str, Any]: ...
+
+
+def __getattr__(name: str) -> Any:
+    if name == "HttpSwarmdeckClient":
+        from harness_remote.owner_client import HttpSwarmdeckClient
+
+        return HttpSwarmdeckClient
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class LocalOfflineSwarmdeckClient:
@@ -371,7 +386,12 @@ def run_doctor(
     # 3. Binary dependencies (rsync / ssh)
     for binary in ("rsync", "ssh"):
         found = shutil.which(binary) is not None
-        report.checks.append(DoctorCheck(f"bin.{binary}", found, "найден в PATH" if found else f"{binary} не найден"))
+        if found:
+            report.checks.append(DoctorCheck(f"bin.{binary}", True, "найден в PATH"))
+        elif cfg.server is None:
+            report.checks.append(DoctorCheck(f"bin.{binary}", True, f"{binary} не найден (опционально для локального режима)", status="warn"))
+        else:
+            report.checks.append(DoctorCheck(f"bin.{binary}", False, f"{binary} не найден"))
 
     # 4. Model availability
     if model_check is not None:
@@ -385,8 +405,6 @@ def run_doctor(
 
     # 6. Server profile & pinned fingerprint
     if cfg.server is not None:
-        from ..sync_transport import TransportError, select_pinned_known_hosts, verify_ssh_key_file
-
         report.checks.append(
             DoctorCheck(
                 "server.profile",
@@ -394,18 +412,26 @@ def run_doctor(
                 f"{cfg.server.rsync_address}:{cfg.server.workspace} ({cfg.server.fingerprint})",
             )
         )
-        if key_resolver is not None:
-            try:
-                verify_ssh_key_file(key_resolver(cfg.server.key_ref))
-                report.checks.append(DoctorCheck("server.ssh_key", True, "локальный SSH-ключ проверен (0600)"))
-            except TransportError as exc:
-                report.checks.append(DoctorCheck("server.ssh_key", False, str(exc)))
-        if known_hosts_lines is not None:
-            try:
-                select_pinned_known_hosts(known_hosts_lines, cfg.server.fingerprint)
-                report.checks.append(DoctorCheck("server.known_hosts", True, "отпечаток сервера подтверждён в known_hosts"))
-            except TransportError as exc:
-                report.checks.append(DoctorCheck("server.known_hosts", False, str(exc)))
+        try:
+            from harness_remote.sync_transport import TransportError, select_pinned_known_hosts, verify_ssh_key_file
+        except ModuleNotFoundError:
+            report.checks.append(DoctorCheck(
+                "server.remote_plugin", False,
+                "профиль [server] требует пакета sqwidix-remote (pip install 'sqwidix[remote]')",
+            ))
+        else:
+            if key_resolver is not None:
+                try:
+                    verify_ssh_key_file(key_resolver(cfg.server.key_ref))
+                    report.checks.append(DoctorCheck("server.ssh_key", True, "локальный SSH-ключ проверен (0600)"))
+                except TransportError as exc:
+                    report.checks.append(DoctorCheck("server.ssh_key", False, str(exc)))
+            if known_hosts_lines is not None:
+                try:
+                    select_pinned_known_hosts(known_hosts_lines, cfg.server.fingerprint)
+                    report.checks.append(DoctorCheck("server.known_hosts", True, "отпечаток сервера подтверждён в known_hosts"))
+                except TransportError as exc:
+                    report.checks.append(DoctorCheck("server.known_hosts", False, str(exc)))
 
     if owner_client is not None:
         _server_checks(report, cfg, owner_client, now=now, metrics_max_age_s=metrics_max_age_s)
@@ -415,7 +441,7 @@ def run_doctor(
 def _operations_checks(report: DoctorReport, client: Any, node_id: str) -> None:
     """Server-measured sources kept apart: the observed worker service state (`unavailable` is NOT `stopped`) and the
     check/cleanup capabilities. Each line carries the server's own `observed_at`/`measured_at`, never the client's clock."""
-    from ..owner_client import OwnerClientError, UnsupportedOwnerOperation
+    from harness_remote.owner_client import OwnerClientError, UnsupportedOwnerOperation
 
     probe = getattr(client, "node_operations", None)
     if probe is None:
@@ -461,7 +487,7 @@ def _server_checks(report: DoctorReport, cfg: Config, client: Any, *, now: Calla
     import time
     from datetime import datetime
 
-    from ..owner_client import OwnerClientError
+    from harness_remote.owner_client import OwnerClientError
 
     def failed(name: str, exc: Exception, *, classified: bool = False) -> None:
         from ..client_session import classify

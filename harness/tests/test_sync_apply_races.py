@@ -21,7 +21,7 @@ def test_standalone_sync_import_and_cli_help_without_integration():
     script = """
 import builtins
 import sys
-sys.path.insert(0, sys.argv[1])
+sys.path[:0] = sys.argv[1:]
 original = builtins.__import__
 def standalone(name, *args, **kwargs):
     if name == 'dontdo' or name.startswith('dontdo.') or name == 'swarmdeck' or name.startswith('swarmdeck.'):
@@ -32,6 +32,7 @@ from sqwidix import sync_transport, cli
 cli.main(['--help'])
 """
     result = subprocess.run([sys.executable, "-I", "-c", script,
+                             str(Path(cli.__file__).resolve().parents[1]),
                              str(Path(sync.__file__).resolve().parents[1])],
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
@@ -293,6 +294,7 @@ def test_cli_real_partial_apply_is_nonzero_with_errors_and_recovery_handle(env, 
     for name in ("a.txt", "b.txt"):
         put(staging, name, b"remote")
     original = sync._replace_local_image
+    orig_apply = sync.apply_local_diff
     observed = []
 
     def fail_second(root_arg, rel, before, after):
@@ -301,12 +303,12 @@ def test_cli_real_partial_apply_is_nonzero_with_errors_and_recovery_handle(env, 
         return original(root_arg, rel, before, after)
 
     def observe(*args, **kwargs):
-        result = sync.apply_local_diff(*args, **kwargs)
+        result = orig_apply(*args, **kwargs)
         observed.append(result)
         return result
 
     monkeypatch.setattr(cli, "load", lambda _: cfg)
-    monkeypatch.setattr(cli, "apply_local_diff", observe)
+    monkeypatch.setattr(sync, "apply_local_diff", observe)
     monkeypatch.setattr(sync, "_replace_local_image", fail_second)
     code = cli.main(["sync", "apply", "--staging-id", "stage-1", "--files", "a.txt", "b.txt"])
     result, = observed

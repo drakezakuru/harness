@@ -16,6 +16,7 @@ dependencies = [
   "Pillow>=11.0",
   "swarmdeck-dontdo",
   "sqwidix",
+  "sqwidix-remote",
   "argon2-cffi>=25.1.0",
   "uvicorn>=0.54.0",
   "telethon>=1.36",
@@ -27,6 +28,7 @@ dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "ruff>=0.6"]
 [tool.uv.sources]
 swarmdeck-dontdo = { path = "../dontdo", editable = true }
 sqwidix = { path = "../harness", editable = true }
+sqwidix-remote = { path = "../harness-remote", editable = true }
 
 [build-system]
 requires = ["setuptools>=69"]

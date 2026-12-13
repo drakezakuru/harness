@@ -22,9 +22,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReporter, action_for
+from sqwidix.breakage_report import REVIEWER, WATCHDOG, BreakageReporter, action_for
 # S136-02: транспортный контракт — часть ядра; здесь только стратегия и слияние.
-from harness.child_transport import (
+from sqwidix.child_transport import (
     ChildOutcome,
     ChildTransport,
     SpawnReceipt,
@@ -32,11 +32,11 @@ from harness.child_transport import (
     WaitSuspended,
     consumption_id,
 )
-from .children import MAX_LIVE_CHILDREN, MAX_SPAWNS_PER_CALL
-from harness.limits import Budget, Limits
-from harness.port import ToolError
-from harness.subagent_registry import SubagentRegistry, default_registry
-from harness.workspace_manifest import (
+from sqwidix.children import MAX_LIVE_CHILDREN, MAX_SPAWNS_PER_CALL
+from sqwidix.limits import Budget, Limits
+from sqwidix.port import ToolError
+from sqwidix.subagent_registry import SubagentRegistry, default_registry
+from sqwidix.workspace_manifest import (
     ManifestEntry,
     ManifestError,
     parse_entries,
@@ -472,7 +472,7 @@ def _safe_target(root: Path, rel: str) -> Path:
 
 
 def _copy_verified(src: Path, dst: Path, want_sha: str, want_size: int, mode: int | None) -> None:
-    from harness import (
+    from . import (
         server_runtime as sr,  # ленивый импорт: server_runtime импортирует этот модуль
     )
 
@@ -506,7 +506,7 @@ def materialize_merge(merge: MergeManifest, roots: Mapping[str, Path], out_dir: 
     `roots[source]` — каталог результата источника (то, что опубликовал compute_result). Версии конфликтующих сторон
     пишутся в `conflicts_dir/<источник>/<путь>`; сторона-удаление ничего не пишет. Хэш скопированных байтов сверяется
     с манифестом, иначе `ServerRuntimeError("changed_during_copy")`. Любая ошибка убирает частичный результат."""
-    from harness.server_runtime import ServerRuntimeError
+    from .server_runtime import ServerRuntimeError
 
     out_dir, conflicts_dir = Path(out_dir), Path(conflicts_dir)
     for target in (out_dir, conflicts_dir):

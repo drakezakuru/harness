@@ -24,16 +24,16 @@ from pathlib import Path
 from typing import IO, Any
 from urllib.parse import urlsplit
 
-from harness.actions import Action
-from harness.arbiter import ArbiterEscalator
-from harness.config import Config, ModelConfig, load as load_config
-from harness.atomic_write import atomic_write_text, safe_open_read_bytes
-from harness.cycle import (
+from sqwidix.actions import Action
+from sqwidix.arbiter import ArbiterEscalator
+from sqwidix.config import Config, ModelConfig, load as load_config
+from sqwidix.atomic_write import atomic_write_text, safe_open_read_bytes
+from sqwidix.cycle import (
     CycleBusy, CycleProtocolError, CycleRegistry, EventLedger, GlobalCycleRegistry,
     folder_token_for, utc_now_iso,
 )
-from .simple_cycle import SimpleCycleHistory, SimpleWorkspaceLock, SimpleWriteJournal
-from harness.cycle_protocol import (
+from sqwidix.simple_cycle import SimpleCycleHistory, SimpleWorkspaceLock, SimpleWriteJournal
+from sqwidix.cycle_protocol import (
     DEFAULT_UNTIL_STOP_MINUTES,
     DEFAULT_UNTIL_STOP_STEPS,
     MAX_FRAME_BYTES,
@@ -45,26 +45,26 @@ from harness.cycle_protocol import (
     validate_command,
     validate_event,
 )
-from harness.findings import FindingItem, FindingsEnvelope, FindingsError, build_safe_steer_payload, parse_findings_envelope
-from harness.hooks import CLOSE_HOOK_BUDGET_MS, HookEngine, HookResult
-from harness.limits import Limits
-from harness.loop import Deps, Report, resume_task, run_task
-from harness.mcp import McpError, McpGate, McpServerConfig
-from harness.model import CircuitBreaker, FallbackRoute, HttpModel, ModelDeadline, ModelError, ResilientModel, cost_usd, is_usage_tracked
-from harness.questions import QuestionError, QuestionStore
-from harness.safety import READ_ONLY_TOOLS, redact
+from sqwidix.findings import FindingItem, FindingsEnvelope, FindingsError, build_safe_steer_payload, parse_findings_envelope
+from sqwidix.hooks import CLOSE_HOOK_BUDGET_MS, HookEngine, HookResult
+from sqwidix.limits import Limits
+from sqwidix.loop import Deps, Report, resume_task, run_task
+from sqwidix.mcp import McpError, McpGate, McpServerConfig
+from sqwidix.model import CircuitBreaker, FallbackRoute, HttpModel, ModelDeadline, ModelError, ResilientModel, cost_usd, is_usage_tracked
+from sqwidix.questions import QuestionError, QuestionStore
+from sqwidix.safety import READ_ONLY_TOOLS, redact
 
-from .modes import PLAN_ALLOWED_ACTIONS
-from harness.session import SESSION_ID, SessionError
-from harness.snapshot import create_snapshot, load_snapshot_manifest
-from harness.port import ToolError
-from harness.reviewer import ReviewerSession
-from harness.tools import canonical_write_path, untrusted, workspace_capabilities, workspace_file_sha256
-from harness.steer_store import LocalSteerTransport, SteerConflictError, SteerQueueFullError, SteerStore
-from harness.stop import CancelToken
-from harness.subagent_registry import RoleNotFoundError, SubagentRegistry, default_registry
-from harness.write_journal import WriteJournal
-from harness.verification import (
+from sqwidix.modes import PLAN_ALLOWED_ACTIONS
+from sqwidix.session import SESSION_ID, SessionError
+from sqwidix.snapshot import create_snapshot, load_snapshot_manifest
+from sqwidix.port import ToolError
+from sqwidix.reviewer import ReviewerSession
+from sqwidix.tools import canonical_write_path, untrusted, workspace_capabilities, workspace_file_sha256
+from sqwidix.steer_store import LocalSteerTransport, SteerConflictError, SteerQueueFullError, SteerStore
+from sqwidix.stop import CancelToken
+from sqwidix.subagent_registry import RoleNotFoundError, SubagentRegistry, default_registry
+from sqwidix.write_journal import WriteJournal
+from sqwidix.verification import (
     RepeatedFailureGuard, VerificationPolicy, VerificationRunner, compute_allowlist_sha256, normalize_failure_signature,
 )
 
@@ -1275,9 +1275,9 @@ class SidecarServer:
             perm = str(cmd["permission"])
             mcp_servers, mcp_executor = self._mcp_servers, self._mcp_executor
             if self._trusted_mcp_file is not None and perm != "read_only":
-                from harness.mcp import mcp_executor as build_mcp_executor
-                from harness.mcp_stdio import load_trusted_mcp_file
-                from harness.network_gate import NetworkGate
+                from sqwidix.mcp import mcp_executor as build_mcp_executor
+                from sqwidix.mcp_stdio import load_trusted_mcp_file
+                from sqwidix.network_gate import NetworkGate
 
                 try:
                     mcp_servers = load_trusted_mcp_file(self._trusted_mcp_file, workspace=ws)

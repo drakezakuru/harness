@@ -10,7 +10,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from harness.model import ModelDeadline, ModelError, ModelReply
+from sqwidix.model import ModelDeadline, ModelError, ModelReply
 
 
 @dataclass(frozen=True)

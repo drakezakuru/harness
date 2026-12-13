@@ -1,0 +1,26 @@
+[project]
+name = "sqwidix-remote"
+version = "0.1.7"
+description = "Remote, server, SSH/rsync, desktop, sidecar, parity, and handoff plane for Sqwidix CLI"
+license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+dependencies = ["sqwidix>=0.1.7"]
+
+[project.entry-points."sqwidix.cli_plugins"]
+sync = "harness_remote.cli_plugins:sync_plugin"
+server = "harness_remote.cli_plugins:server_plugin"
+self-install = "harness_remote.cli_plugins:self_install_plugin"
+parity = "harness_remote.cli_plugins:parity_plugin"
+desktop-resources = "harness_remote.cli_plugins:desktop_resources_plugin"
+desktop-workspace = "harness_remote.cli_plugins:desktop_workspace_plugin"
+execution-policy = "harness_remote.cli_plugins:execution_policy_plugin"
+sidecar = "harness_remote.cli_plugins:sidecar_plugin"
+handoff = "harness_remote.cli_plugins:handoff_plugin"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

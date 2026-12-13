@@ -10,9 +10,9 @@ from typing import Any
 
 from dontdo.guards.harness_tools import HarnessToolDenied, WorkspaceTools, unavailable
 
-from .children import ChildStrategy
-from .edit_blocks import EditProtocolError, SearchReplaceError, apply_search_replace, format_edit_error, normalize_edit_blocks
-from .port import ToolError, ToolPort
+from sqwidix.children import ChildStrategy
+from sqwidix.edit_blocks import EditProtocolError, SearchReplaceError, apply_search_replace, format_edit_error, normalize_edit_blocks
+from sqwidix.port import ToolError, ToolPort
 
 
 class ServerToolPort(ToolPort):
@@ -34,7 +34,7 @@ class ServerToolPort(ToolPort):
         return self._call(self._workspace.read, path, offset, limit, start_line=start_line, end_line=end_line)
 
     def grep(self, pattern: str, path: str = ".") -> str:
-        from .tools import untrusted
+        from sqwidix.tools import untrusted
 
         return untrusted("grep", self._call(self._workspace.grep, pattern, path))
 
@@ -42,7 +42,7 @@ class ServerToolPort(ToolPort):
         if not self._allow_write:
             raise ToolError("files.write is not granted")
         self._call(self._workspace.write, path, content)
-        from .tools import python_syntax_note
+        from sqwidix.tools import python_syntax_note
 
         # S136-09: синтаксис `.py` — в наблюдение после записи, запись не блокируется.
         note = python_syntax_note(path, content.encode("utf-8"))
@@ -72,7 +72,7 @@ class ServerToolPort(ToolPort):
         except SearchReplaceError as exc:
             raise ToolError(format_edit_error(exc)) from None
         self._call(self._workspace.write, path, new_text)
-        from .tools import python_syntax_note
+        from sqwidix.tools import python_syntax_note
 
         note = python_syntax_note(path, new_text.encode("utf-8"))
         return (f"edit: применено блоков {len(block_list)} в {path} "

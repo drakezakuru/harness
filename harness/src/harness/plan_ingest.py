@@ -21,7 +21,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from harness.desktop_resources import exact_object
+def exact_object(value: Any, keys: set[str]) -> dict[str, Any]:
+    if type(value) is not dict or set(value) != keys:
+        raise ValueError("invalid object fields")
+    return value
 
 SCHEMA_VERSION = "0.1"
 MAX_PLAN_BYTES = 2 * 1024 * 1024

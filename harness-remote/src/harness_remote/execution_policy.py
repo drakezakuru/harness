@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from harness.desktop_resources import bounded_int, command_id, exact_object, revision, timestamp
+from .desktop_resources import bounded_int, command_id, exact_object, revision, timestamp
 
 MAX_SETTINGS_BYTES = 64 * 1024
 SETTING_BOUNDS = {"context_tokens": (32000, 1000000), "primary_attempts": (1, 10), "fallback_attempts": (0, 5)}

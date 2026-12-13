@@ -13,6 +13,7 @@ dev = ["pytest>=8"]
 # No dependency on the unrelated public-index package named swarmdeck.
 backend-test = ["pytest>=8", "aiosqlite>=0.20"]
 browser = ["playwright"]
+remote = ["sqwidix-remote>=0.1.7"]
 
 [project.scripts]
 sqwidix = "sqwidix.cli:main"
@@ -33,7 +34,7 @@ harness = ["rust_supervisor.rs", "secret_paths.json", "redaction-rules.json"]
 testpaths = ["tests"]
 addopts = "-p no:asyncio"
 # Offline workers reuse shared backend WIRE/services and checkout-local dontdo guards.
-pythonpath = ["src", "../backend", ".."]
+pythonpath = ["src", "../harness-remote/src", "../backend", ".."]
 markers = [
     "live_eval: live LLM benchmark (excluded by default offline runs)",
     "server_deps: tests requiring optional backend dependencies (FastAPI, Pydantic, or SQLAlchemy)",

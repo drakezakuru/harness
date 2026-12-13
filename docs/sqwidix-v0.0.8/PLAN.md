@@ -33,7 +33,7 @@
 
 1. **`V8-P1-01` — Фикс `write_requires_approval_channel` в [`backend/swarmdeck/runtime/harness.py`](../../backend/swarmdeck/runtime/harness.py):**
    - Передавать в `run_server_task(...)` `approval_mode="ultra"` и fail-closed `confirm` (который отклоняет срабатывания жёсткого пола `guard_reason` с записью в `EventBridge`).
-   - Сохранить строгую проверку `confirm is None` в [`server_runtime.py`](../../harness/src/harness/server_runtime.py) (`test_permissions_matrix.py` не ослабляется).
+   - Сохранить строгую проверку `confirm is None` в [`server_runtime.py`](../../harness-remote/src/harness_remote/server_runtime.py) (`test_permissions_matrix.py` не ослабляется).
    - Добавить быстрый unit-тест `HarnessActuator._run` (`role="coder"`, `files.write`) и прогнать `backend/tests/integration/test_harness_runtime_pg.py` на PG.
 2. **`V8-P1-02` — Целевой CI-джоб `server-and-pg` в [`acceptance.yml`](../../.github/workflows/acceptance.yml):**
    - `services: postgres:16`, установка `./dontdo`, `./harness`, `./backend[dev]`.
@@ -59,7 +59,7 @@
 
 *Замороженный Desktop IPC (`docs/sqwidix-v0.0.5/PLAN.md`) не переименовывается.*
 
-1. **`V8-P3-01` — Синхронизация протокола и эмиссия событий в [`sidecar.py`](../../harness/src/harness/sidecar.py):**
+1. **`V8-P3-01` — Синхронизация протокола и эмиссия событий в [`sidecar.py`](../../harness-remote/src/harness_remote/sidecar.py):**
    - Добавить `"waiting_children"` в `EVENT_SPECIFIC_FIELDS` в [`cycle_protocol.py`](../../harness/src/harness/cycle_protocol.py), [`protocol.ts`](../../harness-app/src/main/cycle/protocol.ts) и [`normalizer.rs`](../../harness-app/src-tauri/src/cycle/normalizer.rs) (+ ветка `reduce`).
    - Пробросить `cfg.model_wait_window_s` в `sidecar.py` (отмена в паузе, `provider.retry` / `provider.fallback`).
    - Добавить `child_observer` в `Deps` ([`loop.py`](../../harness/src/harness/loop.py)) и эмитить `child.started` / `child.finished` + заполнять `"children"` в `_handle_status`.
