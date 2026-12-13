@@ -144,6 +144,13 @@ export interface CycleContextValue {
 
 const CycleContext = createContext<CycleContextValue | null>(null);
 
+export interface BackendCycleScope {
+  backendId: string;
+  engineMode: "fake" | "real";
+  hasExplicitMode: boolean;
+  setEngineMode: (mode: "fake" | "real") => void;
+}
+
 export function CycleProvider({
   children,
   client,
@@ -151,6 +158,7 @@ export function CycleProvider({
   initialRuns,
   folderId,
   fakeTransport: externalFake,
+  backendScope,
 }: {
   children: ReactNode;
   client?: DesktopClient | null;
@@ -158,11 +166,20 @@ export function CycleProvider({
   initialRuns?: CycleRunSnapshot[];
   folderId?: string | null;
   fakeTransport?: FakeCycleTransport;
+  backendScope?: BackendCycleScope;
 }) {
-  const [engineMode, setEngineModeState] = useState<"fake" | "real">(() => {
+  const resolveScopedMode = useCallback((): "fake" | "real" => {
     if (initialEngineMode) return initialEngineMode;
+    if (backendScope) {
+      if (backendScope.backendId === "local" && !backendScope.hasExplicitMode) {
+        return readRealCyclesFlag() && client ? "real" : "fake";
+      }
+      return backendScope.engineMode === "real" && client ? "real" : "fake";
+    }
     return readRealCyclesFlag() && client ? "real" : "fake";
-  });
+  }, [initialEngineMode, backendScope, client]);
+
+  const [engineMode, setEngineModeState] = useState<"fake" | "real">(resolveScopedMode);
   const fakeTransport = useMemo(() => {
     if (engineMode !== "fake") return null;
     const inst = externalFake ?? new FakeCycleTransport();
@@ -239,8 +256,25 @@ export function CycleProvider({
     setStatusUnavailable(false);
     setStatusLoading(mode === "real");
     setEngineModeState(mode);
-    writeRealCyclesFlag(mode === "real");
-  }, [client, engineMode]);
+    if (!backendScope || backendScope.backendId === "local") {
+      writeRealCyclesFlag(mode === "real");
+    }
+    backendScope?.setEngineMode(mode);
+  }, [client, engineMode, backendScope]);
+
+  useEffect(() => {
+    if (!backendScope || initialEngineMode) return;
+    const nextMode = resolveScopedMode();
+    if (nextMode === engineMode || launchInProgress.current) return;
+    setError(null);
+    setDraftOpen(false);
+    setDraft(null);
+    setResumeTarget(null);
+    queuedLaunch.current = null;
+    setStatusUnavailable(false);
+    setStatusLoading(nextMode === "real");
+    setEngineModeState(nextMode);
+  }, [backendScope, initialEngineMode, resolveScopedMode, engineMode]);
 
   const activeCycle = useMemo(() => {
     const scoped = engineMode === "real" && folderId !== undefined ? runs.filter(r => r.folderId === folderId) : runs;

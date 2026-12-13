@@ -6,6 +6,7 @@ import { DesktopClient, newId, type DesktopApiLike } from "./api/client";
 import { copy, CopyError, errorCopy, textFor, useI18n, type Copy } from "./i18n";
 import { useConversations } from "./studio/conversations";
 import { useStudioDiffDrafts } from "./components/studioDiffDrafts";
+import { useBackendsRegistry } from "./studio/backends";
 import { usePreferences, validResources } from "./studio/preferences";
 import { useBeforeLeave } from "./studio/useBeforeLeave";
 import { ParticipantNotesProvider } from "./studio/participantNotes";
@@ -53,14 +54,21 @@ function useStudioState(client: DesktopClient | null) {
   const diffDrafts = useStudioDiffDrafts(chat.thread?.id ?? null,folderId,review.diffOrigin,review.stagingId,review.reviewEpoch,review.diffs);
   const hasLineDrafts = [...diffDrafts.files.values()].some(file => [...file.texts.values()].some(text => text.trim().length > 0));
   useBeforeLeave(chat.hasComposerDrafts || hasLineDrafts);
-  const [permissionMode, setPermissionModeState] = useState<PermissionMode>("ask");
+  const backends = useBackendsRegistry();
+  const permissionMode = backends.activeScope.settings.approvalMode;
   const setPermissionMode = useCallback((mode: PermissionMode) => {
-    setPermissionModeState(parsePermissionMode(mode));
-  }, []);
+    backends.updateScopedSettings({ approvalMode: parsePermissionMode(mode) });
+  }, [backends.updateScopedSettings]);
   const canDefaultFolder = useRef(true);
   canDefaultFolder.current = folderId === null && !chat.thread && !chat.draft && review.diffOrigin === "none" && !review.stagingId;
   const chooser = useRef<Promise<void | {error: Copy}> | null>(null);
   const {saveResources,...prefs} = usePreferences();
+  const activeResources = backends.activeBackendId === "local" ? prefs.resources : backends.activeScope.settings.resources;
+  const activeModel = backends.activeScope.llm.model || chat.model;
+  const setModel = useCallback((name: string) => {
+    chat.setModel(name);
+    backends.updateScopedLlm({ model: name });
+  }, [chat.setModel, backends.updateScopedLlm]);
   const loadResources = useCallback(async () => {},[]); // The local draft is loaded with appearance preferences.
   useEffect(() => {
     if (!client) return;
@@ -107,12 +115,22 @@ function useStudioState(client: DesktopClient | null) {
   function requestResources(v:ResourceDraft) {
     if (!validResources(v)) { setNotice(copy("A resource value is outside the allowed range.", "Один из лимитов вне допустимого диапазона.")); return; }
     const values={...v};
+    const targetBackendId = backends.activeBackendId;
     ask("studio",copy("Save the local profile?", "Сохранить локальный профиль?"),copy(
       `Tasks: ${v.tasksMax} · Memory: ${v.memoryMaxMib} MiB · CPU: ${v.cpuQuotaPercent}%. Nothing will be sent to a server.`,
       `Задачи: ${v.tasksMax} · Память: ${v.memoryMaxMib} МиБ · CPU: ${v.cpuQuotaPercent}%. На сервер ничего не отправляется.`),
-      () => setNotice(saveResources(values)
-        ? copy("Local profile saved.", "Локальный профиль сохранён.")
-        : copy("Could not save the local profile. The changes were applied in this window.", "Не удалось сохранить локальный профиль. Изменения применены в этом окне.")));
+      () => {
+        if (targetBackendId === "local") {
+          const saved = saveResources(values);
+          backends.updateScopedSettings({ resources: values }, "local");
+          setNotice(saved
+            ? copy("Local profile saved.", "Локальный профиль сохранён.")
+            : copy("Could not save the local profile. The changes were applied in this window.", "Не удалось сохранить локальный профиль. Изменения применены в этом окне."));
+        } else {
+          backends.updateScopedSettings({ resources: values }, targetBackendId);
+          setNotice(copy("Local profile saved.", "Локальный профиль сохранён."));
+        }
+      });
   }
   function requestStopThread(id:string) {
     const item=chat.threads.find(v=>v.id===id);
@@ -124,19 +142,29 @@ function useStudioState(client: DesktopClient | null) {
     if (target && !chat.thread) diffDrafts.attachToNewThread(target);
     return target;
   }
-  return { ...chat,submit,...prefs,...review, diffDrafts,tabs,tab,openTab,closeTab,hidePane:()=>setTab(null),togglePane:()=>tab?setTab(null):openTab(tabs.at(-1)??"diff"),
+  return { ...chat,model:activeModel,setModel,submit,...prefs,resources:activeResources,...review, diffDrafts,tabs,tab,openTab,closeTab,hidePane:()=>setTab(null),togglePane:()=>tab?setTab(null):openTab(tabs.at(-1)??"diff"),
     client,native:!!client,info,folders:visibleFolders,folderId,folderName:visibleFolders.find(f=>f.id===folderId)?.name??t("Local studio","Локальная студия"),chooseFolder,forgetFolder,
     selectFolder:(id:string)=>{ if(id!==currentFolder.current && folders.some(f=>f.id===id)){ openFolderHome(id); switchFolder(id); } },sidebar,toggleSidebar:()=>setSidebar(s=>!s),
     settings,openSettings:(section="general")=>{setPalette(false);setSettings(section);},closeSettings:()=>setSettings(null),palette,setPalette,
     approval:visibleApproval,resolveApproval,permissionMode,setPermissionMode,notice:notice === null ? null : textFor(notice, language),clearNotice:()=>setNotice(null),loadResources,requestResources,requestStopThread,
+    backends,
     openExample:()=>{exampleThread();review.openExample();} };
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState>|null>(null);
 export function StudioProvider({desktop,children}:{desktop?:DesktopApiLike;children:ReactNode}) {
   const client = useMemo(() => desktop ? new DesktopClient(desktop) : null, [desktop]);
   const state = useStudioState(client);
-  return <StudioContext.Provider value={state}><CycleProvider client={client} folderId={state.folderId}><ParticipantNotesProvider>{children}</ParticipantNotesProvider></CycleProvider></StudioContext.Provider>;
+  const backendScope = useMemo(() => ({
+    backendId: state.backends.activeBackendId,
+    engineMode: state.backends.activeScope.settings.cycleEngineMode,
+    hasExplicitMode: state.backends.hasExplicitLocalCycleMode,
+    setEngineMode: (mode: "fake" | "real") => state.backends.updateScopedSettings({ cycleEngineMode: mode }, state.backends.activeBackendId),
+  }), [state.backends.activeBackendId, state.backends.activeScope.settings.cycleEngineMode, state.backends.hasExplicitLocalCycleMode, state.backends.updateScopedSettings]);
+  return <StudioContext.Provider value={state}><CycleProvider client={client} folderId={state.folderId} backendScope={backendScope}><ParticipantNotesProvider>{children}</ParticipantNotesProvider></CycleProvider></StudioContext.Provider>;
 }
 export function useStudio() {
   const s=useContext(StudioContext); if(!s) throw new Error("StudioProvider missing"); return s;
+}
+export function useOptionalStudio() {
+  return useContext(StudioContext);
 }
