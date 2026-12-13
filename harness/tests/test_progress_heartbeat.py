@@ -336,7 +336,10 @@ def test_heartbeat_reaches_panel_and_chat_during_one_blocked_model_call(tmp_path
     assert first["elapsed_s"] >= 0.05 and second["elapsed_s"] - first["elapsed_s"] >= 0.049
     assert all(r["what"] == "ожидаю ответ модели" and r["why"] == "цель: проверить файлы" for r in before_finish)
     assert all("что делаю: ожидаю ответ модели" in text for text in notifier.sent)
-    assert [kind for _, kind, _ in frames][-3:] == ["progress_heartbeat", "progress_heartbeat", "agent_report"]
+    assert [kind for _, kind, _ in frames if kind != "summary_card"][-3:] == [
+        "progress_heartbeat", "progress_heartbeat", "agent_report",
+    ]
+    assert frames[-1][1] == "summary_card"
     assert active_thread and not any(thread.is_alive() for thread in active_thread)
 
 
