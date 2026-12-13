@@ -71,5 +71,41 @@
   root.remove();
   document.body.append(root);
   check(root.querySelectorAll('[role=tab]').length === 8 && current(7), 'reconnect');
+  const finish = {
+    summary: literal, partial: true, changes: [literal], evidence: ['Сверено'],
+    limitations: ['Пробный оттиск'], metrics: [['Шаги', 0]]
+  };
+  const article = () => root.querySelector('article');
+  tabs[7].focus();
+  root.snapshot = {...snapshot, finish};
+  check(current(7) && document.activeElement === tabs[7] && size() === 45, 'review state kept');
+  check(article().querySelector('h2').textContent === 'Частичный итог' &&
+    article().querySelector('p').textContent === literal, 'partial summary');
+  check(!article().querySelector('b') && article().querySelector('li').textContent === literal &&
+    article().querySelectorAll('h3').length === 3, 'literal sections');
+  check(article().querySelector('dd').textContent === '0' && article().querySelectorAll('dd').length === 1,
+    'zero, no inferred metrics');
+  root.snapshot = {finish: {...finish, partial: false, metrics: [], limitations: []}};
+  check(article().querySelector('h2').textContent === 'Завершено' &&
+    !article().querySelector('dl') && !article().textContent.includes('Пробный оттиск'), 'complete refresh');
+  const maximum = 'Я'.repeat(500);
+  root.snapshot = {finish: {...finish, summary: maximum, changes: Array(12).fill(maximum)}};
+  check(article().querySelectorAll('li').length === 14 && root.scrollWidth <= root.clientWidth,
+    'long text in narrow pane');
+  const invalid = [
+    null, {}, {...finish, partial: 'false'}, {...finish, summary: ' '},
+    {...finish, summary: maximum + '!'}, {...finish, changes: Array(13).fill('x')},
+    {...finish, evidence: [null]}, {...finish, limitations: 'x'}, {...finish, extra: literal},
+    {...finish, metrics: [['Нет', 0]]}, {...finish, metrics: [['Шаги', 0], ['Шаги', 1]]},
+    {...finish, metrics: [['Шаги', -1]]}, {...finish, metrics: [['Шаги', Number.MAX_SAFE_INTEGER + 1]]}
+  ];
+  for (const [i, value] of invalid.entries()) {
+    root.snapshot = {...snapshot, finish: value};
+    check(!article() && first.textContent.includes('Итог не показан') && !first.textContent.includes(literal) &&
+      first.textContent.includes('Тема') && current(7), 'invalid finish ' + i);
+  }
+  root.snapshot = {finish};
+  root.snapshot = snapshot;
+  check(!article() && !first.textContent.includes('Итог не показан'), 'optional finish cleared');
   out.textContent = 'PASS ' + count;
 })();

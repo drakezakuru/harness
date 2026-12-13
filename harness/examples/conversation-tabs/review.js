@@ -18,6 +18,52 @@
     return Array.isArray(value) ? value.filter(s => typeof s === 'string' && s.trim()) : [];
   }
 
+  // S133-11: a bounded JSON projection of FinishCard, not a raw report or event.
+  const sections = {changes: 'Изменения', evidence: 'Доказательства', limitations: 'Ограничения'};
+  const counts = ['Шаги', 'Проверки цели', 'Тайм-ауты'];
+  const fields = ['summary', 'partial', 'metrics', ...Object.keys(sections)];
+  const line = s => typeof s === 'string' && s.length <= 500 && s.trim().length > 0;
+
+  function validFinish(card) {
+    if (!card || typeof card !== 'object' || Array.isArray(card) ||
+        !fields.every(key => Object.hasOwn(card, key)) || Object.keys(card).length !== fields.length ||
+        typeof card.partial !== 'boolean' || !line(card.summary)) return false;
+    for (const key of Object.keys(sections)) {
+      const items = card[key];
+      if (!Array.isArray(items) || items.length > 12) return false;
+      for (const item of items) if (!line(item)) return false;
+    }
+    if (!Array.isArray(card.metrics) || card.metrics.length > counts.length) return false;
+    const seen = new Set();
+    for (const pair of card.metrics) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !counts.includes(pair[0]) ||
+          seen.has(pair[0]) || !Number.isSafeInteger(pair[1]) || pair[1] < 0) return false;
+      seen.add(pair[0]);
+    }
+    return true;
+  }
+
+  function finishView(card) {
+    if (!validFinish(card)) return element('p', {}, 'Итог не показан: проверьте формат карточки.');
+    const view = element('article');
+    view.append(element('h2', {}, card.partial ? 'Частичный итог' : 'Завершено'),
+                element('p', {}, card.summary));
+    if (card.metrics.length) {
+      const metrics = element('dl');
+      for (const [name, value] of card.metrics) {
+        metrics.append(element('dt', {}, name), element('dd', {}, String(value)));
+      }
+      view.append(metrics);
+    }
+    for (const [key, heading] of Object.entries(sections)) {
+      if (!card[key].length) continue;
+      const list = element('ul');
+      for (const item of card[key]) list.append(element('li', {}, item));
+      view.append(element('h3', {}, heading), list);
+    }
+    return view;
+  }
+
   class ConversationReview extends HTMLElement {
     #id = 'sq-review-' + (++serial);
     #data = {};
@@ -25,6 +71,7 @@
     #buttons = [];
     #panels = [];
     #thread;
+    #finish;
     #handle;
 
     set snapshot(value) {
@@ -32,6 +79,7 @@
       this.#data = Object.fromEntries(['conversation', ...keys].map(k => [
         k, Object.hasOwn(source, k) ? rows(source[k]) : []
       ]));
+      this.#finish = Object.hasOwn(source, 'finish') ? finishView(source.finish) : null;
       if (this.#thread) this.#render();
     }
 
@@ -92,6 +140,7 @@
       const messages = this.#data.conversation || [];
       for (const line of messages) this.#thread.append(element('p', {}, line));
       if (!messages.length) this.#thread.append(element('p', {}, 'Нет сообщений.'));
+      if (this.#finish) this.#thread.append(this.#finish);
       this.#panels.forEach((panel, i) => {
         const items = this.#data[keys[i]] || [];
         const list = element('ul');

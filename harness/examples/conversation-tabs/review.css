@@ -22,6 +22,20 @@ sq-conversation-review h2 {
 sq-conversation-review :is(p,li) { white-space: pre-wrap; }
 sq-conversation-review ul { list-style: none; padding: 0; margin: 0; }
 sq-conversation-review li { border-bottom: 1px solid #dbe3d8; padding-block: .65rem; }
+sq-conversation-review article {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  background: #fdfefa;
+  border-inline-start: 3px solid #276e50;
+}
+sq-conversation-review article h3 { margin: 1rem 0 0; font-size: .9rem; }
+sq-conversation-review article li { border: 0; padding-block: .25rem; }
+sq-conversation-review article dl {
+  display: grid;
+  grid-template-columns: 1fr minmax(0,auto);
+  gap: .25rem .5rem;
+}
+sq-conversation-review article dd { margin: 0; font-variant-numeric: tabular-nums; }
 sq-conversation-review [role="separator"] {
   cursor: col-resize;
   touch-action: none;
@@ -72,3 +86,10 @@ body.review-example {
 .review-example h1 { font-size: clamp(1.5rem,3vw,2.2rem); margin: 0; }
 .review-example p:first-of-type { margin-block-start: .6rem; }
 .review-example main > p { color: #51645d; margin-block-end: 1.75rem; }
+.review-example select {
+  margin: 0 .25rem 1rem;
+  max-width: 100%;
+  padding: .35rem;
+  font: inherit;
+  color: inherit;
+}
