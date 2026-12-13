@@ -212,7 +212,7 @@ def test_chat_repl_undo_redo_restores_steps(tmp_path: Path) -> None:
         return next(answer) if prompt.startswith("sqwidix> ") else "y"
 
     code = run_chat_repl(cfg, Deps(model=Model(), approval_mode="always"), input_fn=input_fn,
-                         out_fn=out, approval_mode="always")
+                         out_fn=out, approval_mode="always", blocking_turn=True)
     assert code == 0
     assert "v=0\n" in seen, seen
     assert target.read_text(encoding="utf-8") == "v=1\n"

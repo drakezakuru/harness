@@ -1232,11 +1232,17 @@ def _cmd_chat(env: _Env) -> int:
     except ConfigError as exc:
         env.err(f"ошибка конфигурации: {exc}")
         return EXIT_USAGE
+    queue_limit = getattr(args, "queue_limit", 8)
+    if not 1 <= int(queue_limit) <= 8:
+        env.err("ошибка: --queue-limit должен быть в диапазоне 1..8")
+        return EXIT_USAGE
     if args.offline:
         env.err("локальный offline-режим (явно): сервер не используется, работает модель из конфигурации")
     return run_chat_repl(cfg, env.deps, client=env.client, input_fn=env.input_fn, out_fn=env.out,
                          approval_mode=approval, initial_session_id=args.session,
-                         phase=phase)
+                         phase=phase,
+                         blocking_turn=bool(getattr(args, "blocking_turn", False)),
+                         queue_limit=int(queue_limit))
 
 
 def _cmd_acp(env: _Env) -> int:
