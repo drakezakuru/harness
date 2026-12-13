@@ -117,9 +117,9 @@ def _live_model_config(config_path: str) -> ModelConfig:
         if key_path.is_relative_to(checkout) or not key_path.is_file() or stat.S_IMODE(key_path.stat().st_mode) != 0o600:
             pytest.fail("Live eval key_file must be an external mode-0600 regular file", pytrace=False)
         read_secret_file(key_path, required_key="SQWIDIX_API_KEY")
-        # Queued routes can legitimately take longer than the old 25 s cap; the
-        # benchmark still fails on any real model error or invalid report.
-        return replace(model, key_file=str(key_path), timeout=90.0)
+        # Queued/reasoning routes can legitimately take longer than the old 90 s cap;
+        # the benchmark still fails on any real model error or invalid report.
+        return replace(model, key_file=str(key_path), timeout=300.0)
     except (ConfigError, OSError, TypeError, UnicodeError, AttributeError):
         pytest.fail("Invalid SQWIDIX_LIVE_CONFIG or key_file", pytrace=False)
 
@@ -142,9 +142,9 @@ def test_live_reviewer_distinguishes_known_bug_and_clean_repo(tmp_path: Path) ->
     )
 
     for fixture, verdict in (("known_bug", "fail"), ("clean_repo", "pass")):
-        # Reasoning models emit hidden reasoning tokens, so the live contour grants a larger
-        # budget than the deterministic offline fake; the assertions below are unchanged.
-        cfg = make_config(tmp_path / fixture, limits={"steps": 6, "seconds": 120, "tokens": 120_000})
+        # Reasoning models emit hidden reasoning tokens and need wall time > 120s;
+        # per A20 no token limit is imposed.
+        cfg = make_config(tmp_path / fixture, limits={"steps": 6, "seconds": 600})
         cfg = replace(cfg, model=model_cfg)
         ws = Path(cfg.workspace.root)
         ws.mkdir(parents=True)

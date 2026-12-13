@@ -10,8 +10,8 @@ its own ``key_file``, so the default install still needs exactly one key.
 
 from __future__ import annotations
 
-LIVE_BASE_URL = "https://api.zakapi.tech/v1"
-LIVE_MODEL = "opencode/deepseek-v4.1-flash-1017"
+LIVE_BASE_URL = "https://api.subq.ai/v1"
+LIVE_MODEL = "subq-savant-latest"
 
 # Second approved route (DotAi). Its ``-fast`` alias is a reasoning-only model
 # that returns no content, so the plain ``-1017`` alias is the one to use.
