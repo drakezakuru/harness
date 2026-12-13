@@ -176,3 +176,84 @@
   outline: 2px solid currentColor;
   outline-offset: 3px;
 }
+
+.studio-settings[open]:has(.ss-backend-bar) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.ss-backend-bar {
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ss-backend-bar-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.ss-backend-select-group,
+.ss-backend-key-group,
+.ss-backend-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ss-backend-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-sidebar);
+  color: var(--fg-caption);
+  font-weight: 600;
+}
+
+.ss-backend-key-input {
+  inline-size: min(170px, 100%);
+}
+
+.ss-backend-form,
+.ss-automation-form {
+  padding: 12px 15px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ss-backend-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.ss-backend-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-sidebar);
+}
+
+.ss-backend-field > span {
+  color: var(--fg-caption);
+  font-weight: 550;
+}
+
+.ss-backend-error {
+  color: var(--destructive);
+}
+
+.ss-row-pad {
+  padding: 0 15px 12px;
+}
+
+.ss-inline-form {
+  flex-wrap: wrap;
+}

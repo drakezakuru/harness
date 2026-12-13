@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ClipboardCheck, FilePenLine, ListTree, ShieldCheck } from "lucide-react";
 import { localModelLabel, useI18n } from "../i18n";
 import { permissionLabel, PERMISSION_MODES, type PermissionMode } from "../../shared/permissions";
 import { useStudio } from "../studio";
+import { validateBackendUrl, type BackendsRegistry } from "../studio/backends";
 import { useOptionalCycle } from "../cycle/store";
 import ModelConnectionForm from "./ModelConnectionForm";
 
@@ -75,8 +76,114 @@ export function ResourcesSection() {
   </>;
 }
 
+function BackendLlmScopeCard({ backends }: { backends: BackendsRegistry }) {
+  const { t } = useI18n();
+  const uid = useId();
+  const { activeBackend, activeScope } = backends;
+  const [modelInput, setModelInput] = useState(activeScope.llm.model);
+  const [baseUrlInput, setBaseUrlInput] = useState(activeScope.llm.baseUrl);
+  const [urlError, setUrlError] = useState<string | null>(null);
+
+  function saveLlmScope(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setUrlError(null);
+    const trimmedUrl = baseUrlInput.trim();
+    if (trimmedUrl) {
+      const check = validateBackendUrl(trimmedUrl);
+      if (!check.ok) {
+        setUrlError(
+          check.errorCode === "embedded_credentials"
+            ? t("Do not include credentials in the LLM Base URL.", "Не включайте учётные данные в Base URL LLM.")
+            : t("Enter a valid http:// or https:// LLM Base URL.", "Укажите корректный Base URL LLM (http:// или https://)."),
+        );
+        return;
+      }
+      backends.updateScopedLlm({
+        model: modelInput.trim() || activeScope.llm.model,
+        baseUrl: check.url,
+      });
+      setBaseUrlInput(check.url);
+    } else {
+      backends.updateScopedLlm({
+        model: modelInput.trim() || activeScope.llm.model,
+        baseUrl: "",
+      });
+    }
+  }
+
+  return (
+    <section aria-label={t("Backend LLM scope", "Настройки LLM бэкенда")}>
+      <h4 className="ss-subtitle">
+        {t("Backend LLM scope", "Настройки LLM бэкенда")} · {activeBackend.id}
+      </h4>
+      <form className="ss-card ss-stack ss-backend-llm-form" autoComplete="off" onSubmit={saveLlmScope}>
+        <div className="ss-row">
+          <label className="ss-field-name" htmlFor={`${uid}-scoped-model`}>
+            {t("Scoped model ID", "ID модели бэкенда")}
+          </label>
+          <input
+            id={`${uid}-scoped-model`}
+            type="text"
+            aria-label={t("Scoped model ID", "ID модели бэкенда")}
+            className="ss-input"
+            value={modelInput}
+            onChange={(event) => setModelInput(event.currentTarget.value)}
+          />
+        </div>
+        <div className="ss-row">
+          <label className="ss-field-name" htmlFor={`${uid}-scoped-baseurl`}>
+            {t("LLM Base URL override", "Переопределение Base URL LLM")}
+          </label>
+          <input
+            id={`${uid}-scoped-baseurl`}
+            type="text"
+            aria-label={t("LLM Base URL override", "Переопределение Base URL LLM")}
+            className="ss-input"
+            placeholder={activeBackend.url}
+            value={baseUrlInput}
+            onChange={(event) => {
+              setBaseUrlInput(event.currentTarget.value);
+              setUrlError(null);
+            }}
+          />
+        </div>
+        {urlError && (
+          <p role="alert" className="ss-detail ss-backend-error ss-row-pad">
+            {urlError}
+          </p>
+        )}
+        <div className="ss-row">
+          <div>
+            <span className="ss-field-name">{t("LLM probe state", "Статус проверки LLM")}</span>
+            <p className="ss-detail">{activeScope.llm.probeMessage ?? activeScope.llm.probeState}</p>
+          </div>
+          <div className="ss-row">
+            <select
+              aria-label={t("LLM probe state", "Статус проверки LLM")}
+              className="ss-input"
+              value={activeScope.llm.probeState}
+              onChange={(event) =>
+                backends.updateScopedLlm({
+                  probeState: event.currentTarget.value as "idle" | "reachable" | "unreachable",
+                })
+              }
+            >
+              <option value="idle">{t("idle", "не проверялось")}</option>
+              <option value="reachable">{t("reachable", "доступен")}</option>
+              <option value="unreachable">{t("unreachable", "недоступен")}</option>
+            </select>
+            <button type="submit" className="ss-button">
+              {t("Save LLM scope", "Сохранить настройки LLM")}
+            </button>
+          </div>
+        </div>
+      </form>
+    </section>
+  );
+}
+
 export default function ModelsPolicySection({ section }: { section: "models" | "plan" | "approvals" }) {
-  const { client, info, models, model, setModel, permissionMode, setPermissionMode } = useStudio();
+  const { client, info, models, model, setModel, permissionMode, setPermissionMode, backends } = useStudio();
   const cycle = useOptionalCycle();
   const { language, t } = useI18n();
   const id = useId();
@@ -111,5 +218,6 @@ export default function ModelsPolicySection({ section }: { section: "models" | "
         {PERMISSION_MODES.map(m => <option key={m} value={m}>{permissionLabel(m, language)}</option>)}
       </select>
     </div>
+    {backends && <BackendLlmScopeCard key={backends.activeBackendId} backends={backends} />}
   </>;
 }

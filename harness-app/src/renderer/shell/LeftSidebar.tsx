@@ -97,7 +97,19 @@ export default function LeftSidebar({ onToggle, onNavigate }: { onToggle: () => 
     </div>
     <footer className="st-sidebar-footer">
       <span className="st-device-icon" aria-hidden="true"><Monitor /></span>
-      <div className="st-device"><strong>{s.native ? t("Desktop app", "Приложение для ПК") : t("Local mode", "Локальный режим")}</strong><span><i data-status="local" />{s.native ? t("Local workspace", "Локальная рабочая среда") : t("Demo workspace", "Демонстрационная среда")}</span></div>
+      <div className="st-device">
+        {s.backends && s.backends.activeBackendId !== "local" ? (
+          <>
+            <strong>{s.backends.activeBackend.label}</strong>
+            <span><i data-status="remote" />{s.backends.activeBackend.url}</span>
+          </>
+        ) : (
+          <>
+            <strong>{s.native ? t("Desktop app", "Приложение для ПК") : t("Local mode", "Локальный режим")}</strong>
+            <span><i data-status="local" />{s.native ? t("Local workspace", "Локальная рабочая среда") : t("Demo workspace", "Демонстрационная среда")}</span>
+          </>
+        )}
+      </div>
       <button className="st-icon" aria-label={settings} title={settings} onClick={() => s.openSettings()}><Settings /></button>
     </footer>
   </aside>;

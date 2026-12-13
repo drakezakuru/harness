@@ -5,6 +5,7 @@ import {
 import { useI18n } from "../i18n";
 import { useStudio } from "../studio";
 import AppearanceSection from "./AppearanceSection";
+import BackendSwitcher from "./BackendSwitcher";
 import CommandsSection from "./CommandsSection";
 import DataMemorySection from "./DataMemorySection";
 import GeneralSection from "./GeneralSection";
@@ -312,6 +313,7 @@ function SettingsDialog({ page }: { page: Page }) {
           <X size={17} aria-hidden="true" />
         </button>
       </header>
+      <BackendSwitcher />
       <div className="ss-columns" data-horizontal={horizontal || undefined}>
         <div
           className="ss-rail"
