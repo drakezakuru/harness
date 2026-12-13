@@ -138,6 +138,7 @@ from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, sys.argv[2])
+sys.path.insert(0, os.path.join(sys.argv[2], "harness-remote", "src"))
 from harness.config import parse
 from harness.loop import Deps
 from harness.model import ModelReply

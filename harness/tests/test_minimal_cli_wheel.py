@@ -85,14 +85,14 @@ def test_core_cli_without_remote_reports_actionable_unavailable(tmp_path: Path) 
     env["HOME"] = str(tmp_path)
 
     surfaces = subprocess.run(
-        [sys.executable, "-I", "-B", "-c",
+        [sys.executable, "-I", "-B", "-S", "-c",
          f"import sys; sys.path.insert(0, {str(SRC_DIR)!r}); from sqwidix.cli import main; raise SystemExit(main(['surfaces', '--json']))"],
         cwd=tmp_path, env=env, text=True, capture_output=True, timeout=15,
     )
     assert surfaces.returncode == 0, surfaces.stderr
 
     remote = subprocess.run(
-        [sys.executable, "-I", "-B", "-c",
+        [sys.executable, "-I", "-B", "-S", "-c",
          f"import sys; sys.path.insert(0, {str(SRC_DIR)!r}); from sqwidix.cli import main; raise SystemExit(main(['sync', 'preview', '--json']))"],
         cwd=tmp_path, env=env, text=True, capture_output=True, timeout=15,
     )

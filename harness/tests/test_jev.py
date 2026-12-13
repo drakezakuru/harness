@@ -161,13 +161,23 @@ def test_jev_ask_is_logged_and_counted_but_not_a_decision(cfg):
 
 
 def test_no_metrics_endpoint_exists():
+    import importlib
     import pkgutil
     import sqwidix.jev
     pkg_dir = Path(sqwidix.jev.__file__).resolve().parent
     names = {m.name for m in pkgutil.walk_packages([str(pkg_dir)], "sqwidix.")}
+    try:
+        remote_pkg = importlib.import_module("harness_remote")
+    except ModuleNotFoundError:
+        remote_names: set[str] = set()
+    else:
+        remote_dir = Path(remote_pkg.__file__).resolve().parent
+        remote_names = {m.name.replace("harness_remote.", "sqwidix.", 1) for m in pkgutil.walk_packages([str(remote_dir)], "harness_remote.")}
+    all_names = names | remote_names
     # Намерение проверки: в пакете нет HTTP-сервера и эндпоинта метрик. Серверный рантайм B1 — клиентская
     # библиотека (запуск задачи в рабочем каталоге), не сервер; допущены ровно эти модули
     # (server_children — стратегия порождения детей через серверный транспорт, тоже без сетевого сервера).
     allowed = {"sqwidix.server_runtime", "sqwidix.server_model", "sqwidix.server_children", "sqwidix.server_tools"}
-    assert not any("metrics" in n or "http_server" in n or ("server" in n and n not in allowed) for n in names)
-    assert allowed <= names
+    assert not any("metrics" in n or "http_server" in n or ("server" in n and n not in allowed) for n in all_names)
+    if remote_names:
+        assert allowed <= all_names

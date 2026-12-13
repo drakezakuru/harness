@@ -35,7 +35,7 @@ def test_parser_exposes_both_merged_commands() -> None:
 def test_both_dispatch_handlers_are_registered() -> None:
     source = Path(cli.__file__).read_text(encoding="utf-8")
     assert '"plan": _cmd_plan' in source
-    assert '"surfaces": _cmd_surfaces' in source
+    assert 'args.cmd == "surfaces"' in source and "return _cmd_surfaces(args, stdout)" in source
 
 
 def test_surfaces_json_still_works_after_merge() -> None:

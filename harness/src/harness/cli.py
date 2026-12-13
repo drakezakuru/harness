@@ -1911,7 +1911,7 @@ def _rewrite_chat_phase(argv: list[str]) -> list[str]:
     return out
 
 
-_PROJECT_COMMANDS: frozenset[str] = frozenset({"init", "status", "cancel"})
+_PROJECT_COMMANDS: frozenset[str] = frozenset({"init", "status", "review", "cancel"})
 _CORE_HANDLERS: dict[str, Callable[[_Env], int]] = {
     "run": _cmd_run,
     "chat": _cmd_chat,
@@ -2033,6 +2033,10 @@ def main(
             return EXIT_INTERRUPTED
         except BrokenPipeError:
             return EXIT_OK
+        except (OSError, SessionError, ValueError) as exc:
+            if args.cmd in _PROJECT_COMMANDS:
+                return _project_error(make_env(cfg if cfg is not None else Config()), str(exc), f"ошибка: {exc}", classify(exc)[0])
+            raise
 
     try:
         cfg = _resolve_cli_config(args)
@@ -2057,6 +2061,7 @@ def main(
     handler = _CORE_HANDLERS.get(args.cmd)
     if handler is None:
         return EXIT_USAGE
+    handler = globals().get(handler.__name__, handler)
     try:
         return handler(env)
     except KeyboardInterrupt:
