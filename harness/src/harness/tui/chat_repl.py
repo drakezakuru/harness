@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import sys
 import threading
 import time
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from ..btw import DEFAULT_BTW_MAX_STEPS, load_session_btw_context, run_btw
 from ..client_session import (
     QUIET, TERMINAL, FollowResult, StateStore, describe, fetch_run_outputs, follow, human_line,
 )
@@ -22,6 +24,13 @@ from ..simple_cycle import (
 from ..goal import GoalError, GoalSpec, parse_checks
 from ..ideas import GoalDraft, IdeaSelectionRequiredError
 from ..intake import INTAKE_MODES, IntakeError, IntakeSkill, conduct, is_approve
+from ..keymap_conflicts import (
+    KeymapConflictCache,
+    diagnose_keymap_conflicts as diagnose_keymap_conflicts,
+    format_keymap_report,
+    get_cached_keymap_conflicts,
+    maybe_notify_keymap_conflicts,
+)
 from ..modes import MODE_PHASE_ALIASES, PHASE_BUILD, PHASE_PLAN
 from ..loop import Deps, Report, resume_task, run_task
 
@@ -29,13 +38,25 @@ from ..observability import ProgressPhase, render_progress_line
 from ..project_intake import ProjectIntake
 from ..safety import redact
 from ..saved_approvals import CONFIRM_PROMPT, owner_answer
-from ..session import SESSION_ID, SessionError, new_session_id
+from ..session import (
+    SESSION_ID,
+    SessionError,
+    filter_non_empty_sessions,
+    is_empty_session,
+    new_session_id,
+)
 from . import (
     ALLOWED_PRESETS,
     SELECTABLE_CHAT_MODES,
     LocalOfflineSwarmdeckClient,
     SwarmdeckClient,
     format_agent_tree,
+)
+from .ansi_sanitize import (
+    sanitize_command_output,
+    sanitize_model_reply,
+    sanitize_reasoning,
+    sanitize_terminal_output,
 )
 
 
@@ -53,6 +74,141 @@ from .worker import (
     validate_queue_limit,
     validate_task_text,
 )
+
+# ---- H08-S04-17: paste chip collapse & Ctrl-S vs Enter dispatch ----
+
+PASTE_COLLAPSE_CHAR_THRESHOLD = 1000
+PASTE_COLLAPSE_LINE_THRESHOLD = 15
+_PASTE_CHIP_RE = re.compile(r"\[Pasted text #(\d+)\]")
+
+CTRL_S_KEY = "\x13"
+SUBMIT_ACTION_STEER = "steer"
+SUBMIT_ACTION_QUEUE = "queue"
+SUBMIT_ACTION_SUBMIT = "submit"
+
+
+class PasteBuffer:
+    """Stores large pasted texts behind compact ``[Pasted text #n]`` chips (`H08-S04-17`)."""
+
+    def __init__(
+        self,
+        *,
+        char_threshold: int = PASTE_COLLAPSE_CHAR_THRESHOLD,
+        line_threshold: int = PASTE_COLLAPSE_LINE_THRESHOLD,
+    ) -> None:
+        self.char_threshold = int(char_threshold)
+        self.line_threshold = int(line_threshold)
+        self._next_id = 1
+        self._items: dict[int, str] = {}
+
+    def should_collapse(self, text: str) -> bool:
+        """Return ``True`` when ``text`` exceeds char (>1000) or line (>15) thresholds."""
+        if not text:
+            return False
+        if len(text) > self.char_threshold:
+            return True
+        return len(text.splitlines()) > self.line_threshold
+
+    def ingest(self, text: str) -> str:
+        """Collapse a large paste into ``[Pasted text #n]``; return short text unchanged."""
+        if not self.should_collapse(text):
+            return text
+        chip_id = self._next_id
+        self._next_id += 1
+        self._items[chip_id] = text
+        return f"[Pasted text #{chip_id}]"
+
+    def expand(self, text: str) -> str:
+        """Transparently expand all known ``[Pasted text #n]`` chips in ``text``."""
+        if not text or not self._items or "[Pasted text #" not in text:
+            return text
+
+        def _replace(match: re.Match[str]) -> str:
+            chip_id = int(match.group(1))
+            return self._items.get(chip_id, match.group(0))
+
+        return _PASTE_CHIP_RE.sub(_replace, text)
+
+    def expand_for_editor(self, text: str) -> str:
+        """Expand all paste chips before opening the buffer in ``$EDITOR``."""
+        return self.expand(text)
+
+    def get(self, chip_id: int) -> str | None:
+        return self._items.get(int(chip_id))
+
+    def clear(self) -> None:
+        self._items.clear()
+        self._next_id = 1
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+def collapse_large_paste(text: str, buffer: PasteBuffer) -> str:
+    """Collapse ``text`` into a ``[Pasted text #n]`` chip if it exceeds paste thresholds."""
+    return buffer.ingest(text)
+
+
+def expand_paste_chips(text: str, buffer: PasteBuffer) -> str:
+    """Expand ``[Pasted text #n]`` chips from ``buffer`` transparently."""
+    return buffer.expand(text)
+
+
+def prepare_editor_text(text: str, buffer: PasteBuffer) -> str:
+    """Expand ``[Pasted text #n]`` chips before opening text in ``$EDITOR``."""
+    return buffer.expand_for_editor(text)
+
+
+def classify_submit_action(key: str, *, worker_busy: bool) -> str:
+    """Separate ``Ctrl-S`` immediate steer dispatch from ``Enter`` queue/submit (`H08-S04-17`)."""
+    norm = key if key in (CTRL_S_KEY, "\r", "\n") else str(key or "").strip().lower()
+    if norm in (CTRL_S_KEY, "ctrl-s", "ctrl+s", "c-s"):
+        return SUBMIT_ACTION_STEER
+    if norm in ("\r", "\n", "enter", "return"):
+        return SUBMIT_ACTION_QUEUE if worker_busy else SUBMIT_ACTION_SUBMIT
+    raise ValueError(f"unsupported submit key: {key!r}")
+
+
+def format_interrupt_hint(
+    *,
+    session_id: str | None = None,
+    background_tasks: int = 0,
+    worker_state: str = "idle",
+    queue_len: int = 0,
+    server_mode: bool = False,
+) -> str:
+    """Render a clear interrupt hint when waiting on background tasks (`H08-S05-09`)."""
+    sid = session_id or "active"
+    active_bg = max(int(background_tasks), 1 if worker_state in ("running", "stopping") else 0)
+    if server_mode:
+        if active_bg > 0:
+            return (
+                f"\nход прерван в клиенте (фоновые задачи на сервере выполняются: {active_bg}); "
+                "Ctrl-C ещё раз — выход. Отмена — только /cancel."
+            )
+        return "\nход прерван в клиенте (серверная задача продолжается); Ctrl-C ещё раз — выход. Отмена — только /cancel."
+    if active_bg > 0 or worker_state in ("running", "stopping"):
+        queue_note = f", в очереди: {queue_len}" if queue_len > 0 else ""
+        return (
+            f"\nостановка воркера; сессия {sid} сохранена (/resume {sid}). "
+            f"Фоновые задачи выполняются ({active_bg}{queue_note}): "
+            "Ctrl-C ещё раз — прервать и выйти; /stop-worker --clear — отменить фоновую задачу и очередь."
+        )
+    return f"\nход прерван; сессия {sid} сохранена (/resume {sid}). Ctrl-C ещё раз — выход."
+
+
+def render_chat_output(text: str, *, kind: str = "reply", allow_sgr: bool = False) -> str:
+    """Sanitize terminal output for command outputs, model replies, and reasoning (`H08-S07-02`)."""
+    if kind == "reasoning":
+        return sanitize_reasoning(text)
+    if kind == "command":
+        return sanitize_command_output(text, allow_sgr=allow_sgr)
+    return sanitize_model_reply(text, allow_sgr=allow_sgr)
+
+
+def list_non_empty_sessions(base_dir: Path) -> list[dict[str, Any]]:
+    """List local sessions while filtering out empty zero-user-message sessions (`H08-S05-09`)."""
+    return filter_non_empty_sessions(list_sessions(base_dir), base_dir=base_dir)
 
 
 @dataclass
@@ -93,6 +249,13 @@ class ChatReplState:
     cycle_history: SimpleCycleHistory | None = None
     cycle_snapshot_failed: Callable[[str], None] | None = None
     worker: WorkerController | None = None
+    # H08-S04-17: paste buffer for collapsing large pastes into [Pasted text #n] chips.
+    paste_buffer: PasteBuffer = field(default_factory=PasteBuffer)
+    # H08-S06-02: cached keymap conflict snapshot & one-time notification debounce.
+    keymap_cache: KeymapConflictCache = field(default_factory=KeymapConflictCache)
+    # H08-S01-11 / H08-S04-16: optional cached system prompt & tool schemas for /btw.
+    btw_system_prompt: str = ""
+    btw_tool_schemas: list[dict[str, Any]] = field(default_factory=list)
 
     def account_report(self, report: Report) -> None:
         """Replace a session's cumulative contribution, including partial reports."""
@@ -183,6 +346,58 @@ def _apply_pending_plan(state: ChatReplState, line: str) -> str:
     return task
 
 
+def dispatch_composer_input(
+    state: ChatReplState,
+    text: str,
+    *,
+    key: str = "enter",
+    out_fn: Callable[[str], None] = print,
+) -> tuple[str, bool, str]:
+    """Dispatch composer input separating ``Ctrl-S`` steer from ``Enter`` queue/submit (`H08-S04-17`).
+
+    Transparently expands any ``[Pasted text #n]`` chips from ``state.paste_buffer``
+    before dispatching. Returns ``(action, ok, message)``.
+    """
+    display_text = state.paste_buffer.ingest(text) if state.paste_buffer.should_collapse(text) else text
+    expanded = state.paste_buffer.expand(display_text).strip()
+    worker_busy = state.worker is not None and state.worker.state != "idle"
+    action = classify_submit_action(key, worker_busy=worker_busy)
+
+    if action == SUBMIT_ACTION_STEER:
+        if state.worker is None:
+            msg = "steer_unavailable: воркер не запущен"
+            out_fn(msg)
+            return action, False, msg
+        ok, msg = state.worker.steer(expanded)
+        out_fn(sanitize_terminal_output(msg))
+        return action, ok, msg
+
+    err = validate_task_text(expanded)
+    if err is not None:
+        out_fn(err)
+        return action, False, err
+
+    if state.worker is None:
+        return action, True, expanded
+
+    sid = new_session_id()
+    task = _apply_pending_plan(state, expanded)
+    wtask = WorkerTask(
+        session_id=sid,
+        task_text=task,
+        display_text=display_text.strip() or expanded,
+        effective_cfg=state.effective_cfg(),
+        turn_deps=state.turn_deps(),
+    )
+    if action == SUBMIT_ACTION_QUEUE:
+        ok, msg = state.worker.enqueue(wtask)
+    else:
+        ok, msg = state.worker.submit(wtask)
+    if not ok or action == SUBMIT_ACTION_QUEUE:
+        out_fn(sanitize_terminal_output(msg))
+    return action, ok, msg
+
+
 def run_chat_repl(
     cfg: Config,
     deps: Deps,
@@ -244,6 +459,10 @@ def run_chat_repl(
         while True:
             try:
                 raw = input_fn("sqwidix> ")
+                if raw.startswith(CTRL_S_KEY):
+                    state.interrupts = 0
+                    dispatch_composer_input(state, raw[1:], key=CTRL_S_KEY, out_fn=say)
+                    continue
                 line = raw.strip()
                 if not line:
                     continue
@@ -267,16 +486,26 @@ def run_chat_repl(
                         say(f"\nпрервано; сессия {sid} сохранена (/resume {sid}).")
                         return 0
                     worker.request_stop(clear_queue=False, mode="interrupt", reason="user")
-                    say(f"\nостановка воркера; сессия {sid} сохранена (/resume {sid}). Ctrl-C ещё раз — выход.")
+                    say(
+                        format_interrupt_hint(
+                            session_id=sid,
+                            background_tasks=1,
+                            worker_state=st.state,
+                            queue_len=st.queue_len,
+                        )
+                    )
                     continue
                 say("\nпрервано.")
                 return 0
+
+            display_line = state.paste_buffer.ingest(line) if state.paste_buffer.should_collapse(line) else line
+            expanded_line = state.paste_buffer.expand(display_line).strip()
 
             if worker is not None:
                 if worker.state != "idle":
                     say("worker_busy: используйте /queue <текст> или /stop-worker")
                     continue
-                err = validate_task_text(line)
+                err = validate_task_text(expanded_line)
                 if err is not None:
                     say(err)
                     continue
@@ -287,12 +516,12 @@ def run_chat_repl(
                 with state_lock:
                     state.active_session_id = sid
                     _begin_cycle_turn(state, sid, say)
-                    state.history.append(line)
-                    task = _apply_pending_plan(state, line)
+                    state.history.append(expanded_line)
+                    task = _apply_pending_plan(state, expanded_line)
                     effective = state.effective_cfg()
                 if state.approval_mode in INTAKE_MODES:
                     try:
-                        task = intake_turn(effective, state, line, sid, input_fn, say)
+                        task = intake_turn(effective, state, expanded_line, sid, input_fn, say)
                     except (IntakeError, EOFError) as exc:
                         say(f"intake прерван: {exc}")
                         continue
@@ -300,7 +529,7 @@ def run_chat_repl(
                     WorkerTask(
                         session_id=sid,
                         task_text=task,
-                        display_text=line,
+                        display_text=display_line,
                         effective_cfg=effective,
                         turn_deps=state.turn_deps(),
                     )
@@ -317,12 +546,12 @@ def run_chat_repl(
             sid = new_session_id()
             state.active_session_id = sid
             _begin_cycle_turn(state, sid, say)
-            state.history.append(line)
-            task = _apply_pending_plan(state, line)
+            state.history.append(expanded_line)
+            task = _apply_pending_plan(state, expanded_line)
             effective = state.effective_cfg()
             if state.approval_mode in INTAKE_MODES:
                 try:
-                    task = intake_turn(effective, state, line, sid, input_fn, say)
+                    task = intake_turn(effective, state, expanded_line, sid, input_fn, say)
                 except (IntakeError, EOFError) as exc:
                     say(f"intake прерван: {exc}")
                     continue
@@ -334,16 +563,18 @@ def run_chat_repl(
                 if state.interrupts >= 2:
                     say(f"\nпрервано; сессия {sid} сохранена (/resume {sid}).")
                     return 0
-                say(f"\nход прерван; сессия {sid} сохранена (/resume {sid}). Ctrl-C ещё раз — выход.")
+                say(format_interrupt_hint(session_id=sid))
                 continue
             state.interrupts = 0
             state.account_report(report)
             state.last_report = report
             _absorb_plan_report(state, report, say)
-            diff_line = f"\n{report.diff['note']}" if report.diff and report.diff.get("note") else ""
+            diff_note = render_chat_output(str(report.diff["note"]), kind="command") if report.diff and report.diff.get("note") else ""
+            diff_line = f"\n{diff_note}" if diff_note else ""
             pause = f"  пауза: {report.pause_reason}" if report.pause_reason else ""
+            safe_summary = render_chat_output(str(report.summary), kind="reply")
             say(
-                f"итог: {report.summary}\nсессия: {report.session}  шагов: {report.steps}  "
+                f"итог: {safe_summary}\nсессия: {report.session}  шагов: {report.steps}  "
                 f"фаза: {report.phase}{pause}  потрачено: {report.usd:.4f} USD  "
                 f"токены: in={report.tokens_in} out={report.tokens_out}"
                 f"{'  [partial]' if report.partial else ''}{diff_line}"
@@ -498,8 +729,48 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /rewind [list|<seq> [both|conversation|files]] — точки write-journal: разговор и/или файлы\n"
             "  /dict [термин=описание]    — словарь терминов проекта\n"
             "  /diff [staging_id]         — сводка локального diff скачанного staging\n"
+            "  /btw <вопрос>              — разовый побочный вопрос без изменения истории и без инструментов\n"
+            "  /keys [refresh]            — диагностика конфликтов горячих клавиш ОС и терминала\n"
             "  /quit, /exit               — выход из чата"
         )
+        return False, 0
+
+    if cmd == "/btw":
+        question = line.split(maxsplit=1)[1].strip() if len(line.split(maxsplit=1)) > 1 else ""
+        question = state.paste_buffer.expand(question).strip()
+        if not question:
+            out_fn("использование: /btw <вопрос> — разовый вопрос без изменения истории сессии")
+            return False, 0
+        if state.deps.model is None:
+            out_fn("модель не настроена для /btw.")
+            return False, 0
+        ctx = load_session_btw_context(
+            state.cfg.session.dir,
+            state.active_session_id,
+            fallback_history=state.history,
+            system_prompt=state.btw_system_prompt,
+            tool_schemas=state.btw_tool_schemas,
+        )
+        try:
+            res = run_btw(
+                question,
+                model=state.deps.model,
+                system_prompt=ctx.system_prompt,
+                history=ctx.history,
+                tool_schemas=ctx.tool_schemas,
+                max_steps=DEFAULT_BTW_MAX_STEPS,
+            )
+        except Exception as exc:  # noqa: BLE001 — ephemeral /btw must never crash the REPL
+            out_fn(f"ошибка /btw: {sanitize_terminal_output(redact(str(exc)))}")
+            return False, 0
+        safe_answer = render_chat_output(res.answer, kind="reply")
+        out_fn(f"[btw] {safe_answer}")
+        return False, 0
+
+    if cmd == "/keys":
+        refresh = bool(args and args[0].lower() in ("refresh", "--refresh", "reload"))
+        snapshot = get_cached_keymap_conflicts(refresh=refresh, cache=state.keymap_cache)
+        out_fn(sanitize_command_output(format_keymap_report(snapshot)))
         return False, 0
 
     if cmd == "/new":
@@ -669,7 +940,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         base = Path(state.cfg.session.dir)
         sid = state.active_session_id
         if not sid:
-            items = list_sessions(base)
+            items = list_non_empty_sessions(base)
             sid = items[-1]["session_id"] if items else None
         if not sid:
             out_fn("нет сессий: сначала выполните задачу.")
@@ -847,21 +1118,22 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         if state.worker is None:
             out_fn("очередь недоступна в режиме --blocking-turn.")
             return False, 0
-        rest = line.split(maxsplit=1)[1].strip() if len(line.split(maxsplit=1)) > 1 else ""
-        if not rest:
+        rest_raw = line.split(maxsplit=1)[1].strip() if len(line.split(maxsplit=1)) > 1 else ""
+        if not rest_raw:
             items = state.worker.list_queue()
             if not items:
                 out_fn(f"очередь пуста (0/{state.worker.queue_limit}).")
             else:
                 rows = [f"очередь ({len(items)}/{state.worker.queue_limit}):"]
                 for pos, sid, preview in items:
-                    rows.append(f"  {pos}. [{sid}] {preview}")
+                    rows.append(f"  {pos}. [{sid}] {sanitize_terminal_output(preview)}")
                 out_fn("\n".join(rows))
             return False, 0
-        if rest.lower() == "clear":
+        if rest_raw.lower() == "clear":
             cleared = state.worker.clear_queue()
             out_fn(f"очередь очищена (удалено: {cleared}).")
             return False, 0
+        rest = state.paste_buffer.expand(rest_raw).strip()
         err = validate_task_text(rest)
         if err is not None:
             out_fn(err)
@@ -872,7 +1144,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             WorkerTask(
                 session_id=sid,
                 task_text=task,
-                display_text=rest,
+                display_text=rest_raw,
                 effective_cfg=state.effective_cfg(),
                 turn_deps=state.turn_deps(),
             )
@@ -998,8 +1270,9 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
     if cmd == "/steer":
         if state.worker is not None:
             rest = line.split(maxsplit=1)[1].strip() if len(line.split(maxsplit=1)) > 1 else ""
+            rest = state.paste_buffer.expand(rest).strip()
             _, msg = state.worker.steer(rest)
-            out_fn(msg)
+            out_fn(sanitize_terminal_output(msg))
             return False, 0
         if len(args) < 2:
             out_fn("использование: /steer <agent_id> <текст директивы>")
@@ -1077,8 +1350,9 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             state.active_session_id, state.cycle_history = sid, history
             state.account_report(report)
             state.last_report = report
+            safe_summary = render_chat_output(str(report.summary), kind="reply")
             out_fn(
-                f"возобновлено ({sid}): {report.summary} [шагов={report.steps}, usd={report.usd:.4f}, "
+                f"возобновлено ({sid}): {safe_summary} [шагов={report.steps}, usd={report.usd:.4f}, "
                 f"токены in={report.tokens_in} out={report.tokens_out}]"
                 f"{'  [partial]' if report.partial else ''}"
             )
@@ -1173,7 +1447,7 @@ class ServerChat:
     def _emit(self, obj: Mapping[str, Any]) -> None:
         if obj.get("type") in ("item.started",) and (obj.get("item") or {}).get("type") == "command_execution":
             return
-        self.say(human_line(obj))
+        self.say(sanitize_terminal_output(human_line(obj)))
 
     def _watch(self, task_id: str, stop: threading.Event) -> None:
         retired = False

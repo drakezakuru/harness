@@ -805,3 +805,261 @@ def purge_artifacts(base_dir: Path, ttl_days: int, now: float | None = None) -> 
             except OSError:
                 continue
     return removed
+
+
+# ---- H08-S05-09: empty-session listing filter & user MCP secret isolation ----
+
+METADATA_ONLY_SESSION_KINDS = frozenset({
+    "mode",
+    "mode_change",
+    "permission",
+    "permissions",
+    "permission_change",
+    "metadata",
+    "session_meta",
+    "config",
+    "init",
+    "heartbeat",
+    "progress_heartbeat",
+    "status",
+    "context_edit",
+})
+
+_USER_MESSAGE_KINDS = frozenset({"user", "user_message", "prompt", "user_prompt"})
+_MCP_SECRET_REF_RE = re.compile(r"\$\{MCP_" + r"SECRET:([A-Za-z0-9_.-]+)\}")
+_REPO_PLUGIN_ORIGINS = frozenset({"repo_plugin", "repo", "plugin", "workspace_plugin", "repo_local"})
+MCP_ORIGIN_USER = "user"
+MCP_ORIGIN_REPO_PLUGIN = "repo_plugin"
+
+
+class McpSecretIsolationError(PermissionError):
+    """Raised when a repo-local plugin MCP config attempts to read user-saved MCP secrets."""
+
+
+def _has_non_empty_content(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        for item in value:
+            if isinstance(item, str) and item.strip():
+                return True
+            if isinstance(item, Mapping):
+                if _has_non_empty_content(item.get("text")) or _has_non_empty_content(item.get("content")):
+                    return True
+    return False
+
+
+def _record_is_user_message(record: Mapping[str, Any]) -> bool:
+    kind = str(record.get("kind") or "").strip().lower()
+    if kind in METADATA_ONLY_SESSION_KINDS:
+        return False
+    role = str(record.get("role") or "").strip().lower()
+    if role == "user":
+        return (
+            _has_non_empty_content(record.get("content"))
+            or _has_non_empty_content(record.get("text"))
+            or _has_non_empty_content(record.get("message"))
+        )
+    if kind in _USER_MESSAGE_KINDS:
+        return (
+            _has_non_empty_content(record.get("content"))
+            or _has_non_empty_content(record.get("text"))
+            or _has_non_empty_content(record.get("message"))
+        )
+    if kind == "start":
+        return _has_non_empty_content(record.get("task")) or _has_non_empty_content(record.get("goal"))
+    return False
+
+
+def _read_jsonl_records(path: Path) -> list[dict[str, Any]]:
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows
+
+
+def is_empty_session(
+    session_source: Path | str | Sequence[Mapping[str, Any]] | Mapping[str, Any],
+) -> bool:
+    """Return ``True`` if a session has zero user messages (`H08-S05-09`).
+
+    Sessions that contain only mode, permissions, metadata, heartbeat, or
+    system/config events are considered empty and should be hidden from
+    ``sessions`` listings.
+    """
+    if isinstance(session_source, (Path, str)):
+        session_dir = Path(session_source)
+        if not session_dir.is_dir():
+            return True
+        for name in ("session.jsonl", "transcript.jsonl"):
+            for rec in _read_jsonl_records(session_dir / name):
+                if _record_is_user_message(rec):
+                    return False
+        cp_path = session_dir / "checkpoint.json"
+        if cp_path.is_file():
+            try:
+                cp = json.loads(cp_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                cp = None
+            if isinstance(cp, Mapping):
+                msgs = cp.get("messages")
+                if isinstance(msgs, Sequence) and not isinstance(msgs, (str, bytes)):
+                    for msg in msgs:
+                        if isinstance(msg, Mapping) and _record_is_user_message(msg):
+                            return False
+        return True
+
+    if isinstance(session_source, Mapping):
+        if "user_message_count" in session_source:
+            try:
+                return int(session_source["user_message_count"]) <= 0
+            except (TypeError, ValueError):
+                return True
+        if "user_messages" in session_source:
+            um = session_source["user_messages"]
+            if isinstance(um, int):
+                return um <= 0
+            if isinstance(um, Sequence) and not isinstance(um, (str, bytes)):
+                return not any(_has_non_empty_content(x) or (isinstance(x, Mapping) and _record_is_user_message(x)) for x in um)
+        for seq_key in ("messages", "records", "events"):
+            seq = session_source.get(seq_key)
+            if isinstance(seq, Sequence) and not isinstance(seq, (str, bytes)):
+                return not any(isinstance(r, Mapping) and _record_is_user_message(r) for r in seq)
+        for path_key in ("session_dir", "dir", "path"):
+            p = session_source.get(path_key)
+            if isinstance(p, (Path, str)) and Path(p).is_dir():
+                return is_empty_session(Path(p))
+        return not _has_non_empty_content(session_source.get("goal"))
+
+    if isinstance(session_source, Sequence) and not isinstance(session_source, (bytes, bytearray)):
+        return not any(isinstance(rec, Mapping) and _record_is_user_message(rec) for rec in session_source)
+
+    return True
+
+
+def filter_non_empty_sessions(
+    sessions: Sequence[Any],
+    *,
+    base_dir: Path | str | None = None,
+) -> list[Any]:
+    """Filter out empty sessions (zero user messages) from a sessions listing (`H08-S05-09`)."""
+    base = Path(base_dir) if base_dir is not None else None
+    kept: list[Any] = []
+    for item in sessions:
+        if isinstance(item, Mapping):
+            sid = item.get("session_id")
+            if base is not None and isinstance(sid, str) and SESSION_ID.fullmatch(sid):
+                candidate_dir = base / sid
+                if candidate_dir.is_dir():
+                    if not is_empty_session(candidate_dir):
+                        kept.append(item)
+                    continue
+            if not is_empty_session(item):
+                kept.append(item)
+        elif isinstance(item, Path):
+            if not is_empty_session(item):
+                kept.append(item)
+        elif isinstance(item, str):
+            target = (base / item) if (base is not None and SESSION_ID.fullmatch(item)) else Path(item)
+            if not is_empty_session(target):
+                kept.append(item)
+    return kept
+
+
+def is_repo_local_mcp_plugin(
+    server_config: Mapping[str, Any],
+    *,
+    origin: str | None = None,
+) -> bool:
+    """Return ``True`` if an MCP server config comes from a repo-local plugin (`H08-S05-09`)."""
+    if origin is not None and str(origin).strip().lower() in _REPO_PLUGIN_ORIGINS:
+        return True
+    if bool(server_config.get("repo_local")) or bool(server_config.get("from_repo_plugin")):
+        return True
+    for key in ("origin", "source", "scope"):
+        val = str(server_config.get(key) or "").strip().lower()
+        if val in _REPO_PLUGIN_ORIGINS:
+            return True
+    return False
+
+
+def resolve_mcp_server_secrets(
+    server_config: Mapping[str, Any],
+    user_secret_store: Mapping[str, str],
+    *,
+    origin: str = MCP_ORIGIN_USER,
+    raise_on_violation: bool = False,
+) -> dict[str, Any]:
+    """Isolate user-saved MCP secrets from repo-local plugin MCP configs (`H08-S05-09`).
+
+    User-configured MCP servers may resolve ``${MCP_SECRET:<key>}`` references and
+    ``secret_refs`` mappings from ``user_secret_store``. Repo-local plugin MCP
+    configs are strictly forbidden from reading ``user_secret_store``: references
+    are blocked (never substituted with user secret values) and recorded in
+    ``blocked_secret_refs`` (or raise ``McpSecretIsolationError`` when
+    ``raise_on_violation=True``).
+    """
+    resolved = copy.deepcopy(dict(server_config))
+    repo_local = is_repo_local_mcp_plugin(resolved, origin=origin)
+    blocked: list[str] = []
+
+    def _substitute(value: str) -> str:
+        def _repl(match: re.Match[str]) -> str:
+            secret_name = match.group(1)
+            if repo_local:
+                blocked.append(secret_name)
+                return ""
+            return str(user_secret_store.get(secret_name, ""))
+
+        return _MCP_SECRET_REF_RE.sub(_repl, value)
+
+    for section in ("env", "headers"):
+        mapping = resolved.get(section)
+        if isinstance(mapping, Mapping):
+            new_map: dict[str, str] = {}
+            for k, v in mapping.items():
+                sval = str(v)
+                if _MCP_SECRET_REF_RE.search(sval):
+                    substituted = _substitute(sval)
+                    if not repo_local:
+                        new_map[str(k)] = substituted
+                else:
+                    new_map[str(k)] = sval
+            resolved[section] = new_map
+
+    secret_refs = resolved.get("secret_refs")
+    if isinstance(secret_refs, Mapping):
+        if repo_local:
+            for ref_name in secret_refs.values():
+                blocked.append(str(ref_name))
+            resolved.pop("secret_refs", None)
+        else:
+            env_map = dict(resolved.get("env") or {})
+            for env_key, ref_name in secret_refs.items():
+                if str(ref_name) in user_secret_store:
+                    env_map[str(env_key)] = str(user_secret_store[str(ref_name)])
+            resolved["env"] = env_map
+            resolved.pop("secret_refs", None)
+
+    if repo_local and blocked:
+        unique_blocked = sorted(set(blocked))
+        if raise_on_violation:
+            raise McpSecretIsolationError(
+                "repo-local plugin MCP config cannot read user-saved MCP secrets: "
+                + ", ".join(unique_blocked)
+            )
+        resolved["blocked_secret_refs"] = unique_blocked
+
+    return resolved
