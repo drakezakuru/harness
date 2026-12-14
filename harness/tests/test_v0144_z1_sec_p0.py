@@ -5,14 +5,14 @@ from unittest import mock
 
 import pytest
 
-from harness.linux_sandbox import (
+from sqwidix.linux_sandbox import (
     ExecSandboxRunner,
     SandboxUnavailable,
     collect_credential_mask_args,
 )
-from harness.memory_mirror import MemoryMirror
-from harness.network_gate import NetworkDeniedError, fetch_pinned_public_bytes
-from harness.plugin_package import PluginPackageError, preflight_git_plugin_source
+from sqwidix.memory_mirror import MemoryMirror
+from sqwidix.network_gate import NetworkDeniedError, fetch_pinned_public_bytes
+from sqwidix.plugin_package import PluginPackageError, preflight_git_plugin_source
 
 
 def test_bwrap_launcher_passes_a_live_seccomp_fd(tmp_path):
