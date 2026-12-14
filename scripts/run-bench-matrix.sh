@@ -8,9 +8,7 @@
 #   SQWIDIX_MATRIX_PYTHON        python with harness deps for core/wheel/frontend (default python3)
 #   SQWIDIX_MATRIX_FULL_PYTHON   python with backend deps for server/backend/pg (default $SQWIDIX_MATRIX_PYTHON)
 #   SQWIDIX_MATRIX_PNPM          pnpm launcher (default: pnpm from PATH)
-#   SQWIDIX_RUST_BIN_DIR         directory with cargo/rustc (optional)
-#   SQWIDIX_TAURI_DRIVER_DIR     directory with tauri-driver (optional)
-#   SQWIDIX_MATRIX_JOBS          parallel suite jobs for cargo (default 3)
+#   SQWIDIX_RUST_BIN_DIR         directory with rustc for systemic rust_supervisor tests (optional)
 #   SQWIDIX_BENCH_PROFILE        key profile for the optional repo05/repo06/smoke suites
 #   SQWIDIX_PROMPTFOO            promptfoo executable for repo05
 #   SQWIDIX_MATRIX_NODE          node executable for repo05 (otherwise detected)
@@ -53,7 +51,7 @@ node_bin=${SQWIDIX_MATRIX_NODE:-}
 promptfoo=${SQWIDIX_PROMPTFOO:-}
 pg_dsn=${SQWIDIX_MATRIX_PG_DSN:-postgresql://ubuntu@/postgres?host=/var/run/postgresql}
 
-suite_names=(core wheel server backend pg_roundtrip frontend desktop_engine rust electron tauri)
+suite_names=(core wheel server backend pg_roundtrip frontend desktop_engine electron)
 optional_names=()
 [[ -n "$profile" ]] && optional_names+=(repo05 repo06 smoke)
 
@@ -110,9 +108,7 @@ if [[ "$print_plan" == 1 ]]; then
   echo "    pg_roundtrip   cd source/backend && $full -m alembic upgrade head && downgrade 0103 && upgrade head"
   echo "    frontend       cd source/harness-app && pnpm install --frozen-lockfile && pnpm typecheck && vitest && pnpm build && playwright install chromium && pnpm test:e2e"
   echo "    desktop_engine $python -m venv desktop-engine && pip install engine-src/harness"
-  echo "    rust           cd source/harness-app/src-tauri && cargo check/test/build --locked"
   echo "    electron       xvfb-run pnpm test:e2e:electron (apparmor userns profile)"
-  echo "    tauri          sudo unshare --fork --pid --mount-proc pnpm test:e2e:tauri (apparmor profile)"
   if [[ -n "$profile" ]]; then
     echo "    repo05         promptfoo eval on the live route (Node checked first)"
     echo "    repo06         bash source/scripts/run-live-acceptance.sh"
@@ -135,12 +131,9 @@ printf '%s\n' "$sha_full" > "$work_dir/sha"
 export TMPDIR="$work_dir/tmp"
 export PYTEST_DEBUG_TEMPROOT="$work_dir/tmp"
 export SQWIDIX_COMPONENT_STAGE="$work_dir"
-export CARGO_BUILD_JOBS=${SQWIDIX_MATRIX_JOBS:-3}
-export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 export PROMPTFOO_DISABLE_TELEMETRY=1
 path_prefix="$work_dir/bin"
 if [[ -n "${SQWIDIX_RUST_BIN_DIR:-}" ]]; then path_prefix="$path_prefix:$SQWIDIX_RUST_BIN_DIR"; fi
-if [[ -n "${SQWIDIX_TAURI_DRIVER_DIR:-}" ]]; then path_prefix="$path_prefix:$SQWIDIX_TAURI_DRIVER_DIR"; fi
 export PATH="$path_prefix:$PATH"
 if [[ -n "${SQWIDIX_MATRIX_PNPM:-}" ]]; then
   printf '#!/bin/bash\nexec %s "$@"\n' "$SQWIDIX_MATRIX_PNPM" > "$work_dir/bin/pnpm"
@@ -202,13 +195,6 @@ desktop_engine() (
   "$python" -m venv "$work_dir/desktop-engine" &&
     "$work_dir/desktop-engine/bin/pip" install -q "$work_dir/engine-src/harness" "$work_dir/engine-src/harness-remote"
 )
-rust() (
-  cd "$src/harness-app/src-tauri" || return 1
-  cargo --version &&
-    cargo check --locked &&
-    cargo test --locked --lib --test parity --test cycle_runtime --test desktop_upgrade --test renderer_origin --test runner_security &&
-    cargo build --locked
-)
 electron() (
   cd "$src/harness-app" || return 1
   test -f dist/main/index.cjs || return 1
@@ -229,28 +215,6 @@ electron() (
   fi
   "${wrapper[@]}" env SQWIDIX_E2E_ELECTRON="$binary" HARNESS_E2E_ELECTRON="$binary" \
     HARNESS_CLI="$work_dir/desktop-engine/bin/sqwidix" pnpm test:e2e:electron
-)
-tauri() (
-  cd "$src/harness-app" || return 1
-  binary="$PWD/src-tauri/target/debug/sqwidix-desktop"
-  test -x "$binary" || return 1
-  # The spec spawns tauri-driver and WebKitWebDriver by name, so both must be on
-  # PATH; say exactly which one is missing instead of failing anonymously.
-  local tool
-  for tool in tauri-driver WebKitWebDriver xdotool Xvfb dbus-run-session; do
-    command -v "$tool" >/dev/null || { echo "tauri: $tool is not on PATH (set SQWIDIX_TAURI_DRIVER_DIR / PATH)" >&2; return 1; }
-  done
-  profile_file=$(mktemp)
-  sed "s|/usr/bin/sqwidix-desktop|$binary|" packaging/sqwidix-tauri.apparmor > "$profile_file"
-  sudo -n apparmor_parser -r "$profile_file" || return 1
-  trap 'sudo -n apparmor_parser -R "$profile_file"; rm -f "$profile_file"' EXIT
-  # scripts/test-e2e-tauri.mjs already wraps the spec in `xvfb-run dbus-run-session`,
-  # so the spec must not be given a second display: just pass the caller's through.
-  sudo -n unshare --fork --pid --mount-proc --kill-child=SIGKILL -- \
-    setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-    env HOME="$HOME" PATH="$PATH" \
-    SQWIDIX_CLI="$work_dir/desktop-engine/bin/sqwidix" \
-    SQWIDIX_E2E_TAURI_APP="$binary" pnpm test:e2e:tauri
 )
 repo05() (
   local node
@@ -322,10 +286,7 @@ rc=0
 wait "$frontend_pid" || rc=1
 wait "$engine_pid" || rc=1
 if [[ "$rc" == 0 ]]; then
-  (run rust && run tauri) & tauri_pid=$!
-  run electron & electron_pid=$!
-  wait "$electron_pid" || rc=1
-  wait "$tauri_pid" || rc=1
+  run electron || rc=1
 fi
 for pid in "$core_pid" "$wheel_pid" "$server_pid" "$backend_pid" "$pg_pid"; do
   wait "$pid" || rc=1

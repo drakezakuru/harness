@@ -404,7 +404,7 @@ def test_every_catalog_action_has_a_desktop_template_matching_its_style():
         cli._build_parser().parse_args(expand(op, parityAction=a.id))
 
 
-# ---- Phase 3b host security, grant enforcement, Tauri surface & contract parity --------------------------------------------------
+# ---- Phase 3b host security, grant enforcement, Electron surface & contract parity --------------------------------------------------
 
 def test_granted_op_requires_folder():
     from sqwidix.desktop_contract import DesktopContractError, validate_rpc_request
@@ -498,7 +498,7 @@ def test_owner_password_never_from_renderer():
     assert exc.value.category == "invalid_request"
 
 
-def test_contract_rules_parity_and_electron_tauri_parity():
+def test_contract_rules_parity_and_electron_parity():
     from sqwidix.desktop_contract import load_rules, DesktopContractError, validate_rpc_request
 
     rules = load_rules()
@@ -513,27 +513,31 @@ def test_contract_rules_parity_and_electron_tauri_parity():
         assert exc.value.category == case["expect"]["category"], case["id"]
         assert exc.value.code == case["expect"]["code"], case["id"]
 
-    # Tauri contract & runner sources enforce the same parity rules
-    tauri_src = app_root / "src-tauri" / "src"
-    assert "contract-rules.json" in (tauri_src / "contract.rs").read_text(encoding="utf-8")
-    assert "env_clear()" in (tauri_src / "runner.rs").read_text(encoding="utf-8")
-    assert "stderr_tail" not in (tauri_src / "ipc.rs").read_text(encoding="utf-8")
+    # Electron shared contract, redaction & runner sources enforce the same parity rules
+    contract_ts = (app_root / "src" / "shared" / "contract.ts").read_text(encoding="utf-8")
+    redact_ts = (app_root / "src" / "main" / "redact.ts").read_text(encoding="utf-8")
+    redaction_rules = json.loads((app_root / "src" / "shared" / "redaction-rules.json").read_text(encoding="utf-8"))
+    runner_ts = (app_root / "src" / "main" / "runner.ts").read_text(encoding="utf-8")
+    bridge_ts = (app_root / "src" / "main" / "bridge.ts").read_text(encoding="utf-8")
+
+    assert "./contract-rules.json" in contract_ts
+    assert "../shared/redaction-rules.json" in redact_ts
+    assert redaction_rules.get("patterns"), "redaction-rules.json must declare redaction patterns"
+    assert "buildChildEnv" in runner_ts and "ALLOWED_PARENT_ENV_KEYS" in runner_ts
+    assert "child.stderr?.resume()" in runner_ts
+    assert "redactText" in bridge_ts and "redactValue" in bridge_ts and "buildCommand" in bridge_ts
 
 
-def test_electron_tauri_parity():
-    test_contract_rules_parity_and_electron_tauri_parity()
+def test_electron_parity():
+    test_contract_rules_parity_and_electron_parity()
 
 
 def test_stream_stop_kills_child_and_not_found():
     app_root = CONTRACT_PATH.parents[2]
     bridge_ts = (app_root / "src" / "main" / "bridge.ts").read_text(encoding="utf-8")
-    bridge_rs = (app_root / "src-tauri" / "src" / "bridge.rs").read_text(encoding="utf-8")
     runner_ts = (app_root / "src" / "main" / "runner.ts").read_text(encoding="utf-8")
-    runner_rs = (app_root / "src-tauri" / "src" / "runner.rs").read_text(encoding="utf-8")
     assert '"stopped"' in bridge_ts and '"not_found"' in bridge_ts
-    assert '"stopped"' in bridge_rs and '"not_found"' in bridge_rs
     assert "killChildGroup" in runner_ts and "detached:" in runner_ts
-    assert "kill_process_group" in runner_rs and "process_group(0)" in runner_rs
 
 
 def test_stream_stop_kills_child():
@@ -544,12 +548,17 @@ def test_stream_stop_not_found():
     test_stream_stop_kills_child_and_not_found()
 
 
-def test_tauri_renderer_surface_parity():
+def test_electron_renderer_surface_parity():
     app_root = CONTRACT_PATH.parents[2]
-    tauri_conf = json.loads((app_root / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))
-    caps = json.loads((app_root / "src-tauri" / "capabilities" / "default.json").read_text(encoding="utf-8"))
-    lib_rs = (app_root / "src-tauri" / "src" / "lib.rs").read_text(encoding="utf-8")
-    assert tauri_conf["app"]["withGlobalTauri"] is False
-    assert caps["permissions"] == ["core:event:allow-listen", "core:event:allow-unlisten"]
-    assert "INIT_BRIDGE_SCRIPT" in lib_rs
-    assert "window.__TAURI__" not in (app_root / "src" / "renderer" / "main.tsx").read_text(encoding="utf-8")
+    main_ts = (app_root / "src" / "main" / "index.ts").read_text(encoding="utf-8")
+    preload_ts = (app_root / "src" / "preload" / "index.ts").read_text(encoding="utf-8")
+    main_tsx = (app_root / "src" / "renderer" / "main.tsx").read_text(encoding="utf-8")
+    assert "contextIsolation: true" in main_ts
+    assert "nodeIntegration: false" in main_ts
+    assert "sandbox: true" in main_ts
+    assert "isAllowedSenderUrl" in main_ts
+    assert "ELECTRON_DISABLE_SANDBOX" in main_ts and "no-sandbox" in main_ts
+    assert "process.sandboxed !== true" in preload_ts
+    assert 'contextBridge.exposeInMainWorld("harnessDesktop"' in preload_ts
+    assert "RPC_CHANNEL" in preload_ts and "EVENT_CHANNEL" in preload_ts
+    assert "window.__TAURI__" not in main_tsx

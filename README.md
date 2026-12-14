@@ -11,7 +11,7 @@ harness/
 ├── code/                      <- локальный снимок 359d5ab; HL после H0/P0-0B — a07c190
 │   ├── harness/               <- агентское ядро: CLI, TUI, loop, memory, distributed
 │   ├── backend/               <- FastAPI: очередь роя, roy_worker, бот, skills-движок
-│   ├── harness-app/           <- десктоп-клиент
+│   ├── harness-app/           <- десктоп-клиент (Electron-only; без Tauri)
 │   ├── panel/                 <- панель
 │   ├── deploy/                <- юниты, drop-in, автопилоты, promptfoo
 │   ├── dontdo/                <- границы: ЗАПРЕТЫ.md, imdontdothis.md
@@ -51,6 +51,7 @@ harness/
 ```
 
 **Актуальный план** — [`docs/МАГНУМ-ОПУС.md`](docs/МАГНУМ-ОПУС.md). Старые версии плана и журнал исполнения — в `docs/архив/2026-11-29/`; они сохранены как история, не как действующие инструкции.
+Десктопный клиент `harness-app/` — **Electron-only** (Tauri/Rust Desktop удалён в `0.1.4.0.7`); точечный системный Rust вне GUI (`harness/src/harness/rust_supervisor.rs`, `backend/scripts/h_rust_supervisor.rs` под прямой компиляцией `rustc` без Cargo/Tauri) сохранён.
 
 ## Что убрано и почему
 

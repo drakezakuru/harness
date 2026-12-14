@@ -162,24 +162,18 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: harness-app/package.json
-      - name: Install WebKitGTK, native driver dependencies and Rust
+      - name: Install Electron runtime dependencies and CLI engine
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev webkit2gtk-driver libxdo-dev libayatana-appindicator3-dev librsvg2-dev libnss3 xauth xvfb openbox xdotool dbus-x11 at-spi2-core python3-pyatspi apparmor-utils
-          rustup toolchain install 1.93.1 --profile minimal
-          cargo +1.93.1 install --locked tauri-driver --version 2.0.5
+          sudo apt-get install -y --no-install-recommends libnss3 libgtk-3-0t64 libgbm1 libasound2t64 xauth xvfb dbus-x11 apparmor-utils
           python3 -m venv "$RUNNER_TEMP/sqwidix-engine-tests"
           "$RUNNER_TEMP/sqwidix-engine-tests/bin/python" -m pip install ./harness ./harness-remote
           printf 'SQWIDIX_CLI=%s\n' "$RUNNER_TEMP/sqwidix-engine-tests/bin/sqwidix" >> "$GITHUB_ENV"
-      - name: Build renderer and verify native Rust behavior
+      - name: Build renderer and Electron bundle
         working-directory: harness-app
         run: |
           pnpm install --frozen-lockfile
           pnpm build
-          cd src-tauri
-          cargo check --locked
-          cargo test --locked --lib --test parity --test cycle_runtime --test desktop_upgrade --test renderer_origin --test runner_security
-          cargo build --locked
       - name: Test Electron with Chromium sandbox enabled
         working-directory: harness-app
         run: |
@@ -191,28 +185,13 @@ jobs:
           sudo apparmor_parser -r "$profile"
           trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
           SQWIDIX_E2E_ELECTRON="$binary" HARNESS_E2E_ELECTRON="$binary" HARNESS_CLI="$SQWIDIX_CLI" xvfb-run -a pnpm test:e2e:electron
-      - name: Test the real Tauri WebView
-        working-directory: harness-app
-        env:
-          SQWIDIX_E2E_TAURI_APP: ${{ github.workspace }}/harness-app/src-tauri/target/debug/sqwidix-desktop
-        run: |
-          profile=$(mktemp)
-          sed "s|/usr/bin/sqwidix-desktop|$SQWIDIX_E2E_TAURI_APP|" packaging/sqwidix-tauri.apparmor > "$profile"
-          sudo apparmor_parser -r "$profile"
-          trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
-          # A dedicated PID namespace keeps native process cleanup away from the runner.
-          # The test and WebKit sandbox run as the original, unprivileged runner user.
-          sudo unshare --fork --pid --mount-proc --kill-child=SIGKILL -- \
-            setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
-            env HOME="$HOME" PATH="$PATH" SQWIDIX_CLI="$SQWIDIX_CLI" SQWIDIX_E2E_TAURI_APP="$SQWIDIX_E2E_TAURI_APP" \
-            pnpm test:e2e:tauri
-      - name: Hash native binary and renderer assets
+      - name: Hash renderer assets
         working-directory: harness-app
         run: |
-          (find dist/renderer -type f -print0 | sort -z | xargs -0 sha256sum; sha256sum src-tauri/target/debug/sqwidix-desktop) > dist/SHA256SUMS
+          find dist/renderer -type f -print0 | sort -z | xargs -0 sha256sum > dist/SHA256SUMS
           sha256sum --check dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        name: Attach native files verified by the preceding step
+        name: Attach renderer files verified by the preceding step
         continue-on-error: true
         with:
           name: sqwidix-native-acceptance
@@ -220,4 +199,3 @@ jobs:
           path: |
             harness-app/dist/SHA256SUMS
             harness-app/dist/renderer
-            harness-app/src-tauri/target/debug/sqwidix-desktop
