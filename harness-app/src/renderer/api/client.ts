@@ -1,5 +1,5 @@
 // Typed RPC client used by every renderer screen. It only names allowlisted operations; all command construction,
-// path/secret guards and process spawning stay in the Electron/Tauri main process. The parity facade below resolves
+// path/secret guards and process spawning stay in the Electron main process. The parity facade below resolves
 // action ids against the REAL catalog frame, so no screen can invent a route or a parameter name.
 import type { OperationName } from "../../shared/contract";
 import type {

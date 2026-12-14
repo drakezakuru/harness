@@ -4,7 +4,7 @@ import App from "./App";
 import "./styles/tokens.css";
 import "./styles/app.css";
 
-// Host bridge (`window.harnessDesktop = { rpc, onEvent }`) is injected strictly by Electron preload or Tauri init-bridge.
+// Host bridge (`window.harnessDesktop = { rpc, onEvent }`) is injected strictly by Electron preload.
 const root = document.getElementById("root");
 if (!root) throw new Error("root element missing");
 createRoot(root).render(<React.StrictMode><App /></React.StrictMode>);
