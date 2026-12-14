@@ -1,7 +1,7 @@
-from harness.actions import Action
-from harness.safety import danger_reason
-from harness.secret_tags import SecretMasker
-from harness.tui.ansi_sanitize import sanitize_terminal_output
+from sqwidix.actions import Action
+from sqwidix.safety import danger_reason
+from sqwidix.secret_tags import SecretMasker
+from sqwidix.tui.ansi_sanitize import sanitize_terminal_output
 
 
 def test_file_mutations_outside_workspace_need_safety_gate(tmp_path):
@@ -26,7 +26,7 @@ def test_untrusted_tag_does_not_surface_secret():
 
 
 def test_sprint_restore_counts_spent_time():
-    from harness.sprint_mode import SprintConfig, SprintPacer
+    from sqwidix.sprint_mode import SprintConfig, SprintPacer
 
     clock = [5.0]
     pacer = SprintPacer(SprintConfig(enabled=True, budget_seconds=20), clock=lambda: clock[0])
@@ -45,8 +45,8 @@ def test_denied_action_cannot_ask_for_confirmation():
     from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from harness.loop import AgentLoop
-    from harness.safety import SHELL_ACTION_TYPES
+    from sqwidix.loop import AgentLoop
+    from sqwidix.safety import SHELL_ACTION_TYPES
 
     denied = Mock(is_denied=True, reason="policy denied")
     sentinel = object()
@@ -62,7 +62,7 @@ def test_denied_action_cannot_ask_for_confirmation():
 
 
 def test_zero_step_preflight_does_not_run_commands(tmp_path):
-    from harness.preflight import detect
+    from sqwidix.preflight import detect
 
     (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
     seen = detect(tmp_path)
@@ -73,7 +73,7 @@ def test_zero_step_preflight_does_not_run_commands(tmp_path):
 def test_opt_in_shadow_roundtrip_preserves_unselected_files(tmp_path):
     import hashlib
 
-    from harness.rewind import SessionRewind
+    from sqwidix.rewind import SessionRewind
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -95,9 +95,9 @@ def test_opt_in_shadow_roundtrip_preserves_unselected_files(tmp_path):
 def test_port_claim_can_block_mutating_git_only_while_live(tmp_path):
     import pytest
 
-    from harness.file_claims import FileClaimStore
-    from harness.port import ToolError
-    from harness.tools import LocalPort
+    from sqwidix.file_claims import FileClaimStore
+    from sqwidix.port import ToolError
+    from sqwidix.tools import LocalPort
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
