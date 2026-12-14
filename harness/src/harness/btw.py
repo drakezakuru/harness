@@ -314,7 +314,8 @@ def run_btw(
         input_tokens=total_in,
         output_tokens=total_out,
         ephemeral=True,
-        cache_prefix_preserved=True,
+        cache_prefix_preserved=bool(system_prompt and tool_schemas
+                                    and ephemeral_messages[0].get("content") == system_prompt),
     )
 
 

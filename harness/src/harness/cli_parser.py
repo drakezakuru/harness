@@ -117,6 +117,7 @@ def _build_parser() -> SqwidixParser:
     run_p.add_argument("prompt", nargs="?", help="Текст задачи; `-` или отсутствие — читать stdin")
     run_p.add_argument("--resume", metavar="SESSION", help="Локальная сессия или UUID серверной задачи")
     run_p.add_argument("--config")
+    run_p.add_argument("--sprint-seconds", type=int, metavar="SECONDS")
     run_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта: harness.toml и сессии берутся из неё")
     run_p.add_argument("--json", action="store_true", help="stdout — только JSONL-события (codex-совместимо), диагностика в stderr")
     run_p.add_argument("--output-format", choices=("text", "json", "jsonl"), default="text",
@@ -151,6 +152,7 @@ def _build_parser() -> SqwidixParser:
     # 2. sqwidix chat
     chat_p = sub.add_parser("chat", help="Интерактивный терминальный режим (REPL)")
     chat_p.add_argument("--config")
+    chat_p.add_argument("--sprint-seconds", type=int, metavar="SECONDS")
     chat_p.add_argument("--mode", choices=sorted(SELECTABLE_CHAT_MODES), default="careful",
                         help="режим подтверждения; plan|build|architect|act — фаза сессии "
                              "(plan: только чтение и plan-файл, переход в build — явный)")
@@ -264,6 +266,7 @@ def _build_parser() -> SqwidixParser:
     # 6. sqwidix doctor
     doc_p = sub.add_parser("doctor", help="Диагностика конфига, ключей 0600, модели, JEV, SSH и (с [owner]) сервера")
     doc_p.add_argument("--config")
+    doc_p.add_argument("--verify-sandbox", action="store_true")
     doc_p.add_argument("--key-file")
     doc_p.add_argument("--known-hosts")
     doc_p.add_argument("--json", action="store_true", help="стабильный словарь checks.<id> в stdout")

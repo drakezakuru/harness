@@ -403,9 +403,35 @@ def _local_deps_for_env(env: _Env) -> Deps:
         except (EOFError, OSError):
             return "deny"
 
-    return _default_deps(env.cfg, network_mode=getattr(env.args, "network", "denied"), ask_network=ask_network,
+    deps = _default_deps(env.cfg, network_mode=getattr(env.args, "network", "denied"), ask_network=ask_network,
                          trusted_commands=_trusted_command_hashes(getattr(env.args, "trusted_command", ())),
                          mcp_file=getattr(env.args, "trusted_mcp_file", None))
+    from .file_claims import FileClaimStore
+    from .cli_extras import _workspace_mcp_ledger
+
+    try:
+        ledger = _workspace_mcp_ledger(Path(env.cfg.workspace.root))
+        if not ledger.verify_startup_extension_hashes().ok:
+            raise ConfigError("проверка хешей расширений не пройдена")
+    except ValueError as exc:
+        raise ConfigError("ledger расширений повреждён") from exc
+
+    root = Path.home() / ".cache" / "sqwidix" / "file-claims"
+    key = hashlib.sha256(str(Path(env.cfg.workspace.root).resolve()).encode()).hexdigest()
+    claims = root / key
+    if any(path.is_symlink() for path in (root, root.parent, claims, claims / "claims", claims / "steps")):
+        raise ConfigError("небезопасное хранилище file claims")
+    deps = dataclasses.replace(deps, file_claims=FileClaimStore(claims))
+    seconds = getattr(env.args, "sprint_seconds", None)
+    if seconds is not None:
+        from .sprint_mode import SprintConfig, SprintPacer
+
+        try:
+            deps = dataclasses.replace(deps, sprint_pacer=SprintPacer(
+                SprintConfig(enabled=True, budget_seconds=seconds)))
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+    return deps
 
 
 def _cli_intake(env: _Env, goal: str, mode: str, session_id: str) -> str:
@@ -1873,8 +1899,47 @@ def _cmd_doctor(env: _Env) -> int:
         notify_receipt = reporter.notify_delivery("harness doctor --notify-test")
         doc.checks.append(DoctorCheck("notify_delivery", bool(notify_receipt["delivered"]),
                                       f"outcome={notify_receipt['outcome']} attempts={notify_receipt['attempts']}"))
+    from .diagnostics import build_doctor_endpoints_section
+    from .keymap_conflicts import diagnose_keymap_conflicts
+
+    keymap = diagnose_keymap_conflicts()
+    doc.checks.append(DoctorCheck("keymap_conflicts", keymap["ok"], keymap["summary"],
+                                  status="warn" if keymap["status"] == "warn" else None))
+    from urllib.parse import urlsplit
+
+    raw_url = urlsplit(cfg.model.base_url)
+    safe_host = raw_url.hostname or ""
+    if ":" in safe_host:
+        safe_host = f"[{safe_host}]"
+    try:
+        port = f":{raw_url.port}" if raw_url.port else ""
+    except ValueError:
+        port = ""
+    endpoints = build_doctor_endpoints_section(
+        {"model": f"{raw_url.scheme}://{safe_host}{port}"}, timeout=1.0, probe_models=False,
+    )
+    doc.checks.append(DoctorCheck("endpoints", endpoints["ok"], "DNS/TCP, без генерации",
+                                  status=None if endpoints["ok"] else "warn"))
+    sandbox = None
+    if getattr(args, "verify_sandbox", False):
+        from .execution import verify_sandbox_boundaries
+        from .linux_sandbox import ExecSandboxRunner, SandboxUnavailable
+        from subprocess import CompletedProcess
+
+        runner = ExecSandboxRunner(cfg.workspace.root)
+        def isolated(argv):
+            try:
+                command = ["/usr/bin/python3", *argv[1:]] if sys.platform.startswith("linux") else argv
+                return runner.run(command, timeout=5)
+            except (SandboxUnavailable, OSError):
+                return CompletedProcess(argv, 126, "", "")
+        sandbox = verify_sandbox_boundaries(cfg.workspace.root, backend="exec_sandbox", command_runner=isolated)
+        doc.checks.append(DoctorCheck("sandbox", sandbox.ok, str(sandbox.completeness)))
     if args.json:
         payload = doc.to_dict()
+        payload.update(keymap_conflicts=keymap, endpoints=endpoints)
+        if sandbox is not None:
+            payload["sandbox"] = sandbox.as_dict()
         if notify_receipt is not None:
             payload["notify_delivery"] = notify_receipt
         _emit(payload, env.stdout)

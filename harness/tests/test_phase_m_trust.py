@@ -130,7 +130,7 @@ def test_cli_trust_allow_list_deny_roundtrip(tmp_path, monkeypatch):
     workspace = tmp_path / "ws"
     workspace.mkdir()
     out = io.StringIO()
-    assert cli_main(["trust", "allow", str(workspace), "--json"], stdout=out) == 0
+    assert cli_main(["trust", "allow", str(workspace), "--json", "--approve"], stdout=out) == 0
     assert json.loads(out.getvalue())["result"] == "allowed"
     assert store.is_trusted(workspace)
 
