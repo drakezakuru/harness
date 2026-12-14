@@ -418,10 +418,71 @@ def compute_update_consent_diff(
     )
 
 
+# --- H08-S07-08: Immutable capability ceiling ---
+
+
+@dataclass(frozen=True)
+class CapabilityCeiling:
+    """Immutable upper bound of capabilities that child or updated plugin versions may never exceed."""
+
+    allowed: tuple[str, ...]
+    plugin_id: str = ""
+
+    def __post_init__(self) -> None:
+        normalized = validate_capabilities(tuple(self.allowed))
+        object.__setattr__(self, "allowed", normalized)
+        if self.plugin_id:
+            object.__setattr__(self, "plugin_id", _validate_plugin_id(self.plugin_id))
+
+    def exceeded(self, requested: Iterable[str]) -> tuple[str, ...]:
+        """Return requested capabilities that exceed this immutable ceiling (canonical order)."""
+        req = validate_capabilities(tuple(requested))
+        allowed_set = frozenset(self.allowed)
+        return tuple(cap for cap in req if cap not in allowed_set)
+
+    def check(self, requested: Iterable[str], *, plugin_id: str = "") -> tuple[str, ...]:
+        """Verify `requested` stays within ceiling; fail-closed with `capability_ceiling_exceeded`."""
+        req = validate_capabilities(tuple(requested))
+        over = self.exceeded(req)
+        if over:
+            target = plugin_id or self.plugin_id
+            subject = f"плагина {_clean(target, 80)}" if target else "плагина"
+            raise CapabilityError(
+                f"capabilities {subject} превышают неизменяемый потолок: {', '.join(over)}",
+                "capability_ceiling_exceeded",
+                missing=over,
+            )
+        return req
+
+    def narrow(self, subset: Iterable[str]) -> CapabilityCeiling:
+        """Return a stricter (or equal) child ceiling; widening is rejected fail-closed."""
+        validated = self.check(subset, plugin_id=self.plugin_id)
+        return CapabilityCeiling(allowed=validated, plugin_id=self.plugin_id)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "allowed": list(self.allowed),
+            **({"plugin_id": self.plugin_id} if self.plugin_id else {}),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CapabilityCeiling:
+        if not isinstance(data, Mapping):
+            raise CapabilityError("потолок capabilities должен быть объектом")
+        raw_allowed = data.get("allowed", ())
+        if isinstance(raw_allowed, list):
+            raw_allowed = tuple(raw_allowed)
+        return cls(
+            allowed=raw_allowed,
+            plugin_id=str(data.get("plugin_id", "") or ""),
+        )
+
+
 __all__ = [
     "CAPABILITIES",
     "CONSENT_STORE_NAME",
     "MAX_CONSENT_STORE_BYTES",
+    "CapabilityCeiling",
     "CapabilityError",
     "CapabilityStoreError",
     "ConsentRecord",
