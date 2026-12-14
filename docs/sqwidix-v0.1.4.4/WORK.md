@@ -7,4 +7,22 @@
 - Решения интеграции: Linux `exec_sandbox` не переходит к неизолированному запуску, если выбран неподдерживаемый сетевой вариант; старый серверный формат лимитов остался обратно совместим, но новые parity-клиент и runner не отправляют `max_tokens`. Нативный откат использует подтверждённый `write-N` своего цикла: у него нет идентификатора сообщения локального чата.
 - Гейт кода и CI выполнены на `3a0b695a7e223ca3356292c25adb8b775fd8df04`. Nightly использовал HTTP 502 без ключа живого провайдера.
 - Первый GitHub-прогон `49394534860` выявил три сбоя. Исправления: `88b2c46` (фокус Inspector и тест часов), `b38dfcf` (PG-тест соблюдения A20), `b37cef1` (паритетный каталог и диагностика), `8ca4dd0` (последовательный RepeatGuard и интерфейс порта), `bba72dc` и `3a0b695` (точные хеши неизменных строк фикстур). Повтор: acceptance `49397642222` 5/5, nightly `49397642183` success.
-- Тег планируется на этот коммит с документами. Дальнейшая проверка Draft Release фиксируется отдельной записью после подписанной сборки. Публикация и слияние в `main` не входят в эту работу.
+- Аннотированный тег `v0.1.4.4` (объект `8b9fd1a`) поставлен на docs-коммит `398d669`. Итог независимой проверки ниже. Публикация и слияние в `main` не входят в эту работу.
+
+
+## Доказательства GitHub Actions
+
+В [acceptance 49397642222](https://github.com/drakezakuru/harness/actions/runs/49397642222) core: 4 399 прошли, 1 пропущен, 59 исключены маркером; дополнительно 36 self-install/Rust, 1 browser-artifact и 5 wheel без пропусков. Сервер: 58 server_deps и 745 backend, Alembic upgrade/downgrade/upgrade прошёл. Desktop: 466 Vitest, 73 Chromium Playwright и 3 Electron native. Все пять заданий зелёные на `3a0b695`. [Nightly 49397642183](https://github.com/drakezakuru/harness/actions/runs/49397642183): HTTP 502 успешно; live пропущен.
+
+## Независимая проверка черновика
+
+[release-desktop 49399739295](https://github.com/drakezakuru/harness/actions/runs/49399739295) успешно прошёл для тега на `398d669`: две архитектуры, подпись и создание [Draft Release](https://github.com/drakezakuru/harness/releases/tag/untagged-601711e022df462484f2). Проверено `isDraft=true` и ровно восемь вложений: 2 пакета Electron DEB, 2 SPDX, SHA256SUMS и его Sigstore bundle, два Markdown-документа.
+
+| Независимая проверка | Результат |
+|---|---|
+| `sha256sum --check --strict SHA256SUMS` | 4/4; только два DEB и два SPDX |
+| `cosign verify-blob` | Verified OK; точный workflow `release-desktop.yml@refs/tags/v0.1.4.4`, GitHub OIDC |
+| Метаданные DEB | `amd64`: `0.1.15`, 163 232 460 байт; `arm64`: `0.1.15`, 145 706 948 байт |
+| Побайтовое сравнение | `cmp -s` 2/2: `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` идентичны файлам в теге |
+
+Очередь отмечена `done`. Черновик не опубликован; ветка `main` не менялась в рамках выпуска.
