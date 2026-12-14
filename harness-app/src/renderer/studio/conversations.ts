@@ -7,7 +7,13 @@ const CONV_STORAGE_KEY = "sqwidix:conversations_v1";
 
 type StoredMessage = Omit<StudioMessage, "text" | "card"> & {
   text: Copy;
-  card?: { title: Copy; html: Copy; actions?: { label: Copy; payload: Copy }[] };
+  card?: {
+    title: Copy;
+    html: Copy;
+    actions?: { label: Copy; payload: Copy; requiresHumanGesture?: boolean }[];
+    interactive?: boolean;
+    requireHumanGesture?: boolean;
+  };
 };
 type StoredThread = Omit<StudioThread, "title" | "messages"> & { title: Copy; messages: StoredMessage[] };
 type Place = { thread: string | null; folder: string | null };
@@ -76,7 +82,13 @@ function displayThread(thread: StoredThread, lang: Language): StudioThread {
       card: card && {
         title: show(card.title),
         html: show(card.html),
-        actions: card.actions?.map((a) => ({ label: show(a.label), payload: show(a.payload) })),
+        actions: card.actions?.map((a) => ({
+          label: show(a.label),
+          payload: show(a.payload),
+          requiresHumanGesture: a.requiresHumanGesture,
+        })),
+        interactive: card.interactive,
+        requireHumanGesture: card.requireHumanGesture,
       },
     })),
   };

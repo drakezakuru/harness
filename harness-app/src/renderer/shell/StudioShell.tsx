@@ -4,8 +4,10 @@ import { useStudio } from "../studio";
 import { useI18n } from "../i18n";
 import { ModelSetupProvider } from "../settings/modelSetup";
 import CommandPalette from "../components/CommandPalette";
+import { BtwProvider } from "../components/BtwPopover";
 import WorkspaceApproval from "../components/WorkspaceApproval";
 import ConversationPane from "./ConversationPane";
+import { EscapeLayerProvider, useEscapeLayer } from "./escapeLayers";
 import LeftSidebar from "./LeftSidebar";
 import RightTabbedPane from "./RightTabbedPane";
 
@@ -82,7 +84,7 @@ function PaneFrame({ id, overlay, label, className, children, inactive = false }
     }}>{children}</div>;
 }
 
-export default function StudioShell() {
+function StudioShellInner() {
   const s = useStudio(), { t } = useI18n();
   const width = useSyncExternalStore(watchSize, viewport, () => 1280);
   const [left, setLeft] = useState(defaultLeft), [right, setRight] = useState(defaultRight);
@@ -102,6 +104,9 @@ export default function StudioShell() {
   const effectiveRight = inspectorOverlay ? Math.min(right, width - 12) : clamp(right, rightMin, rightMax);
   const splitPct = splitArea > 0 ? Math.round((effectiveRight / splitArea) * 100) : 0;
   const closeDrawer = useCallback(() => setDrawer(false), []);
+  useEscapeLayer("notice", Boolean(s.notice), s.clearNotice);
+  useEscapeLayer("inspector", Boolean(s.tab), s.hidePane);
+  useEscapeLayer("drawer", drawer, closeDrawer);
   useEffect(() => { if (!compact || approvalIdentity !== null) closeDrawer(); }, [compact, approvalIdentity, closeDrawer]);
   useLayoutEffect(() => {
     const isNew = approvalIdentity !== null && approvalIdentity !== previousApproval.current;
@@ -136,10 +141,6 @@ export default function StudioShell() {
           case "b": e.preventDefault(); toggleNav(); break;
           case "j": e.preventDefault(); closeDrawer(); s.togglePane(); break;
         }
-      } else if (key === "escape" && !e.ctrlKey && !e.metaKey) {
-        if (drawer) { e.preventDefault(); closeDrawer(); }
-        else if (s.tab) { e.preventDefault(); s.hidePane(); }
-        else if (s.notice) { e.preventDefault(); s.clearNotice(); }
       }
     }
     window.addEventListener("keydown", shortcut);
@@ -172,4 +173,9 @@ export default function StudioShell() {
     }} />}
     {s.settings !== null && <Suspense fallback={<p role="status">{t("Loading settings…", "Загрузка настроек…")}</p>}><SettingsView /></Suspense>}
   </div></ModelSetupProvider>;
+}
+
+export default function StudioShell() {
+  const s = useStudio();
+  return <EscapeLayerProvider suspended={s.palette || s.settings !== null}><BtwProvider><StudioShellInner /></BtwProvider></EscapeLayerProvider>;
 }

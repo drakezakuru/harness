@@ -289,6 +289,7 @@ function SettingsDialog({ page }: { page: Page }) {
   return (
     <dialog
       className="studio-settings"
+      data-escape-owner="settings"
       ref={dialogRef}
       aria-modal="true"
       aria-labelledby={`${uid}-title`}
