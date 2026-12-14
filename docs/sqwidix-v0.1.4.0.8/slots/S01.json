@@ -1,0 +1,253 @@
+{
+  "slot": "S01",
+  "date": "2026-12-14",
+  "base_sha": "f8b0c68",
+  "harnesses": [
+    {
+      "name": "Claude Code",
+      "repo": "anthropics/claude-code",
+      "category": "flagship",
+      "license": "Proprietary (Anthropic Commercial Terms)",
+      "ux_only": true,
+      "stars": 159240,
+      "pushed_at": "2026-12-13T09:45:04Z",
+      "latest_version": "v2.1.346",
+      "ui_surfaces": "Терминальный TUI (`claude`), headless `claude -p`, вкладка Code в Claude Desktop (`/desktop`, параллельные сессии, diff с комментариями, browser preview, iOS-симулятор), VS Code и JetBrains, облачный веб (`--cloud`, `claude.ai/code`) и Remote Control (`claude remote-control`). Шорткаты: `Esc`, `Esc Esc` (`/rewind`), `Ctrl+C`x2, `Ctrl+O` (transcript), `Ctrl+B` (background), `Ctrl+G`, `Shift+Tab` (режимы), Shift-click, `/btw` с `f` для форка, `/workflows` (`p`), `/goal`, `/voice`.",
+      "protocol": "Встроенные инструменты `Read`, `Edit`, `Write`, `Grep`, `Glob`, `Bash`/PowerShell, `WebSearch`, `WebFetch`, `Agent`, `Monitor` (event-driven наблюдение за фоном), `TodoWrite`, `ToolSearch` (отложенные схемы MCP), Computer Use; Claude Agent SDK (Python/TS); режимы `auto` / `Normal` / `Auto-accept` / `Plan`.",
+      "sandbox": "OS-песочница (`@anthropic-ai/sandbox-runtime`: Seatbelt на macOS, Linux sandbox) для `Bash`/PowerShell/`Monitor` с ФС-ограничениями, прокси-allowlist доменов, `sandbox.allowNewRepositories` и `sandbox.allowManagedExcludedCommandsOnly`. Нативные файловые инструменты, hooks и локальные MCP работают вне Bash-песочницы.",
+      "approvals": "Порядок оценки: `PreToolUse` -> `deny` -> `ask` -> режим (`Auto mode` / `acceptEdits` / `Plan`) -> `allow` -> callback. В `Auto mode` (default на Pro/Max/Team) фоновый ИИ-классификатор оценивает рискованные действия; запрет из `PreToolUse` не обходится даже `bypassPermissions`.",
+      "checkpoints": "Сессионные чекпоинты (история + правки файлов), откат через `Esc Esc` / `/rewind` (включая 'Summarize from here'), а также `claude respawn --all` для фоновых сессий после обновления. Внешние shell-эффекты не откатываются.",
+      "subagents": "Изолированные субагенты (`Agent`) с отдельным окном контекста, моделью (напр. Haiku), набором инструментов и `isolation: \"worktree\"` (`--worktree`/`-w`), плюс экспериментальные Agent Teams (lead + teammates через файловые JSON inbox).",
+      "memory": "Иерархия `CLAUDE.md` + `AGENTS.md` + `~/.claude/rules/` и Auto Memory (`~/.claude/projects/<proj>/memory/` с индексом и топиками, переживает `/compact`, команда `/memory`).",
+      "providers": "Anthropic API / `claude.ai`, Amazon Bedrock (`/setup-bedrock`), Google Vertex AI (Workforce Identity в `/login`), Microsoft Foundry (Entra ID), шлюзы через `ANTHROPIC_BASE_URL` + OpenTelemetry (`OTEL_LOG_SYSTEM_PROMPTS`, `canonical_model`).",
+      "hooks_plugins_cron": "Хуки `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `InstructionsLoaded`, `PreToolUse`, `PostToolUse`, `Stop`, `StopFailure`, `Interrupt`, `PreCompact`, `PermissionRequest` (command, HTTP, prompt/agent, `async`). Плагины `.claude-plugin/plugin.json` (`commands`, `agents`, `skills`, `hooks`, `.mcp.json`), маркетплейсы, `claude plugin`. Cron: `/loop` и recurring scheduled tasks + Channels (Slack `@Claude`, Telegram, Discord, iMessage, webhooks).",
+      "audit_excess": "Проприетарная экосистема и облачная привязка (`--cloud`, `cc_entrypoint`), комбайн мессенджеров Channels, голосовая диктовка и IDE-обвязки. У Sqwidix открытый стек, детерминированный JEV без shell в ядре и формализованный `plan_split`/`AcceptanceBoard`; стоит взять только UX-идею `/btw`."
+    },
+    {
+      "name": "OpenAI Codex CLI",
+      "repo": "openai/codex",
+      "category": "flagship",
+      "license": "Apache-2.0",
+      "ux_only": false,
+      "stars": 138408,
+      "pushed_at": "2026-12-14T11:37:54Z",
+      "latest_version": "rust-v0.177.4",
+      "ui_surfaces": "Ratatui TUI (`codex-rs/tui/`) с 40+ slash-командами (`/model`, `/presets`, `/permissions`, `/keymap`, `/vim`, `/approve`, `/memories`, `/skills`, `/import`, `/hooks`, `/review`, `/fork`, `/worktree`, `/app`, `/plan`, `/voice`, `/goal`, `/persistent`, `/agents`, `/subagents`, `/side`/`/btw`, `/diff`, `/daemon`, `/rc`/`/remote`, `/pets`), headless `codex exec`, `codex app` (macOS/Windows Desktop), `codex app-server`, `codex remote-control`. Аккорды, Vim, `/keymap`, TKL-схема в `shortcut_overlay`, `Esc Esc` (`app_backtrack`).",
+      "protocol": "JSON-RPC 2.0 `app-server` (replay unfinished items до 20k chars, `thread/turns/list?itemsView=summary`, `fs/createUniqueDirectory`), инструменты `shell`/`unified_exec`, `apply_patch`, `update_plan`, `request_user_input` (`_async`), `send_message_to_user_async`, `request_permissions`, `request_plugin_install`, `view_image`, `mcp`/`mcp_resource`, `tool_search` (BM25), `new_context_window`, `get_context_remaining`, `code_mode` (gRPC), `multi_agents_v2`.",
+      "sandbox": "`SandboxMode`: `read-only`, `workspace-write`, `danger-full-access`. Linux: `bwrap` + PID namespace + network policy; macOS: `seatbelt_daemon` + защита credential-файлов + `.sbpl` сетевые правила; Windows: restricted token / `windows_mxc`.",
+      "approvals": "`AskForApproval` + `exec_policy` (`requirements.toml` с `prompt-user` чекпоинтами, не обходимыми авто-ревью) + **Guardian** (`ApprovalsReviewer::AutoReview` — синхронный ИИ-ревьюер с `response_resampling`, `shadow` и привязкой вердикта к `ScoreAuthorization`).",
+      "checkpoints": "`TurnDiffTracker` по `apply_patch`, `app_backtrack` (откат до выбранного промпта в транскрипте), checkpoint-снимки настроек и контекстных окон в SQLite state DB + rollout JSONL.",
+      "subagents": "`multi_agents_v2` (`spawn_agent`, `send_message`, `followup_task`, `list_agents`, `interrupt_agent`, `wait`, `close_agent`) с аналитикой, шифрованным и открытым обменом сообщениями и панелями `/agents`, `/subagents`.",
+      "memory": "Двухфазный конвейер `codex-rs/memories/` в SQLite state DB: Phase 1 (экстракция из idle-роллаутов с lease и редакцией секретов), Phase 2 (глобальная консолидация под lock в `~/.codex/memories/.git`, ранжирование по `usage_count`). Компакция (`compact.rs`, `compact_remote_v2.rs`).",
+      "providers": "OpenAI (ChatGPT Codex backend, Responses API/WebSocket), Amazon Bedrock и Bedrock Runtime, Google Cloud Vertex AI (`gcp`), Ollama, LM Studio, кастомные `[model_providers.*]` в TOML.",
+      "hooks_plugins_cron": "10 событий хуков в `codex-rs/hooks/src/events/` (`SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Stop`, `Compact`, `Interrupt`, `ModelRequest` + legacy `notify`). `codex plugin add/list/remove/marketplace` + tool-suggested install. Отдельного `cron`-демона нет (есть `/persistent` и `app-server` daemon).",
+      "audit_excess": "Очень тяжёлое Rust-монорепо (Bazel + Cargo + JS), бюджеты завязаны на токены (`COMPACT_USER_MESSAGE_MAX_TOKENS`), лишние фичи вроде `/pets`, `/voice`, `/import` из Claude Code и gRPC `code_mode`. Берём только `ScoreAuthorization` + `prompt-user` правила для JEV/safety."
+    },
+    {
+      "name": "Google Gemini CLI",
+      "repo": "google-gemini/gemini-cli",
+      "category": "flagship",
+      "license": "Apache-2.0",
+      "ux_only": false,
+      "stars": 109961,
+      "pushed_at": "2026-12-14T11:16:39Z",
+      "latest_version": "v0.73.0",
+      "ui_surfaces": "Ink TUI с 40+ slash-командами (`/plan`, `/rewind`, `/restore`, `/resume`, `/chat`, `/memory`, `/hooks`, `/extensions`, `/skills`, `/agents`, `/policies`, `/model`, `/shortcuts`, `/gemma`), headless `-p` (`text|json|stream-json`, exit 42/53), Zed/VS Code, OSC 9/BEL уведомления, динамический title (`◇`, `✋`, `✦`). Клавиатура: `Shift+Tab`, `Ctrl+Y`, `Ctrl+T`, `Ctrl+O`, `Ctrl+B`, `Ctrl+G`/`Ctrl+X` (правка плана в редакторе), `Ctrl+R`, `Tab` (очередь), `F9`, `F12`, `Esc Esc`.",
+      "protocol": "Инструменты: `read_file`, `read_many_files`, `write_file`, `replace`, `ls`, `glob`, `grep`, `run_shell_command` + background shell, `web_search`, `web_fetch`, `write_todos`, `ask_user`, `enter_plan_mode`, `exit_plan_mode`, `activate_skill`, `update_topic`, `complete_task`, MCP resources. Режим `--acp` (JSON-RPC 2.0 по stdio, прокси MCP/FS, `_meta['gemini-cli'].mcp`). Экспериментальный Model Steering.",
+      "sandbox": "6 профилей macOS Seatbelt (`permissive-open/proxied`, `restrictive-*`, `strict-*`) и контейнеры Docker/Podman/runsc/lxc (`GEMINI_SANDBOX`).",
+      "approvals": "Policy Engine на TOML (`plan`, `default`, `autoEdit`, `yolo`, `conseca`, `non-interactive`) + `ConsecaSafetyChecker` (генерация контекстной политики под промпт). `Trusted Folders` с предварительной фазой discovery (показ найденных команд/MCP/хуков/опасных настроек до подтверждения).",
+      "checkpoints": "Теневой Git-репозиторий (`~/.gemini/history/<project_hash>`) + JSON-снапшоты перед правками; `/restore` и `Esc Esc` (`/rewind` с 3 вариантами: диалог+код / только диалог / только код); ручные ветки чата `/resume save|resume <tag>`.",
+      "subagents": "Встроенные (`codebase_investigator`, `cli_help`, `generalist`, `browser_agent` на accessibility tree), вызов `@<agent>`, удалённые субагенты по протоколу A2A (`.gemini/agents/*.md`), `--worktree`/`-w` с автоуборкой пустых worktree (`WorktreeService.maybeCleanup`).",
+      "memory": "`GEMINI.md` + экспериментальный Auto Memory (`skill-extraction-agent.ts`): фоновый агент по idle-сессиям (>=3ч, >=10 сообщений) кладёт `.patch`-диффы и черновики `SKILL.md` в рецензируемый `/memory inbox` (dry-run, без автоприменения). `LoopDetectionService` отличает пакетные правки от зацикливания.",
+      "providers": "Только Google (Gemini API, Vertex AI, Code Assist Standard/Enterprise OAuth; free/Google AI Pro перенесены в `agy`, нет поддержки Gemini 4+). Локальный роутер на Gemma 3 1B (`gemini gemma setup|start|...`) + автопереключение Pro->Flash в Plan Mode.",
+      "hooks_plugins_cron": "11 хуков (`BeforeTool`, `AfterTool`, `BeforeAgent`, `AfterAgent`, `Notification`, `SessionStart`, `SessionEnd`, `PreCompress`, `BeforeModel`, `AfterModel`, `BeforeToolSelection`, типы `command`/`runtime`). Расширения `gemini extensions` (`gemini-extension.json`) с update-diff consent (переспрос только при изменении возможностей). Встроенного `cron` нет.",
+      "audit_excess": "Привязка к одному облаку Google Code Assist (без сторонних провайдеров, без cron, без десктопа, без оптимизации под Gemini 4+) и 1 GB локальный Gemma-роутер избыточны. Ценны: discovery в `trusted-folders`, update-diff consent в плагинах, 3-выборный `/rewind` + `/resume save`, `WorktreeService.maybeCleanup` и паттерн `/memory inbox`."
+    },
+    {
+      "name": "OpenCode",
+      "repo": "anomalyco/opencode",
+      "category": "flagship",
+      "license": "MIT",
+      "ux_only": false,
+      "stars": 232974,
+      "pushed_at": "2026-12-14T12:01:16Z",
+      "latest_version": "v2.5.1",
+      "ui_surfaces": "Клиент-сервер на Effect-TS: `opencode` (OpenTUI/Solid), `opencode mini` (облегчённый режим), `opencode run`, `opencode serve` (OpenAPI v2 + web), `opencode service`, `opencode acp`, `opencode api`, `opencode machine`, `opencode pair --remote` (OpenTunnel), `opencode stats`, `apps/desktop` и `apps/web` на собственном Rust GPU UI-фреймворке **Rune**. Timed leader keymaps, command palette, session tabs rail.",
+      "protocol": "Агенты `build` и `plan` (`Tab`), 32+ инструмента (`read`, `edit`, `write`, `patch`, `glob`, `grep`, `shell`, `webfetch`, `websearch`, `todo`, `question`, `skill`, `subagent`, `wait`, `cancel`, `cd` с `local:`/`wrk_:`/`machine:`, `file-diff`, `env-secret`, `classify`, `artifact`, `cross-session`, `session-search`, `machine`, `mcp-resource`, `mcp-events`, `image-generate`, `video-generate`) + TypeScript/Bun CodeMode REPL с zstd-снапшотами.",
+      "sandbox": "Облачные/удалённые workspace-песочницы (`wrk_…`), изоляция TS CodeMode; на локальном хосте у встроенного `shell` отсутствует обязательный bwrap/seatbelt-контур.",
+      "approvals": "Композируемая политика (`permission/policy.ts`): `override` (last-match-wins) и `fallback` (закрывает только `ask`). Защита `explicitActions` (напр. `artifact_publish`): wildcard `allow` их не разрешает. Кросс-ОС нормализация путей.",
+      "checkpoints": "`Snapshot.Service` + `SessionRevert` (`stage`/`clear`/`commit` по `messageID`, только история или с файлами) — уже учтено в Sqwidix `S133-13`.",
+      "subagents": "`subagent` с фоновым `<background-result kind=\"subagent\">`, follow-up по `sessionID`, запретом на самовольную смену модели и запретом на polling-спам; межсессионный `cross-session` и `machine`.",
+      "memory": "Упреждающая фоновая компакция (`background: true`, `precompute` при приближении к буферу 15%/16k). Опциональный `HomeMemoryPlugin`: ежедневная фоновая реорганизация `~/.local/share/.../files/{memory/,docs/,scripts/}` и авто-скиллов (подгружаются через `grep`, не в базовый промпт).",
+      "providers": "35+ встроенных провайдер-плагинов (Anthropic, OpenAI, ChatGPT, Vertex, Bedrock, Azure, OpenRouter, LiteLLM, Ollama, LM Studio, vLLM, xAI, Copilot, GitLab, Databricks, Cloudflare, Portkey, Poe, Cerebras, Nvidia и др.) + мульти-аккаунтовый `auth switch/export/import`.",
+      "hooks_plugins_cron": "Типизированные `PluginHooks` (`aisdk`, `session`, `permission`, `push`, `shell`, `tool`; `tool.execute.before` fail-closed). CLI `opencode plugin add/list/check/update/remove` (npm/git). `AutomationLifecycle` в SQLite: таймеры (`At`/`Every`/`Cron` с `tz`) + событийные Watch-триггеры с курсором и авторизацией при создании.",
+      "audit_excess": "Перегруженная архитектура (Effect-TS + Drizzle SQLite + Bun + свой GPU UI-фреймворк Rune + `ai-rs`), лишний `video-generate` и отсутствие локального bwrap-sandbox для `shell`. Формат плагинов и упрощение снапшотов уже адаптированы в Sqwidix; дополнительно берём только `explicitActions` в политиках прав."
+    },
+    {
+      "name": "Qwen Code",
+      "repo": "QwenLM/qwen-code",
+      "category": "flagship",
+      "license": "Apache-2.0",
+      "ux_only": false,
+      "stars": 31374,
+      "pushed_at": "2026-12-14T11:59:10Z",
+      "latest_version": "v0.30.0",
+      "ui_surfaces": "Ink TUI (`qwen`), headless `-p`, Web Shell (`qwen serve` поверх ACP с diff/commit `/log` и Scheduled Tasks), Tauri 2 Desktop (`packages/desktop`), VS Code / Zed / JetBrains, 14 чат-каналов (`packages/channels`), SDK TS/Python/Java. Команды `/arena`, `/coordinate`, `/loop`, `/compress-fast`, `/diff` (по ходам), `/context detail`, `/hooks`, `/curator`, `/learn`, `/peers`, `/model --fast|--voice|--vision|--compaction|--image`, `/effort`, `/language` (9 языков, вкл. `ru-RU`), `!` shell.",
+      "protocol": "ACP-bridge демон `qwen serve` с event bus и bounded replay. Инструменты: `read-file`, `edit`, `write-file`, `notebook-edit`, `shell`, `monitor` (стриминг stdout как `<task-notification>`), `lsp`, `code-mode`, `browser-use`, `cua-driver`, `image-gen`, `todoWrite`, `askUserQuestion`, `enterPlanMode`/`exitPlanMode`, `cron-create/delete/list`, `task-*`, `team-*`, `tool-search`, `search-memory`/`manage-memory`, `autofix-pr`.",
+      "sandbox": "Linux Tool Execution Sandbox (`bwrap` с `network: closed` и fallback на встроенный Landlock ABI 3+ только при `network: open`, fail-closed); команда `qwen sandbox --verify` проверяет реальную изоляцию записи/PID/сети; битый конфиг блокирует старт с exit code 52. Также macOS Seatbelt и Docker/Podman.",
+      "approvals": "5 режимов (`plan`, `default`, `auto-edit`, `auto`, `yolo`). Двухэтапный **Auto Mode**: Stage 1 быстрый (~300 мс, `{shouldBlock}`), Stage 2 thinking CoT при блоке для снятия ложных срабатываний; вырезание широких `Bash(*)`/`Agent` allow-правил и защита системных путей (`.qwen/`, `.git/`, `package.json`, workflows).",
+      "checkpoints": "Файловые чекпоинты перед правками (`/restore` / `managed-tool-file-history`), `/rewind`, `/branch` (форк), `conversations-recovery`. Внутри жёсткого Linux `executionSandbox` файловые чекпоинты пока отключены (остаётся откат диалога).",
+      "subagents": "3 режима: обычные субагенты (`create-sub-session`, `/fork`), `/coordinate` (Agent Team: до 3 read-only исследователей + 1 writer в worktree) и `/arena` (best-of-N моделей в изолированных worktree с выбором победителя).",
+      "memory": "`QWEN.md`/`AGENTS.md`/`QWEN.local.md` + фоновая Auto-memory (`MEMORY.md` с лимитом 200 строк, `pinned/`, `/memory migrate-worktree`) + встроенный коннектор **Mem0** (`mem0-v2`/`v3`/`oss`, запись только по хуку подтверждения) + `/compress-fast` (без LLM).",
+      "providers": "Протоколы `openai`, `anthropic`, `gemini`, `vertex-ai` + кастомные `providerProtocol`, hot-reload `modelProviders` (~300 мс), роли маршрутов (`supportsImageGeneration`, `realtimeOnly` для Live Voice, `--fast`, `--vision`, `--compaction`).",
+      "hooks_plugins_cron": "4 типа хуков (`command`, `http`, `function`, `prompt` LLM), стабильные ключи `v1:<Event>:<matcher>:<hash16>`, `/hooks` с hot-reload и `/hooks doctor` / `disable --broken`. Скиллы (`/learn`, `/curator`). Cron: `/loop` (в т. ч. автономный режим без промпта) и Web Shell Scheduled Tasks с доставкой в 16 каналов и **shell `gate`** (пропуск тика при exit 0 + пустой stdout). 14+ чат-каналов (`steer`/`collect`/`followup`/`inject`).",
+      "audit_excess": "Огромная матрица поверхностей и зависимостей (Tauri 2 Desktop, Web Shell, 14 чат-каналов, CUA, Live Voice, mobile-mcp, встроенный Mem0, `/learn` из видео). У Sqwidix чище десктоп-стек (Electron-only в `0.1.4.0.7`) и RFC 5545 cron; берём `gate` для cron, `sandbox --verify` и `v1:...` ключи + `hooks doctor`."
+    }
+  ],
+  "proposals": [
+    {
+      "id": "H08-S01-01",
+      "area": "hooks",
+      "change": "Добавить стабильные content-addressed ключи хуков `v1:<Event>:<matcher>:<hash16>` и подкоманды диагностики/управления `hooks doctor` и `hooks disable --broken` для быстрого отключения битых хуков без правки конфига вручную.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "QwenLM/qwen-code v0.30.0 (docs/users/features/hooks.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-02",
+      "area": "cron",
+      "change": "Добавить опциональный детерминированный `gate`-скрипт к задачам `sqwidix cron`: перед запуском агента запускается команда проверки; при exit 0 и пустом stdout тик пропускается без вызова модели и без траты шагов/секунд A20, а непустой stdout передаётся задаче.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "QwenLM/qwen-code v0.30.0 (docs/users/features/scheduled-tasks.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-03",
+      "area": "sandbox",
+      "change": "Добавить команду самопроверки границ изоляции (`sandbox --verify` / `doctor --verify-sandbox`): реальная проверка записи в workdir, отказа записи вне workdir и статуса PID/network namespace до старта задачи с политикой fail-closed.",
+      "risk": "medium",
+      "license": "Apache-2.0",
+      "source": "QwenLM/qwen-code v0.30.0 (docs/users/features/sandbox.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-04",
+      "area": "trust",
+      "change": "Добавить фазу discovery перед `sqwidix trust allow`: до подтверждения папки выводить сводку найденных локальных hooks, MCP-серверов, кастомных команд и опасных переопределений настроек.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "google-gemini/gemini-cli v0.73.0 (docs/cli/trusted-folders.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-05",
+      "area": "plugins",
+      "change": "Внедрить update-diff consent при обновлении расширений в `sqwidix plugins`: повторно запрашивать согласие пользователя только если между версиями изменились capabilities, hooks, MCP или исполняемые скрипты.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "google-gemini/gemini-cli v0.73.0 (docs/extensions/reference.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-06",
+      "area": "approvals",
+      "change": "Привязать вердикты JEV к снимку ревизии прав, настроек и окружения (`ScoreAuthorization`) с авто-инвалидацией при их смене, и ввести маркер `prompt-user` правил политики, который не обходится авто-режимами.",
+      "risk": "medium",
+      "license": "Apache-2.0",
+      "source": "openai/codex rust-v0.177.4 (codex-rs/core/src/guardian/score_authorization.rs, app-server/README.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-07",
+      "area": "checkpoints",
+      "change": "Расширить `/rewind` (`Esc Esc`) выбором одного из трёх режимов (откат диалога + файлов, только диалога или только файлов) и добавить именованные закладки состояния `/resume save <tag>`.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "google-gemini/gemini-cli v0.73.0 (docs/cli/rewind.md, docs/cli/session-management.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-08",
+      "area": "worktrees",
+      "change": "Добавить автоматическую уборку немодифицированных worktree (`maybeCleanup`: если нет отличий от `base_sha`, удалять worktree при завершении, иначе сохранять).",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "google-gemini/gemini-cli v0.73.0 (packages/core/src/services/worktreeService.ts)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-09",
+      "area": "permissions",
+      "change": "Ввести список `explicitActions` в `permissions.py` / `safety.py`: широкие wildcard-разрешения (`allow: *`) никогда не открывают критические действия (публикация, `git push`, удаление вне workdir) без явного правила.",
+      "risk": "low",
+      "license": "MIT",
+      "source": "anomalyco/opencode v2.5.1 (packages/core/src/permission/policy.ts)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-10",
+      "area": "memory",
+      "change": "Если когда-либо включать opt-in память между сессиями (off по умолчанию), оформлять кандидатов только через рецензируемый `/memory inbox` (`.patch` и черновики `SKILL.md` с dry-run) без прямой записи агентом.",
+      "risk": "medium",
+      "license": "Apache-2.0",
+      "source": "google-gemini/gemini-cli v0.73.0 (docs/cli/auto-memory.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-11",
+      "area": "ui",
+      "change": "Добавить в `sqwidix chat` UX-команду `/btw` для короткого бокового вопроса по текущему контексту без засорения основной истории воркера (строго UX-идея без заимствования кода).",
+      "risk": "low",
+      "license": "Proprietary (UX-only)",
+      "source": "anthropics/claude-code v2.1.346 (CHANGELOG.md, UX-only)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S01-12",
+      "area": "limits",
+      "change": "Сохранить строгие физические бюджеты A20 (`seconds` и `steps`/`cycles`) вместо токен-лимитов на компакцию, ревьюеров и планировщик, используемых у конкурентов.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "openai/codex rust-v0.177.4, google-gemini/gemini-cli v0.73.0, QwenLM/qwen-code v0.30.0",
+      "status": "ours-better"
+    },
+    {
+      "id": "H08-S01-13",
+      "area": "orchestration",
+      "change": "Сохранить детерминированный `plan_split`/`plan_run` (непересекающееся владение файлами и волны по 2–3 worktree) + `AcceptanceBoard` с finish-гейтом вместо неформализованного общения Agent Teams.",
+      "risk": "low",
+      "license": "Proprietary (UX-only)",
+      "source": "anthropics/claude-code v2.1.346 (Agent Teams, UX-only), QwenLM/qwen-code v0.30.0 (/coordinate)",
+      "status": "ours-better"
+    },
+    {
+      "id": "H08-S01-14",
+      "area": "desktop",
+      "change": "Сохранить единый десктоп Electron + точечный системный `rust_supervisor.rs` (решение `0.1.4.0.7`) вместо поддержки параллельного Tauri 2 (как в Qwen Code) или собственного GPU-движка (Rune в OpenCode).",
+      "risk": "low",
+      "license": "MIT",
+      "source": "anomalyco/opencode v2.5.1 (packages/desktop Rune), QwenLM/qwen-code v0.30.0 (packages/desktop Tauri)",
+      "status": "ours-better"
+    },
+    {
+      "id": "H08-S01-15",
+      "area": "channels",
+      "change": "Не добавлять встроенный комбайн из 14 мессенджеров (WeChat, QQ, DingTalk, Feishu, WeCom, Email, Teams, Slack) — достаточно `sqwidix web` и Telegram-уведомлений/доставки `[notify]`/`cron`.",
+      "risk": "high",
+      "license": "Apache-2.0",
+      "source": "QwenLM/qwen-code v0.30.0 (packages/channels/), anthropics/claude-code v2.1.346 (Channels)",
+      "status": "skip"
+    },
+    {
+      "id": "H08-S01-16",
+      "area": "bloat",
+      "change": "Отклонить терминальных питомцев (`/pets`), встроенную генерацию видео/голоса (`video-generate`, `realtimeOnly`), mobile-mcp и отдельный TypeScript/Bun CodeMode хост как избыточное усложнение ядра.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "openai/codex rust-v0.177.4, anomalyco/opencode v2.5.1, QwenLM/qwen-code v0.30.0",
+      "status": "skip"
+    }
+  ]
+}

@@ -1,0 +1,262 @@
+{
+  "slot": "S10",
+  "date": "2026-12-14",
+  "base_sha": "f8b0c68",
+  "harnesses": [
+    {
+      "name": "QodeX",
+      "repo": "QodeXcli/QodeX",
+      "category": "niche",
+      "license": "Apache-2.0",
+      "ux_only": false,
+      "stars": 33,
+      "pushed_at": "2026-11-21T14:17:28Z",
+      "latest_version": "v2.7.0 (release) / 2.40.0 (package.json)",
+      "ui_surfaces": "Шесть поверхностей: TUI на Ink 5 + React 18 (`qodex`/`qx`), headless (`-p`/`--print`), локальная панель управления `qodex dashboard` (127.0.0.1, токен `?k=`/`x-qodex-token`, реальные мутации конфига/памяти/cron через `POST /api/action`), нативное Rust-окно/Chrome `--app` (`qodex desktop`), локальная доска `qodex desk` (до 6 столов, `qodex desk serve`) и шлюз ботов (Telegram, Discord, Slack, WhatsApp, Signal, Matrix E2EE WASM, Email). Клавиатура TUI: `Ctrl+C`/`Esc` (стоп; двойной `Ctrl+C` для выхода), `Shift+Tab` (`manual`/`auto`/`always`), `Ctrl+B` (`SideRunDock`), `Alt+←/→`, `Ctrl+A`, `Ctrl+W`, `Ctrl+U`, `Shift/Alt+Enter`, `Tab` (`SLASH_CATALOG`), `isPasteBurst` чип при пасте.",
+      "protocol": "100+ инструментов (`src/tools/*`): ФС (`read_file`, `edit_symbol` AST, `multi_file_edit` до 50 файлов), Tree-sitter codegraph, `shell`/`code_run`, Playwright `browser_*`, `computer_use_tree`/`invoke` (AT-SPI/AX/UIA с повторной сверкой дерева), статический анализ бинарников `re_inspect`, Frida-инструментация `rea`, БД/Docker/WordPress/MCP. Профили `--profile` без тихого fallback. Поверх цикла работают `syntax-gate`, `completion-gate.ts` (EN+FA проверка claims без edit/тестов), `output-guardrail.ts` и по-языковая авто-верификация.",
+      "sandbox": "`runtime.backend: docker` (`src/runtime/docker-args.ts`): монтирует проект в `/workspace`, отключает `docker.sock`, host `$HOME`, capabilities и сеть (`--network none`); при отсутствии Docker падает с `[SANDBOX_UNAVAILABLE]` без тихого отката на хост. Для `code_run` на macOS используется `sandbox-exec`.",
+      "approvals": "Три режима (`manual`, `auto`, `always`). В `src/security/command-risk.ts` постоянный грант (`always`) привязывается строго к точной нормализованной команде с аргументами, а необратимые команды (`irreversible`, вкл. GNU-флаги `--recursive --force`, `git push --force`) помечены `neverBlanket` и спрашиваются всегда. `browser_click/fill/evaluate`, `computer_use_*` и `browserbase` `start`/`act` спрашивают всегда (в `desk` пауза на `sentinel` с 10-мин таймаутом).",
+      "checkpoints": "Двойной слой: `src/safety/snapshot.ts` снимает авто-`git stash` (`qodex-auto/<session>/<N>`) перед деструктивными bash-паттернами (хранение 50 ходов, `/undo`, `/snapshot restore`) и `src/agent/git-sandbox.ts` ведёт скрытую ветку `qodex/sandbox-<id>` с `reset --hard` к чекпоинтам.",
+      "subagents": "`task` (изолированный субагент), `gather` (параллельные чтения), `SideRunDock` (`/background`), DAG-оркестратор (`src/orchestration/engine.ts` со срезом контекста по импорт-графу, `QaNode` и `StagingArea`), плюс `qodex desk` (до 6 локальных столов, последовательных при общем `cwd`, с вычисткой секретов и лимитом 3 хопа при handoff).",
+      "memory": "5 слоёв: `QODEX.md` (ручные правила), `session_facts` (`project`/`user`) в SQLite `~/.qodex/sessions.db` с FTS5 поиском (`recall`) и двусторонним Markdown-зеркалом (`/memory export|import` через `MEMORY.md`), `project_worklog`, эпизодическая память (`episodes/*.jsonl`, MMR + codebase-fit) и сессии `/resume`. Плюс multi-tier prompt caching, `result-aging`, `tool-gating` и авто-профиль стиля кода.",
+      "providers": "Локальные `Ollama` и `LM Studio` по умолчанию, а также `Anthropic`, `OpenAI`, `Gemini`, `DeepSeek`, `OpenRouter`, `Groq` и любые OpenAI-compatible шлюзы (`add_provider` хранит ключи в `~/.qodex/.env`).",
+      "hooks_plugins_cron": "Shell-хуки (`PreToolUse` blocking, `PostToolUse`, `SessionStart`, `PreCompact`, `SessionEnd`) с fail-closed редaкцией `QODEX_TOOL_ARGS_JSON` (`redactObject` без fallback на сырые аргументы). Пользовательские плагины (`user-tool.ts`) через шаблоны с экранированием без `eval`; пре-инсталляционный скан безопасности скиллов. Самообучение скиллов (off по умолчанию): карантин → независимый judge + `codebase-fit` → `witness`/worktree eval → UCB1 A/B. Планировщик (`src/schedule/`, `qodex up`) через `launchd`/`crontab` с рецептами `verified-pr`/`maintain`, `qodex-receipt`, circuit breaker и токен/USD/wall-time бюджетами.",
+      "audit_excess": "Чрезмерно широкий комбайн: Frida-инструментация (`rea`), реверс бинарников (`re`), GUI-клики по экрану (`desk`), 7 чат-ботов с Matrix WASM, ShareGPT-экспорт, UCB1 самообучение скиллов и токенные/USD бюджеты (несовместимо с A20). Берём: `neverBlanket` и точную привязку грантов к аргументам, авто-`git stash`, `completion-gate`, скан безопасности скиллов, fail-closed редaкцию хуков и двустороннее зеркало `MEMORY.md` + FTS5."
+    },
+    {
+      "name": "heddle",
+      "repo": "roackb2/heddle",
+      "category": "niche",
+      "license": "MIT",
+      "ux_only": false,
+      "stars": 28,
+      "pushed_at": "2026-09-30T06:50:33Z",
+      "latest_version": "runtime-v9.2.0 (@heddleagent/cli 6.1.0)",
+      "ui_surfaces": "Три поверхности: TUI `heddle`/`heddle chat` на Ink 6.8 + React 19 (`Shift+Enter`, `Ctrl+Z/Y`, `Up/Down`, `!<cmd>`, уведомления ОС/Warp/bell, `/model`, `/reasoning`, `/session`, `/compact`, `/skills`, `/browser`, `/subagents`, `/mcp`, `/drift`), headless `heddle ask` (`--prompt-file -`, `--output jsonl` с `schemaVersion: 1`) и браузерный control plane `heddle daemon` (`127.0.0.1:8765`, Express + tRPC + SSE, `web-v2` React/Vite/Monaco для десктопа/телефона через Tailscale Serve, 3-режимный Review `Current`/`Turn history`/`Evidence`, верстак Heartbeat).",
+      "protocol": "Инструменты: `list_files`, `read_file`, `search_files`, `edit_file`, `delete_file`, `move_file`, память, `web_search`, `view_image`, опциональный `browser_*` (Playwright или native Chrome CDP с привязкой к первому домену), `update_plan`, `read_agent_skill`, MCP и разделение shell на `run_shell_inspect` (allowlist без редиректов/цепочек/subshell) и `run_shell_mutate`. Turn-scoped профили `builtin:ask|code|review` и `.agents/agents/<id>/AGENT.md`. Опциональный observe-only детектор семантического дрейфа на `cyberloop`.",
+      "sandbox": "OS-песочницы нет (честно задокументировано в `execution-boundaries.md`: «обёртка без второго бэкенда — не граница», процесс работает с правами пользователя). При этом строгая каноническая проверка путей `WorkspacePathPolicy` (`realpath` и ближайший существующий родитель), единая также для заметок памяти (закрывает symlink-escape).",
+      "approvals": "5 режимов в `.heddle/config.json`: `default`, `auto`, `unattended` (без промптов, отказ на границах, сеть/prod/неизвестные корни запрещены), `unrestricted` (auto-approve на fallback с сохранением deny-правил и жёстких проверок) и `custom` (`autopilot` по корням, capabilities и окружениям). Запоминание per-project одобрений.",
+      "checkpoints": "`AgentLoopCheckpointService` сохраняет сериализуемые чекпоинты цикла, транскрипт и трассу, а также есть `working-set/checkpoint`, `memory/checkpoint`, `portable-directory/checkpoint` и чекпоинты Heartbeat; пошагового git-отката файлов нет.",
+      "subagents": "Жёстко ограниченные дочерние агенты (`src/core/delegation/`): read-only `builtin:ask`/`builtin:review` (только `workspace.read`) и `builtin:code` с тем же approval-контуром, что у родителя. Лимиты: max 4 ребёнка, max 3 параллельно, до 32 шагов (default 24), до 15 мин (default 5 мин). В JSONL события обёрнуты в `delegation.child.activity`.",
+      "memory": "Каталогизированная Markdown-память `.heddle/memory/` с двухфазным обновлением: основной агент фиксирует кандидата, а ограниченный maintainer-проход раскладывает факты по каталогу (в чате — в фоне, в `ask` — inline). CLI `heddle memory status|list|read|search|validate`. Загружается только первый найденный файл инструкций (`HEDDLE.md` → `AGENTS.md` → `CLAUDE.md`).",
+      "providers": "OpenAI (API key или экспериментальный OAuth), Anthropic (API key), Kimi Platform, Ollama, LM Studio, LiteLLM, vLLM, Hugging Face router, OpenRouter, Together AI, Groq.",
+      "hooks_plugins_cron": "Нет пользовательских shell-хуков и плагинов (расширяемость через TypeScript SDK, Agent Skills и MCP). Сильный `heddle heartbeat` (опционально `@heddleagent/postgres/heartbeat`): исходы `continue`/`pause`/`complete`/`escalate`, явный `resume` для paused-задач, атомарный `claimTaskExecution` с `executionId`-fencing (`claim-lost`) и явный recovery-проход при рестарте без фабрикации успешного запуска.",
+      "audit_excess": "У Sqwidix уже есть Electron-десктоп, JEV-гейт, плагины, пошаговый откат, `plan_split`, `AcceptanceBoard` и RFC 5545 `sqwidix cron`. Не берём роль встраиваемого TS SDK под AgentCore/PG, Monaco Editor и внешние OpenAI-эмбеддинги `cyberloop`. Берём: каноническую проверку путей и для памяти, разделение `shell_inspect`/`mutate`, `claim`-fencing с `executionId` + явный recovery в `cron`, двухфазный maintainer памяти + `validate` и правило «первый найденный файл контекста»."
+    },
+    {
+      "name": "praex-cli",
+      "repo": "ailucius/praex-cli",
+      "category": "niche",
+      "license": "MIT",
+      "ux_only": false,
+      "stars": 1,
+      "pushed_at": "2026-12-14T11:31:07Z",
+      "latest_version": "v0.1.92 (opencode 1.17.6)",
+      "ui_surfaces": "Пять поверхностей (форк OpenCode на Bun 1.4.5 + Effect v4 + SolidJS): TUI `praex` на `@opentui/core` (настраиваемые биндинги с `<leader>` в `tui.json`, сворачиваемые тулы, шпаргалка `shortcut-sheet.ts`), Electron 45 Desktop (`packages/desktop`), Web UI (`packages/app`), headless `praex run`/`serve`/`acp` и Remote Control (`/rc` / `--rc`) через исходящий туннель к `praex.ai/rc` для управления с телефона.",
+      "protocol": "Инструменты OpenCode (`read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, `shell`, `lsp`, `webfetch`, `websearch`, `task`, `skill`, `memory`, `plan`) + гибридный test-browser + расширение Chrome `Hands` v2 (проверяет `origin` и `frameOrigin` на момент выполнения). Workflow `/ship` (запрет на выдумывание тест-результатов). Поверх цикла: `doom-loop.ts` (детект циклов 1..10 и churn 4/16 без `bash.description`), `done-check.ts` (до 2 ретраев верификации после правок) и opt-in `hyper-verify.ts` (до 6 параллельных worktree со слепым критиком по `git diff`).",
+      "sandbox": "Opt-in OS-песочница `PRAEX_SANDBOX=1` (`packages/opencode/src/tool/sandbox.ts`): `bwrap` на Linux и `sandbox-exec` на macOS с пробросом workspace и temp-папок.",
+      "approvals": "Три защитных контура: `readonly.ts` (тихо разрешает проверенные read-only команды внутри проекта без редиректов/subshell), `guard.ts` (`destructive`, 121 КБ — перехватывает опасный shell, отслеживает `ln -s` внутри команды и правки `CODE_FILES` даже в auto-режиме), и `FINAL_CONTROL` в `hands/access.ts` (всегда спрашивает перед финальными кликами вроде `send`/`pay`/`delete`/`publish`).",
+      "checkpoints": "Стандартный откат OpenCode (`revert.ts`, `checkpoint-lists.ts`) + opt-in `branch-backtrack.ts`: CoW-снимки дерева через приватный временный `GIT_INDEX_FILE` (без порчи `.git/index` пользователя) и совместный откат файлов/контекста с `<dead-end-note>` при тупике.",
+      "subagents": "`task` с `subagent-permissions.ts`: дочерний агент наследует `external_directory`, `destructive` и все `deny`-правила родителя, а браузерные права (`browser`, `browser_act`), `todowrite` и `task` по умолчанию запрещаются.",
+      "memory": "Per-user память (`session/memory.ts`, тул `memory`): отдельные `.md`-файлы фактов и индекс `MEMORY.md`, инжектируемый в системный промпт (без секретов); усечение длинных выводов тулов в глобально-уникальные файлы (`truncate.ts`).",
+      "providers": "Все провайдеры OpenCode (Anthropic, OpenAI, Gemini, Groq, DeepSeek, Mistral, OpenRouter, xAI, Ollama, LM Studio, llama.cpp, vLLM) + собственные post-trained Gen-3 модели Praex (Velox IV, Faber III, Lucia IV) через `praex login`.",
+      "hooks_plugins_cron": "Плагины `@opencode-ai/plugin` и слэш-команды. Сильный `praex schedule` поверх OS-таймеров (`systemd`/`launchd`/Task Scheduler): фиксирует `pickBin` и `XDG_*`, запускает задачу в отдельном worktree на локальную ветку `praex/schedule/...`, держит 60-мин лимит, lock-лизы (`STALE_LOCK_MS`/`HUNG_LOCK_MS`) и жёстко запрещает исходящие действия (`git push`, `gh` mutations/api, `publish` включая обёртки `env`/`git -C`/`sh -c`).",
+      "audit_excess": "Тяжёлое Bun+Effect v4+SST облачное монорепо с SaaS-консолью, биллингом Gen-3, облачным релеем `/rc` и Chrome-расширением `Hands`. У Sqwidix бесплатный локальный `sqwidix web`, `plan_split`, `AcceptanceBoard` и `sqwidix compare`. Берём: детектор `doom-loop.ts` (period 1..10 и churn), запрет исходящих действий + фиксацию бинарника/XDG в `cron`, приватный `GIT_INDEX_FILE` для снапшотов (`branch-backtrack`) и честную отчётность тестов в `/ship`."
+    },
+    {
+      "name": "openrig",
+      "repo": "mvschwarz/openrig",
+      "category": "niche",
+      "license": "Apache-2.0",
+      "ux_only": false,
+      "stars": 9091,
+      "pushed_at": "2026-12-14T11:34:31Z",
+      "latest_version": "v0.7.32",
+      "ui_surfaces": "Три поверхности поверх Node.js 22/24 + Hono + SQLite: CLI `rig` (87 подкоманд), собственный безынковый TUI (`rig tui` / `openrig-tui` с unix control socket для агентов, декодером escape/SGR-мыши/bracketed-paste, k9s-скроллом `↑↓`, `←→`, `Esc`, `PgUp/PgDn`, экранами топологии/очереди/логов/спеков/For You), maintenance-mode Web UI (`packages/ui`) и Slack Socket Mode шлюз.",
+      "protocol": "Сам LLM не вызывает — оркестрирует команды агентов из `rig.yaml` v0.2 (`pods`, `members`, `edges`, `services: compose`) в `tmux`/`herdr`/`cmux` через 6 `RuntimeAdapter` (`claude-code`, `codex`, `pi`, `omp`, `terminal`, `stub`) и локальный stdio MCP (`rig mcp serve`, 18 тулов, включая `rig_queue_wait` с прогресс-пингом каждые 20 с). Трёх-осевая модель живости (`session` × `activity` × `resumability` + честное `unknown`/`not_verified` при `shell_foreground`) и `checked-seat-stop` precondition перед остановкой.",
+      "sandbox": "Изоляции процессов на рантаймах нет (`tmux`-панели с правами пользователя). Для HTTP API демона действует защита от DNS-rebinding и CSRF (`browser-access.md`: проверка `Host` с авто-распознаванием Tailscale и строгого `Origin`, не отменяемая bearer-токеном).",
+      "approvals": "`permission_policy` REF (`builtin:locked|standard|open|yolo|auto`, относительный путь или `none`), без тихого fallback при невалидном ref. Опция `--non-interruptive` прокидывает флаги пропуска первичных диалогов (`skipDangerousModePermissionPrompt` для Claude, `-c notice.*=true` для Codex) без изменения файлов настроек.",
+      "checkpoints": "SQLite `CheckpointStore` по узлам (`summary`, `current_task`, `next_step`, `blocked_on`, `key_artifacts`, `continuity_source`) и `claude-compaction-enforcer.ts` с файлами `COMPACTION-STATE.json` (защита от повторной отправки `/compact` после рестарта демона) и пакетом восстановления.",
+      "subagents": "Постоянные сидения (seats) в графе `pods`/`edges` (`starter`=2, `workshop`=4, `factory`=7 агентов), очереди задач (`rig queue`), масштабирование пулов и worktree-сборки (`worktree-builds.md` с проверкой `readlink -f` от кросс-дерева).",
+      "memory": "Context Packs (статические и из `SKILL.md`, отдаваемые через `rig context get`), `lore-routing`, `culture_file` и структурированные чекпоинты в SQLite; векторного поиска нет.",
+      "providers": "Не вызывает модели сам — переиспользует локальные подписки/ключи `Claude Code`, `Codex`, `Pi`, `Oh My Pi`.",
+      "hooks_plugins_cron": "Переносимые бандлы (`rig bundle`) с `package-digest` (`SHA-256` по `<JSON.stringify(path)>\t<sha256>\n` в UTF-16 порядке) и инспекцией до установки. Встраивает хуки/настройки в `~/.tmux.conf`, `~/.codex/config.toml`, Claude Code. Встроенного RFC 5545 `cron` по расписаниям нет.",
+      "audit_excess": "Громоздкая оркестрация «цивилизаций» из 4–7 постоянных терминальных агентов в `tmux` с 94 миграциями SQLite, 87 командами CLI, Slack-ботом и мутацией конфигов `tmux`/`codex`. У Sqwidix сольное ядро и `plan_split` без постоянного зоопарка терминалов. Берём: 3-осевую таксономию живости + `unknown`, `checked-seat-stop`, канонический `package-digest`, `Host`/`Origin` защиту в `web`, 20-сек прогресс-пинг в долгих ожиданиях и self-check worktree."
+    },
+    {
+      "name": "ouroboros",
+      "repo": "Q00/ouroboros",
+      "category": "niche",
+      "license": "MIT",
+      "ux_only": false,
+      "stars": 6440,
+      "pushed_at": "2026-12-13T19:53:32Z",
+      "latest_version": "v0.65.8",
+      "ui_surfaces": "Четыре поверхности на Python >= 3.12: Typer CLI `ouroboros`, интеграция `ooo <cmd>` и MCP-сервер для 14+ хостов, Textual TUI (`DashboardScreenV3`, `ExecutionScreen`, `LineageDetail`, `LogsScreen`, `DebugScreen` с биндингами `q/p/r/d/l/s/e/1..4` и честным статусом только по событию) и Web Console (`ouroboros gui` на stdlib `ThreadingHTTPServer`, CSRF/DNS-rebinding защита через заголовок `X-Ouroboros-Token` и проверку loopback-`Host`).",
+      "protocol": "Spec-first конвейер: Сократическое интервью (`ambiguity <= 0.2`) → неизменяемый `Seed` YAML (без утечки команды проверки в контракт исполнителя) → Execute → 3-stage Evaluation (Mechanical → Semantic → Multi-Model Consensus). В `ooo auto`: проверка цитат `evidence_check.py` (без модели!), контракт 1-кратного ретрая `handoff_contract.py` по `idempotency_key`, PAL-эскалация `1x→10x→30x`, 3-компонентный дрейф (`<= 0.3`) и 4-паттерновый детектор стагнации (`stagnation.py`) + 5 латеральных персон.",
+      "sandbox": "Сильный fail-closed `exec_sandbox.py` (`_confine_exec.py`, `_confine_windows.py`) для верификационных команд контроллера: `unshare`+`Landlock`+private `/dev/shm` tmpfs (Linux), `sandbox-exec` (macOS), `AppContainer` (Windows), `O_NOFOLLOW` + проверка `(st_dev, st_ino)` корней и запрет `st_nlink > 1` (hardlink-побег), `deny_network=True`; при отсутствии изоляции возвращает `SandboxUnavailable`. Внешние CLI работают под своими правами.",
+      "approvals": "Опирается на `resolve_llm_permission_mode` для внешних рантаймов; для UserLevel плагинов единый chokepoint `plugin/firewall.py` (94 КБ) с pre-check доверия и единичным запросом подтверждения.",
+      "checkpoints": "Полный Event Sourcing в SQLite (`persistence/event_store.py`, `checkpoint.py`) с replay и lineage + авто-коммиты по AC (`checkpoint_commits.py` с фильтром `_SECRET_PATH_RE`). Нативный `--resume` поддерживается не всеми 14 бэкендами (`runtime-capability-matrix.md`).",
+      "subagents": "9+ ролевых промптов (`src/ouroboros/agents/*.md`, загрузка по требованию) и fan-out по критериям приёмки через оркестратор и внешние CLI-бэкенды.",
+      "memory": "`EventStore`, `ArtifactStore`, `brownfield.py` (автодетект стека) и `repo_context.py`; сквозной пользовательской семантической памяти между несвязанными проектами нет.",
+      "providers": "Direct Anthropic, LiteLLM (100+ моделей) и 14+ адаптеров CLI-агентов (Claude Code, Codex, OpenCode, Hermes, Gemini, Kiro, Copilot, Pi, OMP, Zcode, Goose, GJC, Antigravity, Grok, DeepSeek Harness).",
+      "hooks_plugins_cron": "Зрелая безопасность плагинов (`src/ouroboros/plugin/`): `firewall.py` (аудит `argv` + `sha256(stdout/stderr)` без секретов и текста), внешний `trust_store.py` в `~/.ouroboros/trust/` вне хешируемого дерева плагина (сброс при смене версии, чтобы доверие не ломало `canonical_tree_hash`), `digest.py`, `lockfile.py`, `hooks.py` (версионированная схема). Пользовательского `cron`-планировщика нет.",
+      "audit_excess": "Перегруженная мета-философия (30 поколений Wonder/Reflect с порогом онтологий 0.95, 9+ персон, обязательное интервью на мелкие правки) и поддержка 15 разнородных внешних CLI (с неполной матрицей resume). У Sqwidix уже есть `cron`, Electron GUI и живой talker/worker. Берём: `exec_sandbox` (Landlock/`O_NOFOLLOW`/`dev+ino`/`nlink==1`), проверку цитат `EvidenceSpan`, `stagnation.py`, `watchdog` от `created_at`, внешний `trust_store` плагинов и `handoff_contract`."
+    }
+  ],
+  "proposals": [
+    {
+      "id": "H08-S10-01",
+      "area": "safety",
+      "change": "Привязывать постоянные гранты в `safety.py` строго к точной нормализованной команде с аргументами, ввести `neverBlanket` для необратимых команд (вкл. GNU-флаги `--recursive --force`) и автоматический именованный `git stash` перед опасной операцией.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "QodeXcli/QodeX 2.40.0 (src/security/command-risk.ts, src/safety/snapshot.ts)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-02",
+      "area": "acceptance",
+      "change": "Добавить одноразовый `completion-gate` перед `finish` для задач без формального WORK-чеклиста: сверять утверждения модели («исправил», «тесты прошли») с реальными успешными edit/test вызовами в сессии и при отсутствии доказательств возвращать шаг.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "QodeXcli/QodeX 2.40.0 (src/agent/completion-gate.ts)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-03",
+      "area": "plugins",
+      "change": "Добавить пре-инсталляционный сканер безопасности внешних скиллов/плагинов (prompt injection, hidden unicode, утечка секретов, деструктивный shell) до записи на диск и fail-closed редaкцию env хуков (безопасный placeholder при сбое парсинга).",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "QodeXcli/QodeX 2.40.0 (src/hooks/executor.ts, README.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-04",
+      "area": "memory",
+      "change": "Добавить двустороннее Markdown-зеркало памяти (`MEMORY.md` export и аддитивный import без затирания ручных правил) поверх локального хранилища с SQLite FTS5 поиском.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "QodeXcli/QodeX 2.40.0 (README.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-05",
+      "area": "safety",
+      "change": "Применить единую каноническую проверку путей (`realpath` и ближайшего существующего родителя) к операциям чтения и поиска заметок памяти (защита от symlink-escape) и разделять оболочечный доступ на read-only `inspect` (без редиректов/цепочек) и `mutate`.",
+      "risk": "low",
+      "license": "MIT",
+      "source": "roackb2/heddle runtime-v9.2.0 (docs/architecture/execution-boundaries.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-06",
+      "area": "cron",
+      "change": "Добавить в `sqwidix cron` lease-fencing с `executionId`-токеном (`claim-lost` при устаревшем токене), явный recovery-проход при старте (задача в `running` переводится в `recovered` без фиктивного успеха) и запрет тихого запуска paused-задач без явного `resume`.",
+      "risk": "medium",
+      "license": "MIT",
+      "source": "roackb2/heddle runtime-v9.2.0 (docs/guides/heartbeat.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-07",
+      "area": "memory",
+      "change": "Разделить запись памяти на фиксацию кандидата во время хода и ограниченный фоновый maintainer-проход по каталогу + команду валидации (`memory validate` на сиротские заметки и целостность), а из проектных файлов инструкций по умолчанию загружать первый найденный.",
+      "risk": "medium",
+      "license": "MIT",
+      "source": "roackb2/heddle runtime-v9.2.0 (docs/guides/knowledge-persistence.md, docs/reference/config.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-08",
+      "area": "loop",
+      "change": "Расширить детектор зацикливания в `loop.py` проверкой циклов периода `1..10` (≥3 повтора) и churn-паттернов (≥4 повтора mutating-тула в окне 16 вызовов) с удалением display-полей вроде `description` до сравнения сигнатур.",
+      "risk": "low",
+      "license": "MIT",
+      "source": "ailucius/praex-cli v0.1.92 (packages/opencode/src/session/doom-loop.ts)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-09",
+      "area": "cron",
+      "change": "Внедрить жёсткий отказ исходящих операций (`git push`, write-команды `gh` включая `gh api`, `publish` пакетов — вкл. обёртки `env`/`git -C`/`sh -c`) для unattended-запусков `sqwidix cron` с изоляцией результата в локальную ветку и фиксацией `realpath`/`XDG_*`.",
+      "risk": "medium",
+      "license": "MIT",
+      "source": "ailucius/praex-cli v0.1.92 (README.md, packages/opencode/src/cli/cmd/schedule.ts)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-10",
+      "area": "checkpoints",
+      "change": "Снимать CoW-снапшоты рабочего дерева через временный приватный `GIT_INDEX_FILE` (не затрагивая `.git/index` и staged-правки пользователя) с сохранением краткого `<dead-end-note>` при откате тупиковой гипотезы.",
+      "risk": "medium",
+      "license": "MIT",
+      "source": "ailucius/praex-cli v0.1.92 (packages/opencode/src/session/branch-backtrack.ts)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-11",
+      "area": "subagents",
+      "change": "Ввести трёх-осевую таксономию живости воркеров (`session` × `activity` × `resumability` с честным `unknown`/`not_verified`), precondition-проверку перед принудительным stop (`checked-seat-stop`) и прогресс-уведомления в долгих `wait_children`/ACP вызовах.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "mvschwarz/openrig v0.7.32 (docs/reference/agent-state-taxonomy.md, checked-seat-stop.md, mcp-server.ts)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-12",
+      "area": "plugins",
+      "change": "Перевести SHA-256 инвентаризацию `sqwidix plugins` на канонический `package-digest` (`<JSON.stringify(path)>\\t<sha256>\\n` в UTF-16 порядке), добавить self-check симлинков в worktree `plan_run` и `Origin`/`Host` защиту `sqwidix web`.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "mvschwarz/openrig v0.7.32 (docs/reference/bundle-formats.md, worktree-builds.md, browser-access.md)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-13",
+      "area": "sandbox",
+      "change": "Усилить запуск проверочных команд в копиях/worktree fail-closed раннером по модели `exec_sandbox`: `unshare`+`Landlock` / `sandbox-exec`, проверка `O_NOFOLLOW` + `(st_dev, st_ino)` корней, запрет `st_nlink > 1` (hardlink-побеги) и отказ `SandboxUnavailable` при отсутствии изоляции.",
+      "risk": "high",
+      "license": "MIT",
+      "source": "Q00/ouroboros v0.65.8 (src/ouroboros/runtime/exec_sandbox.py, _confine_exec.py)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-14",
+      "area": "acceptance",
+      "change": "Добавить безмодельную структурную проверку цитат-доказательств (`EvidenceSpan`: `path:start-end` + `quote` в окне ±3 строки), 4-паттерновый детектор стагнации, `watchdog` бюджета времени A20 от исходного `created_at` (без сброса на паузе) и ровно-1 ретрай при `unknown_timeout`/`unknown_no_handle` по `idempotency_key`.",
+      "risk": "medium",
+      "license": "MIT",
+      "source": "Q00/ouroboros v0.65.8 (auto/evidence_check.py, resilience/stagnation.py, runtime/watchdog.py, auto/handoff_contract.py)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-15",
+      "area": "plugins",
+      "change": "Хранить гранты доверия плагинам вне хешируемой папки плагина (сброс при смене версии, чтобы доверие не ломало `canonical_tree_hash`) и вести аудит в формате `argv` + `sha256(stdout/stderr)` без сохранения токенов и пользовательских текстов.",
+      "risk": "medium",
+      "license": "MIT",
+      "source": "Q00/ouroboros v0.65.8 (src/ouroboros/plugin/firewall.py, trust_store.py)",
+      "status": "take"
+    },
+    {
+      "id": "H08-S10-16",
+      "area": "architecture",
+      "change": "Сохранить единое компактное Python-ядро Sqwidix, Electron-only десктоп, JEV-гейт без базового `shell` и физические бюджеты A20 (`seconds`/`steps`) вместо токенных/USD-лимитов (QodeX), облачного SST/Bun-монорепо (praex-cli) и tmux-демона на 87 команд (openrig).",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "QodeXcli/QodeX 2.40.0, ailucius/praex-cli v0.1.92, mvschwarz/openrig v0.7.32",
+      "status": "ours-better"
+    },
+    {
+      "id": "H08-S10-17",
+      "area": "bloat",
+      "change": "Отклонить Frida-инжекцию и реверс бинарников (`rea`/`re`), GUI-клики по экрану (`qodex desk`), 7 чат-ботов с Matrix WASM E2EE, UCB1 самообучение скиллов, облачный `/rc`-туннель, постоянные 7-агентные цивилизации в `tmux`/Slack и 30-поколенный цикл Wonder/Reflect.",
+      "risk": "high",
+      "license": "MIT",
+      "source": "QodeXcli/QodeX 2.40.0, ailucius/praex-cli v0.1.92, mvschwarz/openrig v0.7.32, Q00/ouroboros v0.65.8",
+      "status": "skip"
+    }
+  ]
+}

@@ -1,0 +1,271 @@
+{
+  "slot": "S04",
+  "date": "2026-12-14",
+  "base_sha": "f8b0c68",
+  "harnesses": [
+    {
+      "name": "Crush",
+      "repo": "charmbracelet/crush",
+      "category": "flagship",
+      "license": "FSL-1.1-MIT",
+      "ux_only": true,
+      "stars": 29682,
+      "pushed_at": "2026-12-14T11:53:51Z",
+      "latest_version": "v1.0.0",
+      "ui_surfaces": "Cross-platform Charm TUI (`crush`), headless `crush run`, shared `crush server` over Unix socket / Windows named pipe (`CRUSH_CLIENT_SERVER=1`, `IsBusy`/`AttachedClients`, SIGHUP reload), `ctrl+l` model picker, `ctrl+s` sessions, `ctrl+p` command palette + user-invocable skills, `ctrl+o` `$EDITOR`, queued prompts on busy agent",
+      "protocol": "Tool calling with `view`, `ls`, `grep`, `edit`, `write`, `bash` (embedded `mvdan.cc/sh` + `turtle` coreutils), `custom_tools` (multi-action shell commands), auto-LSP (`gopls`, `tsserver`, `nil`), and experimental `claude/channel` MCP push channels with `<channel>` XML injection + `channel_reply` auto-routing; modes `normal`, `-y`/`--yolo`, `-yy`/`--sysadmin`, `plan`",
+      "sandbox": "No OS container/bwrap sandbox documented; bash read-only AST/command precheck allows provably inert commands without prompting while pipelines/redirects/assignments/mutating flags fall back to prompts; third-party Bash plugins run unsandboxed with user privileges",
+      "approvals": "`crushrc`/`crush.json` `allowed_tools`, `disabled_tools` (deny wins over allow), `safe_commands` (exact line match), built-in dangerous command list (`curl`, `ssh`, `sudo`, package managers) + `blocked_commands`/`allowed_commands` (blocked refused outright in `yolo`, allowed in `sysadmin`); integrated native `pinentry` and `ssh` passphrase dialogs (`pinentry_prompt_request`, `ssh_prompt_request`)",
+      "checkpoints": "Session file-version tracking (`file` SSE event) and compaction checkpoints; no shadow git `/undo` or shell-effect rollback documented",
+      "subagents": "Subagent tools (`agent`, `agent_dispatch`, `agent_send`, `agent_status`, `agent_stop`, `agentic_fetch`, disableable via `option subagents false`); read-only helpers exclude `custom_tools`; subagent approval requests route to parent session viewers; subagent internals do not fire hooks",
+      "memory": "`AGENTS.md` / `context-path` / `global-context-path`, `agentskills.io` `SKILL.md` (`disable-model-invocation`), compaction tuning (`tail-tokens`, `prune-tool-results` at 60%, `observe-memory` per-turn decision extraction), and `cache_warming` (`cache-warming-interval: 240s`)",
+      "providers": "Charm Hyper (official, ZDR/GDPR), Anthropic, OpenAI, Gemini, OpenRouter, Bedrock, Vertex AI, Azure, DeepSeek, Groq, Cerebras, Moonshot, local models, OAuth provider plugins; model catalog maintained externally in `charmbracelet/catwalk` (`crush update-providers`)",
+      "hooks_plugins_cron": "13 Claude-Code-compatible lifecycle hooks via embedded `mvdan.cc/sh` (adds `PermissionResult` and `Interrupt`; parallel execution, config-order merge); Bash `.sh` plugins installed via `crush plugin install`; no cron scheduler (uses reactive MCP channels instead)",
+      "audit_excess": "FSL-1.1-MIT (UX-only audit; no code copied). Embedded `mvdan.cc/sh` + `turtle` coreutils and unsandboxed Bash startup plugins conflict with Sqwidix's no-shell core (T-32) and declarative plugin inspection. Worth taking as clean UX ideas: native pinentry/SSH passphrase dialog interception, optional keep-warm for prompt caches during long steps (seconds per A20), and `Interrupt`/`PermissionResult` hook events."
+    },
+    {
+      "name": "Plandex",
+      "repo": "plandex-ai/plandex",
+      "category": "flagship",
+      "license": "MIT",
+      "ux_only": false,
+      "stars": 15936,
+      "pushed_at": "2025-10-03T21:49:58Z",
+      "latest_version": "cli/v2.2.1",
+      "ui_surfaces": "Go CLI (`plandex` / `pdx`) with interactive REPL (`\\chat`, `\\tell`, `\\multi`, `\\send`, `\\run`, `@file`), pipe-friendly scripting (`cmd | plandex tell`), `plandex diff --ui` (local HTTP side-by-side/line-by-line browser diff viewer), and `plandex browser` (`chromedp` console/JS-error capture)",
+      "protocol": "Cumulative diff review sandbox pipeline instead of direct ReAct tool loop: `TellStagePlanning` (`Context` -> `Tasks`) -> `TellStageImplementation` -> `Builder` cascade (`build_validate_and_fix.go`: structured edits -> tree-sitter `ValidateFile` 500ms syntax check -> replacement -> rewrite -> fast-apply -> whole-file fallback); commands stage into `_apply.sh` and execute via `plandex apply` or `plandex debug [tries] <cmd>`",
+      "sandbox": "Edits buffered in virtual plan sandbox until `plandex apply`; `can-exec`/`auto-exec` gates; on Linux, `MaybeIsolateCgroup` wraps `apply` and `debug` commands in a transient systemd user scope (`plandex-<uuid>.scope` with `KillMode=control-group` and `CollectMode=inactive-or-failed`); respects `.gitignore` and `.plandexignore`",
+      "approvals": "5 autonomy presets (`none`, `basic`, `plus`, `semi` default, `full`) governing 10 boolean flags (`auto-continue`, `auto-build`, `auto-load-context`, `smart-context`, `auto-update-context`, `auto-apply`, `can-exec`, `auto-exec`, `auto-debug`, `auto-commit`)",
+      "checkpoints": "Server-side version control for every plan mutation (`plandex log`, `plandex convo`); `plandex rewind` restores both plan history and applied workspace files (`auto-revert-on-rewind`, with manual-conflict prompt); plan branches (`plandex checkout`) allow model comparison or safe rewind",
+      "subagents": "No parallel subagents; `tell` decomposes plans into sequential `Subtask` steps with `UsesFiles` and per-step context filtering",
+      "memory": "Tree-sitter project maps (30+ languages) for auto-loading (`architect`), per-step `smart-context` windowing, `auto-update-context` on manual edits, and `summarizer` role for long conversations; no cross-project memory store",
+      "providers": "12 providers (OpenRouter, OpenAI, Anthropic + Claude Pro/Max subscription, Google AI Studio, Vertex AI, Azure, DeepSeek, Perplexity, AWS Bedrock, Ollama, Custom) + `litellm_proxy.py`; 9 model roles (`planner`, `architect`, `coder`, `summarizer`, `auto-continue`, `builder`, `whole-file-builder`, `names`, `commit-messages`) and Model Packs (`--daily`, `--strong`, `--cheap`, `--oss`); ephemeral RAM-only API keys",
+      "hooks_plugins_cron": "Internal Go server hooks only (`hooks.go` for cloud/billing/fast-apply); no user lifecycle hooks, plugins, MCP, or cron",
+      "audit_excess": "Project inactive since 2025-10-03 (Plandex Cloud wound down). Cloud-oriented server DB (accounts, orgs, RBAC, email invites), 9-role model pack split, and mandatory staging buffer before `apply` are heavier than Sqwidix's direct typed actions + `F-01` worktree isolation + `sqwidix compare`. Worth taking (MIT): 500ms tree-sitter syntax validation after file edits and Linux transient systemd user-scope (`KillMode=control-group`) process-tree isolation."
+    },
+    {
+      "name": "flecten",
+      "repo": "AnnenkovLabs/flecten",
+      "category": "flagship",
+      "license": "AGPL-3.0",
+      "ux_only": true,
+      "stars": 16,
+      "pushed_at": "2026-12-14T12:11:21Z",
+      "latest_version": "0.2.6",
+      "ui_surfaces": "Electron + Svelte 5 + Bun sidecar + `flectend` loopback daemon (`127.0.0.1` + `0600` 256-bit token + `Host`/`Origin` guards, `flecten host ...` CLI); Agent | IDE (Monaco split diff) switcher, Kanban boards with pendulum physics, dedicated Code Review tab (change rail, 10 lenses, Single/Multi/Swarm), 3D WebGL Twin tab, ChatGPT-style message branching (`< 1 / 2 >`), two-way interactive HTML replies inside `sandbox='allow-scripts'` iframe (`window.flectenSummary`, real-gesture verification)",
+      "protocol": "Dual-role Talker + Worker (`standard` / `sprint` timed mode with `[time: elapsed, left]` annotation, `watchdog` for `silent_pty` 30s / `doom_loop` / `rate_limit`); Zero-Step Preflight (<150ms toolchain/file preload), async LSP, Shadow Verification tests, Diff Critic; model-archetype edit routing (`apply_patch` / `hashline` / `edit`), `batch_exec` Code Mode, unified `bash`, `grep` (AST+BM25), `tool_catalog` lazy MCP, `module`, `ask` (`background: true`), `done` (`evidence` + `memoryCandidates`)",
+      "sandbox": "OS sandboxing (`bubblewrap` on Linux, `Seatbelt` on macOS, process-tree/port monitor); Workspace Trust prompt (`unknown`/`trusted`/`untrusted`); `Untrusted data` Markdown fencing for file/web/MCP/shell outputs; `Provider Protection` reversible HMAC-SHA256 secret masking (`[[secret_<64hex>]]`) + 16 MiB stream buffering on untrusted gateways",
+      "approvals": "3 synced presets (`agent`, `confirm`, `full`) with `approval_epoch` and SHA-256 request/scope binding; `external_path` directory prompts; protected-provider mandatory human checkpoints never bypassed by `always`",
+      "checkpoints": "Content-addressed file checkpoints (`.flecten/checkpoints`) + Git-independent shell rollback (`.flecten/shadow`, capped at 50k paths / 256 MiB / 5s per command) powering `/undo` and `/redo` across both file edits and terminal commands",
+      "subagents": "`task` (`run`/`list`/`wait`/`stop`) with strict permission intersection (rejects `ask`) and optional git worktree sandboxes (`flecten/<id>`, 10 leased ports `FLECTEN_PORT`, `.worktreeinclude`, `.flecten/sandbox.json` setup)",
+      "memory": "Quote-verified `.flecten/memory.json` (max 500 entries, byte-verified verbatim user/tool quotes, CAS `expectedRevision`, zero background extractors); 118-term Dictionary with 0ms `EN <-> RU/UK` broken keyboard-layout recovery; 3D Twin persona trained on up to 50k messages from 10 AI tools; Worker phase compaction (`pages/N.md`)",
+      "providers": "4 wire protocols (OpenAI Chat, OpenAI Responses, Anthropic Messages, Gemini), live catalog + local discovery (Ollama/LM Studio/vLLM/LocalAI), destination-bound Keychain credentials (`{protocol, baseUrl, proxy}`), automatic failover & circuit breaker, fixed per-session reasoning effort for KV-cache stability",
+      "hooks_plugins_cron": "11 lifecycle hooks (command + HTTP POST, `failClosed`, dry-run tester, 50-run log); Hot-load Modules (`platform.entry` can swap `agent`, `model`, `tool`, `compact`, `storage`, or entire UI) + Computer Use + local/cloud Voice dictation; no cron scheduler",
+      "audit_excess": "AGPL-3.0 (UX-only audit; no code copied). Extremely feature-dense desktop suite: 3D WebGL Twin clone/barge-in, Kanban boards, full Monaco IDE, Computer Use, Voice dictation, UI-replacing platform modules, and token budgets (incompatible with A20) exceed Sqwidix's focused scope. Worth taking as clean UX ideas: Zero-Step Preflight + EN/RU layout recovery hint, clickable two-way summary cards + timed `Sprint` Worker mode (A20), and destination-bound provider secret tagging."
+    },
+    {
+      "name": "Mistral Vibe",
+      "repo": "mistralai/mistral-vibe",
+      "category": "flagship",
+      "license": "Apache-2.0",
+      "ux_only": false,
+      "stars": 5628,
+      "pushed_at": "2026-12-11T07:10:59Z",
+      "latest_version": "v3.2.3",
+      "ui_surfaces": "Rust TUI (`vibe-rs`, Ratatui/Crossterm pure `Action -> reduce -> Vec<Effect>` loop, `Ctrl+X` full keyboard navigation, `Ctrl+/` conversation search, terminal math rendering, `/hooks`, `/plugins`, `/rewind`) over NDJSON JSON-RPC 2.0 `vibe-app-server` (stdio or `experimental_shared_app_server` local socket/named pipe), `vibe -p`, `vibe-acp`, plus CLI voice/TTS narrator",
+      "protocol": "Hybrid Rust core (`harness/core` with Python & Node bindings) + Python tools (`read_file`, `write_file`, `edit`, `grep`, `bash`/`managed_shell`/`git_bash`/`windows_shell`, SSRF-hardened `web_fetch`, `web_search`, `ask_user_question`, `task`, `todo`, `skill`, `compact_context`, `cron`); agent profile (`default`, `explore`) separated from approval policy (`ask`, `accept-edits`, `smart-approve`, `auto-approve`)",
+      "sandbox": "No default local OS sandbox in CLI (`SocketSandbox` `--agent-socket` supports external `sandbox/execute` & `sandbox/readFile`); Workspace Trust (`trust_repo`, `trust_cwd`, `trust_session`, `decline`); strict outbound TLS policy (`enable_system_trust_store`, `VERIFY_X509_STRICT`, mTLS client certs, ADR-0015)",
+      "approvals": "Two-stage `approvals/policy.py` (`SmartApprove` sees bounded `ConversationFacts`) backed by tree-sitter bash AST analysis (`_shell_secret_dumps.py` closed-world secret-print/read hold on `.env`/`.netrc`/git config/logs, `_shell_permission_analysis.py`, `GitHold` for `risky_push`/`skipped_hooks`, PowerShell flag) + `web_fetch` per-origin approval with DNS pinning and non-canonical IP/entropy SSRF checks",
+      "checkpoints": "Append-only session log (`logs/<seq>-<id>.jsonl` with per-record SHA-256, ADR-0022) + dependency-closed per-hunk `Checkpointer` (`reconcile` captures between-turn manual edits; reverting one hunk drops dependent hunks without merge conflicts) + `/rewind` with Summarize option",
+      "subagents": "`task(task, agent)` with fnmatch allowlist/denylist, git worktree management (`workspace/git/worktrees/*` + startup sweep & session-delete cleanup), and `ChannelHost` session parking on client disconnect (`holdToken`)",
+      "memory": "Auto-compaction + model-invocable `compact_context` (parks until turn end); no persistent cross-session memory bank",
+      "providers": "Mistral API (browser OIDC sign-in), OpenAI-compatible, Anthropic (Bedrock/Vertex/gateway), model probing, billing/cached-layers tracking, GrowthBook/admin config overrides",
+      "hooks_plugins_cron": "9 hook types (`PRE_TOOL`, `POST_TOOL`, `PRE_AGENT`, `POST_AGENT`, `PRE_LLM`, `POST_LLM`, `NOTIFICATION`, `SESSION_START`, `SESSION_END`) with `strict` fail-closed mode, `/hooks` TUI editor, and 3 protocols (`VIBE`, `CLAUDE_CODE`, `KIMI_CODE`); `agent-plugins.org` schema plugins (`/plugins`, built-in `herdr`); in-session model `cron` tool (30s..1y or 5-field cron, CAS update, max 50, fires only while session is live and idle)",
+      "audit_excess": "Hybrid Python+Rust core split, CLI voice/TTS narrator, GrowthBook/Sentry corporate telemetry, and in-session model-managed `cron` (misses runs when closed; Sqwidix's off-by-default persistent `sqwidix cron` is better). Worth taking (Apache-2.0): SSRF-hardened `web_fetch` validation, closed-world shell/file secret-dump hold + `GitHold`, dependency-closed per-hunk checkpointer + Summarize rewind, and TLS trust-store policy."
+    },
+    {
+      "name": "Kimi CLI",
+      "repo": "MoonshotAI/kimi-cli",
+      "category": "flagship",
+      "license": "Apache-2.0",
+      "ux_only": false,
+      "stars": 11378,
+      "pushed_at": "2026-09-22T09:42:54Z",
+      "latest_version": "1.52.0",
+      "ui_surfaces": "Archived Python Typer CLI (`kimi` REPL with `Ctrl-X` agent/shell toggle, `Shift-Tab` plan mode, `Ctrl-S` immediate steer vs `Enter` queue, `Ctrl-V` collapsible `[Pasted text #n]` & media paste, `Ctrl-E` expand approval pager, `1-4` approval keys, `/btw` side question), `kimi acp` (IDE via `toad`), `kimi web` (port 5494 with `--auth-token`, `--allowed-origins`, `--restrict-sensitive-apis`), `kimi vis` (Agent Tracing Visualizer on port 5495 with ZIP export/import), and `zsh-kimi-cli`",
+      "protocol": "Wire-hub JSONL protocol (`RootWireHub` / `WireFile`) + `PyKAOS` OS/SSH abstraction; tools (`Agent`, `AskUserQuestion`, `SetTodoList`, `Shell`, `TaskList`/`TaskOutput`/`TaskStop`, `ReadFile`, `ReadMediaFile`, `Glob`, `Grep`, `WriteFile`, `StrReplaceFile`, `SearchWeb`, `FetchURL`, `EnterPlanMode`/`ExitPlanMode`, optional `Think` and `SendDMail`); Mermaid/D2 executable skill Prompt Flows",
+      "sandbox": "No local OS sandbox (`system.md` explicitly warns environment is unsandboxed); `PyKAOS` routes filesystem/shell locally or over SSH",
+      "approvals": "Centralized `ApprovalRuntime` (`approve`, `approve_for_session`, `reject` with feedback) tracking `ApprovalSource` across root and subagents with asyncio future timeout cleanup",
+      "checkpoints": "Sequential `CHECKPOINT <id>` markers in JSONL context; `/undo` forks a new session before the chosen turn and pre-fills the prompt for editing while preserving the original session; optional model tool `SendDMail` rewinds in-memory context to an earlier checkpoint with a summary letter (no FS rollback)",
+      "subagents": "`Agent` tool spawns subagents (`coder`, `explore`, `plan` YAML specs) foreground or background (`BackgroundTaskManager` restricted to root + local KAOS), shares `ApprovalRuntime`, enforces `SUMMARY_MIN_LENGTH = 200` with 1 continuation retry; no git worktrees",
+      "memory": "Ratio/reserved-based compaction + `/compact`; `/btw` ephemeral side question reuses exact `system_prompt` + `normalize_history` + `_DenyAllToolset` (max 2 turns) to preserve provider prompt cache without mutating main history",
+      "providers": "`kosong` abstraction supporting `kimi` (OAuth `/login` + `/usage` quota bars), `openai_legacy`, `openai_responses`, `anthropic`, `gemini`, `vertexai`, custom headers",
+      "hooks_plugins_cron": "13 Beta lifecycle hooks in `config.toml` (`[[hooks]]`, Claude-Code-like JSON stdin/stdout, exit `2` blocks, 30s default fail-open); `plugin.json` local/ZIP/Git plugins with credential `inject`; no cron scheduler",
+      "audit_excess": "Repository officially archived on 2026-09-22 (replaced by `MoonshotAI/kimi-code`). Lacks OS sandbox, git worktrees, and `cron`; separate `kimi vis` tracing web server duplicates `sqwidix web`/`diagnostics`, and model-initiated `SendDMail` context erasure risks losing audit provenance. Worth taking (Apache-2.0): `/btw` cache-aligned `_DenyAllToolset` side-question flow, `[Pasted text #n]` paste collapsing, and `Ctrl-S` immediate steer vs `Enter` queue UX."
+    }
+  ],
+  "proposals": [
+    {
+      "id": "H08-S04-01",
+      "area": "jev/ui",
+      "change": "Clean-room UX adoption: intercept GPG pinentry and SSH passphrase prompts raised by git/verification subprocesses and render them in native Electron/chat modal dialogs with an optional memory-only cache timeout in seconds (A20), without copying any FSL-1.1-MIT code.",
+      "risk": "low",
+      "license": "FSL-1.1-MIT",
+      "source": "charmbracelet/crush",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-02",
+      "area": "context/cache",
+      "change": "Clean-room UX adoption: add an optional seconds-based prompt-cache keep-warm interval (`cache_warming_interval_s`, A20) during long verification or subagent runs so provider prefix caches do not expire mid-task, without copying any FSL-1.1-MIT code.",
+      "risk": "low",
+      "license": "FSL-1.1-MIT",
+      "source": "charmbracelet/crush",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-03",
+      "area": "hooks",
+      "change": "Clean-room UX adoption: extend Sqwidix `VALID_HOOK_EVENTS` with `Interrupt` (on user cancellation) and `PermissionResult` (observing granted/denied/cancelled approval outcomes) for complete audit and notification hooks, without copying any FSL-1.1-MIT code.",
+      "risk": "low",
+      "license": "FSL-1.1-MIT",
+      "source": "charmbracelet/crush",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-04",
+      "area": "plugins/tools",
+      "change": "Keep Sqwidix's typed action port without `shell` (T-32) and declarative `sqwidix plugins` catalog instead of unsandboxed startup Bash plugins or an embedded `mvdan.cc/sh` shell.",
+      "risk": "low",
+      "license": "FSL-1.1-MIT",
+      "source": "charmbracelet/crush",
+      "status": "ours-better"
+    },
+    {
+      "id": "H08-S04-05",
+      "area": "tools/edit",
+      "change": "Run an optional fast tree-sitter syntax validation pass (500ms timeout) after `write` and `edit` actions and attach line-numbered syntax error hints to the tool result so syntax mistakes are caught before verification runs.",
+      "risk": "medium",
+      "license": "MIT",
+      "source": "plandex-ai/plandex",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-06",
+      "area": "sandbox/linux",
+      "change": "On Linux hosts with a user systemd manager, optionally launch verification/build child commands inside a transient systemd user scope (`KillMode=control-group`, `CollectMode=inactive-or-failed`) to guarantee full descendant termination on stop or timeout.",
+      "risk": "low",
+      "license": "MIT",
+      "source": "plandex-ai/plandex",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-07",
+      "area": "architecture",
+      "change": "Do not adopt Plandex's `_apply.sh` staging buffer, cloud-oriented server DB schema, or 9-role model pack split; Sqwidix already provides direct typed actions, `F-01` worktree isolation, and `sqwidix compare`.",
+      "risk": "medium",
+      "license": "MIT",
+      "source": "plandex-ai/plandex",
+      "status": "skip"
+    },
+    {
+      "id": "H08-S04-08",
+      "area": "context/ux",
+      "change": "Clean-room UX adoption: add a deterministic Zero-Step Preflight (<150ms, 0 LLM steps per A20) to detect project toolchain/check commands before turn 1, plus optional non-mutating broken keyboard-layout recovery (`EN <-> RU`) as a side hint while preserving verbatim user prompts, without copying any AGPL-3.0 code.",
+      "risk": "low",
+      "license": "AGPL-3.0",
+      "source": "AnnenkovLabs/flecten",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-09",
+      "area": "ui/worker",
+      "change": "Clean-room UX adoption: extend Sqwidix summary cards with `sandbox='allow-scripts'` (no `allow-same-origin`) human-gesture-verified action buttons and add an optional `Sprint` Worker pacing mode (`seconds` countdown with `[time: elapsed, left]` step annotation per A20), without copying any AGPL-3.0 code.",
+      "risk": "medium",
+      "license": "AGPL-3.0",
+      "source": "AnnenkovLabs/flecten",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-10",
+      "area": "security/tools",
+      "change": "Clean-room UX adoption: add optional destination-bound provider secret masking using ephemeral per-runtime HMAC-SHA256 tags restored locally before tool execution (with mandatory human approval for sensitive actions) and adapt edit tool hints/schemas to the active model family, without copying any AGPL-3.0 code.",
+      "risk": "medium",
+      "license": "AGPL-3.0",
+      "source": "AnnenkovLabs/flecten",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-11",
+      "area": "scope",
+      "change": "Do not implement flecten's 3D WebGL Twin clone/barge-in, Kanban boards, embedded Monaco IDE, Computer Use GUI automation, Voice dictation, or token-based budgets; keep Sqwidix focused and A20-compliant without AGPL-3.0 scope creep.",
+      "risk": "high",
+      "license": "AGPL-3.0",
+      "source": "AnnenkovLabs/flecten",
+      "status": "skip"
+    },
+    {
+      "id": "H08-S04-12",
+      "area": "security/network",
+      "change": "Harden `network_gate.py` / `web_fetch` against SSRF and exfiltration by unwrapping non-canonical IPv4/IPv6 literals (hex/octal/decimal/`::ffff:`), pinning resolved DNS IPs, enforcing per-origin approvals, and flagging high-entropy or oversized query strings.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "mistralai/mistral-vibe",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-13",
+      "area": "checkpoints",
+      "change": "Add dependency-closed per-hunk revert with automatic between-turn manual-edit reconciliation (`reconcile`) and offer a 'Summarize side-quest' option during `sqwidix sessions rewind` instead of dropping pruned turns completely.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "mistralai/mistral-vibe",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-14",
+      "area": "security/policy",
+      "change": "Adopt a closed-world secret-dump hold (`_shell_secret_dumps.py` + `GitHold` pattern) in `policy.toml`/JEV to intercept reads or prints of `.env`, `.netrc`, `.git-credentials`, git configs, and harness logs before execution.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "mistralai/mistral-vibe",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-15",
+      "area": "cron",
+      "change": "Keep Sqwidix's off-by-default persistent `sqwidix cron` (RFC 5545 + IANA TZ + `O_CREAT|O_EXCL` + catch-up + A20) rather than an in-session model-editable `cron` tool that stops firing when the session closes.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "mistralai/mistral-vibe",
+      "status": "ours-better"
+    },
+    {
+      "id": "H08-S04-16",
+      "area": "chat/cache",
+      "change": "Add an ephemeral `/btw` side-question command in `sqwidix chat` (and Electron UI) reusing the exact system prompt, normalized history, and tool schemas (`_DenyAllToolset`, max 2 steps per A20) so prompt cache stays warm without polluting session history.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "MoonshotAI/kimi-cli",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-17",
+      "area": "ui/chat",
+      "change": "Collapse large clipboard pastes (>1000 chars or >15 lines) into `[Pasted text #n]` chips in `sqwidix chat` (expanded on submit/`$EDITOR`) and separate `Ctrl-S` immediate steer from `Enter` queue.",
+      "risk": "low",
+      "license": "Apache-2.0",
+      "source": "MoonshotAI/kimi-cli",
+      "status": "take"
+    },
+    {
+      "id": "H08-S04-18",
+      "area": "context/ui",
+      "change": "Do not adopt Kimi CLI's model-triggered `SendDMail` context-rewind tool or separate `kimi vis` tracing web server; `kimi-cli` is archived and Sqwidix already provides `sqwidix web`, `diagnostics`, and deterministic `AcceptanceBoard`.",
+      "risk": "medium",
+      "license": "Apache-2.0",
+      "source": "MoonshotAI/kimi-cli",
+      "status": "skip"
+    }
+  ]
+}
