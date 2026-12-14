@@ -10,12 +10,17 @@ consecutive failures and, after three, points the model at a full `write`.
 from __future__ import annotations
 
 import difflib
+import hashlib
 import re
+from dataclasses import dataclass
 from typing import Any
 
 MAX_EDIT_BLOCKS = 50
 MAX_SUGGESTIONS = 3
 _SUGGEST_CHARS = 200
+HASHLINE_HEX_LEN = 4
+_ANCHOR_RE = re.compile(r"^\s*[Ll](\d+)\s*:\s*([0-9a-fA-F]{4,64})\s*$")
+_HASHLINE_OPS = frozenset({"replace", "delete", "insert_after", "insert_before"})
 
 
 class EditProtocolError(ValueError):
@@ -236,11 +241,252 @@ def format_edit_error(exc: SearchReplaceError, *, failures: int | None = None, l
     return "\n".join(lines)
 
 
+# --- H08-S05-05: optional hashline edit mode ----------------------------------------------------
+
+
+class HashlineMismatchError(SearchReplaceError):
+    """Strict refusal when any hashline anchor does not match the current file line hash."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        line: int,
+        expected_hash: str,
+        actual_hash: str | None = None,
+        actual_line: str | None = None,
+        kind: str = "hash_mismatch",
+    ) -> None:
+        suggestions: tuple[str, ...] = ()
+        if actual_hash is not None and actual_line is not None:
+            suggestions = (f"L{line}:{actual_hash}| {actual_line[:_SUGGEST_CHARS]}",)
+        super().__init__(message, kind=kind, applied=(), suggestions=suggestions, line=line)
+        self.expected_hash = expected_hash
+        self.actual_hash = actual_hash
+        self.actual_line = actual_line
+
+
+@dataclass(frozen=True)
+class HashlineEdit:
+    """Normalized hashline edit targeting one line or an inclusive line range."""
+
+    start_line: int
+    start_hash: str
+    end_line: int
+    end_hash: str
+    op: str = "replace"
+    replace: str = ""
+
+
+def line_hash(text: str, *, length: int = HASHLINE_HEX_LEN) -> str:
+    """Short deterministic content hash for a single line (CRLF/LF-invariant)."""
+    if not isinstance(text, str):
+        raise EditProtocolError("hashline: text должен быть строкой")
+    if length < 4 or length > 64:
+        raise EditProtocolError("hashline: length должен быть в диапазоне 4..64")
+    normalized = text.rstrip("\r\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:length]
+
+
+def line_anchor(line_number: int, text: str, *, length: int = HASHLINE_HEX_LEN) -> str:
+    """Format a deterministic `L<num>:<hash>` anchor for a 1-based line."""
+    if type(line_number) is not int or line_number < 1:
+        raise EditProtocolError("hashline: номер строки должен быть целым числом >= 1")
+    return f"L{line_number}:{line_hash(text, length=length)}"
+
+
+def parse_hashline_anchor(anchor: str) -> tuple[int, str]:
+    """Parse `L<num>:<hex>` into `(line_number, lowercase_hash)`."""
+    if not isinstance(anchor, str):
+        raise EditProtocolError("hashline: якорь должен быть строкой вида L<num>:<hash>")
+    match = _ANCHOR_RE.match(anchor)
+    if match is None:
+        raise EditProtocolError(f"hashline: некорректный якорь {anchor!r}; ожидается L<num>:<hash>")
+    line_num = int(match.group(1))
+    if line_num < 1:
+        raise EditProtocolError("hashline: номер строки в якоре должен быть >= 1")
+    return line_num, match.group(2).lower()
+
+
+def format_hashlines(text: str, *, start_line: int = 1, length: int = HASHLINE_HEX_LEN) -> str:
+    """Format file text as numbered hashline rows: `L<num>:<hash>| <line>`."""
+    if type(start_line) is not int or start_line < 1:
+        raise EditProtocolError("hashline: start_line должен быть целым числом >= 1")
+    if not text:
+        return ""
+    lines = _to_lf(text).splitlines()
+    return "\n".join(
+        f"L{num}:{line_hash(line, length=length)}| {line}"
+        for num, line in enumerate(lines, start=start_line)
+    )
+
+
+def normalize_hashline_edits(raw_edits: list[dict[str, Any]]) -> list[HashlineEdit]:
+    """Validate and normalize a list of hashline edit descriptors."""
+    if not isinstance(raw_edits, list) or not raw_edits:
+        raise EditProtocolError("hashline: edits должен быть непустым списком")
+    if len(raw_edits) > MAX_EDIT_BLOCKS:
+        raise EditProtocolError(f"hashline: не больше {MAX_EDIT_BLOCKS} правок за действие")
+
+    normalized: list[HashlineEdit] = []
+    for idx, item in enumerate(raw_edits, 1):
+        if isinstance(item, HashlineEdit):
+            normalized.append(item)
+            continue
+        if not isinstance(item, dict):
+            raise EditProtocolError(f"hashline: правка {idx} должна быть объектом")
+
+        op = str(item.get("op") or "replace").strip().lower()
+        if op not in _HASHLINE_OPS:
+            raise EditProtocolError(
+                f"hashline: неизвестная операция {op!r} в правке {idx} (допустимы: {', '.join(sorted(_HASHLINE_OPS))})"
+            )
+
+        if "anchor" in item:
+            if "start" in item or "end" in item or "line" in item or "hash" in item:
+                raise EditProtocolError(
+                    f"hashline: в правке {idx} задайте либо anchor, либо start/end, либо line+hash"
+                )
+            start_line, start_hash = parse_hashline_anchor(item["anchor"])
+            end_line, end_hash = start_line, start_hash
+        elif "start" in item:
+            start_line, start_hash = parse_hashline_anchor(item["start"])
+            if "end" in item and item["end"] is not None:
+                end_line, end_hash = parse_hashline_anchor(item["end"])
+            else:
+                end_line, end_hash = start_line, start_hash
+            if end_line < start_line:
+                raise EditProtocolError(f"hashline: в правке {idx} end ({end_line}) < start ({start_line})")
+        elif "line" in item and "hash" in item:
+            line_num = item["line"]
+            hval = item["hash"]
+            if type(line_num) is not int or line_num < 1:
+                raise EditProtocolError(f"hashline: в правке {idx} line должен быть целым >= 1")
+            if not isinstance(hval, str) or not re.fullmatch(r"[0-9a-fA-F]{4,64}", hval.strip()):
+                raise EditProtocolError(f"hashline: в правке {idx} hash должен быть hex-строкой длины 4..64")
+            start_line = end_line = line_num
+            start_hash = end_hash = hval.strip().lower()
+        else:
+            raise EditProtocolError(
+                f"hashline: в правке {idx} нужен anchor (L<num>:<hash>), start[/end] или line+hash"
+            )
+
+        if op == "delete":
+            replace_text = ""
+        else:
+            rep = item.get("replace")
+            if rep is None and op == "replace":
+                # Allow replace=None as explicit line deletion shorthand
+                op = "delete"
+                replace_text = ""
+            elif not isinstance(rep, str):
+                raise EditProtocolError(f"hashline: в правке {idx} replace должен быть строкой")
+            else:
+                replace_text = rep
+
+        normalized.append(
+            HashlineEdit(
+                start_line=start_line,
+                start_hash=start_hash,
+                end_line=end_line,
+                end_hash=end_hash,
+                op=op,
+                replace=replace_text,
+            )
+        )
+
+    # Reject overlapping line ranges before any verification/mutation
+    by_start = sorted(normalized, key=lambda e: (e.start_line, e.end_line))
+    for prev, curr in zip(by_start, by_start[1:]):
+        if curr.start_line <= prev.end_line:
+            raise EditProtocolError(
+                f"hashline: пересекающиеся диапазоны L{prev.start_line}..L{prev.end_line} "
+                f"и L{curr.start_line}..L{curr.end_line}"
+            )
+    return normalized
+
+
+def _verify_anchor(lines: list[str], line_num: int, expected_hash: str) -> None:
+    if line_num < 1 or line_num > len(lines):
+        raise HashlineMismatchError(
+            f"hashline: строка L{line_num} вне диапазона файла (всего строк: {len(lines)})",
+            line=line_num,
+            expected_hash=expected_hash,
+            actual_hash=None,
+            actual_line=None,
+            kind="out_of_range",
+        )
+    actual_line = lines[line_num - 1]
+    actual_hash = line_hash(actual_line, length=len(expected_hash))
+    if actual_hash != expected_hash:
+        raise HashlineMismatchError(
+            f"hashline: несовпадение хеша в строке L{line_num} "
+            f"(ожидался {expected_hash}, фактически {actual_hash}); файл изменился — прочитай заново",
+            line=line_num,
+            expected_hash=expected_hash,
+            actual_hash=actual_hash,
+            actual_line=actual_line,
+            kind="hash_mismatch",
+        )
+
+
+def apply_hashline_edits(text: str, edits: list[dict[str, Any]] | list[HashlineEdit]) -> str:
+    """Apply hashline edits atomically with strict refusal on any anchor hash mismatch."""
+    normalized = normalize_hashline_edits(list(edits))  # type: ignore[arg-type]
+    style = _newline_style(text)
+    work = _to_lf(text)
+    had_trailing_nl = work.endswith("\n")
+    lines = work.splitlines()
+
+    # Phase 1: strictly verify EVERY anchor before mutating anything.
+    for edit in normalized:
+        _verify_anchor(lines, edit.start_line, edit.start_hash)
+        if edit.end_line != edit.start_line or edit.end_hash != edit.start_hash:
+            _verify_anchor(lines, edit.end_line, edit.end_hash)
+
+    # Phase 2: apply bottom-to-top so line numbers above remain exact.
+    updated = list(lines)
+    for edit in sorted(normalized, key=lambda e: (e.start_line, e.end_line), reverse=True):
+        s_idx = edit.start_line - 1
+        e_idx = edit.end_line  # slice exclusive end
+        if edit.op == "delete":
+            updated[s_idx:e_idx] = []
+        elif edit.op == "insert_before":
+            new_lines = _to_lf(edit.replace).split("\n")
+            updated[s_idx:s_idx] = new_lines
+        elif edit.op == "insert_after":
+            new_lines = _to_lf(edit.replace).split("\n")
+            updated[e_idx:e_idx] = new_lines
+        else:  # replace
+            new_lines = _to_lf(edit.replace).split("\n")
+            updated[s_idx:e_idx] = new_lines
+
+    joined = "\n".join(updated)
+    if had_trailing_nl and updated:
+        joined += "\n"
+    result = _restore_newlines(joined, style)
+    if result == text:
+        raise SearchReplaceError(
+            "hashline: файл не изменился после применения правок",
+            kind="no_change",
+        )
+    return result
+
+
 __all__ = [
     "EditProtocolError",
+    "HASHLINE_HEX_LEN",
+    "HashlineEdit",
+    "HashlineMismatchError",
     "MAX_EDIT_BLOCKS",
     "SearchReplaceError",
+    "apply_hashline_edits",
     "apply_search_replace",
     "format_edit_error",
+    "format_hashlines",
+    "line_anchor",
+    "line_hash",
     "normalize_edit_blocks",
+    "normalize_hashline_edits",
+    "parse_hashline_anchor",
 ]

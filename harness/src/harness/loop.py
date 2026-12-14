@@ -106,9 +106,10 @@ from .model_orchestrator import Complexity, estimate_complexity
 # Phase G modules are imported relatively: the reviewed legacy-identifier inventory of this
 # file (scripts/rename_guard.py) counts absolute `harness` imports.
 from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact, micro_compact_observations
-from .acceptance import AcceptanceBoard
+from .acceptance import AcceptanceBoard, CompletionGate
 from .background import BackgroundTasks, format_background_event
 from .edit_blocks import SearchReplaceError, apply_search_replace, format_edit_error
+from .json_repair import diagnose_truncated_json
 from .autocommit import AutoCommitter
 from .context_refs import REFS_MARKER, expand_refs
 from .goal import (
@@ -410,7 +411,13 @@ def protocol_correction(code: str, error: str, finish_reason: str | None, reply_
     # S133-05: at a length cut the next turn gets an explicit protocol instruction,
     # not a request to say sorry or to repeat the truncated answer.
     length_instruction = f" {LENGTH_INSTRUCTION_TEXT}" if finish_reason == "length" else ""
-    return lead + compact + length_instruction + " " + ACTION_RESPONSE_FORMAT
+    # H08-S09-06: diagnostic-only truncated JSON inspection on a copy (never executes/retries).
+    repair_hint = ""
+    if reply_text and code in ("invalid_json", "truncated_write"):
+        diag = diagnose_truncated_json(reply_text)
+        if not diag.valid and (diag.truncated_field or diag.closed_tokens) and diag.hint:
+            repair_hint = f" {diag.hint}"
+    return lead + repair_hint + compact + length_instruction + " " + ACTION_RESPONSE_FORMAT
 
 
 def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *,
@@ -1035,6 +1042,8 @@ class AgentLoop:
         self._pending_plan: PlanArtifact | None = None
         # S133-10: acceptance criteria of the current plan; None means "no criteria".
         self._acceptance: AcceptanceBoard | None = None
+        # H08-S10-02: one-shot completion-gate for tasks without a formal WORK checklist.
+        self._completion_gate = CompletionGate()
         # S135-04: optional auto-commit of the agent's own batch of edits; root only, off by default.
         git_cfg = getattr(shared.cfg, "git", None)
         self._autocommit: AutoCommitter | None = None
@@ -1326,6 +1335,7 @@ class AgentLoop:
                 **({"goal_spec": self._goal.to_dict()} if self._goal is not None else {}),
                 **({"pending_plan": self._pending_plan.checkpoint_payload()} if self._pending_plan is not None else {}),
                 **({"acceptance": self._acceptance.to_dict()} if self._acceptance is not None else {}),
+                "completion_gate": self._completion_gate.to_dict(),
                 **({"children": self.children.state()} if self.children is not None else {})}
 
     def restore(self, cp: dict[str, Any]) -> None:
@@ -1408,6 +1418,7 @@ class AgentLoop:
             self._install_acceptance(restored if len(restored) else None)
         elif pending is not None and pending.content:
             self._install_acceptance(build_acceptance_board(pending.content, emit=self._acceptance_event))
+        self._completion_gate = CompletionGate.from_dict(cp.get("completion_gate"))
         # S136-02: серверная стратегия помечена флагом remote — ядро не знает её класс.
         self._resume_pending = bool(getattr(self.children, "remote", False)) and bool((cp.get("children") or {}).get("waiting"))
         warn_extra = ""
@@ -2646,6 +2657,21 @@ class AgentLoop:
                 gate = self._acceptance.finish_gate()
                 if not gate.allowed:
                     return self._done_step(action, label, "finish заблокирован", gate.observation)
+            elif not final and not partial and self._goal is None:
+                # H08-S10-02: one-shot completion-gate for tasks without a formal WORK checklist.
+                cg = self._completion_gate.check_finish(
+                    str(p.get("summary", "")),
+                    limitations=str(p.get("limitations") or ""),
+                )
+                if not cg.allowed:
+                    self.s.session.append_step({
+                        "agent": self.agent_id,
+                        "step": self.step,
+                        "kind": "completion_gate.blocked",
+                        "claims": list(cg.claims),
+                        "missing_evidence": list(cg.missing_evidence),
+                    })
+                    return self._done_step(action, label, "completion-gate", cg.observation)
             if not final and s.hooks is not None:
                 stop_res = s.hooks.dispatch(
                     "Stop",
@@ -3674,6 +3700,12 @@ class AgentLoop:
         # criteria; errors, protocol-only actions and stale revisions are not evidence.
         if note.startswith("ok") and action.type not in NON_EVIDENCE_ACTIONS:
             self._record_tool_acceptance(action, observation)
+            self._completion_gate.record_tool_call(
+                action.type,
+                ok=True,
+                params=action.params,
+                observation=observation,
+            )
         # S134-05: path-triggered rules ride in the tool result (extended_content), not a new message.
         # The journal above keeps the bare observation: rule bodies never reach session/transcript files.
         model_observation = observation

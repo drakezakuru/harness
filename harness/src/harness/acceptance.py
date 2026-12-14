@@ -596,3 +596,195 @@ def _review_fields(report: Any) -> tuple[str, str, Any]:
     else:
         findings_text = findings
     return role_text, verdict_text, findings_text
+
+
+# --- H08-S10-02: one-shot completion-gate before `finish` (tasks without formal WORK checklist) -------
+
+_EDIT_CLAIM_RE = re.compile(
+    r"(?<!не\s)(?<!not\s)(?<!didn't\s)(?<!did not\s)\b("
+    r"исправил(?:[аои])?|исправлено|отредактировал(?:[аои])?|отредактировано|"
+    r"вн[её]с\s+правк(?:у|и)|обновил(?:[аои])?\s+(?:файл|код)|изменил(?:[аои])?\s+(?:файл|код)|"
+    r"fixed|edited|patched|modified\s+(?:the\s+)?(?:file|code)|updated\s+(?:the\s+)?(?:file|code)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_TEST_CLAIM_RE = re.compile(
+    r"(?<!не\s)(?<!not\s)(?<!didn't\s)(?<!did not\s)\b("
+    r"тесты\s+(?:прошли|пройдены|успешн\w+|зелён\w+|зелен\w+)|"
+    r"тест\s+(?:прошёл|прошел|пройден)|"
+    r"проверил(?:[аои])?\s+тестами|"
+    r"tests?\s+(?:passed|pass|are\s+green|succeeded)|"
+    r"all\s+tests?\s+(?:passed|pass|green)|"
+    r"pytest\s+(?:passed|ok|green)|"
+    r"test\s+suite\s+passed"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_EDIT_ACTIONS = frozenset({"write", "edit", "str_replace", "edit_hashlines"})
+_TEST_ACTIONS = frozenset({"test", "pytest", "verify", "check", "run_tests", "run_check"})
+_TEST_OBS_RE = re.compile(
+    r"\b(?:pytest|unittest|\d+\s+passed|ran\s+\d+\s+tests?)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class CompletionGateVerdict:
+    """Result of one-shot completion-gate evaluation before `finish`."""
+
+    allowed: bool
+    claims: tuple[str, ...]
+    missing_evidence: tuple[str, ...]
+    observation: str
+    bypassed_after_oneshot: bool = False
+
+
+def extract_finish_claims(summary: str) -> tuple[str, ...]:
+    """Detect concrete edit/test completion claims in a model finish summary."""
+    text = str(summary or "").strip()
+    if not text:
+        return ()
+    claims: list[str] = []
+    if _EDIT_CLAIM_RE.search(text):
+        claims.append("edit")
+    if _TEST_CLAIM_RE.search(text):
+        claims.append("test")
+    return tuple(claims)
+
+
+def evaluate_completion_gate(
+    summary: str,
+    *,
+    has_edit_evidence: bool,
+    has_test_evidence: bool,
+    already_triggered: bool = False,
+    limitations: str = "",
+) -> CompletionGateVerdict:
+    """H08-S10-02: Evaluate model finish claims against recorded session evidence (one-shot)."""
+    if already_triggered:
+        return CompletionGateVerdict(
+            allowed=True,
+            claims=(),
+            missing_evidence=(),
+            observation="",
+            bypassed_after_oneshot=True,
+        )
+    claims = extract_finish_claims(summary)
+    if not claims:
+        return CompletionGateVerdict(
+            allowed=True,
+            claims=(),
+            missing_evidence=(),
+            observation="",
+        )
+    missing: list[str] = []
+    if "edit" in claims and not has_edit_evidence:
+        missing.append("edit")
+    if "test" in claims and not has_test_evidence:
+        missing.append("test")
+    if not missing:
+        return CompletionGateVerdict(
+            allowed=True,
+            claims=claims,
+            missing_evidence=(),
+            observation="",
+        )
+
+    reasons: list[str] = []
+    if "edit" in missing:
+        reasons.append(
+            "в summary заявлены правки (исправил/edited/fixed), но в сессии нет успешного вызова write/edit"
+        )
+    if "test" in missing:
+        reasons.append(
+            "в summary заявлено прохождение тестов (тесты прошли/tests passed), но в сессии нет успешного запуска тестов/проверок"
+        )
+    observation = (
+        "[completion-gate] finish отложен (однократная проверка): "
+        + "; ".join(reasons)
+        + ". Выполни недостающее действие или честно скорректируй summary/limitations и повтори finish."
+    )
+    return CompletionGateVerdict(
+        allowed=False,
+        claims=claims,
+        missing_evidence=tuple(missing),
+        observation=observation,
+    )
+
+
+class CompletionGate:
+    """One-shot completion-gate tracker for sessions without a formal WORK checklist."""
+
+    def __init__(self) -> None:
+        self._edit_calls = 0
+        self._test_calls = 0
+        self._triggered = False
+
+    @property
+    def triggered(self) -> bool:
+        return self._triggered
+
+    @property
+    def has_edit_evidence(self) -> bool:
+        return self._edit_calls > 0
+
+    @property
+    def has_test_evidence(self) -> bool:
+        return self._test_calls > 0
+
+    def record_edit(self) -> None:
+        self._edit_calls += 1
+
+    def record_test(self) -> None:
+        self._test_calls += 1
+
+    def record_tool_call(
+        self,
+        action: str,
+        *,
+        ok: bool,
+        params: Mapping[str, Any] | None = None,
+        observation: str = "",
+    ) -> None:
+        if not ok:
+            return
+        name = str(action or "").strip().lower()
+        if name in _EDIT_ACTIONS:
+            self._edit_calls += 1
+        if name in _TEST_ACTIONS:
+            self._test_calls += 1
+            return
+        if name in ("mcp", "project_command", "command") and params:
+            joined = " ".join(str(v) for v in params.values())
+            if _TEST_OBS_RE.search(joined) or (observation and _TEST_OBS_RE.search(observation)):
+                self._test_calls += 1
+
+    def check_finish(self, summary: str, *, limitations: str = "") -> CompletionGateVerdict:
+        verdict = evaluate_completion_gate(
+            summary,
+            has_edit_evidence=self.has_edit_evidence,
+            has_test_evidence=self.has_test_evidence,
+            already_triggered=self._triggered,
+            limitations=limitations,
+        )
+        if not verdict.allowed:
+            self._triggered = True
+        return verdict
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "edit_calls": self._edit_calls,
+            "test_calls": self._test_calls,
+            "triggered": self._triggered,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> CompletionGate:
+        gate = cls()
+        if isinstance(data, Mapping):
+            gate._edit_calls = max(0, int(data.get("edit_calls") or 0))
+            gate._test_calls = max(0, int(data.get("test_calls") or 0))
+            gate._triggered = bool(data.get("triggered", False))
+        return gate
