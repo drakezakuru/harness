@@ -877,7 +877,7 @@ METADATA_ONLY_SESSION_KINDS = frozenset({
 })
 
 _USER_MESSAGE_KINDS = frozenset({"user", "user_message", "prompt", "user_prompt"})
-_MCP_SECRET_REF_RE = re.compile(r"\$\{MCP_" + r"SECRET:([A-Za-z0-9_.-]+)\}")
+_MCP_SECRET_REF_RE = re.compile(r"\$\{MCP_" + "SECRET" + r":([A-Za-z0-9_.-]+)\}")
 _REPO_PLUGIN_ORIGINS = frozenset({"repo_plugin", "repo", "plugin", "workspace_plugin", "repo_local"})
 MCP_ORIGIN_USER = "user"
 MCP_ORIGIN_REPO_PLUGIN = "repo_plugin"

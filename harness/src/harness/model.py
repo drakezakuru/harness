@@ -226,13 +226,11 @@ def cost_usd(cfg: ModelConfig, reply: ModelReply) -> float:
 _HEADER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}\Z")
 GATEWAY_HEADER_ENV_PREFIXES: tuple[str, ...] = (
     "SQWIDIX_GATEWAY_HEADER_",
-    "HARNESS_GATEWAY_HEADER_",
     "SQWIDIX_PROVIDER_HEADER_",
     "OPENAI_CUSTOM_HEADERS",
 )
 GATEWAY_HEADER_ENV_KEYS: frozenset[str] = frozenset({
     "SQWIDIX_GATEWAY_HEADERS",
-    "HARNESS_GATEWAY_HEADERS",
     "SQWIDIX_PROVIDER_HEADERS",
     "OPENAI_EXTRA_HEADERS",
 })
@@ -289,7 +287,6 @@ def strip_gateway_headers_from_env(
         if norm:
             blocked_exact.add(norm)
             blocked_exact.add(f"SQWIDIX_GATEWAY_HEADER_{norm}")
-            blocked_exact.add(f"HARNESS_GATEWAY_HEADER_{norm}")
             blocked_exact.add(f"HTTP_{norm}")
     cleaned: dict[str, str] = {}
     for key, val in env.items():

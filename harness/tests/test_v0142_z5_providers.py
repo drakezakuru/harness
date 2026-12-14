@@ -276,7 +276,7 @@ def test_gateway_headers_host_only_and_stripped_from_child_env() -> None:
             "HOME": "/home/user",
             "SQWIDIX_GATEWAY_HEADERS": '{"X-Gateway-Id":"gw-1"}',
             "SQWIDIX_GATEWAY_HEADER_X_TENANT": "secret-tenant",
-            "HARNESS_GATEWAY_HEADER_FOO": "bar",
+            "SQWIDIX_PROVIDER_HEADER_FOO": "bar",
             "OPENAI_EXTRA_HEADERS": "secret",
             "X_GATEWAY_ID": "gw-1",
             "HTTP_CF_ACCESS_CLIENT_ID": "cid",
