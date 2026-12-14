@@ -45,7 +45,12 @@ from harness.permissions import (
     PROMPT_USER_EFFECT,
     workspace_relative_path,
 )
-from harness.safety import redact
+from harness.safety import (
+    SHELL_ACTION_TYPES,
+    never_blanket_reason,
+    normalize_grant_command,
+    redact,
+)
 
 SCHEMA_VERSION = 1
 SCOPE = "project"
@@ -190,6 +195,17 @@ def approval_pattern(action: Any) -> tuple[str, str] | None:
     if kind == "switch_llm":
         profile = params.get("profile")
         return ("profile", profile) if isinstance(profile, str) and _clean_pattern(profile) else None
+    if kind in SHELL_ACTION_TYPES or "command" in params or "cmd" in params:
+        # H08-S10-01: bind permanent grants strictly to exact normalized command + arguments.
+        raw_cmd = params.get("command") if isinstance(params.get("command"), str) else params.get("cmd")
+        if not isinstance(raw_cmd, str) or not raw_cmd.strip():
+            return None
+        raw_args = params.get("args")
+        args_seq: list[str] | None = None
+        if isinstance(raw_args, (list, tuple)) and all(isinstance(a, str) for a in raw_args):
+            args_seq = list(raw_args)
+        normalized = normalize_grant_command(raw_cmd, args_seq)
+        return ("command", normalized) if normalized and _clean_pattern(normalized) else None
     return None
 
 
@@ -451,6 +467,9 @@ class SavedApprovals:
         # H08-S03-09: ProtectedController files can never be bypassed by saved always/session.
         if DEFAULT_PROTECTED_CONTROLLER.check(action, self.store.workspace) is not None:
             return None
+        # H08-S10-01: neverBlanket irreversible commands can never be bypassed by saved always/session.
+        if never_blanket_reason(action) is not None:
+            return None
         # H08-S01-06: prompt-user, deny, human_only, protected_controller, safety_floor never bypass.
         if reason is not None:
             if getattr(reason, "effect", None) in {"deny", PROMPT_USER_EFFECT}:
@@ -552,6 +571,9 @@ class SavedApprovals:
             return "правило human_only сильнее always: сохранение отклонено"
         if source == "safety_floor":
             return "жёсткий пол SAFETY сильнее always: сохранение отклонено"
+        nb_reason = never_blanket_reason(action)
+        if nb_reason is not None:
+            return f"необратимая команда (neverBlanket): постоянное разрешение запрещено ({nb_reason})"
         if source != "mode":
             return f"вопрос задан политикой ({source}), а не режимом: always не сохраняется"
         if approval_pattern(action) is None:

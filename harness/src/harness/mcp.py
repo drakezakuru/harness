@@ -8,8 +8,9 @@
 
 from __future__ import annotations
 
+import re
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,11 +21,103 @@ from harness.safety import redact
 from harness.tools import untrusted
 
 _ALLOWED_CONFIG_KEYS = frozenset({"name", "transport", "command", "args", "env", "allowed_tools", "enabled",
-                                  "url", "headers", "allowed_hosts"})
+                                  "url", "headers", "allowed_hosts", "trusted"})
 MAX_MCP_OUTPUT_BYTES = 16 * 1024
 MAX_HEADERS = 32
 MAX_HEADER_VALUE = 4096
 TRANSPORTS = frozenset({"stdio", "http"})
+
+# H08-S08-08: Host-side MCP tool risk classification constants.
+MCP_RISK_READ_ONLY = "read_only"
+MCP_RISK_MUTATING = "mutating"
+MCP_RISK_HIGH_RISK = "high_risk"
+
+_HIGH_RISK_MCP_TOOL_RE = re.compile(
+    r"(?:^|[._:/-])(?:delete|remove|destroy|drop|truncate|erase|exec|execute|shell|bash|cmd|run|eval|"
+    r"write|edit|patch|push|publish|deploy|release|pay|buy|purchase|checkout|transfer|grant|revoke|"
+    r"sudo|admin|secret|token|credential|password)(?:$|[._:/-])",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class McpToolRisk:
+    """Host-side risk classification for an MCP tool (`H08-S08-08`)."""
+
+    server: str
+    tool: str
+    risk_level: str  # "read_only" | "mutating" | "high_risk"
+    trusted_server: bool
+    read_only_hint_ignored: bool
+    reason: str
+
+    @property
+    def is_read_only(self) -> bool:
+        return self.risk_level == MCP_RISK_READ_ONLY
+
+    @property
+    def is_high_risk(self) -> bool:
+        return self.risk_level == MCP_RISK_HIGH_RISK
+
+
+def classify_mcp_tool_risk(
+    server: str | McpServerConfig,
+    tool_name: str,
+    *,
+    read_only_hint: bool = False,
+    trusted_servers: Iterable[str] = (),
+    host_read_only_tools: Mapping[str, Iterable[str]] | None = None,
+) -> McpToolRisk:
+    """Classify MCP tool risk strictly on the host side (`H08-S08-08`).
+
+    NEVER trusts ``readOnlyHint=True`` from unknown, custom, or untrusted servers.
+    Even on a trusted server, ``read_only`` is granted ONLY when the host explicitly
+    lists the tool in ``host_read_only_tools`` and the tool name is not high-risk.
+    """
+    server_name = server.name if isinstance(server, McpServerConfig) else str(server)
+    config_trusted = bool(server.trusted) if isinstance(server, McpServerConfig) else False
+    trusted_set = {str(s) for s in trusted_servers}
+    is_trusted = config_trusted or (server_name in trusted_set)
+
+    if _HIGH_RISK_MCP_TOOL_RE.search(tool_name):
+        return McpToolRisk(
+            server=server_name,
+            tool=tool_name,
+            risk_level=MCP_RISK_HIGH_RISK,
+            trusted_server=is_trusted,
+            read_only_hint_ignored=bool(read_only_hint),
+            reason="хост-классификация: высокорисковый MCP-инструмент (readOnlyHint игнорируется)",
+        )
+
+    if not is_trusted:
+        return McpToolRisk(
+            server=server_name,
+            tool=tool_name,
+            risk_level=MCP_RISK_MUTATING,
+            trusted_server=False,
+            read_only_hint_ignored=bool(read_only_hint),
+            reason="недоверенный/неизвестный MCP-сервер: fail-closed mutating (readOnlyHint не доверен)",
+        )
+
+    verified_ro = frozenset((host_read_only_tools or {}).get(server_name, ()))
+    if tool_name in verified_ro:
+        return McpToolRisk(
+            server=server_name,
+            tool=tool_name,
+            risk_level=MCP_RISK_READ_ONLY,
+            trusted_server=True,
+            read_only_hint_ignored=False,
+            reason="хост-проверенный read-only инструмент доверенного MCP-сервера",
+        )
+
+    return McpToolRisk(
+        server=server_name,
+        tool=tool_name,
+        risk_level=MCP_RISK_MUTATING,
+        trusted_server=True,
+        read_only_hint_ignored=bool(read_only_hint),
+        reason="инструмент не в host_read_only_tools: fail-closed mutating (readOnlyHint игнорируется)",
+    )
 
 
 class McpError(ValueError):
@@ -44,6 +137,7 @@ class McpServerConfig:
     url: str = ""
     headers: dict[str, str] = None  # type: ignore[assignment]
     allowed_hosts: frozenset[str] = frozenset()
+    trusted: bool = False
 
     def __post_init__(self) -> None:
         if self.transport not in TRANSPORTS:
@@ -83,6 +177,7 @@ class McpServerConfig:
             "transport": transport,
             "allowed_tools": frozenset(allowed_raw),
             "enabled": bool(raw.get("enabled", True)),
+            "trusted": bool(raw.get("trusted", False)),
         }
         if transport == "http":
             url = raw.get("url")
@@ -177,12 +272,36 @@ class McpGate:
         waiting_plan: bool = False,
         is_read_only_subagent: bool = False,
         artifacts_dir: Path | None = None,
+        trusted_servers: Iterable[str] = (),
+        host_read_only_tools: Mapping[str, Iterable[str]] | None = None,
     ) -> None:
         self._servers = {s.name: s for s in servers}
         self.permission_mode = permission_mode
         self.waiting_plan = bool(waiting_plan)
         self.is_read_only_subagent = bool(is_read_only_subagent)
         self.artifacts_dir = Path(artifacts_dir) if artifacts_dir is not None else None
+        self._trusted_servers = frozenset(str(s) for s in trusted_servers)
+        self._host_read_only_tools: dict[str, frozenset[str]] = {
+            str(srv): frozenset(str(t) for t in tools)
+            for srv, tools in (host_read_only_tools or {}).items()
+        }
+
+    def classify_tool(
+        self,
+        server_name: str,
+        tool_name: str,
+        *,
+        read_only_hint: bool = False,
+    ) -> McpToolRisk:
+        """Host-side risk classification for ``(server_name, tool_name)`` (`H08-S08-08`)."""
+        srv: str | McpServerConfig = self._servers.get(server_name, server_name)
+        return classify_mcp_tool_risk(
+            srv,
+            tool_name,
+            read_only_hint=read_only_hint,
+            trusted_servers=self._trusted_servers,
+            host_read_only_tools=self._host_read_only_tools,
+        )
 
     def server(self, name: str) -> McpServerConfig:
         srv = self._servers.get(name)
