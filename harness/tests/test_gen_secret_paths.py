@@ -12,12 +12,11 @@ import pytest
 SCRIPT = Path("scripts/gen_secret_paths.py")
 SOURCE = Path("harness/src/harness/secret_paths.json")
 TS = Path("harness-app/src/shared/secretPaths.generated.ts")
-RS = Path("harness-app/src-tauri/src/secret_paths_generated.rs")
 
 
 @pytest.fixture
 def checkout(tmp_path: Path) -> Path:
-    for path in (SCRIPT, SOURCE, TS, RS):
+    for path in (SCRIPT, SOURCE, TS):
         (tmp_path / path).parent.mkdir(parents=True)
     generator = Path(__file__).resolve().parents[2] / SCRIPT
     (tmp_path / SCRIPT).write_bytes(generator.read_bytes())
@@ -51,7 +50,7 @@ def _run(checkout: Path, *flags: str) -> subprocess.CompletedProcess[str]:
 
 def _outputs(checkout: Path) -> dict[Path, tuple[bytes, int, int, int]]:
     result = {}
-    for rel in (TS, RS):
+    for rel in (TS,):
         path = checkout / rel
         stat = path.stat()
         result[rel] = (path.read_bytes(), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino)
@@ -71,8 +70,8 @@ def test_check_clean_without_rewriting(checkout: Path) -> None:
 
 @pytest.mark.parametrize(
     ("target", "original", "replacement"),
-    [(TS, b"= 7 as const", b"= 8 as const"), (RS, b"\n", b"\r\n")],
-    ids=["ts-one-character", "rust-line-ending"],
+    [(TS, b"= 7 as const", b"= 8 as const")],
+    ids=["ts-one-character"],
 )
 def test_check_reports_drift_without_repairing(
     checkout: Path, target: Path, original: bytes, replacement: bytes,
@@ -90,8 +89,6 @@ def test_check_reports_drift_without_repairing(
 
     assert checked.returncode == 1
     assert target.as_posix() in checked.stderr
-    unaffected = RS if target == TS else TS
-    assert unaffected.as_posix() not in checked.stderr
     assert "--write" in checked.stderr
     assert _outputs(checkout) == drifted
 
@@ -100,24 +97,27 @@ def test_check_does_not_create_missing_outputs(checkout: Path) -> None:
     checked = _run(checkout, "--check")
 
     assert checked.returncode == 1
-    for output in (TS, RS):
-        assert output.as_posix() in checked.stderr
-        assert not (checkout / output).exists()
+    assert TS.as_posix() in checked.stderr
+    assert not (checkout / TS).exists()
 
 
 def test_write_restores_stale_and_missing_outputs(checkout: Path) -> None:
     generated = _run(checkout, "--write")
     assert generated.returncode == 0, generated.stderr
-    ts, rs = checkout / TS, checkout / RS
-    expected = (ts.read_bytes(), rs.read_bytes())
-    assert all(b"fixture-marker" in output for output in expected)
+    ts = checkout / TS
+    expected = ts.read_bytes()
+    assert b"fixture-marker" in expected
     ts.write_bytes(b"stale fixture\n")
-    rs.unlink()
 
     rewritten = _run(checkout, "--write")
 
     assert rewritten.returncode == 0, rewritten.stderr
-    assert (ts.read_bytes(), rs.read_bytes()) == expected
+    assert ts.read_bytes() == expected
+
+    ts.unlink()
+    recreated = _run(checkout, "--write")
+    assert recreated.returncode == 0, recreated.stderr
+    assert ts.read_bytes() == expected
 
 
 @pytest.mark.parametrize("flags", [(), ("--writ",), ("--unknown",), ("--check", "--write")])
@@ -126,4 +126,3 @@ def test_requires_exactly_one_explicit_mode(checkout: Path, flags: tuple[str, ..
 
     assert invalid.returncode == 2
     assert not (checkout / TS).exists()
-    assert not (checkout / RS).exists()

@@ -23,7 +23,6 @@ from sqwidix.tools import LocalPort
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TS_GEN = REPO_ROOT / "harness-app" / "src" / "shared" / "secretPaths.generated.ts"
-RS_GEN = REPO_ROOT / "harness-app" / "src-tauri" / "src" / "secret_paths_generated.rs"
 
 
 def _extract_json_array_after(text: str, marker: str) -> list[str]:
@@ -35,18 +34,13 @@ def _extract_json_array_after(text: str, marker: str) -> list[str]:
     return json.loads("[" + m.group(1) + "]")
 
 
-def test_secret_list_parity_py_ts_rs() -> None:
+def test_secret_list_parity_py_ts() -> None:
     ts_text = TS_GEN.read_text(encoding="utf-8")
-    rs_text = RS_GEN.read_text(encoding="utf-8")
 
     assert sorted(_extract_json_array_after(ts_text, "SECRET_COMPONENTS")) == sorted(POLICY["components"])
-    assert sorted(_extract_json_array_after(rs_text, "SECRET_COMPONENTS")) == sorted(POLICY["components"])
     assert _extract_json_array_after(ts_text, "SECRET_PREFIXES") == POLICY["prefixes"]
-    assert _extract_json_array_after(rs_text, "SECRET_PREFIXES") == POLICY["prefixes"]
     assert _extract_json_array_after(ts_text, "SECRET_SUFFIXES") == POLICY["suffixes"]
-    assert _extract_json_array_after(rs_text, "SECRET_SUFFIXES") == POLICY["suffixes"]
     assert sorted(_extract_json_array_after(ts_text, "SECRET_EXACT_NAMES")) == sorted(POLICY["exact_names"])
-    assert sorted(_extract_json_array_after(rs_text, "SECRET_EXACT_NAMES")) == sorted(POLICY["exact_names"])
 
 
 @pytest.mark.parametrize("rel", [

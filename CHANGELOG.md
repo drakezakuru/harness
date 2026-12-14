@@ -1,8 +1,16 @@
 # Changelog Sqwidix
 
+## v0.1.4.0.7
+
+В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.11`.
+
+- Удаление Tauri/Rust Desktop (вариант A по решению владельца, Electron остаётся единственным десктопным клиентом): удалены `harness-app/src-tauri/`, `harness-app/e2e-tauri/`, `@tauri-apps/cli` и все Tauri-сборки/проверки в CI (`release-desktop.yml`, `acceptance.yml`), `scripts/run-bench-matrix.sh` (пересчитана на 8/8: `core wheel server backend pg_roundtrip frontend desktop_engine electron`), `scripts/gen_secret_paths.py` и документации.
+- Сохранение точечного системного Rust вне GUI: `harness/src/harness/rust_supervisor.rs` и `backend/scripts/h_rust_supervisor.rs` (под прямой компиляцией `rustc`, без Cargo/Tauri).
+- Релизный конвейер переведён на Electron-only (`8` вложений Draft Release: 2 `.deb` + 2 `.spdx.json`, `SHA256SUMS` из `4` строк, подпись `cosign`, 2 документа).
+
 ## v0.1.4.0.6
 
-В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.10`.
+Внутренняя версия ядра и Desktop: `0.1.10`.
 
 - Локальный планировщик задач (`S138-09`, off по умолчанию, чистая MIT/stdlib-реализация): `cron_schedule.py` (подмножество RFC 5545 `FREQ=DAILY`/`FREQ=WEEKLY`/`BYDAY`, строгий IANA `zoneinfo` с корректной обработкой spring-forward/fall-back DST, политики `catch_up`, бюджет строго `seconds`/`steps` по A20), `cron_store.py` (`0700`/`0600` хранилище без симлинков, at-most-once `O_CREAT|O_EXCL` claim, доставка `local` и `telegram`), `cron_runner.py` и команда `sqwidix cron` (`status`, `enable-scheduler`, `disable-scheduler`, `add`, `list`, `enable`, `disable`, `validate`, `tick`, `history`).
 

@@ -1097,10 +1097,6 @@
       "env:HARNESS_E2E_ELECTRON": 1,
       "ipc:window.harnessDesktop": 2
     },
-    "harness-app/e2e-tauri/cycle-real-sidecar.mjs": {
-      "env:HARNESS_CLI": 1,
-      "ipc:window.harnessDesktop": 4
-    },
     "harness-app/e2e/studio-layout.spec.ts": {
       "ipc:window.harnessDesktop": 1
     },
@@ -1112,61 +1108,6 @@
     },
     "harness-app/playwright.electron.config.ts": {
       "env:HARNESS_E2E_LIVE": 1
-    },
-    "harness-app/src-tauri/Cargo.toml": {
-      "package:harness_desktop_lib": 1
-    },
-    "harness-app/src-tauri/src/bridge.rs": {
-      "env:HARNESS_API_KEY": 1,
-      "env:HARNESS_OWNER_PASSWORD": 4
-    },
-    "harness-app/src-tauri/src/desktop_data.rs": {
-      "brand:harness-desktop": 1,
-      "package:com.drakuru.harness-desktop": 1
-    },
-    "harness-app/src-tauri/src/ipc.rs": {
-      "ipc:harness:event": 1,
-      "ipc:harness:rpc": 1
-    },
-    "harness-app/src-tauri/src/lib.rs": {
-      "env:HARNESS_CLI": 1,
-      "env:HARNESS_OWNER_API_BASE": 1,
-      "env:HARNESS_RENDERER_URL": 1,
-      "ipc:harness:event": 2,
-      "ipc:harness_rpc": 3,
-      "ipc:window.harnessDesktop": 2
-    },
-    "harness-app/src-tauri/src/main.rs": {
-      "package:harness_desktop_lib": 1
-    },
-    "harness-app/src-tauri/src/runner.rs": {
-      "env:HARNESS_JSON": 1
-    },
-    "harness-app/src-tauri/src/secret_paths_generated.rs": {
-      "import:from harness": 1
-    },
-    "harness-app/src-tauri/src/store.rs": {
-      "env:HARNESS_API_KEY": 1
-    },
-    "harness-app/src-tauri/tests/cycle_runtime.rs": {
-      "import:from harness": 4,
-      "package:harness_desktop_lib": 3
-    },
-    "harness-app/src-tauri/tests/desktop_upgrade.rs": {
-      "brand:harness-desktop": 1,
-      "package:com.drakuru.harness-desktop": 1,
-      "package:harness_desktop_lib": 1
-    },
-    "harness-app/src-tauri/tests/parity.rs": {
-      "ipc:harness:event": 1,
-      "ipc:harness:rpc": 1,
-      "package:harness_desktop_lib": 5
-    },
-    "harness-app/src-tauri/tests/renderer_origin.rs": {
-      "package:harness_desktop_lib": 1
-    },
-    "harness-app/src-tauri/tests/runner_security.rs": {
-      "package:harness_desktop_lib": 2
     },
     "harness-app/src/main/bridge.ts": {
       "env:HARNESS_OWNER_PASSWORD": 1
@@ -1209,10 +1150,6 @@
     "harness-app/tests/stream-stop.test.ts": {
       "env:HARNESS_JSON": 1,
       "env:HARNESS_OWNER_PASSWORD": 2
-    },
-    "harness-app/tests/tauri-surface-parity.test.ts": {
-      "ipc:harness_rpc": 1,
-      "ipc:window.harnessDesktop": 4
     },
     "harness-app/tests/ui/studio-isolation.test.tsx": {
       "ipc:window.harnessDesktop": 1

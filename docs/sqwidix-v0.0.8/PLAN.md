@@ -11,9 +11,9 @@
 ### `V8-P0` — Упаковка `.deb`, CI-гигиена и очистка репозитория (P0)
 
 1. **`V8-P0-01` — AppArmor `.deb` для Ubuntu 22.04 / Debian 12 и 24.04+:**
-   - Перенести `harness-app/packaging/sqwidix-tauri.apparmor` в шаблон `/usr/share/sqwidix/sqwidix-tauri.apparmor` в [`tauri.bundle.conf.json`](../../harness-app/src-tauri/tauri.bundle.conf.json).
-   - В [`tauri-deb-postinst.sh`](../../harness-app/packaging/tauri-deb-postinst.sh): при `[ -r /etc/apparmor.d/abi/4.0 ]` устанавливать `/etc/apparmor.d/sqwidix-tauri` и строго запускать `apparmor_parser -r`; на AppArmor 3.x пропускать без ошибки, не ломая `apparmor.service`.
-   - В [`tauri-deb-prerm.sh`](../../harness-app/packaging/tauri-deb-prerm.sh): проверять `/etc/apparmor.d/abi/4.0` и наличие профиля в `/sys/kernel/security/apparmor/profiles` перед `apparmor_parser -R`, затем удалять `/etc/apparmor.d/sqwidix-tauri`.
+   - Перенести `harness-app/packaging/sqwidix-tauri.apparmor` в шаблон `/usr/share/sqwidix/sqwidix-tauri.apparmor` в `harness-app/src-tauri/tauri.bundle.conf.json` (удалён в 0.1.4.0.7, вариант A).
+   - В `harness-app/packaging/tauri-deb-postinst.sh` (удалён в 0.1.4.0.7, вариант A): при `[ -r /etc/apparmor.d/abi/4.0 ]` устанавливать `/etc/apparmor.d/sqwidix-tauri` и строго запускать `apparmor_parser -r`; на AppArmor 3.x пропускать без ошибки, не ломая `apparmor.service`.
+   - В `harness-app/packaging/tauri-deb-prerm.sh` (удалён в 0.1.4.0.7, вариант A): проверять `/etc/apparmor.d/abi/4.0` и наличие профиля в `/sys/kernel/security/apparmor/profiles` перед `apparmor_parser -R`, затем удалять `/etc/apparmor.d/sqwidix-tauri`.
 2. **`V8-P0-02` — AppStream `--strict` валидация в CI:**
    - Добавить `<developer>`, `<content_rating type="oars-1.1"/>` и `<releases>` в [`Sqwidix.appdata.xml`](../../harness-app/packaging/Sqwidix.appdata.xml).
    - В [`release-desktop.yml`](../../.github/workflows/release-desktop.yml) поставить пакет `appstream` и проверять `appstreamcli validate --no-net --strict` для `.deb` и `.AppImage` (`x64` и `arm64`).
@@ -60,7 +60,7 @@
 *Замороженный Desktop IPC (`docs/sqwidix-v0.0.5/PLAN.md`) не переименовывается.*
 
 1. **`V8-P3-01` — Синхронизация протокола и эмиссия событий в [`sidecar.py`](../../harness-remote/src/harness_remote/sidecar.py):**
-   - Добавить `"waiting_children"` в `EVENT_SPECIFIC_FIELDS` в [`cycle_protocol.py`](../../harness/src/harness/cycle_protocol.py), [`protocol.ts`](../../harness-app/src/main/cycle/protocol.ts) и [`normalizer.rs`](../../harness-app/src-tauri/src/cycle/normalizer.rs) (+ ветка `reduce`).
+   - Добавить `"waiting_children"` в `EVENT_SPECIFIC_FIELDS` в [`cycle_protocol.py`](../../harness/src/harness/cycle_protocol.py), [`protocol.ts`](../../harness-app/src/main/cycle/protocol.ts) и `harness-app/src-tauri/src/cycle/normalizer.rs` (удалён в 0.1.4.0.7, вариант A; + ветка `reduce`).
    - Пробросить `cfg.model_wait_window_s` в `sidecar.py` (отмена в паузе, `provider.retry` / `provider.fallback`).
    - Добавить `child_observer` в `Deps` ([`loop.py`](../../harness/src/harness/loop.py)) и эмитить `child.started` / `child.finished` + заполнять `"children"` в `_handle_status`.
 2. **`V8-P3-02` — 5 фаз, `summary`/`limitations` и заголовок ошибок в Desktop UI:**

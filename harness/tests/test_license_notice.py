@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tomllib
 from pathlib import Path
 
@@ -60,11 +61,11 @@ def test_repo_agpl_and_third_party_notices_present():
     backend_lic = (repo / "backend" / "LICENSE").read_text(encoding="utf-8")
     app_notice = (repo / "harness-app" / "NOTICE").read_text(encoding="utf-8")
     notices = (repo / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
-    cargo = tomllib.loads((repo / "harness-app" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8"))
+    app_pkg = json.loads((repo / "harness-app" / "package.json").read_text(encoding="utf-8"))
 
     assert "AGPL-3.0-or-later" in app_lic
     assert "AGPL-3.0-or-later" in backend_lic
-    assert cargo["package"]["license"] == "AGPL-3.0-or-later"
+    assert app_pkg["license"] == "AGPL-3.0-or-later"
     assert "AGPL-3.0-or-later" in app_notice
     assert "roles/local/" in app_notice
     assert "roles/local/" in notices
