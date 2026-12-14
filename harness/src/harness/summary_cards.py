@@ -24,6 +24,9 @@ MAX_KPIS = 8
 MAX_CARD_BYTES = 65536
 
 VALID_STATUSES = frozenset({"finish", "partial", "stopped", "error"})
+VALID_ACTION_STATUSES = frozenset({"blocked", "denied_by_user", "ran_failed", "unknown", "ok"})
+_USER_DENIED_OUTCOMES = frozenset({"denied", "rejected", "deny", "reject", "denied_by_user", "user_denied"})
+_USER_BLOCKERS = frozenset({"user", "user_denied", "approval_denied"})
 _PROTECTED_KPI_LABELS = ("steps", "seconds", "usd")
 _PROTECTED_KPI_SET = frozenset(_PROTECTED_KPI_LABELS)
 _ERROR_STOP_REASONS = frozenset({
@@ -253,6 +256,100 @@ def _extract_kpis(raw_report: Any, metrics: Mapping[str, int | float]) -> tuple[
     return kpis, truncated
 
 
+def classify_action_status(event: Mapping[str, Any]) -> str:
+    """H08-S06-05: derive action status strictly from host event metadata.
+
+    Valid statuses:
+      - "blocked": blocked before execution by policy/sandbox/guard (`blocked_by` / `host_status`)
+      - "denied_by_user": user rejected approval (`approval_outcome` / `host_status`)
+      - "ran_failed": executed with non-zero exit code (`exit_code != 0` / `host_status`)
+      - "unknown": no exit code or interrupted (`interrupted=True` or missing `exit_code`)
+      - "ok": executed cleanly (`exit_code == 0` / `host_status`)
+
+    NEVER reads untrusted output text (`output`, `stdout`, `stderr`, `text`, `result`,
+    `message`, `note`, `summary`, `tool_output`, `mcp_output`, `subagent_output`) or
+    `"BLOCKED:"` prefixes inside tool/MCP/subagent output.
+    """
+    if not isinstance(event, Mapping):
+        return "unknown"
+
+    host_meta = event.get("host_meta")
+    meta: Mapping[str, Any] = host_meta if isinstance(host_meta, Mapping) else event
+
+    def _host_val(key: str) -> Any:
+        if key in meta:
+            return meta.get(key)
+        if meta is not event:
+            return event.get(key)
+        return None
+
+    approval = _host_val("approval_outcome")
+    if isinstance(approval, str) and approval.strip().lower() in _USER_DENIED_OUTCOMES:
+        return "denied_by_user"
+
+    blocked_by = _host_val("blocked_by")
+    if isinstance(blocked_by, str) and blocked_by.strip():
+        if blocked_by.strip().lower() in _USER_BLOCKERS:
+            return "denied_by_user"
+        return "blocked"
+
+    host_status = _host_val("host_status")
+    if isinstance(host_status, str):
+        norm = host_status.strip().lower()
+        if norm in VALID_ACTION_STATUSES:
+            return norm
+
+    if _host_val("interrupted") is True:
+        return "unknown"
+
+    exit_code = _host_val("exit_code")
+    if type(exit_code) is int:
+        return "ok" if exit_code == 0 else "ran_failed"
+
+    return "unknown"
+
+
+def summarize_action_receipts(
+    events: Sequence[Mapping[str, Any]] | None,
+    *,
+    max_items: int = MAX_LIST_ITEMS,
+) -> list[dict[str, Any]]:
+    """Convert host action events into sanitized receipt rows using host metadata only (H08-S06-05)."""
+    if not events:
+        return []
+    receipts: list[dict[str, Any]] = []
+    for raw in events:
+        if not isinstance(raw, Mapping):
+            continue
+        status = classify_action_status(raw)
+        action_name = raw.get("action") or raw.get("tool") or "action"
+        action_str = _truncate_str(_clean_text(str(action_name)), MAX_ITEM_CHARS)[0] or "action"
+        item: dict[str, Any] = {
+            "action": action_str,
+            "status": status,
+        }
+        step = raw.get("step")
+        if type(step) is int and step >= 0:
+            item["step"] = step
+        host_meta = raw.get("host_meta") if isinstance(raw.get("host_meta"), Mapping) else raw
+        exit_code = host_meta.get("exit_code") if "exit_code" in host_meta else raw.get("exit_code")
+        if type(exit_code) is int:
+            item["exit_code"] = exit_code
+        blocked_by = host_meta.get("blocked_by") if "blocked_by" in host_meta else raw.get("blocked_by")
+        if isinstance(blocked_by, str) and blocked_by.strip():
+            item["blocked_by"] = _truncate_str(_clean_text(blocked_by), MAX_ITEM_CHARS)[0]
+        approval = host_meta.get("approval_outcome") if "approval_outcome" in host_meta else raw.get("approval_outcome")
+        if isinstance(approval, str) and approval.strip():
+            item["approval_outcome"] = _truncate_str(_clean_text(approval), MAX_ITEM_CHARS)[0]
+        host_status = host_meta.get("host_status") if "host_status" in host_meta else raw.get("host_status")
+        if isinstance(host_status, str) and host_status.strip().lower() in VALID_ACTION_STATUSES:
+            item["host_status"] = host_status.strip().lower()
+        receipts.append(item)
+        if len(receipts) >= max_items:
+            break
+    return receipts
+
+
 def _derive_status(outer: Mapping[str, Any], payload: Mapping[str, Any], report: Any) -> str:
     rep_reason = _field(report, "stop_reason", None)
     if isinstance(rep_reason, str) and rep_reason.strip():
@@ -291,7 +388,7 @@ def _copy_card(card: Mapping[str, Any]) -> dict[str, Any]:
     kpis = [dict(k) for k in raw_kpis if isinstance(k, Mapping)] if isinstance(raw_kpis, list) else []
     raw_metrics = card.get("metrics")
     metrics = dict(raw_metrics) if isinstance(raw_metrics, Mapping) else {"steps": 0, "seconds": 0, "usd": 0.0}
-    return {
+    out = {
         "version": card.get("version", CARD_VERSION),
         "session": str(card.get("session", "")),
         "status": str(card.get("status", "finish")),
@@ -306,6 +403,9 @@ def _copy_card(card: Mapping[str, Any]) -> dict[str, Any]:
         "generated_at": str(card.get("generated_at", "")),
         "truncated": bool(card.get("truncated", False)),
     }
+    if "actions" in card and isinstance(card.get("actions"), list):
+        out["actions"] = [dict(a) for a in card["actions"] if isinstance(a, Mapping)]
+    return out
 
 
 def _serialize_card(card: Mapping[str, Any]) -> str:
@@ -346,6 +446,11 @@ def _enforce_size_limit(card: Mapping[str, Any], max_bytes: int = MAX_CARD_BYTES
     if len(_serialize_card(out).encode("utf-8")) > max_bytes and out["table"]["columns"]:
         out["table"]["columns"] = []
 
+    # 1b. Trim action receipts if present.
+    if isinstance(out.get("actions"), list):
+        while out["actions"] and len(_serialize_card(out).encode("utf-8")) > max_bytes:
+            out["actions"].pop()
+
     # 2. Trim list sections from the largest/last entries.
     list_fields = ("evidence", "changes", "assumptions", "limitations")
     while len(_serialize_card(out).encode("utf-8")) > max_bytes:
@@ -379,6 +484,7 @@ def card_from_finish(
     *,
     seconds: float | int | None = None,
     generated_at: str | None = None,
+    action_events: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a schema-v1 finish summary card from trusted Report metrics and redacted fields."""
     outer = params if isinstance(params, Mapping) else {}
@@ -460,6 +566,13 @@ def card_from_finish(
         "generated_at": _clean_text(ts),
         "truncated": truncated,
     }
+    raw_actions = action_events
+    if raw_actions is None:
+        rep_actions = _field(report, "action_events", None)
+        if isinstance(rep_actions, Sequence) and not isinstance(rep_actions, (str, bytes)):
+            raw_actions = rep_actions
+    if raw_actions is not None:
+        card["actions"] = summarize_action_receipts(raw_actions)
     return _enforce_size_limit(card)
 
 
@@ -564,6 +677,22 @@ def render_html(card: Mapping[str, Any]) -> str:
                     parts.append("</tr>")
                 parts.append("</tbody>")
             parts.append("</table></section>")
+
+    raw_actions = card.get("actions")
+    if isinstance(raw_actions, list) and raw_actions:
+        action_rows: list[str] = []
+        for act in raw_actions:
+            if not isinstance(act, Mapping):
+                continue
+            status = act.get("status")
+            if status not in VALID_ACTION_STATUSES:
+                status = classify_action_status(act)
+            name = _scalar_to_str(act.get("action")) or "action"
+            action_rows.append(f"<li>{_esc(name)}: {_esc(status)}</li>")
+        if action_rows:
+            parts.append("<section><h2>Actions</h2><ul>")
+            parts.extend(action_rows)
+            parts.append("</ul></section>")
 
     parts.append("</body></html>")
     return "".join(parts)

@@ -27,8 +27,18 @@ from harness.atomic_write import (
 from harness.port import ToolError
 from harness.safety import contains_secret
 from harness.secret_paths import assert_write_path_allowed
+from harness.snapshot import (
+    MAX_BINARY_SNAPSHOT_BYTES,
+    SandboxGuaranteeError,
+    assert_metadata_outside_workspace,
+    check_os_sandbox_or_refuse,
+    enforce_sandbox_guarantee,
+    ensure_private_metadata_perms,
+    is_binary_bytes,
+)
 
 MAX_VERSION_BYTES = 10 * 1024 * 1024
+MAX_BINARY_EDIT_BYTES = MAX_BINARY_SNAPSHOT_BYTES
 MAX_STORE_BYTES = 256 * 1024 * 1024
 MAX_STORE_BLOBS = 2048
 MAX_JOURNAL_BYTES = 4 * 1024 * 1024
@@ -36,6 +46,51 @@ MAX_WRITE_ROWS = 4096
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _BLOB = re.compile(r"([0-9a-f]{64})\.blob")
 _TEMP = re.compile(r"\.[0-9a-f]{64}\.blob\.[0-9]+\.[0-9a-f]{8}\.tmp")
+
+
+def validate_edit_target(
+    workspace: Path,
+    rel_path: str,
+    *,
+    content: bytes | None = None,
+    max_binary_bytes: int = MAX_BINARY_EDIT_BYTES,
+) -> None:
+    """Fail-closed edit preflight (H08-S05-10).
+
+    Refuses symlinks (any path component or leaf), directories, non-regular files,
+    and binary files (existing or incoming) exceeding `max_binary_bytes` that cannot
+    be rolled back byte-for-byte.
+    """
+    _valid_path(rel_path)
+    ws = Path(workspace).resolve(strict=True)
+    rel = Path(rel_path)
+    cur = ws
+    for idx, part in enumerate(rel.parts):
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(st.st_mode):
+            raise ToolError(f"refusing to edit symlink: {rel_path}")
+        is_leaf = idx == len(rel.parts) - 1
+        if is_leaf:
+            if stat.S_ISDIR(st.st_mode):
+                raise ToolError(f"refusing to edit directory: {rel_path}")
+            if not stat.S_ISREG(st.st_mode):
+                raise ToolError(f"refusing to edit non-regular file: {rel_path}")
+            raw, _, _ = safe_open_read_bytes(ws, rel_path, max_bytes=MAX_VERSION_BYTES)
+            if is_binary_bytes(raw) and len(raw) > max_binary_bytes:
+                raise ToolError(
+                    f"refusing to edit binary file exceeding rollback size limit ({len(raw)} > {max_binary_bytes}): {rel_path}"
+                )
+        elif not stat.S_ISDIR(st.st_mode):
+            raise ToolError(f"refusing to traverse non-directory component: {rel_path}")
+
+    if content is not None and is_binary_bytes(content) and len(content) > max_binary_bytes:
+        raise ToolError(
+            f"refusing to write binary content exceeding rollback size limit ({len(content)} > {max_binary_bytes}): {rel_path}"
+        )
 
 
 def _utc_now() -> str:
@@ -135,13 +190,24 @@ class WriteJournal:
     """
 
     def __init__(self, journal_dir: Path, *, authority: tuple[Path, str] | None = None,
-                 max_bytes: int = MAX_STORE_BYTES, max_blobs: int = MAX_STORE_BLOBS) -> None:
+                 max_bytes: int = MAX_STORE_BYTES, max_blobs: int = MAX_STORE_BLOBS,
+                 max_binary_bytes: int = MAX_BINARY_EDIT_BYTES,
+                 workspace: Path | None = None,
+                 require_outside_workspace: bool = False,
+                 sandbox_probe: Callable[[], bool] | None = None) -> None:
         self.journal_dir = Path(journal_dir)
         self.path = self.journal_dir / "writes.jsonl"
         self.authority = authority
         self._root, self._name = authority or (self.journal_dir, self.path.name)
+        if sandbox_probe is not None:
+            check_os_sandbox_or_refuse(sandbox_probe, rollback_guaranteed=True, require_sandbox=True)
+        if require_outside_workspace:
+            if workspace is None:
+                raise ToolError("workspace is required when require_outside_workspace=True")
+            assert_metadata_outside_workspace(self._root, workspace)
         self._lock = threading.Lock()
         self._max_bytes, self._max_blobs = max_bytes, max_blobs
+        self._max_binary_bytes = max_binary_bytes
         self._records, self._digest = _read_rows(self._root, self._name)
         self._next_seq = max((r.write_seq for r in self._records), default=0) + 1
 
@@ -167,10 +233,12 @@ class WriteJournal:
 
     def _append(self, rec: WriteRecord) -> None:
         self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ensure_private_metadata_perms(self._root)
         data = self._payload(rec)
         assert_disk_space(self._root, len(data), inodes=1)
         atomic_write_bytes(Path(self._name), data, workspace=self._root, mode=0o600,
                            expected_base_sha256=self._digest, expect_missing=self._digest is None)
+        ensure_private_metadata_perms(self._root / self._name)
         self._digest = sha256_bytes(data)
         self._records.append(rec)
         if self.authority is not None:
@@ -228,6 +296,10 @@ class WriteJournal:
                     checkpoint_cb: Callable[[str, int], None] | None = None) -> Iterator[None]:
         _valid_path(rel)
         for raw in (before, after):
+            if raw is not None and is_binary_bytes(raw) and len(raw) > self._max_binary_bytes:
+                raise ToolError(
+                    f"refusing to write binary file exceeding rollback size limit ({len(raw)} > {self._max_binary_bytes}): {rel}"
+                )
             if raw is not None and (len(raw) > MAX_VERSION_BYTES or contains_secret(raw.decode("utf-8", "replace"))):
                 raise ToolError("write version exceeds quota or contains a recognized secret")
         base = sha256_bytes(before) if before is not None else None
@@ -332,13 +404,24 @@ class WriteJournal:
 
 class WriteHook:
     def __init__(self, journal: WriteJournal, workspace: Path,
-                 checkpoint_cb: Callable[[str, int], None] | None = None) -> None:
+                 checkpoint_cb: Callable[[str, int], None] | None = None,
+                 *, max_binary_bytes: int | None = None,
+                 sandbox_probe: Callable[[], bool] | None = None) -> None:
         self.journal = journal
         self.workspace = Path(workspace)
         self.checkpoint_cb = checkpoint_cb
+        self.max_binary_bytes = journal._max_binary_bytes if max_binary_bytes is None else max_binary_bytes
+        self.sandbox_probe = sandbox_probe
 
     def execute_write(self, rel_path: str, content: bytes, *, step: int) -> int:
-        _valid_path(rel_path)
+        if self.sandbox_probe is not None:
+            check_os_sandbox_or_refuse(self.sandbox_probe, rollback_guaranteed=True, require_sandbox=True)
+        validate_edit_target(
+            self.workspace,
+            rel_path,
+            content=content,
+            max_binary_bytes=self.max_binary_bytes,
+        )
         write_seq = 0
 
         def checkpoint(phase: str, seq: int) -> None:

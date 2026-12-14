@@ -12,8 +12,9 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -24,8 +25,164 @@ from harness.secret_paths import is_secret_path, is_vcs_or_config_path
 
 MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024  # D2: 512 MiB
 MAX_SNAPSHOT_FILES = 5000               # D2: 5000 files
+MAX_BINARY_SNAPSHOT_BYTES = 10 * 1024 * 1024  # H08-S05-10: configurable binary rollback limit
 RETENTION_MAX_CYCLES = 5                # D3: keep 5 most recent cycles
 RETENTION_MAX_AGE_S = 7 * 86400         # D3: or 7 days
+
+# H08-S07-03: forced on all internal git invocations so untrusted .git/config cannot run
+# external fsmonitor hooks or mangle non-ASCII paths.
+SAFE_GIT_FLAGS: tuple[str, ...] = ("-c", "core.fsmonitor=false", "-c", "core.quotePath=false")
+
+
+class SandboxGuaranteeError(ToolError):
+    """Raised when OS sandbox or byte-for-byte rollback cannot be guaranteed (refuse, never downgrade)."""
+
+
+def build_safe_git_command(args: Sequence[str], *, git_bin: str = "git") -> list[str]:
+    """Build an internal git command forcing `-c core.fsmonitor=false -c core.quotePath=false` (H08-S07-03)."""
+    cleaned = [str(a) for a in args]
+    if cleaned and os.path.basename(cleaned[0]) == "git":
+        git_bin = cleaned[0]
+        cleaned = cleaned[1:]
+    return [git_bin, *SAFE_GIT_FLAGS, *cleaned]
+
+
+def run_safe_git(
+    args: Sequence[str],
+    *,
+    cwd: Path | str,
+    timeout: float = 30.0,
+    runner: Callable[..., Any] = subprocess.run,
+    check: bool = False,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run an internal git command with forced fsmonitor/quotePath safety flags (H08-S07-03)."""
+    cmd = build_safe_git_command(args)
+    run_env = dict(os.environ if env is None else env)
+    run_env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    return runner(
+        cmd,
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=check,
+        env=run_env,
+    )
+
+
+def is_binary_bytes(data: bytes, *, sample_size: int = 8192) -> bool:
+    """Return True if `data` appears to be binary (NUL byte or invalid UTF-8 in sample)."""
+    if not data:
+        return False
+    sample = data[:sample_size]
+    if b"\x00" in sample:
+        return True
+    try:
+        sample.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def assert_metadata_outside_workspace(metadata_dir: Path, workspace: Path) -> None:
+    """Fail closed if rollback/snapshot metadata lives inside the working tree (H08-S05-10)."""
+    ws = Path(workspace).resolve(strict=True)
+    meta = Path(os.path.abspath(metadata_dir))
+    if meta.resolve() != meta:
+        raise ToolError("rollback metadata directory must not contain symlinks")
+    if meta.is_relative_to(ws):
+        raise ToolError("rollback metadata must be stored outside the working tree")
+
+
+def ensure_private_metadata_perms(path: Path) -> None:
+    """Ensure rollback metadata file has `0600` (or dir `0700`) permissions (H08-S05-10)."""
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise ToolError("rollback metadata path must not be a symlink")
+    expected = 0o700 if stat.S_ISDIR(st.st_mode) else 0o600
+    if (stat.S_IMODE(st.st_mode) & 0o777) != expected:
+        os.chmod(path, expected)
+
+
+def enforce_sandbox_guarantee(
+    *,
+    sandbox_available: bool,
+    rollback_guaranteed: bool = True,
+    require_sandbox: bool = True,
+    reason: str = "",
+) -> None:
+    """Enforce `refuse, never downgrade` semantics for OS sandbox & rollback guarantees (H08-S05-10)."""
+    detail = f": {reason}" if reason else ""
+    if require_sandbox and not sandbox_available:
+        raise SandboxGuaranteeError(
+            f"refusing execution: OS sandbox isolation is unavailable and cannot be downgraded{detail}"
+        )
+    if not rollback_guaranteed:
+        raise SandboxGuaranteeError(
+            f"refusing execution: byte-for-byte rollback cannot be guaranteed and cannot be downgraded{detail}"
+        )
+
+
+def check_os_sandbox_or_refuse(
+    probe: Callable[[], bool] | None = None,
+    *,
+    rollback_guaranteed: bool = True,
+    require_sandbox: bool = True,
+) -> None:
+    """Run an OS sandbox availability probe and fail closed (never downgrade) on failure."""
+    available = True
+    reason = ""
+    if probe is not None:
+        try:
+            available = bool(probe())
+            if not available:
+                reason = "sandbox probe returned unavailable"
+        except Exception as exc:  # noqa: BLE001
+            available = False
+            reason = str(exc) or type(exc).__name__
+    enforce_sandbox_guarantee(
+        sandbox_available=available,
+        rollback_guaranteed=rollback_guaranteed,
+        require_sandbox=require_sandbox,
+        reason=reason,
+    )
+
+
+def validate_snapshot_target(
+    workspace: Path,
+    rel_path: str,
+    *,
+    max_binary_bytes: int = MAX_BINARY_SNAPSHOT_BYTES,
+) -> tuple[bytes, str, os.stat_result]:
+    """Fail-closed validation for snapshotting a single workspace target (H08-S05-10).
+
+    Refuses symlinks (anywhere in path), directories, non-regular files, and binary
+    files exceeding `max_binary_bytes` that cannot be rolled back byte-for-byte.
+    """
+    ws = Path(workspace).resolve(strict=True)
+    rel = Path(rel_path)
+    if rel.is_absolute() or ".." in rel.parts or not rel.parts:
+        raise ToolError(f"invalid snapshot target path: {rel_path}")
+    cur = ws
+    for part in rel.parts:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError as exc:
+            raise ToolError(f"snapshot target does not exist: {rel_path}") from exc
+        if stat.S_ISLNK(st.st_mode):
+            raise ToolError(f"refusing to snapshot symlink: {rel_path}")
+    if stat.S_ISDIR(st.st_mode):
+        raise ToolError(f"refusing to snapshot directory: {rel_path}")
+    if not stat.S_ISREG(st.st_mode):
+        raise ToolError(f"refusing to snapshot non-regular file: {rel_path}")
+    raw, digest, real_st = safe_open_read_bytes(ws, rel_path, max_bytes=MAX_SNAPSHOT_BYTES)
+    if is_binary_bytes(raw) and len(raw) > max_binary_bytes:
+        raise ToolError(
+            f"refusing to snapshot binary file exceeding rollback size limit ({len(raw)} > {max_binary_bytes}): {rel_path}"
+        )
+    return raw, digest, real_st
 
 _EXCLUDED_CACHE_DIRS = frozenset({
     "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache",
@@ -338,20 +495,26 @@ def create_snapshot(
     *,
     max_bytes: int = MAX_SNAPSHOT_BYTES,
     max_files: int = MAX_SNAPSHOT_FILES,
+    max_binary_bytes: int | None = None,
     read_only: bool = False,
+    require_outside_workspace: bool = False,
+    sandbox_probe: Callable[[], bool] | None = None,
     update_gitignore: bool = True,
     exclude_paths: tuple[Path, ...] = (),
 ) -> SnapshotManifest:
     """Create a pre-write cycle snapshot manifest + blobs inside `cycle_dir`."""
     ws = Path(workspace).resolve(strict=True)
     cdir = Path(os.path.abspath(cycle_dir))
+    if sandbox_probe is not None:
+        check_os_sandbox_or_refuse(sandbox_probe, rollback_guaranteed=True, require_sandbox=True)
     if cdir.resolve() != cdir:
         raise ToolError("cycle directory must not contain symlinks")
-    if read_only and cdir.is_relative_to(ws):
-        raise ToolError("read-only cycle snapshot must be outside the workspace")
+    if (read_only or require_outside_workspace) and cdir.is_relative_to(ws):
+        raise ToolError("rollback metadata / snapshot directory must be outside the workspace")
     if (cdir / "manifest.json").exists() or (cdir / "manifest.json").is_symlink():
         return load_snapshot_manifest(cdir, cycle_id=cycle_id)
     cdir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    ensure_private_metadata_perms(cdir)
     blobs_dir = cdir / "blobs"
     if blobs_dir.is_symlink():
         raise ToolError("cycle blob directory must not be a symlink")
@@ -359,6 +522,7 @@ def create_snapshot(
     if not read_only and update_gitignore:
         ensure_harness_gitignored(ws)
     blobs_dir.mkdir(mode=0o700, exist_ok=True)
+    ensure_private_metadata_perms(blobs_dir)
 
     entries: list[SnapshotFileEntry] = []
     excluded: list[ExcludedEntry] = []
@@ -376,6 +540,10 @@ def create_snapshot(
             raise ToolError(f"превышен лимит объёма снимка ({max_bytes} байт)")
 
         raw, digest, real_st = safe_open_read_bytes(ws, rel, max_bytes=max_bytes - total_bytes)
+        if max_binary_bytes is not None and is_binary_bytes(raw) and len(raw) > max_binary_bytes:
+            raise ToolError(
+                f"refusing to snapshot binary file exceeding rollback size limit ({len(raw)} > {max_binary_bytes}): {rel}"
+            )
         total_bytes += len(raw)
         entry = SnapshotFileEntry(rel, digest, len(raw), stat.S_IMODE(real_st.st_mode) & 0o777, f"{digest}.blob")
         blob_path = blobs_dir / entry.blob
@@ -398,6 +566,7 @@ def create_snapshot(
     payload = (json.dumps(manifest.to_dict(), ensure_ascii=False, indent=2) + "\n").encode()
     _check_disk_space(cdir, len(payload))
     atomic_write_bytes(cdir / "manifest.json", payload, workspace=cdir, mode=0o600, expect_missing=True)
+    ensure_private_metadata_perms(cdir / "manifest.json")
     return manifest
 
 
