@@ -178,6 +178,7 @@ DOC_RULES: dict[str, Callable[[Path, dict[Path, str]], list[str]] | None] = {
     "sqwidix-v0.1.4.0.2": None,
     "sqwidix-v0.1.4.0.3": None,
     "sqwidix-v0.1.4.0.4": None,
+    "sqwidix-v0.1.4.0.5": None,
 }
 
 

@@ -1,8 +1,15 @@
 # Changelog Sqwidix
 
+## v0.1.4.0.5
+
+В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.9`.
+
+- Тонкая web-поверхность наблюдения SSE/WebSocket (S138-05) и аутентификации (S138-06) в `sqwidix-remote`: `web_auth.py` (запрет wildcard-bind, одноразовый стартовый URL-токен → подписанная `HttpOnly`/`SameSite=Lax` cookie с `Secure` на HTTPS, `PairingStore` с `0600` и защитой от перебора, `Host`/`Origin` fence), `web_stream.py` (`ReplayRing` с `(epoch, seq)` и `truncation_watermark`, SSE + stdlib RFC 6455 WebSocket, только `status`/`review`/`steer` без чата/записи) и `web_gateway.py` + подкоманда `sqwidix web`.
+- Вкладки осмотра разговора в Desktop/Studio UI (S134-15): 8 read-only вкладок (`files`, `commits`, `planner`, `terminal`, `browser`, `usage`, `project`, `tasklist`) в lazy `ConversationTabsPanel` и ограниченный resizable split `30%`–`65%` (pointer + клавиатура) без переполнения узких экранов.
+
 ## v0.1.4.0.4
 
-В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.8`.
+Внутренняя версия ядра и Desktop: `0.1.8`.
 
 - Сокращение OSS-ядра CLI и вынос extra-плоскости (S133-14): в базовом пакете `sqwidix` оставлены 9 ключевых команд (`run`, `chat`, `sessions`, `surfaces`, `doctor`, `init`, `status`, `cancel`, `plan`), добавлен контракт плагинов `CliPlugin`/`CliContext` (`sqwidix.cli_plugins`), локальные `cli_extras` и отдельный пакет `sqwidix-remote` (`harness-remote/`) с 17 вынесенными модулями (`server`, `sync`, `self-install`, `parity`, `desktop-*`, `execution-policy`, `sidecar`, `handoff`) и проверкой `minimal_cli_wheel.py`.
 - Переключатель бэкендов в Desktop/Studio UI с per-backend scoping (S134-01): добавлены `backends.ts`, `BackendSwitcher.tsx`, изоляция настроек, LLM-профилей (API-ключи только в памяти), MCP, автоматизаций и режима cycle engine на бэкенд со строгой валидацией URL.
