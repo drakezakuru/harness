@@ -18,12 +18,24 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from harness.actions import ACTIONS
-from harness.permissions import EventSink, PermissionPolicy, PermissionRule, linear_glob
+from harness.permissions import (
+    DEFAULT_PROTECTED_CONTROLLER,
+    PROMPT_USER_EFFECT,
+    EventSink,
+    PermissionPolicy,
+    PermissionRule,
+    ProtectedController,
+    linear_glob,
+)
 from harness.safety import danger_reason, needs_confirmation, outside_workspace, redact, secret_reason
 
 APPROVAL_CLASSES = frozenset({"read_project", "read_all", "write_project", "write_all", "browser", "mcp"})
@@ -33,6 +45,9 @@ MAX_PATTERN_CHARS = 128
 MAX_ENTRIES = 64
 _BROWSER_ACTIONS = frozenset({"browser_open", "browser_click", "browser_type", "browser_screenshot"})
 _PATH_READ_ACTIONS = frozenset({"read", "grep", "search_text", "search_files", "code_search"})
+PROMPT_USER_MARKER = PROMPT_USER_EFFECT
+AUTO_APPROVAL_MODES = frozenset({"auto", "yolo", "ultra", "never", "smart"})
+NON_BYPASSABLE_SOURCES = frozenset({"prompt_user", "human_only", "protected_controller", "safety_floor"})
 
 
 class ApprovalRuleError(ValueError):
@@ -133,6 +148,149 @@ class ConfirmationReason(str):
         return obj
 
 
+def _serialize_permissions_for_revision(permissions: Any) -> Any:
+    if isinstance(permissions, PermissionPolicy):
+        return {
+            "host": [
+                {"order": r.order, "action": r.action, "resource": r.resource, "effect": r.effect}
+                for r in permissions.host_rules
+            ],
+            "workspace": [
+                {"order": r.order, "action": r.action, "resource": r.resource, "effect": r.effect}
+                for r in permissions.workspace_rules
+            ],
+            "explicit_actions": sorted(permissions.explicit_actions),
+        }
+    if isinstance(permissions, ApprovalPolicy):
+        return {
+            "human_only": [r.raw for r in permissions.human_only],
+            "auto_approve": sorted(permissions.auto_approve),
+            "permissions": _serialize_permissions_for_revision(permissions.permissions),
+            "protected_controller": list(permissions.protected_controller.patterns),
+        }
+    if isinstance(permissions, Mapping):
+        return {str(k): v for k, v in sorted(permissions.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(permissions, (list, tuple, set, frozenset)):
+        items = list(permissions)
+        if isinstance(permissions, (set, frozenset)):
+            items = sorted(items, key=str)
+        return items
+    return permissions
+
+
+def compute_policy_revision(
+    permissions: Any = None,
+    settings: Mapping[str, Any] | None = None,
+    environment: Mapping[str, Any] | None = None,
+) -> str:
+    """Compute a deterministic SHA-256 revision over permissions, settings, and environment (H08-S01-06)."""
+    payload = {
+        "permissions": _serialize_permissions_for_revision(permissions),
+        "settings": (
+            {str(k): v for k, v in sorted(settings.items(), key=lambda kv: str(kv[0]))}
+            if settings is not None
+            else {}
+        ),
+        "environment": (
+            {str(k): str(v) for k, v in sorted(environment.items(), key=lambda kv: str(kv[0]))}
+            if environment is not None
+            else {}
+        ),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class PolicySnapshot:
+    """Immutable snapshot of permissions, settings, and environment with its revision hash."""
+
+    permissions: Any = None
+    settings: Mapping[str, Any] = field(default_factory=dict)
+    environment: Mapping[str, str] = field(default_factory=dict)
+    revision: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.revision:
+            rev = compute_policy_revision(self.permissions, self.settings, self.environment)
+            object.__setattr__(self, "revision", rev)
+
+
+@dataclass(frozen=True)
+class ScoreAuthorization:
+    """JEV verdict bound to a specific policy/settings/environment snapshot revision (H08-S01-06)."""
+
+    action_key: str
+    p_no: float
+    allowed: bool
+    label: str
+    revision: str
+    issued_at: float = field(default_factory=time.time)
+
+    def is_valid(self, current_revision: str) -> bool:
+        """Return True iff the snapshot revision has not changed since issuance."""
+        return bool(self.revision) and self.revision == current_revision
+
+    def matches(self, action_key: str, current_revision: str) -> bool:
+        return self.action_key == action_key and self.is_valid(current_revision)
+
+
+class ScoreAuthorizationStore:
+    """Stores ScoreAuthorizations and auto-invalidates whenever the snapshot revision changes."""
+
+    def __init__(self, revision: str | None = None) -> None:
+        self._revision: str | None = revision
+        self._entries: dict[str, ScoreAuthorization] = {}
+        self.invalidations: int = 0
+
+    @property
+    def current_revision(self) -> str | None:
+        return self._revision
+
+    def sync_revision(self, revision: str) -> int:
+        """Update current revision; automatically invalidates all entries on change."""
+        if self._revision is not None and self._revision != revision:
+            dropped = len(self._entries)
+            self._entries.clear()
+            self.invalidations += 1
+            self._revision = revision
+            return dropped
+        self._revision = revision
+        return 0
+
+    def record(self, authorization: ScoreAuthorization) -> ScoreAuthorization:
+        self.sync_revision(authorization.revision)
+        self._entries[authorization.action_key] = authorization
+        return authorization
+
+    def get(self, action_key: str, current_revision: str) -> ScoreAuthorization | None:
+        self.sync_revision(current_revision)
+        entry = self._entries.get(action_key)
+        if entry is None:
+            return None
+        if not entry.is_valid(current_revision):
+            self._entries.pop(action_key, None)
+            return None
+        return entry
+
+    def invalidate(self) -> int:
+        dropped = len(self._entries)
+        self._entries.clear()
+        self.invalidations += 1
+        return dropped
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+def is_prompt_user(reason: object) -> bool:
+    """Return True if ``reason`` is a non-bypassable ``prompt-user`` marker."""
+    return (
+        getattr(reason, "effect", None) == PROMPT_USER_MARKER
+        or getattr(reason, "source", None) == "prompt_user"
+    )
+
+
 @dataclass(frozen=True)
 class ApprovalPolicy:
     """Разобранная политика из `[approvals]` и `[permissions]`/`policy.toml`.
@@ -144,6 +302,7 @@ class ApprovalPolicy:
     human_only: tuple[ApprovalRule, ...] = ()
     auto_approve: frozenset[str] = frozenset()
     permissions: PermissionPolicy = field(default_factory=PermissionPolicy)
+    protected_controller: ProtectedController = field(default_factory=lambda: DEFAULT_PROTECTED_CONTROLLER)
 
     @classmethod
     def from_config(cls, cfg: Any, *, workspace: str | Path | None = None,
@@ -156,6 +315,15 @@ class ApprovalPolicy:
             cfg, workspace=workspace, workspace_trusted=workspace_trusted, event_sink=event_sink,
         )
         return cls(human_only=human, auto_approve=auto, permissions=permissions)
+
+    def snapshot_revision(
+        self,
+        *,
+        settings: Mapping[str, Any] | None = None,
+        environment: Mapping[str, Any] | None = None,
+    ) -> str:
+        """Compute snapshot revision binding permissions, settings, and environment."""
+        return compute_policy_revision(self, settings=settings, environment=environment)
 
     def human_reason(self, action: Any, workspace: Path) -> str | None:
         """Причина подтверждения «только человек» или `None` (`S132-07`)."""
@@ -174,11 +342,13 @@ class ApprovalPolicy:
 
     def confirmation_reason(self, approval_mode: str | None, action: Any,
                             workspace: Path) -> ConfirmationReason | None:
-        """Итоговое решение до JEV: deny → отказ, ask → вопрос, None → действие можно.
+        """Итоговое решение до JEV: deny → отказ, prompt-user/ask → вопрос, None → действие можно.
 
-        Порядок (3.3.2): `deny` правил → human-only → явный `ask` → жёсткий пол
-        SAFETY → явный `allow` (снимает только режимный вопрос) → режим и
-        auto-approve. `allow` не отменяет ни пол SAFETY, ни JEV.
+        Порядок (3.3.2 + H08-S01-06 + H08-S03-09):
+        `deny` правил → `prompt-user` (не обходится auto/yolo/always) → human-only →
+        явный `ask` → `ProtectedController` → жёсткий пол SAFETY → явный `allow`
+        (снимает только режимный вопрос) → режим и auto-approve.
+        `allow` не отменяет ни ProtectedController, ни пол SAFETY, ни JEV.
         """
         decision = self.permissions.decide(action, workspace)
         if decision.effect == "deny":
@@ -187,25 +357,48 @@ class ApprovalPolicy:
                                              reason=reason, rule=decision.rule)
             return ConfirmationReason(reason, effect="deny", source=decision.origin or "policy",
                                       rule=decision.rule, origin=decision.origin)
+        if decision.effect == PROMPT_USER_MARKER:
+            raw_rule = redact(decision.rule.raw) if decision.rule is not None else decision.reason
+            reason = f"правило prompt-user требует явного подтверждения владельца ({decision.origin}: {raw_rule})"
+            self.permissions.record_decision(action, effect=PROMPT_USER_MARKER, source="prompt_user",
+                                             reason=reason, rule=decision.rule)
+            return ConfirmationReason(reason, effect=PROMPT_USER_MARKER, source="prompt_user",
+                                      rule=decision.rule, origin=decision.origin)
         human = self.human_reason(action, workspace)
         if human is not None:
             self.permissions.record_decision(action, effect="ask", source="human_only", reason=human)
             return ConfirmationReason(human, source="human_only")
-        if decision.effect == "ask":
-            reason = f"политика прав требует подтверждения ({decision.origin}: {redact(decision.rule.raw)})"
+        if decision.effect == "ask" and decision.origin != "explicit_actions":
+            raw_rule = redact(decision.rule.raw) if decision.rule is not None else redact(decision.reason)
+            reason = f"политика прав требует подтверждения ({decision.origin}: {raw_rule})"
             self.permissions.record_decision(action, effect="ask", source=decision.origin or "policy",
                                              reason=reason, rule=decision.rule)
             return ConfirmationReason(reason, source=decision.origin or "policy",
                                       rule=decision.rule, origin=decision.origin)
+        protected = self.protected_controller.check(action, workspace)
+        if protected is not None:
+            self.permissions.record_decision(action, effect="ask", source="protected_controller", reason=protected)
+            return ConfirmationReason(protected, effect="ask", source="protected_controller")
         danger = danger_reason(action, workspace)
         secret = secret_reason(action, workspace)
         guard = danger or secret
         if guard is not None:
             self.permissions.record_decision(action, effect="ask", source="safety_floor", reason=guard)
             return ConfirmationReason(guard, source="safety_floor")
+        if decision.effect == "ask" and decision.origin == "explicit_actions":
+            raw_rule = redact(decision.rule.raw) if decision.rule is not None else redact(decision.reason)
+            reason = f"критическое действие требует явного правила без wildcard (explicitActions: {raw_rule})"
+            self.permissions.record_decision(action, effect="ask", source="explicit_actions",
+                                             reason=reason, rule=decision.rule)
+            return ConfirmationReason(reason, effect="ask", source="explicit_actions",
+                                      rule=decision.rule, origin="explicit_actions")
         if decision.effect == "allow":
             self.permissions.record_decision(action, effect="allow", source=decision.origin or "policy",
                                              reason=decision.reason, rule=decision.rule)
+            return None
+        if approval_mode in {"auto", "yolo"}:
+            self.permissions.record_decision(action, effect="allow", source="mode",
+                                             reason=f"режим {approval_mode} не требует вопроса")
             return None
         ask = ("MCP tool calls require explicit approval" if action.type == "mcp_call"
                else needs_confirmation(approval_mode, action, danger, secret))

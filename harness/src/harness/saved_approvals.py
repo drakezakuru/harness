@@ -40,7 +40,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.permissions import workspace_relative_path
+from harness.permissions import (
+    DEFAULT_PROTECTED_CONTROLLER,
+    PROMPT_USER_EFFECT,
+    workspace_relative_path,
+)
 from harness.safety import redact
 
 SCHEMA_VERSION = 1
@@ -440,10 +444,24 @@ class SavedApprovals:
             "reason": "политика изменилась: сохранённые always не применяются до новой записи",
         })
 
-    def match(self, action: Any) -> str | None:
+    def match(self, action: Any, *, reason: object = None) -> str | None:
         """Действующее сохранённое разрешение: ``always`` / ``allow_session`` / ``None``."""
         if not self.enabled or self.rejected:
             return None
+        # H08-S03-09: ProtectedController files can never be bypassed by saved always/session.
+        if DEFAULT_PROTECTED_CONTROLLER.check(action, self.store.workspace) is not None:
+            return None
+        # H08-S01-06: prompt-user, deny, human_only, protected_controller, safety_floor never bypass.
+        if reason is not None:
+            if getattr(reason, "effect", None) in {"deny", PROMPT_USER_EFFECT}:
+                return None
+            if getattr(reason, "source", None) in {
+                "prompt_user",
+                "protected_controller",
+                "human_only",
+                "safety_floor",
+            }:
+                return None
         self._ensure_loaded()
         if any(entry.epoch == self.epoch and entry.matches(action) for entry in self._session):
             return CHOICE_SESSION
@@ -523,7 +541,13 @@ class SavedApprovals:
             return "сохранённые разрешения отключены ([approvals].saved = false)"
         if getattr(reason, "effect", None) == "deny":
             return "действие запрещено политикой (deny): always не сохраняется"
+        if getattr(reason, "effect", None) == PROMPT_USER_EFFECT:
+            return "правило prompt-user сильнее always: сохранение отклонено"
         source = getattr(reason, "source", "mode")
+        if source == "prompt_user":
+            return "правило prompt-user сильнее always: сохранение отклонено"
+        if source == "protected_controller" or DEFAULT_PROTECTED_CONTROLLER.check(action, self.store.workspace) is not None:
+            return "защищённый контроллер (ProtectedController) сильнее always: сохранение отклонено"
         if source == "human_only":
             return "правило human_only сильнее always: сохранение отклонено"
         if source == "safety_floor":

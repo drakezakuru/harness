@@ -31,7 +31,8 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from harness.actions import ACTIONS
-from harness.safety import redact
+from harness.policy_rails import extract_action_texts, normalize_command_text
+from harness.safety import outside_workspace, redact
 from harness.trust import TrustStore
 
 LOGGER = logging.getLogger(__name__)
@@ -40,7 +41,8 @@ MAX_RULES = 64
 MAX_RULE_CHARS = 160
 MAX_PATTERN_CHARS = 128
 MAX_EVENTS = 512
-EFFECTS = frozenset({"allow", "deny", "ask"})
+PROMPT_USER_EFFECT = "prompt-user"
+EFFECTS = frozenset({"allow", "deny", "ask", PROMPT_USER_EFFECT})
 RESOURCE_KINDS = frozenset({"any", "path", "url", "skill", "role", "server", "tool"})
 PATH_RESOURCE_ACTIONS = frozenset(
     {"read", "write", "edit", "grep", "search_text", "search_files", "code_search"}
@@ -50,9 +52,66 @@ POLICY_RELATIVE_PATH = Path(".harness") / "policy.toml"
 EVENT_RULE_LOADED = "permission_rule_loaded"
 EVENT_DENIED = "permission_denied"
 EVENT_ASK = "permission_ask"
+EVENT_PROMPT_USER = "permission_prompt_user"
 EVENT_ALLOWED = "permission_allowed"
 EVENT_RULE_ERROR = "permission_rule_error"
 EVENT_ALLOW_IGNORED_UNTRUSTED = "policy_allow_ignored_untrusted"
+
+# H08-S01-09: Critical actions that broad wildcard allow rules NEVER open
+# without an explicit non-wildcard rule matching that specific action.
+EXPLICIT_ACTIONS: frozenset[str] = frozenset({
+    "publish",
+    "git_push",
+    "git push",
+    "force_push",
+    "delete_outside_workdir",
+    "delete_outside_workspace",
+    "write_outside_workdir",
+    "deploy",
+    "release",
+    "destroy",
+    "drop_database",
+    "raw_disk_op",
+    "catastrophic_delete",
+})
+explicitActions: frozenset[str] = EXPLICIT_ACTIONS
+
+_CRITICAL_TOOL_RE = re.compile(
+    r"(?:^|[._:/-])(?:publish|deploy|release|git[_-]?push|force[_-]?push|delete|destroy|drop|truncate)(?:$|[._:/-])",
+    re.IGNORECASE,
+)
+_CRITICAL_CLICK_RE = re.compile(
+    r"\b(?:publish|delete|remove|destroy|drop|erase|buy|purchase|pay|checkout|order|deploy|release)\b",
+    re.IGNORECASE,
+)
+_CRITICAL_COMMAND_RE = re.compile(
+    r"\bgit\s+push\b|\bnpm\s+publish\b|\bcargo\s+publish\b|\btwine\s+upload\b|"
+    r"\bdocker\s+push\b|\b(?:terraform|pulumi)\s+destroy\b|\bdrop\s+(?:table|database)\b|"
+    r"\brm\s+-[a-z]*[rf][a-z]*\s+(?:/(?:\*|\s|$|;|&|\|)|~(?:/|\s|$)|\.\.(?:/|\s|$))",
+    re.IGNORECASE,
+)
+
+# H08-S03-09: ProtectedController floor — writes/edits to harness control files
+# always require explicit confirmation and cannot be bypassed by auto-allow or saved always.
+PROTECTED_CONTROLLER_PATTERNS: tuple[str, ...] = (
+    ".harness/**",
+    "**/.harness/**",
+    "policy.toml",
+    "**/policy.toml",
+    "plugins.toml",
+    "**/plugins.toml",
+    "approvals.json",
+    "**/approvals.json",
+    "AGENTS.md",
+    "**/AGENTS.md",
+)
+PROTECTED_CONTROLLER_BASENAMES: frozenset[str] = frozenset({
+    "policy.toml",
+    "plugins.toml",
+    "approvals.json",
+    "agents.md",
+})
+PROTECTED_WRITE_ACTIONS: frozenset[str] = frozenset({"write", "edit", "delete"})
 
 EventSink = Callable[[dict[str, Any]], None]
 
@@ -278,8 +337,128 @@ def primary_values(action: Any) -> tuple[tuple[str, str], ...]:
     elif kind == "mcp_call":
         values = [("tool", params.get("tool")), ("server", params.get("server"))]
     else:
+        cmd = params.get("command")
+        if isinstance(cmd, str) and cmd:
+            return (("command", cmd),)
         return ()
     return tuple((name, value) for name, value in values if isinstance(value, str) and value)
+
+
+def is_explicit_action(
+    action: Any,
+    workspace: Path | None = None,
+    *,
+    explicit_actions: frozenset[str] = EXPLICIT_ACTIONS,
+) -> str | None:
+    """Return critical action tag if ``action`` requires an explicit non-wildcard rule (H08-S01-09)."""
+    kind = str(getattr(action, "type", "") or "")
+    params = getattr(action, "params", {}) or {}
+    if kind in explicit_actions:
+        return kind
+    if kind in {"write", "edit", "delete"}:
+        raw_path = params.get("path")
+        if isinstance(raw_path, str) and raw_path:
+            is_outside = (
+                outside_workspace(raw_path, workspace)
+                if workspace is not None
+                else workspace_relative_path(raw_path) is None
+            )
+            if is_outside:
+                return "delete_outside_workdir" if kind == "delete" else "write_outside_workdir"
+    if kind == "mcp_call":
+        tool = str(params.get("tool", "") or "")
+        if tool and (tool.casefold() in explicit_actions or _CRITICAL_TOOL_RE.search(tool)):
+            return f"mcp:{tool}"
+    if kind == "browser_click":
+        label = str(params.get("label", "") or "") or str(params.get("selector", "") or "")
+        if label and _CRITICAL_CLICK_RE.search(label):
+            return "publish" if "publish" in label.casefold() else f"browser_click:{label[:40]}"
+    if kind in {"browser_type", "write", "edit"} or "command" in params:
+        for text in extract_action_texts(action):
+            normalized = normalize_command_text(text)
+            hit = _CRITICAL_COMMAND_RE.search(normalized)
+            if hit is not None:
+                matched = hit.group(0).casefold()
+                if "git" in matched and "push" in matched:
+                    return "git push"
+                if "publish" in matched or "upload" in matched or "docker" in matched:
+                    return "publish"
+                if "rm" in matched:
+                    return "delete_outside_workdir"
+                return matched
+    return None
+
+
+class ProtectedController:
+    """H08-S03-09: Mandatory confirmation floor for harness control/config files.
+
+    Writes/edits to ``.harness/**``, ``policy.toml``, ``plugins.toml``,
+    ``approvals.json``, and ``AGENTS.md`` always require explicit confirmation
+    and can never be bypassed by saved ``always`` or auto-allow modes.
+    """
+
+    def __init__(self, patterns: Iterable[str] = PROTECTED_CONTROLLER_PATTERNS) -> None:
+        self.patterns: tuple[str, ...] = tuple(patterns)
+
+    def _normalized_candidates(self, raw_path: str, workspace: Path | None) -> tuple[str, ...]:
+        cleaned = raw_path.replace("\\", "/").strip()
+        while cleaned.startswith("./"):
+            cleaned = cleaned[2:]
+        candidates: list[str] = []
+        if cleaned:
+            candidates.append(cleaned)
+        if workspace is not None:
+            try:
+                root = workspace.resolve()
+                target = Path(raw_path)
+                resolved = target.resolve(strict=False) if target.is_absolute() else (root / target).resolve(strict=False)
+                if resolved.is_relative_to(root):
+                    rel = resolved.relative_to(root).as_posix()
+                    if rel and rel not in candidates:
+                        candidates.append(rel)
+            except OSError:
+                pass
+        return tuple(candidates)
+
+    def is_protected_path(self, raw_path: object, workspace: Path | None = None) -> bool:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return False
+        for candidate in self._normalized_candidates(raw_path, workspace):
+            parts = [part for part in candidate.split("/") if part and part != "."]
+            if not parts:
+                continue
+            if any(part == ".harness" for part in parts):
+                return True
+            if parts[-1].casefold() in PROTECTED_CONTROLLER_BASENAMES:
+                return True
+            folded = candidate.casefold()
+            for pattern in self.patterns:
+                if path_glob(pattern.casefold(), folded):
+                    return True
+        return False
+
+    def check(self, action: Any, workspace: Path | None = None) -> str | None:
+        kind = getattr(action, "type", "")
+        if kind not in PROTECTED_WRITE_ACTIONS:
+            return None
+        params = getattr(action, "params", {}) or {}
+        if not isinstance(params, Mapping):
+            return None
+        raw_path = params.get("path")
+        if self.is_protected_path(raw_path, workspace):
+            return (
+                f"защищённый контроллер ({raw_path}): требуется явное подтверждение владельца "
+                "(ProtectedController)"
+            )
+        return None
+
+
+DEFAULT_PROTECTED_CONTROLLER = ProtectedController()
+
+
+def protected_controller_reason(action: Any, workspace: Path | None = None) -> str | None:
+    """Check default ProtectedController floor for ``action``."""
+    return DEFAULT_PROTECTED_CONTROLLER.check(action, workspace)
 
 
 @dataclass(frozen=True)
@@ -308,7 +487,15 @@ class PermissionRule:
                 return True
             # Workspace-правила матчятся без учёта регистра: пример `glob:*buy*`
             # должен ловить "Buy now"; для deny это строже, для allow — предсказуемее.
-            return any(self._match_value(value, fold=True) for _name, value in primary_values(action))
+            # H08-S03-08: нормализуем комментарии/переносы/кавычки/бэкслеши до сопоставления,
+            # чтобы обфускация вроде `r"m"` или `r\m` не обходила `policy.toml`.
+            for _name, value in primary_values(action):
+                if self._match_value(value, fold=True):
+                    return True
+                normalized = normalize_command_text(value)
+                if normalized != value and self._match_value(normalized, fold=True):
+                    return True
+            return False
         if self.kind == "path":
             if getattr(action, "type", None) not in PATH_RESOURCE_ACTIONS:
                 return False
@@ -335,9 +522,28 @@ class PermissionRule:
         if self.kind == "any":
             return True
         if self.source == "workspace":
-            return self.matcher == "prefix" and not self.pattern
+            if self.matcher == "prefix" and not self.pattern:
+                return True
+            return self.matcher == "glob" and self.pattern in {"*", "**"}
         # `path:**`/`url:*`/`tool:*` покрывают все значения своего ресурса.
         return self.matcher == "glob" and self.pattern in {"*", "**"}
+
+    def is_wildcard(self) -> bool:
+        """Broad wildcard rule (``action="*"`` or wildcard resource covering all targets)."""
+        return self.action == "*" or self.covers_all_resources()
+
+
+def wildcard_blocked_by_explicit_actions(
+    rule: PermissionRule,
+    action: Any,
+    workspace: Path | None = None,
+    *,
+    explicit_actions: frozenset[str] = EXPLICIT_ACTIONS,
+) -> str | None:
+    """Return critical action tag if ``rule`` is a wildcard allow blocked by ``explicitActions``."""
+    if rule.effect != "allow" or not rule.is_wildcard():
+        return None
+    return is_explicit_action(action, workspace, explicit_actions=explicit_actions)
 
 
 def _rule_problem(entry: Any, allowed_keys: frozenset[str], where: str) -> Mapping[str, Any]:
@@ -360,7 +566,7 @@ def _rule_action(value: Any, where: str) -> str:
 
 def _rule_effect(value: Any, where: str) -> str:
     if not isinstance(value, str) or value not in EFFECTS:
-        raise PermissionRuleError(f"{where}: неизвестный эффект {value!r} (allow|deny|ask)")
+        raise PermissionRuleError(f"{where}: неизвестный эффект {value!r} (allow|deny|ask|prompt-user)")
     return value
 
 
@@ -484,9 +690,13 @@ class PermissionPolicy:
 
     def __init__(self, host_rules: Iterable[PermissionRule] = (),
                  workspace_rules: Iterable[PermissionRule] = (), *,
-                 event_sink: EventSink | None = None) -> None:
+                 event_sink: EventSink | None = None,
+                 explicit_actions: Iterable[str] | None = None) -> None:
         self.host_rules = tuple(sorted(host_rules, key=lambda rule: rule.order))
         self.workspace_rules = tuple(sorted(workspace_rules, key=lambda rule: rule.order))
+        self.explicit_actions: frozenset[str] = (
+            EXPLICIT_ACTIONS if explicit_actions is None else frozenset(explicit_actions)
+        )
         self.events: list[dict[str, Any]] = []
         self._event_sink = event_sink
         for rule in (*self.host_rules, *self.workspace_rules):
@@ -554,6 +764,8 @@ class PermissionPolicy:
         effects = {rule.effect for rule in (host, local) if rule is not None}
         if "deny" in effects:
             effect = "deny"
+        elif PROMPT_USER_EFFECT in effects:
+            effect = PROMPT_USER_EFFECT
         elif "ask" in effects:
             effect = "ask"
         elif "allow" in effects:
@@ -566,6 +778,31 @@ class PermissionPolicy:
             parts.append(f"host[{host.effect}] {host.raw}")
         if local is not None:
             parts.append(f"workspace[{local.effect}] {local.raw}")
+        if effect == "allow":
+            critical = is_explicit_action(action, workspace, explicit_actions=self.explicit_actions)
+            if critical is not None:
+                explicit_allow = next(
+                    (
+                        rule
+                        for rule in (local, host)
+                        if rule is not None and rule.effect == "allow" and not rule.is_wildcard()
+                    ),
+                    None,
+                )
+                if explicit_allow is not None:
+                    chosen = explicit_allow
+                else:
+                    parts.append(
+                        f"explicitActions: wildcard allow cannot open critical action {critical!r}"
+                    )
+                    return PermissionDecision(
+                        effect="ask",
+                        reason="; ".join(parts),
+                        rule=chosen,
+                        origin="explicit_actions",
+                        host_rule=host,
+                        workspace_rule=local,
+                    )
         return PermissionDecision(
             effect=effect,
             reason="; ".join(parts),
@@ -591,7 +828,12 @@ class PermissionPolicy:
     # --- журнал ---
     def record_decision(self, action: Any, *, effect: str, source: str,
                         reason: str | None = None, rule: PermissionRule | None = None) -> None:
-        name = {"allow": EVENT_ALLOWED, "ask": EVENT_ASK, "deny": EVENT_DENIED}.get(effect)
+        name = {
+            "allow": EVENT_ALLOWED,
+            "ask": EVENT_ASK,
+            "deny": EVENT_DENIED,
+            PROMPT_USER_EFFECT: EVENT_PROMPT_USER,
+        }.get(effect)
         if name is None:
             raise ValueError(f"неизвестный эффект решения {effect!r}")
         self._emit({
