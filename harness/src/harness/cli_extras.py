@@ -1,4 +1,4 @@
-"""Local non-core CLI command plugins (`review`, `compare`, `plugins`, `recipe`, `acp`, `skills`, `config`, `code-search`, `trust`, `cycle`, `diagnostics`)."""
+"""Local non-core CLI command plugins (`review`, `compare`, `plugins`, `recipe`, `acp`, `skills`, `config`, `code-search`, `trust`, `cycle`, `diagnostics`, `cron`)."""
 
 from __future__ import annotations
 
@@ -870,6 +870,336 @@ def _handle_trust(args: argparse.Namespace, ctx: CliContext) -> int:
         return EXIT_OK
 
 
+# ---- cron -------------------------------------------------------------------
+
+def _add_cron_common_options(parser: argparse.ArgumentParser, *, suppress_defaults: bool) -> None:
+    state_default: Any = argparse.SUPPRESS if suppress_defaults else None
+    json_default: Any = argparse.SUPPRESS if suppress_defaults else False
+    parser.add_argument(
+        "--state-dir", metavar="DIR", default=state_default,
+        help="Каталог состояния cron (по умолчанию ~/.sqwidix/cron или SQWIDIX_CRON_DIR)",
+    )
+    parser.add_argument(
+        "--json", action="store_true", default=json_default,
+        help="Один JSON-объект в stdout",
+    )
+
+
+def _register_cron(sub) -> None:
+    cron_p = sub.add_parser("cron", help="Локальный планировщик задач (off по умолчанию, RFC 5545, A20)")
+    _add_cron_common_options(cron_p, suppress_defaults=False)
+    cron_sub = cron_p.add_subparsers(dest="cron_cmd", required=True)
+
+    sp_status = cron_sub.add_parser("status", help="Статус планировщика и число зарегистрированных задач")
+    _add_cron_common_options(sp_status, suppress_defaults=True)
+
+    sp_en_sched = cron_sub.add_parser("enable-scheduler", help="Включить глобальный флаг планировщика")
+    _add_cron_common_options(sp_en_sched, suppress_defaults=True)
+
+    sp_dis_sched = cron_sub.add_parser("disable-scheduler", help="Выключить глобальный флаг планировщика")
+    _add_cron_common_options(sp_dis_sched, suppress_defaults=True)
+
+    sp_add = cron_sub.add_parser("add", help="Добавить или обновить задание (выключено без --enabled)")
+    sp_add.add_argument("job_id", help="Идентификатор задания [A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+    sp_add.add_argument("--rrule", required=True, help="Правило RFC 5545 (FREQ=DAILY | FREQ=WEEKLY[;BYDAY=...])")
+    sp_add.add_argument("--tz", "--tzid", dest="tzid", required=True, metavar="TZID", help="IANA часовой пояс")
+    sp_add.add_argument("--at", default=None, metavar="HH:MM", help="Локальное время запуска HH:MM (по умолчанию 09:00)")
+    sp_add.add_argument("--seconds", type=int, default=None, metavar="N", help="Бюджет A20: максимум секунд (> 0)")
+    sp_add.add_argument("--steps", type=int, default=None, metavar="N", help="Бюджет A20: максимум шагов (> 0)")
+    sp_add.add_argument("--catch-up", default="none", metavar="none|latest|all", help="Политика догоняния (none|latest|all)")
+    sp_add.add_argument("--delivery", default="local", metavar="local|telegram|both", help="Канал доставки (local|telegram|both)")
+    sp_add.add_argument("--prompt", default="", metavar="TEXT", help="Текст задачи без секретов")
+    sp_add.add_argument("--telegram-key-file", default=None, metavar="FILE", help="Файл 0600 с ключами Telegram")
+    sp_add.add_argument("--enabled", action="store_true", default=False, help="Сразу включить задание (по умолчанию off)")
+    _add_cron_common_options(sp_add, suppress_defaults=True)
+
+    sp_list = cron_sub.add_parser("list", help="Список заданий планировщика")
+    sp_list.add_argument("--enabled-only", action="store_true", default=False, help="Показать только включённые задания")
+    _add_cron_common_options(sp_list, suppress_defaults=True)
+
+    sp_enable = cron_sub.add_parser("enable", help="Включить конкретное задание")
+    sp_enable.add_argument("job_id")
+    _add_cron_common_options(sp_enable, suppress_defaults=True)
+
+    sp_disable = cron_sub.add_parser("disable", help="Выключить конкретное задание")
+    sp_disable.add_argument("job_id")
+    _add_cron_common_options(sp_disable, suppress_defaults=True)
+
+    sp_validate = cron_sub.add_parser("validate", help="Строгая оффлайн-проверка JSON черновика без активации")
+    val_group = sp_validate.add_mutually_exclusive_group(required=True)
+    val_group.add_argument("--json-input", metavar="STR", help="JSON-строка черновика")
+    val_group.add_argument("--file", metavar="PATH", help="Путь к JSON-файлу черновика")
+    _add_cron_common_options(sp_validate, suppress_defaults=True)
+
+    sp_tick = cron_sub.add_parser("tick", help="Выполнить единичный тик планировщика")
+    sp_tick.add_argument("--now", default=None, metavar="ISO8601", help="Текущее UTC/aware время для тика")
+    _add_cron_common_options(sp_tick, suppress_defaults=True)
+
+    sp_history = cron_sub.add_parser("history", help="История запусков планировщика")
+    sp_history.add_argument("job_id", nargs="?", default=None, help="Необязательный фильтр по job_id")
+    sp_history.add_argument("--limit", type=int, default=50, metavar="N", help="Максимум записей (по умолчанию 50)")
+    _add_cron_common_options(sp_history, suppress_defaults=True)
+
+
+def _resolve_cron_state_dir(args: argparse.Namespace, ctx: CliContext) -> Path:
+    import os
+
+    raw = getattr(args, "state_dir", None)
+    if raw:
+        return Path(raw).expanduser()
+    environ = ctx.environ if ctx.environ is not None else os.environ
+    env_dir = environ.get("SQWIDIX_CRON_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return Path.home() / ".sqwidix" / "cron"
+
+
+def _read_cron_draft_bytes(file_path: str) -> bytes:
+    import errno
+    import os
+    import stat
+    from .cron_store import CronStoreError, CronSymlinkError
+
+    path = Path(file_path)
+    if path.is_symlink():
+        raise CronSymlinkError(errno.ELOOP, f"refusing symlink draft file: {path}")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise CronSymlinkError(errno.ELOOP, f"refusing symlink draft file: {path}") from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise CronStoreError(f"refusing non-regular draft file: {path}")
+        max_bytes = 1024 * 1024
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise CronStoreError("cron draft file exceeds 1 MiB limit")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _handle_cron(args: argparse.Namespace, ctx: CliContext) -> int:
+    from datetime import datetime, timezone
+    from .cron_runner import run_cron_tick
+    from .cron_schedule import CronValidationError, parse_cron_json, parse_cron_spec
+    from .cron_store import (
+        VALID_DELIVERY_CHANNELS,
+        CronStore,
+        CronStoreError,
+        normalize_utc_timestamp,
+        validate_job_id,
+    )
+    from .safety import redact
+
+    as_json = bool(getattr(args, "json", False))
+    cmd = getattr(args, "cron_cmd", None)
+
+    try:
+        if cmd == "validate":
+            if getattr(args, "json_input", None) is not None:
+                raw_payload: str | bytes = args.json_input
+            else:
+                raw_payload = _read_cron_draft_bytes(args.file)
+            spec = parse_cron_json(raw_payload)
+            if as_json:
+                ctx.emit({"ok": True, "valid": True, "spec": spec.to_dict()}, ctx.stdout)
+            else:
+                print(
+                    f"черновик cron корректен (rrule={spec.rrule}, tzid={spec.tzid}, at={spec.at}, enabled={spec.enabled})",
+                    file=ctx.stdout,
+                )
+            return EXIT_OK
+
+        state_dir = _resolve_cron_state_dir(args, ctx)
+        store = CronStore(state_dir)
+
+        if cmd == "status":
+            scheduler_enabled = store.is_scheduler_enabled()
+            jobs = store.list_jobs()
+            enabled_count = sum(1 for item in jobs if item.enabled)
+            payload = {
+                "scheduler_enabled": scheduler_enabled,
+                "jobs_count": len(jobs),
+                "enabled_jobs_count": enabled_count,
+                "state_dir": str(store.state_dir),
+            }
+            if as_json:
+                ctx.emit(payload, ctx.stdout)
+            else:
+                print(
+                    f"scheduler_enabled={scheduler_enabled} jobs={len(jobs)} "
+                    f"enabled={enabled_count} state_dir={store.state_dir}",
+                    file=ctx.stdout,
+                )
+            return EXIT_OK
+
+        if cmd in ("enable-scheduler", "disable-scheduler"):
+            target_enabled = cmd == "enable-scheduler"
+            actual = store.set_scheduler_enabled(target_enabled)
+            payload = {"ok": True, "scheduler_enabled": actual, "state_dir": str(store.state_dir)}
+            if as_json:
+                ctx.emit(payload, ctx.stdout)
+            else:
+                print("планировщик включён" if actual else "планировщик выключен", file=ctx.stdout)
+            return EXIT_OK
+
+        if cmd == "add":
+            valid_id = validate_job_id(args.job_id)
+            if args.delivery not in VALID_DELIVERY_CHANNELS:
+                raise CronValidationError("delivery.invalid")
+            budget: dict[str, int] = {}
+            if args.seconds is not None:
+                budget["seconds"] = args.seconds
+            if args.steps is not None:
+                budget["steps"] = args.steps
+            spec_input: dict[str, Any] = {
+                "enabled": bool(args.enabled),
+                "rrule": args.rrule,
+                "tzid": args.tzid,
+                "budget": budget,
+                "catch_up": args.catch_up,
+                "delivery": "local" if args.delivery == "both" else args.delivery,
+            }
+            if args.at is not None:
+                spec_input["at"] = args.at
+            spec = parse_cron_spec(spec_input)
+            saved = store.save_job(
+                {
+                    "job_id": valid_id,
+                    "enabled": spec.enabled,
+                    "rrule": spec.rrule,
+                    "timezone": spec.tzid,
+                    "at": spec.at,
+                    "catch_up": spec.catch_up,
+                    "delivery": args.delivery,
+                    "prompt": args.prompt,
+                    "telegram_key_file": args.telegram_key_file,
+                    "seconds": spec.budget.seconds,
+                    "steps": spec.budget.steps,
+                }
+            )
+            if as_json:
+                ctx.emit({"ok": True, "job": saved.to_dict()}, ctx.stdout)
+            else:
+                print(
+                    f"сохранено задание {saved.job_id} "
+                    f"(enabled={saved.enabled}, rrule={saved.rrule}, tz={saved.timezone}, at={saved.at})",
+                    file=ctx.stdout,
+                )
+            return EXIT_OK
+
+        if cmd == "list":
+            jobs = store.list_jobs(enabled_only=bool(getattr(args, "enabled_only", False)))
+            if as_json:
+                ctx.emit(
+                    {
+                        "jobs": [item.to_dict() for item in jobs],
+                        "count": len(jobs),
+                        "scheduler_enabled": store.is_scheduler_enabled(),
+                    },
+                    ctx.stdout,
+                )
+            elif not jobs:
+                print("заданий нет", file=ctx.stdout)
+            else:
+                for item in jobs:
+                    print(
+                        f"{item.job_id}\tenabled={item.enabled}\t{item.rrule}\t"
+                        f"{item.timezone}\tat={item.at}\tcatch_up={item.catch_up}\tdelivery={item.delivery}",
+                        file=ctx.stdout,
+                    )
+            return EXIT_OK
+
+        if cmd in ("enable", "disable"):
+            updated = store.set_job_enabled(args.job_id, cmd == "enable")
+            if as_json:
+                ctx.emit({"ok": True, "job": updated.to_dict()}, ctx.stdout)
+            else:
+                print(f"{updated.job_id}: enabled={updated.enabled}", file=ctx.stdout)
+            return EXIT_OK
+
+        if cmd == "tick":
+            now_dt: datetime | None = None
+            if args.now is not None:
+                canonical_now = normalize_utc_timestamp(args.now)
+                if canonical_now.endswith("Z"):
+                    canonical_now = canonical_now[:-1] + "+00:00"
+                now_dt = datetime.fromisoformat(canonical_now).astimezone(timezone.utc)
+            report = run_cron_tick(store, now_utc=now_dt)
+            if as_json:
+                ctx.emit(report.to_dict(), ctx.stdout)
+            else:
+                print(
+                    f"tick: scheduler_enabled={report.scheduler_enabled} "
+                    f"executed={len(report.executed)} skipped_disabled={len(report.skipped_disabled)} "
+                    f"skipped_claimed={len(report.skipped_claimed)} errors={len(report.errors)}",
+                    file=ctx.stdout,
+                )
+            return EXIT_OK
+
+        if cmd == "history":
+            entries = store.list_history(args.job_id, limit=args.limit)
+            if as_json:
+                ctx.emit(
+                    {
+                        "entries": [entry.to_dict() for entry in entries],
+                        "count": len(entries),
+                        "job_id": args.job_id,
+                    },
+                    ctx.stdout,
+                )
+            elif not entries:
+                print("история запусков пуста", file=ctx.stdout)
+            else:
+                for entry in entries:
+                    print(
+                        f"{entry.scheduled_at_utc}\t{entry.job_id}\t{entry.status}\t"
+                        f"delivery={entry.delivery_status or '-'}\t{entry.summary}",
+                        file=ctx.stdout,
+                    )
+            return EXIT_OK
+
+        raise CronStoreError(f"неизвестная подкоманда cron: {cmd!r}")
+    except CronValidationError as exc:
+        if as_json:
+            ctx.emit(
+                {
+                    "ok": False,
+                    **({"valid": False} if cmd == "validate" else {}),
+                    "issues": list(exc.issues),
+                    "error": str(exc),
+                },
+                ctx.stdout,
+            )
+        print(f"ошибка cron: {exc}", file=ctx.stderr)
+        return EXIT_USAGE
+    except (CronStoreError, OSError, ValueError) as exc:
+        safe_msg = redact(str(exc))
+        if as_json:
+            ctx.emit(
+                {
+                    "ok": False,
+                    **({"valid": False} if cmd == "validate" else {}),
+                    "error": safe_msg,
+                },
+                ctx.stdout,
+            )
+        print(f"ошибка cron: {safe_msg}", file=ctx.stderr)
+        return EXIT_USAGE
+
+
 # ---- cycle & diagnostics ----------------------------------------------------
 
 def _handle_artifact(args: argparse.Namespace, ctx: CliContext) -> int:
@@ -922,6 +1252,10 @@ diagnostics_plugin = CliPlugin(
     internal=True, help_text="Очищенные локальные диагностические данные",
     needs_config=False,
 )
+cron_plugin = CliPlugin(
+    name="cron", register=_register_cron, handler=_handle_cron,
+    needs_config=False,
+)
 
 PLUGINS: tuple[CliPlugin, ...] = (
     review_plugin,
@@ -935,4 +1269,5 @@ PLUGINS: tuple[CliPlugin, ...] = (
     trust_plugin,
     cycle_plugin,
     diagnostics_plugin,
+    cron_plugin,
 )
