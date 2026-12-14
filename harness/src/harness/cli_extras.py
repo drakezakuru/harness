@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ._cycle_entry import add_cycle_parser, add_diagnostics_parser, run_artifact_command
+from .cli_parser import add_hooks_parser
 from .cli_plugins import CliContext, CliPlugin
 from .config import CYCLE_PROFILES, Config, ConfigError
 from .exit_codes import EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE
@@ -1200,6 +1201,67 @@ def _handle_cron(args: argparse.Namespace, ctx: CliContext) -> int:
         return EXIT_USAGE
 
 
+# ---- hooks ------------------------------------------------------------------
+
+
+def _handle_hooks(args: argparse.Namespace, ctx: CliContext) -> int:
+    from .hooks import (
+        default_hooks_config_path,
+        diagnose_hooks_config,
+        disable_broken_hooks,
+        disable_hook_by_key,
+    )
+    from .safety import redact
+
+    as_json = bool(getattr(args, "json", False))
+    cmd = getattr(args, "hooks_cmd", None)
+    try:
+        workdir = ctx.project_workdir(args)
+        hooks_path = Path(args.file) if getattr(args, "file", None) else default_hooks_config_path(workdir)
+        if cmd == "doctor":
+            report = diagnose_hooks_config(hooks_path, workdir=workdir)
+            if as_json:
+                ctx.emit(report, ctx.stdout)
+            elif not report["exists"]:
+                print(f"hooks.json не найден: {report['hooks_path']}", file=ctx.stdout)
+            else:
+                for item in report["hooks"]:
+                    issues_str = ", ".join(item["issues"]) if item["issues"] else "-"
+                    print(
+                        f"{item['status']}\t{item['key']}\t{item['name']}\t{issues_str}",
+                        file=ctx.stdout,
+                    )
+                print(
+                    f"итого: total={report['total']} ok={report['healthy_count']} "
+                    f"broken={report['broken_count']} disabled={report['disabled_count']}",
+                    file=ctx.stdout,
+                )
+            return EXIT_OK if report["ok"] else EXIT_USAGE
+
+        if cmd == "disable":
+            dry_run = bool(getattr(args, "dry_run", False))
+            if getattr(args, "broken", False):
+                report = disable_broken_hooks(hooks_path, workdir=workdir, dry_run=dry_run)
+            else:
+                report = disable_hook_by_key(hooks_path, str(args.key), workdir=workdir, dry_run=dry_run)
+            if as_json:
+                ctx.emit(report, ctx.stdout)
+            elif report["disabled_count"] == 0:
+                print("нет хуков для отключения", file=ctx.stdout)
+            else:
+                verb = "будут отключены" if dry_run else "отключены"
+                print(f"{verb} ({report['disabled_count']}): " + ", ".join(report["disabled_keys"]), file=ctx.stdout)
+            return EXIT_OK
+
+        raise ValueError(f"неизвестная подкоманда hooks: {cmd!r}")
+    except (FileNotFoundError, KeyError, OSError, ValueError, json.JSONDecodeError) as exc:
+        safe_msg = redact(str(exc))
+        if as_json:
+            ctx.emit({"ok": False, "error": safe_msg}, ctx.stdout)
+        print(f"ошибка hooks: {safe_msg}", file=ctx.stderr)
+        return EXIT_USAGE
+
+
 # ---- cycle & diagnostics ----------------------------------------------------
 
 def _handle_artifact(args: argparse.Namespace, ctx: CliContext) -> int:
@@ -1256,6 +1318,10 @@ cron_plugin = CliPlugin(
     name="cron", register=_register_cron, handler=_handle_cron,
     needs_config=False,
 )
+hooks_plugin = CliPlugin(
+    name="hooks", register=add_hooks_parser, handler=_handle_hooks,
+    needs_config=False,
+)
 
 PLUGINS: tuple[CliPlugin, ...] = (
     review_plugin,
@@ -1270,4 +1336,5 @@ PLUGINS: tuple[CliPlugin, ...] = (
     cycle_plugin,
     diagnostics_plugin,
     cron_plugin,
+    hooks_plugin,
 )

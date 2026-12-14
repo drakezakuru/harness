@@ -10,8 +10,10 @@ import pytest
 from sqwidix.hooks import CLOSE_HOOK_BUDGET_MS, VALID_HOOK_EVENTS, HookEngine, verify_hook_trust
 
 
-def test_all_12_events_registered_and_http_hooks_rejected_per_d28() -> None:
-    assert len(VALID_HOOK_EVENTS) == 12
+def test_all_14_events_registered_and_http_hooks_rejected_per_d28() -> None:
+    assert len(VALID_HOOK_EVENTS) == 14
+    assert "Interrupt" in VALID_HOOK_EVENTS
+    assert "PermissionResult" in VALID_HOOK_EVENTS
     eng = HookEngine(install_loop_guard=False)
     for ev in VALID_HOOK_EVENTS:
         eng.register(ev, f"h-{ev}", handler=lambda p, e=ev: {"additionalContext": f"seen:{e}"})
