@@ -15,6 +15,7 @@ import signal
 import subprocess
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -181,29 +182,30 @@ class VerificationRunner:
                 pass
 
     def _prepare_launch_argv(self, argv: tuple[str, ...]) -> list[str]:
-        """Apply optional fail-closed `exec_sandbox` or transient systemd user scope wrapper."""
-        if self.exec_sandbox is not None:
-            return self.exec_sandbox.build_argv(argv)
+        """Apply the optional systemd scope when no exec sandbox was requested."""
         if self.use_systemd_scope and is_systemd_user_available():
             return build_systemd_scope_argv(argv)
         return list(argv)
 
     def _run_once(self, argv: tuple[str, ...]) -> tuple[str, int | None, str]:
         """Run one subprocess invocation returning `(status, exit_code, combined_output)`."""
-        launch_argv = self._prepare_launch_argv(argv)
+        launch = (self.exec_sandbox.launch_spec(argv) if self.exec_sandbox is not None
+                  else nullcontext((self._prepare_launch_argv(argv), ())))
         try:
-            proc = subprocess.Popen(
-                launch_argv,
-                cwd=str(self.workspace),
-                env=_clean_verify_env(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                shell=False,
-                start_new_session=True,
-            )
+            with launch as (launch_argv, pass_fds):
+                proc = subprocess.Popen(
+                    launch_argv,
+                    cwd=str(self.workspace),
+                    env=_clean_verify_env(),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    shell=False,
+                    start_new_session=True,
+                    **({"pass_fds": pass_fds} if pass_fds else {}),
+                )
         except (FileNotFoundError, PermissionError, OSError) as exc:
             return "infra", None, f"{type(exc).__name__}: {exc}"
 

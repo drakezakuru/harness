@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, StrictInt
+from pydantic import BaseModel, ConfigDict, StrictInt, model_serializer
 
 from swarmdeck.api.app import authenticate, sessionmaker_of
 from swarmdeck.api.auth import AuthContext
@@ -23,7 +23,14 @@ class LimitsPayload(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     max_steps: StrictInt | None
-    max_tokens: StrictInt | None
+    max_tokens: StrictInt | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_patch(self, handler):
+        result = handler(self)
+        if "max_tokens" not in self.model_fields_set:
+            result.pop("max_tokens", None)
+        return result
 
 
 def _env(request: Request) -> tuple[int, int]:
@@ -51,8 +58,10 @@ async def patch_agent_limits(request: Request, auth: AuthContext = Depends(authe
     steps, tokens = _env(request)
 
     async def handler(session) -> Outcome:
+        legacy_tokens = (payload.max_tokens if "max_tokens" in payload.model_fields_set
+                         else (await agent_limits.get_limits(session)).max_tokens)
         limits = await agent_limits.set_limits(
-            session, max_steps=payload.max_steps, max_tokens=payload.max_tokens, expected_revision=expected,
+            session, max_steps=payload.max_steps, max_tokens=legacy_tokens, expected_revision=expected,
             actor_id=owner_id, correlation_id=uuid.UUID(request.state.correlation_id),
         )
         return Outcome(

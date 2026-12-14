@@ -331,7 +331,7 @@ def run_server_task(
     chat: Callable[[list[dict[str, str]]], ServerChatReply],
     should_stop: Callable[[], bool] = lambda: False,
     max_steps: int | None = None, max_minutes: float | None = None,
-    max_tokens: int | None = None, max_seconds: float | None = None, max_cycles: int | None = None,
+    max_seconds: float | None = None, max_cycles: int | None = None,
     children: ChildTransport | None = None, resume: bool = False,
     steer: SteerTransport | None = None, observer: Callable[[int, str, str], None] | None = None,
     allow_write: bool = False,
@@ -355,7 +355,7 @@ def run_server_task(
         _real_dir(workdir)
     except ServerRuntimeError:
         raise ServerRuntimeError("bad_workdir") from None
-    for name, value in (("max_steps", max_steps), ("max_minutes", max_minutes), ("max_tokens", max_tokens),
+    for name, value in (("max_steps", max_steps), ("max_minutes", max_minutes),
                         ("max_seconds", max_seconds), ("max_cycles", max_cycles)):
         # nan/inf проходили проверку `value <= 0` и превращали лимит в «никогда не исчерпан»
         # (max_minutes=nan молча разрешал вызов модели). Отказ здесь — до вызова, с кодом.
@@ -372,7 +372,7 @@ def run_server_task(
     cfg = Config(
         model=ModelConfig(),  # цен нет: локально деньги не считаются
         limits=Limits(steps=max_steps, minutes=minutes, usd=None, hard_usd=None,
-                      tokens=max_tokens, seconds=seconds, cycles=max_cycles),
+                      seconds=seconds, cycles=max_cycles),
         workspace=WorkspaceConfig(str(workdir)), session=SessionConfig(str(session_dir)),
     )
     model = ServerModel(chat, bounded_chat=bounded_chat)

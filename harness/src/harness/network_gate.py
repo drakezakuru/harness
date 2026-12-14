@@ -850,22 +850,28 @@ def fetch_pinned_public_bytes(
 ) -> tuple[bytes, str]:
     """Fetch URL with pinned-IP connections and per-hop SSRF re-validation."""
     current_url = url
-    initial_origin = urllib.parse.urlsplit(url)
+    previous_origin = parse_origin(url)
+    forwarded = {k: v for k, v in (headers or {}).items() if k.casefold() != "host"}
     for hop in range(MAX_REDIRECTS + 1):
+        origin = parse_origin(current_url)
+        if origin != previous_origin:
+            if not allow_cross_origin_redirect:
+                raise NetworkDeniedError("cross-origin redirect запрещён")
+            forwarded = {k: v for k, v in forwarded.items() if k.casefold() not in {
+                "authorization", "proxy-authorization", "cookie",
+            }}
+        previous_origin = origin
         if gate is not None:
             pinned_ip = gate.authorize(current_url, action="web_fetch")
         else:
             _, pinned_ip = resolve_and_validate_public_ip(current_url, resolver=resolver)
         parts = urllib.parse.urlsplit(current_url)
-        if not allow_cross_origin_redirect and hop > 0:
-            if (parts.scheme, parts.netloc) != (initial_origin.scheme, initial_origin.netloc):
-                raise NetworkDeniedError("cross-origin redirect запрещён")
 
         port = parts.port or (443 if parts.scheme == "https" else 80)
         path_q = parts.path or "/"
         if parts.query:
             path_q += f"?{parts.query}"
-        req_headers = {"Host": parts.netloc, "User-Agent": "harness/0.1", **(headers or {})}
+        req_headers = {"Host": parts.netloc, "User-Agent": "harness/0.1", **forwarded}
 
         conn: http.client.HTTPConnection
         if parts.scheme == "https":
