@@ -11,11 +11,12 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import atomic_write_bytes
-from harness.safety import redact
+from .atomic_write import atomic_write_bytes
+from .safety import redact
 
 CHECKPOINT_VERSION = 3  # 3: v3 fields (write_seq/stage/pending_questions/aborted); v1 & v2 remain readable
 READABLE_VERSIONS = (1, 2, 3)
@@ -332,6 +333,56 @@ class Session:
     def read_tool_intents(self) -> list[dict[str, Any]]:
         """Return append-only `tool_intent` records from `session.jsonl` in append order."""
         return read_tool_intents(self.dir)
+
+    def save_bookmark(
+        self,
+        tag: str,
+        *,
+        session_seq: int | None = None,
+        write_seq: int | None = None,
+        step: int | None = None,
+        turn_index: int | None = None,
+        snapshot_ref: str | None = None,
+        note: str = "",
+    ) -> StateBookmark:
+        """Save a named state bookmark (`/resume save <tag>`) for this session."""
+        return save_bookmark(
+            self.dir,
+            tag,
+            session_seq=self._observed_seq if session_seq is None else session_seq,
+            write_seq=write_seq,
+            step=step,
+            turn_index=turn_index,
+            snapshot_ref=snapshot_ref,
+            note=note,
+        )
+
+    def list_bookmarks(self) -> list[StateBookmark]:
+        """List named state bookmarks saved for this session."""
+        return list_bookmarks(self.dir)
+
+    def resolve_bookmark(self, tag: str) -> StateBookmark | None:
+        """Resolve a named state bookmark by tag."""
+        return resolve_bookmark(self.dir, tag)
+
+    def list_user_turns(self) -> list[UserTurn]:
+        """List prior user turns in this session for backtrack navigation."""
+        return list_user_turns(self.dir)
+
+    def fork_at_turn(
+        self,
+        turn_index: int,
+        *,
+        new_session_id: str | None = None,
+        include_turn: bool = True,
+    ) -> str:
+        """Fork a child session from a prior user turn without mutating this parent session."""
+        return fork_session_at_turn(
+            self.dir,
+            turn_index,
+            new_session_id=new_session_id,
+            include_turn=include_turn,
+        )
 
 
 class MemorySession(Session):
@@ -1063,3 +1114,436 @@ def resolve_mcp_server_secrets(
         resolved["blocked_secret_refs"] = unique_blocked
 
     return resolved
+
+
+# ---- H08-S01-07 / H08-S03-10: Named state bookmarks, turn browsing & turn forking ----
+
+BOOKMARKS_FILE = "bookmarks.jsonl"
+BOOKMARK_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+
+
+@dataclass(frozen=True)
+class StateBookmark:
+    """Named state bookmark storing session cursor + snapshot reference (`/resume save <tag>`)."""
+
+    tag: str
+    session_id: str
+    session_seq: int
+    write_seq: int = 0
+    step: int = 0
+    turn_index: int | None = None
+    snapshot_ref: str | None = None
+    created_at: str = ""
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "bookmark",
+            "tag": self.tag,
+            "session_id": self.session_id,
+            "session_seq": self.session_seq,
+            "write_seq": self.write_seq,
+            "step": self.step,
+            "turn_index": self.turn_index,
+            "snapshot_ref": self.snapshot_ref,
+            "created_at": self.created_at,
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StateBookmark:
+        tag = validate_bookmark_tag(str(data.get("tag") or ""))
+        sid = str(data.get("session_id") or "")
+        if not SESSION_ID.fullmatch(sid):
+            raise ValueError(f"invalid bookmark session_id: {sid!r}")
+        session_seq = data.get("session_seq", 0)
+        write_seq = data.get("write_seq", 0)
+        step = data.get("step", 0)
+        turn_index = data.get("turn_index")
+        if type(session_seq) is not int or session_seq < 0:
+            raise ValueError("bookmark session_seq must be a non-negative int")
+        if type(write_seq) is not int or write_seq < 0:
+            raise ValueError("bookmark write_seq must be a non-negative int")
+        if type(step) is not int or step < 0:
+            raise ValueError("bookmark step must be a non-negative int")
+        if turn_index is not None and (type(turn_index) is not int or turn_index < 0):
+            raise ValueError("bookmark turn_index must be a non-negative int or None")
+        snap_ref = data.get("snapshot_ref")
+        return cls(
+            tag=tag,
+            session_id=sid,
+            session_seq=session_seq,
+            write_seq=write_seq,
+            step=step,
+            turn_index=turn_index,
+            snapshot_ref=str(snap_ref) if snap_ref is not None else None,
+            created_at=str(data.get("created_at") or ""),
+            note=str(data.get("note") or ""),
+        )
+
+
+@dataclass(frozen=True)
+class UserTurn:
+    """One user turn discovered for `/rewind` backtrack navigation (`list_user_turns`)."""
+
+    turn_index: int
+    message_index: int
+    content: str
+    step: int = 0
+    write_seq: int | None = None
+    session_seq: int | None = None
+    ts: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "turn_index": self.turn_index,
+            "message_index": self.message_index,
+            "content": self.content,
+            "step": self.step,
+            "write_seq": self.write_seq,
+            "session_seq": self.session_seq,
+            "ts": self.ts,
+        }
+
+
+def validate_bookmark_tag(tag: str) -> str:
+    """Validate a bookmark tag name against path traversal, whitespace, and control chars."""
+    if not isinstance(tag, str):
+        raise ValueError("bookmark tag must be a string")
+    cleaned = tag.strip()
+    if not cleaned or ".." in cleaned or BOOKMARK_TAG_RE.fullmatch(cleaned) is None:
+        raise ValueError(f"invalid bookmark tag: {tag!r}")
+    return cleaned
+
+
+def _extract_message_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, Mapping):
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+                elif isinstance(item.get("content"), str):
+                    parts.append(item["content"])
+        return "\n".join(p for p in parts if p)
+    return ""
+
+
+def _read_session_checkpoint_raw(session_dir: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads((session_dir / "checkpoint.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") not in READABLE_VERSIONS:
+        return None
+    return data
+
+
+def _count_session_lines(session_dir: Path) -> int:
+    try:
+        with open(session_dir / "session.jsonl", "rb") as fh:
+            return sum(1 for _ in fh)
+    except OSError:
+        return 0
+
+
+def save_bookmark(
+    session_dir: Path | str,
+    tag: str,
+    *,
+    session_seq: int | None = None,
+    write_seq: int | None = None,
+    step: int | None = None,
+    turn_index: int | None = None,
+    snapshot_ref: str | None = None,
+    note: str = "",
+) -> StateBookmark:
+    """Save a named state bookmark (`/resume save <tag>`) storing session cursor + snapshot ref."""
+    validated_tag = validate_bookmark_tag(tag)
+    sdir = Path(session_dir)
+    if not SESSION_ID.fullmatch(sdir.name):
+        raise SessionError(f"invalid session id for bookmark: {sdir.name!r}")
+    sdir.mkdir(parents=True, mode=0o700, exist_ok=True)
+
+    cp = _read_session_checkpoint_raw(sdir) or {}
+    resolved_session_seq = _count_session_lines(sdir) if session_seq is None else int(session_seq)
+    resolved_write_seq = int(cp.get("write_seq") or 0) if write_seq is None else int(write_seq)
+    resolved_step = int(cp.get("step") or 0) if step is None else int(step)
+    if resolved_session_seq < 0 or resolved_write_seq < 0 or resolved_step < 0:
+        raise ValueError("bookmark cursors must be non-negative integers")
+    if turn_index is not None and (type(turn_index) is not int or turn_index < 0):
+        raise ValueError("turn_index must be a non-negative integer or None")
+
+    bookmark = StateBookmark(
+        tag=validated_tag,
+        session_id=sdir.name,
+        session_seq=resolved_session_seq,
+        write_seq=resolved_write_seq,
+        step=resolved_step,
+        turn_index=turn_index,
+        snapshot_ref=str(snapshot_ref) if snapshot_ref is not None else None,
+        created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        note=redact(str(note or "")),
+    )
+    line = json.dumps(_clean(bookmark.to_dict()), ensure_ascii=False) + "\n"
+    path = sdir / BOOKMARKS_FILE
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    return bookmark
+
+
+def list_bookmarks(session_dir: Path | str) -> list[StateBookmark]:
+    """Return latest valid `StateBookmark` per tag from `session_dir/bookmarks.jsonl`."""
+    path = Path(session_dir) / BOOKMARKS_FILE
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    latest: dict[str, StateBookmark] = {}
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, Mapping) or row.get("kind") != "bookmark":
+            continue
+        try:
+            bm = StateBookmark.from_dict(row)
+        except ValueError:
+            continue
+        latest.pop(bm.tag, None)
+        latest[bm.tag] = bm
+    return list(latest.values())
+
+
+def resolve_bookmark(session_dir: Path | str, tag: str) -> StateBookmark | None:
+    """Resolve a single named state bookmark by tag; returns `None` if absent."""
+    validated_tag = validate_bookmark_tag(tag)
+    for bm in list_bookmarks(session_dir):
+        if bm.tag == validated_tag:
+            return bm
+    return None
+
+
+def list_user_turns(session_dir: Path | str) -> list[UserTurn]:
+    """List prior user turns in chronological order for `/rewind` backtrack navigation."""
+    sdir = Path(session_dir)
+    if not sdir.is_dir():
+        return []
+
+    cp = _read_session_checkpoint_raw(sdir)
+    history = read_rewind_history(sdir)
+
+    if cp is not None and isinstance(cp.get("messages"), list):
+        turns: list[UserTurn] = []
+        for msg_idx, msg in enumerate(cp["messages"]):
+            if not isinstance(msg, Mapping):
+                continue
+            role = str(msg.get("role") or "").strip().lower()
+            if role != "user":
+                continue
+            text = _extract_message_text(msg.get("content"))
+            if not text.strip():
+                continue
+            # Match the latest rewind_point whose message list has not grown past this user turn.
+            matched_write_seq: int | None = 0 if history else None
+            matched_session_seq: int | None = None
+            matched_step = 0
+            matched_ts: str | None = None
+            for row in history:
+                row_msgs = row.get("checkpoint", {}).get("messages")
+                if isinstance(row_msgs, list) and len(row_msgs) <= msg_idx + 1:
+                    matched_write_seq = int(row["write_seq"])
+                    matched_session_seq = int(row.get("session_seq") or 0)
+                    matched_step = int(row.get("step") or 0)
+                    ts_val = row.get("ts")
+                    matched_ts = str(ts_val) if ts_val is not None else None
+            turns.append(
+                UserTurn(
+                    turn_index=len(turns),
+                    message_index=msg_idx,
+                    content=text,
+                    step=matched_step,
+                    write_seq=matched_write_seq,
+                    session_seq=matched_session_seq,
+                    ts=matched_ts,
+                )
+            )
+        if turns:
+            return turns
+
+    # Fallback: scan transcript.jsonl then session.jsonl when no checkpoint messages exist.
+    for fname in ("transcript.jsonl", "session.jsonl"):
+        records = _read_jsonl_records(sdir / fname)
+        fallback_turns: list[UserTurn] = []
+        for line_idx, rec in enumerate(records, 1):
+            if not _record_is_user_message(rec):
+                continue
+            text = (
+                _extract_message_text(rec.get("content"))
+                or _extract_message_text(rec.get("text"))
+                or _extract_message_text(rec.get("message"))
+                or _extract_message_text(rec.get("task"))
+                or _extract_message_text(rec.get("goal"))
+            )
+            if not text.strip():
+                continue
+            step_val = rec.get("step")
+            fallback_turns.append(
+                UserTurn(
+                    turn_index=len(fallback_turns),
+                    message_index=-1,
+                    content=text,
+                    step=step_val if type(step_val) is int and step_val >= 0 else 0,
+                    write_seq=None,
+                    session_seq=line_idx if fname == "session.jsonl" else None,
+                    ts=str(rec["ts"]) if rec.get("ts") is not None else None,
+                )
+            )
+        if fallback_turns:
+            return fallback_turns
+    return []
+
+
+def _next_turn_fork_id(parent_dir: Path) -> str:
+    base = parent_dir.name
+    for n in range(1, 10000):
+        suffix = f"-fork-{n:02d}"
+        candidate = base[: 64 - len(suffix)] + suffix if len(base) + len(suffix) > 64 else base + suffix
+        if not (parent_dir.parent / candidate).exists():
+            return candidate
+    raise SessionError("fork name space is exhausted")
+
+
+def fork_session_at_turn(
+    session_dir: Path | str,
+    turn_index: int,
+    *,
+    new_session_id: str | None = None,
+    include_turn: bool = True,
+) -> str:
+    """Fork a child session from a prior user turn without mutating the parent session.
+
+    Returns the child `session_id` created as a sibling directory under `session_dir.parent`.
+    """
+    parent_dir = Path(session_dir)
+    if not SESSION_ID.fullmatch(parent_dir.name):
+        raise SessionError(f"invalid parent session id: {parent_dir.name!r}")
+    if not parent_dir.is_dir():
+        raise SessionError(f"session directory does not exist: {parent_dir}")
+    if type(turn_index) is not int or turn_index < 0:
+        raise ValueError("turn_index must be a non-negative int")
+
+    turns = list_user_turns(parent_dir)
+    if turn_index >= len(turns):
+        raise ValueError(f"turn_index {turn_index} out of range (found {len(turns)} user turns)")
+    target = turns[turn_index]
+
+    cp = _read_session_checkpoint_raw(parent_dir)
+    if cp is None or not isinstance(cp.get("messages"), list):
+        raise SessionError(f"session {parent_dir.name} has no readable checkpoint messages to fork")
+
+    if target.message_index < 0 or target.message_index >= len(cp["messages"]):
+        raise SessionError("target user turn is not present in checkpoint messages")
+
+    cut = target.message_index + (1 if include_turn else 0)
+    child_messages = copy.deepcopy(cp["messages"][:cut])
+
+    if new_session_id is not None:
+        if not SESSION_ID.fullmatch(new_session_id):
+            raise SessionError(f"invalid fork session id: {new_session_id!r}")
+        fork_id = new_session_id
+        if (parent_dir.parent / fork_id).exists():
+            raise SessionError(f"fork session already exists: {fork_id}")
+    else:
+        fork_id = _next_turn_fork_id(parent_dir)
+
+    fork_dir = parent_dir.parent / fork_id
+    child_cp = copy.deepcopy(cp)
+    child_cp["messages"] = child_messages
+    child_cp["step"] = target.step
+    if target.write_seq is not None:
+        child_cp["write_seq"] = target.write_seq
+    child_cp["forked_from"] = parent_dir.name
+    child_cp["fork_turn_index"] = turn_index
+    child_cp["fork_include_turn"] = include_turn
+    child_cp["forked_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    try:
+        parent_lines = [
+            line for line in (parent_dir / "session.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+    except OSError:
+        parent_lines = []
+    if target.session_seq is not None:
+        keep_lines = parent_lines[: max(0, min(target.session_seq, len(parent_lines)))]
+    else:
+        keep_lines = list(parent_lines)
+
+    marker = {
+        "agent": "root",
+        "step": target.step,
+        "kind": "fork",
+        "from_session": parent_dir.name,
+        "turn_index": turn_index,
+        "include_turn": include_turn,
+        "fork": True,
+        "ts": child_cp["forked_at"],
+    }
+    journal_text = "".join(line + "\n" for line in keep_lines) + json.dumps(marker, ensure_ascii=False) + "\n"
+
+    transcript_lines: list[str] = []
+    try:
+        raw_t = (parent_dir / "transcript.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        raw_t = []
+    for line in raw_t:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        rstep = row.get("step")
+        if type(rstep) is int and rstep <= target.step:
+            transcript_lines.append(line)
+
+    try:
+        fork_dir.mkdir(mode=0o700, exist_ok=False)
+        atomic_write_bytes(fork_dir / "session.jsonl", journal_text.encode("utf-8"), mode=0o600)
+        if transcript_lines:
+            atomic_write_bytes(
+                fork_dir / "transcript.jsonl",
+                ("".join(line + "\n" for line in transcript_lines)).encode("utf-8"),
+                mode=0o600,
+            )
+        atomic_write_bytes(
+            fork_dir / "checkpoint.json",
+            json.dumps(_clean(child_cp), ensure_ascii=False, default=str).encode("utf-8"),
+            mode=0o600,
+        )
+    except (OSError, ValueError):
+        shutil.rmtree(fork_dir, ignore_errors=True)
+        raise
+
+    return fork_id
