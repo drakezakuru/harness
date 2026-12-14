@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from conftest import FakeBridge, FakeModel, act
 from sqwidix.cli import main
 from sqwidix.loop import Deps
@@ -37,11 +39,14 @@ def test_cli_durable_local_write_is_visible_through_jsonl_sidecar(tmp_path, caps
         assert not json.loads((saved / "checkpoint.json").read_text())["finished"]
         with _launch(cfg, workspace, home) as sidecar:
             sidecar.event("ready")
-            sidecar.command("start", cycle="wire-fixture", session="wire-desktop", resume=False,
-                            workspace=str(workspace), goal="Continue the fixture", role="lead",
-                            permission="ask", deadline={"kind": "minutes", "minutes": 1},
-                            network="denied", plan_before_edit=False,
-                            limits={"steps": 10, "seconds": 60})
+            kwargs = dict(cycle="wire-fixture", workspace=str(workspace),
+                          goal="Read the fixture", role="lead", permission="ask",
+                          deadline={"kind": "minutes", "minutes": 1}, network="denied",
+                          plan_before_edit=False, limits={"steps": 10, "seconds": 60})
+            # A terminal checkpoint has no desktop folder binding.
+            with pytest.raises(AssertionError, match="checkpoint_unreadable"):
+                sidecar.command("start", session=sid, resume=True, **kwargs)
+            sidecar.command("start", session="wire-desktop", resume=False, **kwargs)
             assert sidecar.event("finished")["stop_reason"] == "finish"
             sidecar.command("shutdown")
             assert sidecar.process.wait(timeout=8) == 0
