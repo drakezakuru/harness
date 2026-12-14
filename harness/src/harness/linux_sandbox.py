@@ -6,7 +6,7 @@ Pure Python standard library implementation providing:
    `/etc/resolv.conf` symlink target directory resolution for `--tmpfs /run`, and seccomp profile pairing.
 3. Read-only `git-common-dir` mounting (`resolve_git_dirs`) and CoW overlay mode with mandatory
    pre-commit change preview (`OverlayChangePreview`, `inspect_overlay_changes`, `commit_overlay_changes`).
-4. Fail-closed `ExecSandboxRunner` (`SandboxUnavailable`) with `unshare` + Landlock (Linux) /
+4. Fail-closed `ExecSandboxRunner` (`SandboxUnavailable`) with isolated `bwrap` + seccomp (Linux) /
    `sandbox-exec` (macOS) and pre-flight `O_NOFOLLOW` + `(st_dev, st_ino)` + hardlink rejection checks.
 """
 
@@ -17,13 +17,15 @@ import shutil
 import stat
 import subprocess
 import sys
-from collections.abc import Callable, Collection, Mapping, Sequence
+import tempfile
+from contextlib import ExitStack, contextmanager
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from .port import ToolError
-from .seccomp_bpf import SeccompProfileName
+from .seccomp_bpf import SeccompProfileName, compile_seccomp_bpf
 
 # ---------------------------------------------------------------------------
 # H08-S04-06: Transient systemd user scope
@@ -251,11 +253,11 @@ def collect_credential_mask_args(
         if key in seen:
             continue
         try:
-            st = os.lstat(path)
+            os.lstat(path)
         except OSError:
             continue
         seen.add(key)
-        if stat.S_ISDIR(st.st_mode):
+        if path.is_dir():
             args.extend(["--tmpfs", key])
         else:
             args.extend(["--ro-bind", "/dev/null", key])
@@ -278,6 +280,7 @@ class BwrapConfig:
     resolv_conf: Path = Path("/etc/resolv.conf")
     bwrap_bin: str = "bwrap"
     extra_credential_paths: tuple[Path, ...] = ()
+    isolated_root: bool = False
 
     @property
     def privateLoopback(self) -> bool:
@@ -303,14 +306,23 @@ def build_bwrap_argv(argv: Sequence[str], config: BwrapConfig) -> list[str]:
         "--unshare-uts",
         "--unshare-ipc",
         "--unshare-net",
-        "--ro-bind",
-        "/",
-        "/",
-        "--dev",
-        "/dev",
-        "--proc",
-        "/proc",
     ]
+    if config.isolated_root:
+        if ws == Path("/") or any(ws == Path(p) or ws.is_relative_to(p) for p in (
+            "/usr", "/bin", "/sbin", "/etc", "/lib", "/lib64", "/proc", "/dev", "/sys",
+        )):
+            raise SandboxUnavailable("workspace overlaps sandbox runtime")
+        result.extend(["--new-session", "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin",
+                       "--setenv", "HOME", "/tmp", "--tmpfs", "/tmp"])
+        for directory in ("/bin", "/sbin", "/lib", "/lib64", "/usr/bin", "/usr/sbin",
+                          "/usr/lib", "/usr/lib64", "/usr/share", "/usr/local/bin", "/usr/local/lib"):
+            if Path(directory).is_dir():
+                result.extend(["--ro-bind", directory, directory])
+        if os.path.isfile("/etc/ld.so.cache"):
+            result.extend(["--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache"])
+    else:
+        result.extend(["--ro-bind", "/", "/"])
+    result.extend(["--dev", "/dev", "--proc", "/proc"])
 
     if config.mount_private_run or config.private_loopback:
         result.extend(["--tmpfs", "/run"])
@@ -336,7 +348,15 @@ def build_bwrap_argv(argv: Sequence[str], config: BwrapConfig) -> list[str]:
             for ro_path in git_info.readonly_paths:
                 result.extend(["--ro-bind", str(ro_path), str(ro_path)])
 
-    if config.mask_credentials:
+    if config.isolated_root:
+        for path in config.extra_credential_paths:
+            if path.is_symlink():
+                raise SandboxUnavailable("symlinked workspace credential path")
+            if path.is_dir():
+                result.extend(["--tmpfs", str(path)])
+            elif path.is_file():
+                result.extend(["--ro-bind", "/dev/null", str(path)])
+    elif config.mask_credentials:
         result.extend(
             collect_credential_mask_args(
                 ws,
@@ -491,6 +511,7 @@ def inspect_overlay_changes(
                 low_st = None
                 low_exists = False
 
+            _check_overlay_link(lower, child_rel, up_path)
             up_is_dir = stat.S_ISDIR(up_st.st_mode)
             low_is_dir = low_exists and low_st is not None and stat.S_ISDIR(low_st.st_mode)
 
@@ -508,6 +529,10 @@ def inspect_overlay_changes(
             else:
                 if low_is_dir:
                     entries.append(OverlayChangeEntry(child_rel.as_posix(), "R", "directory replaced by file"))
+                elif low_exists and low_st is not None and (
+                    stat.S_ISLNK(up_st.st_mode) or stat.S_ISLNK(low_st.st_mode)
+                ):
+                    entries.append(OverlayChangeEntry(child_rel.as_posix(), "R", "symlink replacement"))
                 elif low_exists:
                     entries.append(OverlayChangeEntry(child_rel.as_posix(), "M", "file modified"))
                 else:
@@ -540,46 +565,94 @@ def commit_overlay_changes(
             "overlay commit refused before acknowledgement: " + "; ".join(parts)
         )
 
+    for entry in preview.entries:
+        rel = Path(entry.rel_path)
+        if not rel.parts or rel.is_absolute() or ".." in rel.parts:
+            raise OverlayCommitError("invalid overlay change path")
+        if entry.kind != "D":
+            _check_overlay_link(preview.lower_dir, rel, preview.upper_dir / rel)
     applied: list[str] = []
     for entry in preview.entries:
         rel = Path(entry.rel_path)
-        src = preview.upper_dir / rel
-        dst = preview.lower_dir / rel
-
-        if entry.kind == "D":
-            if dst.is_symlink() or dst.is_file():
-                dst.unlink(missing_ok=True)
-            elif dst.is_dir():
-                shutil.rmtree(dst)
-            applied.append(entry.rel_path)
-        elif entry.kind == "R":
-            if dst.is_symlink() or dst.is_file():
-                dst.unlink(missing_ok=True)
-            elif dst.is_dir():
-                shutil.rmtree(dst)
-            if src.is_dir() and not src.is_symlink():
-                dst.mkdir(parents=True, exist_ok=True)
-            elif src.is_symlink():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                os.symlink(os.readlink(src), dst)
-            elif src.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-            applied.append(entry.rel_path)
-        elif entry.kind in ("A", "M"):
-            if src.is_dir() and not src.is_symlink():
-                dst.mkdir(parents=True, exist_ok=True)
-            elif src.is_symlink():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if dst.exists() or dst.is_symlink():
-                    dst.unlink()
-                os.symlink(os.readlink(src), dst)
-            elif src.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-            applied.append(entry.rel_path)
-
+        try:
+            with ExitStack() as stack:
+                dst_fd = _overlay_parent_fd(stack, preview.lower_dir, rel)
+                name = rel.name
+                if entry.kind in ("D", "R"):
+                    try:
+                        st = os.stat(name, dir_fd=dst_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if stat.S_ISDIR(st.st_mode):
+                            if not shutil.rmtree.avoids_symlink_attacks:
+                                raise OverlayCommitError("safe directory removal unavailable")
+                            shutil.rmtree(name, dir_fd=dst_fd)
+                        else:
+                            os.unlink(name, dir_fd=dst_fd)
+                if entry.kind != "D":
+                    src_fd = _overlay_parent_fd(stack, preview.upper_dir, rel)
+                    src_st = os.stat(name, dir_fd=src_fd, follow_symlinks=False)
+                    if stat.S_ISDIR(src_st.st_mode):
+                        try:
+                            os.mkdir(name, dir_fd=dst_fd)
+                        except FileExistsError:
+                            fd = _open_dir_nofollow(Path(name), dir_fd=dst_fd)
+                            os.close(fd)
+                    elif stat.S_ISLNK(src_st.st_mode):
+                        target = os.readlink(name, dir_fd=src_fd)
+                        _check_overlay_target(preview.lower_dir, rel, target)
+                        # Existing links or files must be explicitly replaced.
+                        os.symlink(target, name, dir_fd=dst_fd)
+                    elif stat.S_ISREG(src_st.st_mode):
+                        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+                        src = os.open(name, os.O_RDONLY | flags, dir_fd=src_fd)
+                        with os.fdopen(src, "rb") as inp:
+                            if not stat.S_ISREG(os.fstat(inp.fileno()).st_mode):
+                                raise OverlayCommitError("not a regular overlay source")
+                            # Copy into a fresh inode and atomically publish within dst_fd.
+                            tmp = ".sq-overlay-" + os.urandom(12).hex()
+                            out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags,
+                                          src_st.st_mode & 0o777, dir_fd=dst_fd)
+                            try:
+                                with os.fdopen(out, "wb") as fh:
+                                    shutil.copyfileobj(inp, fh)
+                                os.replace(tmp, name, src_dir_fd=dst_fd, dst_dir_fd=dst_fd)
+                            finally:
+                                try:
+                                    os.unlink(tmp, dir_fd=dst_fd)
+                                except FileNotFoundError:
+                                    pass
+                    else:
+                        raise OverlayCommitError("unsupported overlay file type")
+        except (OSError, ValueError) as exc:
+            raise OverlayCommitError(f"unsafe or unavailable overlay path: {rel}") from exc
+        applied.append(entry.rel_path)
     return applied
+
+
+def _overlay_parent_fd(stack: ExitStack, root: Path, rel: Path) -> int:
+    fd = _open_dir_nofollow(root)
+    stack.callback(os.close, fd)
+    for part in rel.parts[:-1]:
+        fd = _open_dir_nofollow(Path(part), dir_fd=fd)
+        stack.callback(os.close, fd)
+    return fd
+
+
+def _check_overlay_target(root: Path, rel: Path, target: str) -> None:
+    link = Path(target)
+    if link.is_absolute() or ".." in link.parts:
+        raise OverlayCommitError(f"unsafe overlay symlink target: {rel}")
+    try:
+        (root / rel.parent / link).resolve().relative_to(root.resolve())
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise OverlayCommitError(f"escaping overlay symlink: {rel}") from exc
+
+
+def _check_overlay_link(root: Path, rel: Path, src: Path) -> None:
+    if src.is_symlink():
+        _check_overlay_target(root, rel, os.readlink(src))
 
 
 # ---------------------------------------------------------------------------
@@ -609,9 +682,9 @@ class RootIdentity:
         }
 
 
-def _open_dir_nofollow(path: Path) -> int:
+def _open_dir_nofollow(path: Path, *, dir_fd: int | None = None) -> int:
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    return os.open(str(path), flags)
+    return os.open(str(path), flags, dir_fd=dir_fd)
 
 
 def verify_sandbox_root(
@@ -628,45 +701,36 @@ def verify_sandbox_root(
             f"sandbox root verification failed (O_NOFOLLOW/dir check) for {root_path}: {exc}"
         ) from exc
 
-    try:
-        st_before = os.fstat(root_fd)
-    finally:
-        os.close(root_fd)
-
-    if not stat.S_ISDIR(st_before.st_mode):
-        raise SandboxUnavailable(f"sandbox root is not a directory: {root_path}")
-
     checked_files = 0
-    stack: list[Path] = [root_path]
-    while stack:
-        current = stack.pop()
-        try:
-            dir_fd = _open_dir_nofollow(current)
-        except OSError as exc:
-            raise SandboxUnavailable(
-                f"sandbox root traversal failed (O_NOFOLLOW) at {current}: {exc}"
-            ) from exc
-        try:
-            with os.scandir(dir_fd) as it:
-                entries = list(it)
-        finally:
-            os.close(dir_fd)
 
-        for entry in entries:
-            child = current / entry.name
-            try:
-                st = os.lstat(child)
-            except OSError as exc:
-                raise SandboxUnavailable(f"failed to lstat {child}: {exc}") from exc
-
+    def scan(fd: int, relative: Path) -> None:
+        nonlocal checked_files
+        for name in os.listdir(fd):
+            child = relative / name
+            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if stat.S_ISDIR(st.st_mode):
-                stack.append(child)
+                nested = _open_dir_nofollow(Path(name), dir_fd=fd)
+                try:
+                    actual = os.fstat(nested)
+                    if (st.st_dev, st.st_ino) != (actual.st_dev, actual.st_ino):
+                        raise SandboxUnavailable(f"sandbox directory changed while scanning: {child}")
+                    scan(nested, child)
+                finally:
+                    os.close(nested)
             elif stat.S_ISREG(st.st_mode):
                 checked_files += 1
                 if reject_hardlinks and st.st_nlink > 1:
-                    raise SandboxUnavailable(
-                        f"hardlink escape rejected inside sandbox root: {child} (st_nlink={st.st_nlink})"
-                    )
+                    raise SandboxUnavailable(f"hardlink escape rejected inside sandbox root: {child}")
+            elif stat.S_ISLNK(st.st_mode):
+                _check_overlay_target(root_path, child, os.readlink(name, dir_fd=fd))
+
+    try:
+        st_before = os.fstat(root_fd)
+        scan(root_fd, Path("."))
+    except (OSError, OverlayCommitError, RecursionError) as exc:
+        raise SandboxUnavailable("sandbox root traversal rejected") from exc
+    finally:
+        os.close(root_fd)
 
     # Re-verify root (st_dev, st_ino) to detect TOCTOU directory swap
     try:
@@ -761,7 +825,7 @@ class ExecSandboxRunner:
     """Fail-closed command sandbox runner (`H08-S10-13`).
 
     - Verifies root with `O_NOFOLLOW`, `(st_dev, st_ino)`, and hardlink rejection (`st_nlink > 1`).
-    - Builds `unshare` + Landlock commands on Linux or `sandbox-exec` on macOS.
+    - Builds isolated `bwrap` + seccomp commands on Linux or `sandbox-exec` on macOS.
     - Never silently downgrades to unsandboxed execution: raises :class:`SandboxUnavailable`.
     """
 
@@ -781,18 +845,17 @@ class ExecSandboxRunner:
         self.reject_hardlinks = bool(reject_hardlinks)
         self.platform_name = sys.platform if platform_name is None else platform_name
         self._which = which
-        self._landlock_available = landlock_available
+        # Keep the old keyword for callers; Linux now requires bwrap, not Landlock.
         self._command_runner = command_runner
 
     def _check_backend(self) -> tuple[str, str]:
         if self.platform_name.startswith("linux"):
-            unshare_bin = self._which("unshare")
-            if not unshare_bin:
-                raise SandboxUnavailable("Linux exec_sandbox unavailable: 'unshare' binary not found")
-            ll_ok = is_landlock_available() if self._landlock_available is None else bool(self._landlock_available)
-            if not ll_ok:
-                raise SandboxUnavailable("Linux exec_sandbox unavailable: Landlock LSM not available")
-            return "linux", unshare_bin
+            binary = self._which("bwrap")
+            if not binary:
+                raise SandboxUnavailable("Linux exec_sandbox unavailable: 'bwrap' binary not found")
+            if self.allow_network:
+                raise SandboxUnavailable("Linux exec_sandbox only supports isolated networking")
+            return "linux", binary
 
         if self.platform_name == "darwin":
             sb_bin = self._which("sandbox-exec")
@@ -807,17 +870,16 @@ class ExecSandboxRunner:
         self._check_backend()
         return verify_sandbox_root(self.root, reject_hardlinks=self.reject_hardlinks)
 
-    def build_argv(self, argv: Sequence[str]) -> list[str]:
+    def build_argv(self, argv: Sequence[str], *, seccomp_fd: int | None = None) -> list[str]:
         """Run fail-closed pre-flight checks and return sandbox-wrapped argv."""
         backend, binary = self._check_backend()
         identity = verify_sandbox_root(self.root, reject_hardlinks=self.reject_hardlinks)
         if backend == "linux":
-            return build_linux_unshare_landlock_argv(
-                argv,
-                root=identity.path,
-                unshare_bin=binary,
-                allow_network=self.allow_network,
-            )
+            return build_bwrap_argv(argv, BwrapConfig(
+                workspace=identity.path, bwrap_bin=binary, isolated_root=True,
+                mask_credentials=False, seccomp_fd=seccomp_fd,
+                extra_credential_paths=tuple(identity.path.resolve() / name for name in DEFAULT_WORKSPACE_CREDENTIAL_FILES),
+            ))
         return build_macos_sandbox_exec_argv(
             argv,
             root=identity.path,
@@ -833,15 +895,27 @@ class ExecSandboxRunner:
         env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         """Execute ``argv`` inside the fail-closed sandbox (never downgrades)."""
-        wrapped = self.build_argv(argv)
+        with self.launch_spec(argv) as (wrapped, fds):
+            return self._run(wrapped, timeout, env, pass_fds=fds)
+
+    @contextmanager
+    def launch_spec(self, argv: Sequence[str]) -> Iterator[tuple[list[str], tuple[int, ...]]]:
+        """Hold the seccomp descriptor open until the launcher has spawned."""
+        if self.platform_name.startswith("linux"):
+            self._check_backend()
+            with tempfile.TemporaryFile() as bpf:
+                bpf.write(compile_seccomp_bpf().to_bytes())
+                bpf.seek(0)
+                yield self.build_argv(argv, seccomp_fd=bpf.fileno()), (bpf.fileno(),)
+        else:
+            yield self.build_argv(argv), ()
+
+    def _run(self, wrapped: Sequence[str], timeout: float | None, env: Mapping[str, str] | None,
+             *, pass_fds: tuple[int, ...] = ()) -> subprocess.CompletedProcess[str]:
         if self._command_runner is not None:
-            return self._command_runner(wrapped, cwd=str(self.root), timeout=timeout, env=env)
+            kwargs = {"pass_fds": pass_fds} if pass_fds else {}
+            return self._command_runner(wrapped, cwd=str(self.root), timeout=timeout, env=env, **kwargs)
         return subprocess.run(
-            wrapped,
-            cwd=str(self.root),
-            env=None if env is None else dict(env),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
+            wrapped, cwd=str(self.root), env=None if env is None else dict(env),
+            capture_output=True, text=True, timeout=timeout, check=False, pass_fds=pass_fds,
         )

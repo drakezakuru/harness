@@ -264,15 +264,15 @@ def test_expired_session_and_csrf_failure_are_auth_exits_and_change_nothing(stan
     srv.expire_session = False
     stand2 = (stand[0], ParityServer())
     stand2[1]._session = lambda: {"schema_version": "0.2", "owner_id": "x", "csrf_token": "wrong", "expires_at": "2099-01-01T00:00:00Z"}
-    code, _, err = run(stand2, ["run", "limits.set", "-p", "max_steps=100", "-p", "max_tokens=null", "--revision", "1"])
+    code, _, err = run(stand2, ["run", "limits.set", "-p", "max_steps=100", "--revision", "1"])
     assert code == EXIT_AUTH and stand2[1].effects == []
 
 
 def test_limits_accept_explicit_null_but_reject_out_of_range_and_missing_values(stand):
     _, srv = stand
-    code, _, _ = run(stand, ["run", "limits.set", "-p", "max_steps=100", "-p", "max_tokens=null", "--revision", "1"])
-    assert code == EXIT_OK and srv.limits == {"max_steps": 100, "max_tokens": None}
-    for bad in (["-p", "max_steps=5", "-p", "max_tokens=300"], ["-p", "max_steps=100"], ["-p", "max_steps=x", "-p", "max_tokens=300"]):
+    code, _, _ = run(stand, ["run", "limits.set", "-p", "max_steps=100", "--revision", "1"])
+    assert code == EXIT_OK and srv.limits == {"max_steps": 100}
+    for bad in (["-p", "max_steps=5"], [], ["-p", "max_steps=x"], ["-p", "max_steps=100", "-p", "max_tokens=300"]):
         assert run(stand, ["run", "limits.set", *bad, "--revision", "2"])[0] == EXIT_USAGE
     assert srv.rev["limits"] == 2
 

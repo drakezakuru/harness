@@ -223,7 +223,7 @@ CATALOG: tuple[Action, ...] = (
           P("hours", "int", required=False, where="query", lo=1, hi=168)),
     _read("limits.get", "finance", "Лимиты агента", "/api/settings/agent-limits"),
     _cmd("limits.set", "finance", "Сменить лимиты агента (null = значение окружения)", "/api/settings/agent-limits",
-         P("max_steps", "intnull", lo=10, hi=5000), P("max_tokens", "intnull", lo=256, hi=32768), method="PATCH"),
+         P("max_steps", "intnull", lo=10, hi=5000), method="PATCH"),
     # Posts use integer CAS in a plain body, not Wire command receipts. Never retry a create automatically.
     _read("posts.list", "posts", "Черновики постов", "/api/posts", P("status", "enum", required=False, where="query",
           enum=("draft", "approved", "rejected", "sent", "failed"))),

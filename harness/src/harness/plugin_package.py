@@ -1312,12 +1312,27 @@ def preflight_git_plugin_source(
     if not source_str or "\x00" in source_str or source_str.startswith("-"):
         raise PluginPackageError("plugin_preflight_failed", "некорректный источник репозитория")
 
+    from .shadow_git import sanitize_git_env
+
+    if not source_str.startswith("https://"):
+        if "::" in source_str or not Path(source_str).is_dir():
+            raise PluginPackageError("plugin_preflight_failed", "разрешены только HTTPS и локальные каталоги")
+        source_str = str(Path(source_str).resolve())
+    git_env = sanitize_git_env(git_dir=".")
+    git_env.pop("GIT_DIR")
+    git_env["GIT_ALLOW_PROTOCOL"] = "https:file"
+    hardened = [
+        "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never",
+        "-c", "core.symlinks=false", "-c", "submodule.recurse=false",
+    ]
+
     audit_entries: list[PluginAuditEntry] = []
 
     def _run_git(argv: list[str]) -> subprocess.CompletedProcess[bytes]:
-        validated = validate_plugin_argv(argv)
+        validated = validate_plugin_argv([argv[0], *hardened, *argv[1:]])
         proc = subprocess.run(
             list(validated),
+            env=git_env,
             shell=False,
             capture_output=True,
             timeout=timeout,
@@ -1339,7 +1354,7 @@ def preflight_git_plugin_source(
 
     with tempfile.TemporaryDirectory(prefix="sqwidix-plugin-preflight-") as tmp_dir:
         checkout_dir = Path(tmp_dir) / "repo"
-        _run_git(["git", "clone", "--no-checkout", "--", source_str, str(checkout_dir)])
+        _run_git(["git", "clone", "--no-checkout", "--no-local", "--", source_str, str(checkout_dir)])
         target_ref = pinned_expected if pinned_expected is not None else "HEAD"
         _run_git(["git", "-C", str(checkout_dir), "checkout", "--detach", target_ref])
         rev_proc = _run_git(["git", "-C", str(checkout_dir), "rev-parse", "--verify", "HEAD^{commit}"])

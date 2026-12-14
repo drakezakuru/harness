@@ -10,10 +10,11 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-import tempfile
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from .atomic_write import atomic_write_text
 from .memory import Fact, MemoryDB
 from .safety import redact
 
@@ -36,21 +37,17 @@ def render_managed(facts: list[Fact] | tuple[Fact, ...]) -> str:
     return MANAGED_START + "\n" + "".join(ln + "\n" for ln in lines) + MANAGED_END
 
 
-def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
+def _read_mirror(path: Path) -> str | None:
+    if path.is_symlink():
+        raise ValueError("MEMORY.md must not be a symbolic link")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, encoding="utf-8") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ValueError("MEMORY.md must be a regular file")
+        return fh.read()
 
 
 class MemoryMirror:
@@ -58,21 +55,22 @@ class MemoryMirror:
         self.db, self.user_id, self.path = db, user_id, Path(path)
 
     def export(self) -> str:
+        existing = _read_mirror(self.path) or ""
         block = render_managed(self.db.facts(self.user_id))
-        existing = self.path.read_text(encoding="utf-8") if self.path.is_file() else ""
         if _MANAGED.search(existing):
             text = _MANAGED.sub(lambda _m: block, existing, count=1)
         elif existing:
             text = existing.rstrip("\n") + "\n\n" + block + "\n"
         else:
             text = _DEFAULT_HEAD + block + "\n\n" + MANUAL_START + "\n" + MANUAL_END + "\n"
-        _atomic_write(self.path, text)
+        atomic_write_text(self.path.absolute(), text, mode=0o600, create_parents=True)
         return text
 
     def import_additive(self) -> ImportResult:
-        if not self.path.is_file():
+        existing = _read_mirror(self.path)
+        if existing is None:
             return ImportResult(0, 0)
-        m = _MANAGED.search(self.path.read_text(encoding="utf-8"))
+        m = _MANAGED.search(existing)
         if m is None:
             return ImportResult(0, 0)
         added = skipped = 0

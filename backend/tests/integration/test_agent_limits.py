@@ -67,3 +67,21 @@ async def test_http_get_and_patch(sessionmaker):
         assert (await client.get("/api/settings/agent-limits")).json()["effective_max_steps"] == 123
         bad = {**body, "command_id": str(uuid.uuid4()), "expected_revision": "2", "payload": {"max_steps": 3, "max_tokens": None}}
         assert (await client.patch("/api/settings/agent-limits", json=bad)).status_code == 422
+
+
+async def test_patch_steps_only_preserves_legacy_token_setting(sessionmaker):
+    app = create_app(sessionmaker, OwnerAuth())
+    async with transaction(sessionmaker) as session:
+        first = await agent_limits.get_limits(session)
+        await agent_limits.set_limits(
+            session, max_steps=50, max_tokens=4096, expected_revision=first.revision,
+            actor_id=OWNER, correlation_id=uuid.uuid4(),
+        )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        first_snapshot = (await client.get("/api/settings/agent-limits")).json()
+        body = {"schema_version": "0.2", "command_id": str(uuid.uuid4()),
+                "expected_revision": first_snapshot["revision"], "payload": {"max_steps": 123}}
+        updated = await client.patch("/api/settings/agent-limits", json=body)
+        assert updated.status_code == 200, updated.text
+        after = (await client.get("/api/settings/agent-limits")).json()
+        assert after["max_steps"] == 123 and after["max_tokens"] == 4096

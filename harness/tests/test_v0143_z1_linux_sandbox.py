@@ -526,36 +526,19 @@ def test_h08_s10_13_exec_sandbox_runner_argv_and_fail_closed(tmp_path: Path) -> 
     root.mkdir()
     (root / "file.py").write_text("print(1)\n", encoding="utf-8")
 
-    # Linux unshare + Landlock
     linux_runner = ExecSandboxRunner(
-        root,
-        platform_name="linux",
-        which=lambda name: "/usr/bin/unshare" if name == "unshare" else None,
-        landlock_available=True,
+        root, platform_name="linux", which=lambda name: "/usr/bin/bwrap" if name == "bwrap" else None,
     )
-    linux_argv = linux_runner.build_argv(["pytest", "-q"])
-    assert linux_argv[:7] == ["/usr/bin/unshare", "--user", "--map-root-user", "--mount", "--pid", "--fork", "--net"]
-    assert linux_argv[-2:] == ["pytest", "-q"]
+    with linux_runner.launch_spec(["pytest", "-q"]) as (linux_argv, fds):
+        assert linux_argv[0] == "/usr/bin/bwrap"
+        assert "--unshare-net" in linux_argv and "--clearenv" in linux_argv
+        assert linux_argv[linux_argv.index("--seccomp") + 1] == str(fds[0])
+        assert os.fstat(fds[0]).st_size > 0
+        assert linux_argv[-2:] == ["pytest", "-q"]
 
-    # Linux fail-closed when Landlock unavailable
-    no_landlock = ExecSandboxRunner(
-        root,
-        platform_name="linux",
-        which=lambda name: "/usr/bin/unshare" if name == "unshare" else None,
-        landlock_available=False,
-    )
+    no_bwrap = ExecSandboxRunner(root, platform_name="linux", which=lambda _: None)
     with pytest.raises(SandboxUnavailable):
-        no_landlock.build_argv(["pytest"])
-
-    # Linux fail-closed when unshare missing
-    no_unshare = ExecSandboxRunner(
-        root,
-        platform_name="linux",
-        which=lambda _: None,
-        landlock_available=True,
-    )
-    with pytest.raises(SandboxUnavailable):
-        no_unshare.build_argv(["pytest"])
+        no_bwrap.build_argv(["pytest"])
 
     # macOS sandbox-exec
     mac_runner = ExecSandboxRunner(

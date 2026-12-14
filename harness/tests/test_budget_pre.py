@@ -464,22 +464,19 @@ def test_config_rejects_bad_budget_values(key, bad):
         parse({"limits": {key: bad}})
 
 
-def test_run_server_task_max_tokens_refuses_before_call(tmp_path):
+def test_run_server_task_meters_but_does_not_limit_tokens(tmp_path):
     work, sessions = tmp_path / "work", tmp_path / "sessions"
     work.mkdir()
-    calls = []
-
-    def chat(messages):
-        calls.append(messages)
-        return ServerChatReply(act("wait_children"), 10, 5)
-
-    report = run_server_task(goal="g", role="coder", workdir=work, session_dir=sessions, session_id="r",
-                             chat=chat, max_tokens=30)
-    assert report.stop_reason == "tokens_exhausted" and report.partial
-    assert len(calls) == 2 and report.model_calls == 2
+    report = run_server_task(
+        goal="g", role="coder", workdir=work, session_dir=sessions, session_id="r",
+        chat=lambda _: ServerChatReply(act("finish", summary="ok"), 100_000, 200_000),
+        max_steps=3,
+    )
+    assert report.stop_reason == "finish"
+    assert (report.tokens_in, report.tokens_out) == (100_000, 200_000)
 
 
-@pytest.mark.parametrize("kw", [{"max_tokens": 0}, {"max_seconds": -1}, {"max_cycles": True}])
+@pytest.mark.parametrize("kw", [{"max_steps": 0}, {"max_seconds": -1}, {"max_cycles": True}])
 def test_run_server_task_rejects_bad_budget_arguments(tmp_path, kw):
     work, sessions = tmp_path / "work", tmp_path / "sessions"
     work.mkdir()
@@ -488,7 +485,7 @@ def test_run_server_task_rejects_bad_budget_arguments(tmp_path, kw):
                         chat=lambda m: ServerChatReply(act("finish", summary="ok")), **kw)
 
 
-@pytest.mark.parametrize("name", ["max_steps", "max_minutes", "max_tokens", "max_seconds", "max_cycles"])
+@pytest.mark.parametrize("name", ["max_steps", "max_minutes", "max_seconds", "max_cycles"])
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), "много"])
 def test_run_server_task_rejects_non_finite_budget_arguments_before_model_call(tmp_path, name, value):
     # nan/inf проходили `value <= 0`: max_minutes=nan молча разрешал вызов модели,
@@ -646,7 +643,7 @@ def test_run_server_task_huge_int_limits_do_not_crash(tmp_path):
     work.mkdir()
     report = run_server_task(
         goal="g", role="coder", workdir=work, session_dir=tmp_path / "s", session_id="r",
-        chat=lambda m: ServerChatReply(act("finish", summary="ok"), 1, 0), max_tokens=BIG_INT, max_cycles=BIG_INT,
+        chat=lambda m: ServerChatReply(act("finish", summary="ok"), 1, 0), max_steps=BIG_INT, max_cycles=BIG_INT,
     )
     assert report.stop_reason == "finish" and report.model_calls == 1
     with pytest.raises(ServerRuntimeError, match="bad_max_seconds"):
