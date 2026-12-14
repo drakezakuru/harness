@@ -23,6 +23,12 @@ export default defineConfig(({ mode }) => {
     // resolve against the filesystem root and leave a blank window, so every emitted URL must be relative.
     base: "./",
     plugins: [react(), tailwind()],
-    build: { outDir: "dist/renderer", emptyOutDir: true },
+    build: {
+      outDir: "dist/renderer", emptyOutDir: true,
+      rolldownOptions: { output: { manualChunks(id) {
+        if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "vendor-react";
+        if (/\/node_modules\/lucide-react\//.test(id)) return "vendor-icons";
+      } } },
+    },
   };
 });

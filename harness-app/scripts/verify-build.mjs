@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const rendererDir = resolve(root, "dist/renderer");
 const chunkLimitBytes = 500_000;
+const entryLimitBytes = 320_000;
 const problems = [];
 const read = (rel) => {
   const path = resolve(root, rel);
@@ -38,8 +39,9 @@ function checkRendererChunks(dir) {
       checkRendererChunks(file);
     } else if (entry.isFile() && /\.(?:js|mjs|cjs)$/i.test(entry.name)) {
       const bytes = statSync(file).size;
-      if (bytes >= chunkLimitBytes) {
-        problems.push(`${relative(root, file)}: ${bytes} bytes; renderer chunks must be < ${chunkLimitBytes} bytes`);
+      const limit = /^index-.*\.js$/.test(entry.name) ? entryLimitBytes : chunkLimitBytes;
+      if (bytes >= limit) {
+        problems.push(`${relative(root, file)}: ${bytes} bytes; renderer chunks must be < ${limit} bytes`);
       }
     }
   }
@@ -57,4 +59,4 @@ if (problems.length) {
   console.error("build-verify: FAIL\n" + problems.map((p) => " - " + p).join("\n"));
   process.exit(1);
 }
-console.log("build-verify: ok (relative renderer assets, JS chunks < 500 kB, sandboxed main, contextBridge preload)");
+console.log("build-verify: ok (relative renderer assets, entry JS < 320 kB, all JS < 500 kB, sandboxed main, contextBridge preload)");

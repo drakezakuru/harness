@@ -14,7 +14,7 @@ import { DesktopClient, RpcError, newId } from "../api/client";
 import type { BridgeEvent } from "../../shared/ipc";
 import { UUID_RE, type OperationName } from "../../shared/contract";
 import { isTerminalCycle, newRealRun, realCycleReducer } from "./reducer";
-import { FakeCycleTransport, type FakeScenarioHooks } from "./fake-core";
+import type { FakeCycleTransport, FakeScenarioHooks } from "./fake-core";
 import { applyPresetWithMonotonicity } from "./presets";
 import type {
   CycleDraft,
@@ -180,16 +180,25 @@ export function CycleProvider({
   }, [initialEngineMode, backendScope, client]);
 
   const [engineMode, setEngineModeState] = useState<"fake" | "real">(resolveScopedMode);
+  const [loadedFake, setLoadedFake] = useState<typeof FakeCycleTransport | null>(null);
+  useEffect(() => {
+    if (engineMode !== "fake" || externalFake || loadedFake) return;
+    let active = true;
+    void import("./fake-core").then(({ FakeCycleTransport: Transport }) => {
+      if (active) setLoadedFake(() => Transport);
+    }).catch(() => { if (active) setError("The local cycle simulator could not load."); });
+    return () => { active = false; };
+  }, [engineMode, externalFake, loadedFake]);
   const fakeTransport = useMemo(() => {
-    if (engineMode !== "fake") return null;
-    const inst = externalFake ?? new FakeCycleTransport();
+    if (engineMode !== "fake" || (!externalFake && !loadedFake)) return null;
+    const inst = externalFake ?? new loadedFake!();
     if (initialRuns) {
       for (const r of initialRuns) {
         (inst as unknown as { runs: Map<string, CycleRunSnapshot> }).runs.set(r.cycle, r);
       }
     }
     return inst;
-  }, [externalFake, initialRuns, engineMode]);
+  }, [externalFake, initialRuns, engineMode, loadedFake]);
 
   const [fakeRuns, setFakeRuns] = useState<CycleRunSnapshot[]>(() => fakeTransport?.listAll() ?? []);
   const [realRuns, dispatch] = useReducer(realCycleReducer, []);
@@ -229,7 +238,10 @@ export function CycleProvider({
   const queuesRef = useRef(queues);
   const queuedLaunch = useRef<{ key: string; id: string } | null>(null);
 
-  useEffect(() => fakeTransport?.subscribe(setFakeRuns), [fakeTransport]);
+  useEffect(() => {
+    setFakeRuns(fakeTransport?.listAll() ?? []);
+    return fakeTransport?.subscribe(setFakeRuns);
+  }, [fakeTransport]);
   useEffect(() => {
     if (engineMode !== "real" || !client) return;
     let live = true;
