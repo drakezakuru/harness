@@ -17,7 +17,7 @@ import json
 import re
 import subprocess
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -63,6 +63,88 @@ def child_rights(role: str, parent_allowed: frozenset[str], *, registry: Subagen
     if reg.has(role):
         return reg.allowed_tools(role, parent_allowed, is_root=False)
     return ((parent_allowed) - {"spawn", "wait_children", "ask_user"}) | ALWAYS
+
+
+def inherit_mcp_config(
+    parent_mcp: Sequence[Any] | Mapping[str, Any] | None,
+    child_mcp: Any = None,
+    *,
+    allowed_servers: Iterable[str] | None = None,
+) -> tuple[Any, ...] | dict[str, Any]:
+    """H08-S02-03: Строгое наследование MCP-конфига родителя.
+
+    Собственные MCP-декларации ребёнка (``child_mcp``) ВСЕГДА отбрасываются
+    (никогда не объединяются с родительскими). Ребёнок получает только
+    подмножество одобренных родителем серверов.
+    """
+    # child_mcp is intentionally dropped and never merged.
+    _ = child_mcp
+    allow_filter = frozenset(str(s) for s in allowed_servers) if allowed_servers is not None else None
+
+    if parent_mcp is None:
+        return ()
+
+    if isinstance(parent_mcp, Mapping):
+        if "servers" in parent_mcp and isinstance(parent_mcp["servers"], Mapping) and len(parent_mcp) == 1:
+            servers_map = parent_mcp["servers"]
+            filtered = {
+                str(name): cfg
+                for name, cfg in servers_map.items()
+                if allow_filter is None or str(name) in allow_filter
+            }
+            return {"servers": filtered}
+        return {
+            str(name): cfg
+            for name, cfg in parent_mcp.items()
+            if allow_filter is None or str(name) in allow_filter
+        }
+
+    if isinstance(parent_mcp, (str, bytes)):
+        return ()
+
+    inherited: list[Any] = []
+    for item in parent_mcp:
+        if allow_filter is not None:
+            name = getattr(item, "name", None)
+            if name is None and isinstance(item, Mapping):
+                name = item.get("name")
+            if name is None or str(name) not in allow_filter:
+                continue
+        inherited.append(item)
+    return tuple(inherited)
+
+
+def preflight_child_tools(
+    role: str,
+    parent_allowed: frozenset[str],
+    *,
+    requested_tools: Iterable[str] | None = None,
+    registry: SubagentRegistry | None = None,
+) -> frozenset[str]:
+    """H08-S02-03: Fail-closed preflight-проверка подмножества инструментов перед spawn.
+
+    Если ребёнок запрашивает любой инструмент вне допустимого пересечения прав
+    родителя и роли (включая ``spawn`` / ``wait_children`` / ``ask_user`` или
+    инструменты, отсутствующие у родителя), поднимается ``ToolError``.
+    """
+    effective = child_rights(role, parent_allowed, registry=registry)
+    if requested_tools is None:
+        return effective
+    if isinstance(requested_tools, (str, bytes)):
+        raise ToolError("tool_subset_violation: requested_tools должен быть списком имён инструментов")
+    cleaned: list[str] = []
+    for item in requested_tools:
+        if not isinstance(item, str) or not item.strip():
+            raise ToolError("tool_subset_violation: недопустимое имя инструмента в requested_tools")
+        cleaned.append(item.strip())
+    requested = frozenset(cleaned)
+    disallowed = requested - effective
+    if disallowed:
+        raise ToolError(
+            f"tool_subset_violation: запрошенные инструменты выходят за права родителя/роли: "
+            f"{', '.join(sorted(disallowed))}"
+        )
+    return requested | ALWAYS
 
 
 @dataclass(frozen=True)
@@ -304,7 +386,8 @@ class ChildManager:
                  recipe_dir: Path | None = None,
                  on_background_result: Callable[[ChildReport], None] | None = None,
                  workspace: Path | None = None,
-                 on_child_event: Callable[[str, dict[str, Any]], None] | None = None) -> None:
+                 on_child_event: Callable[[str, dict[str, Any]], None] | None = None,
+                 parent_mcp_config: Sequence[Any] | Mapping[str, Any] | None = None) -> None:
         self._runner, self._limits, self._depth = runner, limits, depth
         self._rights, self._owner, self._budget = parent_rights, owner, budget
         self._cancel = cancel
@@ -315,6 +398,8 @@ class ChildManager:
         # S134-02: workspace нужен только для честной проверки worktree→shared.
         self._workspace = Path(workspace) if workspace is not None else None
         self._on_child_event = on_child_event
+        # H08-S02-03: родительский MCP-конфиг; детские декларации всегда отбрасываются.
+        self._parent_mcp_config = parent_mcp_config
         self._pending: list[tuple[str, str, str]] = []
         self._child_limits: dict[str, Limits] = {}
         self._child_models: dict[str, str] = {}
@@ -323,6 +408,8 @@ class ChildManager:
         self._child_resume: dict[str, dict[str, Any] | None] = {}
         self._child_recipes: dict[str, dict[str, Any]] = {}
         self._child_spawn: dict[str, SpawnOptions] = {}
+        self._child_rights: dict[str, frozenset[str]] = {}
+        self._child_mcp: dict[str, Any] = {}
         # F-01 4.3.7: только внутренний spawn_zone заполняет этот словарь.
         self._zone_children: dict[str, ZoneSpawn] = {}
         self._results: dict[str, ChildReport] = {}
@@ -464,7 +551,9 @@ class ChildManager:
               background: bool = False, task_id: str | None = None,
               target: str = "local", isolation: str = "shared",
               brief: Mapping[str, Any] | None = None, isolation_note: str | None = None,
-              parent_conversation_id: str | None = None) -> str:
+              parent_conversation_id: str | None = None,
+              requested_tools: Sequence[str] | None = None,
+              child_mcp_config: Any = None) -> str:
         # F-01 4.3.7: implementer запускается только внутренним spawn_zone, не моделью.
         if role in ZONE_ROLES:
             raise ToolError("роль implementer доступна только внутреннему spawn_zone зоны, не spawn")
@@ -475,6 +564,12 @@ class ChildManager:
         if spec is None or not spec.spawnable:
             avail = ", ".join(s.name for s in self._registry.list_spawnable())
             raise ToolError(f"неизвестная роль {role!r}; доступны: {avail}")
+        # H08-S02-03: fail-closed preflight tool-subset check before any state mutation.
+        effective_rights = preflight_child_tools(
+            role, self._rights, requested_tools=requested_tools, registry=self._registry,
+        )
+        # H08-S02-03: strict parent MCP inheritance; child_mcp_config is dropped, never merged.
+        inherited_mcp = inherit_mcp_config(self._parent_mcp_config, child_mcp_config)
         if self._depth + 1 > self._limits.max_depth:
             raise ToolError(f"лимит порождения: глубина вложенности {self._limits.max_depth} достигнута")
         if not isinstance(background, bool):
@@ -516,8 +611,7 @@ class ChildManager:
         elif explicit_isolation:
             worktree = True
         if background:
-            rights = child_rights(role, self._rights, registry=self._registry)
-            if "write" in rights and not worktree:
+            if "write" in effective_rights and not worktree:
                 raise ToolError("фоновая писательская роль требует worktree=true: родитель продолжает работу")
         # S134-18: an existing recipe wins over the new call's role/goal/limits.
         resume_state: dict[str, Any] | None = None
@@ -583,6 +677,10 @@ class ChildManager:
                     "brief": brief, "isolation_note": note, "parent_conversation_id": parent_id,
                 }
             self._child_resume[child_id] = resume_state
+            if requested_tools is not None:
+                self._child_rights[child_id] = effective_rights
+            if self._parent_mcp_config is not None or child_mcp_config is not None:
+                self._child_mcp[child_id] = inherited_mcp
         if task_id is not None:
             self._save_recipe(task_id, role, goal, limits=limits, model=model, worktree=worktree,
                               attempts=attempts, status="spawned", brief=brief,
@@ -708,8 +806,7 @@ class ChildManager:
             raise
         return child_id
 
-    def _runner_accepts_zone(self) -> bool:
-        """Runner обязан явно принимать ``zone=``: иначе зона писала бы не в свой worktree."""
+    def _runner_accepts_kwarg(self, name: str) -> bool:
         try:
             signature = inspect.signature(self._runner)
         except (TypeError, ValueError):
@@ -717,9 +814,13 @@ class ChildManager:
         for parameter in signature.parameters.values():
             if parameter.kind is inspect.Parameter.VAR_KEYWORD:
                 return True
-            if parameter.name == "zone":
+            if parameter.name == name:
                 return True
         return False
+
+    def _runner_accepts_zone(self) -> bool:
+        """Runner обязан явно принимать ``zone=``: иначе зона писала бы не в свой worktree."""
+        return self._runner_accepts_kwarg("zone")
 
     def zone_context(self, child_id: str) -> ZoneSpawn | None:
         with self._lock:
@@ -876,6 +977,8 @@ class ChildManager:
                     self._child_tasks.pop(cid, None)
                     self._child_resume.pop(cid, None)
                     self._child_spawn.pop(cid, None)
+                    self._child_rights.pop(cid, None)
+                    self._child_mcp.pop(cid, None)
                     cleanup = cid in self._zone_children
                     self._cancelled_ids.add(cid)
                     self._live.discard(cid)
@@ -1047,9 +1150,18 @@ class ChildManager:
                 if zone is not None:
                     # F-01: runner получает свой worktree и не создаёт вложенный.
                     kwargs["zone"] = zone
+                if (child_id in self._child_mcp or self._parent_mcp_config is not None) and self._runner_accepts_kwarg("mcp_config"):
+                    kwargs["mcp_config"] = self._child_mcp.pop(
+                        child_id, inherit_mcp_config(self._parent_mcp_config),
+                    )
+                else:
+                    self._child_mcp.pop(child_id, None)
+                effective_rights = self._child_rights.pop(child_id, None) or child_rights(
+                    role, self._rights, registry=self._registry,
+                )
                 report = self._runner(
                     child_id, role, goal, self._depth + 1,
-                    child_rights(role, self._rights, registry=self._registry),
+                    effective_rights,
                     **kwargs,
                 )
                 options = self._child_spawn.get(child_id)

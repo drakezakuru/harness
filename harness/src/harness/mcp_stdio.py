@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,12 +40,85 @@ _PROTOCOL_VERSIONS = {_PROTOCOL, "2025-06-18", "2025-03-26", "2024-11-05"}
 _SERVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")
 _FIELDS = frozenset({"name", "transport", "command", "args", "allowed_tools", "enabled",
-                     "url", "headers", "allowed_hosts"})
+                     "url", "headers", "allowed_hosts", "memory_limit_mb", "cpu_limit_seconds"})
+DEFAULT_MEMORY_LIMIT_MB = 512
+DEFAULT_CPU_LIMIT_SECONDS = 30
+
+
+@dataclass(frozen=True)
+class McpResourceLimits:
+    """H08-S09-08: Configurable POSIX resource limits for local stdio MCP child processes."""
+
+    memory_limit_mb: int | None = DEFAULT_MEMORY_LIMIT_MB
+    cpu_limit_seconds: int | None = DEFAULT_CPU_LIMIT_SECONDS
+
+
+def _validate_positive_int(value: Any, name: str) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or value <= 0:
+        raise McpError(f"Invalid MCP {name}: expected positive integer.")
+    return value
+
+
+def build_rlimit_preexec(
+    *,
+    memory_limit_mb: int | None = None,
+    cpu_limit_seconds: int | None = None,
+    _resource_module: Any = None,
+    _os_name: str | None = None,
+) -> Callable[[], None] | None:
+    """H08-S09-08: Build a POSIX ``preexec_fn`` applying ``RLIMIT_AS`` and ``RLIMIT_CPU``.
+
+    Returns ``None`` on non-POSIX platforms or when the ``resource`` module is
+    unavailable (clean fallback without raising).
+    """
+    mem_mb = _validate_positive_int(memory_limit_mb, "memory_limit_mb")
+    cpu_s = _validate_positive_int(cpu_limit_seconds, "cpu_limit_seconds")
+    if mem_mb is None and cpu_s is None:
+        return None
+
+    effective_os = os.name if _os_name is None else _os_name
+    if effective_os != "posix":
+        return None
+
+    res = _resource_module
+    if res is None:
+        try:
+            import resource as res  # type: ignore[no-redef]
+        except ImportError:
+            return None
+
+    rlim_inf = getattr(res, "RLIM_INFINITY", -1)
+
+    def _apply_rlimits() -> None:
+        if mem_mb is not None and hasattr(res, "RLIMIT_AS"):
+            target_bytes = mem_mb * 1024 * 1024
+            try:
+                _soft, hard = res.getrlimit(res.RLIMIT_AS)
+                if hard != rlim_inf and target_bytes > hard:
+                    target_bytes = hard
+                res.setrlimit(res.RLIMIT_AS, (target_bytes, target_bytes))
+            except (OSError, ValueError):
+                pass
+        if cpu_s is not None and hasattr(res, "RLIMIT_CPU"):
+            target_cpu = cpu_s
+            try:
+                _soft, hard = res.getrlimit(res.RLIMIT_CPU)
+                if hard != rlim_inf and target_cpu > hard:
+                    target_cpu = hard
+                res.setrlimit(res.RLIMIT_CPU, (target_cpu, target_cpu))
+            except (OSError, ValueError):
+                pass
+
+    return _apply_rlimits
 
 
 @dataclass(frozen=True)
 class _TrustedStdioConfig(McpServerConfig):
     _executable_identity: tuple[int, int, int] = field(default=(0, 0, 0), repr=False)
+    _memory_limit_mb: int | None = field(default=None, repr=False)
+    _cpu_limit_seconds: int | None = field(default=None, repr=False)
 
 
 def _require_platform() -> None:
@@ -154,6 +228,8 @@ def _read_server(name: str, entry: Any, workspace: Path) -> McpServerConfig:
     # remain opaque, owner-selected data: do not resolve or interpret patterns.
     if any(Path(arg).is_absolute() and Path(os.path.normpath(arg)).is_relative_to(workspace) for arg in args):
         raise McpError("Trusted MCP arguments must not point into the workspace.")
+    memory_limit_mb = _validate_positive_int(entry.get("memory_limit_mb"), "memory_limit_mb")
+    cpu_limit_seconds = _validate_positive_int(entry.get("cpu_limit_seconds"), "cpu_limit_seconds")
     fd = _open_absolute(command)
     try:
         identity = _executable_identity(fd)
@@ -161,7 +237,9 @@ def _read_server(name: str, entry: Any, workspace: Path) -> McpServerConfig:
         os.close(fd)
     return _TrustedStdioConfig(name=name, transport="stdio", command=str(command), args=tuple(args),
                                allowed_tools=frozenset(tools), enabled=entry.get("enabled", True),
-                               _executable_identity=identity)
+                               _executable_identity=identity,
+                               _memory_limit_mb=memory_limit_mb,
+                               _cpu_limit_seconds=cpu_limit_seconds)
 
 
 def _trusted_profile(path: Path, *, workspace: Path) -> tuple[dict[str, Any], str]:
@@ -318,7 +396,14 @@ def _stop(proc: subprocess.Popen[bytes]) -> None:
                     pipe.close()
 
 
-def execute_stdio_mcp(server: McpServerConfig, tool_name: str, arguments: dict[str, Any] | None = None) -> str:
+def execute_stdio_mcp(
+    server: McpServerConfig,
+    tool_name: str,
+    arguments: dict[str, Any] | None = None,
+    *,
+    memory_limit_mb: int | None = None,
+    cpu_limit_seconds: int | None = None,
+) -> str:
     """McpGate executor; only an approved tool name reaches one fresh server session."""
     _require_platform()
     _require_waitable_children()
@@ -326,6 +411,20 @@ def execute_stdio_mcp(server: McpServerConfig, tool_name: str, arguments: dict[s
             or server.env or not isinstance(tool_name, str)
             or tool_name not in server.allowed_tools):
         raise McpError("Trusted stdio MCP server or tool is not enabled and allowlisted.")
+    effective_mem = (
+        memory_limit_mb
+        if memory_limit_mb is not None
+        else (server._memory_limit_mb if server._memory_limit_mb is not None else DEFAULT_MEMORY_LIMIT_MB)
+    )
+    effective_cpu = (
+        cpu_limit_seconds
+        if cpu_limit_seconds is not None
+        else (server._cpu_limit_seconds if server._cpu_limit_seconds is not None else DEFAULT_CPU_LIMIT_SECONDS)
+    )
+    preexec_fn = build_rlimit_preexec(
+        memory_limit_mb=effective_mem,
+        cpu_limit_seconds=effective_cpu,
+    )
     deadline = time.monotonic() + _TIMEOUT_S
     try:
         fd = _open_absolute(Path(server.command))
@@ -335,7 +434,8 @@ def execute_stdio_mcp(server: McpServerConfig, tool_name: str, arguments: dict[s
             proc = subprocess.Popen(
                 (server.command, *server.args), executable=f"/proc/self/fd/{fd}", cwd="/",
                 env={"PATH": os.defpath, "LANG": "C"}, shell=False, close_fds=True, pass_fds=(fd,),
-                start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                start_new_session=True, preexec_fn=preexec_fn,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 bufsize=0,
             )
             try:
