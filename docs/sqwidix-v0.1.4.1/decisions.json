@@ -1,569 +1,288 @@
 {
-  "surveyed_at": "2026-12-14",
-  "source": "docs/sqwidix-v0.1.4.0.8/proposals-registry.json (109 take items from 50 harnesses, S01-S10)",
-  "method": "AskUserQuestion, 28 rounds x 4 items (last round 1 item), each take item asked individually (owner rule)",
-  "vocabulary": "take = взять в указанную версию серии; deferred = оставить в очереди",
+  "version": "0.1.4.1",
+  "decided_at": "2026-12-14",
+  "source": "docs/sqwidix-v0.1.4.0.8/proposals-registry.json (пересобрано по результатам REVIEW-97.md с согласия владельца)",
   "totals": {
-    "take": 97,
-    "deferred": 12,
-    "rejected": 0,
-    "total_polled": 109
+    "items": 50
   },
   "merges": [
     {
       "ids": [
-        "H08-S01-11",
-        "H08-S04-16"
+        "H08-S02-02",
+        "H08-S10-12",
+        "H08-S10-15"
       ],
-      "into": "/btw",
-      "note": "одна реализация ephemeral /btw в sqwidix chat и Electron UI"
+      "into": "plugin-integrity",
+      "note": "единый canonical package-digest, хранение грантов вне хеша, audit argv+sha256 (Origin/Host уже в web_auth.py)"
+    },
+    {
+      "ids": [
+        "H08-S06-12",
+        "H08-S10-08"
+      ],
+      "into": "repeat-guard",
+      "note": "единый RepeatGuard в loop.py с периодами 1..10 и сбросом по мутации дерева"
+    },
+    {
+      "ids": [
+        "H08-S03-01",
+        "H08-S03-02",
+        "H08-S06-06"
+      ],
+      "into": "prefix-cache-compaction",
+      "note": "ClosedWindow выполняется строго внутри polling-окна компакции при стабильном PromptPrefixPin"
     }
   ],
-  "decisions": {
-    "H08-S01-01": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S01-02": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
+  "items": {
     "H08-S01-03": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S01-04": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S01-05": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S01-06": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S01-07": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S01-08": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S01-09": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S01-10": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S01-11": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет; объединить с H08-S04-16 в одну реализацию /btw (решение владельца)"
+      "scope_note": ""
     },
     "H08-S02-01": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S02-02": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S02-03": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S02-04": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S02-05": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S02-06": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S02-07": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S02-08": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S02-09": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S03-01": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S03-02": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S03-03": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S03-04": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S03-05": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S03-06": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
-    },
-    "H08-S03-07": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S03-08": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S03-09": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S03-10": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S04-01": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S04-02": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S04-03": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S04-05": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S04-06": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S04-08": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
-    },
-    "H08-S04-09": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: «в версию 0141.1» (единый deferred-бакет 0.1.4.2)"
-    },
-    "H08-S04-10": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
+      "scope_note": ""
     },
     "H08-S04-12": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S04-13": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": "::ffff: уже в network_gate.py; добрать hex/octal IPv4, IP pinning и high-entropy query"
     },
     "H08-S04-14": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S04-16": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет; объединить с H08-S01-11 в одну реализацию /btw (решение владельца)"
-    },
-    "H08-S04-17": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет (owner feedback: рекомендацию показывать в опциях ответа)"
+      "scope_note": ""
     },
     "H08-S05-01": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S05-02": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S05-03": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S05-04": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S05-05": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
-    },
-    "H08-S05-06": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S05-07": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
-    },
-    "H08-S05-08": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S05-09": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S05-10": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S06-01": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-02": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: «в 1402» (deferred-бакет 0.1.4.2)"
-    },
-    "H08-S06-03": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-04": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-05": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-06": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-07": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S06-08": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-09": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-10": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-11": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S06-12": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S07-01": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S07-02": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S07-03": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S07-04": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S07-05": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S07-06": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S07-07": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S07-08": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
-    },
-    "H08-S07-09": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
-    },
-    "H08-S08-01": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-02": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-03": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-04": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-05": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-06": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-07": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S08-08": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-09": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-10": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: владелец уточнял версию deferred; единый deferred-бакет 0.1.4.2"
-    },
-    "H08-S08-11": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S08-12": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S09-01": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S09-02": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S09-03": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S09-04": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S09-05": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S09-06": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S09-07": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S09-08": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
     "H08-S10-01": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S10-02": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S10-03": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S10-04": {
-      "decision": "take",
-      "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": "урезать: привязка гранта к команде + neverBlanket, БЕЗ авто-git-stash"
     },
     "H08-S10-05": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
-    "H08-S10-06": {
+    "H08-S01-01": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
-    "H08-S10-07": {
+    "H08-S01-05": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
-    "H08-S10-08": {
+    "H08-S02-02": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": "слить с package-digest (H08-S10-12) и внешним стором грантов (H08-S10-15)"
     },
-    "H08-S10-09": {
+    "H08-S02-06": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
-    "H08-S10-10": {
+    "H08-S03-07": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
     },
-    "H08-S10-11": {
+    "H08-S04-03": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": ""
+    },
+    "H08-S06-11": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S07-04": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S10-03": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
     },
     "H08-S10-12": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
-    },
-    "H08-S10-13": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
-    },
-    "H08-S10-14": {
-      "decision": "deferred",
-      "target": "0.1.4.2",
-      "note": "виджет: отложить"
+      "scope_note": "Origin/Host уже в web_auth.py; взять только package-digest + worktree symlink check (слить с H08-S02-02)"
     },
     "H08-S10-15": {
       "decision": "take",
       "target": "0.1.4.1",
-      "note": "виджет"
+      "scope_note": "слить с H08-S02-02 + H08-S10-12"
+    },
+    "H08-S08-09": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S09-07": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S10-06": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S10-09": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S02-04": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S03-01": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S03-02": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": "запускать строго внутри polling-окна H08-S03-01 ради сохранности KV-кэша"
+    },
+    "H08-S05-08": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S05-10": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S06-04": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S06-05": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S06-06": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S06-10": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S06-12": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": "слить с периодами 1..10 и churn-окном из H08-S10-08"
+    },
+    "H08-S07-03": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S08-11": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S09-01": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
+    },
+    "H08-S10-08": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": "слить с H08-S06-12"
+    },
+    "H08-S10-11": {
+      "decision": "take",
+      "target": "0.1.4.1",
+      "scope_note": ""
     }
   }
 }

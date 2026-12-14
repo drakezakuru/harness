@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-14T15:19:13Z",
+  "generated": "2026-12-14T15:26:19Z",
   "base_sha": "f8b0c68",
   "generator": "docs/sqwidix-v0.1.4.0.8/merge_registry.py",
   "harness_count": 50,
@@ -1209,7 +1209,7 @@
       "license": "Apache-2.0",
       "source": "QwenLM/qwen-code v0.30.0 (docs/users/features/scheduled-tasks.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S01",
@@ -1264,7 +1264,7 @@
       "license": "Apache-2.0",
       "source": "google-gemini/gemini-cli v0.73.0 (docs/cli/rewind.md, docs/cli/session-management.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S01",
@@ -1275,7 +1275,7 @@
       "license": "Apache-2.0",
       "source": "google-gemini/gemini-cli v0.73.0 (packages/core/src/services/worktreeService.ts)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S01",
@@ -1297,7 +1297,7 @@
       "license": "Apache-2.0",
       "source": "google-gemini/gemini-cli v0.73.0 (docs/cli/auto-memory.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S01",
@@ -1308,7 +1308,7 @@
       "license": "Proprietary (UX-only)",
       "source": "anthropics/claude-code v2.1.346 (CHANGELOG.md, UX-only)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S01",
@@ -1418,7 +1418,7 @@
       "license": "MIT",
       "source": "OpenHands/OpenHands@4080350: src/hooks/use-close-on-escape.ts",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S02",
@@ -1440,7 +1440,7 @@
       "license": "MIT",
       "source": "Kilo-Org/kilocode@85afaf5: packages/opencode/src/kilocode/plan-followup.ts",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S02",
@@ -1451,7 +1451,7 @@
       "license": "MIT",
       "source": "Kilo-Org/kilocode@85afaf5: packages/opencode/src/kilocode/suggestion/index.ts",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S02",
@@ -1550,7 +1550,7 @@
       "license": "MIT",
       "source": "SWE-agent/mini-swe-agent",
       "status": "take",
-      "decision": "accepted"
+      "decision": "keep"
     },
     {
       "slot": "S03",
@@ -1561,7 +1561,7 @@
       "license": "MIT",
       "source": "deepseek-ai/deepseek-harness",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S03",
@@ -1627,7 +1627,7 @@
       "license": "MIT",
       "source": "NousResearch/hermes-agent",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S03",
@@ -1693,7 +1693,7 @@
       "license": "FSL-1.1-MIT",
       "source": "charmbracelet/crush",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S04",
@@ -1704,7 +1704,7 @@
       "license": "FSL-1.1-MIT",
       "source": "charmbracelet/crush",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S04",
@@ -1737,7 +1737,7 @@
       "license": "MIT",
       "source": "plandex-ai/plandex",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S04",
@@ -1748,7 +1748,7 @@
       "license": "MIT",
       "source": "plandex-ai/plandex",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S04",
@@ -1825,7 +1825,7 @@
       "license": "Apache-2.0",
       "source": "mistralai/mistral-vibe",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S04",
@@ -1858,7 +1858,7 @@
       "license": "Apache-2.0",
       "source": "MoonshotAI/kimi-cli",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S04",
@@ -1869,7 +1869,7 @@
       "license": "Apache-2.0",
       "source": "MoonshotAI/kimi-cli",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S04",
@@ -1913,7 +1913,7 @@
       "license": "Apache-2.0",
       "source": "CodebuffAI/freebuff v1.0.679 (packages/agent-runtime/src/util/turn-progress.ts)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "keep"
     },
     {
       "slot": "S05",
@@ -1924,7 +1924,7 @@
       "license": "MIT / Apache-2.0",
       "source": "CodebuffAI/freebuff v1.0.679 (cli/src/commands/byok.ts), earendil-works/pi v1.10.0 (docs/providers.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S05",
@@ -1946,7 +1946,7 @@
       "license": "MIT / Apache-2.0",
       "source": "can1357/oh-my-pi v19.6.1 (docs/bash-tool-runtime.md), CodebuffAI/freebuff v1.0.679 (docs/agents-and-tools.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S05",
@@ -1979,7 +1979,7 @@
       "license": "Proprietary (UX-only)",
       "source": "github/copilot-cli v1.0.125 (changelog.md 1.0.123-1.0.125, UX-only)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S05",
@@ -2078,7 +2078,7 @@
       "license": "MIT",
       "source": "1jehuang/jcode v1.8.0 (docs/SESSION_HIBERNATION.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S06",
@@ -2122,7 +2122,7 @@
       "license": "MIT",
       "source": "esengine/DeepSeek-Reasonix studio-v2.61.0 (docs/GUIDE.md#model-credentials)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S06",
@@ -2144,7 +2144,7 @@
       "license": "MIT",
       "source": "esengine/DeepSeek-Reasonix studio-v2.61.0 (docs/GUIDE.md#permissions--sandbox)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S06",
@@ -2221,7 +2221,7 @@
       "license": "MIT",
       "source": "microsoft/FreeHand 0.1.5 (src/freehand/server.py, CHANGELOG.md #286)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S07",
@@ -2232,7 +2232,7 @@
       "license": "MIT",
       "source": "microsoft/FreeHand 0.1.5 (CHANGELOG.md #420)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S07",
@@ -2265,7 +2265,7 @@
       "license": "MIT",
       "source": "ParadevAI/Paradev desktop-v2.0.16 (apps/docs/content/docs/plugins/overview.mdx, browser.mdx)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S07",
@@ -2276,7 +2276,7 @@
       "license": "MIT",
       "source": "ParadevAI/Paradev desktop-v2.0.16 (apps/docs/content/docs/chat.mdx, browser.mdx)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S07",
@@ -2287,7 +2287,7 @@
       "license": "MIT",
       "source": "mdiri-ai/SoduWork v1.14.2 (docs/acceptance-evidence.en.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S07",
@@ -2353,7 +2353,7 @@
       "license": "Apache-2.0",
       "source": "timwuhaotian/the-pair v3.0.6 (src-tauri/src/quality_gate.rs, acceptance.rs)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S08",
@@ -2364,7 +2364,7 @@
       "license": "Apache-2.0",
       "source": "timwuhaotian/the-pair v3.0.6 (src-tauri/src/message_broker.rs)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S08",
@@ -2375,7 +2375,7 @@
       "license": "Apache-2.0",
       "source": "didi/helixharness 1.2.1 (helixharness/reference/review-impact.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S08",
@@ -2386,7 +2386,7 @@
       "license": "Apache-2.0",
       "source": "didi/helixharness 1.2.1 (helixharness/reference/loading-protocol.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S08",
@@ -2397,7 +2397,7 @@
       "license": "BUSL-1.1 / Empryo-1.0 (UX-only)",
       "source": "proxysoul/Empryo v2.20.25 (mintlify-docs/agents/cross-tab.mdx, UX-only)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S08",
@@ -2408,7 +2408,7 @@
       "license": "BUSL-1.1 / Empryo-1.0 (UX-only)",
       "source": "proxysoul/Empryo v2.20.25 (mintlify-docs/tools/checkpoints.mdx, UX-only)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S08",
@@ -2419,7 +2419,7 @@
       "license": "MIT",
       "source": "Orkas-AI/Orkas v2026.12.11 (src/core-agent/src/agent/loop-guards.ts)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S08",
@@ -2474,7 +2474,7 @@
       "license": "Apache-2.0",
       "source": "HarnessRouter/harnessrouter v0.44.7 (docs/self-hosting-guide.md, gateway/)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S08",
@@ -2529,7 +2529,7 @@
       "license": "MIT",
       "source": "hmmgotit/RuoCun v2.6.1 (src/ruocun/platform/sandbox.py), didvc/ai-bwrap 0.1.0 (ai-bwrap)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S09",
@@ -2540,7 +2540,7 @@
       "license": "MIT",
       "source": "didvc/ai-bwrap 0.1.0 (ai-bwrap)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S09",
@@ -2551,7 +2551,7 @@
       "license": "Apache-2.0",
       "source": "stakpak/agent v0.3.88 (libs/shell-tool-approvals/, docs/architecture-enhancements/09-hierarchical-run_command-approvals.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S09",
@@ -2562,7 +2562,7 @@
       "license": "MIT",
       "source": "janus-sh/Janus v0.3.2 (extension/janus.mjs, lib/route.mjs, lib/doctor.mjs)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S09",
@@ -2573,7 +2573,7 @@
       "license": "MIT / Proprietary (UX-only)",
       "source": "hmmgotit/RuoCun v2.6.1 (src/ruocun/tools/registry.py, archive_read.py), fuxicodex/Fuxi v0.1.8 (CHANGELOG.md, UX-only)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S09",
@@ -2661,7 +2661,7 @@
       "license": "Apache-2.0",
       "source": "QodeXcli/QodeX 2.40.0 (src/agent/completion-gate.ts)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S10",
@@ -2683,7 +2683,7 @@
       "license": "Apache-2.0",
       "source": "QodeXcli/QodeX 2.40.0 (README.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S10",
@@ -2716,7 +2716,7 @@
       "license": "MIT",
       "source": "roackb2/heddle runtime-v9.2.0 (docs/guides/knowledge-persistence.md, docs/reference/config.md)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "rejected"
     },
     {
       "slot": "S10",
@@ -2749,7 +2749,7 @@
       "license": "MIT",
       "source": "ailucius/praex-cli v0.1.92 (packages/opencode/src/session/branch-backtrack.ts)",
       "status": "take",
-      "decision": "accepted"
+      "decision": "deferred"
     },
     {
       "slot": "S10",

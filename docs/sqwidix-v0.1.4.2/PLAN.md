@@ -1,32 +1,56 @@
-# 0.1.4.2 — план версии (отложенные пункты повторного аудита 50 харнессов)
+# 0.1.4.2 — план версии (UX чата, Electron UI, единый /rewind, инструменты и провайдеры)
 
-Источник — решения владельца 2026-12-14 по опросу 109 `take`-пунктов (`12` пунктов отложено в единый бакет `0.1.4.2`).
-Машинный источник: [decisions.json](./decisions.json). Сводный план предыдущей версии: [PLAN.md](../sqwidix-v0.1.4.1/PLAN.md).
+Вторая собирающая версия после `0.1.4.1`: пользовательские улучшения `sqwidix chat` и `harness-app/` (Electron), откат `/rewind`, правки и failover провайдеров.
+Машинный источник: [decisions.json](./decisions.json). Всего пунктов: **24**.
 
-## Отложенные пункты из #8 (12)
+## Слияния внутри версии
 
-| id | область | изменение | риск | лицензия | заметка владельца |
+- `H08-S01-11 + H08-S04-16` → **/btw**: единый ephemeral /btw в sqwidix chat и Electron UI (_DenyAllToolset, max 2 steps A20)
+- `H08-S01-07 + H08-S03-10` → **/rewind**: единый /rewind (Esc Esc) с 3 режимами отката, edit-and-resend и fork
+
+## Чат, Electron UI и клавиатура (13)
+
+| id | область | изменение | риск | лицензия | примечание |
 |---|---|---|---|---|---|
-| `H08-S03-06` | checkpoints | Consolidate `simple`/`advanced` snapshot storage into a single shared bare-ish shadow git store (`objects/` deduplicated across projects and worktrees via isolated `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` with sanitized inherited `GIT_*` env vars) plus automatic orphan ref pruning. | medium | MIT | виджет: отложить |
-| `H08-S04-08` | context/ux | Clean-room UX adoption: add a deterministic Zero-Step Preflight (<150ms, 0 LLM steps per A20) to detect project toolchain/check commands before turn 1, plus optional non-mutating broken keyboard-layout recovery (`EN <-> RU`) as a side hint while preserving verbatim user prompts, without copying any AGPL-3.0 code. | low | AGPL-3.0 | виджет: отложить |
-| `H08-S04-09` | ui/worker | Clean-room UX adoption: extend Sqwidix summary cards with `sandbox='allow-scripts'` (no `allow-same-origin`) human-gesture-verified action buttons and add an optional `Sprint` Worker pacing mode (`seconds` countdown with `[time: elapsed, left]` step annotation per A20), without copying any AGPL-3.0 code. | medium | AGPL-3.0 | виджет: «в версию 0141.1» (единый deferred-бакет 0.1.4.2) |
-| `H08-S04-10` | security/tools | Clean-room UX adoption: add optional destination-bound provider secret masking using ephemeral per-runtime HMAC-SHA256 tags restored locally before tool execution (with mandatory human approval for sensitive actions) and adapt edit tool hints/schemas to the active model family, without copying any AGPL-3.0 code. | medium | AGPL-3.0 | виджет: отложить |
-| `H08-S05-05` | tools/edit | Добавить опциональный hashline-режим в `edit` (якоря по короткому хэшу содержимого строк с отказом при несовпадении хэша) для снижения промахов `search/replace` и лишних повторов. | medium | MIT | виджет: отложить |
-| `H08-S05-07` | hooks/loop | Внедрить облегчённый TTSR (Time-Traveling Stream Rules) на детерминированных regex/AST-условиях: при нарушении правила в потоке ответа прерывать шаг, инжектировать правило-напоминание и повторять генерацию. | medium | MIT | виджет: отложить |
-| `H08-S06-02` | ui/keymap | Добавить в `sqwidix chat` и `sqwidix doctor` детектор конфликтов горячих клавиш `/keys` (сверка биндингов с системными хоткеями ОС и настройками терминала, кэшированный снимок и однократное уведомление с дебаунсом по сигнатуре набора конфликтов). | low | MIT | виджет: «в 1402» (deferred-бакет 0.1.4.2) |
-| `H08-S07-08` | loop | Добавить в `loop.py`/`plan_run` учёт стагнации по SHA-256 отпечатку открытых дефектов `AcceptanceBoard` (`reviewFingerprint` + `stagnantCycles` в рамках лимита циклов A20), а в `sqwidix plugins` — опциональную Ed25519-подпись пакетов и неизменяемый потолок `capabilities`. | medium | MIT | виджет: отложить |
-| `H08-S07-09` | cron | Добавить идемпотентный учёт шага по `turn_id` при ретраях, режим `focus_wait` в `sqwidix cron` (пропуск тика без расхода шагов и секунд A20 при отсутствии новых сигналов/изменений), а также безопасные L1-пресеты (`report_only`, `draft_only`, `watch_only`) и `public_safe_text` фильтр чекпоинтов. | medium | Apache-2.0 | виджет: отложить |
-| `H08-S08-10` | sandbox | Добавить в `LocalPort` / `tools.py` для Linux-запуска сетево-изолированных подпроцессов опциональный чистый stdlib BPF `seccomp`-фильтр (`no_network`: разрешение только `AF_UNIX`, запрет `AF_INET`/`AF_INET6`/`io_uring`/`ptrace`/`process_vm_readv`/`pidfd_getfd`, самопроверка `--check` и fail-closed код `126`). | medium | Apache-2.0 | виджет: владелец уточнял версию deferred; единый deferred-бакет 0.1.4.2 |
-| `H08-S10-13` | sandbox | Усилить запуск проверочных команд в копиях/worktree fail-closed раннером по модели `exec_sandbox`: `unshare`+`Landlock` / `sandbox-exec`, проверка `O_NOFOLLOW` + `(st_dev, st_ino)` корней, запрет `st_nlink > 1` (hardlink-побеги) и отказ `SandboxUnavailable` при отсутствии изоляции. | high | MIT | виджет: отложить |
-| `H08-S10-14` | acceptance | Добавить безмодельную структурную проверку цитат-доказательств (`EvidenceSpan`: `path:start-end` + `quote` в окне ±3 строки), 4-паттерновый детектор стагнации, `watchdog` бюджета времени A20 от исходного `created_at` (без сброса на паузе) и ровно-1 ретрай при `unknown_timeout`/`unknown_no_handle` по `idempotency_key`. | medium | MIT | виджет: отложить |
+| `H08-S01-11` | ui | Добавить в `sqwidix chat` UX-команду `/btw` для короткого бокового вопроса по текущему контексту без засорения основной истории воркера (строго UX-идея без заимствования кода). | low | Proprietary (UX-only) | слить с H08-S04-16 в один ephemeral /btw |
+| `H08-S04-16` | chat/cache | Add an ephemeral `/btw` side-question command in `sqwidix chat` (and Electron UI) reusing the exact system prompt, normalized history, and tool schemas (`_DenyAllToolset`, max 2 steps per A20) so prompt cache stays warm without polluting session history. | low | Apache-2.0 | слить с H08-S01-11 в один ephemeral /btw |
+| `H08-S02-05` | ui/keyboard | В Electron-оболочке harness-app ввести стек Escape-слоёв (openLayers), чтобы нажатие Escape закрывало ровно верхний открытый popover/menu/drawer, не сбрасывая нижние панели и не перехватывая диалоги с собственным обработчиком | low | MIT | — |
+| `H08-S02-07` | modes | При переходе из plan-фазы в build генерировать структурированный handover-блок (Discoveries / Relevant Files / Implementation Notes) с находками исследования, не дублирующий сам текст plan-N.md | low | MIT | — |
+| `H08-S02-08` | ui/chat | Добавить неблокирующие suggestion-чипсы (blocking=false, 1–2 кнопки следующего действия с label/description/prompt) для вывода в Electron и текстовых подсказок в sqwidix chat после finish без блокировки основного ввода | low | MIT | — |
+| `H08-S04-09` | ui/worker | Clean-room UX adoption: extend Sqwidix summary cards with `sandbox='allow-scripts'` (no `allow-same-origin`) human-gesture-verified action buttons and add an optional `Sprint` Worker pacing mode (`seconds` countdown with `[time: elapsed, left]` step annotation per A20), without copying any AGPL-3.0 code. | medium | AGPL-3.0 | — |
+| `H08-S04-17` | ui/chat | Collapse large clipboard pastes (>1000 chars or >15 lines) into `[Pasted text #n]` chips in `sqwidix chat` (expanded on submit/`$EDITOR`) and separate `Ctrl-S` immediate steer from `Enter` queue. | low | Apache-2.0 | — |
+| `H08-S05-09` | ui/sessions | Взять UX-паттерны Copilot CLI: скрывать пустые сессии без пользовательских сообщений из списка `sessions` (даже если менялись режим/права), уточнить подсказку прерывания при ожидании фона и изолировать сохранённые MCP-секреты пользователя от repo-плагинов. | low | Proprietary (UX-only) | — |
+| `H08-S06-02` | ui/keymap | Добавить в `sqwidix chat` и `sqwidix doctor` детектор конфликтов горячих клавиш `/keys` (сверка биндингов с системными хоткеями ОС и настройками терминала, кэшированный снимок и однократное уведомление с дебаунсом по сигнатуре набора конфликтов). | low | MIT | — |
+| `H08-S07-02` | ui | Добавить санитизацию управляющих терминальных последовательностей (ANSI/OSC) для вывода команд, ответов модели и reasoning перед отрисовкой в `sqwidix chat`, предотвращая перерисовку TUI или подмену буфера обмена через OSC 52. | low | MIT | — |
+| `H08-S07-06` | desktop | Добавить в Electron UI действие «Цитировать в ввод» для выделенного фрагмента ответа и Design Mode во встроенном окне предпросмотра (клик по DOM-элементу с передачей селектора, стилей и кроп-скриншота в чат). | low | MIT | урезать: взять только кнопку «Цитировать в ввод», БЕЗ Design Mode DOM-инспектора |
+| `H08-S08-02` | diagnostics | Добавить детерминированный двухуровневый классификатор простоя воркера в `sqwidix chat` и `sqwidix web`: `120` секунд без событий — предупреждение, `600` секунд — липкий статус `stalled`, сбрасываемый только при поступлении нового события прогресса. | low | Apache-2.0 | — |
+| `H08-S08-04` | context | Стандартизировать ленивую загрузку документации проекта (`docs/harness/index.md`) через 3-колоночную таблицу (`файл`, `назначение`, `триггер загрузки`) и внутрисессионный кэш по `mtime`/`stat`, чтобы воркер загружал профильные правила только при попадании триггера и не перечитывал неизменившиеся файлы. | low | Apache-2.0 | — |
 
-## Прочий бэклог (вне автоприёмки)
+## Чекпоинты, /rewind и worktrees (4)
 
-- `S136-08` (исследовательский внешний SWE-bench-адаптер из [PLAN.md](../sqwidix-v0.1.4.0.1/PLAN.md#оставлено-в-очереди-1), при отдельном запросе владельца).
-- Пункты из [REVIEW-97.md](../sqwidix-v0.1.4.1/REVIEW-97.md), если владелец решит перенести часть не-срочных фич `0.1.4.1` в `0.1.4.2`.
+| id | область | изменение | риск | лицензия | примечание |
+|---|---|---|---|---|---|
+| `H08-S01-07` | checkpoints | Расширить `/rewind` (`Esc Esc`) выбором одного из трёх режимов (откат диалога + файлов, только диалога или только файлов) и добавить именованные закладки состояния `/resume save <tag>`. | low | Apache-2.0 | слить с H08-S03-10 в единый /rewind (Esc Esc, 3 режима + fork) |
+| `H08-S03-10` | ui/chat | Add Codex/Hermes-style backtrack navigation (`Esc Esc` / `/rewind`) in `sqwidix chat` to browse prior user turns, edit-and-resend with atomic session/snapshot rewind on submit, or fork a child session. | low | MIT | слить с H08-S01-07 в единый /rewind |
+| `H08-S01-08` | worktrees | Добавить автоматическую уборку немодифицированных worktree (`maybeCleanup`: если нет отличий от `base_sha`, удалять worktree при завершении, иначе сохранять). | low | Apache-2.0 | — |
+| `H08-S10-10` | checkpoints | Снимать CoW-снапшоты рабочего дерева через временный приватный `GIT_INDEX_FILE` (не затрагивая `.git/index` и staged-правки пользователя) с сохранением краткого `<dead-end-note>` при откате тупиковой гипотезы. | medium | MIT | — |
+
+## Инструменты, провайдеры и completion-gate (7)
+
+| id | область | изменение | риск | лицензия | примечание |
+|---|---|---|---|---|---|
+| `H08-S05-04` | providers | Поддержать ссылки `env:VAR_NAME` в конфиге провайдеров (хранить имя переменной, а не сам ключ) и `!command` резолвер секретов с кэшем только в памяти процесса (в дополнение к `S134-01`). | low | MIT / Apache-2.0 | — |
+| `H08-S05-05` | tools/edit | Добавить опциональный hashline-режим в `edit` (якоря по короткому хэшу содержимого строк с отказом при несовпадении хэша) для снижения промахов `search/replace` и лишних повторов. | medium | MIT | — |
+| `H08-S05-06` | tools/hints | Добавить компактный 1-строчный `shell-mismatch-hint` при ошибках диалекта внешних проверок и опциональный перехват антипаттернов (`cat`/`grep`/`find`) с подсказкой нативных действий Sqwidix (`read`/`grep`/`search_files`/`code_map`). | low | MIT / Apache-2.0 | — |
+| `H08-S08-12` | providers | Добавить при сохранении нового API-ключа или маршрута опциональную минимальную 1-шаговую проверку валидности с rate-limit (и отключением для офлайн-конфигов), а кастомные заголовки шлюзов (`headers`) удерживать в прокси-слое хоста, не передавая их в среду подпроцесса агента. | low | Apache-2.0 | — |
+| `H08-S09-05` | providers | Добавить буферизацию события `start` до получения первого реального фрагмента ответа для бесшовного failover между провайдерами/ключами, типизированные кулдауны (`auth` на провайдер 6 ч, `daily_cap` до `00:00 UTC`, `rate_limit` 60 с) и zero-cost проверки доступности эндпоинтов в `sqwidix doctor`. | low | MIT | — |
+| `H08-S09-06` | tools | Добавить диагностику оборванного JSON аргументов инструмента (ремонт незакрытых скобок/кавычек в копии для точного хинта модели), чтение сырых выводов из архива после компакции (`archive_read`) и автоматический non-streaming retry при пустом оборванном SSE-ответе. | low | MIT / Proprietary (UX-only) | урезать: взять диагностику битого JSON и archive_read, БЕЗ неявного non-stream retry (B29) |
+| `H08-S10-02` | acceptance | Добавить одноразовый `completion-gate` перед `finish` для задач без формального WORK-чеклиста: сверять утверждения модели («исправил», «тесты прошли») с реальными успешными edit/test вызовами в сессии и при отсутствии доказательств возвращать шаг. | low | Apache-2.0 | — |
 
 ## Правила серии
 
-- Старт строго после закрытия `0.1.4.1` в `done` в [PLAN-QUEUE.md](../PLAN-QUEUE.md).
-- A20: бюджет — только `seconds` и `steps`/`cycles`; код только MIT/Apache-2.0/BSD (AGPL/FSL/GPL/Proprietary — строго `UX-only`).
-- Перед стартом — `PHASES.md`, параллельные субагенты в `impl/0.1.4.2-*`, полный гейт, Electron-only Draft Release.
+- A20: бюджеты — только время (`seconds`) и шаги (`steps`/`cycles`), токен-лимитов нет.
+- Лицензии: код только из MIT/Apache-2.0/BSD; все `UX-only` пункты (AGPL/FSL/BUSL/Proprietary) пишутся чистой комнатой с нуля.
+- Ядро `harness/pyproject.toml` сохраняет `dependencies = []`.
+- Десктопный стек: Electron-only (`harness-app/`); матрица 8/8 (`scripts/run-bench-matrix.sh --print-plan`); Draft Release Electron-only (8 вложений).
+- Перед тегом: `PHASES.md`, волны до 3 параллельных субагентов в `impl/<версия>-<зона>`, последовательный merge, локальный + CI-гейт (`acceptance.yml` 5/5 + `nightly.yml`), `ACCEPTANCE-EVIDENCE.md` + `USER-GUIDE.md` + `WORK.md`, независимая проверка Draft Release; публикация — отдельно.

@@ -1,0 +1,106 @@
+{
+  "version": "0.1.4.3",
+  "decided_at": "2026-12-14",
+  "source": "docs/sqwidix-v0.1.4.0.8/proposals-registry.json (пересобрано по результатам REVIEW-97.md с согласия владельца)",
+  "totals": {
+    "items": 19
+  },
+  "merges": [],
+  "items": {
+    "H08-S04-06": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S08-10": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S09-02": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S09-03": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S10-13": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S03-06": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S07-05": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S07-07": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S07-08": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S08-03": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S10-14": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S01-10": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S04-08": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S04-10": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S05-07": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S07-09": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S08-05": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S08-06": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    },
+    "H08-S10-04": {
+      "decision": "take",
+      "target": "0.1.4.3",
+      "scope_note": ""
+    }
+  }
+}

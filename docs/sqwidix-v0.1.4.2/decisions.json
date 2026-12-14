@@ -1,70 +1,148 @@
 {
   "version": "0.1.4.2",
-  "created_at": "2026-12-14",
-  "source": "docs/sqwidix-v0.1.4.1/decisions.json (12 items deferred from #8 109-item owner poll)",
+  "decided_at": "2026-12-14",
+  "source": "docs/sqwidix-v0.1.4.0.8/proposals-registry.json (пересобрано по результатам REVIEW-97.md с согласия владельца)",
   "totals": {
-    "deferred_in_0_1_4_2": 12
+    "items": 24
   },
-  "items": {
-    "H08-S03-06": {
-      "decision": "take",
-      "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
+  "merges": [
+    {
+      "ids": [
+        "H08-S01-11",
+        "H08-S04-16"
+      ],
+      "into": "/btw",
+      "note": "единый ephemeral /btw в sqwidix chat и Electron UI (_DenyAllToolset, max 2 steps A20)"
     },
-    "H08-S04-08": {
+    {
+      "ids": [
+        "H08-S01-07",
+        "H08-S03-10"
+      ],
+      "into": "/rewind",
+      "note": "единый /rewind (Esc Esc) с 3 режимами отката, edit-and-resend и fork"
+    }
+  ],
+  "items": {
+    "H08-S01-11": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
+      "scope_note": "слить с H08-S04-16 в один ephemeral /btw"
+    },
+    "H08-S04-16": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": "слить с H08-S01-11 в один ephemeral /btw"
+    },
+    "H08-S02-05": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S02-07": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S02-08": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
     },
     "H08-S04-09": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: «в версию 0141.1» (единый deferred-бакет 0.1.4.2)"
+      "scope_note": ""
     },
-    "H08-S04-10": {
+    "H08-S04-17": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
+      "scope_note": ""
     },
-    "H08-S05-05": {
+    "H08-S05-09": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
-    },
-    "H08-S05-07": {
-      "decision": "take",
-      "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
+      "scope_note": ""
     },
     "H08-S06-02": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: «в 1402» (deferred-бакет 0.1.4.2)"
+      "scope_note": ""
     },
-    "H08-S07-08": {
+    "H08-S07-02": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
+      "scope_note": ""
     },
-    "H08-S07-09": {
+    "H08-S07-06": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
+      "scope_note": "урезать: взять только кнопку «Цитировать в ввод», БЕЗ Design Mode DOM-инспектора"
     },
-    "H08-S08-10": {
+    "H08-S08-02": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: владелец уточнял версию deferred; единый deferred-бакет 0.1.4.2"
+      "scope_note": ""
     },
-    "H08-S10-13": {
+    "H08-S08-04": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
+      "scope_note": ""
     },
-    "H08-S10-14": {
+    "H08-S01-07": {
       "decision": "take",
       "target": "0.1.4.2",
-      "orig_note": "виджет: отложить"
+      "scope_note": "слить с H08-S03-10 в единый /rewind (Esc Esc, 3 режима + fork)"
+    },
+    "H08-S03-10": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": "слить с H08-S01-07 в единый /rewind"
+    },
+    "H08-S01-08": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S10-10": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S05-04": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S05-05": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S05-06": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S08-12": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S09-05": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
+    },
+    "H08-S09-06": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": "урезать: взять диагностику битого JSON и archive_read, БЕЗ неявного non-stream retry (B29)"
+    },
+    "H08-S10-02": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "scope_note": ""
     }
   }
 }
