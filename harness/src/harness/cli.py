@@ -75,8 +75,17 @@ from .project import cancel_session, init_project, read_cancel_marker, resolve_c
 from .safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
 from .saved_approvals import CONFIRM_PROMPT, owner_answer
 from .secret_paths import is_secret_path, is_vcs_or_config_path
-from .session import SESSION_ID, Session, SessionError, new_session_id
-from .summary_cards import CARD_VERSION, MAX_CARD_BYTES, SUMMARY_CARD_FILENAME, render_html
+from .session import SESSION_ID, VALID_WORKSPACE_STATUSES, Session, SessionError, new_session_id
+from .stdout_guard import take_over_stdout, takeOverStdout
+from .summary_cards import (
+    CARD_VERSION,
+    MAX_CARD_BYTES,
+    SUMMARY_CARD_FILENAME,
+    VALID_ACTION_STATUSES,
+    classify_action_status,
+    render_html,
+    summarize_action_receipts,
+)
 from .surfaces import format_manifest, surface_manifest
 from .tools import workspace_capabilities
 from .tui import (
@@ -214,6 +223,89 @@ def _emit(obj: object, stdout=None) -> None:
     out = stdout or sys.stdout
     out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
     out.flush()
+
+
+def build_model_substitution_fields(
+    *,
+    requested_model: str | None,
+    actual_model: str | None,
+    reason: str = "",
+) -> dict[str, Any]:
+    """H08-S08-11: emit explicit `requested_model` + `model_fallback` on any substitution."""
+    req = str(requested_model).strip() if isinstance(requested_model, str) else ""
+    act = str(actual_model).strip() if isinstance(actual_model, str) else ""
+    if not req or not act or req == act:
+        return {}
+    return {
+        "requested_model": req,
+        "model_fallback": {
+            "actual_model": act,
+            "reason": str(reason or "fallback"),
+        },
+    }
+
+
+def _extract_report_model_substitution(report: Any, requested_model: str | None = None) -> dict[str, Any]:
+    """Extract explicit model fallback metadata from a run report without silent substitution."""
+    existing_fb = getattr(report, "model_fallback", None)
+    req = getattr(report, "requested_model", None) or requested_model
+    act = getattr(report, "actual_model", None) or getattr(report, "model", None)
+    if isinstance(existing_fb, Mapping):
+        fb_actual = existing_fb.get("actual_model") or act
+        fb_reason = str(existing_fb.get("reason") or "fallback")
+        if req and fb_actual and str(req) != str(fb_actual):
+            return {
+                "requested_model": str(req),
+                "model_fallback": {
+                    "actual_model": str(fb_actual),
+                    "reason": fb_reason,
+                },
+            }
+        if fb_actual:
+            return {
+                "requested_model": str(req or fb_actual),
+                "model_fallback": dict(existing_fb),
+            }
+    return build_model_substitution_fields(
+        requested_model=str(req) if req else None,
+        actual_model=str(act) if act else None,
+        reason=str(getattr(report, "model_fallback_reason", "") or ""),
+    )
+
+
+def classify_workspace_status(*, has_checkpoint: bool, workspace_exists: bool) -> str:
+    """H08-S08-11: classify workspace state on turn interruption (`kept` | `checkpoint` | `lost`)."""
+    if not workspace_exists:
+        return "lost"
+    if has_checkpoint:
+        return "checkpoint"
+    return "kept"
+
+
+def build_interruption_payload(
+    *,
+    workspace_status: str,
+    effects_may_repeat: bool,
+    reason: str = "interrupted",
+    session_id: str = "",
+    exit_code: int = EXIT_INTERRUPTED,
+) -> dict[str, Any]:
+    """H08-S08-11: construct explicit interruption payload with `workspace_status` and `effects_may_repeat`."""
+    if workspace_status not in VALID_WORKSPACE_STATUSES:
+        raise ValueError(f"invalid workspace_status: {workspace_status!r}")
+    if not isinstance(effects_may_repeat, bool):
+        raise TypeError("effects_may_repeat must be a bool")
+    payload: dict[str, Any] = {
+        "type": "turn.failed",
+        "stop_reason": str(reason or "interrupted"),
+        "workspace_status": workspace_status,
+        "effects_may_repeat": effects_may_repeat,
+        "error": {"message": str(reason or "interrupted")},
+        "exit_code": int(exit_code),
+    }
+    if session_id:
+        payload["session"] = session_id
+    return payload
 
 
 def _is_uuid(value: str | None) -> bool:
@@ -360,6 +452,13 @@ def _cmd_run(env: _Env) -> int:
         args.json = True
     if getattr(args, "json", False):
         args.output_format = "jsonl"
+        with take_over_stdout(protocol_stream=env.stdout, redirect_to=env.stderr) as proto_out:
+            prev_out = env.stdout
+            env.stdout = proto_out
+            try:
+                return _cmd_run_impl(env)
+            finally:
+                env.stdout = prev_out
     return _cmd_run_impl(env)
 
 
@@ -387,7 +486,8 @@ def _cmd_run_single_json(env: _Env) -> int:
     env.stderr = _TeeStderr()
     started = time.monotonic()
     try:
-        code = _cmd_run_impl(env)
+        with take_over_stdout(protocol_stream=buffer, redirect_to=env.stderr):
+            code = _cmd_run_impl(env)
     finally:
         env.stdout = real_stdout
         env.stderr = real_stderr
@@ -415,8 +515,15 @@ def _cmd_run_single_json(env: _Env) -> int:
     warnings_list: list[str] = []
     stats: dict[str, Any] = {"steps": 0, "usd": 0.0, "tokens_in": 0, "tokens_out": 0, "duration_s": elapsed}
     error: dict[str, Any] | None = None
+    requested_model: str | None = None
+    model_fallback: dict[str, Any] | None = None
+    workspace_status: str | None = None
+    effects_may_repeat: bool | None = None
     for frame in frames:
         kind = frame.get("type")
+        if isinstance(frame.get("requested_model"), str) and frame.get("model_fallback"):
+            requested_model = frame["requested_model"]
+            model_fallback = dict(frame["model_fallback"]) if isinstance(frame["model_fallback"], Mapping) else frame["model_fallback"]
         if kind == "thread.started":
             session_id = str(frame.get("thread_id") or session_id)
         elif kind == "item.completed":
@@ -424,6 +531,9 @@ def _cmd_run_single_json(env: _Env) -> int:
             if item.get("type") == "agent_message" and item.get("text") is not None:
                 response = str(item.get("text") or "")
             warnings_list.extend(str(value) for value in item.get("assumptions") or [] if str(value))
+            if isinstance(item.get("requested_model"), str) and item.get("model_fallback"):
+                requested_model = item["requested_model"]
+                model_fallback = dict(item["model_fallback"]) if isinstance(item["model_fallback"], Mapping) else item["model_fallback"]
         elif kind == "turn.completed":
             usage = frame.get("usage") or {}
             session_id = str(frame.get("session") or session_id)
@@ -444,6 +554,10 @@ def _cmd_run_single_json(env: _Env) -> int:
                     tokens_out=int(usage.get("output_tokens") or 0),
                 )
                 _stats_diff(usage, stats)
+            if frame.get("workspace_status") in VALID_WORKSPACE_STATUSES:
+                workspace_status = str(frame["workspace_status"])
+            if isinstance(frame.get("effects_may_repeat"), bool):
+                effects_may_repeat = frame["effects_may_repeat"]
             message = str((frame.get("error") or {}).get("message") or "")
             error = {"type": str(frame.get("stop_reason") or "turn_failed"), "message": _human(message),
                      "code": int(frame.get("exit_code") if frame.get("exit_code") is not None else code)}
@@ -454,13 +568,20 @@ def _cmd_run_single_json(env: _Env) -> int:
     if error is None and code != 0:
         error = {"type": _error_type_for_exit(code), "message": stderr_tail, "code": code}
 
-    payload = {
+    payload: dict[str, Any] = {
         "session_id": session_id,
         "response": response,
         "stats": stats,
         "error": error,
         "warnings": warnings_list,
     }
+    if requested_model and model_fallback is not None:
+        payload["requested_model"] = requested_model
+        payload["model_fallback"] = model_fallback
+    if workspace_status is not None:
+        payload["workspace_status"] = workspace_status
+    if effects_may_repeat is not None:
+        payload["effects_may_repeat"] = effects_may_repeat
     _emit(payload, real_stdout)
     return code
 
@@ -775,6 +896,10 @@ def _cmd_run_impl(env: _Env) -> int:
             _emit({"type": "turn.failed", "error": {"message": str(exc)}, "exit_code": EXIT_USAGE}, env.stdout)
         return EXIT_USAGE
     except KeyboardInterrupt:
+        ws_status = classify_workspace_status(
+            has_checkpoint=(not ephemeral and (session_dir / "checkpoint.json").is_file()),
+            workspace_exists=Path(cfg.workspace.root).is_dir(),
+        )
         cancel_payload = format_progress(
             ProgressPhase.CANCELLED,
             label="выполнение прервано пользователем",
@@ -782,10 +907,21 @@ def _cmd_run_impl(env: _Env) -> int:
             session_id=sid,
             next_action=resume_command(),
         )
+        cancel_payload["workspace_status"] = ws_status
+        cancel_payload["effects_may_repeat"] = True
         env.err(render_progress_line(cancel_payload))
         if json_mode:
             sink.event(cancel_payload)
-            _emit({"type": "turn.failed", "error": {"message": "interrupted"}, "exit_code": EXIT_INTERRUPTED}, env.stdout)
+            _emit(
+                build_interruption_payload(
+                    workspace_status=ws_status,
+                    effects_may_repeat=True,
+                    reason="interrupted",
+                    session_id=sid,
+                    exit_code=EXIT_INTERRUPTED,
+                ),
+                env.stdout,
+            )
         return EXIT_INTERRUPTED
 
     usage = {
@@ -836,6 +972,8 @@ def _cmd_run_impl(env: _Env) -> int:
     if report.pause_reason:
         terminal_payload["pause_reason"] = report.pause_reason
     if json_mode:
+        requested_model_name = getattr(getattr(cfg, "model", None), "name", None)
+        model_sub = _extract_report_model_substitution(report, requested_model=requested_model_name)
         sink.event(terminal_payload)
         item_payload: dict[str, Any] = {
             "id": "final", "type": "agent_message", "text": report.summary,
@@ -843,6 +981,7 @@ def _cmd_run_impl(env: _Env) -> int:
             "exit_code": report.exit_code, "simulated": bool(args.offline),
             "phase": report.phase,
         }
+        item_payload.update(model_sub)
         if report.pause_reason:
             item_payload["pause_reason"] = report.pause_reason
         if getattr(report, "jev_off", False):
@@ -855,11 +994,25 @@ def _cmd_run_impl(env: _Env) -> int:
             item_payload["assumptions"] = list(report.assumptions)
         sink.event({"type": "item.completed", "item": item_payload})
         if report.exit_code == 0:
-            sink.event({"type": "turn.completed", "usage": usage, "session": report.session, "simulated": bool(args.offline)})
+            completed_frame: dict[str, Any] = {
+                "type": "turn.completed", "usage": usage, "session": report.session, "simulated": bool(args.offline),
+            }
+            completed_frame.update(model_sub)
+            sink.event(completed_frame)
         else:
-            sink.event({"type": "turn.failed", "error": {"message": f"{report.stop_reason}: {report.summary}"},
-                        "usage": usage, "stop_reason": report.stop_reason, "exit_code": report.exit_code,
-                        "simulated": bool(args.offline)})
+            failed_frame: dict[str, Any] = {
+                "type": "turn.failed", "error": {"message": f"{report.stop_reason}: {report.summary}"},
+                "usage": usage, "stop_reason": report.stop_reason, "exit_code": report.exit_code,
+                "simulated": bool(args.offline),
+            }
+            failed_frame.update(model_sub)
+            if is_cancelled:
+                failed_frame["workspace_status"] = classify_workspace_status(
+                    has_checkpoint=(not ephemeral and (session_dir / "checkpoint.json").is_file()),
+                    workspace_exists=Path(cfg.workspace.root).is_dir(),
+                )
+                failed_frame["effects_may_repeat"] = bool(getattr(report, "effects_may_repeat", True))
+            sink.event(failed_frame)
         return report.exit_code
     resume_hint = f"\nпродолжить: {resume}" if resume else ""
     assumption_summary = "\nдопущения:\n" + "\n".join(f"- {item}" for item in report.assumptions) if report.assumptions else ""
@@ -1393,6 +1546,11 @@ def _cmd_sessions_card(env: _Env, base: Path) -> int:
     if err_code is not None or card is None:
         code = err_code or "summary_card_missing"
         return _card_err(code, code)
+
+    # H08-S06-05: re-derive action statuses strictly from host metadata (never untrusted text).
+    if isinstance(card.get("actions"), list):
+        card = dict(card)
+        card["actions"] = summarize_action_receipts(card["actions"])
 
     if html_mode:
         html_doc = render_html(card)
@@ -2027,6 +2185,10 @@ def main(
             is_uuid=_is_uuid, owner_error_types=_owner_error_types, newest_local=_newest_local,
         )
         try:
+            if args.cmd == "acp":
+                with take_over_stdout(protocol_stream=stdout, redirect_to=stderr) as proto_out:
+                    ctx = dataclasses.replace(ctx, stdout=proto_out)
+                    return plugin.handler(args, ctx)
             return plugin.handler(args, ctx)
         except KeyboardInterrupt:
             print("прервано", file=stderr)

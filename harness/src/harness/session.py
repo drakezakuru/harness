@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import shutil
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,10 @@ _QUERY_REF = re.compile(r"^([1-9][0-9]{0,11})@([A-Za-z0-9_\-]{1,64})$")
 # S132-13: явный маркер усечения. Часть сохранённой записи, никогда — контекста модели.
 JOURNAL_TRUNCATION_MARKER = "\n... вывод усечён для журнала; полный текст — {ref} ...\n"
 NOT_SAVED_REF = "не сохранялся"
+# H08-S05-08 / H08-S08-11 / H08-S09-01 constants
+VALID_CONTEXT_EDIT_OPS = frozenset({"replace", "elide", "annotate"})
+VALID_WORKSPACE_STATUSES = frozenset({"kept", "checkpoint", "lost"})
+VALID_TOOL_INTENT_STATUSES = frozenset({"pending", "running", "completed", "interrupted"})
 
 
 class SessionError(RuntimeError):
@@ -217,6 +222,117 @@ class Session:
             return f"artifacts/{parts[1]}"
         return str(path)
 
+    def append_context_edit(
+        self,
+        *,
+        op: str,
+        target_index: int | None = None,
+        target_id: str | None = None,
+        content: str | None = None,
+        reason: str = "",
+        step: int | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """H08-S05-08 / B21: append a `context_edit` record without mutating raw history."""
+        record = _build_context_edit_record(
+            op=op,
+            target_index=target_index,
+            target_id=target_id,
+            content=content,
+            reason=reason,
+            step=step,
+            metadata=metadata,
+        )
+        self.append_step(record)
+        return _clean(record)
+
+    def read_context_edits(self) -> list[dict[str, Any]]:
+        """Return append-only `context_edit` records from `session.jsonl` in append order."""
+        return read_context_edits(self.dir)
+
+    def project_context_messages(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Project model context messages by applying this session's `context_edit` records."""
+        return project_context_messages(messages, self.read_context_edits())
+
+    def record_model_fallback(
+        self,
+        *,
+        requested_model: str,
+        actual_model: str,
+        reason: str = "fallback",
+        step: int | None = None,
+    ) -> dict[str, Any]:
+        """H08-S08-11: explicitly record model fallback/substitution in the append-only journal."""
+        record: dict[str, Any] = {
+            "kind": "model_fallback",
+            "requested_model": str(requested_model),
+            "model_fallback": {
+                "actual_model": str(actual_model),
+                "reason": str(reason or "fallback"),
+            },
+            "step": step,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        self.append_step(record)
+        return _clean(record)
+
+    def record_interruption(
+        self,
+        *,
+        workspace_status: str,
+        effects_may_repeat: bool,
+        reason: str = "interrupted",
+        step: int | None = None,
+    ) -> dict[str, Any]:
+        """H08-S08-11: explicitly record turn interruption workspace_status & effects_may_repeat."""
+        if workspace_status not in VALID_WORKSPACE_STATUSES:
+            raise ValueError(f"invalid workspace_status: {workspace_status!r}")
+        if not isinstance(effects_may_repeat, bool):
+            raise TypeError("effects_may_repeat must be a bool")
+        record: dict[str, Any] = {
+            "kind": "turn_interrupted",
+            "workspace_status": workspace_status,
+            "effects_may_repeat": effects_may_repeat,
+            "reason": str(reason or "interrupted"),
+            "step": step,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        self.append_step(record)
+        return _clean(record)
+
+    def record_tool_intent(
+        self,
+        *,
+        intent_id: str,
+        tool: str,
+        status: str,
+        step: int = 0,
+        file_evidence: Mapping[str, Any] | Any | None = None,
+        args_summary: dict[str, Any] | None = None,
+        expected_after_sha256: str | None = None,
+        outcome: str | None = None,
+    ) -> dict[str, Any]:
+        """H08-S09-01: append a `tool_intent` record (`pending`/`running`/`completed`/`interrupted`)."""
+        record = _build_tool_intent_record(
+            intent_id=intent_id,
+            tool=tool,
+            status=status,
+            step=step,
+            file_evidence=file_evidence,
+            args_summary=args_summary,
+            expected_after_sha256=expected_after_sha256,
+            outcome=outcome,
+        )
+        self.append_step(record)
+        return _clean(record)
+
+    def read_tool_intents(self) -> list[dict[str, Any]]:
+        """Return append-only `tool_intent` records from `session.jsonl` in append order."""
+        return read_tool_intents(self.dir)
+
 
 class MemorySession(Session):
     """Ephemeral session (S132-10): same in-process contract, nothing reaches the session dir.
@@ -242,6 +358,8 @@ class MemorySession(Session):
         self.observer: Callable[[int, str, str], None] | None = None
         self._observed_seq = 0
         self._artifact_root: Path | None = None
+        self._context_edits: list[dict[str, Any]] = []
+        self._tool_intents: list[dict[str, Any]] = []
 
     def create(self) -> "MemorySession":
         return self
@@ -265,6 +383,60 @@ class MemorySession(Session):
 
     def read_checkpoint(self) -> dict[str, Any]:
         return {}
+
+    def append_context_edit(
+        self,
+        *,
+        op: str,
+        target_index: int | None = None,
+        target_id: str | None = None,
+        content: str | None = None,
+        reason: str = "",
+        step: int | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        record = _clean(_build_context_edit_record(
+            op=op,
+            target_index=target_index,
+            target_id=target_id,
+            content=content,
+            reason=reason,
+            step=step,
+            metadata=metadata,
+        ))
+        self._context_edits.append(record)
+        return record
+
+    def read_context_edits(self) -> list[dict[str, Any]]:
+        return list(self._context_edits)
+
+    def record_tool_intent(
+        self,
+        *,
+        intent_id: str,
+        tool: str,
+        status: str,
+        step: int = 0,
+        file_evidence: Mapping[str, Any] | Any | None = None,
+        args_summary: dict[str, Any] | None = None,
+        expected_after_sha256: str | None = None,
+        outcome: str | None = None,
+    ) -> dict[str, Any]:
+        record = _clean(_build_tool_intent_record(
+            intent_id=intent_id,
+            tool=tool,
+            status=status,
+            step=step,
+            file_evidence=file_evidence,
+            args_summary=args_summary,
+            expected_after_sha256=expected_after_sha256,
+            outcome=outcome,
+        ))
+        self._tool_intents.append(record)
+        return record
+
+    def read_tool_intents(self) -> list[dict[str, Any]]:
+        return list(self._tool_intents)
 
     def save_artifact(self, name: str, data: bytes | str, suffix: str = ".txt") -> Path:
         if self._artifact_root is None:
@@ -406,6 +578,206 @@ def _clean(value: Any) -> Any:
     if isinstance(value, list):
         return [_clean(v) for v in value]
     return value
+
+
+def _build_context_edit_record(
+    *,
+    op: str,
+    target_index: int | None = None,
+    target_id: str | None = None,
+    content: str | None = None,
+    reason: str = "",
+    step: int | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if op not in VALID_CONTEXT_EDIT_OPS:
+        raise ValueError(f"unsupported context_edit op: {op!r}")
+    has_idx = target_index is not None
+    has_id = isinstance(target_id, str) and bool(target_id)
+    if not has_idx and not has_id:
+        raise ValueError("context_edit requires target_index or target_id")
+    if has_idx and (type(target_index) is not int or target_index < 0):
+        raise ValueError("target_index must be a non-negative int")
+    if op in ("replace", "annotate") and not isinstance(content, str):
+        raise ValueError(f"context_edit op {op!r} requires string content")
+    record: dict[str, Any] = {
+        "kind": "context_edit",
+        "edit_id": f"ce-{uuid.uuid4().hex[:12]}",
+        "op": op,
+        "target_index": target_index,
+        "target_id": target_id,
+        "content": content,
+        "reason": str(reason or ""),
+        "step": step,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    if metadata:
+        record["metadata"] = dict(metadata)
+    return record
+
+
+def _build_tool_intent_record(
+    *,
+    intent_id: str,
+    tool: str,
+    status: str,
+    step: int = 0,
+    file_evidence: Mapping[str, Any] | Any | None = None,
+    args_summary: dict[str, Any] | None = None,
+    expected_after_sha256: str | None = None,
+    outcome: str | None = None,
+) -> dict[str, Any]:
+    if not isinstance(intent_id, str) or not intent_id.strip():
+        raise ValueError("intent_id must be a non-empty string")
+    if not isinstance(tool, str) or not tool.strip():
+        raise ValueError("tool must be a non-empty string")
+    if status not in VALID_TOOL_INTENT_STATUSES:
+        raise ValueError(f"invalid tool_intent status: {status!r}")
+    if type(step) is not int or step < 0:
+        raise ValueError("step must be a non-negative int")
+    record: dict[str, Any] = {
+        "kind": "tool_intent",
+        "intent_id": intent_id.strip(),
+        "tool": tool.strip(),
+        "status": status,
+        "step": step,
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    if file_evidence is not None:
+        ev_dict = file_evidence.to_dict() if hasattr(file_evidence, "to_dict") else dict(file_evidence)
+        required = ("path", "st_dev", "st_ino", "sha256", "size")
+        if any(k not in ev_dict for k in required):
+            raise ValueError("file_evidence must contain path, st_dev, st_ino, sha256, size")
+        record["file_evidence"] = {
+            "path": str(ev_dict["path"]),
+            "st_dev": int(ev_dict["st_dev"]),
+            "st_ino": int(ev_dict["st_ino"]),
+            "sha256": str(ev_dict["sha256"]),
+            "size": int(ev_dict["size"]),
+        }
+    if args_summary:
+        record["args_summary"] = dict(args_summary)
+    if expected_after_sha256 is not None:
+        record["expected_after_sha256"] = str(expected_after_sha256)
+    if outcome is not None:
+        record["outcome"] = str(outcome)
+    return record
+
+
+def append_context_edit(
+    session: Session,
+    *,
+    op: str,
+    target_index: int | None = None,
+    target_id: str | None = None,
+    content: str | None = None,
+    reason: str = "",
+    step: int | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Append a `context_edit` record to `session` without mutating raw history (H08-S05-08)."""
+    return session.append_context_edit(
+        op=op,
+        target_index=target_index,
+        target_id=target_id,
+        content=content,
+        reason=reason,
+        step=step,
+        metadata=metadata,
+    )
+
+
+def _read_session_records_by_kind(session_dir: Path, kind: str) -> list[dict[str, Any]]:
+    path = Path(session_dir) / "session.jsonl"
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("kind") == kind:
+            rows.append(row)
+    return rows
+
+
+def read_context_edits(session_dir: Path) -> list[dict[str, Any]]:
+    """Read all valid append-only `context_edit` records from `session.jsonl`."""
+    return [
+        row
+        for row in _read_session_records_by_kind(session_dir, "context_edit")
+        if row.get("op") in VALID_CONTEXT_EDIT_OPS
+    ]
+
+
+def read_tool_intents(session_dir: Path) -> list[dict[str, Any]]:
+    """Read all valid append-only `tool_intent` records from `session.jsonl`."""
+    return [
+        row
+        for row in _read_session_records_by_kind(session_dir, "tool_intent")
+        if row.get("status") in VALID_TOOL_INTENT_STATUSES
+    ]
+
+
+def project_context_messages(
+    messages: Sequence[Mapping[str, Any]],
+    edits: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Project model context messages by applying append-only `context_edit` records (H08-S05-08).
+
+    Raw input messages are never mutated. Supports `replace`, `elide`, and `annotate`
+    addressed by stable original `target_index` or `target_id` (`id` / `tool_call_id`).
+    """
+    slots: list[dict[str, Any] | None] = [copy.deepcopy(dict(m)) for m in messages]
+
+    for edit in edits:
+        if not isinstance(edit, Mapping):
+            continue
+        op = edit.get("op")
+        if op not in VALID_CONTEXT_EDIT_OPS:
+            continue
+        target_id = edit.get("target_id")
+        target_index = edit.get("target_index")
+
+        matched: list[int] = []
+        if isinstance(target_id, str) and target_id:
+            for idx, msg in enumerate(slots):
+                if msg is None:
+                    continue
+                if msg.get("id") == target_id or msg.get("tool_call_id") == target_id:
+                    matched.append(idx)
+        elif type(target_index) is int and 0 <= target_index < len(slots):
+            if slots[target_index] is not None:
+                matched.append(target_index)
+
+        for idx in matched:
+            msg = slots[idx]
+            if msg is None:
+                continue
+            if op == "elide":
+                slots[idx] = None
+            elif op == "replace":
+                new_content = edit.get("content")
+                if isinstance(new_content, str):
+                    msg["content"] = new_content
+            elif op == "annotate":
+                note = edit.get("content")
+                if isinstance(note, str) and note:
+                    existing = msg.get("content")
+                    tag = f"[annotation: {note}]"
+                    if isinstance(existing, list):
+                        existing.append({"type": "text", "text": tag})
+                    elif isinstance(existing, str) and existing:
+                        msg["content"] = f"{existing}\n{tag}"
+                    else:
+                        msg["content"] = tag
+
+    return [msg for msg in slots if msg is not None]
 
 
 def purge_artifacts(base_dir: Path, ttl_days: int, now: float | None = None) -> list[Path]:
