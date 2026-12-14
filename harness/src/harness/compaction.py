@@ -18,6 +18,7 @@ S135-15 (cline@271201e, ``sdk/packages/core/src/extensions/context/agentic-compa
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -28,6 +29,9 @@ from .tools import untrusted
 
 SUMMARY_MARKER = "[СЖАТИЕ КОНТЕКСТА"
 SUMMARY_SOURCE = "compaction-summary"
+CLEARED_OBSERVATION_MARKER = "[Old tool result content cleared]"
+CLOSED_WINDOW_MARKER = "[ClosedWindow: superseded read]"
+DEFAULT_POLLING_INTERVAL_STEPS = 5
 _FILE_OPS_TAG = "[file-ops "
 _OP_ORDER = ("read", "write", "edit")
 _PATH_ACTIONS = {"read": "read", "write": "write", "str_replace": "edit", "edit": "edit"}
@@ -405,4 +409,211 @@ def agentic_compact(
     return ModelCompaction(
         messages=[*split.prefix, {"role": "user", "content": content}, *split.keep, *split.tail],
         folded=len(split.fold), tail=len(split.tail), summary_number=draft.number, file_ops=len(ops), chain=len(kept_chain),
+    )
+
+
+# --- H08-S03-01 + H08-S03-02: polling-window micro-compaction & ClosedWindow ---------------------------
+@dataclass(frozen=True)
+class PollingCompactionResult:
+    """Result of one polling-window observation micro-compaction pass (steps-based, A20)."""
+
+    messages: list[dict[str, str]]
+    polled: bool
+    elided_count: int
+    closed_window_count: int
+    chars_before: int
+    chars_after: int
+
+
+def is_polling_step(
+    step: int,
+    *,
+    polling_interval_steps: int = DEFAULT_POLLING_INTERVAL_STEPS,
+    last_polled_step: int = -1,
+) -> bool:
+    """True only when `step` falls on a compaction polling boundary (A20: steps only, no token budgets).
+
+    Non-polling turns must leave the history prefix byte-identical to preserve provider KV cache.
+    """
+    interval = int(polling_interval_steps)
+    if interval <= 1:
+        return True
+    if step <= 0:
+        return False
+    if last_polled_step >= 0:
+        return (step - last_polled_step) >= interval
+    return (step % interval) == 0
+
+
+def _normalize_read_path(raw_path: str) -> str:
+    cleaned = raw_path.strip().replace("\\", "/")
+    if not cleaned:
+        return ""
+    norm = posixpath.normpath(cleaned)
+    if norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _extract_read_path(content: str, parse_action: Callable[[str], Any] | None = None) -> str | None:
+    if parse_action is not None:
+        try:
+            action = parse_action(content)
+        except ValueError:
+            return None
+        if getattr(action, "type", None) != "read":
+            return None
+        path = getattr(action, "params", {}).get("path")
+        return _normalize_read_path(path) if isinstance(path, str) and path.strip() else None
+
+    cleaned = _THINK_RE.sub("", content or "", count=1).strip()
+    fenced = _FENCE_RE.fullmatch(cleaned)
+    body = fenced.group(1) if fenced else cleaned
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("action") != "read":
+        return None
+    params = data.get("params")
+    if not isinstance(params, dict):
+        return None
+    path = params.get("path")
+    return _normalize_read_path(path) if isinstance(path, str) and path.strip() else None
+
+
+class ClosedWindow:
+    """H08-S03-02: collapses earlier `read` observations for the same file path into a compact marker
+    when a newer successful `read` of that file exists in the active context.
+
+    CRITICAL: `ClosedWindow` runs STRICTLY inside the `polling` window of `H08-S03-01`,
+    NEVER on non-polling turns.
+    """
+
+    MARKER = CLOSED_WINDOW_MARKER
+
+    @classmethod
+    def collapse(
+        cls,
+        messages: list[dict[str, str]],
+        *,
+        in_polling_window: bool,
+        parse_action: Callable[[str], Any] | None = None,
+        protect: Callable[[dict[str, str]], bool] | None = None,
+    ) -> tuple[list[dict[str, str]], int]:
+        """Collapse superseded `read` observations. No-op when `in_polling_window` is False."""
+        if not in_polling_window:
+            return list(messages), 0
+
+        stable_end = _stable_end(messages)
+        reads_by_path: dict[str, list[int]] = {}
+        for idx in range(stable_end, len(messages) - 1):
+            msg = messages[idx]
+            nxt = messages[idx + 1]
+            if msg.get("role") != "assistant" or nxt.get("role") != "user":
+                continue
+            if protect is not None and protect(nxt):
+                continue
+            obs_text = nxt.get("content", "")
+            if obs_text.startswith(_REFUSED):
+                continue
+            norm_path = _extract_read_path(msg.get("content", ""), parse_action=parse_action)
+            if not norm_path:
+                continue
+            reads_by_path.setdefault(norm_path, []).append(idx + 1)
+
+        to_collapse: dict[int, str] = {}
+        for norm_path, indices in reads_by_path.items():
+            if len(indices) <= 1:
+                continue
+            for earlier_idx in indices[:-1]:
+                content = messages[earlier_idx].get("content", "")
+                if content.startswith(cls.MARKER) or content.startswith(CLEARED_OBSERVATION_MARKER):
+                    continue
+                to_collapse[earlier_idx] = norm_path
+
+        if not to_collapse:
+            return list(messages), 0
+
+        updated: list[dict[str, str]] = []
+        for idx, msg in enumerate(messages):
+            if idx in to_collapse:
+                norm_path = to_collapse[idx]
+                updated.append({
+                    **msg,
+                    "content": f"{cls.MARKER} {norm_path} (newer read in context)",
+                })
+            else:
+                updated.append(dict(msg))
+        return updated, len(to_collapse)
+
+
+def micro_compact_observations(
+    messages: list[dict[str, str]],
+    *,
+    step: int,
+    polling_interval_steps: int = DEFAULT_POLLING_INTERVAL_STEPS,
+    compaction_polling_steps: int | None = None,
+    last_polled_step: int = -1,
+    keep_groups: int = 5,
+    max_chars: int = 0,
+    protect: Callable[[dict[str, str]], bool] | None = None,
+    cleared_marker: str = CLEARED_OBSERVATION_MARKER,
+    close_superseded_reads: bool = True,
+    parse_action: Callable[[str], Any] | None = None,
+) -> PollingCompactionResult:
+    """H08-S03-01 + H08-S03-02: batch observation micro-compaction on polling steps only.
+
+    On non-polling turns, returns immediately without mutating history (preserving KV prefix cache)
+    and without running `ClosedWindow`.
+    On polling turns, runs `ClosedWindow` first and then elides older tool observations beyond
+    `keep_groups` in a single batch when `max_chars <= 0` or total chars exceed `max_chars`.
+    """
+    interval = polling_interval_steps if compaction_polling_steps is None else compaction_polling_steps
+    chars_before = _total_chars(messages)
+    if not is_polling_step(step, polling_interval_steps=interval, last_polled_step=last_polled_step):
+        return PollingCompactionResult(
+            messages=list(messages),
+            polled=False,
+            elided_count=0,
+            closed_window_count=0,
+            chars_before=chars_before,
+            chars_after=chars_before,
+        )
+
+    working = [dict(m) for m in messages]
+    closed_count = 0
+    if close_superseded_reads:
+        working, closed_count = ClosedWindow.collapse(
+            working,
+            in_polling_window=True,
+            parse_action=parse_action,
+            protect=protect,
+        )
+
+    elided_count = 0
+    if max_chars <= 0 or _total_chars(working) > max_chars:
+        min_idx = max(2, _stable_end(working))
+        obs = [
+            i
+            for i, m in enumerate(working)
+            if m.get("role") == "user"
+            and i >= min_idx
+            and not m.get("content", "").startswith(cleared_marker)
+            and not m.get("content", "").startswith(CLOSED_WINDOW_MARKER)
+            and not (protect is not None and protect(m))
+        ]
+        cutoff = max(len(obs) - max(0, int(keep_groups)), 0)
+        for i in obs[:cutoff]:
+            first = working[i].get("content", "").split("\n", 1)[0][:300]
+            working[i]["content"] = f"{cleared_marker} {first} (полный текст — transcript.jsonl)"
+            elided_count += 1
+
+    return PollingCompactionResult(
+        messages=working,
+        polled=True,
+        elided_count=elided_count,
+        closed_window_count=closed_count,
+        chars_before=chars_before,
+        chars_after=_total_chars(working),
     )
