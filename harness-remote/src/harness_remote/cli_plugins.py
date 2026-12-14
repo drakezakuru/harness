@@ -33,6 +33,8 @@ from .handoff import HandoffBusy, HandoffError, load_handoff
 from .owner_client import OwnerClientError, UnsupportedOwnerOperation
 from .self_install import InstallTarget, SelfInstaller, SelfInstallError, default_manifest
 from .sync_preview import PreviewError, offline_upload_preview
+from .web_auth import WebAuthConfigError, validate_web_bind_host
+from .web_gateway import WEB_CAPABILITIES, build_web_gateway
 from .sync_transport import (
     TransportError,
     apply_local_diff,
@@ -770,6 +772,104 @@ def _handle_handoff(args: argparse.Namespace, ctx: CliContext) -> int:
     return EXIT_OK
 
 
+# ---- web --------------------------------------------------------------------
+
+def _register_web(sub) -> None:
+    web_p = sub.add_parser("web", help="Тонкий локальный HTTP/SSE/WS шлюз (status, review, steer)")
+    web_p.add_argument("--host", default="127.0.0.1", help="Адрес привязки (по умолчанию 127.0.0.1; wildcard запрещён)")
+    web_p.add_argument("--port", type=int, default=0, help="TCP-порт (0 — свободный порт)")
+    web_p.add_argument("--session", dest="session_id", default=None, help="Идентификатор сессии для просмотра")
+    web_p.add_argument("--allow-non-loopback", action="store_true", help="Явно разрешить не-loopback адрес (wildcard запрещён)")
+    web_p.add_argument("--pairing-store", default=None, help="Путь к 0600 JSON-файлу PairingStore")
+    web_p.add_argument("--config", default=None, help="Путь к конфигурации")
+    web_p.add_argument("--once-info", action="store_true", help="Поднять шлюз, вывести bootstrap-информацию и сразу завершиться")
+    web_p.add_argument("--json", action="store_true", help="Вывести JSON-объект в stdout")
+
+
+def _handle_web(args: argparse.Namespace, ctx: CliContext) -> int:
+    env = ctx.make_env(ctx.cfg)
+    json_mode = bool(getattr(args, "json", False))
+    try:
+        canonical_host = validate_web_bind_host(
+            args.host,
+            allow_non_loopback=bool(getattr(args, "allow_non_loopback", False)),
+        )
+    except WebAuthConfigError as exc:
+        env.err(f"ошибка web: {exc}")
+        if json_mode:
+            ctx.emit({"type": "error", "code": exc.code, "message": str(exc), "exit_code": EXIT_USAGE}, env.stdout)
+        return EXIT_USAGE
+
+    if type(args.port) is not int or not (0 <= args.port <= 65535):
+        msg = f"недопустимый порт: {args.port!r}"
+        env.err(f"ошибка web: {msg}")
+        if json_mode:
+            ctx.emit({"type": "error", "code": "invalid_port", "message": msg, "exit_code": EXIT_USAGE}, env.stdout)
+        return EXIT_USAGE
+
+    session_id = getattr(args, "session_id", None)
+    session_dir: Path | None = None
+    if session_id is not None:
+        if not SESSION_ID.fullmatch(session_id):
+            msg = f"недопустимое имя сессии: {session_id!r}"
+            env.err(f"ошибка web: {msg}")
+            if json_mode:
+                ctx.emit({"type": "error", "code": "invalid_session", "message": msg, "exit_code": EXIT_USAGE}, env.stdout)
+            return EXIT_USAGE
+        try:
+            cfg = ctx.resolve_config(args)
+            session_dir = Path(cfg.session.dir) / session_id
+        except (ConfigError, OSError) as exc:
+            env.err(f"ошибка конфигурации: {exc}")
+            if json_mode:
+                ctx.emit({"type": "error", "code": "invalid_config", "message": str(exc), "exit_code": EXIT_USAGE}, env.stdout)
+            return EXIT_USAGE
+
+    pairing_path = Path(args.pairing_store) if getattr(args, "pairing_store", None) else None
+    try:
+        gw = build_web_gateway(
+            host=canonical_host,
+            port=args.port,
+            allow_non_loopback=bool(getattr(args, "allow_non_loopback", False)),
+            session_id=session_id,
+            session_dir=session_dir,
+            pairing_storage_path=pairing_path,
+        )
+    except (WebAuthConfigError, OSError) as exc:
+        env.err(f"ошибка запуска web gateway: {exc}")
+        if json_mode:
+            ctx.emit({"type": "error", "code": "gateway_start_error", "message": str(exc), "exit_code": EXIT_USAGE}, env.stdout)
+        return EXIT_USAGE
+
+    try:
+        bootstrap_token = gw.issue_bootstrap_token()
+        info = {
+            "type": "web.gateway",
+            "host": gw.bind_host,
+            "port": gw.port,
+            "base_url": gw.base_url,
+            "bootstrap_url": gw.bootstrap_url(bootstrap_token),
+            "session_id": session_id,
+            "capabilities": list(WEB_CAPABILITIES),
+            "allow_non_loopback": bool(getattr(args, "allow_non_loopback", False)),
+            "pairing_store": str(pairing_path) if pairing_path is not None else None,
+            "once": bool(getattr(args, "once_info", False)),
+        }
+        if json_mode:
+            ctx.emit(info, env.stdout)
+        else:
+            env.out(f"sqwidix web: {info['base_url']} (capabilities: {', '.join(WEB_CAPABILITIES)})")
+            env.out(f"bootstrap: {info['bootstrap_url']}")
+        if getattr(args, "once_info", False):
+            return EXIT_OK
+        gw.serve_forever()
+        return EXIT_OK
+    except KeyboardInterrupt:
+        return EXIT_OK
+    finally:
+        gw.close()
+
+
 sync_plugin = CliPlugin(name="sync", register=_register_sync, handler=_handle_sync)
 server_plugin = CliPlugin(name="server", register=_register_server, handler=_handle_server)
 self_install_plugin = CliPlugin(name="self-install", register=_register_self_install, handler=_handle_self_install)
@@ -801,6 +901,13 @@ sidecar_plugin = CliPlugin(
     internal=True, help_text="Долгоживущий duplex stdio JSONL sidecar",
 )
 handoff_plugin = CliPlugin(name="handoff", register=_register_handoff, handler=_handle_handoff)
+web_plugin = CliPlugin(
+    name="web",
+    register=_register_web,
+    handler=_handle_web,
+    needs_config=False,
+    help_text="Тонкий локальный HTTP/SSE/WS шлюз (status, review, steer)",
+)
 
 PLUGINS: tuple[CliPlugin, ...] = (
     sync_plugin,
@@ -812,4 +919,5 @@ PLUGINS: tuple[CliPlugin, ...] = (
     execution_policy_plugin,
     sidecar_plugin,
     handoff_plugin,
+    web_plugin,
 )
