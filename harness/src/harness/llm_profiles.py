@@ -8,13 +8,23 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from harness.config import Config, ConfigError, ModelConfig
-from harness.model import HttpModel, Model
+from .config import (
+    Config,
+    ConfigError,
+    ModelConfig,
+    format_env_secret_ref,
+    validate_secret_ref,
+)
+from .model import HttpModel, Model
 
 MAX_PROFILES = 32
+DEFAULT_VALIDATE_MIN_INTERVAL_S = 10.0
 
 
 class ProfileError(ValueError):
@@ -102,15 +112,116 @@ def profiles_payload(cfg: Config) -> dict[str, Any]:
     }
 
 
+def format_profile_secret_ref(ref: str | None, *, env_var: str | None = None) -> str | None:
+    """Validate/format a disk-safe secret pointer for a saved profile (`H08-S05-04`).
+
+    When `env_var` is given, returns `env:<VAR_NAME>` so only the variable name is
+    persisted on disk, never the secret value.
+    """
+    if env_var is not None:
+        return format_env_secret_ref(env_var)
+    if ref is None:
+        return None
+    return validate_secret_ref(ref, section="profiles")
+
+
+@dataclass(frozen=True)
+class KeyValidationResult:
+    """Result of an optional 1-step key/route validity check on save (`H08-S08-12`)."""
+
+    ok: bool
+    detail: str
+    skipped: bool = False
+    rate_limited: bool = False
+    retry_after_s: float | None = None
+
+
+class RouteValidationRateLimiter:
+    """Per-route/profile minimum-interval rate limiter for save-time validity checks (`H08-S08-12`)."""
+
+    def __init__(
+        self,
+        *,
+        min_interval_s: float = DEFAULT_VALIDATE_MIN_INTERVAL_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._min_interval_s = max(0.0, float(min_interval_s))
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._last_checked: dict[str, float] = {}
+
+    def check_and_record(self, route_key: str) -> tuple[bool, float]:
+        now = self._clock()
+        with self._lock:
+            prev = self._last_checked.get(route_key)
+            if prev is not None and self._min_interval_s > 0.0:
+                elapsed = now - prev
+                if elapsed < self._min_interval_s:
+                    return False, max(0.0, self._min_interval_s - elapsed)
+            self._last_checked[route_key] = now
+            return True, 0.0
+
+    def reset(self, route_key: str | None = None) -> None:
+        with self._lock:
+            if route_key is None:
+                self._last_checked.clear()
+            else:
+                self._last_checked.pop(route_key, None)
+
+
+_DEFAULT_VALIDATION_LIMITER = RouteValidationRateLimiter()
+
+
+def validate_route_on_save(
+    route: ModelConfig,
+    *,
+    offline: bool = False,
+    skip_check: bool = False,
+    timeout: float = 10.0,
+    rate_limiter: RouteValidationRateLimiter | None = None,
+    route_key: str | None = None,
+    probe_fn: Callable[[ModelConfig, float], tuple[bool, str]] | None = None,
+) -> KeyValidationResult:
+    """Optional minimal 1-step key/route validity check with rate limiting (`H08-S08-12`).
+
+    - Skipped cleanly when `offline=True` or `skip_check=True` (no network call, no rate-limit charge).
+    - Rate-limited per route/profile to avoid spamming provider endpoints on rapid saves.
+    - Uses `/models` probe (`probe_profile`) by default — minimal 1-step, zero billable generation.
+    """
+    if offline or skip_check:
+        reason = "offline" if offline else "skip_check"
+        return KeyValidationResult(ok=True, detail=f"проверка маршрута пропущена ({reason})", skipped=True)
+    key = route_key or f"{route.base_url.rstrip('/')}|{route.model}"
+    limiter = _DEFAULT_VALIDATION_LIMITER if rate_limiter is None else rate_limiter
+    allowed, wait_s = limiter.check_and_record(key)
+    if not allowed:
+        return KeyValidationResult(
+            ok=False,
+            detail=f"проверка маршрута ограничена по частоте; повторите через {wait_s:.1f}s",
+            rate_limited=True,
+            retry_after_s=wait_s,
+        )
+    if probe_fn is not None:
+        ok, detail = probe_fn(route, timeout)
+    else:
+        ok, detail = probe_profile(route, timeout=timeout)
+    return KeyValidationResult(ok=ok, detail=detail)
+
+
 __all__ = [
+    "DEFAULT_VALIDATE_MIN_INTERVAL_S",
+    "KeyValidationResult",
     "MAX_PROFILES",
     "ProfileError",
+    "RouteValidationRateLimiter",
     "SwitchResult",
     "build_profile_model",
     "describe_profiles",
+    "format_profile_secret_ref",
     "probe_profile",
     "profile_names",
     "profiles_payload",
     "resolve_profile",
     "switch_profile",
+    "validate_route_on_save",
 ]
