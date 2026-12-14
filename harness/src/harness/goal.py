@@ -250,6 +250,181 @@ class GoalRuntime:
         return self._streak >= self.no_progress_limit
 
 
+# --- H08-S06-10: no_progress_circuit_breaker (A20: steps/seconds only, no token budgets) ----------------
+@dataclass(frozen=True)
+class CircuitBreakerDecision:
+    tripped: bool
+    streak: int
+    empty_streak: int
+    backoff_seconds: float
+    backoff_steps: int
+    reason: str = ""
+    detail: str = ""
+
+
+class NoProgressCircuitBreaker:
+    """Autonomous goal circuit breaker (`H08-S06-10`).
+
+    Tracks consecutive turns without an actual `committed_file_change` (ignoring
+    empty no-op edits) and consecutive empty model responses. Applies increasing
+    backoff in seconds/steps (A20, never token budgets) and cleanly trips to stop
+    the cycle instead of burning steps idly.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_no_progress_turns: int = 5,
+        max_empty_responses: int = 3,
+        base_backoff_s: float = 0.5,
+        max_backoff_s: float = 16.0,
+        backoff_factor: float = 2.0,
+        base_backoff_steps: int = 1,
+    ) -> None:
+        self.max_no_progress_turns = max(1, int(max_no_progress_turns))
+        self.max_empty_responses = max(1, int(max_empty_responses))
+        self.base_backoff_s = max(0.0, float(base_backoff_s))
+        self.max_backoff_s = max(self.base_backoff_s, float(max_backoff_s))
+        self.backoff_factor = max(1.0, float(backoff_factor))
+        self.base_backoff_steps = max(1, int(base_backoff_steps))
+
+        self._no_progress_streak = 0
+        self._empty_streak = 0
+        self._tripped = False
+        self._total_backoff_s = 0.0
+        self._pending_backoff_s = 0.0
+        self._last_decision: CircuitBreakerDecision | None = None
+
+    @property
+    def tripped(self) -> bool:
+        return self._tripped
+
+    @property
+    def streak(self) -> int:
+        return self._no_progress_streak
+
+    @property
+    def empty_streak(self) -> int:
+        return self._empty_streak
+
+    @property
+    def total_backoff_s(self) -> float:
+        return self._total_backoff_s
+
+    @property
+    def last_decision(self) -> CircuitBreakerDecision | None:
+        return self._last_decision
+
+    def consume_pending_backoff_s(self) -> float:
+        delay, self._pending_backoff_s = self._pending_backoff_s, 0.0
+        return delay
+
+    def reset(self) -> None:
+        self._no_progress_streak = 0
+        self._empty_streak = 0
+        self._tripped = False
+        self._pending_backoff_s = 0.0
+        self._last_decision = None
+
+    def record_turn(
+        self,
+        *,
+        committed_file_change: bool = False,
+        noop_edit: bool = False,
+        empty_response: bool = False,
+    ) -> CircuitBreakerDecision:
+        """Record one autonomous goal turn and return backoff / trip decision."""
+        effective_change = bool(committed_file_change) and not bool(noop_edit) and not bool(empty_response)
+        if effective_change:
+            self._no_progress_streak = 0
+            self._empty_streak = 0
+            self._pending_backoff_s = 0.0
+            decision = CircuitBreakerDecision(
+                tripped=False,
+                streak=0,
+                empty_streak=0,
+                backoff_seconds=0.0,
+                backoff_steps=0,
+            )
+            self._last_decision = decision
+            return decision
+
+        self._no_progress_streak += 1
+        if empty_response:
+            self._empty_streak += 1
+        else:
+            self._empty_streak = 0
+
+        backoff_s = min(
+            self.max_backoff_s,
+            self.base_backoff_s * (self.backoff_factor ** (self._no_progress_streak - 1)),
+        )
+        backoff_steps = self.base_backoff_steps * self._no_progress_streak
+        self._total_backoff_s += backoff_s
+
+        if self._empty_streak >= self.max_empty_responses:
+            self._tripped = True
+            self._pending_backoff_s = 0.0
+            decision = CircuitBreakerDecision(
+                tripped=True,
+                streak=self._no_progress_streak,
+                empty_streak=self._empty_streak,
+                backoff_seconds=backoff_s,
+                backoff_steps=backoff_steps,
+                reason="empty_response_circuit_breaker",
+                detail=(
+                    f"no_progress_circuit_breaker: {self._empty_streak} empty model responses "
+                    f"in a row (backoff={backoff_s:g}s, steps={backoff_steps})"
+                ),
+            )
+        elif self._no_progress_streak >= self.max_no_progress_turns:
+            self._tripped = True
+            self._pending_backoff_s = 0.0
+            decision = CircuitBreakerDecision(
+                tripped=True,
+                streak=self._no_progress_streak,
+                empty_streak=self._empty_streak,
+                backoff_seconds=backoff_s,
+                backoff_steps=backoff_steps,
+                reason="no_progress_circuit_breaker",
+                detail=(
+                    f"no_progress_circuit_breaker: {self._no_progress_streak} consecutive turns "
+                    f"without committed_file_change (backoff={backoff_s:g}s, steps={backoff_steps})"
+                ),
+            )
+        else:
+            self._pending_backoff_s = backoff_s
+            decision = CircuitBreakerDecision(
+                tripped=False,
+                streak=self._no_progress_streak,
+                empty_streak=self._empty_streak,
+                backoff_seconds=backoff_s,
+                backoff_steps=backoff_steps,
+            )
+        self._last_decision = decision
+        return decision
+
+
+def no_progress_circuit_breaker(
+    *,
+    max_no_progress_turns: int = 5,
+    max_empty_responses: int = 3,
+    base_backoff_s: float = 0.5,
+    max_backoff_s: float = 16.0,
+    backoff_factor: float = 2.0,
+    base_backoff_steps: int = 1,
+) -> NoProgressCircuitBreaker:
+    """Create a `NoProgressCircuitBreaker` for the autonomous goal loop (`H08-S06-10`)."""
+    return NoProgressCircuitBreaker(
+        max_no_progress_turns=max_no_progress_turns,
+        max_empty_responses=max_empty_responses,
+        base_backoff_s=base_backoff_s,
+        max_backoff_s=max_backoff_s,
+        backoff_factor=backoff_factor,
+        base_backoff_steps=base_backoff_steps,
+    )
+
+
 def pause_reason_for(stop_reason: str, partial: bool) -> str | None:
     """S137-03: every pause/stop carries one of the four reasons."""
     if stop_reason == "finish" and not partial:

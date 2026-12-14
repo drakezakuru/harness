@@ -105,7 +105,7 @@ from harness.memory_runtime import MemoryRuntime
 from .model_orchestrator import Complexity, estimate_complexity
 # Phase G modules are imported relatively: the reviewed legacy-identifier inventory of this
 # file (scripts/rename_guard.py) counts absolute `harness` imports.
-from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact
+from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact, micro_compact_observations
 from .acceptance import AcceptanceBoard
 from .background import BackgroundTasks, format_background_event
 from .edit_blocks import SearchReplaceError, apply_search_replace, format_edit_error
@@ -118,9 +118,19 @@ from .goal import (
     GoalRuntime,
     GoalSpec,
     GoalVerification,
+    NoProgressCircuitBreaker,
+    no_progress_circuit_breaker,
     pause_reason_for,
     verify_goal,
 )
+from .prompt_prefix_pin import (
+    REASON_CHANGE_GOAL,
+    REASON_CHANGE_MODE,
+    REASON_CHANGE_MODEL,
+    REASON_RESET_COMPACTION,
+    PromptPrefixPin,
+)
+from .repeat_guard import RepeatGuard, ToolCallObservation
 from .instructions import INSTRUCTIONS_MARKER, SHORT_INTRO, InstructionLoader, normalize_rel, to_workspace_rel, walk_tree
 from .modes import (
     PHASE_BUILD,
@@ -619,7 +629,11 @@ class Shared:
                  # [plan_split].enabled=false (CLI `plan run`). None -> config value.
                  plan_split_enabled: bool | None = None,
                  # S133-06: программный реестр плагинов; None -> builtin (пустые хуки).
-                 plugins: PluginRegistry | None = None) -> None:
+                 plugins: PluginRegistry | None = None,
+                 # Z4A-LOOP-CACHE: polling-window compaction, goal circuit breaker, injectable sleep.
+                 compaction_polling_steps: int | None = None,
+                 goal_circuit_breaker: NoProgressCircuitBreaker | None = None,
+                 sleep: Callable[[float], None] | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
@@ -658,6 +672,9 @@ class Shared:
             cfg, self.workspace, event_sink=self._record_permission_event)
         # S134-04: session model switch (CLI validates via backend before applying).
         self.llm_switch = llm_switch
+        self.compaction_polling_steps = compaction_polling_steps
+        self.goal_circuit_breaker = goal_circuit_breaker
+        self.sleep = sleep
         # S134-07: ACP tool_call/tool_call_update notifications (action start/finish).
         self.action_observer = action_observer
         self.log, self.metrics, self.browser, self.web, self.notifier, self.out = log, metrics, browser, web, notifier, out
@@ -893,6 +910,13 @@ class AgentLoop:
         # S132-16/S133-07/S137-20: project and user instructions; every agent loads its own set.
         self._instructions = InstructionLoader.from_config(shared.cfg, shared.workspace)
         self._compact_step = -COMPACT_COOLDOWN_STEPS
+        raw_polling = shared.compaction_polling_steps
+        if raw_polling is None:
+            raw_polling = getattr(shared.cfg.context, "polling_interval_steps", None)
+        if raw_polling is None:
+            raw_polling = getattr(shared.cfg.context, "compaction_polling_steps", None)
+        self._polling_interval_steps = max(1, int(raw_polling)) if raw_polling is not None else 1
+        self._last_polled_step = -1
 
         if shared.project_commands:
             names = sorted(shared.project_commands)[:30]
@@ -906,6 +930,15 @@ class AgentLoop:
         if context_blocks:
             self.messages.append({"role": "user", "content": "\n\n".join(context_blocks)})
         self.messages.append({"role": "user", "content": user_content})
+        # H08-S06-06: pin initial system prompt prefix and forbid disk rebuilds inside tool loop.
+        self._prefix_pin = PromptPrefixPin(
+            system_prompt=prompt,
+            model=str(getattr(self.model_config, "model", "") or ""),
+            mode=str(shared.approval_mode or self.phase),
+            goal=goal,
+        )
+        # H08-S06-12 + H08-S10-08: unified RepeatGuard (unordered rounds, periods 1..10, mutating churn).
+        self._repeat_guard = RepeatGuard(max_identical_rounds=max(2, int(self.limits.repeated_actions)))
         self._transport = transport if depth == 0 else None  # серверные дети — только у корня
         self.children: ChildStrategy | None = None
         self.step = 0
@@ -983,6 +1016,18 @@ class AgentLoop:
         # S137-01/S137-02: goal runtime and fresh tool evidence.
         self._goal: GoalSpec | None = shared.goal_spec if self.is_root else None
         self._goal_runtime = GoalRuntime() if self._goal is not None else None
+        # H08-S06-10: autonomous goal no-progress circuit breaker (steps/seconds only, A20).
+        if self._goal is not None:
+            if shared.goal_circuit_breaker is not None:
+                self._goal_circuit_breaker: NoProgressCircuitBreaker | None = shared.goal_circuit_breaker
+            else:
+                self._goal_circuit_breaker = no_progress_circuit_breaker(
+                    max_no_progress_turns=max(5, int(self.limits.no_progress_steps)),
+                    max_empty_responses=max(2, int(getattr(self.model_config, "empty_retries", 1)) + 1),
+                    base_backoff_s=0.5 if shared.sleep is not None else 0.0,
+                )
+        else:
+            self._goal_circuit_breaker = None
         self._goal_checked_step = 0
         self._goal_last: GoalVerification | None = None
         self._evidence: list[dict[str, Any]] = []
@@ -1388,22 +1433,56 @@ class AgentLoop:
     def _observe(self, text: str) -> None:
         self.messages.append({"role": "user", "content": text})
 
+    def rebuild_system_prompt_from_disk(self) -> str:
+        """Rebuild the system prompt from disk; strictly forbidden inside the active tool loop (`H08-S06-06`)."""
+        self._prefix_pin.assert_disk_rebuild_allowed(source="disk", step=self.step)
+        prompt = system_prompt(
+            self.role, self.allowed, self.s.approval_mode, role_spec=self.role_spec,
+            phase=self.phase, goal=self._goal if self.depth == 0 else None,
+            advertised=self.s.approval_policy.advertised_actions(self.allowed),
+            extra_actions=self._plugin_actions,
+        )
+        prompt = self.s.plugins.transform_prompt(
+            prompt,
+            {"role": self.role, "mode": self.s.approval_mode, "phase": self.phase, "agent_id": self.agent_id},
+        )
+        return prompt
+
     def _compact(self) -> None:
-        """Тела старых наблюдений заменяются маркером, первая строка остаётся; последние N групп целы."""
-        if sum(len(m["content"]) for m in self.messages) <= self.s.cfg.context.max_chars:
+        """Тела старых наблюдений заменяются маркером, первая строка остаётся; последние N групп целы.
+
+        H08-S03-01 + H08-S03-02: when `polling_interval_steps > 1`, observation micro-compaction
+        and `ClosedWindow` run strictly on polling steps so non-polling turns keep the history
+        prefix byte-identical for provider KV prompt caching.
+        """
+        over_chars = sum(len(m["content"]) for m in self.messages) > self.s.cfg.context.max_chars
+        if not over_chars and self._polling_interval_steps <= 1:
             return
         # S135-15: сначала историю сжимает модель (сводка с цепочкой и file-ops). Затирание тел и
         # свёртка в строки — запасной путь: только когда модель выключена или не смогла.
         # «skip» (сворачивать нечего, кулдаун, остановка, бюджет) не включает запасной путь:
         # иначе он опережает модельную сводку и портит историю, которую та сохраняет.
-        if self._model_compact() != "fallback":
+        if over_chars and self._model_compact() != "fallback":
             return
-        obs = [i for i, m in enumerate(self.messages)
-               if m["role"] == "user" and i >= 2 and not m["content"].startswith(CLEARED)
-               and not self._is_context_protected(m)]
-        for i in obs[: max(len(obs) - self.s.cfg.context.keep_groups, 0)]:
-            first = self.messages[i]["content"].split("\n", 1)[0][:300]
-            self.messages[i]["content"] = f"{CLEARED} {first} (полный текст — transcript.jsonl)"
+        micro = micro_compact_observations(
+            self.messages,
+            step=self.step,
+            polling_interval_steps=self._polling_interval_steps,
+            last_polled_step=self._last_polled_step,
+            keep_groups=self.s.cfg.context.keep_groups,
+            max_chars=self.s.cfg.context.max_chars,
+            protect=self._is_context_protected,
+            cleared_marker=CLEARED,
+            close_superseded_reads=True,
+            parse_action=parse_action,
+        )
+        if not micro.polled:
+            return
+        self._last_polled_step = self.step
+        compacted_any = False
+        if micro.elided_count > 0 or micro.closed_window_count > 0:
+            self.messages = micro.messages
+            compacted_any = True
         if sum(len(m["content"]) for m in self.messages) > self.s.cfg.context.max_chars:
             from harness.compaction import compact_messages
 
@@ -1415,6 +1494,13 @@ class AgentLoop:
             )
             if res.compacted:
                 self.messages = res.messages
+                compacted_any = True
+        if compacted_any and self.messages:
+            self._prefix_pin.transition(
+                REASON_RESET_COMPACTION,
+                system_prompt=self.messages[0]["content"],
+                step=self.step,
+            )
 
     # --- S132-16/S133-07/S135-10/S137-20/S135-14: инструкции проекта, @-ссылки, касания путей ---
     def _prepare_context(self) -> None:
@@ -1612,6 +1698,12 @@ class AgentLoop:
                 return "skip"  # сворачивать нечего: запасной путь не должен опережать модельную сводку
             self.messages = result.messages
             self._compact_step = self.step
+            if self.messages:
+                self._prefix_pin.transition(
+                    REASON_RESET_COMPACTION,
+                    system_prompt=self.messages[0]["content"],
+                    step=self.step,
+                )
             self.s.read_tracker.clear()  # folded reads are no longer in the context: let the agent read them again
             self._line(f"контекст сжат: сводка {result.summary_number}, свёрнуто {result.folded} сообщений, "
                        f"файловых операций {result.file_ops}")
@@ -1979,6 +2071,20 @@ class AgentLoop:
                 return model.complete(msgs)
 
             messages = self._model_messages()
+            if self.messages:
+                pin_check = self._prefix_pin.verify(
+                    system_prompt=self.messages[0]["content"],
+                    step=self.step,
+                )
+                if not pin_check.ok:
+                    self.s.session.append_step({
+                        "agent": self.agent_id,
+                        "step": self.step,
+                        "kind": "prefix_drift",
+                        "reasons": list(pin_check.reasons),
+                        "pinned_hash": pin_check.pinned_hash,
+                        "observed_hash": pin_check.observed_hash,
+                    })
             empty_attempts = 0
             empty_retries = max(0, int(getattr(self.model_config, "empty_retries", 1)))
             while True:
@@ -1991,6 +2097,12 @@ class AgentLoop:
                             comp = emergency_compact(self.messages, keep_groups=5)
                             if comp.compacted:
                                 self.messages = comp.messages
+                                if self.messages:
+                                    self._prefix_pin.transition(
+                                        REASON_RESET_COMPACTION,
+                                        system_prompt=self.messages[0]["content"],
+                                        step=self.step,
+                                    )
                                 messages = self._model_messages()
                                 reply = _invoke(messages)
                             else:
@@ -2069,6 +2181,19 @@ class AgentLoop:
                         "повтор стрима после первого part запрещён; см. счётчик empty_replies",
                     )
                 self._line(f"шаг {self.step}  (пустой ответ модели, повтор {empty_attempts + 1}/{empty_retries})")
+                if self._goal_circuit_breaker is not None:
+                    cb_dec = self._goal_circuit_breaker.record_turn(empty_response=True)
+                    if cb_dec.tripped:
+                        self.s.session.append_step({
+                            "agent": self.agent_id, "step": self.step, "kind": "goal.circuit_breaker",
+                            "reason": cb_dec.reason, "streak": cb_dec.streak,
+                            "empty_streak": cb_dec.empty_streak,
+                            "backoff_s": cb_dec.backoff_seconds, "backoff_steps": cb_dec.backoff_steps,
+                        })
+                        return self._finish("no_progress", cb_dec.detail, True, pause_reason=PAUSE_NO_PROGRESS)
+                    delay = self._goal_circuit_breaker.consume_pending_backoff_s()
+                    if delay > 0:
+                        (self.s.sleep or time.sleep)(delay)
                 if empty_attempts >= empty_retries:
                     return self._finish("model_error", "модель вернула пустой ответ (finish=stop) после повторов", True,
                                         "пустой ответ не считается ошибкой протокола; см. счётчик empty_replies")
@@ -2314,39 +2439,58 @@ class AgentLoop:
 
     def _run(self) -> Report:
         s = self.s
-        while True:
-            if self._stop_requested():
-                return self._stopped()
-            self._deliver_background_answers()
-            self._deliver_background_results()
-            self._deliver_background()
-            hit = check(self.limits, self.step, s.budget)
-            if hit and hit.hard:
-                self._line(f"остановка: {hit.detail}")
-                return self._finish(hit.kind, hit.detail, True, "жёсткий потолок: финальный ход не делался")
-            if hit:
-                return self._final_turn(hit.kind, hit.detail)
-            # S139-11: root-only no-progress stop; the final turn still lets the
-            # model produce an honest finish partial (or the report is built without it).
-            if self.is_root and self._no_progress >= self.limits.no_progress_steps:
-                detail = (f"{self._no_progress} шагов подряд без изменений файлов "
-                          "и без новых результатов инструментов")
-                self._line(f"остановка: {detail}")
-                return self._final_turn("no_progress", detail)
-            self._compact()
-            self._heartbeat_tick()
-            # S139-10: reminders are a separate observation channel and never spend a step.
-            self._maybe_system_reminders()
-            result = self._model_step()
-            if isinstance(result, Report):
-                return result
-            if result is self._NEXT:
-                continue
-            outcome = self._execute(result)  # type: ignore[arg-type]
-            if isinstance(outcome, Report):
-                return outcome
-            if self.is_root and self.step % s.cfg.session.checkpoint_every == 0:
-                self._checkpoint()
+        with self._prefix_pin.active_tool_loop():
+            while True:
+                if self._stop_requested():
+                    return self._stopped()
+                self._deliver_background_answers()
+                self._deliver_background_results()
+                self._deliver_background()
+                hit = check(self.limits, self.step, s.budget)
+                if hit and hit.hard:
+                    self._line(f"остановка: {hit.detail}")
+                    return self._finish(hit.kind, hit.detail, True, "жёсткий потолок: финальный ход не делался")
+                if hit:
+                    return self._final_turn(hit.kind, hit.detail)
+                # H08-S06-10: autonomous goal no-progress circuit breaker (increasing backoff + clean stop).
+                if self.is_root and self._goal_circuit_breaker is not None:
+                    if self._goal_circuit_breaker.tripped:
+                        dec = self._goal_circuit_breaker.last_decision
+                        detail = dec.detail if dec is not None else "no_progress_circuit_breaker tripped"
+                        self.s.session.append_step({
+                            "agent": self.agent_id, "step": self.step, "kind": "goal.circuit_breaker",
+                            "reason": dec.reason if dec is not None else "no_progress_circuit_breaker",
+                            "streak": self._goal_circuit_breaker.streak,
+                            "empty_streak": self._goal_circuit_breaker.empty_streak,
+                            "backoff_s": dec.backoff_seconds if dec is not None else 0.0,
+                            "backoff_steps": dec.backoff_steps if dec is not None else 0,
+                        })
+                        self._line(f"остановка: {detail}")
+                        return self._finish("no_progress", detail, True, pause_reason=PAUSE_NO_PROGRESS)
+                    delay = self._goal_circuit_breaker.consume_pending_backoff_s()
+                    if delay > 0:
+                        (s.sleep or time.sleep)(delay)
+                # S139-11: root-only no-progress stop; the final turn still lets the
+                # model produce an honest finish partial (or the report is built without it).
+                if self.is_root and self._no_progress >= self.limits.no_progress_steps:
+                    detail = (f"{self._no_progress} шагов подряд без изменений файлов "
+                              "и без новых результатов инструментов")
+                    self._line(f"остановка: {detail}")
+                    return self._final_turn("no_progress", detail)
+                self._compact()
+                self._heartbeat_tick()
+                # S139-10: reminders are a separate observation channel and never spend a step.
+                self._maybe_system_reminders()
+                result = self._model_step()
+                if isinstance(result, Report):
+                    return result
+                if result is self._NEXT:
+                    continue
+                outcome = self._execute(result)  # type: ignore[arg-type]
+                if isinstance(outcome, Report):
+                    return outcome
+                if self.is_root and self.step % s.cfg.session.checkpoint_every == 0:
+                    self._checkpoint()
 
     def _final_turn(self, kind: str, detail: str) -> Report:
         """Мягкий лимит исчерпан: один ход, на котором допустим только finish; не получилось — отчёт без модели."""
@@ -2673,6 +2817,7 @@ class AgentLoop:
             action = Action("run_background", {"action": inner.type, "params": inner.params})
         if self._stop_requested():
             return self._stopped()
+        before_digest = self._workspace_file_digest(action)
         timed_out: ToolTimeoutError | None = None
         try:
             if action.type == "run_background":
@@ -2760,7 +2905,11 @@ class AgentLoop:
                 f"{limit} таймаутов инструментов подряд: {timed_out.action} не завершился за {timed_out.timeout_s:g} с",
                 True, "остановка после последовательных таймаутов; не завершившиеся вызовы "
                       f"({len(self._tools.abandoned)}) могут ещё выполняться в фоне; решение о продолжении за владельцем")
-        done = self._done_step(action, label, note, result)
+        committed_change, noop_edit = self._classify_mutation(action, note, before_digest)
+        done = self._done_step(
+            action, label, note, result,
+            committed_file_change=committed_change, noop_edit=noop_edit,
+        )
         if (self.is_root and getattr(self.children, "remote", False)
                 and action.type in ("spawn", "wait_children")):
             self._checkpoint()  # созданный на сервере ребёнок и потреблённый итог попадают в чекпоинт сразу, вместе с наблюдением
@@ -3070,6 +3219,11 @@ class AgentLoop:
             return self._done_step(action, label, "ошибка", f"LLM-профиль не применён: {detail}")
         self.model, self.model_config = result.model, result.config
         self.model_route = f"profile:{result.name}"
+        self._prefix_pin.transition(
+            REASON_CHANGE_MODEL,
+            model=str(result.config.model),
+            step=self.step,
+        )
         if self.is_root:
             # Later turns and children of this session use the switched route.
             self.s.model = result.model
@@ -3456,7 +3610,45 @@ class AgentLoop:
         lines.append(RESPONSE_STYLE_PROTOCOL_TEXT)
         self._system_reminder("+".join(kinds), "\n".join(lines))
 
-    def _done_step(self, action: Action, label: str, note: str, observation: str) -> None:
+    def _workspace_file_digest(self, action: Action) -> str | None:
+        """Best-effort SHA-256 of the target file before/after a mutating action."""
+        if action.type not in MUTATING_ACTIONS:
+            return None
+        raw_path = action.params.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        try:
+            candidate = (self.s.workspace / raw_path).resolve()
+            if not candidate.is_file():
+                return None
+            return hashlib.sha256(candidate.read_bytes()).hexdigest()
+        except OSError:
+            return None
+
+    def _classify_mutation(self, action: Action, note: str, before_digest: str | None) -> tuple[bool, bool]:
+        """Return `(committed_file_change, noop_edit)` for a completed action."""
+        if action.type not in MUTATING_ACTIONS or not note.startswith("ok"):
+            return False, False
+        after_digest = self._workspace_file_digest(action)
+        if before_digest is not None or after_digest is not None:
+            if before_digest == after_digest:
+                return False, True
+            return True, False
+        # Non-filesystem mock port fallback: detect explicit identical str_replace no-ops.
+        if action.type == "str_replace" and action.params.get("old_string") == action.params.get("new_string"):
+            return False, True
+        return True, False
+
+    def _done_step(
+        self,
+        action: Action,
+        label: str,
+        note: str,
+        observation: str,
+        *,
+        committed_file_change: bool = False,
+        noop_edit: bool = False,
+    ) -> None:
         self._set_activity(self._progress_action(action))
         self._line(f"шаг {self.step}  {label:<40} {note}")
         # S134-07: finished action (ACP tool_call_update notification).
@@ -3504,6 +3696,35 @@ class AgentLoop:
                                               "role": "observation", "content": notice})
             self._observe(notice)
         self._track_progress(action, note, observation)
+        # H08-S06-12 + H08-S10-08: RepeatGuard tracks shown + returned hashes; resets only on real tree move.
+        if committed_file_change:
+            self._repeat_guard.note_tree_moved()
+        repeat_verdict = self._repeat_guard.record_round([
+            ToolCallObservation(
+                tool=action.type,
+                params=action.params,
+                shown=model_observation,
+                returned=observation,
+                mutating=(action.type in MUTATING_ACTIONS),
+            )
+        ])
+        if repeat_verdict.triggered:
+            self.s.session.append_step({
+                "agent": self.agent_id,
+                "step": self.step,
+                "kind": "repeat_guard",
+                "repeat_kind": repeat_verdict.kind,
+                "streak": repeat_verdict.streak,
+                "period": repeat_verdict.period,
+                "tool": repeat_verdict.tool,
+                "detail": repeat_verdict.detail,
+            })
+        # H08-S06-10: autonomous goal circuit breaker tracks consecutive turns without committed_file_change.
+        if self._goal_circuit_breaker is not None and action.type != "finish":
+            self._goal_circuit_breaker.record_turn(
+                committed_file_change=committed_file_change,
+                noop_edit=noop_edit,
+            )
         # S137-02: journal fresh tool evidence for the independent verifier.
         if self._goal is not None and action.type not in NON_EVIDENCE_ACTIONS:
             self._evidence.append({"step": self.step, "action": action.type, "note": note,
@@ -3585,6 +3806,10 @@ class Deps:
     # F-01 4.3.7: explicit one-run opt-in for plan_split/plan_run (CLI `plan run`) even
     # when `[plan_split].enabled=false`; None keeps the config value.
     plan_split_enabled: bool | None = None
+    # Z4A-LOOP-CACHE: polling-window compaction, autonomous goal circuit breaker, injectable sleep.
+    compaction_polling_steps: int | None = None
+    goal_circuit_breaker: NoProgressCircuitBreaker | None = None
+    sleep: Callable[[float], None] | None = None
 
 
 def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
@@ -3634,7 +3859,10 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     llm_switch=deps.llm_switch, action_observer=deps.action_observer,
                     children_factory=deps.children_factory,
                     autonomous=deps.autonomous, workspace_trusted=deps.workspace_trusted,
-                    plan_split_enabled=deps.plan_split_enabled, plugins=deps.plugins)
+                    plan_split_enabled=deps.plan_split_enabled, plugins=deps.plugins,
+                    compaction_polling_steps=deps.compaction_polling_steps,
+                    goal_circuit_breaker=deps.goal_circuit_breaker,
+                    sleep=deps.sleep)
     allowed = registry.allowed_tools(role, is_root=True) | PLAN_STATE_TOOLS
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}
