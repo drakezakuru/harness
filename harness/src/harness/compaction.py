@@ -17,11 +17,13 @@ S135-15 (cline@271201e, ``sdk/packages/core/src/extensions/context/agentic-compa
 
 from __future__ import annotations
 
+import hashlib
 import json
 import posixpath
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from .safety import redact
@@ -500,6 +502,8 @@ class ClosedWindow:
         in_polling_window: bool,
         parse_action: Callable[[str], Any] | None = None,
         protect: Callable[[dict[str, str]], bool] | None = None,
+        archive: ObservationArchive | None = None,
+        step: int | None = None,
     ) -> tuple[list[dict[str, str]], int]:
         """Collapse superseded `read` observations. No-op when `in_polling_window` is False."""
         if not in_polling_window:
@@ -539,9 +543,17 @@ class ClosedWindow:
         for idx, msg in enumerate(messages):
             if idx in to_collapse:
                 norm_path = to_collapse[idx]
+                archive_note = ""
+                if archive is not None:
+                    entry = archive.archive(
+                        msg.get("content", ""),
+                        source=f"closed_window:{norm_path}",
+                        step=step,
+                    )
+                    archive_note = f" [archive_id={entry.archive_id}]"
                 updated.append({
                     **msg,
-                    "content": f"{cls.MARKER} {norm_path} (newer read in context)",
+                    "content": f"{cls.MARKER} {norm_path} (newer read in context){archive_note}",
                 })
             else:
                 updated.append(dict(msg))
@@ -561,6 +573,7 @@ def micro_compact_observations(
     cleared_marker: str = CLEARED_OBSERVATION_MARKER,
     close_superseded_reads: bool = True,
     parse_action: Callable[[str], Any] | None = None,
+    archive: ObservationArchive | None = None,
 ) -> PollingCompactionResult:
     """H08-S03-01 + H08-S03-02: batch observation micro-compaction on polling steps only.
 
@@ -589,6 +602,8 @@ def micro_compact_observations(
             in_polling_window=True,
             parse_action=parse_action,
             protect=protect,
+            archive=archive,
+            step=step,
         )
 
     elided_count = 0
@@ -605,8 +620,15 @@ def micro_compact_observations(
         ]
         cutoff = max(len(obs) - max(0, int(keep_groups)), 0)
         for i in obs[:cutoff]:
-            first = working[i].get("content", "").split("\n", 1)[0][:300]
-            working[i]["content"] = f"{cleared_marker} {first} (полный текст — transcript.jsonl)"
+            raw_content = working[i].get("content", "")
+            first = raw_content.split("\n", 1)[0][:300]
+            if archive is not None:
+                entry = archive.archive(raw_content, source="observation", step=step)
+                working[i]["content"] = (
+                    f"{cleared_marker} {first} (archive_id={entry.archive_id}; archive_read)"
+                )
+            else:
+                working[i]["content"] = f"{cleared_marker} {first} (полный текст — transcript.jsonl)"
             elided_count += 1
 
     return PollingCompactionResult(
@@ -617,3 +639,141 @@ def micro_compact_observations(
         chars_before=chars_before,
         chars_after=_total_chars(working),
     )
+
+
+# --- H08-S09-06: ObservationArchive & safe paginated `archive_read` --------------------------------------
+DEFAULT_ARCHIVE_READ_LIMIT = 4000
+MAX_ARCHIVE_READ_LIMIT = 64_000
+_ARCHIVE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+
+
+class ArchiveNotFoundError(KeyError):
+    """Raised when an `archive_id` is unknown or invalid."""
+
+
+@dataclass(frozen=True)
+class ArchiveEntry:
+    """Metadata for a single archived raw tool observation."""
+
+    archive_id: str
+    source: str
+    step: int | None
+    total_chars: int
+    total_lines: int
+    preview: str
+
+
+@dataclass(frozen=True)
+class ArchiveSlice:
+    """Paginated read result from `ObservationArchive` / `archive_read`."""
+
+    archive_id: str
+    content: str
+    offset: int
+    limit: int
+    total_chars: int
+    has_more: bool
+    next_offset: int | None
+
+
+class ObservationArchive:
+    """Store for raw tool outputs archived during observation compaction with safe paginated reads."""
+
+    def __init__(self, *, storage_dir: Path | None = None) -> None:
+        self._storage_dir = Path(storage_dir).resolve() if storage_dir is not None else None
+        self._entries: dict[str, ArchiveEntry] = {}
+        self._payloads: dict[str, str] = {}
+        self._seq = 0
+
+    def archive(self, content: str, *, source: str = "observation", step: int | None = None) -> ArchiveEntry:
+        if not isinstance(content, str):
+            raise TypeError("archive content must be a string")
+        self._seq += 1
+        digest = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()[:8]
+        archive_id = f"arc-{self._seq:04d}-{digest}"
+        preview = content.split("\n", 1)[0][:160]
+        entry = ArchiveEntry(
+            archive_id=archive_id,
+            source=str(source or "observation"),
+            step=step,
+            total_chars=len(content),
+            total_lines=content.count("\n") + (1 if content else 0),
+            preview=preview,
+        )
+        self._entries[archive_id] = entry
+        if self._storage_dir is not None:
+            self._storage_dir.mkdir(parents=True, exist_ok=True)
+            target = self._storage_dir / f"{archive_id}.txt"
+            target.write_text(content, encoding="utf-8")
+        else:
+            self._payloads[archive_id] = content
+        return entry
+
+    def _load_payload(self, archive_id: str) -> str:
+        if not isinstance(archive_id, str) or not _ARCHIVE_ID_RE.fullmatch(archive_id):
+            raise ArchiveNotFoundError(f"недопустимый archive_id: {archive_id!r}")
+        if archive_id not in self._entries:
+            raise ArchiveNotFoundError(f"архив не найден: {archive_id}")
+        if self._storage_dir is not None:
+            target = (self._storage_dir / f"{archive_id}.txt").resolve()
+            if target.parent != self._storage_dir or not target.is_file():
+                raise ArchiveNotFoundError(f"файл архива не найден: {archive_id}")
+            return target.read_text(encoding="utf-8")
+        return self._payloads[archive_id]
+
+    def get_entry(self, archive_id: str) -> ArchiveEntry:
+        if archive_id not in self._entries:
+            raise ArchiveNotFoundError(f"архив не найден: {archive_id}")
+        return self._entries[archive_id]
+
+    def list_entries(self) -> list[ArchiveEntry]:
+        return list(self._entries.values())
+
+    def read(
+        self,
+        archive_id: str,
+        *,
+        offset: int = 0,
+        limit: int = DEFAULT_ARCHIVE_READ_LIMIT,
+    ) -> ArchiveSlice:
+        """Read a safe paginated slice of an archived observation."""
+        if type(offset) is not int or offset < 0:
+            raise ValueError("offset должен быть целым числом >= 0")
+        if type(limit) is not int or limit < 1:
+            raise ValueError("limit должен быть целым числом >= 1")
+        bounded_limit = min(limit, MAX_ARCHIVE_READ_LIMIT)
+        payload = self._load_payload(archive_id)
+        total = len(payload)
+        chunk = payload[offset : offset + bounded_limit]
+        end = offset + len(chunk)
+        has_more = end < total
+        return ArchiveSlice(
+            archive_id=archive_id,
+            content=chunk,
+            offset=offset,
+            limit=bounded_limit,
+            total_chars=total,
+            has_more=has_more,
+            next_offset=end if has_more else None,
+        )
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __contains__(self, archive_id: object) -> bool:
+        return isinstance(archive_id, str) and archive_id in self._entries
+
+
+_DEFAULT_ARCHIVE = ObservationArchive()
+
+
+def archive_read(
+    archive_id: str,
+    offset: int = 0,
+    limit: int = DEFAULT_ARCHIVE_READ_LIMIT,
+    *,
+    archive: ObservationArchive | None = None,
+) -> ArchiveSlice:
+    """Safe paginated read of a raw tool output archived during observation compaction."""
+    target = _DEFAULT_ARCHIVE if archive is None else archive
+    return target.read(archive_id, offset=offset, limit=limit)

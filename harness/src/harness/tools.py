@@ -48,10 +48,22 @@ from .code_search import ReadTracker
 from .code_map import MAX_MAP_TOP, build_code_map
 from .edit_blocks import (
     EditProtocolError,
+    HashlineMismatchError,
     SearchReplaceError,
+    apply_hashline_edits,
     apply_search_replace,
     format_edit_error,
+    format_hashlines,
+    line_anchor,
+    line_hash,
     normalize_edit_blocks,
+)
+from .shell_hints import (
+    NativeToolAntipattern,
+    classify_native_tool_antipattern,
+    detect_native_tool_antipattern,
+    detect_shell_mismatch_hint,
+    shell_observation_hints,
 )
 from .images import (
     MAX_IMAGE_BYTES,
@@ -785,6 +797,76 @@ class LocalPort(ToolPort):
         return (f"edit: применено блоков {len(block_list)} в {rel} "
                 f"({len(text)} -> {len(new_text)} символов)"
                 + (f"\n{note}" if note else ""))
+
+    def read_hashlines(
+        self,
+        path: str,
+        *,
+        start_line: int | None = None,
+        end_line: int | None = None,
+    ) -> str:
+        """H08-S05-05: read a text file formatted with deterministic `L<num>:<hash>| <line>` anchors."""
+        for bound in (start_line, end_line):
+            if bound is not None and (type(bound) is not int or bound < 1):
+                raise ToolError("номер строки должен быть целым числом от 1")
+        if end_line is not None and end_line < (start_line or 1):
+            raise ToolError("end_line меньше start_line")
+        root_dir, rel = self._to_rel_and_root(path, allow_artifacts=True, allow_skills=True)
+        in_artifacts = self._session is not None and root_dir == self._session.artifacts.resolve()
+        in_skills = not in_artifacts and root_dir != self._ws
+        if not in_artifacts:
+            cand = Path(os.path.normpath(root_dir / rel))
+            if self._is_protected(cand):
+                raise ToolError("служебный каталог сессии недоступен")
+            if is_secret_read_denied(rel):
+                raise ToolError("файл с секретами читать нельзя")
+            if in_skills and is_vcs_or_config_path(rel):
+                raise ToolError("служебный путь навыка недоступен")
+        raw_bytes, _, _ = safe_open_read_bytes(root_dir, rel, max_bytes=10 * 1024 * 1024)
+        if b"\0" in raw_bytes:
+            raise ToolError("read_hashlines: бинарный файл не поддерживается")
+        text = _redact_file(raw_bytes.decode("utf-8", errors="replace"))
+        start = (start_line or 1) - 1
+        lines = text.splitlines(keepends=True)
+        chunk = "".join(lines[start:end_line])
+        formatted = format_hashlines(chunk, start_line=start_line or 1)
+        return untrusted(f"skill:{rel}" if in_skills else f"file:{rel}", self._budget("read", formatted))
+
+    def edit_hashlines(self, path: str, edits: list[dict[str, Any]]) -> str:
+        """H08-S05-05: apply hashline edits atomically with strict hash-mismatch refusal."""
+        rel = self.write_path(path)
+        raw, digest, _ = safe_open_read_bytes(self._ws, rel, max_bytes=10 * 1024 * 1024)
+        if b"\0" in raw:
+            raise ToolError("edit_hashlines: бинарный файл не редактируется")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ToolError("edit_hashlines: файл не в UTF-8") from None
+        try:
+            new_text = apply_hashline_edits(text, edits)
+        except (EditProtocolError, HashlineMismatchError, SearchReplaceError) as exc:
+            raise ToolError(str(exc)) from None
+        data = new_text.encode("utf-8")
+        receipt = atomic_write_bytes(
+            self._ws / rel,
+            data,
+            workspace=self._ws,
+            expected_base_sha256=digest,
+            create_parents=False,
+        )
+        if self._read_tracker is not None:
+            self._read_tracker.invalidate(
+                self._ws / rel,
+                agent_id=self._agent_id,
+                context_epoch=self._context_epoch,
+                new_digest=receipt.result_sha256,
+            )
+        note = python_syntax_note(rel, data)
+        return (
+            f"edit_hashlines: применено правок {len(edits)} в {rel} "
+            f"({len(text)} -> {len(new_text)} символов)"
+            + (f"\n{note}" if note else "")
+        )
 
     # --- браузер ---
     def _driver(self) -> BrowserDriver:
