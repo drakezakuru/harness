@@ -1080,6 +1080,9 @@ def _action_text(action: Action) -> str:
         for block in params.get("blocks") or []:
             if isinstance(block, dict):
                 parts.extend(str(block.get(key, "")) for key in ("search", "replace"))
+        for edit in params.get("hashline_edits") or []:
+            if isinstance(edit, dict):
+                parts.append(edit.get("replace", ""))
         return "\n".join(str(part) for part in parts if isinstance(part, str))
     return str(params.get("content", ""))
 
@@ -1112,7 +1115,7 @@ def secret_reason(action: Action, workspace: Path) -> str | None:
 def danger_reason(action: Action, workspace: Path) -> str | None:
     """Почему действие опасное (текст для журнала) или `None`."""
     t, p = action.type, action.params
-    if t == "write" and outside_workspace(str(p.get("path", "")), workspace):
+    if t in {"write", "edit", "delete"} and outside_workspace(str(p.get("path", "")), workspace):
         return "запись вне рабочей папки"
     if t in {"write", "edit", "delete"} and p.get("path"):
         git_check = is_git_metadata_write_blocked(str(p.get("path", "")), workspace)

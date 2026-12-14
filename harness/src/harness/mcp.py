@@ -14,6 +14,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from .secret_tags import SecretMasker
 from urllib.parse import urlsplit
 
 from harness.atomic_write import atomic_write_text
@@ -358,18 +360,18 @@ class McpGate:
         return {"ok": True, "server": srv.name, "transport": srv.transport}
 
 
-def mcp_executor(network_gate: Any) -> Callable[..., str]:
+def mcp_executor(network_gate: Any, *, secret_masker: SecretMasker | None = None) -> Callable[..., str]:
     """Диспетчер транспортов для `McpGate.call_tool` (`S134-08`).
 
     HTTP-вызов невозможен без `network_gate`: гейт проверяет allowlist хоста
     сервера и выдаёт допуск; `read_only` и прочие запреты уже отсекает `McpGate`.
     """
-    from harness.mcp_http import execute_http_mcp
-    from harness.mcp_stdio import execute_stdio_mcp
+    from .mcp_http import execute_http_mcp
+    from .mcp_stdio import execute_stdio_mcp
 
     def execute(server: McpServerConfig, tool_name: str, arguments: dict[str, Any] | None = None) -> str:
         if server.transport == "http":
             return execute_http_mcp(server, tool_name, arguments, gate=network_gate)
-        return execute_stdio_mcp(server, tool_name, arguments)
+        return execute_stdio_mcp(server, tool_name, arguments, secret_masker=secret_masker)
 
     return execute

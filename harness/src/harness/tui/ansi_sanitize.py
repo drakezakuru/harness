@@ -61,6 +61,7 @@ def sanitize_terminal_output(text: str, *, allow_sgr: bool = False) -> str:
 
     # Strip OSC (including OSC 52 clipboard hijack) and DCS/SOS/PM/APC payloads.
     cleaned = _OSC_RE.sub("", cleaned)
+    cleaned = re.sub(r"[\u202a-\u202e\u2066-\u2069]", "", cleaned)
     cleaned = _STRING_SEQ_RE.sub("", cleaned)
 
     # Strip CSI sequences, optionally preserving safe 7-bit SGR color codes.

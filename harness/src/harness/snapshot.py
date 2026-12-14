@@ -1126,3 +1126,35 @@ def restore_shadow_snapshot(
         timeout=timeout,
         runner=runner,
     )
+
+@dataclass(frozen=True)
+class ScopedShadowSnapshot:
+    workspace: Path
+    session_id: str
+    paths: tuple[str, ...]
+    ref: ShadowSnapshotRef
+
+
+def capture_scoped_shadow_snapshot(
+    workspace: Path, store_dir: Path, *, session_id: str, paths: Sequence[str],
+) -> ScopedShadowSnapshot:
+    """Explicit selected-file snapshot; never hand the live workspace to Git."""
+    ws = workspace.resolve(strict=True)
+    store = store_dir.resolve()
+    rels = tuple(dict.fromkeys(paths))
+    if not 1 <= len(rels) <= 128 or store.is_relative_to(ws):
+        raise ToolError("shadow snapshot requires selected files and an external store")
+    remaining = 16 * 1024 * 1024
+    with tempfile.TemporaryDirectory(prefix="sqwidix-shadow-stage-") as temp:
+        stage = Path(temp)
+        for rel in rels:
+            path = Path(rel)
+            if (not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != rel
+                    or is_secret_path(rel) or is_vcs_or_config_path(rel)):
+                raise ToolError("invalid or protected shadow snapshot path")
+            data, _, st = safe_open_read_bytes(ws, rel, max_bytes=remaining)
+            remaining -= len(data)
+            atomic_write_bytes(stage / rel, data, workspace=stage, mode=0o700 if st.st_mode & 0o100 else 0o600,
+                               expect_missing=True, create_parents=True)
+        ref = capture_shadow_snapshot(stage, store, session_id=session_id)
+    return ScopedShadowSnapshot(ws, session_id, rels, ref)

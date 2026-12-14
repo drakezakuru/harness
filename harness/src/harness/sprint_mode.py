@@ -110,6 +110,20 @@ class SprintPacer:
         self._started_at = self._clock()
         self._steps = 0
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], *, clock: Callable[[], float] = time.monotonic) -> SprintPacer:
+        """Restore monotonic elapsed time; an expired checkpoint stays expired."""
+        elapsed = data["elapsed_seconds"]
+        steps = data["steps"]
+        if (type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0
+                or type(steps) is not int or steps < 0):
+            raise ValueError("invalid sprint checkpoint")
+        pacer = cls(SprintConfig(enabled=data["enabled"] is True, budget_seconds=data["budget_seconds"],
+                                max_steps=data.get("max_steps")), clock=clock)
+        pacer._started_at -= elapsed
+        pacer._steps = steps
+        return pacer
+
     def elapsed_seconds(self) -> float:
         return round(max(0.0, self._clock() - self._started_at), 3)
 

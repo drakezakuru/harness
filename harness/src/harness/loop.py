@@ -108,7 +108,7 @@ from .model_orchestrator import Complexity, estimate_complexity
 from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact, micro_compact_observations
 from .acceptance import AcceptanceBoard, CompletionGate
 from .background import BackgroundTasks, format_background_event
-from .edit_blocks import SearchReplaceError, apply_search_replace, format_edit_error
+from .edit_blocks import EditProtocolError, SearchReplaceError, apply_hashline_edits, apply_search_replace, format_edit_error
 from .json_repair import diagnose_truncated_json
 from .autocommit import AutoCommitter
 from .context_refs import REFS_MARKER, expand_refs
@@ -131,6 +131,12 @@ from .prompt_prefix_pin import (
     REASON_RESET_COMPACTION,
     PromptPrefixPin,
 )
+from .crash_recovery import recover_interrupted_session
+from .edit_hints import edit_hint
+from .file_claims import FileClaimStore
+from .preflight import detect as detect_preflight
+from .sprint_mode import SprintPacer
+from .safety import DestructiveRefusalGuard, SHELL_ACTION_TYPES
 from .repeat_guard import RepeatGuard, ToolCallObservation
 from .instructions import INSTRUCTIONS_MARKER, SHORT_INTRO, InstructionLoader, normalize_rel, to_workspace_rel, walk_tree
 from .modes import (
@@ -640,11 +646,15 @@ class Shared:
                  # Z4A-LOOP-CACHE: polling-window compaction, goal circuit breaker, injectable sleep.
                  compaction_polling_steps: int | None = None,
                  goal_circuit_breaker: NoProgressCircuitBreaker | None = None,
-                 sleep: Callable[[float], None] | None = None) -> None:
+                 sleep: Callable[[float], None] | None = None,
+                 sprint_pacer: SprintPacer | None = None,
+                 file_claims: FileClaimStore | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
             raise ValueError("approval_mode='never' разрешён только с unsafe_auto=True")
+        self.file_claims = file_claims
+        self.sprint_pacer = sprint_pacer
         self.breakage = breakage
         self.approval_mode, self.confirm = approval_mode, confirm
         self.unsafe_auto = unsafe_auto
@@ -945,6 +955,10 @@ class AgentLoop:
             goal=goal,
         )
         # H08-S06-12 + H08-S10-08: unified RepeatGuard (unordered rounds, periods 1..10, mutating churn).
+        self._destructive_refusal_guard = DestructiveRefusalGuard()
+        self._repeat_warning_active = False
+        self._repeat_stop = False
+        self._startup_hints: list[str] = []
         self._repeat_guard = RepeatGuard(max_identical_rounds=max(2, int(self.limits.repeated_actions)))
         self._transport = transport if depth == 0 else None  # серверные дети — только у корня
         self.children: ChildStrategy | None = None
@@ -1059,6 +1073,8 @@ class AgentLoop:
                 model=str(getattr(self.model_config, "model", "") or ""),
                 journal=commit_journal,
                 out=self._line,
+                guard=self._local_port.guard_git if self._local_port is not None else None,
+                shell_hints=self._local_port.with_shell_hints if self._local_port is not None else None,
             )
 
     def _model_messages(self) -> list[dict[str, str]]:
@@ -1119,6 +1135,8 @@ class AgentLoop:
                  LocalPort(s.workspace, s.session, browser=s.browser, web=s.web, children=children,
                            protected=(s.session.dir,), read_tracker=s.read_tracker,
                            vision=bool(getattr(self.model_config, "vision", False)),
+                           file_claims=s.file_claims, worker_id=f"{s.session.id}.{self.agent_id}",
+                           tab_id=s.session.id,
                            skill_roots=tuple(getattr(s.skills_index, "roots", ()) or ())))
         if isinstance(inner, LocalPort):
             self._local_port = inner
@@ -1304,6 +1322,8 @@ class AgentLoop:
     def state(self) -> dict[str, Any]:
         return {"role": self.role, "goal": self.goal, "step": self.step, "protocol_errors": self.protocol_errors,
                 "permission_mode": self.s.permission_mode,
+                **({"sprint": self.s.sprint_pacer.to_dict()}
+                   if self.is_root and self.s.sprint_pacer is not None else {}),
                 **({"folder_token": self.s.folder_token} if self.s.folder_token is not None else {}),
                 "allowed_tools": sorted(self.allowed),
                 "usd": self.s.budget.usd, "elapsed_s": self.s.budget.elapsed_s(),
@@ -2070,6 +2090,12 @@ class AgentLoop:
                     rem = self.limits.seconds - b.elapsed_s()
                     if rem <= 0:
                         raise ModelDeadline("бюджет времени исчерпан до вызова")
+                pacer = self.s.sprint_pacer if self.is_root else None
+                if pacer is not None and pacer.enabled:
+                    left = pacer.remaining_seconds()
+                    if left <= 0:
+                        raise ModelDeadline("бюджет Sprint исчерпан до вызова")
+                    rem = left if rem is None else min(left, rem)
                 self._journal_query(msgs)  # S136-03: exact input is on disk before the model is called
                 if callable(getattr(model, "complete_step", None)):
                     return model.complete_step(  # type: ignore[attr-defined]
@@ -2082,6 +2108,9 @@ class AgentLoop:
                 return model.complete(msgs)
 
             messages = self._model_messages()
+            if self.step == 0 and self._startup_hints and len(messages) > 1:
+                # Keep the task last and the pinned system prefix unchanged.
+                messages = [*messages[:-1], {"role": "user", "content": "\n".join(self._startup_hints)}, messages[-1]]
             if self.messages:
                 pin_check = self._prefix_pin.verify(
                     system_prompt=self.messages[0]["content"],
@@ -2313,6 +2342,17 @@ class AgentLoop:
                                     "автономный режим не начат: нет отметки доверия")
             self._start_heartbeat()
             self._prepare_context()  # Phase G: @-ссылки задачи, инструкции проекта, условные навыки
+            if self.is_root and self.step == 0:
+                if "edit" in self.allowed:
+                    self._startup_hints.append(edit_hint(str(getattr(self.model_config, "model", ""))))
+                    if self._local_port is not None and "read" in self.allowed:
+                        self._startup_hints.append("Optional local edit: read with hashline=true; then edit with "
+                                      "hashline_edits=[{anchor: L<num>:<hash>, replace: text}]. Do not mix modes.")
+                preflight = detect_preflight(self.s.workspace)
+                self.s.session.append_step({"agent": self.agent_id, "step": 0,
+                                            "kind": "zero_step_preflight", **preflight.to_dict()})
+                if preflight.within_budget and preflight.toolchains:
+                    self._startup_hints.append(preflight.summary())
             if self._input_question_id is not None:
                 blocked = self._resume_input()
                 if blocked is not None:
@@ -2454,6 +2494,12 @@ class AgentLoop:
             while True:
                 if self._stop_requested():
                     return self._stopped()
+                pacer = s.sprint_pacer if self.is_root else None
+                if pacer is not None and pacer.is_expired():
+                    return self._finish("sprint", "истёк бюджет Sprint", True)
+                if self._repeat_stop:
+                    return self._finish("repeat_guard", "повтор действий без прогресса", True,
+                                        pause_reason=PAUSE_NO_PROGRESS)
                 self._deliver_background_answers()
                 self._deliver_background_results()
                 self._deliver_background()
@@ -2569,6 +2615,10 @@ class AgentLoop:
             subject = outer or action
             if action.type not in self.allowed:
                 return self._done_step(subject, label, "запрещено роли", "Это действие тебе не разрешено.")
+            if action.type in SHELL_ACTION_TYPES or {"command", "cmd"}.intersection(action.params):
+                refusal = self._destructive_refusal_guard.evaluate(action)
+                if refusal.is_denied:
+                    return self._done_step(subject, label, "жёсткий отказ", redact(refusal.reason))
             # S132-07/S135-12: policy, safety floor and JEV all apply to the effective arguments.
             ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
             self._set_activity(f"проверяю разрешение: {self._progress_action(action)}")
@@ -2581,11 +2631,26 @@ class AgentLoop:
             if not decision.allowed:
                 return self._done_step(subject, label, f"JEV: блок ({decision.label})", decision.reason)
             self._set_activity(self._progress_action(action))
+        if (s.file_claims is not None and self._local_port is not None
+                and action.type in {"write", "edit", "delete"}
+                and isinstance(action.params.get("path"), str)):
+            try:
+                warn = self._local_port.claim_warning(action.params["path"])
+            except (OSError, ToolError, ValueError):
+                warn = ""
+            if warn:
+                self._observe(redact(warn))
         return action, decision
 
     def _execute(self, action: Action, final: bool = False) -> Report | None:
         s = self.s
         self.step += 1
+        pacer = s.sprint_pacer if self.is_root else None
+        if pacer is not None and pacer.enabled:
+            snap = pacer.record_step(self.step)
+            self._observe(snap.annotation)
+            s.session.append_step({"agent": self.agent_id, "step": self.step,
+                                   "kind": "sprint", "annotation": snap.annotation})
         label = f"{action.type} {self._brief(action)}"
         # S135-06/S137-19: the Plan phase is a hard execution gate. A refused
         # action still spends a step but never reaches JEV or the port.
@@ -2845,6 +2910,17 @@ class AgentLoop:
             return self._stopped()
         before_digest = self._workspace_file_digest(action)
         timed_out: ToolTimeoutError | None = None
+        intent = None
+        if action.type in {"write", "edit", "delete", "mcp_call"}:
+            intent = {"intent_id": uuid.uuid4().hex, "tool": f"intent:{action.type}", "step": self.step}
+            s.session.record_tool_intent(**intent, status="running")
+        claimed = False
+        if (s.file_claims is not None and self._local_port is not None
+                and action.type in {"write", "edit", "delete"} and isinstance(action.params.get("path"), str)):
+            try:
+                claimed = self._local_port.begin_claimed_write(action.params["path"])
+            except (OSError, ValueError, ToolError):
+                pass  # advisory claims do not deny file operations
         try:
             if action.type == "run_background":
                 result = self._start_background(action)
@@ -2861,6 +2937,15 @@ class AgentLoop:
                     result = self._call_tool(lambda: s.mcp_call(*args), action)
             elif action.type == "spawn":
                 result = self._call_tool(lambda: self._spawn_action(action), action)
+            elif action.type == "read" and action.params.get("hashline") is True:
+                local = self._local_port
+                if local is None:
+                    raise ToolError("hashline read requires the local port")
+                result = self._call_tool(lambda: local.read_hashlines(
+                    action.params["path"], start_line=action.params.get("start_line"),
+                    end_line=action.params.get("end_line")), action)
+                s.session.append_step({"agent": self.agent_id, "step": self.step,
+                                       "tool": "read", "ok": True, "chars": len(result), "hashline": True})
             elif action.type == "edit":
                 result = self._execute_edit(action)
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
@@ -2902,6 +2987,8 @@ class AgentLoop:
                 if plain_write_rel is not None:
                     self._edit_failures = 0
                     self._autocommit.note_written("write", plain_write_rel)  # type: ignore[union-attr]
+            if intent is not None:
+                s.session.record_tool_intent(**intent, status="completed")
             note = "ok" + (f" (JEV: {decision.label})" if decision.label == "почти-нет" else "")
             if s.hooks is not None:
                 post_res = s.hooks.dispatch(
@@ -2921,6 +3008,13 @@ class AgentLoop:
             result, note = self._tool_timeout(action, exc), TOOL_TIMEOUT_NOTE
         except (ToolError, TypeError, ValueError, OSError) as exc:
             result, note = f"Ошибка инструмента: {exc}", "ошибка"
+        finally:
+            # A timed-out call may still be running. Keep that claim until TTL.
+            if claimed and self._local_port is not None and timed_out is None:
+                try:
+                    self._local_port.end_claimed_write()
+                except (OSError, ValueError):
+                    pass
         if timed_out is None:
             self._tool_timeouts = 0  # инструмент ответил в срок — серия таймаутов прервана
         elif self._tool_timeouts >= self._max_tool_timeouts():
@@ -2973,7 +3067,10 @@ class AgentLoop:
         """Read the file, apply blocks, then publish through the same journaled atomic write."""
         s = self.s
         local = self._local_port
+        edits = action.params.get("hashline_edits")
         if local is None:
+            if edits is not None:
+                raise ToolError("edit: hashline requires the local port")
             # Server (or a custom port): the adapter owns read/apply/write; the failure streak
             # lives here so the write fallback still works.
             try:
@@ -3003,9 +3100,11 @@ class AgentLoop:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             raise ToolError("edit: файл не в UTF-8") from None
-        blocks = action.params["blocks"]
+        blocks = edits if edits is not None else action.params["blocks"]
         try:
-            new_text = apply_search_replace(text, blocks)
+            new_text = apply_hashline_edits(text, edits) if edits is not None else apply_search_replace(text, blocks)
+        except EditProtocolError as exc:
+            raise ToolError(f"edit: {exc}") from None
         except SearchReplaceError as exc:
             self._edit_failures += 1
             message = format_edit_error(exc, failures=self._edit_failures)
@@ -3040,6 +3139,7 @@ class AgentLoop:
         s.session.append_step({
             "agent": self.agent_id, "step": self.step, "tool": "edit", "ok": True,
             "chars": len(new_text), "blocks": len(blocks),
+            **({"hashline": True} if edits is not None else {}),
         })
         if self._autocommit is not None:
             self._autocommit.note_written("edit", rel)
@@ -3428,7 +3528,10 @@ class AgentLoop:
         board = self._acceptance
         if board is None:
             return False
-        return board.apply_reviewer(report)
+        applied = board.apply_reviewer(report)
+        if applied and board.is_stagnant:
+            self._observe("Приёмка не продвигается. Проверь причину повторных замечаний и смени подход.")
+        return applied
 
     # --- F-01: plan_split / plan_run ---
     def _plan_event(self, name: str, payload: dict[str, Any]) -> None:
@@ -3731,6 +3834,7 @@ class AgentLoop:
         # H08-S06-12 + H08-S10-08: RepeatGuard tracks shown + returned hashes; resets only on real tree move.
         if committed_file_change:
             self._repeat_guard.note_tree_moved()
+            self._repeat_warning_active = False
         repeat_verdict = self._repeat_guard.record_round([
             ToolCallObservation(
                 tool=action.type,
@@ -3741,6 +3845,14 @@ class AgentLoop:
             )
         ])
         if repeat_verdict.triggered:
+            if self._repeat_warning_active:
+                self._repeat_stop = True
+            else:
+                self._repeat_warning_active = True
+                notice = "Обнаружен повтор действий без прогресса. Измени подход; повтор остановит цикл."
+                self.s.session.append_transcript({"agent": self.agent_id, "step": self.step,
+                                                  "role": "observation", "content": notice})
+                self._observe(notice)
             self.s.session.append_step({
                 "agent": self.agent_id,
                 "step": self.step,
@@ -3831,6 +3943,8 @@ class Deps:
     # S134-07: action start/finish events for ACP tool_call/tool_call_update notifications.
     action_observer: Callable[[dict[str, Any]], None] | None = None
     # S132-10: run without durable session/checkpoint/handoff artefacts.
+    sprint_pacer: SprintPacer | None = None
+    file_claims: FileClaimStore | None = None
     ephemeral: bool = False
     # S137-31: autonomous entry (goal/auto) only runs in a workspace the owner trusted.
     autonomous: bool = False
@@ -3894,7 +4008,7 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     plan_split_enabled=deps.plan_split_enabled, plugins=deps.plugins,
                     compaction_polling_steps=deps.compaction_polling_steps,
                     goal_circuit_breaker=deps.goal_circuit_breaker,
-                    sleep=deps.sleep)
+                    sleep=deps.sleep, sprint_pacer=deps.sprint_pacer, file_claims=deps.file_claims)
     allowed = registry.allowed_tools(role, is_root=True) | PLAN_STATE_TOOLS
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}
@@ -4004,6 +4118,11 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
     saved_allowed = cp.get("allowed_tools")
     saved_pm = cp.get("permission_mode", deps.permission_mode)
     effective_deps = deps
+    if deps.sprint_pacer is None and isinstance(cp.get("sprint"), dict):
+        try:
+            effective_deps = replace(deps, sprint_pacer=SprintPacer.from_dict(cp["sprint"], clock=deps.clock))
+        except (TypeError, KeyError, ValueError, OverflowError) as exc:
+            raise SessionError("invalid sprint checkpoint") from exc
     narrowed = frozenset(saved_allowed) if isinstance(saved_allowed, list) and all(isinstance(x, str) for x in saved_allowed) else None
     if narrowed is not None and deps.allowed_tools is not None:
         narrowed &= deps.allowed_tools
@@ -4028,7 +4147,7 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
         effective_mode = "careful"
         narrowed = READ_ONLY_TOOLS if narrowed is None else (narrowed & READ_ONLY_TOOLS)
     if narrowed is not None or saved_pm != deps.permission_mode or effective_mode != deps.approval_mode:
-        effective_deps = replace(deps, approval_mode=effective_mode,
+        effective_deps = replace(effective_deps, approval_mode=effective_mode,
                                  allowed_tools=narrowed if narrowed is not None else deps.allowed_tools,
                                  permission_mode=saved_pm)
     if phase_dep is not None and phase_dep != effective_deps.phase:
@@ -4045,5 +4164,8 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
                   unknown=_budget_prior(cp, "budget_unknown_calls", session_id, integer=True), role=role)
     loop.goal = cp["goal"]
     loop.restore(cp)
+    recovery = recover_interrupted_session(session)
+    for marker in recovery.injected_markers:
+        loop._observe(redact(marker["content"]))
     session.append_step({"kind": "resume", "from_step": loop.step})
     return loop.run()

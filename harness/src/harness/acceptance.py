@@ -408,6 +408,8 @@ class AcceptanceBoard:
         self._last_review_fingerprint: str = ""
         self._stagnant_cycles: int = 0
         self._max_stagnant_cycles: int = max_stagnant_cycles
+        self._stagnation = StagnationDetector4(fingerprint_threshold=max_stagnant_cycles + 1)
+        self._stagnation_patterns: tuple[str, ...] = ()
         for criterion in items:
             if criterion.status == "open":
                 self._emit(
@@ -470,7 +472,7 @@ class AcceptanceBoard:
 
     @property
     def is_stagnant(self) -> bool:
-        return self._stagnant_cycles >= self._max_stagnant_cycles
+        return bool(self._stagnation_patterns) or self._stagnant_cycles >= self._max_stagnant_cycles
 
     def review_fingerprint(self, *, findings: Iterable[Any] = ()) -> str:
         """H08-S07-08: Deterministic SHA-256 fingerprint of open AcceptanceBoard defects."""
@@ -501,12 +503,16 @@ class AcceptanceBoard:
     def record_review_cycle(self, *, findings: Iterable[Any] = ()) -> dict[str, Any]:
         """H08-S07-08: Record a review cycle and update stagnation counters by defect SHA-256."""
         fp = self.review_fingerprint(findings=findings)
-        if fp and fp == self._last_review_fingerprint:
-            self._stagnant_cycles += 1
-        else:
-            self._stagnant_cycles = 0
-            self._last_review_fingerprint = fp
-        stagnated = self._stagnant_cycles >= self._max_stagnant_cycles
+        verdict = self._stagnation.record_cycle(
+            defect_fingerprint=fp,
+            open_count=sum(c.open for c in self._criteria.values()),
+            met_count=sum(c.status == "met" for c in self._criteria.values()),
+            criterion_statuses={c.id: c.status for c in self._criteria.values()},
+        )
+        self._last_review_fingerprint = fp
+        self._stagnant_cycles = max(0, self._stagnation.fingerprint_streak - 1)
+        self._stagnation_patterns = verdict.patterns
+        stagnated = self.is_stagnant
         if stagnated:
             self._emit(
                 "acceptance.stagnant",
@@ -1036,6 +1042,8 @@ class AcceptanceBoard:
         cycles = data.get("stagnant_cycles", data.get("stagnantCycles", 0))
         if isinstance(cycles, int) and not isinstance(cycles, bool) and cycles >= 0:
             board._stagnant_cycles = cycles
+        if board._last_review_fingerprint:
+            board._stagnation.restore_fingerprint(board._last_review_fingerprint, board._stagnant_cycles + 1)
         return board
 
 
@@ -1576,6 +1584,7 @@ class StagnationDetector4:
         self._check_failure_threshold = max(2, int(check_failure_threshold))
         self._cycle: int = 0
         self._fingerprints: list[str] = []
+        self.fingerprint_streak = 0
         self._met_history: list[int] = []
         self._zero_progress_streak: int = 0
         self._status_history: dict[str, list[str]] = {}
@@ -1584,6 +1593,10 @@ class StagnationDetector4:
     @property
     def cycle(self) -> int:
         return self._cycle
+
+    def restore_fingerprint(self, fingerprint: str, streak: int) -> None:
+        self._fingerprints = [fingerprint] * min(streak, max(4, self._fingerprint_threshold))
+        self.fingerprint_streak = streak
 
     def record_cycle(
         self,
@@ -1597,6 +1610,9 @@ class StagnationDetector4:
         """Record one execution/review cycle and detect any of the 4 stagnation patterns."""
         self._cycle += 1
         fp = str(defect_fingerprint or "").strip()
+        self.fingerprint_streak = (self.fingerprint_streak + 1
+                                   if fp and self._fingerprints and self._fingerprints[-1] == fp
+                                   else int(bool(fp)))
         self._fingerprints.append(fp)
 
         patterns: list[str] = []

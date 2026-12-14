@@ -26,6 +26,9 @@ _PLACEHOLDER_RE = re.compile(
 )
 
 
+from .secret_tags import ApprovalHook, SecretMasker, scrub_pairs
+
+
 class SecretValidationError(ValueError):
     """Raised when a secret name or value violates validation rules."""
 
@@ -46,10 +49,11 @@ class SecretEntry:
 class SecretManager:
     """Isolated per-session secret substitution and output-scrubbing store."""
 
-    def __init__(self, *, session_id: str | None = None) -> None:
+    def __init__(self, *, session_id: str | None = None, approval: ApprovalHook | None = None) -> None:
         self._session_id = session_id or secrets.token_hex(8)
         self._lock = threading.RLock()
         self._closed = False
+        self._bound = SecretMasker(approval)
         # placeholder -> raw secret value
         self._by_placeholder: dict[str, str] = {}
         # secret name -> SecretEntry
@@ -163,24 +167,22 @@ class SecretManager:
                 return tuple(self.resolve_value(item) for item in value)
             return value
 
+    @property
+    def bound_masker(self) -> SecretMasker:
+        """Destination-bound mode for local tool boundaries, not generic resolve_value."""
+        with self._lock:
+            self._ensure_open()
+            return self._bound
+
     def scrub_text(self, text: str) -> str:
         """Scrub any raw secret values from *text* back to their opaque placeholders."""
         if not isinstance(text, str):
             return text
         with self._lock:
-            if self._closed or not self._by_placeholder:
+            if self._closed:
                 return text
-            # Longest raw values first to prevent partial-substring mangling.
-            pairs = sorted(
-                self._by_placeholder.items(),
-                key=lambda item: len(item[1]),
-                reverse=True,
-            )
-        scrubbed = text
-        for placeholder, raw_value in pairs:
-            if raw_value in scrubbed:
-                scrubbed = scrubbed.replace(raw_value, placeholder)
-        return scrubbed
+            pairs = [(raw, token) for token, raw in self._by_placeholder.items()]
+            return self._bound.scrub_text(scrub_pairs(text, pairs))
 
     def scrub_value(self, value: Any) -> Any:
         """Recursively scrub raw secret values from strings, mappings, lists, and tuples."""
@@ -199,6 +201,7 @@ class SecretManager:
         with self._lock:
             self._by_placeholder.clear()
             self._by_name.clear()
+            self._bound.wipe()
             self._closed = True
 
     close = wipe

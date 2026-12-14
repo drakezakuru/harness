@@ -41,7 +41,7 @@ from .cron_store import (
     public_safe_text,
     validate_job_id,
 )
-from .safety import redact
+from .safety import classify_shell_access, redact
 
 TaskRunner = Callable[[dict[str, Any], datetime], tuple[bool, str]]
 
@@ -785,6 +785,9 @@ def detect_l1_preset_command_violation(preset: str, command: str | Sequence[str]
                 if arg.lower() in _L1_MUTATING_GIT_SUBCMDS:
                     return f"refused:preset_{policy.name}:mutating_git:{arg.lower()}"
                 break
+    cmd = command if isinstance(command, str) else shlex.join(str(part) for part in command)
+    if not classify_shell_access(cmd).is_inspect:
+        return f"refused:preset_{policy.name}:not_read_only"
     return None
 
 

@@ -35,10 +35,10 @@ class ActionSpec:
 ACTIONS: dict[str, ActionSpec] = {
     spec.name: spec
     for spec in (
-        ActionSpec("read", ("path",), ("offset", "limit", "start_line", "end_line")),
+        ActionSpec("read", ("path",), ("offset", "limit", "start_line", "end_line", "hashline")),
         ActionSpec("write", ("path", "content")),
         # S135-02: `search`+`replace` or `blocks`; validate() normalizes to `blocks`.
-        ActionSpec("edit", ("path",), ("search", "replace", "blocks")),
+        ActionSpec("edit", ("path",), ("search", "replace", "blocks", "hashline_edits")),
         # S135-01: read-only ranked repository map; no token budget, artifact offload by _budget.
         ActionSpec("code_map", (), ("query", "path", "top")),
         ActionSpec("grep", ("pattern",), ("path",)),
@@ -190,18 +190,29 @@ def validate(action_type: str, params: dict[str, Any], *,
                 raise ProtocolError(f"todo_write: priority пункта должен быть одним из {', '.join(TODO_PRIORITIES)}")
             cleaned.append({"content": content.strip(), "status": status, "priority": priority})
         params = {**params, "items": cleaned}
+    if action_type == "read" and "hashline" in params:
+        if params["hashline"] is not True or {"offset", "limit"}.intersection(params):
+            raise ProtocolError("read: hashline=true requires start_line/end_line instead of offset/limit")
     if action_type == "edit":
         # S135-02: the model may send one search/replace pair or a list of blocks.
-        from .edit_blocks import EditProtocolError, normalize_edit_blocks
+        from .edit_blocks import EditProtocolError, normalize_edit_blocks, normalize_hashline_edits
 
         path = params.get("path")
         if not isinstance(path, str) or not path.strip():
             raise ProtocolError("edit: path должен быть непустой строкой")
         try:
-            blocks = normalize_edit_blocks(params)
+            if "hashline_edits" in params:
+                if {"search", "replace", "blocks"}.intersection(params):
+                    raise ProtocolError("edit: hashline_edits does not combine with SEARCH/REPLACE")
+                edits = normalize_hashline_edits(params["hashline_edits"])
+                params = {"path": path, "hashline_edits": [
+                    {"start": f"L{item.start_line}:{item.start_hash}", "end": f"L{item.end_line}:{item.end_hash}",
+                     "op": item.op, "replace": item.replace} for item in edits
+                ]}
+            else:
+                params = {"path": path, "blocks": normalize_edit_blocks(params)}
         except EditProtocolError as exc:
             raise ProtocolError(str(exc)) from None
-        params = {"path": path, "blocks": blocks}
     if action_type == "run_background":
         # S139-03: the inner call is a full table action; only read-only ones qualify.
         inner = params.get("action")
@@ -215,6 +226,8 @@ def validate(action_type: str, params: dict[str, Any], *,
         inner_params = params.get("params", {})
         if not isinstance(inner_params, dict):
             raise ProtocolError("run_background: params должен быть объектом")
+        if inner == "read" and "hashline" in inner_params:
+            raise ProtocolError("run_background: hashline reads require the foreground local port")
         params = {"action": inner, **({"params": dict(inner_params)} if inner_params else {})}
     if action_type == "stop_background":
         task_id = params.get("task_id")

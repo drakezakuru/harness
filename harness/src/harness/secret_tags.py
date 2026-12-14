@@ -21,6 +21,15 @@ ApprovalHook = Callable[[str, str, str], bool]  # (tag, destination, tool) -> ap
 _TAG_RE = re.compile(r"\[\[SQX:([0-9a-f]{16})\]\]")
 
 
+def scrub_pairs(text: str, pairs: list[tuple[str, str]]) -> str:
+    """Mask registered literals in one pass without rewriting emitted tags."""
+    substitutions = {raw: replacement for raw, replacement in pairs if raw}
+    if not substitutions:
+        return text
+    pattern = re.compile("|".join(re.escape(raw) for raw in sorted(substitutions, key=len, reverse=True)))
+    return pattern.sub(lambda match: substitutions[match.group(0)], text)
+
+
 class RestoreRefused(Exception):
     """Raised when a tag cannot be restored (unknown, wrong destination, or unapproved)."""
 
@@ -58,14 +67,11 @@ class SecretMasker:
         """Replace registered secrets in ``text`` with their tags (for model context)."""
         with self._lock:
             items = sorted(self._vault.items(), key=lambda kv: -len(kv[1][0]))
-        for tag, (secret, dest, bound_tool) in items:
-            if destination is not None and not hmac.compare_digest(dest, destination):
-                continue
-            if tool is not None and not hmac.compare_digest(bound_tool, tool):
-                continue
-            if secret:
-                text = text.replace(secret, tag)
-        return text
+        return scrub_pairs(text, [
+            (secret, tag) for tag, (secret, dest, bound_tool) in items
+            if (destination is None or hmac.compare_digest(dest.encode(), destination.encode()))
+            and (tool is None or hmac.compare_digest(bound_tool.encode(), tool.encode()))
+        ])
 
     def restore(self, text: str, *, destination: str, tool: str = "") -> str:
         """Restore tags just before tool execution. Refuses on any mismatch."""
@@ -76,7 +82,7 @@ class SecretMasker:
             if entry is None:
                 raise RestoreRefused("unknown tag")
             secret, dest, bound_tool = entry
-            if not (hmac.compare_digest(dest, destination) and hmac.compare_digest(bound_tool, tool)):
+            if not (hmac.compare_digest(dest.encode(), destination.encode()) and hmac.compare_digest(bound_tool.encode(), tool.encode())):
                 raise RestoreRefused("destination mismatch")
             if self._require_approval:
                 if self._approval is None:
@@ -101,6 +107,12 @@ class SecretMasker:
         if isinstance(payload, tuple):
             return tuple(self.restore_args(v, destination=destination, tool=tool) for v in payload)
         return payload
+
+    def scrub_text(self, text: str) -> str:
+        return self.mask_text(text)
+
+    def wipe(self) -> None:
+        self.clear()
 
     def clear(self) -> None:
         with self._lock:

@@ -13,6 +13,7 @@ import copy
 import hmac
 import json
 import stat
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -39,6 +40,9 @@ from .session import (
 )
 from .snapshot import (
     SAFE_GIT_FLAGS,
+    ScopedShadowSnapshot,
+    capture_scoped_shadow_snapshot,
+    restore_shadow_snapshot,
     DeadEndNote,
     build_safe_git_command,
     format_dead_end_note,
@@ -328,6 +332,42 @@ class SessionRewind:
         entries = self.plan_files(seq)
         expectations = {entry.item.path: entry.item.current_sha256 for entry in entries}
         return apply(self.workspace, self.history, entries, {}, expectations)
+
+    def capture_shadow(self, store_dir: Path, *, paths: tuple[str, ...]) -> ScopedShadowSnapshot:
+        """Explicit optional shadow backend; ordinary write-journal rewind stays unchanged."""
+        return capture_scoped_shadow_snapshot(self.workspace, store_dir, session_id=self.session_dir.name, paths=paths)
+
+    def apply_shadow(
+        self, store_dir: Path, snapshot: ScopedShadowSnapshot, *, expected: dict[str, str | None],
+    ) -> tuple[str, ...]:
+        """Restore only reviewed paths whose current hashes still match the review."""
+        ws = self.workspace.resolve(strict=True)
+        if (snapshot.session_id != self.session_dir.name or snapshot.workspace != ws
+                or snapshot.ref.session_id != snapshot.session_id or set(expected) != set(snapshot.paths)
+                or store_dir.resolve().is_relative_to(ws)):
+            raise ToolError("shadow restore does not match this workspace and reviewed selection")
+        with tempfile.TemporaryDirectory(prefix="sqwidix-shadow-restore-") as temp:
+            stage = Path(temp)
+            restored = restore_shadow_snapshot(stage, store_dir, snapshot.ref)
+            if set(restored) != set(snapshot.paths):
+                raise ToolError("shadow snapshot paths do not match this review")
+            prepared: list[tuple[str, bytes, int, tuple[int, int, int] | None]] = []
+            for rel in snapshot.paths:
+                data, _, target = safe_open_read_bytes(stage, rel, max_bytes=16 * 1024 * 1024)
+                try:
+                    _, current, st = safe_open_read_bytes(ws, rel, max_bytes=16 * 1024 * 1024)
+                except FileNotFoundError:
+                    current, identity = None, None
+                else:
+                    identity = file_identity(st)
+                if expected[rel] != current:
+                    raise ToolError(f"shadow restore conflict: {rel}")
+                prepared.append((rel, data, stat.S_IMODE(target.st_mode) & 0o777, identity))
+            for rel, data, mode, identity in prepared:
+                atomic_write_bytes(ws / rel, data, workspace=ws, mode=mode, create_parents=True,
+                                   expected_base_sha256=expected[rel], expected_identity=identity,
+                                   expect_missing=expected[rel] is None, max_preimage_bytes=16 * 1024 * 1024)
+            return tuple(sorted(restored))
 
     def fork(self, seq: int, *, mode: str) -> str:
         snapshot = self.conversation(seq)
