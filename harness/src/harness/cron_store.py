@@ -29,10 +29,28 @@ from pathlib import Path
 from typing import Any
 
 from .notify import Notifier, TelegramNotifier
+from .proc_identity import (
+    current_process_identity,
+    is_pid_reused,
+    is_same_process_alive,
+)
 from .safety import contains_secret, redact
 
 JOB_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
-VALID_OCCURRENCE_STATUSES = frozenset({"completed", "failed", "skipped_disabled"})
+VALID_OCCURRENCE_STATUSES = frozenset(
+    {
+        "completed",
+        "failed",
+        "skipped_disabled",
+        "skipped_check",
+        "skipped_paused",
+        "alert",
+        "recovered",
+        "refused",
+        "claim_lost",
+    }
+)
+_ACTIVE_CLAIM_STATUSES = frozenset({"claimed", "running"})
 VALID_DELIVERY_CHANNELS = frozenset({"local", "telegram", "both"})
 DEFAULT_MAX_HISTORY = 200
 
@@ -100,18 +118,28 @@ class CronJobNotFoundError(CronStoreError, KeyError):
     """Raised when referencing a job_id that is not registered."""
 
 
+class CronClaimLostError(CronStoreError):
+    """Raised when a stale or mismatched execution_id tries to renew/update/complete a claim."""
+
+    reason: str = "claim-lost"
+
+
 @dataclass(frozen=True)
 class CronJob:
     """Persisted cron job definition (disabled by default, A20 budgets only)."""
 
     job_id: str
     enabled: bool = False
+    paused: bool = False
     rrule: str = "FREQ=DAILY"
     timezone: str = "UTC"
     at: str | None = None
     catch_up: str = "none"
+    catch_up_window_seconds: int | None = None
     prompt: str = ""
     command: str | None = None
+    check_script: str | None = None
+    check_timeout_seconds: float | None = None
     delivery: str = "local"
     telegram_key_file: str | None = None
     seconds: int | None = None
@@ -121,9 +149,10 @@ class CronJob:
     updated_at_utc: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "job_id": self.job_id,
             "enabled": self.enabled,
+            "paused": self.paused,
             "rrule": self.rrule,
             "timezone": self.timezone,
             "at": self.at,
@@ -138,6 +167,13 @@ class CronJob:
             "created_at_utc": self.created_at_utc,
             "updated_at_utc": self.updated_at_utc,
         }
+        if self.catch_up_window_seconds is not None:
+            out["catch_up_window_seconds"] = self.catch_up_window_seconds
+        if self.check_script is not None:
+            out["check_script"] = self.check_script
+        if self.check_timeout_seconds is not None:
+            out["check_timeout_seconds"] = self.check_timeout_seconds
+        return out
 
 
 @dataclass(frozen=True)
@@ -150,6 +186,13 @@ class ClaimResult:
     claim_id: str
     claim_path: Path | None = None
     reason: str = ""
+    execution_id: str | None = None
+    owner_pid: int | None = None
+    owner_started_at: int | None = None
+
+    @property
+    def executionId(self) -> str | None:
+        return self.execution_id
 
 
 @dataclass(frozen=True)
@@ -309,6 +352,30 @@ def _normalize_job_input(job: CronJob | Mapping[str, Any], *, existing: CronJob 
     if type(enabled_val) is not bool:
         raise CronStoreError("job 'enabled' must be a bool")
 
+    paused_val = raw.get("paused", existing.paused if existing is not None else False)
+    if type(paused_val) is not bool:
+        raise CronStoreError("job 'paused' must be a bool")
+
+    catch_up_window_raw = raw.get("catch_up_window_seconds")
+    catch_up_window_seconds: int | None = None
+    if catch_up_window_raw is not None:
+        if isinstance(catch_up_window_raw, bool) or not isinstance(catch_up_window_raw, int) or catch_up_window_raw < 0:
+            raise CronStoreError("catch_up_window_seconds must be a non-negative integer")
+        catch_up_window_seconds = catch_up_window_raw
+
+    check_script_raw = raw.get("check_script")
+    check_script = str(check_script_raw) if check_script_raw is not None else None
+
+    check_timeout_raw = raw.get("check_timeout_seconds")
+    check_timeout_seconds: float | None = None
+    if check_timeout_raw is not None:
+        if isinstance(check_timeout_raw, bool) or not isinstance(check_timeout_raw, (int, float)):
+            raise CronStoreError("check_timeout_seconds must be a positive number")
+        val = float(check_timeout_raw)
+        if not math.isfinite(val) or val <= 0:
+            raise CronStoreError("check_timeout_seconds must be a positive finite number")
+        check_timeout_seconds = val
+
     delivery = str(raw.get("delivery", "local"))
     if delivery not in VALID_DELIVERY_CHANNELS:
         raise CronStoreError(f"unsupported delivery channel: {delivery!r}")
@@ -339,12 +406,16 @@ def _normalize_job_input(job: CronJob | Mapping[str, Any], *, existing: CronJob 
     return CronJob(
         job_id=job_id,
         enabled=enabled_val,
+        paused=paused_val,
         rrule=str(raw.get("rrule", "FREQ=DAILY")),
         timezone=str(raw.get("timezone", "UTC")),
         at=str(raw["at"]) if raw.get("at") is not None else None,
         catch_up=str(raw.get("catch_up", "none")),
+        catch_up_window_seconds=catch_up_window_seconds,
         prompt=str(raw.get("prompt", "")),
         command=str(raw["command"]) if raw.get("command") is not None else None,
+        check_script=check_script,
+        check_timeout_seconds=check_timeout_seconds,
         delivery=delivery,
         telegram_key_file=key_file,
         seconds=seconds,
@@ -585,12 +656,16 @@ class CronStore:
         return CronJob(
             job_id=validate_job_id(str(raw["job_id"])),
             enabled=bool(raw.get("enabled", False)),
+            paused=bool(raw.get("paused", False)),
             rrule=str(raw.get("rrule", "FREQ=DAILY")),
             timezone=str(raw.get("timezone", "UTC")),
             at=raw.get("at"),
             catch_up=str(raw.get("catch_up", "none")),
+            catch_up_window_seconds=raw.get("catch_up_window_seconds"),
             prompt=str(raw.get("prompt", "")),
             command=raw.get("command"),
+            check_script=raw.get("check_script"),
+            check_timeout_seconds=raw.get("check_timeout_seconds"),
             delivery=str(raw.get("delivery", "local")),
             telegram_key_file=raw.get("telegram_key_file"),
             seconds=raw.get("seconds"),
@@ -645,7 +720,7 @@ class CronStore:
             return jobs
 
     def set_job_enabled(self, job_id: str, enabled: bool) -> CronJob:
-        """Enable or disable a registered job atomically."""
+        """Enable or disable a registered job atomically (does not unpause a paused job)."""
         if type(enabled) is not bool:
             raise CronStoreError("enabled must be a bool")
         valid_id = validate_job_id(job_id)
@@ -658,6 +733,33 @@ class CronStore:
                     raise CronJobNotFoundError(f"cron job not found: {valid_id}")
                 updated_dict = dict(raw)
                 updated_dict["enabled"] = enabled
+                updated_dict["updated_at_utc"] = _now_utc_iso()
+                updated_job = _normalize_job_input(updated_dict, existing=self._dict_to_job(raw))
+                jobs_map[valid_id] = updated_job.to_dict()
+                _atomic_write_json_in_dir(root_fd, "jobs.json", {"version": 1, "jobs": jobs_map})
+                return updated_job
+            finally:
+                os.close(root_fd)
+
+    def pause_job(self, job_id: str) -> CronJob:
+        """Pause a registered job atomically; paused jobs cannot execute until explicitly resumed."""
+        return self._set_job_paused(job_id, True)
+
+    def resume_job(self, job_id: str) -> CronJob:
+        """Explicitly resume a paused job atomically."""
+        return self._set_job_paused(job_id, False)
+
+    def _set_job_paused(self, job_id: str, paused: bool) -> CronJob:
+        valid_id = validate_job_id(job_id)
+        with self._lock:
+            root_fd = self._open_root_fd()
+            try:
+                jobs_map = self._load_jobs_map_unlocked(root_fd)
+                raw = jobs_map.get(valid_id)
+                if not isinstance(raw, Mapping):
+                    raise CronJobNotFoundError(f"cron job not found: {valid_id}")
+                updated_dict = dict(raw)
+                updated_dict["paused"] = paused
                 updated_dict["updated_at_utc"] = _now_utc_iso()
                 updated_job = _normalize_job_input(updated_dict, existing=self._dict_to_job(raw))
                 jobs_map[valid_id] = updated_job.to_dict()
@@ -688,17 +790,34 @@ class CronStore:
         *,
         worker_id: str | None = None,
         respect_enabled: bool = False,
+        lease_seconds: int | None = None,
+        reclaim_orphaned: bool = False,
+        proc_root: str | Path = "/proc",
+        pid_alive_fn: Callable[[int], bool] | None = None,
     ) -> ClaimResult:
         """Atomically claim ``(job_id, scheduled_at_utc)`` via ``O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW``.
 
-        Guarantees at-most-once execution across competing threads or processes:
-        only the winning caller gets ``ClaimResult(claimed=True, ...)``; all other
-        contenders immediately receive ``ClaimResult(claimed=False, ...)``.
+        Stores an ``execution_id`` / ``executionId`` lease-fencing token alongside
+        ``owner_pid`` and ``owner_started_at`` (field 22 of ``/proc/<pid>/stat``)
+        to guard against PID-reuse races. Paused jobs are always refused until
+        explicitly resumed via ``resume_job``.
         """
         valid_id = validate_job_id(job_id)
         canonical_ts = normalize_utc_timestamp(scheduled_at_utc)
+        norm_lease = _validate_positive_int(lease_seconds, "lease_seconds")
         claim_id, claim_filename = _slot_key(valid_id, canonical_ts)
         claim_path = self.claims_dir / claim_filename
+
+        job = self.get_job(valid_id)
+        if job is not None and job.paused:
+            return ClaimResult(
+                claimed=False,
+                job_id=valid_id,
+                scheduled_at_utc=canonical_ts,
+                claim_id=claim_id,
+                claim_path=None,
+                reason="job_paused",
+            )
 
         if respect_enabled:
             if not self.is_scheduler_enabled():
@@ -710,7 +829,6 @@ class CronStore:
                     claim_path=None,
                     reason="scheduler_disabled",
                 )
-            job = self.get_job(valid_id)
             if job is None:
                 return ClaimResult(
                     claimed=False,
@@ -730,6 +848,16 @@ class CronStore:
                     reason="job_disabled",
                 )
 
+        ident = current_process_identity(proc_root=proc_root)
+        execution_id = uuid.uuid4().hex
+        now_dt = _dt.datetime.now(_dt.timezone.utc)
+        now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        lease_expires = (
+            (now_dt + _dt.timedelta(seconds=norm_lease)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            if norm_lease is not None
+            else None
+        )
+
         claims_fd = self._open_subdir_fd("claims")
         fd = -1
         try:
@@ -743,6 +871,17 @@ class CronStore:
                 else:
                     if stat.S_ISLNK(st.st_mode):
                         raise CronSymlinkError(errno.ELOOP, f"refusing symlink claim: {claim_filename}")
+                if reclaim_orphaned:
+                    os.close(claims_fd)
+                    claims_fd = -1
+                    return self.reclaim_orphaned_claim(
+                        valid_id,
+                        canonical_ts,
+                        worker_id=worker_id,
+                        lease_seconds=norm_lease,
+                        proc_root=proc_root,
+                        pid_alive_fn=pid_alive_fn,
+                    )
                 return ClaimResult(
                     claimed=False,
                     job_id=valid_id,
@@ -756,13 +895,19 @@ class CronStore:
                     raise CronSymlinkError(errno.ELOOP, f"refusing symlink claim: {claim_filename}") from exc
                 raise
 
-            payload = {
+            payload: dict[str, Any] = {
                 "claim_id": claim_id,
+                "execution_id": execution_id,
+                "executionId": execution_id,
                 "job_id": valid_id,
                 "scheduled_at_utc": canonical_ts,
-                "claimed_at_utc": _now_utc_iso(),
+                "claimed_at_utc": now_iso,
+                "lease_updated_at_utc": now_iso,
+                "lease_expires_at_utc": lease_expires,
+                "owner_pid": ident.pid,
+                "owner_started_at": ident.owner_started_at,
                 "worker_id": _scrub_text(worker_id) if worker_id is not None else None,
-                "status": "claimed",
+                "status": "running",
             }
             encoded = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
             _write_all(fd, encoded)
@@ -778,11 +923,309 @@ class CronStore:
                 claim_id=claim_id,
                 claim_path=claim_path,
                 reason="claimed",
+                execution_id=execution_id,
+                owner_pid=ident.pid,
+                owner_started_at=ident.owner_started_at,
             )
         finally:
             if fd >= 0:
                 os.close(fd)
-            os.close(claims_fd)
+            if claims_fd >= 0:
+                os.close(claims_fd)
+
+    def read_claim(
+        self,
+        job_id: str,
+        scheduled_at_utc: str | _dt.datetime,
+    ) -> dict[str, Any] | None:
+        """Read persisted claim metadata for ``(job_id, scheduled_at_utc)`` if present."""
+        valid_id = validate_job_id(job_id)
+        canonical_ts = normalize_utc_timestamp(scheduled_at_utc)
+        _, claim_filename = _slot_key(valid_id, canonical_ts)
+        with self._lock:
+            claims_fd = self._open_subdir_fd("claims")
+            try:
+                data = _read_json_in_dir(claims_fd, claim_filename)
+            finally:
+                os.close(claims_fd)
+        return dict(data) if isinstance(data, dict) else None
+
+    def reclaim_orphaned_claim(
+        self,
+        job_id: str,
+        scheduled_at_utc: str | _dt.datetime,
+        *,
+        worker_id: str | None = None,
+        lease_seconds: int | None = None,
+        proc_root: str | Path = "/proc",
+        pid_alive_fn: Callable[[int], bool] | None = None,
+    ) -> ClaimResult:
+        """Reclaim an orphaned active claim only if its owner process is dead or PID-reused."""
+        valid_id = validate_job_id(job_id)
+        canonical_ts = normalize_utc_timestamp(scheduled_at_utc)
+        norm_lease = _validate_positive_int(lease_seconds, "lease_seconds")
+        claim_id, claim_filename = _slot_key(valid_id, canonical_ts)
+        claim_path = self.claims_dir / claim_filename
+
+        with self._lock:
+            claims_fd = self._open_subdir_fd("claims")
+            try:
+                existing = _read_json_in_dir(claims_fd, claim_filename)
+                if not isinstance(existing, dict):
+                    return ClaimResult(
+                        claimed=False,
+                        job_id=valid_id,
+                        scheduled_at_utc=canonical_ts,
+                        claim_id=claim_id,
+                        claim_path=None,
+                        reason="claim_not_found",
+                    )
+                if existing.get("status") not in _ACTIVE_CLAIM_STATUSES:
+                    return ClaimResult(
+                        claimed=False,
+                        job_id=valid_id,
+                        scheduled_at_utc=canonical_ts,
+                        claim_id=claim_id,
+                        claim_path=claim_path,
+                        reason="already_terminal",
+                    )
+                owner_pid = existing.get("owner_pid")
+                owner_started_at = existing.get("owner_started_at")
+                if is_same_process_alive(
+                    owner_pid,
+                    owner_started_at,
+                    proc_root=proc_root,
+                    pid_alive_fn=pid_alive_fn,
+                ):
+                    return ClaimResult(
+                        claimed=False,
+                        job_id=valid_id,
+                        scheduled_at_utc=canonical_ts,
+                        claim_id=claim_id,
+                        claim_path=claim_path,
+                        reason="owner_alive",
+                    )
+
+                ident = current_process_identity(proc_root=proc_root)
+                new_execution_id = uuid.uuid4().hex
+                now_dt = _dt.datetime.now(_dt.timezone.utc)
+                now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                lease_expires = (
+                    (now_dt + _dt.timedelta(seconds=norm_lease)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if norm_lease is not None
+                    else None
+                )
+                reclaimed_payload = dict(existing)
+                reclaimed_payload.update(
+                    {
+                        "execution_id": new_execution_id,
+                        "executionId": new_execution_id,
+                        "previous_execution_id": existing.get("execution_id"),
+                        "reclaimed_from_pid": owner_pid,
+                        "reclaimed_from_started_at": owner_started_at,
+                        "reclaimed_pid_reused": is_pid_reused(
+                            owner_pid,
+                            owner_started_at,
+                            proc_root=proc_root,
+                            pid_alive_fn=pid_alive_fn,
+                        ),
+                        "reclaimed_at_utc": now_iso,
+                        "lease_updated_at_utc": now_iso,
+                        "lease_expires_at_utc": lease_expires,
+                        "owner_pid": ident.pid,
+                        "owner_started_at": ident.owner_started_at,
+                        "worker_id": _scrub_text(worker_id) if worker_id is not None else existing.get("worker_id"),
+                        "status": "running",
+                    }
+                )
+                _atomic_write_json_in_dir(claims_fd, claim_filename, reclaimed_payload)
+                return ClaimResult(
+                    claimed=True,
+                    job_id=valid_id,
+                    scheduled_at_utc=canonical_ts,
+                    claim_id=claim_id,
+                    claim_path=claim_path,
+                    reason="reclaimed",
+                    execution_id=new_execution_id,
+                    owner_pid=ident.pid,
+                    owner_started_at=ident.owner_started_at,
+                )
+            finally:
+                os.close(claims_fd)
+
+    def _verify_active_execution_token(
+        self,
+        existing_claim: Any,
+        execution_id: str,
+    ) -> dict[str, Any]:
+        if not isinstance(existing_claim, dict):
+            raise CronClaimLostError("claim-lost: claim record not found")
+        if existing_claim.get("status") not in _ACTIVE_CLAIM_STATUSES:
+            raise CronClaimLostError(
+                f"claim-lost: claim is no longer active (status={existing_claim.get('status')!r})"
+            )
+        current_token = existing_claim.get("execution_id") or existing_claim.get("executionId")
+        if not execution_id or current_token != execution_id:
+            raise CronClaimLostError("claim-lost: stale or mismatched execution_id")
+        return existing_claim
+
+    def renew_claim(
+        self,
+        job_id: str,
+        scheduled_at_utc: str | _dt.datetime,
+        execution_id: str,
+        *,
+        lease_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        """Renew an active claim lease; raises ``CronClaimLostError`` on stale ``execution_id``."""
+        valid_id = validate_job_id(job_id)
+        canonical_ts = normalize_utc_timestamp(scheduled_at_utc)
+        norm_lease = _validate_positive_int(lease_seconds, "lease_seconds")
+        _, claim_filename = _slot_key(valid_id, canonical_ts)
+
+        with self._lock:
+            claims_fd = self._open_subdir_fd("claims")
+            try:
+                existing = _read_json_in_dir(claims_fd, claim_filename)
+                claim = self._verify_active_execution_token(existing, execution_id)
+                now_dt = _dt.datetime.now(_dt.timezone.utc)
+                now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+                updated = dict(claim)
+                updated["lease_updated_at_utc"] = now_iso
+                if norm_lease is not None:
+                    updated["lease_expires_at_utc"] = (
+                        now_dt + _dt.timedelta(seconds=norm_lease)
+                    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                _atomic_write_json_in_dir(claims_fd, claim_filename, updated)
+                return updated
+            finally:
+                os.close(claims_fd)
+
+    def update_claim(
+        self,
+        job_id: str,
+        scheduled_at_utc: str | _dt.datetime,
+        execution_id: str,
+        *,
+        updates: Mapping[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Update progress/metadata on an active claim; raises ``CronClaimLostError`` on stale token."""
+        valid_id = validate_job_id(job_id)
+        canonical_ts = normalize_utc_timestamp(scheduled_at_utc)
+        _, claim_filename = _slot_key(valid_id, canonical_ts)
+
+        merged: dict[str, Any] = {}
+        if updates is not None:
+            merged.update(updates)
+        merged.update(kwargs)
+        _reject_secrets(merged)
+        protected = {"claim_id", "execution_id", "executionId", "job_id", "scheduled_at_utc", "status"}
+        for key in protected:
+            merged.pop(key, None)
+
+        with self._lock:
+            claims_fd = self._open_subdir_fd("claims")
+            try:
+                existing = _read_json_in_dir(claims_fd, claim_filename)
+                claim = self._verify_active_execution_token(existing, execution_id)
+                updated = dict(claim)
+                updated.update(merged)
+                updated["lease_updated_at_utc"] = _now_utc_iso()
+                _atomic_write_json_in_dir(claims_fd, claim_filename, updated)
+                return updated
+            finally:
+                os.close(claims_fd)
+
+    def recover_running_claims(
+        self,
+        *,
+        reason: str = "startup_recovery",
+        proc_root: str | Path = "/proc",
+        pid_alive_fn: Callable[[int], bool] | None = None,
+        force: bool = False,
+    ) -> list[CronHistoryEntry]:
+        """Startup recovery pass: transition orphaned ``running`` claims to ``recovered`` without fake success."""
+        recovered: list[CronHistoryEntry] = []
+        with self._lock:
+            claims_fd = self._open_subdir_fd("claims")
+            try:
+                filenames = sorted(
+                    name for name in os.listdir(claims_fd) if name.endswith(".json") and not name.startswith(".")
+                )
+                for filename in filenames:
+                    claim = _read_json_in_dir(claims_fd, filename)
+                    if not isinstance(claim, dict):
+                        continue
+                    if claim.get("status") not in _ACTIVE_CLAIM_STATUSES:
+                        continue
+                    owner_pid = claim.get("owner_pid")
+                    owner_started_at = claim.get("owner_started_at")
+                    if not force and is_same_process_alive(
+                        owner_pid,
+                        owner_started_at,
+                        proc_root=proc_root,
+                        pid_alive_fn=pid_alive_fn,
+                    ):
+                        continue
+
+                    job_id = str(claim.get("job_id", ""))
+                    scheduled_at_utc = str(claim.get("scheduled_at_utc", ""))
+                    claim_id = str(claim.get("claim_id") or "")
+                    if not job_id or not scheduled_at_utc:
+                        continue
+
+                    now_iso = _now_utc_iso()
+                    updated = dict(claim)
+                    updated["previous_execution_id"] = claim.get("execution_id") or claim.get("executionId")
+                    updated["execution_id"] = None
+                    updated["executionId"] = None
+                    updated["status"] = "recovered"
+                    updated["recovered_at_utc"] = now_iso
+                    updated["recovery_reason"] = _scrub_text(reason)
+                    updated["recovered_pid_reused"] = is_pid_reused(
+                        owner_pid,
+                        owner_started_at,
+                        proc_root=proc_root,
+                        pid_alive_fn=pid_alive_fn,
+                    )
+                    _atomic_write_json_in_dir(claims_fd, filename, updated)
+
+                    entry = self._append_history_unlocked(
+                        CronHistoryEntry(
+                            job_id=validate_job_id(job_id),
+                            scheduled_at_utc=normalize_utc_timestamp(scheduled_at_utc),
+                            status="recovered",
+                            summary=_scrub_text(f"recovered interrupted task ({reason})"),
+                            error="interrupted_recovered",
+                            seconds=None,
+                            steps=None,
+                            claim_id=claim_id or None,
+                            delivery_status=None,
+                            recorded_at_utc=now_iso,
+                        )
+                    )
+                    recovered.append(entry)
+            finally:
+                os.close(claims_fd)
+        return recovered
+
+    def _append_history_unlocked(self, entry: CronHistoryEntry) -> CronHistoryEntry:
+        history_fd = self._open_subdir_fd("history")
+        try:
+            job_hist_file = f"{entry.job_id}.json"
+            job_entries = self._read_history_list_unlocked(history_fd, job_hist_file)
+            job_entries.append(entry.to_dict())
+            job_entries = job_entries[-self.max_history :]
+            _atomic_write_json_in_dir(history_fd, job_hist_file, {"version": 1, "entries": job_entries})
+
+            index_entries = self._read_history_list_unlocked(history_fd, "index.json")
+            index_entries.append(entry.to_dict())
+            index_entries = index_entries[-self.max_history :]
+            _atomic_write_json_in_dir(history_fd, "index.json", {"version": 1, "entries": index_entries})
+        finally:
+            os.close(history_fd)
+        return entry
 
     def complete_occurrence(
         self,
@@ -795,9 +1238,10 @@ class CronStore:
         seconds: float | int | None = None,
         steps: int | None = None,
         claim_id: str | None = None,
+        execution_id: str | None = None,
         delivery_status: str | None = None,
     ) -> CronHistoryEntry:
-        """Record occurrence outcome (``completed`` / ``failed`` / ``skipped_disabled``) and update bounded history."""
+        """Record occurrence outcome and update bounded history (with optional ``execution_id`` fencing)."""
         valid_id = validate_job_id(job_id)
         if status not in VALID_OCCURRENCE_STATUSES:
             raise CronStoreError(f"invalid occurrence status: {status!r}")
@@ -829,27 +1273,20 @@ class CronStore:
                 claims_fd = self._open_subdir_fd("claims")
                 try:
                     existing_claim = _read_json_in_dir(claims_fd, claim_filename)
-                    if isinstance(existing_claim, dict):
+                    if execution_id is not None:
+                        claim = self._verify_active_execution_token(existing_claim, execution_id)
+                        claim = dict(claim)
+                        claim["status"] = status
+                        claim["finished_at_utc"] = recorded_at
+                        _atomic_write_json_in_dir(claims_fd, claim_filename, claim)
+                    elif isinstance(existing_claim, dict):
                         existing_claim["status"] = status
                         existing_claim["finished_at_utc"] = recorded_at
                         _atomic_write_json_in_dir(claims_fd, claim_filename, existing_claim)
                 finally:
                     os.close(claims_fd)
 
-            history_fd = self._open_subdir_fd("history")
-            try:
-                job_hist_file = f"{valid_id}.json"
-                job_entries = self._read_history_list_unlocked(history_fd, job_hist_file)
-                job_entries.append(entry.to_dict())
-                job_entries = job_entries[-self.max_history :]
-                _atomic_write_json_in_dir(history_fd, job_hist_file, {"version": 1, "entries": job_entries})
-
-                index_entries = self._read_history_list_unlocked(history_fd, "index.json")
-                index_entries.append(entry.to_dict())
-                index_entries = index_entries[-self.max_history :]
-                _atomic_write_json_in_dir(history_fd, "index.json", {"version": 1, "entries": index_entries})
-            finally:
-                os.close(history_fd)
+            self._append_history_unlocked(entry)
 
         return entry
 
@@ -1098,6 +1535,7 @@ class CronDeliveryDispatcher:
 
 __all__ = [
     "ClaimResult",
+    "CronClaimLostError",
     "CronDeliveryDispatcher",
     "CronHistoryEntry",
     "CronJob",
