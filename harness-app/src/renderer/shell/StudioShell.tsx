@@ -63,15 +63,28 @@ function PaneFrame({ id, overlay, label, className, children, inactive = false }
     const host = frame.current!;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const shell = host.closest(".studio-shell");
-    (host.querySelector<HTMLElement>('[aria-selected="true"]') ?? host.querySelector<HTMLElement>('button:not(:disabled)') ?? host).focus({ preventScroll: true });
-    // React can remove the drawer before it removes inert from the launcher.
-    // Wait for that commit; never pull focus out of a newly opened dialog or card.
-    return () => queueMicrotask(() => {
-      if (document.activeElement !== document.body || !shell?.isConnected) return;
-      const canRestore = opener && opener !== document.body && opener.isConnected && !opener.closest('[inert], [hidden], :disabled') && opener.getClientRects().length;
-      const fallback = shell.querySelector<HTMLElement>('.st-rail:not([inert]) button, .st-nav-frame:not([inert]) button:not(:disabled)');
-      (canRestore ? opener : fallback)?.focus({ preventScroll: true });
+    const preferred = () => host.querySelector<HTMLElement>('[aria-selected="true"]') ?? host.querySelector<HTMLElement>('button:not(:disabled)');
+    (preferred() ?? host).focus({ preventScroll: true });
+    // The modal takes focus immediately, even if its lazy contents are still loading.
+    // Promote focus to the selected tab once it appears, but do not steal focus if
+    // the user has already moved it somewhere else.
+    const observer = new MutationObserver(() => {
+      const target = preferred();
+      if (!target) return;
+      observer.disconnect();
+      if (document.activeElement === host) target.focus({ preventScroll: true });
     });
+    if (document.activeElement === host) observer.observe(host, { childList: true, subtree: true });
+    // Wait for the commit to remove inert before restoring the former launcher.
+    return () => {
+      observer.disconnect();
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body || !shell?.isConnected) return;
+        const canRestore = opener && opener !== document.body && opener.isConnected && !opener.closest('[inert], [hidden], :disabled') && opener.getClientRects().length;
+        const fallback = shell.querySelector<HTMLElement>('.st-rail:not([inert]) button, .st-nav-frame:not([inert]) button:not(:disabled)');
+        (canRestore ? opener : fallback)?.focus({ preventScroll: true });
+      });
+    };
   }, [overlay, inactive]);
   return <div id={id} ref={frame} className={className} data-overlay={overlay || undefined} tabIndex={overlay ? -1 : undefined}
     role={overlay ? "dialog" : undefined} aria-modal={overlay || undefined} aria-label={overlay ? label : undefined} inert={inactive} onKeyDown={e => {

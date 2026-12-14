@@ -65,7 +65,12 @@ test("selecting an existing thread from Stop leaves the same QA shift running af
   await expect(timer).toHaveText("9:00 remaining");
   await stop.focus();
   await expect(stop).toBeFocused();
+  // Wait for the lazy module, then let React's Suspense reveal timer run on
+  // the paused clock without crossing a full second of the QA countdown.
+  const chunk = page.waitForResponse(response => /\/CommandPalette-[^/]+\.js$/.test(new URL(response.url()).pathname) && response.ok());
   await page.keyboard.press("Control+k");
+  await (await chunk).finished();
+  await page.clock.runFor(400);
   const palette = page.getByRole("dialog", exact("Command Palette"));
   const search = palette.getByRole("combobox");
   await expect(search).toBeFocused();
