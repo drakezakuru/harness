@@ -1,19 +1,29 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowUp, BookOpen, ChevronDown, FileDiff, Folder, Layers2, ListChecks, Plus, ShieldCheck, Square } from "lucide-react";
 import { useStudio } from "../studio";
 import { localModelLabel, useI18n } from "../i18n";
 import { permissionLabel, PERMISSION_MODES, type PermissionMode } from "../../shared/permissions";
+import { parseBtwCommand, useOptionalBtw } from "../components/BtwPopover";
 import TranscriptExport from "../components/transcriptExport";
 import { parseCycleTrigger, useOptionalCycle } from "../cycle/store";
 import { useQualityShift } from "../quality/useQualityShift";
 import { chatCount } from "./chatCounts";
+import { useEscapeLayer } from "./escapeLayers";
 
 export default function Composer() {
   const { thread, draft, setDraft, submit, stop, model, models, setModel, permissionMode, setPermissionMode, folderName, folderId, openTab, openExample, native } = useStudio();
   const { language, t } = useI18n();
   const quality = useQualityShift();
   const cycle = useOptionalCycle();
+  const btw = useOptionalBtw();
   const input = useRef<HTMLTextAreaElement>(null), menu = useRef<HTMLDetailsElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = useCallback(() => {
+    if (menu.current) menu.current.open = false;
+    setMenuOpen(false);
+    menu.current?.querySelector("summary")?.focus();
+  }, []);
+  useEscapeLayer("composer-menu", menuOpen, closeMenu);
   const running = !!thread?.running;
   const realTarget = cycle?.engineMode === "real" && cycle.midCycleLocked && folderId && cycle.activeCycle?.folderId === folderId ? cycle.activeCycle : null;
   const canSteer = realTarget && !["starting", "recovering", "stopping"].includes(realTarget.state);
@@ -44,6 +54,13 @@ export default function Composer() {
       }).finally(() => { steeringRef.current = false; setSteering(false); });
       return;
     }
+    const btwQuestion = parseBtwCommand(value);
+    if (btwQuestion !== null && btw) {
+      btw.ask(btwQuestion);
+      setDraft("");
+      input.current?.focus();
+      return;
+    }
     const cycleGoal = parseCycleTrigger(value);
     if (cycle && (cycle.engineMode === "real" || cycleGoal !== null)) {
       cycle.openStartCard({ goal: cycleGoal ?? value, currentPermission: permissionMode });
@@ -59,6 +76,7 @@ export default function Composer() {
   }
   function menuAction(action: () => void) {
     if (menu.current) menu.current.open = false;
+    setMenuOpen(false);
     menu.current?.querySelector("summary")?.focus(); action();
   }
   const count = thread?.messages.length ?? 0, messages = chatCount(language, count, "message");
@@ -72,7 +90,8 @@ export default function Composer() {
     <div className="hc-composer-bar">
       <div className="hc-composer-tools">
         <details className="hc-plus" ref={menu}
-          onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+          onToggle={e => setMenuOpen(e.currentTarget.open)}
+          onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) { e.currentTarget.open = false; setMenuOpen(false); } }}
           onKeyDown={e => { if (e.key === "Escape" && menu.current?.open) { e.preventDefault(); e.stopPropagation(); menuAction(() => {}); } }}>
           <summary aria-label={actionsLabel} title={actionsLabel}><Plus size={17} aria-hidden="true" /></summary>
           <div className="hc-menu"><span className="hc-menu-folder"><Folder size={13} />{folderName || t("No folder selected", "Папка не выбрана")}</span>

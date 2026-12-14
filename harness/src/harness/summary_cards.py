@@ -22,6 +22,9 @@ MAX_TABLE_COLS = 8
 MAX_CELL_CHARS = 500
 MAX_KPIS = 8
 MAX_CARD_BYTES = 65536
+MAX_SUGGESTIONS = 2
+MAX_ACTION_BUTTONS = 6
+CARD_IFRAME_SANDBOX = "allow-scripts"
 
 VALID_STATUSES = frozenset({"finish", "partial", "stopped", "error"})
 VALID_ACTION_STATUSES = frozenset({"blocked", "denied_by_user", "ran_failed", "unknown", "ok"})
@@ -405,6 +408,10 @@ def _copy_card(card: Mapping[str, Any]) -> dict[str, Any]:
     }
     if "actions" in card and isinstance(card.get("actions"), list):
         out["actions"] = [dict(a) for a in card["actions"] if isinstance(a, Mapping)]
+    if "suggestions" in card and isinstance(card.get("suggestions"), list):
+        out["suggestions"] = [dict(s) for s in card["suggestions"] if isinstance(s, Mapping)]
+    if "action_buttons" in card and isinstance(card.get("action_buttons"), list):
+        out["action_buttons"] = [dict(b) for b in card["action_buttons"] if isinstance(b, Mapping)]
     return out
 
 
@@ -446,10 +453,16 @@ def _enforce_size_limit(card: Mapping[str, Any], max_bytes: int = MAX_CARD_BYTES
     if len(_serialize_card(out).encode("utf-8")) > max_bytes and out["table"]["columns"]:
         out["table"]["columns"] = []
 
-    # 1b. Trim action receipts if present.
+    # 1b. Trim action receipts, suggestions, and action buttons if present.
     if isinstance(out.get("actions"), list):
         while out["actions"] and len(_serialize_card(out).encode("utf-8")) > max_bytes:
             out["actions"].pop()
+    if isinstance(out.get("suggestions"), list):
+        while out["suggestions"] and len(_serialize_card(out).encode("utf-8")) > max_bytes:
+            out["suggestions"].pop()
+    if isinstance(out.get("action_buttons"), list):
+        while out["action_buttons"] and len(_serialize_card(out).encode("utf-8")) > max_bytes:
+            out["action_buttons"].pop()
 
     # 2. Trim list sections from the largest/last entries.
     list_fields = ("evidence", "changes", "assumptions", "limitations")
@@ -477,6 +490,94 @@ def _enforce_size_limit(card: Mapping[str, Any], max_bytes: int = MAX_CARD_BYTES
     return out
 
 
+def build_suggestion_chips(
+    raw_suggestions: Sequence[Mapping[str, Any]] | None,
+    *,
+    max_items: int = MAX_SUGGESTIONS,
+) -> list[dict[str, Any]]:
+    """H08-S02-08: sanitize 1-2 non-blocking next-action suggestion chips."""
+    if not raw_suggestions:
+        return []
+    limit = max(0, min(int(max_items), MAX_SUGGESTIONS))
+    if limit == 0:
+        return []
+    chips: list[dict[str, Any]] = []
+    for raw in raw_suggestions:
+        if not isinstance(raw, Mapping):
+            continue
+        raw_label = _scalar_to_str(raw.get("label"))
+        raw_prompt = _scalar_to_str(raw.get("prompt"))
+        if raw_label is None or raw_prompt is None:
+            continue
+        label = _truncate_str(_clean_text(raw_label), MAX_ITEM_CHARS)[0]
+        prompt = _truncate_str(_clean_text(raw_prompt), MAX_ITEM_CHARS)[0]
+        if not label or not prompt:
+            continue
+        raw_desc = _scalar_to_str(raw.get("description"))
+        description = _truncate_str(_clean_text(raw_desc), MAX_ITEM_CHARS)[0] if raw_desc else ""
+        chips.append({
+            "label": label,
+            "description": description,
+            "prompt": prompt,
+            "blocking": False,
+        })
+        if len(chips) >= limit:
+            break
+    return chips
+
+
+def format_suggestion_hints(
+    suggestions: Sequence[Mapping[str, Any]] | None,
+) -> str:
+    """H08-S02-08: format non-blocking next-action text hints for `sqwidix chat`."""
+    chips = build_suggestion_chips(suggestions)
+    if not chips:
+        return ""
+    lines = ["Next actions (optional):"]
+    for idx, chip in enumerate(chips, start=1):
+        desc = f" — {chip['description']}" if chip["description"] else ""
+        lines.append(f"  {idx}. {chip['label']}{desc} [{chip['prompt']}]")
+    return "\n".join(lines)
+
+
+def build_card_action_buttons(
+    raw_buttons: Sequence[Mapping[str, Any]] | None,
+    *,
+    max_items: int = MAX_ACTION_BUTTONS,
+) -> list[dict[str, Any]]:
+    """H08-S04-09: sanitize human-gesture-verified action buttons for summary cards."""
+    if not raw_buttons:
+        return []
+    limit = max(0, min(int(max_items), MAX_ACTION_BUTTONS))
+    if limit == 0:
+        return []
+    buttons: list[dict[str, Any]] = []
+    for idx, raw in enumerate(raw_buttons, start=1):
+        if not isinstance(raw, Mapping):
+            continue
+        raw_label = _scalar_to_str(raw.get("label"))
+        raw_payload = _scalar_to_str(raw.get("payload"))
+        if raw_label is None or raw_payload is None:
+            continue
+        label = _truncate_str(_clean_text(raw_label), MAX_ITEM_CHARS)[0]
+        payload = _truncate_str(_clean_text(raw_payload), MAX_ITEM_CHARS)[0]
+        if not label or not payload:
+            continue
+        raw_id = _scalar_to_str(raw.get("id"))
+        btn_id = _truncate_str(_clean_text(raw_id), MAX_ITEM_CHARS)[0] if raw_id else f"action-{idx}"
+        if not btn_id:
+            btn_id = f"action-{idx}"
+        buttons.append({
+            "id": btn_id,
+            "label": label,
+            "payload": payload,
+            "requires_human_gesture": True,
+        })
+        if len(buttons) >= limit:
+            break
+    return buttons
+
+
 def card_from_finish(
     params: Mapping[str, Any] | None,
     report: Any | None = None,
@@ -485,6 +586,8 @@ def card_from_finish(
     seconds: float | int | None = None,
     generated_at: str | None = None,
     action_events: Sequence[Mapping[str, Any]] | None = None,
+    suggestions: Sequence[Mapping[str, Any]] | None = None,
+    action_buttons: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a schema-v1 finish summary card from trusted Report metrics and redacted fields."""
     outer = params if isinstance(params, Mapping) else {}
@@ -573,6 +676,31 @@ def card_from_finish(
             raw_actions = rep_actions
     if raw_actions is not None:
         card["actions"] = summarize_action_receipts(raw_actions)
+
+    raw_suggestions = suggestions
+    if raw_suggestions is None:
+        cand = payload.get("suggestions")
+        if cand is None and isinstance(raw_report, Mapping):
+            cand = raw_report.get("suggestions")
+        if isinstance(cand, Sequence) and not isinstance(cand, (str, bytes)):
+            raw_suggestions = cand
+    if raw_suggestions is not None:
+        built_chips = build_suggestion_chips(raw_suggestions)
+        if built_chips:
+            card["suggestions"] = built_chips
+
+    raw_buttons = action_buttons
+    if raw_buttons is None:
+        cand_btn = payload.get("action_buttons")
+        if cand_btn is None and isinstance(raw_report, Mapping):
+            cand_btn = raw_report.get("action_buttons")
+        if isinstance(cand_btn, Sequence) and not isinstance(cand_btn, (str, bytes)):
+            raw_buttons = cand_btn
+    if raw_buttons is not None:
+        built_buttons = build_card_action_buttons(raw_buttons)
+        if built_buttons:
+            card["action_buttons"] = built_buttons
+
     return _enforce_size_limit(card)
 
 
@@ -696,3 +824,72 @@ def render_html(card: Mapping[str, Any]) -> str:
 
     parts.append("</body></html>")
     return "".join(parts)
+
+
+_INTERACTIVE_HTML_HEAD = (
+    _SAFE_HTML_HEAD.replace(
+        "content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"",
+        "content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"",
+    ).replace(
+        "</style></head><body>",
+        "button.sq-action-btn{margin:.25rem .4rem .25rem 0;padding:.4rem .75rem;border:1px solid GrayText;border-radius:.4rem;background:transparent;color:inherit;cursor:pointer;font:inherit}</style></head><body>",
+    )
+)
+
+_GESTURE_ACTION_SCRIPT = (
+    "<script>"
+    "(function(){"
+    "document.addEventListener('click',function(e){"
+    "if(!e||e.isTrusted!==true){return;}"
+    "var ua=typeof navigator!=='undefined'?navigator.userActivation:null;"
+    "if(ua&&ua.isActive===false){return;}"
+    "var b=e.target&&e.target.closest&&e.target.closest('button[data-action-id]');"
+    "if(!b){return;}"
+    "var id=b.getAttribute('data-action-id')||'';"
+    "var payload=b.getAttribute('data-action-payload')||'';"
+    "if(!id||!payload){return;}"
+    "parent.postMessage({type:'sqwidix.card.action',id:id,payload:payload,isTrusted:true,userGesture:true},'*');"
+    "});"
+    "})();"
+    "</script>"
+)
+
+
+def render_interactive_html(
+    card: Mapping[str, Any],
+    *,
+    action_buttons: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    """H08-S04-09: render a summary card for `sandbox=\"allow-scripts\"` (NO `allow-same-origin`).
+
+    Action buttons dispatch `sqwidix.card.action` via `postMessage` ONLY when `event.isTrusted === true`
+    (human gesture verified). When no action buttons are present, falls back to inert `render_html(card)`.
+    """
+    raw_buttons = action_buttons if action_buttons is not None else card.get("action_buttons")
+    buttons = (
+        build_card_action_buttons(raw_buttons)
+        if isinstance(raw_buttons, Sequence) and not isinstance(raw_buttons, (str, bytes))
+        else []
+    )
+    if not buttons:
+        return render_html(card)
+
+    base = render_html(card)
+    html_doc = base.replace(_SAFE_HTML_HEAD, _INTERACTIVE_HTML_HEAD, 1)
+    btn_markup = [
+        "<section aria-label=\"Actions\"><h2>Actions</h2><div>",
+        *[
+            (
+                f"<button type=\"button\" class=\"sq-action-btn\" "
+                f"data-action-id=\"{_esc(btn['id'])}\" "
+                f"data-action-payload=\"{_esc(btn['payload'])}\" "
+                f"data-requires-human-gesture=\"true\">"
+                f"{_esc(btn['label'])}</button>"
+            )
+            for btn in buttons
+        ],
+        "</div></section>",
+        _GESTURE_ACTION_SCRIPT,
+        "</body></html>",
+    ]
+    return html_doc[:-len("</body></html>")] + "".join(btn_markup)

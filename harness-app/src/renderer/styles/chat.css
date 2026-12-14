@@ -184,3 +184,19 @@
 @media (pointer: coarse) {
   .hc-chat :where(.hc-quick button,.hc-pills button,.hc-send,.hc-stop,.hc-header-tools button,.hc-plus summary,.hc-model select,.hc-permission-options button) { min-height: 36px; }
 }
+.hc-quote-btn { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); color: var(--fg-primary); font-size: 12px; cursor: pointer; }
+.hc-quote-btn:hover { border-color: var(--brand); }
+.hc-suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.hc-suggestion-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-card); color: var(--fg-primary); text-align: start; cursor: pointer; }
+.hc-suggestion-chip:hover { border-color: var(--brand); }
+.hc-suggestion-body { display: flex; flex-direction: column; gap: 1px; }
+.hc-suggestion-body strong { font-size: 13px; font-weight: 600; }
+.hc-suggestion-body small { font-size: 12px; color: var(--fg-muted); }
+.hc-btw-popover { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--fg-primary); }
+.hc-btw-header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+.hc-btw-badge { display: inline-flex; align-items: center; gap: 4px; color: var(--brand); }
+.hc-btw-meta { color: var(--fg-muted); font-size: 11px; }
+.hc-btw-close { margin-inline-start: auto; display: inline-flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--fg-muted); cursor: pointer; padding: 2px; border-radius: 4px; }
+.hc-btw-close:hover { color: var(--fg-primary); }
+.hc-btw-question { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+.hc-btw-answer { margin: 0; font-size: 13px; color: var(--fg-muted); white-space: pre-wrap; }

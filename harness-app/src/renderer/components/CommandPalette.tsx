@@ -75,7 +75,7 @@ export default function CommandPalette({ onNavigate }: { onNavigate?: (revealCan
     // Keep a narrow drawer's Settings launcher mounted for focus restoration.
     if (entry.id !== "settings") onNavigate?.(entry.id === "quality");
   }
-  return <dialog className="st-palette" aria-label={t("Command Palette", "Палитра команд")} aria-modal="true" ref={dialogRef}
+  return <dialog className="st-palette" data-escape-owner="command-palette" aria-label={t("Command Palette", "Палитра команд")} aria-modal="true" ref={dialogRef}
     onCancel={e => { e.preventDefault(); s.setPalette(false); }}
     onClick={e => { if (e.target === e.currentTarget) s.setPalette(false); }}
     onKeyDown={e => {

@@ -10,13 +10,26 @@ export type ConversationTabKey =
 export type TabId = "diff" | "swarm" | "nodes" | "plan" | "review" | `agent:${string}`;
 export type Theme = "system" | "zai-dark" | "dark" | "light" | "zai-light";
 export type AgentStatus = "idle" | "running" | "waiting" | "done" | "failed" | "stopped";
+export interface StudioSuggestionChip {
+  label: string;
+  description?: string;
+  prompt: string;
+  blocking?: false;
+}
 export interface StudioMessage {
   id: string;
   role: "user" | "assistant" | "tool" | "thought" | "card";
   text: string;
   seconds?: number;
   agent?: string;
-  card?: { title: string; html: string; actions?: { label: string; payload: string }[] };
+  card?: {
+    title: string;
+    html: string;
+    actions?: { label: string; payload: string; requiresHumanGesture?: boolean }[];
+    interactive?: boolean;
+    requireHumanGesture?: boolean;
+  };
+  suggestions?: StudioSuggestionChip[];
 }
 export interface StudioThread {
   id: string; title: string; folderId: string | null; updated: number; running: boolean;

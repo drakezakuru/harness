@@ -3,7 +3,6 @@ import { useI18n } from "../../i18n";
 import { isTerminalCycle } from "../reducer";
 import { previewFolderToken, useOptionalCycle } from "../store";
 import CycleConnectionNotice from "./ConnectionRecoveryNotice";
-import ContextXray from "./ContextXray";
 import EngineBadge from "./EngineBadge";
 import FindingsCard from "./FindingsCard";
 import FollowupBanner from "./FollowupBanner";
@@ -15,6 +14,7 @@ import StartCard from "./StartCard";
 import StatusCard from "./StatusCard";
 import type { PermissionMode } from "../../../shared/permissions";
 
+const ContextXray = lazy(() => import("./ContextXray"));
 const RewindTimeline = lazy(() => import("./RewindTimeline"));
 
 export default function CyclePanel({
@@ -50,7 +50,7 @@ export default function CyclePanel({
       <PermissionCard key={`permission:${cycle.activeCycle?.cycle ?? "none"}:${cycle.activeCycle?.pendingPermission?.permission_id ?? ""}`} />
       <QuestionCard key={`question:${cycle.activeCycle?.cycle ?? "none"}:${cycle.activeCycle?.pendingQuestions[0]?.question_id ?? ""}`} />
       <StatusCard />
-      <ContextXray />
+      {cycle.activeCycle && <Suspense fallback={null}><ContextXray /></Suspense>}
       <FindingsCard />
       {showRewind && <Suspense fallback={<p role="status">{t("Loading rewind timeline…", "Загрузка ленты отката…")}</p>}><RewindTimeline /></Suspense>}
       {folderToken && <FollowupBanner folderToken={folderToken} threadId={threadId} currentPermission={currentPermission} />}

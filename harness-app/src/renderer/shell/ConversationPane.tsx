@@ -1,10 +1,12 @@
-import { Fragment, lazy, Suspense, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowDown, CheckCheck, ChevronDown, ChevronRight, CircleDot, Clock3, Eye, FileDiff, Folder, ListTree, PanelRight, RotateCcw, Stethoscope, Terminal } from "lucide-react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, ArrowDown, CheckCheck, ChevronDown, ChevronRight, CircleDot, Clock3, Eye, FileDiff, Folder, ListTree, PanelRight, Quote, RotateCcw, Stethoscope, Terminal } from "lucide-react";
 import AgentFace from "../components/AgentFace";
+import BtwPopover, { useOptionalBtw } from "../components/BtwPopover";
 import HarnessChibi from "../components/HarnessChibi";
 import LocalReplyCard from "../components/LocalReplyCard";
 import MarkdownErrorBoundary from "../components/MarkdownErrorBoundary";
 import PermissionCard from "../components/PermissionCard";
+import SuggestionChips from "../components/SuggestionChips";
 import CyclePanel from "../cycle/components/CyclePanel";
 import Composer from "./Composer";
 import FirstRunChecklist from "./FirstRunChecklist";
@@ -13,6 +15,7 @@ import ShiftPanel from "../quality/ShiftPanel";
 import { useStudio } from "../studio";
 import { useI18n } from "../i18n";
 import { chatCount } from "./chatCounts";
+import { appendQuoteToDraft, getSelectedTextWithin } from "./quoteSelection";
 import "../styles/chat.css";
 
 const MarkdownView = lazy(() => import("../components/MarkdownView"));
@@ -38,7 +41,46 @@ function QuickActions({ openTab }: Pick<Studio, "openTab">) {
     <button type="button" onClick={() => openTab("nodes")}><Stethoscope size={14} />{t("Diagnostics", "Диагностика")}</button>
   </div>;
 }
-function MessageRow({ message, theme, submit }: { message: Message } & Pick<Studio, "theme" | "submit">) {
+function AssistantMessageRow({ text, onQuote }: { text: string; onQuote: (fragment: string) => void }) {
+  const { t } = useI18n();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [selectedFragment, setSelectedFragment] = useState("");
+  const syncSelection = useCallback(() => {
+    setSelectedFragment(getSelectedTextWithin(rootRef.current));
+  }, []);
+  useEffect(() => {
+    document.addEventListener("selectionchange", syncSelection);
+    return () => document.removeEventListener("selectionchange", syncSelection);
+  }, [syncSelection]);
+  return (
+    <div className="hc-assistant" ref={rootRef} onMouseUp={syncSelection} onKeyUp={syncSelection}>
+      <div className="hc-speaker">
+        <AgentFace name="Sqwidix" status="idle" size={18} />
+        <strong>Sqwidix</strong>
+        <span>{t("Local reply", "Локальный ответ")}</span>
+        {selectedFragment && (
+          <button
+            type="button"
+            className="hc-quote-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onQuote(selectedFragment);
+              setSelectedFragment("");
+              window.getSelection()?.removeAllRanges();
+            }}
+          >
+            <Quote size={12} aria-hidden="true" />
+            <span>{t("Quote into input", "Цитировать в ввод")}</span>
+          </button>
+        )}
+      </div>
+      <MarkdownErrorBoundary text={text}>
+        <Suspense fallback={<p className="hc-plain">{text}</p>}><MarkdownView text={text} /></Suspense>
+      </MarkdownErrorBoundary>
+    </div>
+  );
+}
+function MessageRow({ message, theme, submit, onQuote }: { message: Message; onQuote: (fragment: string) => void } & Pick<Studio, "theme" | "submit">) {
   const { t, language } = useI18n(), { role, text, seconds, card } = message;
   const duration = typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0 ? t(`${seconds.toLocaleString(language)}s`, `${seconds.toLocaleString(language)} с`) : "";
   switch (role) {
@@ -49,10 +91,7 @@ function MessageRow({ message, theme, submit }: { message: Message } & Pick<Stud
       {duration && <div className="hc-step"><Clock3 size={15} /><span>{t(`Duration: ${duration}`, `Длительность: ${duration}`)}</span></div>}</div>;
     case "card": if (card) return <LocalReplyCard card={card} summary={text} theme={theme} onAction={submit} />;
       return <p className="hc-plain">{text}</p>;
-    case "assistant": return <div className="hc-assistant"><div className="hc-speaker"><AgentFace name="Sqwidix" status="idle" size={18} /><strong>Sqwidix</strong><span>{t("Local reply", "Локальный ответ")}</span></div>
-      <MarkdownErrorBoundary text={text}>
-        <Suspense fallback={<p className="hc-plain">{text}</p>}><MarkdownView text={text} /></Suspense>
-      </MarkdownErrorBoundary></div>;
+    case "assistant": return <AssistantMessageRow text={text} onQuote={onQuote} />;
   }
 }
 const changedStatuses = new Set(["added", "modified", "deleted", "renamed", "conflict"]);
@@ -155,6 +194,13 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
     return () => observer.disconnect();
   }, [sync]);
 
+  const handleQuote = useCallback((fragment: string) => {
+    studio.setDraft(appendQuoteToDraft(studio.draft, fragment));
+    document.querySelector<HTMLTextAreaElement>(".hc-composer textarea")?.focus();
+  }, [studio]);
+  const lastMessage = thread.messages.at(-1);
+  const finishSuggestions = !thread.running && lastMessage?.suggestions?.length ? lastMessage.suggestions : null;
+
   return <div className="hc-transcript-frame">
     <div ref={scroll} id={transcriptId} className="hc-transcript" role="region" tabIndex={0}
       aria-label={t("Chat transcript", "Лента чата")} data-reading-history={away || undefined}
@@ -162,9 +208,10 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
       <div ref={column} className="hc-column hc-thread">
         <div className="hc-thread-label"><span />{t("Thread history", "История треда")}<span /></div>
         <div className="hc-messages" role="log" aria-label={t("Conversation history", "История диалога")} aria-relevant="additions" aria-live="polite">
-          {thread.messages.map(message => <MessageRow key={message.id} message={message} theme={studio.theme} submit={studio.submit} />)}
+          {thread.messages.map(message => <MessageRow key={message.id} message={message} theme={studio.theme} submit={studio.submit} onQuote={handleQuote} />)}
           {thread.running && <div className="hc-step hc-working"><Activity size={15} /><span>{t("Working locally…", "Идёт локальная симуляция…")}</span></div>}
         </div>
+        {finishSuggestions && <SuggestionChips chips={finishSuggestions} onSelect={prompt => studio.submit(prompt, "external")} />}
         <ChangeSummary diffs={studio.diffs} diffOrigin={studio.diffOrigin} rollbackId={studio.rollbackId} openTab={studio.openTab} />
       </div>
     </div>
@@ -196,6 +243,7 @@ export default function ConversationPane({ permission }: { permission?: ReactNod
   const studio = useStudio(), { t } = useI18n();
   const { thread, folderName, diffs, openTab, tab, togglePane } = studio;
   const cycle = useOptionalCycle();
+  const btw = useOptionalBtw();
   return <section className="hc-chat" aria-label={t("Local chat", "Локальный чат")}>
     <header className="hc-header"><div className="hc-location"><h1 title={thread?.title}>{thread?.title || t("New task", "Новая задача")}</h1><span className="hc-folder" title={folderName}><Folder size={12} />{folderName || t("No folder", "Без папки")}</span></div>
       <div className="hc-header-tools">{cycle?.engineMode === "real" ? <span className="hc-offline" role="status">{t("Real mode", "Реальный режим")}<span className="hc-offline-long"> · {cycle.statusLoading ? t("Checking engine…", "Проверка движка…") : cycle.statusUnavailable ? t("Engine unavailable", "Движок недоступен") : t("Local engine", "Локальный движок")}</span></span> : <span className="hc-offline" title={t("Replies are simulated locally. No model or commands are run.", "Ответы симулируются локально. Модель и команды не запускаются.")}>{t("Simulation", "Симуляция")}</span>}
@@ -208,7 +256,7 @@ export default function ConversationPane({ permission }: { permission?: ReactNod
     <div className={thread ? "hc-dock" : "hc-empty"}><div className="hc-column">
       {thread ? <ProgressPills thread={thread} openTab={openTab} /> : <><Greeting real={cycle?.engineMode === "real"} /><FirstRunChecklist /></>}
       <CyclePanel folderId={studio.folderId} folderName={folderName} threadId={thread?.id ?? "default"} currentPermission={studio.permissionMode} />
-      <ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /><ApprovalSlot studio={studio} permission={permission} /><Composer />
+      <ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}<Composer />
       {!thread && <QuickActions openTab={openTab} />}
     </div></div>
   </section>;
