@@ -23,20 +23,38 @@ from .cron_schedule import (
     parse_cron_spec,
 )
 from .cron_store import (
+    L1_PRESET_POLICIES,
+    VALID_L1_PRESETS,
     CronClaimLostError,
     CronDeliveryDispatcher,
     CronHistoryEntry,
     CronJob,
+    CronPresetViolationError,
     CronStore,
     CronSymlinkError,
+    L1PresetPolicy,
+    TurnAccountingResult,
+    check_l1_preset_action,
+    enforce_l1_preset_action,
+    get_l1_preset_policy,
     normalize_utc_timestamp,
+    public_safe_text,
     validate_job_id,
 )
 from .safety import redact
 
 TaskRunner = Callable[[dict[str, Any], datetime], tuple[bool, str]]
 
-_ATTEMPTED_STATUSES = frozenset({"completed", "failed", "skipped_check", "alert", "refused"})
+_ATTEMPTED_STATUSES = frozenset(
+    {"completed", "failed", "skipped_check", "skipped_focus_wait", "alert", "refused"}
+)
+
+_L1_MUTATING_BINARIES = frozenset(
+    {"rm", "rmdir", "mv", "cp", "chmod", "chown", "chgrp", "mkdir", "touch", "truncate", "dd", "tee", "ln", "install"}
+)
+_L1_MUTATING_GIT_SUBCMDS = frozenset(
+    {"commit", "checkout", "switch", "reset", "rebase", "merge", "cherry-pick", "clean", "add", "rm", "mv", "stash", "tag", "branch"}
+)
 
 DEFAULT_CHECK_TIMEOUT_SECONDS = 10.0
 DEFAULT_ETXTBSY_RETRIES = 4
@@ -100,6 +118,7 @@ class TickOccurrence:
     delivery_error: str | None = None
     execution_id: str | None = None
     isolated_branch: str | None = None
+    turn_id: str | None = None
 
     @property
     def executionId(self) -> str | None:
@@ -125,6 +144,8 @@ class TickOccurrence:
             out["executionId"] = self.execution_id
         if self.isolated_branch is not None:
             out["isolated_branch"] = self.isolated_branch
+        if self.turn_id is not None:
+            out["turn_id"] = self.turn_id
         return out
 
 
@@ -142,6 +163,7 @@ class TickReport:
     alerts: tuple[TickOccurrence, ...] = ()
     recovered: tuple[CronHistoryEntry, ...] = ()
     errors: tuple[dict[str, str], ...] = ()
+    skipped_focus_wait: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -157,6 +179,10 @@ class TickReport:
             "skipped_check": [
                 {"job_id": job_id, "scheduled_at_utc": ts}
                 for job_id, ts in self.skipped_check
+            ],
+            "skipped_focus_wait": [
+                {"job_id": job_id, "scheduled_at_utc": ts}
+                for job_id, ts in self.skipped_focus_wait
             ],
             "alerts": [item.to_dict() for item in self.alerts],
             "recovered": [item.to_dict() for item in self.recovered],
@@ -706,6 +732,62 @@ def enforce_unattended_command_policy(command: str | Sequence[str]) -> None:
         raise CronOutboundMutationError(reason, cmd_str)
 
 
+def detect_l1_preset_command_violation(preset: str, command: str | Sequence[str]) -> str | None:
+    """Return a refusal reason if ``command`` violates the L1 unattended cron ``preset``, else ``None``."""
+    policy = get_l1_preset_policy(preset)
+    outbound = detect_outbound_mutation(command)
+    if outbound is not None and not policy.allow_outbound:
+        return f"refused:preset_{policy.name}:{outbound}"
+    if policy.allow_exec_mutating:
+        return None
+
+    segments: list[list[str]] = []
+    if isinstance(command, str):
+        if ">" in command:
+            return f"refused:preset_{policy.name}:output_redirection"
+        for seg in _split_shell_segments(command):
+            try:
+                toks = shlex.split(seg)
+            except ValueError:
+                toks = seg.split()
+            if toks:
+                segments.append(toks)
+    else:
+        toks = [str(part) for part in command]
+        if toks:
+            segments.append(toks)
+
+    for toks in segments:
+        stripped = _strip_prefix_wrappers(toks)
+        if not stripped:
+            continue
+        shell_script = _extract_shell_c_script(stripped)
+        if shell_script is not None:
+            nested = detect_l1_preset_command_violation(preset, shell_script)
+            if nested is not None:
+                return nested
+            continue
+        base = _basename_lower(stripped[0])
+        if base in _L1_MUTATING_BINARIES:
+            return f"refused:preset_{policy.name}:mutating_binary:{base}"
+        if base in ("git", "git.exe"):
+            i = 1
+            while i < len(stripped):
+                arg = stripped[i]
+                if arg == "--":
+                    break
+                if arg in _GIT_OPTS_WITH_ARG:
+                    i += 2
+                    continue
+                if arg.startswith("-"):
+                    i += 1
+                    continue
+                if arg.lower() in _L1_MUTATING_GIT_SUBCMDS:
+                    return f"refused:preset_{policy.name}:mutating_git:{arg.lower()}"
+                break
+    return None
+
+
 def _ensure_private_dir(path: Path) -> str:
     if path.is_symlink():
         raise CronSymlinkError(errno.ELOOP, f"refusing symlink XDG directory: {path}")
@@ -801,9 +883,65 @@ def _execute_claimed(
     isolate_branch: bool = False,
     pinned_env: Mapping[str, str] | None = None,
     subprocess_run: Callable[..., Any] | None = None,
+    signal_probe: Callable[[CronJob], str | None] | None = None,
+    public_safe: bool = False,
 ) -> tuple[TickOccurrence, bool]:
     """Execute one claimed occurrence. Returns ``(occurrence, is_silent_skip)``."""
     canonical_ts = normalize_utc_timestamp(scheduled_at)
+
+    # H08-S07-09: focus_wait skips tick with 0 A20 steps/seconds when no new signals/changes occurred.
+    next_watermark: str | None = None
+    if job.focus_wait:
+        raw_wm = (
+            signal_probe(job)
+            if signal_probe is not None
+            else job.metadata.get("signal_watermark")
+        )
+        cur_wm = str(raw_wm).strip() if raw_wm is not None else ""
+        last_wm = store.get_focus_watermark(job.job_id)
+        if not cur_wm or cur_wm == last_wm:
+            try:
+                entry = store.complete_occurrence(
+                    job.job_id,
+                    canonical_ts,
+                    "skipped_focus_wait",
+                    summary="",
+                    error=None,
+                    seconds=0,
+                    steps=0,
+                    claim_id=claim_id,
+                    execution_id=execution_id,
+                    delivery_status="skipped_focus_wait",
+                )
+            except CronClaimLostError:
+                return (
+                    TickOccurrence(
+                        job_id=job.job_id,
+                        scheduled_at_utc=canonical_ts,
+                        status="claim_lost",
+                        claim_id=claim_id,
+                        error="claim-lost",
+                        execution_id=execution_id,
+                    ),
+                    False,
+                )
+            return (
+                TickOccurrence(
+                    job_id=job.job_id,
+                    scheduled_at_utc=entry.scheduled_at_utc,
+                    status="skipped_focus_wait",
+                    claim_id=claim_id,
+                    summary="",
+                    error=None,
+                    seconds=0,
+                    steps=0,
+                    delivery_channel=job.delivery,
+                    delivery_ok=True,
+                    execution_id=execution_id,
+                ),
+                True,
+            )
+        next_watermark = cur_wm
 
     # H08-S09-07: Preflight check-script gate before waking model or spending A20 budget.
     check_script = job.check_script or (
@@ -921,64 +1059,73 @@ def _execute_claimed(
                 False,
             )
 
-    # H08-S10-09: Hard refusal of outbound mutating operations for unattended cron runs.
-    if job.command:
+    # H08-S10-09 & H08-S07-09: Hard refusal of outbound mutations and L1 preset violations.
+    refusal: str | None = None
+    if job.preset is not None:
+        action_raw = job.metadata.get("action")
+        if action_raw is not None:
+            ok_action, action_reason = check_l1_preset_action(job.preset, str(action_raw))
+            if not ok_action:
+                refusal = action_reason
+        if refusal is None and job.command:
+            refusal = detect_l1_preset_command_violation(job.preset, job.command)
+    if refusal is None and job.command:
         refusal = detect_outbound_mutation(job.command)
-        if refusal is not None:
-            delivery = dispatcher.dispatch(
+    if refusal is not None:
+        delivery = dispatcher.dispatch(
+            job.job_id,
+            canonical_ts,
+            "refused",
+            summary=refusal,
+            seconds=0,
+            steps=0,
+            channel=job.delivery,
+            telegram_key_file=job.telegram_key_file,
+        )
+        delivery_status = "ok" if delivery.ok else f"failed: {delivery.error or 'delivery error'}"
+        try:
+            entry = store.complete_occurrence(
                 job.job_id,
                 canonical_ts,
                 "refused",
                 summary=refusal,
+                error=refusal,
                 seconds=0,
                 steps=0,
-                channel=job.delivery,
-                telegram_key_file=job.telegram_key_file,
+                claim_id=claim_id,
+                execution_id=execution_id,
+                delivery_status=delivery_status,
             )
-            delivery_status = "ok" if delivery.ok else f"failed: {delivery.error or 'delivery error'}"
-            try:
-                entry = store.complete_occurrence(
-                    job.job_id,
-                    canonical_ts,
-                    "refused",
-                    summary=refusal,
-                    error=refusal,
-                    seconds=0,
-                    steps=0,
-                    claim_id=claim_id,
-                    execution_id=execution_id,
-                    delivery_status=delivery_status,
-                )
-            except CronClaimLostError:
-                return (
-                    TickOccurrence(
-                        job_id=job.job_id,
-                        scheduled_at_utc=canonical_ts,
-                        status="claim_lost",
-                        claim_id=claim_id,
-                        error="claim-lost",
-                        execution_id=execution_id,
-                    ),
-                    False,
-                )
+        except CronClaimLostError:
             return (
                 TickOccurrence(
                     job_id=job.job_id,
-                    scheduled_at_utc=entry.scheduled_at_utc,
-                    status="refused",
+                    scheduled_at_utc=canonical_ts,
+                    status="claim_lost",
                     claim_id=claim_id,
-                    summary=entry.summary,
-                    error=entry.error,
-                    seconds=0,
-                    steps=0,
-                    delivery_channel=delivery.channel,
-                    delivery_ok=delivery.ok,
-                    receipt_path=str(delivery.receipt_path) if delivery.receipt_path is not None else None,
-                    delivery_error=delivery.error,
+                    error="claim-lost",
                     execution_id=execution_id,
                 ),
                 False,
             )
+        return (
+            TickOccurrence(
+                job_id=job.job_id,
+                scheduled_at_utc=entry.scheduled_at_utc,
+                status="refused",
+                claim_id=claim_id,
+                summary=entry.summary,
+                error=entry.error,
+                seconds=0,
+                steps=0,
+                delivery_channel=delivery.channel,
+                delivery_ok=delivery.ok,
+                receipt_path=str(delivery.receipt_path) if delivery.receipt_path is not None else None,
+                delivery_error=delivery.error,
+                execution_id=execution_id,
+            ),
+            False,
+        )
 
     isolated_branch: str | None = None
     if isolate_branch and workspace_dir is not None:
@@ -997,6 +1144,15 @@ def _execute_claimed(
         job_payload["workspace_realpath"] = pinned_env["SQWIDIX_CRON_WORKSPACE"]
     if isolated_branch is not None:
         job_payload["isolated_branch"] = isolated_branch
+    if job.preset is not None:
+        policy = get_l1_preset_policy(job.preset)
+        job_payload["l1_preset"] = policy.name
+        job_payload["l1_allowed_actions"] = sorted(policy.allowed_actions)
+
+    turn_id_raw = job.metadata.get("turn_id")
+    effective_turn_id = str(turn_id_raw).strip() if turn_id_raw is not None and str(turn_id_raw).strip() else None
+    if effective_turn_id is None and job.metadata.get("idempotent_turn_accounting"):
+        effective_turn_id = f"{job.job_id}:{canonical_ts}"
 
     error: str | None = None
     if task_runner is not None:
@@ -1020,6 +1176,15 @@ def _execute_claimed(
     else:
         status = "completed"
         summary = redact(job.prompt or f"scheduled {job.job_id}")
+
+    if public_safe or bool(job.metadata.get("public_safe")):
+        ws_paths = [workspace_dir] if workspace_dir is not None else []
+        summary = public_safe_text(summary, workspace_paths=ws_paths)
+        if error is not None:
+            error = public_safe_text(error, workspace_paths=ws_paths)
+
+    if next_watermark is not None and status == "completed":
+        store.set_focus_watermark(job.job_id, next_watermark)
 
     delivery = dispatcher.dispatch(
         job.job_id,
@@ -1045,6 +1210,7 @@ def _execute_claimed(
             claim_id=claim_id,
             execution_id=execution_id,
             delivery_status=delivery_status,
+            turn_id=effective_turn_id,
         )
     except CronClaimLostError:
         return (
@@ -1063,6 +1229,7 @@ def _execute_claimed(
                 delivery_error=delivery.error,
                 execution_id=execution_id,
                 isolated_branch=isolated_branch,
+                turn_id=effective_turn_id,
             ),
             False,
         )
@@ -1075,14 +1242,15 @@ def _execute_claimed(
             claim_id=claim_id,
             summary=entry.summary,
             error=entry.error,
-            seconds=job.seconds,
-            steps=job.steps,
+            seconds=int(entry.seconds) if entry.seconds is not None else job.seconds,
+            steps=entry.steps if entry.steps is not None else job.steps,
             delivery_channel=delivery.channel,
             delivery_ok=delivery.ok,
             receipt_path=str(delivery.receipt_path) if delivery.receipt_path is not None else None,
             delivery_error=delivery.error,
             execution_id=execution_id,
             isolated_branch=isolated_branch,
+            turn_id=entry.turn_id,
         ),
         False,
     )
@@ -1105,6 +1273,8 @@ def run_cron_tick(
     workspace_dir: str | Path | None = None,
     isolate_branch: bool = False,
     subprocess_run: Callable[..., Any] | None = None,
+    signal_probe: Callable[[CronJob], str | None] | None = None,
+    public_safe: bool = False,
 ) -> TickReport:
     """Run a single non-blocking cron tick over persisted jobs in ``store``."""
     now = _parse_utc_datetime(now_utc)
@@ -1127,6 +1297,7 @@ def run_cron_tick(
             alerts=(),
             recovered=tuple(recovered_entries),
             errors=(),
+            skipped_focus_wait=(),
         )
 
     pinned_env = (
@@ -1141,6 +1312,7 @@ def run_cron_tick(
     skipped_paused: list[str] = []
     skipped_claimed: list[tuple[str, str]] = []
     skipped_check: list[tuple[str, str]] = []
+    skipped_focus_wait: list[tuple[str, str]] = []
     alerts: list[TickOccurrence] = []
     errors: list[dict[str, str]] = []
 
@@ -1197,9 +1369,14 @@ def run_cron_tick(
                     isolate_branch=isolate_branch,
                     pinned_env=pinned_env,
                     subprocess_run=subprocess_run,
+                    signal_probe=signal_probe,
+                    public_safe=public_safe,
                 )
                 if is_silent_skip:
-                    skipped_check.append((job.job_id, occ.scheduled_at_utc))
+                    if occ.status == "skipped_focus_wait":
+                        skipped_focus_wait.append((job.job_id, occ.scheduled_at_utc))
+                    else:
+                        skipped_check.append((job.job_id, occ.scheduled_at_utc))
                 else:
                     executed.append(occ)
                     if occ.status == "alert":
@@ -1220,23 +1397,34 @@ def run_cron_tick(
         alerts=tuple(alerts),
         recovered=tuple(recovered_entries),
         errors=tuple(errors),
+        skipped_focus_wait=tuple(skipped_focus_wait),
     )
 
 
 __all__ = [
     "CronOutboundMutationError",
+    "CronPresetViolationError",
     "DEFAULT_CHECK_TIMEOUT_SECONDS",
     "DEFAULT_ETXTBSY_BACKOFF_SECONDS",
     "DEFAULT_ETXTBSY_RETRIES",
+    "L1PresetPolicy",
+    "L1_PRESET_POLICIES",
     "PreflightCheckResult",
     "TaskRunner",
     "TickOccurrence",
     "TickReport",
+    "TurnAccountingResult",
+    "VALID_L1_PRESETS",
     "build_pinned_cron_env",
+    "check_l1_preset_action",
+    "detect_l1_preset_command_violation",
     "detect_outbound_mutation",
+    "enforce_l1_preset_action",
     "enforce_unattended_command_policy",
     "ensure_local_cron_branch",
+    "get_l1_preset_policy",
     "job_to_cron_spec",
+    "public_safe_text",
     "recover_cron_startup",
     "run_cron_tick",
     "run_preflight_check",

@@ -24,6 +24,16 @@ from typing import Any
 from .atomic_write import _open_dir_chain, atomic_write_bytes, atomic_write_text, file_identity, safe_open_read_bytes, safe_unlink
 from .port import ToolError
 from .secret_paths import is_secret_path, is_vcs_or_config_path
+from .shadow_git import (
+    DEFAULT_ORPHAN_REF_RETENTION_S,
+    SHADOW_MODES,
+    SHADOW_REF_PREFIX,
+    PruneOrphanRefsResult,
+    ShadowGitStore,
+    ShadowSnapshotRef,
+    prune_orphan_refs,
+    sanitize_git_env,
+)
 
 MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024  # D2: 512 MiB
 MAX_SNAPSHOT_FILES = 5000               # D2: 5000 files
@@ -1057,3 +1067,62 @@ def read_dead_end_notes(store_dir: Path | str) -> list[DeadEndNote]:
         except ToolError:
             continue
     return notes
+
+
+# ---- H08-S03-06: Consolidated shared shadow git snapshot helpers ------------
+
+
+def capture_shadow_snapshot(
+    workspace: Path | str,
+    store_dir: Path | str,
+    *,
+    session_id: str,
+    snapshot_id: str | None = None,
+    mode: str = "simple",
+    parent_commit: str | None = None,
+    message: str | None = None,
+    created_at: float | None = None,
+    temp_dir: Path | str | None = None,
+    base_env: Mapping[str, str] | None = None,
+    timeout: float = 30.0,
+    runner: Callable[..., Any] = subprocess.run,
+) -> ShadowSnapshotRef:
+    """Capture a `simple` or `advanced` workspace snapshot into the shared bare-ish shadow git store."""
+    store = ShadowGitStore(store_dir)
+    return store.capture_snapshot(
+        workspace,
+        session_id=session_id,
+        snapshot_id=snapshot_id,
+        mode=mode,
+        parent_commit=parent_commit,
+        message=message,
+        created_at=created_at,
+        temp_dir=temp_dir,
+        base_env=base_env,
+        timeout=timeout,
+        runner=runner,
+    )
+
+
+def restore_shadow_snapshot(
+    workspace: Path | str,
+    store_dir: Path | str,
+    ref_or_sha: ShadowSnapshotRef | str,
+    *,
+    clean_extra_files: bool = False,
+    temp_dir: Path | str | None = None,
+    base_env: Mapping[str, str] | None = None,
+    timeout: float = 30.0,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[str, ...]:
+    """Restore a workspace from a snapshot in the shared bare-ish shadow git store."""
+    store = ShadowGitStore(store_dir)
+    return store.restore_snapshot(
+        workspace,
+        ref_or_sha,
+        clean_extra_files=clean_extra_files,
+        temp_dir=temp_dir,
+        base_env=base_env,
+        timeout=timeout,
+        runner=runner,
+    )

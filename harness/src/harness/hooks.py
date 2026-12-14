@@ -25,6 +25,7 @@ from typing import Any, Literal
 from .atomic_write import atomic_write_text
 from .execution import run_bounded
 from .safety import redact
+from .ttsr import DEFAULT_TTSR_RETRY_CAP, TtsrEngine, TtsrInterrupt, TtsrRule, TtsrStreamSession
 
 HookEvent = Literal[
     "SessionStart",
@@ -959,9 +960,21 @@ def disable_hook_by_key(
     }
 
 
+def ttsr_interrupt_to_hook_result(interrupt: TtsrInterrupt) -> HookResult:
+    """Convert a `TtsrInterrupt` into a `HookResult` with injected context and retry signal."""
+    return HookResult(
+        allow=False,
+        decision="block",
+        reason=interrupt.reason,
+        additional_context=interrupt.injected_context,
+        continue_processing=interrupt.retry,
+        stop_reason="" if interrupt.retry else "ttsr_retry_cap_reached",
+    )
+
+
 class HookEngine:
     """Движок хуков (14 событий, fail-closed command execution, per-agent_id stop cap,
-    guardrail script snapshots, and async duration observation).
+    guardrail script snapshots, optional TTSR stream rules, and async duration observation).
     """
 
     def __init__(
@@ -971,6 +984,7 @@ class HookEngine:
         stop_cap: int = STOP_HOOK_CONTINUATION_CAP,
         observer: HookRuntimeObserver | None = None,
         guardrail_session_dir: Path | None = None,
+        ttsr_engine: TtsrEngine | None = None,
     ) -> None:
         self._hooks: dict[HookEvent, list[HookRegistration]] = {ev: [] for ev in VALID_HOOK_EVENTS}
         self._lock = threading.Lock()
@@ -981,6 +995,7 @@ class HookEngine:
             GuardrailSnapshot(guardrail_session_dir) if guardrail_session_dir is not None else None
         )
         self._snapshotted_scripts: dict[int, SnapshottedScript] = {}
+        self._ttsr_engine: TtsrEngine | None = ttsr_engine
         if install_loop_guard:
             self.register("UserPromptSubmit", "prompt-self-audit", handler=loop_guard_user_prompt_hook)
 
@@ -991,6 +1006,29 @@ class HookEngine:
     @property
     def guardrail_snapshot(self) -> GuardrailSnapshot | None:
         return self._guardrail_snapshot
+
+    @property
+    def ttsr_engine(self) -> TtsrEngine | None:
+        return self._ttsr_engine
+
+    def register_ttsr_rule(
+        self,
+        rule: TtsrRule,
+        *,
+        retry_cap: int = DEFAULT_TTSR_RETRY_CAP,
+    ) -> TtsrRule:
+        """Optionally register a lightweight TTSR stream rule on this HookEngine (H08-S05-07)."""
+        with self._lock:
+            if self._ttsr_engine is None:
+                self._ttsr_engine = TtsrEngine(retry_cap=retry_cap)
+            return self._ttsr_engine.register_rule(rule)
+
+    def create_ttsr_session(self, *, retry_cap: int | None = None) -> TtsrStreamSession | None:
+        """Create an incremental TTSR stream session if any TTSR rules are registered."""
+        with self._lock:
+            if self._ttsr_engine is None:
+                return None
+            return self._ttsr_engine.create_session(retry_cap=retry_cap)
 
     def _snapshot_registration_locked(self, reg: HookRegistration) -> SnapshottedScript | None:
         if self._guardrail_snapshot is None:

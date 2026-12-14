@@ -23,7 +23,7 @@ import re
 import stat
 import threading
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,6 +44,7 @@ VALID_OCCURRENCE_STATUSES = frozenset(
         "skipped_disabled",
         "skipped_check",
         "skipped_paused",
+        "skipped_focus_wait",
         "alert",
         "recovered",
         "refused",
@@ -52,6 +53,7 @@ VALID_OCCURRENCE_STATUSES = frozenset(
 )
 _ACTIVE_CLAIM_STATUSES = frozenset({"claimed", "running"})
 VALID_DELIVERY_CHANNELS = frozenset({"local", "telegram", "both"})
+VALID_L1_PRESETS = frozenset({"report_only", "draft_only", "watch_only"})
 DEFAULT_MAX_HISTORY = 200
 
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
@@ -100,10 +102,158 @@ _ENV_ASSIGN_SECRET_RE = re.compile(
     r"(?i)\b(?:telegram_bot_token|sqwidix_api_key|harness_api_key|api_key|bot_token|secret|password)\b\s*[:=]\s*\S+"
 )
 _TG_URL_TOKEN_RE = re.compile(r"bot[A-Za-z0-9:_-]+")
+_UNIX_ABS_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_])/(?:home|Users|tmp|var|etc|opt|root|srv|mnt|private|run|proc|sys|dev)(?:/[^\s\"'<>|;,)]*)?"
+)
+_TILDE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])~/[^\s\"'<>|;,)]*")
+_WIN_ABS_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/][^\s\"'<>|;,)]*")
+_INTERNAL_META_KV_RE = re.compile(
+    r"(?i)\b(?:execution_id|executionId|claim_id|owner_pid|owner_started_at|worker_id|session_id|turn_id)\b\s*[:=]\s*['\"]?[^\s,;\"'}\]]+['\"]?"
+)
+_INTERNAL_META_JSON_RE = re.compile(
+    r'(?i)"(?:execution_id|executionId|claim_id|owner_pid|owner_started_at|worker_id|session_id|turn_id)"\s*:\s*(?:"[^"]*"|\d+)'
+)
+_DEAD_END_TAG_RE = re.compile(r"<dead-end-note\b[^>]*>.*?</dead-end-note>", re.DOTALL | re.IGNORECASE)
+_INTERNAL_TAG_RE = re.compile(r"\[internal:[^\]]*\]", re.IGNORECASE)
 
 
 class CronStoreError(ValueError):
     """Base validation, security, or persistence error for CronStore."""
+
+
+class CronPresetViolationError(CronStoreError):
+    """Raised when an unattended cron job attempts an action disallowed by its L1 preset."""
+
+
+@dataclass(frozen=True)
+class L1PresetPolicy:
+    """Safe L1 unattended cron preset policy restricting allowed actions and effects (H08-S07-09)."""
+
+    name: str
+    allowed_actions: frozenset[str]
+    allow_read: bool = True
+    allow_draft: bool = False
+    allow_write: bool = False
+    allow_exec_mutating: bool = False
+    allow_outbound: bool = False
+
+
+L1_PRESET_POLICIES: dict[str, L1PresetPolicy] = {
+    "report_only": L1PresetPolicy(
+        name="report_only",
+        allowed_actions=frozenset({"read", "inspect", "report", "summarize"}),
+        allow_read=True,
+        allow_draft=False,
+        allow_write=False,
+        allow_exec_mutating=False,
+        allow_outbound=False,
+    ),
+    "draft_only": L1PresetPolicy(
+        name="draft_only",
+        allowed_actions=frozenset({"read", "inspect", "report", "summarize", "draft"}),
+        allow_read=True,
+        allow_draft=True,
+        allow_write=False,
+        allow_exec_mutating=False,
+        allow_outbound=False,
+    ),
+    "watch_only": L1PresetPolicy(
+        name="watch_only",
+        allowed_actions=frozenset({"watch", "check", "inspect", "alert"}),
+        allow_read=True,
+        allow_draft=False,
+        allow_write=False,
+        allow_exec_mutating=False,
+        allow_outbound=False,
+    ),
+}
+
+
+def get_l1_preset_policy(preset: str) -> L1PresetPolicy:
+    """Return the validated ``L1PresetPolicy`` for ``preset``."""
+    if not isinstance(preset, str) or preset not in L1_PRESET_POLICIES:
+        raise CronStoreError(f"unsupported L1 preset: {preset!r} (expected one of {sorted(VALID_L1_PRESETS)})")
+    return L1_PRESET_POLICIES[preset]
+
+
+def check_l1_preset_action(preset: str, action: str) -> tuple[bool, str]:
+    """Check whether ``action`` is permitted under the L1 unattended cron ``preset``."""
+    policy = get_l1_preset_policy(preset)
+    norm_action = str(action or "").strip().lower()
+    if not norm_action:
+        return False, f"refused:preset_{policy.name}:empty_action"
+    if norm_action in policy.allowed_actions:
+        return True, "allowed"
+    return False, f"refused:preset_{policy.name}:disallowed_action:{norm_action}"
+
+
+def enforce_l1_preset_action(preset: str, action: str) -> None:
+    """Raise ``CronPresetViolationError`` if ``action`` is disallowed by ``preset``."""
+    ok, reason = check_l1_preset_action(preset, action)
+    if not ok:
+        raise CronPresetViolationError(reason)
+
+
+@dataclass(frozen=True)
+class TurnAccountingResult:
+    """Idempotent A20 step/seconds accounting outcome keyed by ``turn_id`` (H08-S07-09)."""
+
+    job_id: str
+    turn_id: str
+    duplicate: bool
+    added_steps: int
+    added_seconds: float
+    total_steps: int
+    total_seconds: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "job_id": self.job_id,
+            "turn_id": self.turn_id,
+            "duplicate": self.duplicate,
+            "added_steps": self.added_steps,
+            "added_seconds": self.added_seconds,
+            "total_steps": self.total_steps,
+            "total_seconds": self.total_seconds,
+        }
+
+
+def public_safe_text(
+    text: str,
+    *,
+    extra_literals: Sequence[str] = (),
+    workspace_paths: Sequence[str | Path] = (),
+) -> str:
+    """Checkpoint filter redacting secrets, local absolute paths, and internal metadata (H08-S07-09)."""
+    out = _scrub_text(
+        redact(
+            str(text or ""),
+            extra_literals=tuple(str(x) for x in extra_literals if x),
+        )
+    )
+    out = _DEAD_END_TAG_RE.sub("[internal-note redacted]", out)
+    out = _INTERNAL_TAG_RE.sub("[internal redacted]", out)
+    out = _INTERNAL_META_JSON_RE.sub('"<redacted-meta>": "<redacted>"', out)
+    out = _INTERNAL_META_KV_RE.sub("<redacted-meta>", out)
+
+    explicit_paths = sorted(
+        {str(p) for p in workspace_paths if str(p)},
+        key=len,
+        reverse=True,
+    )
+    for raw_path in explicit_paths:
+        out = out.replace(raw_path, "<path>")
+        try:
+            real_p = os.path.realpath(raw_path)
+            if real_p and real_p != raw_path:
+                out = out.replace(real_p, "<path>")
+        except OSError:
+            pass
+
+    out = _UNIX_ABS_PATH_RE.sub("<path>", out)
+    out = _TILDE_PATH_RE.sub("<path>", out)
+    out = _WIN_ABS_PATH_RE.sub("<path>", out)
+    return out
 
 
 class CronSymlinkError(CronStoreError, OSError):
@@ -147,6 +297,8 @@ class CronJob:
     metadata: dict[str, Any] = field(default_factory=dict)
     created_at_utc: str = ""
     updated_at_utc: str = ""
+    focus_wait: bool = False
+    preset: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -173,6 +325,10 @@ class CronJob:
             out["check_script"] = self.check_script
         if self.check_timeout_seconds is not None:
             out["check_timeout_seconds"] = self.check_timeout_seconds
+        if self.focus_wait:
+            out["focus_wait"] = True
+        if self.preset is not None:
+            out["preset"] = self.preset
         return out
 
 
@@ -209,9 +365,10 @@ class CronHistoryEntry:
     claim_id: str | None = None
     delivery_status: str | None = None
     recorded_at_utc: str = ""
+    turn_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "job_id": self.job_id,
             "scheduled_at_utc": self.scheduled_at_utc,
             "status": self.status,
@@ -223,6 +380,9 @@ class CronHistoryEntry:
             "delivery_status": self.delivery_status,
             "recorded_at_utc": self.recorded_at_utc,
         }
+        if self.turn_id is not None:
+            out["turn_id"] = self.turn_id
+        return out
 
 
 @dataclass(frozen=True)
@@ -399,6 +559,19 @@ def _normalize_job_input(job: CronJob | Mapping[str, Any], *, existing: CronJob 
     if key_file is not None:
         key_file = str(key_file)
 
+    focus_wait_val = raw.get("focus_wait", existing.focus_wait if existing is not None else False)
+    if type(focus_wait_val) is not bool:
+        raise CronStoreError("job 'focus_wait' must be a bool")
+
+    preset_raw = raw.get("preset", existing.preset if existing is not None and "preset" not in raw else None)
+    preset_val: str | None = None
+    if preset_raw is not None:
+        if not isinstance(preset_raw, str) or preset_raw not in VALID_L1_PRESETS:
+            raise CronStoreError(
+                f"unsupported L1 preset: {preset_raw!r} (expected one of {sorted(VALID_L1_PRESETS)})"
+            )
+        preset_val = preset_raw
+
     now = _now_utc_iso()
     created = str(raw.get("created_at_utc") or (existing.created_at_utc if existing else "") or now)
     updated = now
@@ -423,6 +596,8 @@ def _normalize_job_input(job: CronJob | Mapping[str, Any], *, existing: CronJob 
         metadata=metadata,
         created_at_utc=created,
         updated_at_utc=updated,
+        focus_wait=focus_wait_val,
+        preset=preset_val,
     )
 
 
@@ -673,6 +848,8 @@ class CronStore:
             metadata=dict(raw.get("metadata") or {}),
             created_at_utc=str(raw.get("created_at_utc", "")),
             updated_at_utc=str(raw.get("updated_at_utc", "")),
+            focus_wait=bool(raw.get("focus_wait", False)),
+            preset=raw.get("preset"),
         )
 
     def save_job(self, job: CronJob | Mapping[str, Any]) -> CronJob:
@@ -1240,14 +1417,21 @@ class CronStore:
         claim_id: str | None = None,
         execution_id: str | None = None,
         delivery_status: str | None = None,
+        turn_id: str | None = None,
     ) -> CronHistoryEntry:
-        """Record occurrence outcome and update bounded history (with optional ``execution_id`` fencing)."""
+        """Record occurrence outcome and update bounded history (with optional ``execution_id`` fencing
+        and idempotent ``turn_id`` A20 step/seconds accounting)."""
         valid_id = validate_job_id(job_id)
         if status not in VALID_OCCURRENCE_STATUSES:
             raise CronStoreError(f"invalid occurrence status: {status!r}")
         canonical_ts = normalize_utc_timestamp(scheduled_at_utc)
         norm_seconds = _validate_non_negative_metric(seconds, "seconds", allow_float=True)
         norm_steps = _validate_non_negative_metric(steps, "steps", allow_float=False)
+        clean_turn_id: str | None = None
+        if turn_id is not None:
+            clean_turn_id = str(turn_id).strip()
+            if not clean_turn_id:
+                raise CronStoreError("turn_id must be a non-empty string when provided")
 
         slot_claim_id, claim_filename = _slot_key(valid_id, canonical_ts)
         effective_claim_id = claim_id or slot_claim_id
@@ -1255,20 +1439,34 @@ class CronStore:
         clean_error = _scrub_text(error) if error is not None else None
         recorded_at = _now_utc_iso()
 
-        entry = CronHistoryEntry(
-            job_id=valid_id,
-            scheduled_at_utc=canonical_ts,
-            status=status,
-            summary=clean_summary,
-            error=clean_error,
-            seconds=float(norm_seconds) if norm_seconds is not None else None,
-            steps=int(norm_steps) if norm_steps is not None else None,
-            claim_id=effective_claim_id,
-            delivery_status=str(delivery_status) if delivery_status is not None else None,
-            recorded_at_utc=recorded_at,
-        )
-
         with self._lock:
+            counted_seconds = float(norm_seconds) if norm_seconds is not None else None
+            counted_steps = int(norm_steps) if norm_steps is not None else None
+            if clean_turn_id is not None:
+                acct = self._record_turn_accounting_unlocked(
+                    valid_id,
+                    clean_turn_id,
+                    steps=int(norm_steps or 0),
+                    seconds=float(norm_seconds or 0.0),
+                )
+                if acct.duplicate:
+                    counted_steps = 0
+                    counted_seconds = 0.0
+
+            entry = CronHistoryEntry(
+                job_id=valid_id,
+                scheduled_at_utc=canonical_ts,
+                status=status,
+                summary=clean_summary,
+                error=clean_error,
+                seconds=counted_seconds,
+                steps=counted_steps,
+                claim_id=effective_claim_id,
+                delivery_status=str(delivery_status) if delivery_status is not None else None,
+                recorded_at_utc=recorded_at,
+                turn_id=clean_turn_id,
+            )
+
             if status != "skipped_disabled":
                 claims_fd = self._open_subdir_fd("claims")
                 try:
@@ -1290,6 +1488,155 @@ class CronStore:
 
         return entry
 
+    def _record_turn_accounting_unlocked(
+        self,
+        job_id: str,
+        turn_id: str,
+        *,
+        steps: int,
+        seconds: float,
+    ) -> TurnAccountingResult:
+        root_fd = self._open_root_fd()
+        try:
+            raw = _read_json_in_dir(root_fd, "turn_accounting.json")
+            if raw is None:
+                doc: dict[str, Any] = {"version": 1, "jobs": {}}
+            elif isinstance(raw, dict) and isinstance(raw.get("jobs"), dict):
+                doc = {"version": 1, "jobs": dict(raw["jobs"])}
+            else:
+                raise CronStoreError("corrupt turn_accounting.json")
+
+            job_rec_raw = doc["jobs"].get(job_id)
+            if isinstance(job_rec_raw, Mapping):
+                turns = dict(job_rec_raw.get("turns") or {})
+                total_steps = int(job_rec_raw.get("total_steps") or 0)
+                total_seconds = float(job_rec_raw.get("total_seconds") or 0.0)
+            else:
+                turns = {}
+                total_steps = 0
+                total_seconds = 0.0
+
+            if turn_id in turns:
+                return TurnAccountingResult(
+                    job_id=job_id,
+                    turn_id=turn_id,
+                    duplicate=True,
+                    added_steps=0,
+                    added_seconds=0.0,
+                    total_steps=total_steps,
+                    total_seconds=total_seconds,
+                )
+
+            turns[turn_id] = {
+                "steps": int(steps),
+                "seconds": float(seconds),
+                "recorded_at_utc": _now_utc_iso(),
+            }
+            total_steps += int(steps)
+            total_seconds += float(seconds)
+            doc["jobs"][job_id] = {
+                "total_steps": total_steps,
+                "total_seconds": total_seconds,
+                "turns": turns,
+            }
+            _atomic_write_json_in_dir(root_fd, "turn_accounting.json", doc)
+            return TurnAccountingResult(
+                job_id=job_id,
+                turn_id=turn_id,
+                duplicate=False,
+                added_steps=int(steps),
+                added_seconds=float(seconds),
+                total_steps=total_steps,
+                total_seconds=total_seconds,
+            )
+        finally:
+            os.close(root_fd)
+
+    def record_turn_accounting(
+        self,
+        job_id: str,
+        turn_id: str,
+        *,
+        steps: int = 0,
+        seconds: float | int = 0.0,
+    ) -> TurnAccountingResult:
+        """Idempotently account A20 steps/seconds for `(job_id, turn_id)` so retries never double-count."""
+        valid_id = validate_job_id(job_id)
+        clean_turn_id = str(turn_id or "").strip()
+        if not clean_turn_id:
+            raise CronStoreError("turn_id must be a non-empty string")
+        norm_steps = _validate_non_negative_metric(steps, "steps", allow_float=False)
+        norm_seconds = _validate_non_negative_metric(seconds, "seconds", allow_float=True)
+        with self._lock:
+            return self._record_turn_accounting_unlocked(
+                valid_id,
+                clean_turn_id,
+                steps=int(norm_steps or 0),
+                seconds=float(norm_seconds or 0.0),
+            )
+
+    def get_turn_accounting(self, job_id: str) -> dict[str, Any]:
+        """Return persisted idempotent A20 accounting totals and recorded `turn_id`s for `job_id`."""
+        valid_id = validate_job_id(job_id)
+        with self._lock:
+            root_fd = self._open_root_fd()
+            try:
+                raw = _read_json_in_dir(root_fd, "turn_accounting.json")
+            finally:
+                os.close(root_fd)
+        jobs_map = raw.get("jobs") if isinstance(raw, dict) and isinstance(raw.get("jobs"), dict) else {}
+        rec = jobs_map.get(valid_id)
+        if not isinstance(rec, Mapping):
+            return {"job_id": valid_id, "total_steps": 0, "total_seconds": 0.0, "turn_ids": []}
+        turns = rec.get("turns") if isinstance(rec.get("turns"), Mapping) else {}
+        return {
+            "job_id": valid_id,
+            "total_steps": int(rec.get("total_steps") or 0),
+            "total_seconds": float(rec.get("total_seconds") or 0.0),
+            "turn_ids": sorted(str(k) for k in turns),
+        }
+
+    def get_focus_watermark(self, job_id: str) -> str | None:
+        """Return the last persisted `focus_wait` signal watermark for `job_id`, or `None`."""
+        valid_id = validate_job_id(job_id)
+        with self._lock:
+            root_fd = self._open_root_fd()
+            try:
+                raw = _read_json_in_dir(root_fd, "watermarks.json")
+            finally:
+                os.close(root_fd)
+        if not isinstance(raw, dict) or not isinstance(raw.get("watermarks"), dict):
+            return None
+        val = raw["watermarks"].get(valid_id)
+        return str(val) if val is not None else None
+
+    def set_focus_watermark(self, job_id: str, watermark: str) -> str:
+        """Atomically persist the `focus_wait` signal watermark for `job_id`."""
+        valid_id = validate_job_id(job_id)
+        clean_wm = str(watermark or "").strip()
+        if not clean_wm:
+            raise CronStoreError("watermark must be a non-empty string")
+        _reject_secrets(clean_wm, path="$.watermark")
+        with self._lock:
+            root_fd = self._open_root_fd()
+            try:
+                raw = _read_json_in_dir(root_fd, "watermarks.json")
+                if raw is None:
+                    watermarks: dict[str, str] = {}
+                elif isinstance(raw, dict) and isinstance(raw.get("watermarks"), dict):
+                    watermarks = {str(k): str(v) for k, v in raw["watermarks"].items()}
+                else:
+                    raise CronStoreError("corrupt watermarks.json")
+                watermarks[valid_id] = clean_wm
+                _atomic_write_json_in_dir(
+                    root_fd,
+                    "watermarks.json",
+                    {"version": 1, "watermarks": watermarks, "updated_at_utc": _now_utc_iso()},
+                )
+            finally:
+                os.close(root_fd)
+        return clean_wm
+
     def _read_history_list_unlocked(self, history_fd: int, filename: str) -> list[dict[str, Any]]:
         data = _read_json_in_dir(history_fd, filename)
         if data is None:
@@ -1310,6 +1657,7 @@ class CronStore:
             claim_id=raw.get("claim_id"),
             delivery_status=raw.get("delivery_status"),
             recorded_at_utc=str(raw.get("recorded_at_utc", "")),
+            turn_id=raw.get("turn_id"),
         )
 
     def list_history(
@@ -1508,7 +1856,7 @@ class CronDeliveryDispatcher:
         if seconds is not None or steps is not None:
             lines.append(f"metrics: seconds={seconds}, steps={steps}")
         if summary:
-            lines.append(f"summary: {summary}")
+            lines.append(f"summary: {public_safe_text(summary)}")
         message = _scrub_text("\n".join(lines))
 
         try:
@@ -1540,6 +1888,7 @@ __all__ = [
     "CronHistoryEntry",
     "CronJob",
     "CronJobNotFoundError",
+    "CronPresetViolationError",
     "CronSecretError",
     "CronStore",
     "CronStoreError",
@@ -1547,8 +1896,16 @@ __all__ = [
     "DEFAULT_MAX_HISTORY",
     "DeliveryResult",
     "JOB_ID_PATTERN",
+    "L1PresetPolicy",
+    "L1_PRESET_POLICIES",
+    "TurnAccountingResult",
     "VALID_DELIVERY_CHANNELS",
+    "VALID_L1_PRESETS",
     "VALID_OCCURRENCE_STATUSES",
+    "check_l1_preset_action",
+    "enforce_l1_preset_action",
+    "get_l1_preset_policy",
     "normalize_utc_timestamp",
+    "public_safe_text",
     "validate_job_id",
 ]
