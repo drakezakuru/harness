@@ -106,9 +106,13 @@ def test_matrix_print_plan_lists_suites_and_writes_nothing(tmp_path):
         capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stderr
-    for suite in ("core", "wheel", "server", "backend", "pg_roundtrip", "frontend",
-                  "desktop_engine", "rust", "electron", "tauri"):
+    expected_suites = ("core", "wheel", "server", "backend", "pg_roundtrip",
+                       "frontend", "desktop_engine", "electron")
+    for suite in expected_suites:
         assert suite in result.stdout
+    suites_line = next(line for line in result.stdout.splitlines() if line.strip().startswith("suites:"))
+    assert suites_line.split("suites:", 1)[1].split() == list(expected_suites)
+    assert "tauri" not in result.stdout.lower()
     assert "TMPDIR=" in result.stdout and str(work / "tmp") in result.stdout
     assert not work.exists()
 

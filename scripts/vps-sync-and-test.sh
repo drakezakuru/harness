@@ -50,20 +50,12 @@ rust_bin=$(discover_dir "${SQWIDIX_RUST_BIN:-}" "$vps_dir/rust/bin" "$vps_dir/to
 if [[ -z "$rust_bin" ]]; then
   rust_bin=$(find "$HOME" -maxdepth 3 -path '*/rust/bin' -type d -print -quit 2>/dev/null || true)
 fi
-cargo_home=$(discover_dir "${SQWIDIX_CARGO_HOME:-}" "$vps_dir/cargo" "$vps_dir/tools/cargo" "${rust_bin:+$(dirname "$rust_bin")/../cargo}" "$HOME/.cargo" || true)
 node_bin=$(discover_dir "${SQWIDIX_NODE_BIN:-}" "$vps_dir/node/bin" "$vps_dir/tools/node/node_modules/.bin" || true)
 if [[ -z "$node_bin" ]]; then
   node_bin=$(find "$HOME" -maxdepth 5 -path '*/tools/node/node_modules/.bin' -type d -print -quit 2>/dev/null || true)
 fi
-driver_bin=$(discover_dir "${SQWIDIX_DRIVER_BIN:-}" "$vps_dir/driver/bin" "$vps_dir/tools/driver/bin" || true)
-if [[ -z "$driver_bin" ]]; then
-  driver_bin=$(find "$HOME" -maxdepth 3 -path '*/driver/bin' -type d -print -quit 2>/dev/null || true)
-fi
 
-export PATH="$vps_dir/venv/bin${rust_bin:+:$rust_bin}${node_bin:+:$node_bin}${driver_bin:+:$driver_bin}:$PATH"
-if [[ -n "$cargo_home" ]]; then
-  export CARGO_HOME="$cargo_home"
-fi
+export PATH="$vps_dir/venv/bin${rust_bin:+:$rust_bin}${node_bin:+:$node_bin}:$PATH"
 
 case "$mode" in
   quick)
@@ -105,17 +97,17 @@ case "$mode" in
     cd "$vps_dir/repo/harness-app"
     pnpm install --frozen-lockfile
     pnpm typecheck && pnpm test && pnpm build
-    cd src-tauri
-    cargo test --locked --lib --test parity --test cycle_runtime --test desktop_upgrade --test renderer_origin --test runner_security
     ;;
   e2e)
     cd "$vps_dir/repo/harness-app"
     pnpm install --frozen-lockfile
     pnpm build
-    (cd src-tauri && cargo build --locked)
-    SQWIDIX_CLI="$vps_dir/venv/bin/sqwidix" \
-      SQWIDIX_E2E_TAURI_APP="$vps_dir/repo/harness-app/src-tauri/target/debug/sqwidix-desktop" \
-      pnpm test:e2e:tauri
+    node node_modules/electron/install.js
+    binary=$(realpath node_modules/electron/dist/electron)
+    test -x "$binary"
+    SQWIDIX_E2E_ELECTRON="$binary" \
+      SQWIDIX_CLI="$vps_dir/venv/bin/sqwidix" \
+      xvfb-run -a pnpm test:e2e:electron
     ;;
   *)
     echo "Unknown mode: $mode (use quick|python|server|pg|wheel|desktop|e2e)" >&2

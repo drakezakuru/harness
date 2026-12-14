@@ -16,10 +16,8 @@ jobs:
         include:
           - arch: x64
             os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
           - arch: arm64
             os: ubuntu-22.04-arm
-            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,58 +32,41 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: harness-app/package.json
-      - name: Install Linux dependencies and pinned Rust
-        env:
-          RUST_TARGET: ${{ matrix.target }}
+      - name: Install Linux packaging dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf squashfs-tools libfuse2 xvfb xauth appstream
-          rustup toolchain install 1.93.1 --profile minimal --target "$RUST_TARGET"
+          sudo apt-get install -y --no-install-recommends dpkg fakeroot file
       - name: Stage verified engine
         run: python3 -I scripts/freeze-engine.py
       - name: Build locked desktop packages
         working-directory: harness-app
         env:
-          RUST_TARGET: ${{ matrix.target }}
           SQWIDIX_ARCH: ${{ matrix.arch }}
-          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
           umask 022
           pnpm install --frozen-lockfile
           pnpm typecheck
           pnpm test
           pnpm build
-          pnpm exec tauri build --config src-tauri/tauri.bundle.conf.json --target "$RUST_TARGET" --bundles appimage,deb -- --locked
           pnpm exec electron-builder --config ./packaging/electron-builder.json --linux deb "--$SQWIDIX_ARCH" --publish never
       - name: Check and name the installers
         env:
-          RUST_TARGET: ${{ matrix.target }}
           SQWIDIX_ARCH: ${{ matrix.arch }}
         run: |
           version=$(node -p 'require("./harness-app/package.json").version')
           if [[ "$GITHUB_REF_TYPE" = tag ]]; then
             case "$GITHUB_REF_NAME" in
               "v$version"|"v$version.0") ;;
-              # Очередь 0.1.4.0.N соответствует внутренней semver 0.1.(4+N):
-              # Cargo принимает только три числовых компонента.
+              # Очередь 0.1.4.0.N соответствует внутренней semver 0.1.(4+N).
               v0.1.4.0.*) n=${GITHUB_REF_NAME##*.}; test "$version" = "0.1.$((4 + n))" ;;
               *) exit 1 ;;
             esac
           fi
-          bundle="harness-app/src-tauri/target/$RUST_TARGET/release/bundle"
           mkdir dist-release
           shopt -s nullglob
-          debs=("$bundle"/deb/*.deb)
           electron=(harness-app/dist/installers/Sqwidix-Electron-*.deb)
-          test "${#debs[@]}:${#electron[@]}" = 1:1
-          name="Sqwidix-$version-linux-$SQWIDIX_ARCH"
-          cp "${debs[0]}" "dist-release/$name.deb"
+          test "${#electron[@]}" = 1
           cp "${electron[0]}" "dist-release/Sqwidix-Electron-$version-linux-$SQWIDIX_ARCH.deb"
-          bash harness-app/packaging/repack-appimage.sh "$PWD/${debs[0]}" \
-            "$PWD/$bundle/appimage/tools/linuxdeploy-plugin-appimage.AppImage" "$PWD/dist-release/$name.AppImage"
-          install -m 0755 harness-app/packaging/run-appimage.sh "dist-release/$name-run.sh"
-          sh -n "dist-release/$name-run.sh"
-          dpkg-deb --extract "dist-release/$name.deb" "$RUNNER_TEMP/sqwidix-deb"
           dpkg-deb --extract "dist-release/Sqwidix-Electron-$version-linux-$SQWIDIX_ARCH.deb" "$RUNNER_TEMP/sqwidix-electron-deb"
           test -r "$RUNNER_TEMP/sqwidix-electron-deb/opt/Sqwidix Electron/resources/app.asar"
           verify_engine() {
@@ -106,57 +87,12 @@ jobs:
               "$(dirname "$engine")/python/bin/python3" -I -B -c 'import sys, harness._cycle_entry, harness.exit_codes; assert not {"harness.client_session", "harness.loop", "harness.tui"} & set(sys.modules), sorted(sys.modules)'
             env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$engine" --help
           }
-          verify_engine "$RUNNER_TEMP/sqwidix-deb"
           verify_engine "$RUNNER_TEMP/sqwidix-electron-deb"
-          validate_appstream() {
-            local xml=$1
-            if appstreamcli validate --help 2>&1 | grep -q -- '--strict'; then
-              appstreamcli validate --no-net --strict --override=unknown-tag=pedantic "$xml"
-            else
-              appstreamcli validate --no-net "$xml"
-            fi
-          }
-          test -r "$RUNNER_TEMP/sqwidix-deb/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
-          validate_appstream "$RUNNER_TEMP/sqwidix-deb/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
-          mkdir "$RUNNER_TEMP/sqwidix-image"
-          image="$PWD/dist-release/$name.AppImage"
-          (cd "$RUNNER_TEMP/sqwidix-image"; "$image" --appimage-extract >/dev/null)
-          test -r "$RUNNER_TEMP/sqwidix-image/squashfs-root/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
-          validate_appstream "$RUNNER_TEMP/sqwidix-image/squashfs-root/usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml"
-          test -z "$(find "$RUNNER_TEMP/sqwidix-image/squashfs-root" -name 'libwebkit*' -print -quit)"
-          test -z "$(find "$RUNNER_TEMP/sqwidix-image/squashfs-root" -type f -perm /6000 -print -quit)"
-          verify_engine "$RUNNER_TEMP/sqwidix-image/squashfs-root"
-          # Native smoke on both x64 and arm64: sandbox refusal must exit 1 for both DEB binary and AppImage.
-          rc=0
-          out=$(xvfb-run -a "$RUNNER_TEMP/sqwidix-deb/usr/bin/sqwidix-desktop" --no-sandbox 2>&1) || rc=$?
-          test "$rc" -eq 1
-          grep -q "without the WebKit renderer sandbox" <<<"$out"
-          rc=0
-          out=$(xvfb-run -a env APPIMAGE_EXTRACT_AND_RUN=1 "$image" --no-sandbox 2>&1) || rc=$?
-          test "$rc" -eq 1
-          grep -q "without the WebKit renderer sandbox" <<<"$out"
-          rc=0
-          out=$(xvfb-run -a env APPIMAGE_EXTRACT_AND_RUN=1 WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 "$image" 2>&1) || rc=$?
-          test "$rc" -eq 1
-          grep -q "without the WebKit renderer sandbox" <<<"$out"
       - name: Native apt-get install and remove smoke for .deb packages
         env:
           SQWIDIX_ARCH: ${{ matrix.arch }}
         run: |
           version=$(node -p 'require("./harness-app/package.json").version')
-          name="Sqwidix-$version-linux-$SQWIDIX_ARCH"
-          deb_pkg=$(dpkg-deb -f "dist-release/$name.deb" Package)
-          sudo apt-get install -y "./dist-release/$name.deb"
-          rc=0
-          out=$(xvfb-run -a /usr/bin/sqwidix-desktop --no-sandbox 2>&1) || rc=$?
-          test "$rc" -eq 1
-          grep -q "without the WebKit renderer sandbox" <<<"$out"
-          if appstreamcli validate --help 2>&1 | grep -q -- '--strict'; then
-            appstreamcli validate --no-net --strict --override=unknown-tag=pedantic /usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml
-          else
-            appstreamcli validate --no-net /usr/share/metainfo/com.drakuru.sqwidix.metainfo.xml
-          fi
-          sudo apt-get remove -y "$deb_pkg"
           el_deb="dist-release/Sqwidix-Electron-$version-linux-$SQWIDIX_ARCH.deb"
           el_pkg=$(dpkg-deb -f "$el_deb" Package)
           sudo apt-get install -y "./$el_deb"
@@ -166,20 +102,6 @@ jobs:
           path: ${{ runner.temp }}/sqwidix-electron-deb
           format: spdx-json
           output-file: dist-release/Sqwidix-Electron-${{ matrix.arch }}-deb.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          path: ${{ runner.temp }}/sqwidix-deb
-          format: spdx-json
-          output-file: dist-release/Sqwidix-${{ matrix.arch }}-deb.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          path: ${{ runner.temp }}/sqwidix-image/squashfs-root
-          format: spdx-json
-          output-file: dist-release/Sqwidix-${{ matrix.arch }}-appimage.spdx.json
           upload-artifact: false
           upload-release-assets: false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -210,7 +132,7 @@ jobs:
         run: |
           find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 14
+          test "$(wc -l < SHA256SUMS)" -eq 4
           sha256sum --check SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "$WORKFLOW_ID" --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
@@ -237,9 +159,9 @@ jobs:
       - name: Verify checksums and asset count
         working-directory: dist-release
         run: |
-          test "$(wc -l < SHA256SUMS)" -eq 14
+          test "$(wc -l < SHA256SUMS)" -eq 4
           sha256sum --check SHA256SUMS
-          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 16
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 6
       - name: Create Draft GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
