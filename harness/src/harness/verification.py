@@ -19,11 +19,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import atomic_write_text
-from harness.port import ToolError
-from harness.safety import redact
-from harness.stop import CancelToken
-from harness.tools import untrusted
+from .atomic_write import atomic_write_text
+from .linux_sandbox import (
+    ExecSandboxRunner,
+    SandboxUnavailable,
+    build_systemd_scope_argv,
+    is_systemd_user_available,
+)
+from .port import ToolError
+from .safety import redact
+from .stop import CancelToken
+from .tools import untrusted
 
 MAX_MODEL_TAIL_BYTES = 2048
 _ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "VIRTUAL_ENV")
@@ -137,6 +143,8 @@ class VerificationRunner:
         timeout_s: float = 60.0,
         rerun_flaky: bool = False,
         cancel: CancelToken | None = None,
+        use_systemd_scope: bool = False,
+        exec_sandbox: ExecSandboxRunner | None = None,
     ) -> None:
         self.workspace = Path(os.path.realpath(workspace))
         self.policy = policy
@@ -147,6 +155,8 @@ class VerificationRunner:
         self.timeout_s = max(0.1, float(timeout_s))
         self.rerun_flaky = bool(rerun_flaky)
         self.cancel = cancel
+        self.use_systemd_scope = bool(use_systemd_scope)
+        self.exec_sandbox = exec_sandbox
 
     def _kill_process_group(self, proc: subprocess.Popen[str]) -> None:
         pid = proc.pid
@@ -170,11 +180,20 @@ class VerificationRunner:
             except OSError:
                 pass
 
+    def _prepare_launch_argv(self, argv: tuple[str, ...]) -> list[str]:
+        """Apply optional fail-closed `exec_sandbox` or transient systemd user scope wrapper."""
+        if self.exec_sandbox is not None:
+            return self.exec_sandbox.build_argv(argv)
+        if self.use_systemd_scope and is_systemd_user_available():
+            return build_systemd_scope_argv(argv)
+        return list(argv)
+
     def _run_once(self, argv: tuple[str, ...]) -> tuple[str, int | None, str]:
         """Run one subprocess invocation returning `(status, exit_code, combined_output)`."""
+        launch_argv = self._prepare_launch_argv(argv)
         try:
             proc = subprocess.Popen(
-                list(argv),
+                launch_argv,
                 cwd=str(self.workspace),
                 env=_clean_verify_env(),
                 stdin=subprocess.DEVNULL,
