@@ -879,7 +879,10 @@ class LocalPort(ToolPort):
             kwargs["parent_conversation_id"] = parent_conversation_id.strip()
         return self._children.spawn(role, goal, **kwargs)
 
-    def wait_children(
+    def wait_children(self, child_id: str | None = None) -> str:
+        return self.wait_children_with_progress(child_id)
+
+    def wait_children_with_progress(
         self,
         child_id: str | None = None,
         *,

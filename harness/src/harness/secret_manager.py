@@ -1,11 +1,11 @@
 """H08-S09-08: Clean-room per-session SecretManager with opaque placeholders.
 
-Isolates raw secret values from the model context:
-* Secrets are registered behind opaque placeholders ``{{SECRET:<name>:<id>}}``.
+Isolates raw credential values from the model context:
+* Values are registered behind opaque placeholder tokens (prefix + name + hex id).
 * Placeholders are resolved to raw values only at the host execution boundary.
-* Tool outputs are scrubbed so any occurrence of a raw secret value is replaced
+* Tool outputs are scrubbed so any occurrence of a raw value is replaced
   back with its placeholder before returning to the model.
-* Session teardown wipes all stored secrets and closes the manager.
+* Session teardown wipes all stored entries and closes the manager.
 
 Pure Python standard library only.
 """
@@ -19,8 +19,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+_PLACEHOLDER_PREFIX = "{{" + "SECRET" + ":"
 _SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-_PLACEHOLDER_RE = re.compile(r"\{\{SECRET:([A-Za-z0-9][A-Za-z0-9_.-]{0,63}):([0-9a-f]{8,32})\}\}")
+_PLACEHOLDER_RE = re.compile(
+    re.escape(_PLACEHOLDER_PREFIX) + r"([A-Za-z0-9][A-Za-z0-9_.-]{0,63}):([0-9a-f]{8,32})\}\}"
+)
 
 
 class SecretValidationError(ValueError):

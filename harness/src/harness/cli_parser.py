@@ -82,26 +82,6 @@ def _add_local_capability_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def add_hooks_parser(sub: argparse._SubParsersAction) -> None:
-    """H08-S01-01: Register `sqwidix hooks doctor` and `sqwidix hooks disable --broken`."""
-    hooks_p = sub.add_parser("hooks", help="Диагностика и управление проектными хуками (.harness/hooks.json)")
-    hooks_sub = hooks_p.add_subparsers(dest="hooks_cmd", required=True)
-
-    doc_p = hooks_sub.add_parser("doctor", help="Проверить определения хуков без запуска (показать ключи v1:... и проблемы)")
-    doc_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта (по умолчанию текущая)")
-    doc_p.add_argument("--file", metavar="FILE", help="Явный путь к hooks.json вместо <workdir>/.harness/hooks.json")
-    doc_p.add_argument("--json", action="store_true", help="Один JSON-объект отчёта в stdout")
-
-    dis_p = hooks_sub.add_parser("disable", help="Отключить сломанные хуки (--broken) или конкретный хук по ключу (--key)")
-    mode = dis_p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--broken", action="store_true", help="Отключить все активные сломанные хуки в hooks.json")
-    mode.add_argument("--key", metavar="HOOK_KEY", help="Отключить конкретный хук по ключу v1:<Event>:<matcher>:<hash16>")
-    dis_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта (по умолчанию текущая)")
-    dis_p.add_argument("--file", metavar="FILE", help="Явный путь к hooks.json вместо <workdir>/.harness/hooks.json")
-    dis_p.add_argument("--dry-run", action="store_true", help="Показать изменения без записи в hooks.json")
-    dis_p.add_argument("--json", action="store_true", help="Один JSON-объект отчёта в stdout")
-
-
 def _register_plugins(parser: SqwidixParser, sub: argparse._SubParsersAction) -> None:
     plugins = discover_plugins()
     internal_descs = dict(INTERNAL_COMMANDS)

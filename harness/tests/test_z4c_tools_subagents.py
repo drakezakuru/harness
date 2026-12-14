@@ -371,7 +371,7 @@ def test_local_port_wait_children_emits_progress_notifications(tmp_path: Path) -
     children = _SlowChildManager(delay_s=0.12)
     port = LocalPort(tmp_path, children=children)  # type: ignore[arg-type]
 
-    result = port.wait_children(
+    result = port.wait_children_with_progress(
         progress_callback=lambda ev: events.append(ev),
         progress_interval_s=0.025,
     )
