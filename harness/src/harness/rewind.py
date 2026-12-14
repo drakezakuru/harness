@@ -9,20 +9,91 @@ journal and every repeated restore creates another fork.
 
 from __future__ import annotations
 
+import copy
 import hmac
 import json
 import stat
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from .atomic_write import atomic_write_bytes, file_identity, safe_open_read_bytes, safe_unlink
 from .port import ToolError
 from .rollback import RollbackItem, RollbackResult
-from .session import READABLE_VERSIONS, SESSION_ID, Session, read_rewind_history
-from .snapshot import SAFE_GIT_FLAGS, build_safe_git_command, run_safe_git
+from .session import (
+    READABLE_VERSIONS,
+    SESSION_ID,
+    Session,
+    StateBookmark,
+    UserTurn,
+    fork_session_at_turn,
+    list_bookmarks,
+    list_user_turns,
+    read_rewind_history,
+    resolve_bookmark,
+    save_bookmark,
+    validate_bookmark_tag,
+)
+from .snapshot import (
+    SAFE_GIT_FLAGS,
+    DeadEndNote,
+    build_safe_git_command,
+    format_dead_end_note,
+    read_dead_end_notes,
+    record_dead_end_note,
+    run_safe_git,
+)
 from .write_journal import MAX_VERSION_BYTES, WriteJournal, WriteRecord, read_version_blob
+
+
+class RewindMode(str, Enum):
+    """Explicit `/rewind` (`Esc Esc`) rollback modes (H08-S01-07 / H08-S03-10)."""
+
+    CONVERSATION_AND_FILES = "conversation_and_files"
+    CONVERSATION_ONLY = "conversation_only"
+    FILES_ONLY = "files_only"
+
+
+_LEGACY_MODE_MAP: dict[str, tuple[str, RewindMode]] = {
+    "files": ("files", RewindMode.FILES_ONLY),
+    "files_only": (RewindMode.FILES_ONLY.value, RewindMode.FILES_ONLY),
+    "files-only": (RewindMode.FILES_ONLY.value, RewindMode.FILES_ONLY),
+    "task": ("task", RewindMode.CONVERSATION_ONLY),
+    "task_only": ("task", RewindMode.CONVERSATION_ONLY),
+    "task-only": ("task", RewindMode.CONVERSATION_ONLY),
+    "conversation": ("task", RewindMode.CONVERSATION_ONLY),
+    "conversation_only": (RewindMode.CONVERSATION_ONLY.value, RewindMode.CONVERSATION_ONLY),
+    "conversation-only": (RewindMode.CONVERSATION_ONLY.value, RewindMode.CONVERSATION_ONLY),
+    "both": ("both", RewindMode.CONVERSATION_AND_FILES),
+    "conversation_and_files": (RewindMode.CONVERSATION_AND_FILES.value, RewindMode.CONVERSATION_AND_FILES),
+    "conversation-and-files": (RewindMode.CONVERSATION_AND_FILES.value, RewindMode.CONVERSATION_AND_FILES),
+}
+
+
+def normalize_rewind_mode(mode: str | RewindMode) -> RewindMode:
+    """Normalize legacy or explicit `/rewind` mode spellings into a `RewindMode`."""
+    if isinstance(mode, RewindMode):
+        return mode
+    if not isinstance(mode, str):
+        raise ToolError("unknown rewind mode")
+    pair = _LEGACY_MODE_MAP.get(mode.strip().lower())
+    if pair is None:
+        raise ToolError("unknown rewind mode")
+    return pair[1]
+
+
+def _resolve_mode_pair(mode: str | RewindMode) -> tuple[str, RewindMode]:
+    if isinstance(mode, RewindMode):
+        return mode.value, mode
+    if not isinstance(mode, str):
+        raise ToolError("unknown rewind mode")
+    pair = _LEGACY_MODE_MAP.get(mode.strip().lower())
+    if pair is None:
+        raise ToolError("unknown rewind mode")
+    return pair
 
 
 @dataclass(frozen=True)
@@ -157,6 +228,27 @@ class SessionRestore:
     fork: str | None = None
     event_seq: int | None = None
     conversation_messages: int = 0
+    rewind_mode: RewindMode | None = None
+    dead_end_note: str | None = None
+
+
+@dataclass(frozen=True)
+class EditAndResendResult:
+    """Outcome of atomic `/rewind` edit-and-resend on a prior user turn."""
+
+    session_id: str
+    turn_index: int
+    previous_content: str
+    new_content: str
+    rewind_mode: RewindMode
+    write_seq: int | None = None
+    messages: tuple[dict[str, Any], ...] = ()
+    restored: tuple[str, ...] = ()
+    deleted: tuple[str, ...] = ()
+    kept: tuple[str, ...] = ()
+    conflicts: tuple[str, ...] = ()
+    fork: str | None = None
+    dead_end_note: str | None = None
 
 
 class SessionRewind:
@@ -252,7 +344,14 @@ class SessionRewind:
                 return candidate
         raise ToolError("fork name space is exhausted")
 
-    def _create_fork(self, seq: int, snapshot: dict[str, Any], mode: str) -> str:
+    def _create_fork(
+        self,
+        seq: int,
+        snapshot: dict[str, Any],
+        mode: str,
+        *,
+        formatted_dead_end_note: str | None = None,
+    ) -> str:
         fork_id = self._next_fork_id()
         fork_dir = self.session_dir.parent / fork_id
         step = int(snapshot["checkpoint"].get("step") or 0)
@@ -260,12 +359,18 @@ class SessionRewind:
         keep = max(0, min(int(snapshot.get("session_seq") or 0), len(source_lines)))
         marker = {"agent": "root", "step": step, "kind": "restore", "mode": mode,
                   "to_write_seq": seq, "from_session": self.session_dir.name, "fork": True}
+        if formatted_dead_end_note:
+            marker["dead_end_note"] = formatted_dead_end_note
         journal = "".join(line + "\n" for line in source_lines[:keep]) + json.dumps(marker, ensure_ascii=False) + "\n"
         transcript = self._fork_transcript(step)
-        checkpoint = dict(snapshot["checkpoint"])
+        checkpoint = copy.deepcopy(dict(snapshot["checkpoint"]))
+        if formatted_dead_end_note and isinstance(checkpoint.get("messages"), list):
+            checkpoint["messages"].append({"role": "system", "content": formatted_dead_end_note})
         checkpoint.update({"rewound_from": self.session_dir.name, "restore_mode": mode,
                            "restore_write_seq": seq,
                            "restored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        if formatted_dead_end_note:
+            checkpoint["dead_end_note"] = formatted_dead_end_note
         try:
             fork_dir.mkdir(mode=0o700, exist_ok=False)
             atomic_write_bytes(fork_dir / "session.jsonl", journal.encode("utf-8"), mode=0o600)
@@ -302,10 +407,16 @@ class SessionRewind:
         return "".join(line + "\n" for line in lines)
 
     def record_restore(self, *, mode: str, seq: int, fork: str | None,
-                       result: RollbackResult | None) -> int:
+                       result: RollbackResult | None,
+                       rewind_mode: RewindMode | None = None,
+                       dead_end_note: str | None = None) -> int:
         """Append a restore event to the original journal; earlier events are never rewritten."""
         event: dict[str, Any] = {"agent": "root", "kind": "restore", "rewind": True, "mode": mode,
                                  "to_write_seq": seq, "fork": fork, "dry_run": False}
+        if rewind_mode is not None:
+            event["rewind_mode"] = rewind_mode.value
+        if dead_end_note:
+            event["dead_end_note"] = dead_end_note
         if result is not None:
             event.update({"restored": list(result.restored), "deleted": list(result.deleted),
                           "kept": list(result.kept), "conflicts": list(result.conflicts)})
@@ -313,27 +424,55 @@ class SessionRewind:
         Session(self.session_dir.parent, self.session_dir.name).append_step(event)
         return event_seq
 
-    def restore(self, seq: int, mode: str = "files", *, dry_run: bool = False) -> SessionRestore:
-        """One rewind: files, task (conversation fork), or both. Never deletes prior history."""
-        mode = {"task_only": "task", "task-only": "task", "conversation": "task", "files": "files",
-                "task": "task", "both": "both"}.get(mode, mode)
-        if mode not in {"files", "task", "both"}:
-            raise ToolError("unknown rewind mode")
-        entries = self.plan_files(seq) if mode != "task" else []
-        snapshot = self.conversation(seq) if mode != "files" else None
-        if mode != "files" and snapshot is None:
+    def restore(
+        self,
+        seq: int,
+        mode: str | RewindMode = "files",
+        *,
+        dry_run: bool = False,
+        dead_end_note: str | DeadEndNote | None = None,
+    ) -> SessionRestore:
+        """One rewind: files_only, conversation_only, or conversation_and_files. Never deletes prior history."""
+        mode_label, rewind_mode = _resolve_mode_pair(mode)
+        do_files = rewind_mode in (RewindMode.FILES_ONLY, RewindMode.CONVERSATION_AND_FILES)
+        do_conversation = rewind_mode in (RewindMode.CONVERSATION_ONLY, RewindMode.CONVERSATION_AND_FILES)
+
+        entries = self.plan_files(seq) if do_files else []
+        snapshot = self.conversation(seq) if do_conversation else None
+        if do_conversation and snapshot is None:
             raise ToolError("conversation rewind point is not available")
         plan = tuple({"path": entry.item.path, "status": entry.item.status, "reason": entry.item.reason}
                      for entry in entries)
         messages = len(snapshot["checkpoint"].get("messages") or []) if snapshot else 0
+        formatted_note = _format_optional_dead_end_note(dead_end_note, target_ref=f"seq:{seq}")
         if dry_run:
-            return SessionRestore(mode=mode, write_seq=seq, dry_run=True, plan=plan,
-                                  conversation_messages=messages)
-        fork_id = self._create_fork(seq, snapshot, mode) if snapshot is not None else None
-        result = self.apply_files(seq) if mode != "task" else None
-        event_seq = self.record_restore(mode=mode, seq=seq, fork=fork_id, result=result)
+            return SessionRestore(
+                mode=mode_label,
+                write_seq=seq,
+                dry_run=True,
+                plan=plan,
+                conversation_messages=messages,
+                rewind_mode=rewind_mode,
+                dead_end_note=formatted_note,
+            )
+        if dead_end_note is not None:
+            _persist_dead_end_note(self.session_dir, dead_end_note, target_ref=f"seq:{seq}")
+        fork_id = (
+            self._create_fork(seq, snapshot, mode_label, formatted_dead_end_note=formatted_note)
+            if snapshot is not None
+            else None
+        )
+        result = self.apply_files(seq) if do_files else None
+        event_seq = self.record_restore(
+            mode=mode_label,
+            seq=seq,
+            fork=fork_id,
+            result=result,
+            rewind_mode=rewind_mode,
+            dead_end_note=formatted_note,
+        )
         return SessionRestore(
-            mode=mode,
+            mode=mode_label,
             write_seq=seq,
             restored=result.restored if result else (),
             deleted=result.deleted if result else (),
@@ -342,8 +481,275 @@ class SessionRewind:
             plan=plan,
             fork=fork_id,
             event_seq=event_seq,
-            conversation_messages=messages,
+            conversation_messages=messages + (1 if (formatted_note and snapshot is not None) else 0),
+            rewind_mode=rewind_mode,
+            dead_end_note=formatted_note,
         )
+
+    def save_bookmark(
+        self,
+        tag: str,
+        *,
+        write_seq: int | None = None,
+        snapshot_ref: str | None = None,
+        turn_index: int | None = None,
+        note: str = "",
+    ) -> StateBookmark:
+        """Save a named state bookmark (`/resume save <tag>`) for this session."""
+        return save_bookmark(
+            self.session_dir,
+            tag,
+            session_seq=self._session_lines(),
+            write_seq=write_seq,
+            snapshot_ref=snapshot_ref,
+            turn_index=turn_index,
+            note=note,
+        )
+
+    def list_bookmarks(self) -> list[StateBookmark]:
+        """List named state bookmarks saved for this session."""
+        return list_bookmarks(self.session_dir)
+
+    def resolve_bookmark(self, tag: str) -> StateBookmark | None:
+        """Resolve a named state bookmark by tag."""
+        return resolve_bookmark(self.session_dir, tag)
+
+    def restore_bookmark(
+        self,
+        tag: str,
+        mode: str | RewindMode = RewindMode.CONVERSATION_AND_FILES,
+        *,
+        dry_run: bool = False,
+        dead_end_note: str | DeadEndNote | None = None,
+    ) -> SessionRestore:
+        """Resolve a named bookmark and restore to its recorded `write_seq`."""
+        bm = self.resolve_bookmark(tag)
+        if bm is None:
+            raise ToolError(f"bookmark not found: {tag}")
+        return self.restore(bm.write_seq, mode, dry_run=dry_run, dead_end_note=dead_end_note)
+
+    def list_user_turns(self) -> list[UserTurn]:
+        """List prior user turns in this session for `/rewind` backtrack navigation."""
+        return list_user_turns(self.session_dir)
+
+    def fork_at_turn(
+        self,
+        turn_index: int,
+        *,
+        new_session_id: str | None = None,
+        include_turn: bool = True,
+    ) -> str:
+        """Fork a child session from a prior user turn without mutating this parent session."""
+        return fork_session_at_turn(
+            self.session_dir,
+            turn_index,
+            new_session_id=new_session_id,
+            include_turn=include_turn,
+        )
+
+    def edit_and_resend(
+        self,
+        turn_index: int,
+        new_content: str,
+        *,
+        mode: str | RewindMode = RewindMode.CONVERSATION_AND_FILES,
+        dead_end_note: str | DeadEndNote | None = None,
+        create_fork: bool = False,
+        allow_conflicts: bool = False,
+        snapshot_restore_fn: Callable[[], Any] | None = None,
+    ) -> EditAndResendResult:
+        """Edit a prior user turn and atomically rewind session + snapshot state on submit."""
+        return edit_and_resend(
+            self.session_dir,
+            self.workspace,
+            turn_index,
+            new_content,
+            mode=mode,
+            dead_end_note=dead_end_note,
+            create_fork=create_fork,
+            allow_conflicts=allow_conflicts,
+            snapshot_restore_fn=snapshot_restore_fn,
+        )
+
+
+def _format_optional_dead_end_note(
+    dead_end_note: str | DeadEndNote | None,
+    *,
+    target_ref: str = "",
+) -> str | None:
+    if dead_end_note is None:
+        return None
+    return format_dead_end_note(dead_end_note, target_ref=target_ref)
+
+
+def _persist_dead_end_note(
+    session_dir: Path,
+    dead_end_note: str | DeadEndNote,
+    *,
+    target_ref: str = "",
+) -> DeadEndNote:
+    if isinstance(dead_end_note, DeadEndNote):
+        return record_dead_end_note(
+            session_dir,
+            dead_end_note.hypothesis,
+            dead_end_note.failure_reason,
+            target_ref=dead_end_note.target_ref or target_ref,
+        )
+    return record_dead_end_note(session_dir, str(dead_end_note), target_ref=target_ref)
+
+
+def edit_and_resend(
+    session_dir: Path | str,
+    workspace: Path | str,
+    turn_index: int,
+    new_content: str,
+    *,
+    mode: str | RewindMode = RewindMode.CONVERSATION_AND_FILES,
+    dead_end_note: str | DeadEndNote | None = None,
+    create_fork: bool = False,
+    allow_conflicts: bool = False,
+    snapshot_restore_fn: Callable[[], Any] | None = None,
+) -> EditAndResendResult:
+    """Atomic `/rewind` edit-and-resend on a prior user turn (H08-S01-07 / H08-S03-10).
+
+    1. Validates the target turn, replacement text, and `RewindMode`.
+    2. When `mode` includes files (`CONVERSATION_AND_FILES` or `FILES_ONLY`), plans and
+       validates file rollback BEFORE mutating session state so conflicts or snapshot
+       errors abort atomically with zero session corruption.
+    3. When `mode` includes conversation (`CONVERSATION_AND_FILES` or `CONVERSATION_ONLY`),
+       atomically writes the rewound checkpoint (or creates a child fork if `create_fork=True`)
+       with the edited user turn and optional `<dead-end-note>`.
+    """
+    sdir = Path(session_dir)
+    ws = Path(workspace)
+    if not SESSION_ID.fullmatch(sdir.name):
+        raise ToolError("invalid session id for edit_and_resend")
+    if not isinstance(new_content, str) or not new_content.strip():
+        raise ValueError("new_content must be a non-empty string")
+    if type(turn_index) is not int or turn_index < 0:
+        raise ValueError("turn_index must be a non-negative int")
+
+    rewind_mode = normalize_rewind_mode(mode)
+    do_files = rewind_mode in (RewindMode.FILES_ONLY, RewindMode.CONVERSATION_AND_FILES)
+    do_conversation = rewind_mode in (RewindMode.CONVERSATION_ONLY, RewindMode.CONVERSATION_AND_FILES)
+
+    turns = list_user_turns(sdir)
+    if turn_index >= len(turns):
+        raise ValueError(f"turn_index {turn_index} out of range (found {len(turns)} user turns)")
+    target = turns[turn_index]
+
+    cp_path = sdir / "checkpoint.json"
+    try:
+        checkpoint = json.loads(cp_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ToolError("cannot read checkpoint for edit_and_resend") from exc
+    if not isinstance(checkpoint, dict) or checkpoint.get("version") not in READABLE_VERSIONS:
+        raise ToolError("unsupported checkpoint version for edit_and_resend")
+    raw_messages = checkpoint.get("messages")
+    if not isinstance(raw_messages, list) or target.message_index < 0 or target.message_index >= len(raw_messages):
+        raise ToolError("target turn is missing from checkpoint messages")
+
+    target_write_seq = target.write_seq if target.write_seq is not None else 0
+    formatted_note = _format_optional_dead_end_note(dead_end_note, target_ref=f"turn:{turn_index}")
+
+    # Phase 1: Validate & apply file/snapshot rewind BEFORE mutating session checkpoint.
+    restored: tuple[str, ...] = ()
+    deleted: tuple[str, ...] = ()
+    kept: tuple[str, ...] = ()
+    conflicts: tuple[str, ...] = ()
+    if do_files:
+        if snapshot_restore_fn is not None:
+            snapshot_restore_fn()
+        else:
+            journal = WriteJournal(sdir)
+            if journal.records:
+                sr = SessionRewind(sdir, ws)
+                entries = sr.plan_files(target_write_seq)
+                unsafe = tuple(e.item.path for e in entries if e.item.status == "unsafe")
+                if unsafe and not allow_conflicts:
+                    raise ToolError(f"atomic edit_and_resend aborted due to file conflicts: {', '.join(unsafe)}")
+                res = sr.apply_files(target_write_seq)
+                restored, deleted, kept, conflicts = res.restored, res.deleted, res.kept, res.conflicts
+                if conflicts and not allow_conflicts:
+                    raise ToolError(
+                        f"atomic edit_and_resend aborted due to file conflicts: {', '.join(conflicts)}"
+                    )
+
+    # Phase 2: Persist optional <dead-end-note> and commit conversation state atomically.
+    if dead_end_note is not None:
+        _persist_dead_end_note(sdir, dead_end_note, target_ref=f"turn:{turn_index}")
+
+    new_messages: list[dict[str, Any]] = copy.deepcopy(raw_messages[: target.message_index])
+    if formatted_note:
+        new_messages.append({"role": "system", "content": formatted_note})
+    edited_msg = copy.deepcopy(raw_messages[target.message_index])
+    edited_msg["content"] = new_content
+    new_messages.append(edited_msg)
+
+    fork_id: str | None = None
+    if do_conversation:
+        if create_fork:
+            fork_id = fork_session_at_turn(sdir, turn_index, include_turn=False)
+            fork_cp_path = sdir.parent / fork_id / "checkpoint.json"
+            fork_cp = json.loads(fork_cp_path.read_text(encoding="utf-8"))
+            fork_cp["messages"] = new_messages
+            fork_cp["step"] = target.step
+            fork_cp["write_seq"] = target_write_seq
+            fork_cp["last_checkpoint_reason"] = "edit_and_resend"
+            if formatted_note:
+                fork_cp["dead_end_note"] = formatted_note
+            atomic_write_bytes(
+                fork_cp_path,
+                json.dumps(fork_cp, ensure_ascii=False, default=str).encode("utf-8"),
+                mode=0o600,
+            )
+        else:
+            updated_cp = copy.deepcopy(checkpoint)
+            updated_cp["messages"] = new_messages
+            updated_cp["step"] = target.step
+            updated_cp["write_seq"] = target_write_seq
+            updated_cp["last_checkpoint_reason"] = "edit_and_resend"
+            updated_cp["edited_turn_index"] = turn_index
+            if formatted_note:
+                updated_cp["dead_end_note"] = formatted_note
+            atomic_write_bytes(
+                cp_path,
+                json.dumps(updated_cp, ensure_ascii=False, default=str).encode("utf-8"),
+                mode=0o600,
+            )
+
+    event: dict[str, Any] = {
+        "agent": "root",
+        "kind": "edit_and_resend",
+        "rewind": True,
+        "rewind_mode": rewind_mode.value,
+        "turn_index": turn_index,
+        "to_write_seq": target_write_seq,
+        "fork": fork_id,
+        "restored": list(restored),
+        "deleted": list(deleted),
+        "kept": list(kept),
+        "conflicts": list(conflicts),
+    }
+    if formatted_note:
+        event["dead_end_note"] = formatted_note
+    Session(sdir.parent, sdir.name).append_step(event)
+
+    return EditAndResendResult(
+        session_id=sdir.name,
+        turn_index=turn_index,
+        previous_content=target.content,
+        new_content=new_content,
+        rewind_mode=rewind_mode,
+        write_seq=target_write_seq,
+        messages=tuple(new_messages) if do_conversation else tuple(raw_messages),
+        restored=restored,
+        deleted=deleted,
+        kept=kept,
+        conflicts=conflicts,
+        fork=fork_id,
+        dead_end_note=formatted_note,
+    )
 
 
 def apply(workspace: Path, history: History, entries: list[Entry], choices: dict,

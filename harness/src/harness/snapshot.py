@@ -13,15 +13,17 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
-from collections.abc import Callable, Sequence
+import uuid
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import _open_dir_chain, atomic_write_bytes, atomic_write_text, file_identity, safe_open_read_bytes, safe_unlink
-from harness.port import ToolError
-from harness.secret_paths import is_secret_path, is_vcs_or_config_path
+from .atomic_write import _open_dir_chain, atomic_write_bytes, atomic_write_text, file_identity, safe_open_read_bytes, safe_unlink
+from .port import ToolError
+from .secret_paths import is_secret_path, is_vcs_or_config_path
 
 MAX_SNAPSHOT_BYTES = 512 * 1024 * 1024  # D2: 512 MiB
 MAX_SNAPSHOT_FILES = 5000               # D2: 5000 files
@@ -648,3 +650,410 @@ def _expire_blob_payloads(root: Path, cycle_dir: Path) -> bool:
         finally:
             os.close(fd)
     return removed
+
+
+# ---- H08-S10-10: Private GIT_INDEX_FILE tree snapshots & <dead-end-note> ----
+
+_GIT_SHA_RE = re.compile(r"^[0-9a-f]{7,64}$")
+DEAD_END_NOTES_FILE = "dead_end_notes.jsonl"
+
+
+@dataclass(frozen=True)
+class GitTreeSnapshot:
+    """CoW/tree snapshot captured via a temporary private `GIT_INDEX_FILE` (H08-S10-10)."""
+
+    tree_sha: str
+    workspace: str
+    created_at: float
+    head_sha: str | None = None
+    include_untracked: bool = True
+    index_file_mode: int = 0o600
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tree_sha": self.tree_sha,
+            "workspace": self.workspace,
+            "created_at": self.created_at,
+            "head_sha": self.head_sha,
+            "include_untracked": self.include_untracked,
+            "index_file_mode": self.index_file_mode,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> GitTreeSnapshot:
+        tree_sha = str(data.get("tree_sha") or "")
+        if not _GIT_SHA_RE.fullmatch(tree_sha):
+            raise ToolError("invalid git tree snapshot sha")
+        head_raw = data.get("head_sha")
+        return cls(
+            tree_sha=tree_sha,
+            workspace=str(data.get("workspace") or ""),
+            created_at=float(data.get("created_at") or 0.0),
+            head_sha=str(head_raw) if head_raw is not None else None,
+            include_untracked=bool(data.get("include_untracked", True)),
+            index_file_mode=int(data.get("index_file_mode", 0o600)),
+        )
+
+
+def _make_private_git_index_dir(
+    workspace: Path,
+    temp_dir: Path | str | None = None,
+) -> tuple[Path, Path]:
+    """Create a private `0700` temp directory outside `.git` for a `0600` `GIT_INDEX_FILE`."""
+    ws = workspace.resolve(strict=True)
+    git_dir = ws / ".git"
+    base_dir: str | None = None
+    if temp_dir is not None:
+        base = Path(os.path.abspath(temp_dir))
+        if base.resolve() != base:
+            raise ToolError("temporary index directory must not contain symlinks")
+        if base.is_relative_to(git_dir):
+            raise ToolError("private GIT_INDEX_FILE must be outside .git")
+        base.mkdir(parents=True, mode=0o700, exist_ok=True)
+        base_dir = str(base)
+    priv_dir = Path(tempfile.mkdtemp(prefix="sqwidix-git-index-", dir=base_dir))
+    os.chmod(priv_dir, 0o700)
+    index_path = priv_dir / "index"
+    if index_path.resolve(strict=False).is_relative_to(git_dir):
+        shutil.rmtree(priv_dir, ignore_errors=True)
+        raise ToolError("private GIT_INDEX_FILE must be outside .git")
+    return priv_dir, index_path
+
+
+def _harden_private_index_file(index_path: Path) -> None:
+    if index_path.exists() and not index_path.is_symlink():
+        os.chmod(index_path, 0o600)
+
+
+def capture_git_tree_snapshot(
+    workspace: Path | str,
+    *,
+    include_untracked: bool = True,
+    temp_dir: Path | str | None = None,
+    timeout: float = 30.0,
+    runner: Callable[..., Any] = subprocess.run,
+) -> GitTreeSnapshot:
+    """Capture a working-tree Git tree object using a private `0600` `GIT_INDEX_FILE` (H08-S10-10).
+
+    Never touches or mutates `.git/index` or the user's staged changes. Always forces
+    `SAFE_GIT_FLAGS` (`core.fsmonitor=false`, `core.quotePath=false`).
+    """
+    ws = Path(workspace).resolve(strict=True)
+    if not ws.is_dir():
+        raise ToolError(f"snapshot workspace is not a directory: {workspace}")
+
+    priv_dir, index_path = _make_private_git_index_dir(ws, temp_dir=temp_dir)
+    try:
+        env = dict(os.environ)
+        env["GIT_INDEX_FILE"] = str(index_path)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+
+        head_res = run_safe_git(
+            ["rev-parse", "--verify", "HEAD"],
+            cwd=ws,
+            timeout=timeout,
+            runner=runner,
+            env=env,
+        )
+        head_sha = head_res.stdout.strip() if head_res.returncode == 0 else None
+        if head_sha and not _GIT_SHA_RE.fullmatch(head_sha):
+            head_sha = None
+
+        if include_untracked:
+            stage_res = run_safe_git(
+                ["add", "-A", "--", "."],
+                cwd=ws,
+                timeout=timeout,
+                runner=runner,
+                env=env,
+            )
+            if stage_res.returncode != 0:
+                detail = (stage_res.stderr or stage_res.stdout or "").strip()
+                raise ToolError(f"git tree snapshot failed during add -A: {detail}")
+        else:
+            if head_sha is not None:
+                rt_res = run_safe_git(
+                    ["read-tree", head_sha],
+                    cwd=ws,
+                    timeout=timeout,
+                    runner=runner,
+                    env=env,
+                )
+                if rt_res.returncode != 0:
+                    detail = (rt_res.stderr or rt_res.stdout or "").strip()
+                    raise ToolError(f"git tree snapshot failed during read-tree: {detail}")
+            stage_res = run_safe_git(
+                ["add", "-u", "--", "."],
+                cwd=ws,
+                timeout=timeout,
+                runner=runner,
+                env=env,
+            )
+            if stage_res.returncode != 0:
+                detail = (stage_res.stderr or stage_res.stdout or "").strip()
+                raise ToolError(f"git tree snapshot failed during add -u: {detail}")
+
+        _harden_private_index_file(index_path)
+
+        tree_res = run_safe_git(
+            ["write-tree"],
+            cwd=ws,
+            timeout=timeout,
+            runner=runner,
+            env=env,
+        )
+        if tree_res.returncode != 0:
+            detail = (tree_res.stderr or tree_res.stdout or "").strip()
+            raise ToolError(f"git tree snapshot failed during write-tree: {detail}")
+        tree_sha = tree_res.stdout.strip()
+        if not _GIT_SHA_RE.fullmatch(tree_sha):
+            raise ToolError(f"invalid tree sha returned by write-tree: {tree_sha!r}")
+
+        _harden_private_index_file(index_path)
+        actual_mode = 0o600
+        if index_path.exists() and not index_path.is_symlink():
+            actual_mode = stat.S_IMODE(os.lstat(index_path).st_mode) & 0o777
+
+        return GitTreeSnapshot(
+            tree_sha=tree_sha,
+            workspace=str(ws),
+            created_at=time.time(),
+            head_sha=head_sha,
+            include_untracked=include_untracked,
+            index_file_mode=actual_mode,
+        )
+    finally:
+        try:
+            if index_path.exists() or index_path.is_symlink():
+                index_path.unlink()
+        except OSError:
+            pass
+        shutil.rmtree(priv_dir, ignore_errors=True)
+
+
+def restore_git_tree_snapshot(
+    workspace: Path | str,
+    tree_sha: str,
+    *,
+    clean_extra_files: bool = False,
+    temp_dir: Path | str | None = None,
+    timeout: float = 30.0,
+    runner: Callable[..., Any] = subprocess.run,
+) -> tuple[str, ...]:
+    """Materialize a captured Git tree snapshot into `workspace` without touching `.git/index`.
+
+    Returns the sorted tuple of file paths restored (and removed if `clean_extra_files=True`).
+    """
+    if not isinstance(tree_sha, str) or not _GIT_SHA_RE.fullmatch(tree_sha):
+        raise ToolError(f"invalid git tree snapshot sha: {tree_sha!r}")
+    ws = Path(workspace).resolve(strict=True)
+    if not ws.is_dir():
+        raise ToolError(f"restore workspace is not a directory: {workspace}")
+
+    current_paths: set[str] = set()
+    if clean_extra_files:
+        cur_snap = capture_git_tree_snapshot(
+            ws,
+            include_untracked=True,
+            temp_dir=temp_dir,
+            timeout=timeout,
+            runner=runner,
+        )
+        ls_cur = run_safe_git(
+            ["ls-tree", "-r", "--name-only", cur_snap.tree_sha],
+            cwd=ws,
+            timeout=timeout,
+            runner=runner,
+        )
+        if ls_cur.returncode == 0:
+            current_paths = {line for line in ls_cur.stdout.splitlines() if line}
+
+    priv_dir, index_path = _make_private_git_index_dir(ws, temp_dir=temp_dir)
+    try:
+        env = dict(os.environ)
+        env["GIT_INDEX_FILE"] = str(index_path)
+        env["GIT_TERMINAL_PROMPT"] = "0"
+
+        rt_res = run_safe_git(
+            ["read-tree", tree_sha],
+            cwd=ws,
+            timeout=timeout,
+            runner=runner,
+            env=env,
+        )
+        if rt_res.returncode != 0:
+            detail = (rt_res.stderr or rt_res.stdout or "").strip()
+            raise ToolError(f"git tree restore failed during read-tree: {detail}")
+        _harden_private_index_file(index_path)
+
+        co_res = run_safe_git(
+            ["checkout-index", "-a", "-f"],
+            cwd=ws,
+            timeout=timeout,
+            runner=runner,
+            env=env,
+        )
+        if co_res.returncode != 0:
+            detail = (co_res.stderr or co_res.stdout or "").strip()
+            raise ToolError(f"git tree restore failed during checkout-index: {detail}")
+
+        ls_target = run_safe_git(
+            ["ls-tree", "-r", "--name-only", tree_sha],
+            cwd=ws,
+            timeout=timeout,
+            runner=runner,
+            env=env,
+        )
+        target_paths = {line for line in ls_target.stdout.splitlines() if line} if ls_target.returncode == 0 else set()
+
+        touched = set(target_paths)
+        if clean_extra_files:
+            for rel in sorted(current_paths - target_paths):
+                if is_vcs_or_config_path(rel):
+                    continue
+                try:
+                    safe_unlink(ws, rel)
+                    touched.add(rel)
+                except (ToolError, OSError):
+                    pass
+
+        return tuple(sorted(touched))
+    finally:
+        try:
+            if index_path.exists() or index_path.is_symlink():
+                index_path.unlink()
+        except OSError:
+            pass
+        shutil.rmtree(priv_dir, ignore_errors=True)
+
+
+@dataclass(frozen=True)
+class DeadEndNote:
+    """Brief note saved when rewinding a dead-end hypothesis so the model does not repeat it (H08-S10-10)."""
+
+    hypothesis: str
+    failure_reason: str = ""
+    target_ref: str = ""
+    created_at: str = ""
+    note_id: str = ""
+
+    def format(self) -> str:
+        return format_dead_end_note(self)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "dead_end_note",
+            "note_id": self.note_id,
+            "hypothesis": self.hypothesis,
+            "failure_reason": self.failure_reason,
+            "target_ref": self.target_ref,
+            "created_at": self.created_at,
+            "formatted": self.format(),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> DeadEndNote:
+        hypothesis = str(data.get("hypothesis") or "").strip()
+        if not hypothesis:
+            raise ToolError("dead-end note requires a non-empty hypothesis")
+        return cls(
+            hypothesis=hypothesis,
+            failure_reason=str(data.get("failure_reason") or "").strip(),
+            target_ref=str(data.get("target_ref") or "").strip(),
+            created_at=str(data.get("created_at") or "").strip(),
+            note_id=str(data.get("note_id") or "").strip(),
+        )
+
+
+def _sanitize_dead_end_text(text: str) -> str:
+    return text.replace("</dead-end-note>", "</dead-end-note_escaped>").strip()
+
+
+def format_dead_end_note(
+    note: DeadEndNote | str,
+    *,
+    failure_reason: str = "",
+    target_ref: str = "",
+) -> str:
+    """Format a brief `<dead-end-note>` block for model context after rewinding a failed hypothesis."""
+    if isinstance(note, DeadEndNote):
+        hyp = _sanitize_dead_end_text(note.hypothesis)
+        reason = _sanitize_dead_end_text(note.failure_reason or failure_reason)
+        ref = _sanitize_dead_end_text(note.target_ref or target_ref).replace('"', "'")
+    else:
+        hyp = _sanitize_dead_end_text(str(note))
+        reason = _sanitize_dead_end_text(failure_reason)
+        ref = _sanitize_dead_end_text(target_ref).replace('"', "'")
+    if not hyp:
+        raise ValueError("dead-end note hypothesis must be non-empty")
+    header = f'<dead-end-note target="{ref}">' if ref else "<dead-end-note>"
+    lines = [header]
+    if reason:
+        lines.append(f"Tried: {hyp}")
+        lines.append(f"Failed: {reason}")
+    else:
+        lines.append(hyp)
+    lines.append("</dead-end-note>")
+    return "\n".join(lines)
+
+
+def record_dead_end_note(
+    store_dir: Path | str,
+    hypothesis: str,
+    failure_reason: str = "",
+    *,
+    target_ref: str = "",
+) -> DeadEndNote:
+    """Persist a `<dead-end-note>` in append-only `dead_end_notes.jsonl` (`0600`) (H08-S10-10)."""
+    hyp = str(hypothesis or "").strip()
+    if not hyp:
+        raise ValueError("dead-end note hypothesis must be non-empty")
+    note = DeadEndNote(
+        hypothesis=hyp,
+        failure_reason=str(failure_reason or "").strip(),
+        target_ref=str(target_ref or "").strip(),
+        created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        note_id=f"den-{uuid.uuid4().hex[:12]}",
+    )
+    target_dir = Path(store_dir)
+    target_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path = target_dir / DEAD_END_NOTES_FILE
+    line = json.dumps(note.to_dict(), ensure_ascii=False) + "\n"
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+    return note
+
+
+def read_dead_end_notes(store_dir: Path | str) -> list[DeadEndNote]:
+    """Read all valid append-only `DeadEndNote` records from `store_dir/dead_end_notes.jsonl`."""
+    path = Path(store_dir) / DEAD_END_NOTES_FILE
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    notes: list[DeadEndNote] = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, Mapping) or row.get("kind") != "dead_end_note":
+            continue
+        try:
+            notes.append(DeadEndNote.from_dict(row))
+        except ToolError:
+            continue
+    return notes
