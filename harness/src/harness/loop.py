@@ -69,8 +69,10 @@ from harness.port import JournalingPort, ToolError, ToolPort, call
 from harness.progress_heartbeat import Heartbeat, ProgressHeartbeat
 from harness.atomic_write import atomic_write_bytes, atomic_write_text, safe_open_read_bytes
 from harness.safety import (
+    DestructiveRefusalGuard,
     MODE_PROMPT_HINT,
     READ_ONLY_TOOLS,
+    SHELL_ACTION_TYPES,
     danger_reason,
     redact,
     secret_reason,
@@ -131,6 +133,10 @@ from .prompt_prefix_pin import (
     REASON_RESET_COMPACTION,
     PromptPrefixPin,
 )
+from .crash_recovery import recover_interrupted_session
+from .edit_hints import edit_hint
+from .preflight import detect as detect_preflight
+from .sprint_mode import SprintPacer
 from .repeat_guard import RepeatGuard, ToolCallObservation
 from .instructions import INSTRUCTIONS_MARKER, SHORT_INTRO, InstructionLoader, normalize_rel, to_workspace_rel, walk_tree
 from .modes import (
@@ -640,11 +646,13 @@ class Shared:
                  # Z4A-LOOP-CACHE: polling-window compaction, goal circuit breaker, injectable sleep.
                  compaction_polling_steps: int | None = None,
                  goal_circuit_breaker: NoProgressCircuitBreaker | None = None,
-                 sleep: Callable[[float], None] | None = None) -> None:
+                 sleep: Callable[[float], None] | None = None,
+                 sprint_pacer: SprintPacer | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
             raise ValueError("approval_mode='never' разрешён только с unsafe_auto=True")
+        self.sprint_pacer = sprint_pacer
         self.breakage = breakage
         self.approval_mode, self.confirm = approval_mode, confirm
         self.unsafe_auto = unsafe_auto
@@ -945,6 +953,9 @@ class AgentLoop:
             goal=goal,
         )
         # H08-S06-12 + H08-S10-08: unified RepeatGuard (unordered rounds, periods 1..10, mutating churn).
+        self._destructive_refusal_guard = DestructiveRefusalGuard()
+        self._repeat_warning_active = False
+        self._repeat_stop = False
         self._repeat_guard = RepeatGuard(max_identical_rounds=max(2, int(self.limits.repeated_actions)))
         self._transport = transport if depth == 0 else None  # серверные дети — только у корня
         self.children: ChildStrategy | None = None
@@ -1304,6 +1315,8 @@ class AgentLoop:
     def state(self) -> dict[str, Any]:
         return {"role": self.role, "goal": self.goal, "step": self.step, "protocol_errors": self.protocol_errors,
                 "permission_mode": self.s.permission_mode,
+                **({"sprint": self.s.sprint_pacer.to_dict()}
+                   if self.is_root and self.s.sprint_pacer is not None else {}),
                 **({"folder_token": self.s.folder_token} if self.s.folder_token is not None else {}),
                 "allowed_tools": sorted(self.allowed),
                 "usd": self.s.budget.usd, "elapsed_s": self.s.budget.elapsed_s(),
@@ -2070,6 +2083,12 @@ class AgentLoop:
                     rem = self.limits.seconds - b.elapsed_s()
                     if rem <= 0:
                         raise ModelDeadline("бюджет времени исчерпан до вызова")
+                pacer = self.s.sprint_pacer if self.is_root else None
+                if pacer is not None and pacer.enabled:
+                    left = pacer.remaining_seconds()
+                    if left <= 0:
+                        raise ModelDeadline("бюджет Sprint исчерпан до вызова")
+                    rem = left if rem is None else min(left, rem)
                 self._journal_query(msgs)  # S136-03: exact input is on disk before the model is called
                 if callable(getattr(model, "complete_step", None)):
                     return model.complete_step(  # type: ignore[attr-defined]
@@ -2312,6 +2331,14 @@ class AgentLoop:
                                     TRUST_REQUIRED_TEXT.format(workspace=self.s.workspace), True,
                                     "автономный режим не начат: нет отметки доверия")
             self._start_heartbeat()
+            if self.is_root and self.step == 0:
+                if "edit" in self.allowed:
+                    self._observe(edit_hint(str(getattr(self.model_config, "model", ""))))
+                preflight = detect_preflight(self.s.workspace)
+                self.s.session.append_step({"agent": self.agent_id, "step": 0,
+                                            "kind": "zero_step_preflight", **preflight.to_dict()})
+                if preflight.within_budget and preflight.toolchains:
+                    self._observe(preflight.summary())
             self._prepare_context()  # Phase G: @-ссылки задачи, инструкции проекта, условные навыки
             if self._input_question_id is not None:
                 blocked = self._resume_input()
@@ -2454,6 +2481,12 @@ class AgentLoop:
             while True:
                 if self._stop_requested():
                     return self._stopped()
+                pacer = s.sprint_pacer if self.is_root else None
+                if pacer is not None and pacer.is_expired():
+                    return self._finish("sprint", "истёк бюджет Sprint", True)
+                if self._repeat_stop:
+                    return self._finish("repeat_guard", "повтор действий без прогресса", True,
+                                        pause_reason=PAUSE_NO_PROGRESS)
                 self._deliver_background_answers()
                 self._deliver_background_results()
                 self._deliver_background()
@@ -2569,6 +2602,10 @@ class AgentLoop:
             subject = outer or action
             if action.type not in self.allowed:
                 return self._done_step(subject, label, "запрещено роли", "Это действие тебе не разрешено.")
+            if action.type in SHELL_ACTION_TYPES or {"command", "cmd"}.intersection(action.params):
+                refusal = self._destructive_refusal_guard.evaluate(action)
+                if refusal.is_denied:
+                    return self._done_step(subject, label, "жёсткий отказ", redact(refusal.reason))
             # S132-07/S135-12: policy, safety floor and JEV all apply to the effective arguments.
             ask = s.approval_policy.confirmation_reason(s.approval_mode, action, s.workspace)
             self._set_activity(f"проверяю разрешение: {self._progress_action(action)}")
@@ -2586,6 +2623,12 @@ class AgentLoop:
     def _execute(self, action: Action, final: bool = False) -> Report | None:
         s = self.s
         self.step += 1
+        pacer = s.sprint_pacer if self.is_root else None
+        if pacer is not None and pacer.enabled:
+            snap = pacer.record_step(self.step)
+            self._observe(snap.annotation)
+            s.session.append_step({"agent": self.agent_id, "step": self.step,
+                                   "kind": "sprint", "annotation": snap.annotation})
         label = f"{action.type} {self._brief(action)}"
         # S135-06/S137-19: the Plan phase is a hard execution gate. A refused
         # action still spends a step but never reaches JEV or the port.
@@ -3731,6 +3774,7 @@ class AgentLoop:
         # H08-S06-12 + H08-S10-08: RepeatGuard tracks shown + returned hashes; resets only on real tree move.
         if committed_file_change:
             self._repeat_guard.note_tree_moved()
+            self._repeat_warning_active = False
         repeat_verdict = self._repeat_guard.record_round([
             ToolCallObservation(
                 tool=action.type,
@@ -3741,6 +3785,14 @@ class AgentLoop:
             )
         ])
         if repeat_verdict.triggered:
+            if self._repeat_warning_active:
+                self._repeat_stop = True
+            else:
+                self._repeat_warning_active = True
+                notice = "Обнаружен повтор действий без прогресса. Измени подход; повтор остановит цикл."
+                self.s.session.append_transcript({"agent": self.agent_id, "step": self.step,
+                                                  "role": "observation", "content": notice})
+                self._observe(notice)
             self.s.session.append_step({
                 "agent": self.agent_id,
                 "step": self.step,
@@ -3831,6 +3883,7 @@ class Deps:
     # S134-07: action start/finish events for ACP tool_call/tool_call_update notifications.
     action_observer: Callable[[dict[str, Any]], None] | None = None
     # S132-10: run without durable session/checkpoint/handoff artefacts.
+    sprint_pacer: SprintPacer | None = None
     ephemeral: bool = False
     # S137-31: autonomous entry (goal/auto) only runs in a workspace the owner trusted.
     autonomous: bool = False
@@ -3894,7 +3947,7 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     plan_split_enabled=deps.plan_split_enabled, plugins=deps.plugins,
                     compaction_polling_steps=deps.compaction_polling_steps,
                     goal_circuit_breaker=deps.goal_circuit_breaker,
-                    sleep=deps.sleep)
+                    sleep=deps.sleep, sprint_pacer=deps.sprint_pacer)
     allowed = registry.allowed_tools(role, is_root=True) | PLAN_STATE_TOOLS
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}
@@ -4045,5 +4098,8 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
                   unknown=_budget_prior(cp, "budget_unknown_calls", session_id, integer=True), role=role)
     loop.goal = cp["goal"]
     loop.restore(cp)
+    recovery = recover_interrupted_session(session)
+    for marker in recovery.injected_markers:
+        loop._observe(redact(marker["content"]))
     session.append_step({"kind": "resume", "from_step": loop.step})
     return loop.run()

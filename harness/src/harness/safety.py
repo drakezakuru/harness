@@ -1112,7 +1112,7 @@ def secret_reason(action: Action, workspace: Path) -> str | None:
 def danger_reason(action: Action, workspace: Path) -> str | None:
     """Почему действие опасное (текст для журнала) или `None`."""
     t, p = action.type, action.params
-    if t == "write" and outside_workspace(str(p.get("path", "")), workspace):
+    if t in {"write", "edit", "delete"} and outside_workspace(str(p.get("path", "")), workspace):
         return "запись вне рабочей папки"
     if t in {"write", "edit", "delete"} and p.get("path"):
         git_check = is_git_metadata_write_blocked(str(p.get("path", "")), workspace)

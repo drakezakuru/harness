@@ -26,6 +26,7 @@ from harness.mcp import McpError, McpServerConfig
 
 from .plugins_store import enabled, load_patterns, workspace_root
 from .secret_paths import is_secret_path
+from .secret_tags import RestoreRefused, SecretMasker
 
 _MAX_FILE_BYTES = 64 * 1024
 _MAX_SERVERS = 32
@@ -403,6 +404,7 @@ def execute_stdio_mcp(
     *,
     memory_limit_mb: int | None = None,
     cpu_limit_seconds: int | None = None,
+    secret_masker: SecretMasker | None = None,
 ) -> str:
     """McpGate executor; only an approved tool name reaches one fresh server session."""
     _require_platform()
@@ -411,6 +413,11 @@ def execute_stdio_mcp(
             or server.env or not isinstance(tool_name, str)
             or tool_name not in server.allowed_tools):
         raise McpError("Trusted stdio MCP server or tool is not enabled and allowlisted.")
+    masker = secret_masker if secret_masker is not None else SecretMasker()
+    try:
+        arguments = masker.restore_args(arguments, destination=server.name, tool=tool_name)
+    except RestoreRefused:
+        raise McpError("MCP argument secret restoration was refused.") from None
     effective_mem = (
         memory_limit_mb
         if memory_limit_mb is not None
@@ -441,7 +448,7 @@ def execute_stdio_mcp(
             try:
                 transport = _Stdio(proc, deadline)
                 _initialize(transport)
-                return _call(transport, tool_name, arguments)
+                return masker.scrub_text(_call(transport, tool_name, arguments))
             finally:
                 _stop(proc)
         finally:
