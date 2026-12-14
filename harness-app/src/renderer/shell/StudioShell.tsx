@@ -3,13 +3,13 @@ import { Command, PanelLeftOpen, Settings, X } from "lucide-react";
 import { useStudio } from "../studio";
 import { useI18n } from "../i18n";
 import { ModelSetupProvider } from "../settings/modelSetup";
-import CommandPalette from "../components/CommandPalette";
 import { BtwProvider } from "../components/BtwPopover";
 import WorkspaceApproval from "../components/WorkspaceApproval";
 import ConversationPane from "./ConversationPane";
 import { EscapeLayerProvider, useEscapeLayer } from "./escapeLayers";
 import LeftSidebar from "./LeftSidebar";
-import RightTabbedPane from "./RightTabbedPane";
+const RightTabbedPane = lazy(() => import("./RightTabbedPane"));
+const CommandPalette = lazy(() => import("../components/CommandPalette"));
 
 const SettingsView = lazy(() => import("../settings/SettingsView"));
 
@@ -115,11 +115,11 @@ function StudioShellInner() {
     // Leave subsequent explicit Inspect Diff requests alone.
     if (isNew && requiresOverlay) s.hidePane();
   }, [approvalIdentity, s.hidePane, requiresOverlay]);
-  function toggleNav() {
+  const toggleNav = useCallback(() => {
     if (!compact) { s.toggleSidebar(); return; }
     if (!drawer && inspectorOverlay) s.hidePane();
     setDrawer(v => !v);
-  }
+  }, [compact, drawer, inspectorOverlay, s.toggleSidebar, s.hidePane]);
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
       if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat || s.palette || s.settings !== null) return;
@@ -145,7 +145,7 @@ function StudioShellInner() {
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  });
+  }, [s.palette, s.settings, s.openSettings, s.setPalette, s.newThread, s.togglePane, closeDrawer, toggleNav]);
   const vars = { "--st-left": `${left}px`, "--st-right": `${effectiveRight}px`, "--st-rail": `${railWidth}px`, "--st-split": `${splitPct}%` } as CSSProperties;
   return <ModelSetupProvider><div className="studio-shell" data-compact={compact || undefined} style={vars}>
     {(!showNav || compact) && <div className="st-rail" inert={hasOverlay}>
@@ -163,14 +163,14 @@ function StudioShellInner() {
     {showInspector && <>
       {!inspectorOverlay && <Divider side="right" value={effectiveRight} defaultValue={defaultRight} min={rightMin} max={rightMax} percent={splitPct} change={setRight} />}
       <PaneFrame id="studio-inspector" label={t("Inspector", "Инспектор")} className="st-inspector-frame" overlay={inspectorOverlay} inactive={compact && drawer}>
-        <RightTabbedPane />
+        <Suspense fallback={null}><RightTabbedPane /></Suspense>
       </PaneFrame>
     </>}
     {s.notice && <div className="st-notice"><span role="status">{s.notice}</span><button className="st-icon" aria-label={t("Dismiss notification", "Закрыть уведомление")} onClick={s.clearNotice}><X /></button></div>}
-    {s.palette && <CommandPalette onNavigate={revealCanvas => {
+    {s.palette && <Suspense fallback={null}><CommandPalette onNavigate={revealCanvas => {
       closeDrawer();
       if (revealCanvas && inspectorOverlay) s.hidePane();
-    }} />}
+    }} /></Suspense>}
     {s.settings !== null && <Suspense fallback={<p role="status">{t("Loading settings…", "Загрузка настроек…")}</p>}><SettingsView /></Suspense>}
   </div></ModelSetupProvider>;
 }

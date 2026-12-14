@@ -213,16 +213,18 @@ describe("H08-S04-09: Summary card sandbox + human-gesture verification", () => 
     );
     expect(onAction).not.toHaveBeenCalled();
 
-    // Gesture-attested postMessage is accepted
+    expect(iframe.getAttribute("srcdoc")).toMatch(/script-src .nonce-/);
+    // The card-owned frame identifies the action; payload comes from the card model.
     window.dispatchEvent(
       new MessageEvent("message", {
-        data: { type: "sqwidix.card.action", id: "ship", payload: "ship-now", isTrusted: true, userGesture: true },
+        source: iframe.contentWindow,
+        data: { type: "harness.card.action", id: "ship" },
       }),
     );
     expect(onAction).toHaveBeenCalledWith("ship-now", expect.objectContaining({ id: "ship" }));
   });
 
-  it("supports interactive sandbox=allow-scripts on LocalReplyCard with gesture check", () => {
+  it("uses a passive LocalReplyCard iframe and keeps action controls outside", () => {
     const onAction = vi.fn();
     render(
       <StudioProvider>
@@ -241,21 +243,21 @@ describe("H08-S04-09: Summary card sandbox + human-gesture verification", () => 
       </StudioProvider>,
     );
     const iframe = screen.getByTitle("Worker Card");
-    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(iframe.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    expect(iframe.getAttribute("sandbox")).toBe("");
+    expect(iframe.getAttribute("srcdoc")).toContain("script-src 'none'");
 
     const applyBtn = screen.getByRole("button", { name: "Apply" });
     expect(applyBtn.getAttribute("data-requires-human-gesture")).toBe("true");
     fireEvent.click(applyBtn);
     expect(onAction).not.toHaveBeenCalled();
 
-    // Gesture-attested postMessage from interactive iframe dispatches action
+    // A passive preview never dispatches a message into the host.
     window.dispatchEvent(
       new MessageEvent("message", {
         data: { type: "sqwidix.card.action", id: "apply", payload: "apply-now", isTrusted: true, userGesture: true },
       }),
     );
-    expect(onAction).toHaveBeenCalledWith("apply-now");
+    expect(onAction).not.toHaveBeenCalled();
   });
 });
 

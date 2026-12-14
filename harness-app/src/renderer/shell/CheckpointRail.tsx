@@ -1,9 +1,10 @@
 import { useI18n } from "../i18n";
 import type { StudioMessage } from "../studio/types";
-import { buildCheckpoints, type CheckpointStatus } from "./checkpoints";
+import { buildCheckpoints, type Checkpoint, type CheckpointStatus } from "./checkpoints";
 
 export interface CheckpointRailProps {
-  messages: readonly StudioMessage[];
+  points?: readonly Checkpoint[];
+  messages?: readonly StudioMessage[];
   running?: boolean;
   rolledBackAfterId?: string | null;
   /** Index into the checkpoint list currently previewed, or null for the live view. */
@@ -12,9 +13,9 @@ export interface CheckpointRailProps {
 }
 
 /** Vertical checkpoint scale with status dots. Read-only: selecting a step only previews it. */
-export default function CheckpointRail({ messages, running, rolledBackAfterId, previewIndex, onPreview }: CheckpointRailProps) {
+export default function CheckpointRail({ points: providedPoints, messages, running, rolledBackAfterId, previewIndex, onPreview }: CheckpointRailProps) {
   const { t } = useI18n();
-  const points = buildCheckpoints(messages, { running, rolledBackAfterId });
+  const points = providedPoints ?? buildCheckpoints(messages ?? [], { running, rolledBackAfterId });
   if (points.length === 0) return null;
   const label: Record<CheckpointStatus, string> = {
     edits: t("edits", "правки"),

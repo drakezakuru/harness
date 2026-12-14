@@ -11,7 +11,7 @@ import CyclePanel from "../cycle/components/CyclePanel";
 import Composer from "./Composer";
 import FirstRunChecklist from "./FirstRunChecklist";
 import { useOptionalCycle } from "../cycle/store";
-import ShiftPanel from "../quality/ShiftPanel";
+
 import { useStudio } from "../studio";
 import { useI18n } from "../i18n";
 import { chatCount } from "./chatCounts";
@@ -20,6 +20,7 @@ import type { FileClaimInfo } from "./fileClaims";
 import { appendQuoteToDraft, getSelectedTextWithin } from "./quoteSelection";
 import "../styles/chat.css";
 
+const ShiftPanel = lazy(() => import("../quality/ShiftPanel"));
 const MarkdownView = lazy(() => import("../components/MarkdownView"));
 const CheckpointRail = lazy(() => import("./CheckpointRail"));
 const FileClaimBadge = lazy(() => import("./FileClaimBadge"));
@@ -45,19 +46,10 @@ function QuickActions({ openTab }: Pick<Studio, "openTab">) {
     <button type="button" onClick={() => openTab("nodes")}><Stethoscope size={14} />{t("Diagnostics", "Диагностика")}</button>
   </div>;
 }
-function AssistantMessageRow({ text, onQuote }: { text: string; onQuote: (fragment: string) => void }) {
+function AssistantMessageRow({ text, id, selectedFragment, onQuote }: { text: string; id: string; selectedFragment: string; onQuote: (fragment: string) => void }) {
   const { t } = useI18n();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const [selectedFragment, setSelectedFragment] = useState("");
-  const syncSelection = useCallback(() => {
-    setSelectedFragment(getSelectedTextWithin(rootRef.current));
-  }, []);
-  useEffect(() => {
-    document.addEventListener("selectionchange", syncSelection);
-    return () => document.removeEventListener("selectionchange", syncSelection);
-  }, [syncSelection]);
   return (
-    <div className="hc-assistant" ref={rootRef} onMouseUp={syncSelection} onKeyUp={syncSelection}>
+    <div className="hc-assistant" data-assistant-id={id}>
       <div className="hc-speaker">
         <AgentFace name="Sqwidix" status="idle" size={18} />
         <strong>Sqwidix</strong>
@@ -69,7 +61,6 @@ function AssistantMessageRow({ text, onQuote }: { text: string; onQuote: (fragme
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               onQuote(selectedFragment);
-              setSelectedFragment("");
               window.getSelection()?.removeAllRanges();
             }}
           >
@@ -84,7 +75,7 @@ function AssistantMessageRow({ text, onQuote }: { text: string; onQuote: (fragme
     </div>
   );
 }
-function MessageRow({ message, theme, submit, onQuote }: { message: Message; onQuote: (fragment: string) => void } & Pick<Studio, "theme" | "submit">) {
+function MessageRow({ message, theme, submit, onQuote, selectedFragment }: { message: Message; selectedFragment: string; onQuote: (fragment: string) => void } & Pick<Studio, "theme" | "submit">) {
   const { t, language } = useI18n(), { role, text, seconds, card } = message;
   const duration = typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0 ? t(`${seconds.toLocaleString(language)}s`, `${seconds.toLocaleString(language)} с`) : "";
   switch (role) {
@@ -95,7 +86,7 @@ function MessageRow({ message, theme, submit, onQuote }: { message: Message; onQ
       {duration && <div className="hc-step"><Clock3 size={15} /><span>{t(`Duration: ${duration}`, `Длительность: ${duration}`)}</span></div>}</div>;
     case "card": if (card) return <LocalReplyCard card={card} summary={text} theme={theme} onAction={submit} />;
       return <p className="hc-plain">{text}</p>;
-    case "assistant": return <AssistantMessageRow text={text} onQuote={onQuote} />;
+    case "assistant": return <AssistantMessageRow text={text} id={message.id} selectedFragment={selectedFragment} onQuote={onQuote} />;
   }
 }
 const changedStatuses = new Set(["added", "modified", "deleted", "renamed", "conflict"]);
@@ -127,6 +118,18 @@ const atLatest = (el: HTMLElement) => el.scrollHeight - el.clientHeight - el.scr
 function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
   const { t } = useI18n(), transcriptId = useId();
   const scroll = useRef<HTMLDivElement>(null), column = useRef<HTMLDivElement>(null);
+  const [selected, setSelected] = useState<{ id: string; text: string } | null>(null);
+  const syncSelection = useCallback(() => {
+    const node = window.getSelection()?.anchorNode;
+    const element = node instanceof Element ? node : node?.parentElement;
+    const row = element?.closest<HTMLElement>("[data-assistant-id]");
+    const text = row && column.current?.contains(row) ? getSelectedTextWithin(row) : "";
+    setSelected(text && row?.dataset.assistantId ? { id: row.dataset.assistantId, text } : null);
+  }, []);
+  useEffect(() => {
+    document.addEventListener("selectionchange", syncSelection);
+    return () => document.removeEventListener("selectionchange", syncSelection);
+  }, [syncSelection]);
   const following = useRef(true), [away, setAway] = useState(false);
   const anchor = useRef<{ row: Element; offset: number; contentTop: number; width: number } | null>(null);
   const ownScrollTop = useRef(0);
@@ -207,6 +210,7 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
   }, [sync]);
 
   const handleQuote = useCallback((fragment: string) => {
+    setSelected(null);
     studio.setDraft(appendQuoteToDraft(studio.draft, fragment));
     document.querySelector<HTMLTextAreaElement>(".hc-composer textarea")?.focus();
   }, [studio]);
@@ -219,8 +223,8 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
       onScroll={e => rememberScroll(e.currentTarget)}>
       <div ref={column} className="hc-column hc-thread">
         <div className="hc-thread-label"><span />{t("Thread history", "История треда")}<span /></div>
-        <div className="hc-messages" role="log" aria-label={t("Conversation history", "История диалога")} aria-relevant="additions" aria-live="polite">
-          {thread.messages.map(message => <MessageRow key={message.id} message={message} theme={studio.theme} submit={studio.submit} onQuote={handleQuote} />)}
+        <div className="hc-messages" role="log" onMouseUp={syncSelection} onKeyUp={syncSelection} aria-label={t("Conversation history", "История диалога")} aria-relevant="additions" aria-live="polite">
+          {thread.messages.map(message => <MessageRow key={message.id} message={message} theme={studio.theme} submit={studio.submit} selectedFragment={selected?.id === message.id ? selected.text : ""} onQuote={handleQuote} />)}
           {thread.running && <div className="hc-step hc-working"><Activity size={15} /><span>{t("Working locally…", "Идёт локальная симуляция…")}</span></div>}
         </div>
         {finishSuggestions && <SuggestionChips chips={finishSuggestions} onSelect={prompt => studio.submit(prompt, "external")} />}
@@ -230,7 +234,7 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
     {away && <button type="button" className="hc-jump" aria-controls={transcriptId} onClick={() => {
       follow(true); sync(); scroll.current?.focus({ preventScroll: true });
     }}><ArrowDown size={14} aria-hidden="true" />{t("Jump to latest", "К последним")}</button>}
-    {thread.messages.length > 0 && <Suspense fallback={null}><CheckpointRail messages={thread.messages} running={thread.running} previewIndex={previewIndex} onPreview={setPreviewIndex} /></Suspense>}
+    {thread.messages.length > 0 && <Suspense fallback={null}><CheckpointRail points={checkpoints} previewIndex={previewIndex} onPreview={setPreviewIndex} /></Suspense>}
   </div>;
 }
 function ProgressPills({ thread, openTab }: { thread: Thread; openTab: Studio["openTab"] }) {
@@ -269,7 +273,7 @@ export default function ConversationPane({ permission, claims }: { permission?: 
     <div className={thread ? "hc-dock" : "hc-empty"}><div className="hc-column">
       {thread ? <ProgressPills thread={thread} openTab={openTab} /> : <><Greeting real={cycle?.engineMode === "real"} /><FirstRunChecklist /></>}
       <CyclePanel folderId={studio.folderId} folderName={folderName} threadId={thread?.id ?? "default"} currentPermission={studio.permissionMode} />
-      <ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}<Composer />
+      <Suspense fallback={null}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}<Composer />
       {!thread && <QuickActions openTab={openTab} />}
     </div></div>
   </section>;

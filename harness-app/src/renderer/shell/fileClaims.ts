@@ -6,6 +6,6 @@ export interface FileClaimInfo {
 }
 
 /** Claims held by other tabs: the advisory conflicts to warn about for `tabId`. */
-export function foreignClaims(claims: readonly FileClaimInfo[] | undefined, tabId: string): FileClaimInfo[] {
-  return (claims ?? []).filter(c => c.tabId !== tabId);
+export function foreignClaims(claims: readonly FileClaimInfo[] | undefined, tabId: string, now = Date.now()): FileClaimInfo[] {
+  return (claims ?? []).filter(c => c.tabId !== tabId && (c.expiresAt === undefined || c.expiresAt > now));
 }
