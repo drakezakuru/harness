@@ -105,6 +105,7 @@ export interface CycleContextValue {
   client: DesktopClient | null;
   busy: boolean;
   statusLoading: boolean;
+  simulatorReady: boolean;
   statusUnavailable: boolean;
   retryStatus: () => void;
   error: string | null;
@@ -377,7 +378,7 @@ export function CycleProvider({
   const confirmStart = useCallback(async (args: {
     folderId: string | null; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks;
   }): Promise<boolean> => {
-    if (!draft || !draft.goal.trim() || launchInProgress.current) return false;
+    if (!draft || !draft.goal.trim() || launchInProgress.current || (engineMode === "fake" && !fakeTransport)) return false;
     const resume = resumeTarget;
     const queued = queuedLaunch.current;
     const targetFolder = args.folderId;
@@ -532,6 +533,7 @@ export function CycleProvider({
     engineMode,
     client: client ?? null,
     busy, error, resumeCycle, statusLoading, statusUnavailable, retryStatus,
+    simulatorReady: fakeTransport !== null,
     setEngineMode,
     networkPolicy: draft?.network ?? activeCycle?.network ?? "denied",
     runs,

@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../../src/renderer/i18n";
 import { CycleProvider, useCycle } from "../../src/renderer/cycle/store";
 import StartCard from "../../src/renderer/cycle/components/StartCard";
+
+const simulator = vi.hoisted(() => {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  return { ready, release };
+});
+vi.mock(import("../../src/renderer/cycle/fake-core"), async importOriginal => {
+  await simulator.ready;
+  return importOriginal();
+});
 
 afterEach(cleanup);
 
@@ -43,7 +53,13 @@ describe("Cycle start gate", () => {
     expect(startBtn.disabled).toBe(true);
 
     fireEvent.change(goal, { target: { value: "Audit auth guards" } });
-    expect(startBtn.disabled).toBe(false);
+    expect(screen.getByRole("status").textContent).toBe("Loading local simulator…");
+    expect(startBtn.disabled).toBe(true);
+    fireEvent.click(startBtn);
+    expect(screen.getByTestId("runs-count").textContent).toBe("0");
+    simulator.release();
+    await waitFor(() => expect(startBtn.disabled).toBe(false));
+    expect(screen.getByTestId("runs-count").textContent).toBe("0");
     fireEvent.click(startBtn);
 
     await waitFor(() => expect(screen.getByTestId("runs-count").textContent).toBe("1"));

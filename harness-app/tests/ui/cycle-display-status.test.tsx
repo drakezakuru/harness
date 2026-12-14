@@ -105,13 +105,13 @@ describe("S134-16 extended cycle status map", () => {
     expect(deriveDisplayStatus(terminal)).toBe("crashed");
   });
 
-  it("renders the extended badge and the rejection banner", () => {
+  it("renders the extended badge and the rejection banner", async () => {
     let waiting = newRealRun("c-badge", "f-1", "repo");
     waiting = event(waiting, 1, "permission.request", {
       permission_id: "p-1", action: "write", reason: "edit file", risk: "medium", files: [],
     });
     renderStatus(waiting);
-    const badge = screen.getByText("Awaiting your confirmation");
+    const badge = await screen.findByText("Awaiting your confirmation");
     expect(badge.getAttribute("data-state")).toBe("waiting_permission");
     expect(badge.getAttribute("data-status")).toBe("awaiting_user_confirmation");
     cleanup();
@@ -122,7 +122,7 @@ describe("S134-16 extended cycle status map", () => {
     });
     denied = event(denied, 2, "permission.resolved", { permission_id: "p-1", decision: "deny" });
     renderStatus(denied);
-    expect(screen.getByTestId("user-rejected-banner").textContent).toContain("You rejected the agent's request");
+    expect((await screen.findByTestId("user-rejected-banner")).textContent).toContain("You rejected the agent's request");
     expect(screen.getByText("Rejected by you").getAttribute("data-status")).toBe("user_rejected");
   });
 });

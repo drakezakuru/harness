@@ -18,14 +18,14 @@ export default function StartCard({
   recommendedRoles?: readonly string[];
   onStarted?: () => void;
 }) {
-  const { draft, draftOpen, selectPreset, updateDraft, cancelStartCard, confirmStart, engineMode, busy, resuming, resumeFolderMismatch, midCycleLocked, statusLoading, statusUnavailable } = useCycle();
+  const { draft, draftOpen, selectPreset, updateDraft, cancelStartCard, confirmStart, engineMode, busy, error, simulatorReady, resuming, resumeFolderMismatch, midCycleLocked, statusLoading, statusUnavailable } = useCycle();
   const { language, t } = useI18n();
 
   if (!draftOpen || !draft) return null;
 
   const real = engineMode === "real";
   const hasBoundFolder = Boolean(folderId && UUID_RE.test(folderId));
-  const canStart = draft.goal.trim().length >= 1 && draft.goal.length <= 20_000 && !busy && (!real || (hasBoundFolder && !midCycleLocked && !resumeFolderMismatch && !statusLoading && !statusUnavailable));
+  const canStart = draft.goal.trim().length >= 1 && draft.goal.length <= 20_000 && !busy && (real ? (hasBoundFolder && !midCycleLocked && !resumeFolderMismatch && !statusLoading && !statusUnavailable) : simulatorReady);
 
   return (
     <section
@@ -151,6 +151,7 @@ export default function StartCard({
         </label>
       </div>
       {real && !hasBoundFolder && <p role="status">{t("Choose a workspace folder before starting a real cycle.", "Выберите рабочую папку перед запуском реального цикла.")}</p>}
+      {!real && !simulatorReady && <p role="status">{error ? t("The local simulator is unavailable.", "Локальная симуляция недоступна.") : t("Loading local simulator…", "Загрузка локальной симуляции…")}</p>}
       {real && statusLoading && <p role="status">{t("Checking cycle status…", "Проверка статуса циклов…")}</p>}
       {real && statusUnavailable && <p role="status">{t("The local agent engine is unavailable. Retry cycle status; if the problem persists, reinstall Sqwidix from the official package.", "Локальный движок агента недоступен. Повторите проверку статуса. Если это не поможет, переустановите Sqwidix из официального пакета.")}</p>}
       {resumeFolderMismatch && <p role="status">{t("Switch back to the cycle’s workspace to resume it.", "Вернитесь в рабочую папку цикла, чтобы возобновить его.")}</p>}

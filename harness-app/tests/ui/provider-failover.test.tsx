@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { LanguageProvider } from "../../src/renderer/i18n";
 import { CycleProvider } from "../../src/renderer/cycle/store";
@@ -43,7 +43,7 @@ function makeErrorSnapshot(stopReason: string): CycleRunSnapshot {
 }
 
 describe("Provider failover & circuit breaker surface", () => {
-  it("reports provider_circuit_open and model_error cleanly without masking as success", () => {
+  it("reports provider_circuit_open and model_error cleanly without masking as success", async () => {
     render(
       <LanguageProvider>
         <CycleProvider initialEngineMode="fake" initialRuns={[makeErrorSnapshot("provider_circuit_open")]}>
@@ -51,7 +51,7 @@ describe("Provider failover & circuit breaker surface", () => {
         </CycleProvider>
       </LanguageProvider>,
     );
-    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("Model error after retries");
+    expect((await screen.findByRole("heading", { level: 3, name: "Model error after retries" })).textContent).toBe("Model error after retries");
     expect(screen.getByText("error")).toBeTruthy();
   });
 
@@ -69,7 +69,7 @@ describe("Provider failover & circuit breaker surface", () => {
     expect(formatTerminalHeadline("error", true, "model_error", "ru", detail)).toContain(ru);
   });
 
-  it("renders waiting_model banner on provider.retry/fallback, summary/limitations on finished, and honest 401/503 headlines", () => {
+  it("renders waiting_model banner on provider.retry/fallback, summary/limitations on finished, and honest 401/503 headlines", async () => {
     let snap = newRealRun("c-retry", "f-1", "repo");
     snap = projectCycleEvent(snap, {
       v: 1, event: "provider.retry", seq: 1, attempt: 1, max_attempts: 3, delay_ms: 500, reason: "rate_limit", model: "m1",
@@ -82,7 +82,7 @@ describe("Provider failover & circuit breaker surface", () => {
         </CycleProvider>
       </LanguageProvider>,
     );
-    expect(screen.getByTestId("model-wait-banner").textContent).toContain("Waiting for model (attempt 1/3, 500ms)");
+    expect((await screen.findByTestId("model-wait-banner")).textContent).toContain("Waiting for model (attempt 1/3, 500ms)");
 
     snap = projectCycleEvent(snap, {
       v: 1, event: "provider.fallback", seq: 2, from_model: "m1", to_model: "m2", reason: "primary_unavailable", owner_approved: true,
@@ -94,7 +94,7 @@ describe("Provider failover & circuit breaker surface", () => {
         </CycleProvider>
       </LanguageProvider>,
     );
-    expect(screen.getByTestId("model-wait-banner").textContent).toContain("Switched to fallback model: m2");
+    await waitFor(() => expect(screen.getByTestId("model-wait-banner").textContent).toContain("Switched to fallback model: m2"));
 
     const err503 = projectCycleEvent(snap, {
       v: 1, event: "finished", seq: 3, stop_reason: "model_error", partial: true, exit_code: 1,
@@ -108,7 +108,7 @@ describe("Provider failover & circuit breaker surface", () => {
         </CycleProvider>
       </LanguageProvider>,
     );
-    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("503");
+    await waitFor(() => expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("503"));
     expect(screen.getByTestId("cycle-summary").textContent).toContain("usage_uncertain");
     expect(screen.getByTestId("cycle-limitations").textContent).toContain("usage_uncertain");
 
@@ -123,6 +123,6 @@ describe("Provider failover & circuit breaker surface", () => {
         </CycleProvider>
       </LanguageProvider>,
     );
-    expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("HTTP 401");
+    await waitFor(() => expect(screen.getByRole("heading", { level: 3 }).textContent).toContain("HTTP 401"));
   });
 });

@@ -68,7 +68,7 @@ describe("S134-28 Context X-Ray", () => {
     expect(facts.usageReported).toBe(true);
   });
 
-  it("renders informational counts and explicitly states that no token limit is applied", () => {
+  it("renders informational counts and explicitly states that no token limit is applied", async () => {
     const { container } = render(
       <LanguageProvider>
         <CycleProvider initialEngineMode="fake" initialRuns={[sampleRun()]}>
@@ -76,7 +76,7 @@ describe("S134-28 Context X-Ray", () => {
         </CycleProvider>
       </LanguageProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: /chars · 1 steps · 2 actions/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /chars · 1 steps · 2 actions/ }));
 
     const panel = screen.getByTestId("context-xray");
     expect(panel.textContent).toContain("Request composition");
