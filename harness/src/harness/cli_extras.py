@@ -220,6 +220,7 @@ def _register_plugins(sub) -> None:
         ("disable", "Отключить по идентификатору или маске (* и ?)"),
         ("search", "Найти расширения в HTTPS-индексе"),
         ("install", "Установить данные из индекса или локального архива, без запуска"),
+        ("uninstall", "Отключить пакет и убрать только его записи MCP"),
     ):
         command = commands.add_parser(name, help=help_text, allow_abbrev=False)
         command.add_argument("--workdir", metavar="DIR", help="Доверенная папка проекта")
@@ -230,6 +231,8 @@ def _register_plugins(sub) -> None:
         if name in ("search", "install"):
             command.add_argument("--registry", metavar="HTTPS_URL", help="Адрес выбранного индекса")
             command.add_argument("--kind", choices=KINDS, help="Тип расширения в индексе")
+        if name == "inspect":
+            command.add_argument("--deep", action="store_true")
         if name == "search":
             command.add_argument("query", metavar="QUERY", help="Поиск по имени, описанию и тегам")
             command.add_argument("--limit", type=int, default=20, help="Число результатов (1..100)")
@@ -238,6 +241,10 @@ def _register_plugins(sub) -> None:
             command.add_argument("--scope", choices=("project", "global"), default="project")
             command.add_argument("--consent", metavar="CAPS", default="", help="Явное согласие через запятую")
             command.add_argument("--sha256", metavar="HEX", help="SHA-256 архива (для локального файла обязателен)")
+            command.add_argument("--require-signature", action="store_true")
+            command.add_argument("--signature", metavar="ED25519_HEX")
+            command.add_argument("--public-key", metavar="ED25519_HEX")
+            command.add_argument("--capability-ceiling", metavar="CAPS")
         elif name != "list":
             command.add_argument("name", metavar="ID" if name == "inspect" else "ID_OR_GLOB")
 
@@ -267,6 +274,44 @@ def _check_plugin_destination(root: Path, scope: str, kind: str, name: str) -> N
             raise PluginError("plugin_duplicate_id", "plugin_duplicate_id")
 
 
+def _workspace_mcp_ledger(root: Path):
+    from hashlib import sha256
+
+    from .mcp_ledger import McpLedger
+
+    directory = Path.home() / ".cache" / "sqwidix" / "plugin-ledgers"
+    if any(p.is_symlink() for p in (directory, directory.parent, directory.parent.parent)):
+        raise ValueError("unsafe plugin ledger directory")
+    scope = sha256(str(root.resolve()).encode()).hexdigest()
+    return McpLedger(directory / f"{scope}.json")
+
+
+def _register_package_ledger(root: Path, path: Path, package) -> None:
+    servers = {}
+    if package.components.mcp:
+        from .atomic_write import safe_open_read_bytes
+
+        component = json.loads(safe_open_read_bytes(path, Path(package.components.mcp), max_bytes=1_048_576)[0])
+        if not isinstance(component, dict):
+            raise ValueError("invalid plugin MCP component")
+        servers = component.get("mcpServers", component.get("servers", {}))
+        if not isinstance(servers, dict):
+            raise ValueError("invalid plugin MCP servers")
+    ledger = _workspace_mcp_ledger(root)
+    # Project user configuration stays authoritative and is never rewritten.
+    # Reserve its server names without copying their settings or credentials.
+    if (root / ".harness" / "mcp.json").is_file():
+        from .atomic_write import safe_open_read_bytes
+
+        data = safe_open_read_bytes(root, Path(".harness/mcp.json"), max_bytes=1_048_576)[0]
+        user_config = json.loads(data)
+        if isinstance(user_config, dict):
+            user_servers = user_config.get("mcpServers", user_config.get("servers", {}))
+            if isinstance(user_servers, dict):
+                servers = {name: entry for name, entry in servers.items() if name not in user_servers}
+    ledger.install_plugin(package.id, servers, extension_path=path)
+
+
 def _plugin_market(args: argparse.Namespace, root: Path) -> dict[str, Any]:
     from . import extension_index
     from .atomic_write import safe_open_read_bytes
@@ -294,6 +339,8 @@ def _plugin_market(args: argparse.Namespace, root: Path) -> dict[str, Any]:
         ]}
     root = workspace_root(root, trusted=True)
     consent = parse_consent(args.consent)
+    signing = dict(require_signature=args.require_signature, signature=args.signature, public_key=args.public_key,
+                   capability_ceiling=parse_consent(args.capability_ceiling) if args.capability_ceiling is not None else None)
     local = args.name.lower().endswith(extension_index.PACKAGE_SUFFIXES) or "/" in args.name
     if local:
         path = root / args.name
@@ -304,14 +351,17 @@ def _plugin_market(args: argparse.Namespace, root: Path) -> dict[str, Any]:
         if not args.sha256:
             raise PluginError("plugin_sha256_required", "plugin_sha256_required")
         data = safe_open_read_bytes(root, path.relative_to(root), max_bytes=MAX_PACKAGE_BYTES)[0]
-        package = parse_plugin_package(data, expected_sha256=args.sha256)
+        package = parse_plugin_package(data, expected_sha256=args.sha256, **signing)
         _check_plugin_destination(root, args.scope, "plugin", package.id)
         installed = install_plugin_package(data, expected_sha256=args.sha256, workspace=root,
-                                           scope=args.scope, consent=consent)
+                                           scope=args.scope, consent=consent, **signing)
+        _register_package_ledger(root, installed.plugin_dir, package)
         return {"name": installed.id, "kind": "plugin", "scope": installed.scope, "version": installed.version,
                 "sha256": installed.sha256, "path": str(installed.plugin_dir),
                 "capabilities": list(installed.capabilities)}
 
+    if any(value is not None and value is not False for value in signing.values()):
+        raise PluginError("plugin_policy_requires_local_archive", "plugin_policy_requires_local_archive")
     if not PLUGIN_ID_RE.fullmatch(args.name) or contains_secret(args.name):
         raise PluginError("extension_name_invalid", "extension_name_invalid")
     catalog = index()
@@ -322,6 +372,8 @@ def _plugin_market(args: argparse.Namespace, root: Path) -> dict[str, Any]:
         entry, registry_url=catalog.registry_url, workspace=root, scope=args.scope, consent=consent,
         expected_sha256=args.sha256,
     )
+    if result.package is not None:
+        _register_package_ledger(root, result.path, result.package)
     return {"name": result.name, "kind": result.kind, "scope": result.scope, "version": result.version,
             "sha256": result.sha256, "path": str(result.path),
             "capabilities": list(result.package.capabilities) if result.package else []}
@@ -349,6 +401,22 @@ def _handle_plugins(args: argparse.Namespace, ctx: CliContext) -> int:
             else:
                 env.out(f"Установлено: {result['name']} ({result['kind']}, {result['scope']}) → {result['path']}")
             return EXIT_OK
+        if cmd == "uninstall":
+            from .mcp_ledger import validate_plugin_id
+            from .plugins_store import workspace_root
+
+            root = workspace_root(root, trusted=True)
+            validate_plugin_id(args.name)
+            ledger = _workspace_mcp_ledger(root)
+            if args.name not in ledger.load()["plugin_digests"]:
+                raise PluginError("plugin_not_managed", "plugin_not_managed")
+            set_enabled(root, args.name, enable=False)
+            ledger.uninstall_plugin(args.name)
+            if args.json:
+                ctx.emit({"ok": True, "id": args.name, "enabled": False, "package_retained": True}, env.stdout)
+            else:
+                env.out(f"Пакет отключён: {args.name}; его записи MCP сняты, файлы сохранены.")
+            return EXIT_OK
         if cmd in {"enable", "disable"}:
             on = cmd == "enable"
             set_enabled(root, args.name, enable=on)
@@ -361,6 +429,8 @@ def _handle_plugins(args: argparse.Namespace, ctx: CliContext) -> int:
         catalog = discover_plugins(root, trusted_mcp_file=profile)
         if cmd == "inspect":
             item = catalog.inspect(args.name)
+            if args.deep:
+                item["ledger_hashes"] = _workspace_mcp_ledger(root).verify_startup_extension_hashes().to_dict()
             if args.json:
                 ctx.emit(item, env.stdout)
             else:
@@ -820,6 +890,8 @@ def _register_trust(sub) -> None:
     trust_sub = trust_p.add_subparsers(dest="trust_cmd", required=True)
     trust_allow = trust_sub.add_parser("allow", help="пометить папку доверенной (0600-хранилище)")
     trust_allow.add_argument("path", nargs="?", default=".", help="рабочая папка (по умолчанию текущая)")
+    from .trust import add_trust_cli_flags
+    add_trust_cli_flags(trust_allow)
     trust_allow.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
     trust_deny = trust_sub.add_parser("deny", help="снять отметку доверия")
     trust_deny.add_argument("path", nargs="?", default=".", help="рабочая папка (по умолчанию текущая)")
@@ -829,7 +901,8 @@ def _register_trust(sub) -> None:
 
 
 def _handle_trust(args: argparse.Namespace, ctx: CliContext) -> int:
-    from .trust import TrustStore, TrustStoreError, canonical_workspace
+    from .trust import TrustStore, TrustStoreError, canonical_workspace, format_trust_discovery_summary, trust_allow_workspace
+    from .terminal_sanitize import sanitize_terminal_text
 
     try:
         store = TrustStore()
@@ -846,8 +919,29 @@ def _handle_trust(args: argparse.Namespace, ctx: CliContext) -> int:
         target = canonical_workspace(args.path)
         try:
             if args.trust_cmd == "allow":
-                store.trust(target)
-                result = "allowed"
+                decision = trust_allow_workspace(
+                    target, store=store, scope=args.scope,
+                    interactive=bool(getattr(ctx.stdin, "isatty", lambda: False)()),
+                    confirm=lambda prompt: ctx.input_fn(prompt).strip().casefold() in {"y", "yes", "да"},
+                    approve=args.approve, no_approve=args.no_approve,
+                )
+                from dataclasses import asdict
+
+                summary = sanitize_terminal_text(
+                    format_trust_discovery_summary(decision.discovery), allow_newlines=True,
+                ) if decision.discovery else ""
+                if args.json:
+                    ctx.emit({"discovery": summary, "allowed": decision.allowed, "trusted": decision.trusted,
+                              "result": "allowed" if decision.allowed else "declined",
+                              "store": str(store.path), "workspace": str(target),
+                              "scope": decision.scope, "target": str(decision.target) if decision.target else None,
+                              "reason": decision.reason}, ctx.stdout)
+                else:
+                    if summary:
+                        print(summary, file=ctx.stdout)
+                    message = decision.reason or f"доверенная папка: {decision.target}"
+                    print(sanitize_terminal_text(message, allow_newlines=True), file=ctx.stdout)
+                return EXIT_OK if decision.allowed else EXIT_USAGE
             else:
                 result = "removed" if store.untrust(target) else "absent"
         except TrustStoreError as exc:

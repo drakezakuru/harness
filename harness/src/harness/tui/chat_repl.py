@@ -254,6 +254,7 @@ class ChatReplState:
     # H08-S06-02: cached keymap conflict snapshot & one-time notification debounce.
     keymap_cache: KeymapConflictCache = field(default_factory=KeymapConflictCache)
     # H08-S01-11 / H08-S04-16: optional cached system prompt & tool schemas for /btw.
+    memory_inbox_enabled: bool = False
     btw_system_prompt: str = ""
     btw_tool_schemas: list[dict[str, Any]] = field(default_factory=list)
 
@@ -452,6 +453,9 @@ def run_chat_repl(
         f"sqwidix chat (model={cfg.model.model}, mode={state.approval_mode}, phase={state.phase}) — "
         "введите задачу или /help для списка команд."
     )
+    keymap_notice = maybe_notify_keymap_conflicts()
+    if keymap_notice:
+        say(sanitize_terminal_output(keymap_notice))
     if cfg.server is not None:
         say("локальный offline-режим: раздел [server] не используется, задача выполняется этой машиной.")
 
@@ -468,6 +472,12 @@ def run_chat_repl(
                     continue
                 state.interrupts = 0
 
+                if not line.startswith("/"):
+                    from ..layout_recovery import suggest
+
+                    hint = suggest(line)
+                    if hint is not None:
+                        say(sanitize_terminal_output(f"Возможно, неверная раскладка: {hint.suggestion}"))
                 if line.startswith("/"):
                     should_exit, code = _handle_slash(state, line, say, input_fn)
                     if should_exit:
@@ -655,6 +665,12 @@ def _plan_review_with(input_fn: Callable[[str], str], out_fn: Callable[[str], No
 def _absorb_plan_report(state: ChatReplState, report: Report, out_fn: Callable[[str], None]) -> None:
     """Keep the written plan for the explicit plan -> build transition (S139-18)."""
     rich = report.report if isinstance(report.report, dict) else None
+    if rich and isinstance(rich.get("suggestions"), list):
+        from ..summary_cards import format_suggestion_hints
+
+        hint = format_suggestion_hints(rich["suggestions"])
+        if hint:
+            out_fn(sanitize_terminal_output(hint))
     if not rich or not rich.get("plan_path"):
         return
     approved = bool(rich.get("approved"))
@@ -718,6 +734,8 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /steer <текст>             — отправить директиву активному воркеру (или /steer <agent> <текст> в --blocking-turn)\n"
             "  /preset <имя>              — запустить серверный пресет (pytest, typecheck, test, build)\n"
             "  /sync [staging_id]         — показать preview синхронизации рабочей папки\n"
+            "  /memory inbox|import|export|search — локальная память и предложения\n"
+            "  /resume save <tag>          — закладка текущей сессии\n"
             "  /resume <session_id>       — возобновить прерванную сессию с чекпоинта\n"
             "  /clear                     — сбросить активный контекст в REPL\n"
             "  /new                       — начать новую сессию\n"
@@ -1324,7 +1342,64 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             out_fn(f"ошибка preview: {exc}")
         return False, 0
 
+    if cmd == "/memory":
+        from ..memory_runtime import MemoryRuntime
+        from ..memory_inbox import handle_memory_inbox_command
+
+        operation = args[0] if args else ""
+        enabled = state.memory_inbox_enabled
+        if operation == "inbox" and args[1:] in (["on"], ["off"]):
+            state.memory_inbox_enabled = args[1] == "on"
+            out_fn(f"Memory inbox: {args[1]}")
+            return False, 0
+        if operation == "inbox" and not enabled:
+            out_fn("Memory inbox выключен. Включить: /memory inbox on")
+            return False, 0
+        if operation not in {"inbox", "import", "export", "search"}:
+            out_fn("/memory inbox|import|export|search <query>")
+            return False, 0
+        memory = None
+        try:
+            memory = MemoryRuntime.from_config(
+                state.cfg, session_dir=Path(state.cfg.session.dir) / (state.active_session_id or "chat"),
+            )
+            mirror = memory.mirror(Path(state.cfg.workspace.root).resolve() / "MEMORY.md")
+            if operation == "inbox":
+                memory.inbox.enabled = enabled
+                out_fn(sanitize_terminal_output(handle_memory_inbox_command(memory.inbox, " ".join(args[1:]))))
+            elif operation == "export":
+                mirror.export()
+                out_fn("MEMORY.md экспортирован.")
+            elif operation == "import":
+                result = mirror.import_additive()
+                out_fn(f"MEMORY.md: добавлено {result.added}, пропущено {result.skipped}.")
+            elif len(args) > 1:
+                for item in memory.search.search(" ".join(args[1:])):
+                    out_fn(sanitize_terminal_output(str(item)))
+        except (OSError, ValueError) as exc:
+            out_fn(sanitize_terminal_output(f"Ошибка памяти: {exc}"))
+        finally:
+            if memory is not None:
+                memory.close()
+        return False, 0
+
     if cmd == "/resume":
+        if len(args) == 2 and args[0] == "save":
+            from ..rewind import SessionRewind
+
+            sid = state.active_session_id
+            if not sid or not SESSION_ID.fullmatch(sid):
+                out_fn("Нет активной сессии.")
+            elif state.worker is not None and state.worker.state != "idle":
+                out_fn("worker_busy: дождитесь завершения воркера.")
+            else:
+                try:
+                    SessionRewind(Path(state.cfg.session.dir) / sid,
+                                  Path(state.cfg.workspace.root)).save_bookmark(args[1])
+                    out_fn(sanitize_terminal_output(f"Закладка сохранена: {args[1]}"))
+                except (OSError, ValueError) as exc:
+                    out_fn(sanitize_terminal_output(f"Ошибка закладки: {exc}"))
+            return False, 0
         if state.worker is not None and state.worker.state != "idle":
             out_fn("worker_busy: дождитесь завершения воркера или используйте /stop-worker")
             return False, 0
