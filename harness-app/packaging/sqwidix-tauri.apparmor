@@ -1,6 +1,0 @@
-abi <abi/4.0>,
-include <tunables/global>
-
-profile sqwidix-tauri /usr/bin/sqwidix-desktop flags=(unconfined) {
-  userns,
-}

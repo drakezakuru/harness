@@ -58,38 +58,33 @@ test("a stalled clipboard can't block manual export or overwrite its selection w
   await manual.press("Escape"); await expect(actions).toBeFocused(); await expect(editor).toHaveValue("Not part of the export");
 });
 
-for (const host of ["Tauri", "Electron"] as const) {
-  test(`${host} renderer offers manual copy without a download on a compact screen`, async ({ page }) => {
-    await page.setViewportSize({ width: 800, height: 500 });
-    await page.addInitScript(host => {
-      const rpc = async (request: { type: string }) => {
-        if (request.type === "folder.list") return { ok: true, data: [] };
-        if (request.type === "app.info") return { ok: true, data: { platform: "test", operations: [] } };
-        throw new Error("Unexpected native operation");
-      };
-      // Feed each production renderer bootstrap its normal bridge, with only inert metadata doubles.
-      // Per Phase 3b N6 (`withGlobalTauri: false`), Tauri init-bridge injects `window.harnessDesktop`.
-      if (host === "Electron" || host === "Tauri") {
-        Object.defineProperty(window, "harnessDesktop", { value: { rpc, onEvent: () => () => {} } });
-      }
-      Object.defineProperty(navigator, "clipboard", { value: undefined });
-    }, host);
-    let downloads = 0; page.on("download", () => downloads++);
-    await page.goto("/");
-    const input = page.getByRole("textbox", { name: "Message" }), actions = page.getByLabel("Local actions");
-    await input.fill("Review this change"); await input.press("Enter");
-    await actions.click();
-    const save = page.getByRole("button", { name: "Save transcript (.txt)" });
-    await expect(save).toBeInViewport({ ratio: 1 });
-    await save.click();
-    const dialog = page.getByRole("dialog", { name: "Current transcript" });
-    await expect(dialog).toContainText("available in the browser");
-    await dialog.getByRole("button", { name: "Copy transcript" }).click();
-    const manual = dialog.getByRole("textbox", { name: "Transcript text" });
-    await expect(manual).toBeFocused(); await expect(manual).toHaveValue(/You:\nReview this change/);
-    expect(await manual.evaluate((el: HTMLTextAreaElement) => el.readOnly && el.selectionStart === 0 && el.selectionEnd === el.value.length)).toBe(true);
-    await expect(dialog.getByRole("button", { name: "Close" })).toBeInViewport({ ratio: 1 });
-    await manual.press("Escape"); await expect(dialog).toHaveCount(0); await expect(actions).toBeFocused();
-    expect(downloads).toBe(0);
+test("Electron renderer offers manual copy without a download on a compact screen", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 500 });
+  await page.addInitScript(() => {
+    const rpc = async (request: { type: string }) => {
+      if (request.type === "folder.list") return { ok: true, data: [] };
+      if (request.type === "app.info") return { ok: true, data: { platform: "test", operations: [] } };
+      throw new Error("Unexpected native operation");
+    };
+    // Feed the production renderer bootstrap its normal Electron preload bridge with inert metadata doubles.
+    Object.defineProperty(window, "harnessDesktop", { value: { rpc, onEvent: () => () => {} } });
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
   });
-}
+  let downloads = 0; page.on("download", () => downloads++);
+  await page.goto("/");
+  const input = page.getByRole("textbox", { name: "Message" }), actions = page.getByLabel("Local actions");
+  await input.fill("Review this change"); await input.press("Enter");
+  await actions.click();
+  const save = page.getByRole("button", { name: "Save transcript (.txt)" });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await save.click();
+  const dialog = page.getByRole("dialog", { name: "Current transcript" });
+  await expect(dialog).toContainText("available in the browser");
+  await dialog.getByRole("button", { name: "Copy transcript" }).click();
+  const manual = dialog.getByRole("textbox", { name: "Transcript text" });
+  await expect(manual).toBeFocused(); await expect(manual).toHaveValue(/You:\nReview this change/);
+  expect(await manual.evaluate((el: HTMLTextAreaElement) => el.readOnly && el.selectionStart === 0 && el.selectionEnd === el.value.length)).toBe(true);
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeInViewport({ ratio: 1 });
+  await manual.press("Escape"); await expect(dialog).toHaveCount(0); await expect(actions).toBeFocused();
+  expect(downloads).toBe(0);
+});

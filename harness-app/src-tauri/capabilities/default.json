@@ -1,9 +1,0 @@
-{
-  "identifier": "default",
-  "description": "Minimal capability for the Sqwidix renderer window",
-  "windows": ["main"],
-  "permissions": [
-    "core:event:allow-listen",
-    "core:event:allow-unlisten"
-  ]
-}
