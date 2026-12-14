@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: MIT
 """Independent MIT/stdlib cron tick orchestrator (S138-09)."""
 
 from __future__ import annotations
