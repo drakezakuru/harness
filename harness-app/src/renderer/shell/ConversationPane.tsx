@@ -15,10 +15,14 @@ import ShiftPanel from "../quality/ShiftPanel";
 import { useStudio } from "../studio";
 import { useI18n } from "../i18n";
 import { chatCount } from "./chatCounts";
+import { buildCheckpoints } from "./checkpoints";
+import type { FileClaimInfo } from "./fileClaims";
 import { appendQuoteToDraft, getSelectedTextWithin } from "./quoteSelection";
 import "../styles/chat.css";
 
 const MarkdownView = lazy(() => import("../components/MarkdownView"));
+const CheckpointRail = lazy(() => import("./CheckpointRail"));
+const FileClaimBadge = lazy(() => import("./FileClaimBadge"));
 
 type Studio = ReturnType<typeof useStudio>;
 type Thread = NonNullable<Studio["thread"]>;
@@ -127,6 +131,14 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
   const anchor = useRef<{ row: Element; offset: number; contentTop: number; width: number } | null>(null);
   const ownScrollTop = useRef(0);
   const messageCount = useRef(thread.messages.length);
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const checkpoints = useMemo(() => buildCheckpoints(thread.messages, { running: thread.running }), [thread.messages, thread.running]);
+  // Preview is read-only: it only dims the messages after the selected step.
+  useLayoutEffect(() => {
+    const rows = column.current?.querySelectorAll(".hc-messages > *") ?? [];
+    const cut = previewIndex === null ? Infinity : (checkpoints[previewIndex]?.end ?? Infinity);
+    rows.forEach((row, i) => row.classList.toggle("hc-dim", i > cut));
+  }, [previewIndex, checkpoints, thread.messages]);
   const follow = useCallback((next: boolean) => {
     if (next) anchor.current = null;
     if (following.current === next) return;
@@ -215,6 +227,7 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
         <ChangeSummary diffs={studio.diffs} diffOrigin={studio.diffOrigin} rollbackId={studio.rollbackId} openTab={studio.openTab} />
       </div>
     </div>
+    {thread.messages.length > 0 && <Suspense fallback={null}><CheckpointRail messages={thread.messages} running={thread.running} previewIndex={previewIndex} onPreview={setPreviewIndex} /></Suspense>}
     {away && <button type="button" className="hc-jump" aria-controls={transcriptId} onClick={() => {
       follow(true); sync(); scroll.current?.focus({ preventScroll: true });
     }}><ArrowDown size={14} aria-hidden="true" />{t("Jump to latest", "К последним")}</button>}
@@ -239,13 +252,13 @@ function ApprovalSlot({ studio, permission }: { studio: Studio; permission?: Rea
   if (approval.source !== "studio" || approval.localOnly !== true) return null;
   return <PermissionCard key={approval.id} approval={approval} decide={resolveApproval} steer={submit} />;
 }
-export default function ConversationPane({ permission }: { permission?: ReactNode } = {}) {
+export default function ConversationPane({ permission, claims }: { permission?: ReactNode; claims?: readonly FileClaimInfo[] } = {}) {
   const studio = useStudio(), { t } = useI18n();
   const { thread, folderName, diffs, openTab, tab, togglePane } = studio;
   const cycle = useOptionalCycle();
   const btw = useOptionalBtw();
   return <section className="hc-chat" aria-label={t("Local chat", "Локальный чат")}>
-    <header className="hc-header"><div className="hc-location"><h1 title={thread?.title}>{thread?.title || t("New task", "Новая задача")}</h1><span className="hc-folder" title={folderName}><Folder size={12} />{folderName || t("No folder", "Без папки")}</span></div>
+    <header className="hc-header"><div className="hc-location"><h1 title={thread?.title}>{thread?.title || t("New task", "Новая задача")}</h1><span className="hc-folder" title={folderName}><Folder size={12} />{folderName || t("No folder", "Без папки")}</span>{claims && claims.length > 0 && <Suspense fallback={null}><FileClaimBadge claims={claims} tabId={thread?.id ?? "default"} /></Suspense>}</div>
       <div className="hc-header-tools">{cycle?.engineMode === "real" ? <span className="hc-offline" role="status">{t("Real mode", "Реальный режим")}<span className="hc-offline-long"> · {cycle.statusLoading ? t("Checking engine…", "Проверка движка…") : cycle.statusUnavailable ? t("Engine unavailable", "Движок недоступен") : t("Local engine", "Локальный движок")}</span></span> : <span className="hc-offline" title={t("Replies are simulated locally. No model or commands are run.", "Ответы симулируются локально. Модель и команды не запускаются.")}>{t("Simulation", "Симуляция")}</span>}
         <button type="button" aria-label={t("View local preview", "Открыть локальный предпросмотр")} title={t("View local preview", "Открыть локальный предпросмотр")} onClick={() => openTab("diff")}><Eye size={16} /></button>
         <button type="button" aria-label={t(`Diff (${diffs.length})`, `Изменения (${diffs.length})`)} title={t("Open Diff", "Открыть вкладку «Изменения»")} onClick={() => openTab("diff")}><FileDiff size={16} /><small>{diffs.length}</small></button>
