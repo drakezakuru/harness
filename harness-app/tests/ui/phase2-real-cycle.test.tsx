@@ -81,7 +81,7 @@ it("starts only the host, renders sequenced events, revises/approves and steers 
   expect(desktop.rpc).toHaveBeenCalledWith(expect.objectContaining({ type: "invoke", op: "cycle.btw", folderId: folder.id,
     params: { cycle, text: "Any side notes?" } }));
   expect(desktop.rpc.mock.calls.some(([r]) => r.type === "invoke" && r.op === "cycle.steer")).toBe(false);
-  fireEvent.keyDown(composer, { key: "Escape" });
+  fireEvent.click(within(popover).getByRole("button", { name: "Close side answer" }));
   expect(screen.queryByRole("complementary", { name: "Side question (/btw)" })).toBeNull();
   fireEvent.change(composer, { target: { value: "Inspect only the docs" } });
   fireEvent.click(screen.getByRole("button", { name: "Steer" }));
