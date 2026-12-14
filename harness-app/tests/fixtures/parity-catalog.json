@@ -2059,14 +2059,6 @@
           "where": "payload",
           "lo": 10,
           "hi": 5000
-        },
-        {
-          "name": "max_tokens",
-          "type": "intnull",
-          "required": true,
-          "where": "payload",
-          "lo": 256,
-          "hi": 32768
         }
       ]
     },

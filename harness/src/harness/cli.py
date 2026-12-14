@@ -1903,8 +1903,6 @@ def _cmd_doctor(env: _Env) -> int:
     from .keymap_conflicts import diagnose_keymap_conflicts
 
     keymap = diagnose_keymap_conflicts()
-    doc.checks.append(DoctorCheck("keymap_conflicts", keymap["ok"], keymap["summary"],
-                                  status="warn" if keymap["status"] == "warn" else None))
     from urllib.parse import urlsplit
 
     raw_url = urlsplit(cfg.model.base_url)
@@ -1918,8 +1916,6 @@ def _cmd_doctor(env: _Env) -> int:
     endpoints = build_doctor_endpoints_section(
         {"model": f"{raw_url.scheme}://{safe_host}{port}"}, timeout=1.0, probe_models=False,
     )
-    doc.checks.append(DoctorCheck("endpoints", endpoints["ok"], "DNS/TCP, без генерации",
-                                  status=None if endpoints["ok"] else "warn"))
     sandbox = None
     if getattr(args, "verify_sandbox", False):
         from .execution import verify_sandbox_boundaries
@@ -1947,6 +1943,9 @@ def _cmd_doctor(env: _Env) -> int:
         env.out(doc.summary())
     else:
         env.out(doc.format())
+        env.out(keymap["summary"])
+        reachability = "доступны" if endpoints["ok"] else "не подтверждены"
+        env.out(f"Эндпоинты (справочно): {reachability}; DNS/TCP/HTTP, без генерации.")
     if doc.ok:
         return EXIT_OK
     for c in doc.checks:

@@ -93,7 +93,7 @@ def test_local_doctor_fails_for_server_mode_and_cloud_env(tmp_path: Path):
     assert not report.ok
 
 
-def test_local_cli_init_doctor_run_and_mode(tmp_path: Path, capsys):
+def test_local_cli_init_doctor_run_and_mode(tmp_path: Path, capsys, monkeypatch):
     config = tmp_path / "harness-local.toml"
     assert main(["init", "--offline", "--config", str(config), "--workspace", str(tmp_path / "work"),
                  "--sessions", str(tmp_path / "sessions"), "--json"]) == 0
@@ -101,11 +101,24 @@ def test_local_cli_init_doctor_run_and_mode(tmp_path: Path, capsys):
     assert payload["status"] == "created" and payload["mode"] == MODE_LOCAL
 
     deps, _ = make_deps(FakeModel([act("finish", summary="локально готово")]), FakeBridge(), web=FakeWeb())
+    from sqwidix import diagnostics, keymap_conflicts
+
+    def probe_endpoints(urls, *, timeout, probe_models):
+        assert urls["model"].startswith("http://127.0.0.1:")
+        assert timeout == 1.0 and not probe_models
+        return {"ok": False, "zero_cost": True,
+                "endpoints": {"model": {"ok": False, "detail": "no TCP listener for stub"}}}
+
+    monkeypatch.setattr(diagnostics, "build_doctor_endpoints_section", probe_endpoints)
+    monkeypatch.setattr(keymap_conflicts, "diagnose_keymap_conflicts",
+                        lambda: {"ok": False, "status": "warn", "summary": "synthetic conflict"})
     assert main(["doctor", "--offline", "--config", str(config), "--json"], deps) == 0
     doc = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     # JEV по умолчанию выключен (решение владельца 2026-12-11): предупреждение, не ошибка
     assert doc["ok"] and all(v["status"] == "ok" for name, v in doc["checks"].items() if name != "jev")
     assert doc["checks"]["jev"]["status"] == "warn"
+    assert doc["keymap_conflicts"]["status"] == "warn"
+    assert not doc["endpoints"]["ok"] and doc["endpoints"]["zero_cost"]
 
     assert main(["run", "--offline", "--mode", "ultra", "сделай локально", "--config", str(config)], deps) == 0
     assert "локально готово" in capsys.readouterr().out
