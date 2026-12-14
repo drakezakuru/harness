@@ -69,10 +69,8 @@ from harness.port import JournalingPort, ToolError, ToolPort, call
 from harness.progress_heartbeat import Heartbeat, ProgressHeartbeat
 from harness.atomic_write import atomic_write_bytes, atomic_write_text, safe_open_read_bytes
 from harness.safety import (
-    DestructiveRefusalGuard,
     MODE_PROMPT_HINT,
     READ_ONLY_TOOLS,
-    SHELL_ACTION_TYPES,
     danger_reason,
     redact,
     secret_reason,
@@ -135,8 +133,10 @@ from .prompt_prefix_pin import (
 )
 from .crash_recovery import recover_interrupted_session
 from .edit_hints import edit_hint
+from .file_claims import FileClaimStore
 from .preflight import detect as detect_preflight
 from .sprint_mode import SprintPacer
+from .safety import DestructiveRefusalGuard, SHELL_ACTION_TYPES
 from .repeat_guard import RepeatGuard, ToolCallObservation
 from .instructions import INSTRUCTIONS_MARKER, SHORT_INTRO, InstructionLoader, normalize_rel, to_workspace_rel, walk_tree
 from .modes import (
@@ -647,11 +647,13 @@ class Shared:
                  compaction_polling_steps: int | None = None,
                  goal_circuit_breaker: NoProgressCircuitBreaker | None = None,
                  sleep: Callable[[float], None] | None = None,
-                 sprint_pacer: SprintPacer | None = None) -> None:
+                 sprint_pacer: SprintPacer | None = None,
+                 file_claims: FileClaimStore | None = None) -> None:
         if not approval_mode:
             raise ValueError("approval_mode обязателен (careful|ultra)")
         if approval_mode == "never" and not unsafe_auto:
             raise ValueError("approval_mode='never' разрешён только с unsafe_auto=True")
+        self.file_claims = file_claims
         self.sprint_pacer = sprint_pacer
         self.breakage = breakage
         self.approval_mode, self.confirm = approval_mode, confirm
@@ -1130,6 +1132,8 @@ class AgentLoop:
                  LocalPort(s.workspace, s.session, browser=s.browser, web=s.web, children=children,
                            protected=(s.session.dir,), read_tracker=s.read_tracker,
                            vision=bool(getattr(self.model_config, "vision", False)),
+                           file_claims=s.file_claims, worker_id=f"{s.session.id}.{self.agent_id}",
+                           tab_id=s.session.id,
                            skill_roots=tuple(getattr(s.skills_index, "roots", ()) or ())))
         if isinstance(inner, LocalPort):
             self._local_port = inner
@@ -2618,6 +2622,15 @@ class AgentLoop:
             if not decision.allowed:
                 return self._done_step(subject, label, f"JEV: блок ({decision.label})", decision.reason)
             self._set_activity(self._progress_action(action))
+        if (s.file_claims is not None and self._local_port is not None
+                and action.type in {"write", "edit", "delete"}
+                and isinstance(action.params.get("path"), str)):
+            try:
+                warn = self._local_port.claim_warning(action.params["path"])
+            except (OSError, ToolError, ValueError):
+                warn = ""
+            if warn:
+                self._observe(redact(warn))
         return action, decision
 
     def _execute(self, action: Action, final: bool = False) -> Report | None:
@@ -2888,6 +2901,10 @@ class AgentLoop:
             return self._stopped()
         before_digest = self._workspace_file_digest(action)
         timed_out: ToolTimeoutError | None = None
+        intent = None
+        if action.type in {"write", "edit", "delete", "mcp_call"}:
+            intent = {"intent_id": uuid.uuid4().hex, "tool": f"intent:{action.type}", "step": self.step}
+            s.session.record_tool_intent(**intent, status="running")
         try:
             if action.type == "run_background":
                 result = self._start_background(action)
@@ -2945,6 +2962,8 @@ class AgentLoop:
                 if plain_write_rel is not None:
                     self._edit_failures = 0
                     self._autocommit.note_written("write", plain_write_rel)  # type: ignore[union-attr]
+            if intent is not None:
+                s.session.record_tool_intent(**intent, status="completed")
             note = "ok" + (f" (JEV: {decision.label})" if decision.label == "почти-нет" else "")
             if s.hooks is not None:
                 post_res = s.hooks.dispatch(
@@ -3471,7 +3490,10 @@ class AgentLoop:
         board = self._acceptance
         if board is None:
             return False
-        return board.apply_reviewer(report)
+        applied = board.apply_reviewer(report)
+        if applied and board.is_stagnant:
+            self._observe("Приёмка не продвигается. Проверь причину повторных замечаний и смени подход.")
+        return applied
 
     # --- F-01: plan_split / plan_run ---
     def _plan_event(self, name: str, payload: dict[str, Any]) -> None:
@@ -3884,6 +3906,7 @@ class Deps:
     action_observer: Callable[[dict[str, Any]], None] | None = None
     # S132-10: run without durable session/checkpoint/handoff artefacts.
     sprint_pacer: SprintPacer | None = None
+    file_claims: FileClaimStore | None = None
     ephemeral: bool = False
     # S137-31: autonomous entry (goal/auto) only runs in a workspace the owner trusted.
     autonomous: bool = False
@@ -3947,7 +3970,7 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                     plan_split_enabled=deps.plan_split_enabled, plugins=deps.plugins,
                     compaction_polling_steps=deps.compaction_polling_steps,
                     goal_circuit_breaker=deps.goal_circuit_breaker,
-                    sleep=deps.sleep, sprint_pacer=deps.sprint_pacer)
+                    sleep=deps.sleep, sprint_pacer=deps.sprint_pacer, file_claims=deps.file_claims)
     allowed = registry.allowed_tools(role, is_root=True) | PLAN_STATE_TOOLS
     if deps.children is not None and (not spec.read_only or role == "researcher"):
         allowed = allowed | ALWAYS | {"spawn", "wait_children"}
@@ -4057,6 +4080,11 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
     saved_allowed = cp.get("allowed_tools")
     saved_pm = cp.get("permission_mode", deps.permission_mode)
     effective_deps = deps
+    if deps.sprint_pacer is None and isinstance(cp.get("sprint"), dict):
+        try:
+            effective_deps = replace(deps, sprint_pacer=SprintPacer.from_dict(cp["sprint"], clock=deps.clock))
+        except (TypeError, KeyError, ValueError, OverflowError) as exc:
+            raise SessionError("invalid sprint checkpoint") from exc
     narrowed = frozenset(saved_allowed) if isinstance(saved_allowed, list) and all(isinstance(x, str) for x in saved_allowed) else None
     if narrowed is not None and deps.allowed_tools is not None:
         narrowed &= deps.allowed_tools
@@ -4081,7 +4109,7 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
         effective_mode = "careful"
         narrowed = READ_ONLY_TOOLS if narrowed is None else (narrowed & READ_ONLY_TOOLS)
     if narrowed is not None or saved_pm != deps.permission_mode or effective_mode != deps.approval_mode:
-        effective_deps = replace(deps, approval_mode=effective_mode,
+        effective_deps = replace(effective_deps, approval_mode=effective_mode,
                                  allowed_tools=narrowed if narrowed is not None else deps.allowed_tools,
                                  permission_mode=saved_pm)
     if phase_dep is not None and phase_dep != effective_deps.phase:

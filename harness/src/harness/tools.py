@@ -58,6 +58,8 @@ from .edit_blocks import (
     line_hash,
     normalize_edit_blocks,
 )
+from .file_claims import FileClaimStore
+from .git_guard import check_git_command
 from .shell_hints import (
     NativeToolAntipattern,
     classify_native_tool_antipattern,
@@ -406,7 +408,13 @@ class LocalPort(ToolPort):
         wait_progress_callback: Callable[[dict[str, Any]], None] | None = None,
         wait_progress_interval_s: float = 0.0,
         clock: Callable[[], float] = time.monotonic,
+        file_claims: FileClaimStore | None = None,
+        worker_id: str | None = None,
+        tab_id: str | None = None,
     ) -> None:
+        self._file_claims = file_claims
+        self._worker_id = worker_id or agent_id
+        self._tab_id = tab_id or self._worker_id
         self._ws = Path(workspace).resolve()
         self._session, self._browser, self._web, self._children = session, browser, web, children
         self._protected = tuple(p.resolve() for p in protected)
@@ -424,6 +432,26 @@ class LocalPort(ToolPort):
         self._background_tasks = background_tasks
         self._wait_progress_callback = wait_progress_callback
         self._wait_progress_interval_s = max(0.0, float(wait_progress_interval_s))
+
+    def claim_warning(self, path: str) -> str:
+        """Local edit coordination is advisory; warnings do not prevent edits."""
+        if self._file_claims is None:
+            return ""
+        rel = self.write_path(path)
+        claim = self._file_claims.check(self._ws / rel, self._worker_id, self._tab_id)
+        return f"File claim: {rel} is being edited by {claim.worker_id}." if claim else ""
+
+    def guard_git(self, argv: list[str]) -> None:
+        """Check an already-parsed argv at a local Git execution boundary."""
+        if self._file_claims is not None:
+            decision = check_git_command(self._file_claims, argv, self._ws, self._worker_id)
+            if not decision.allowed:
+                raise ToolError(decision.reason)
+
+    @staticmethod
+    def with_shell_hints(command: str, observation: str, *, stderr: str = "", exit_code: int = 0) -> str:
+        hints = shell_observation_hints(command, stderr, exit_code)
+        return "\n".join((observation, *hints))
 
     @property
     def auto_background_timeout_ms(self) -> int:
@@ -757,8 +785,13 @@ class LocalPort(ToolPort):
         return untrusted("code_map", self._budget("code_map", cmap.render()))
 
     def edit(self, path: str, search: str = "", replace: str = "",
-             blocks: list[dict[str, str]] | None = None) -> str:
+             blocks: list[dict[str, str]] | None = None, *,
+             hashline_edits: list[dict[str, Any]] | None = None) -> str:
         """S135-02: apply SEARCH/REPLACE blocks atomically (no journal; the loop uses write_journaled)."""
+        if hashline_edits is not None:
+            if blocks is not None or search or replace:
+                raise ToolError("edit: hashline and SEARCH/REPLACE modes are mutually exclusive")
+            return self.edit_hashlines(path, hashline_edits)
         rel = self.write_path(path)
         block_params: dict[str, object] = {"search": search, "replace": replace}
         if blocks is not None:
