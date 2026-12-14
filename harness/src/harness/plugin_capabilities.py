@@ -13,6 +13,7 @@ capabilities пакета; согласие привязано к ``sha256`` а�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -295,6 +296,128 @@ def grant_consent(
     return record
 
 
+# --- H08-S01-05: Update-diff consent ---
+
+_SCRIPT_EXTENSIONS: frozenset[str] = frozenset({
+    ".py", ".sh", ".bash", ".zsh", ".ksh", ".js", ".mjs", ".cjs", ".ts",
+    ".rb", ".pl", ".php", ".ps1", ".bat", ".cmd", ".exe",
+})
+
+
+def is_executable_script_file(rel_path: str, content: bytes = b"") -> bool:
+    """Return True if a plugin file is an executable script by extension or shebang."""
+    lower = rel_path.casefold()
+    if any(lower.endswith(ext) for ext in _SCRIPT_EXTENSIONS):
+        return True
+    return content.startswith(b"#!")
+
+
+@dataclass(frozen=True)
+class UpdateConsentDiff:
+    """Security-surface diff between an installed plugin and a candidate update."""
+
+    requires_reconsent: bool
+    reasons: tuple[str, ...] = ()
+    capabilities_changed: bool = False
+    hooks_changed: bool = False
+    mcp_changed: bool = False
+    scripts_changed: bool = False
+    changed_files: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "requires_reconsent": self.requires_reconsent,
+            "reasons": list(self.reasons),
+            "capabilities_changed": self.capabilities_changed,
+            "hooks_changed": self.hooks_changed,
+            "mcp_changed": self.mcp_changed,
+            "scripts_changed": self.scripts_changed,
+            "changed_files": list(self.changed_files),
+        }
+
+
+def _file_digest(files: Mapping[str, bytes], rel_path: str | None) -> str | None:
+    if rel_path is None or rel_path not in files:
+        return None
+    return hashlib.sha256(files[rel_path]).hexdigest()
+
+
+def compute_update_consent_diff(
+    *,
+    old_capabilities: Iterable[str],
+    old_hooks_path: str | None,
+    old_mcp_path: str | None,
+    old_files: Mapping[str, bytes],
+    new_capabilities: Iterable[str],
+    new_hooks_path: str | None,
+    new_mcp_path: str | None,
+    new_files: Mapping[str, bytes],
+) -> UpdateConsentDiff:
+    """H08-S01-05: determine whether an extension update requires fresh user consent.
+
+    Re-consent is required iff capabilities, hooks, MCP definitions, or executable
+    scripts changed between old and new versions. Docs/metadata-only updates return
+    `requires_reconsent=False`.
+    """
+    old_caps = validate_capabilities(tuple(old_capabilities))
+    new_caps = validate_capabilities(tuple(new_capabilities))
+    capabilities_changed = old_caps != new_caps
+
+    hooks_changed = (
+        old_hooks_path != new_hooks_path
+        or _file_digest(old_files, old_hooks_path) != _file_digest(new_files, new_hooks_path)
+    )
+    mcp_changed = (
+        old_mcp_path != new_mcp_path
+        or _file_digest(old_files, old_mcp_path) != _file_digest(new_files, new_mcp_path)
+    )
+
+    old_scripts = {
+        rel: hashlib.sha256(content).hexdigest()
+        for rel, content in old_files.items()
+        if is_executable_script_file(rel, content)
+    }
+    new_scripts = {
+        rel: hashlib.sha256(content).hexdigest()
+        for rel, content in new_files.items()
+        if is_executable_script_file(rel, content)
+    }
+    changed_script_paths = sorted(
+        {rel for rel in set(old_scripts) | set(new_scripts) if old_scripts.get(rel) != new_scripts.get(rel)}
+    )
+    scripts_changed = bool(changed_script_paths)
+
+    reasons: list[str] = []
+    changed_files: list[str] = []
+    if capabilities_changed:
+        reasons.append("capabilities_changed")
+    if hooks_changed:
+        reasons.append("hooks_changed")
+        for path in (old_hooks_path, new_hooks_path):
+            if path and path not in changed_files:
+                changed_files.append(path)
+    if mcp_changed:
+        reasons.append("mcp_changed")
+        for path in (old_mcp_path, new_mcp_path):
+            if path and path not in changed_files:
+                changed_files.append(path)
+    if scripts_changed:
+        reasons.append("scripts_changed")
+        for path in changed_script_paths:
+            if path not in changed_files:
+                changed_files.append(path)
+
+    return UpdateConsentDiff(
+        requires_reconsent=bool(reasons),
+        reasons=tuple(reasons),
+        capabilities_changed=capabilities_changed,
+        hooks_changed=hooks_changed,
+        mcp_changed=mcp_changed,
+        scripts_changed=scripts_changed,
+        changed_files=tuple(sorted(changed_files)),
+    )
+
+
 __all__ = [
     "CAPABILITIES",
     "CONSENT_STORE_NAME",
@@ -302,9 +425,12 @@ __all__ = [
     "CapabilityError",
     "CapabilityStoreError",
     "ConsentRecord",
+    "UpdateConsentDiff",
+    "compute_update_consent_diff",
     "consent_store_path",
     "find_consent",
     "grant_consent",
+    "is_executable_script_file",
     "load_consents",
     "missing_consent",
     "parse_consent",

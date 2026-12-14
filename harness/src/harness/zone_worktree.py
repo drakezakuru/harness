@@ -7,6 +7,7 @@ S136-02: `children.py` и `zone_run.py` — ядро, поэтому общий 
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,3 +64,80 @@ def plan_zone_worktree(
         raise ZoneWorktreeError("directory")
     command = ("git", "worktree", "add", "-b", ref, str(Path(worktrees_root) / name), base_sha)
     return ZoneWorktreePlan(ref, name, (command,))
+
+
+@dataclass(frozen=True)
+class SymlinkEscape:
+    """A symlink inside a worktree whose resolved target escapes the worktree root."""
+
+    link_path: str
+    target: str
+    resolved: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "link_path": self.link_path,
+            "target": self.target,
+            "resolved": self.resolved,
+        }
+
+
+def check_worktree_symlinks(
+    worktree_root: Path | str,
+    *,
+    ignore_git_dir: bool = True,
+) -> tuple[SymlinkEscape, ...]:
+    """H08-S10-12: verify no symlink inside `worktree_root` escapes the worktree root."""
+    try:
+        root = Path(worktree_root).resolve(strict=True)
+    except OSError as exc:
+        raise ZoneWorktreeError("worktree_root_invalid") from exc
+    if not root.is_dir():
+        raise ZoneWorktreeError("worktree_root_invalid")
+
+    escapes: list[SymlinkEscape] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(dirpath)
+        if ignore_git_dir and ".git" in dirnames:
+            dirnames.remove(".git")
+
+        # Inspect directory entries (including directory symlinks) and file entries.
+        for name in sorted(dirnames) + sorted(filenames):
+            if ignore_git_dir and name == ".git":
+                continue
+            entry = current / name
+            if not entry.is_symlink():
+                continue
+            try:
+                raw_target = os.readlink(entry)
+                resolved = entry.resolve(strict=False)
+            except OSError:
+                escapes.append(
+                    SymlinkEscape(
+                        link_path=entry.relative_to(root).as_posix(),
+                        target="<unreadable>",
+                        resolved="<unreadable>",
+                    )
+                )
+                continue
+            if not resolved.is_relative_to(root):
+                escapes.append(
+                    SymlinkEscape(
+                        link_path=entry.relative_to(root).as_posix(),
+                        target=raw_target,
+                        resolved=str(resolved),
+                    )
+                )
+    return tuple(escapes)
+
+
+def verify_worktree_symlinks(
+    worktree_root: Path | str,
+    *,
+    ignore_git_dir: bool = True,
+) -> None:
+    """Fail-closed worktree symlink self-check: raises ZoneWorktreeError on any escape."""
+    escapes = check_worktree_symlinks(worktree_root, ignore_git_dir=ignore_git_dir)
+    if escapes:
+        sample = ", ".join(escape.link_path for escape in escapes[:5])
+        raise ZoneWorktreeError(f"worktree_symlink_escape: {sample}")
