@@ -9,14 +9,21 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import os
 import re
+import selectors
+import subprocess
+import time
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from .actions import ActionSpec
-from .safety import redact
+from .safety import contains_secret, redact
 
 _PRIVATE_FIELDS = frozenset({
     "headers", "env", "authorization", "cookie", "password", "secret", "token", "api_key",
@@ -652,13 +659,343 @@ def _as_tool_result(value: str | ToolResult | Any) -> ToolResult:
     raise TypeError("ожидался ToolResult или строка")
 
 
+# --- H08-S10-12/H08-S10-15: Audit logging (argv + sha256(stdout/stderr), no tokens/raw text) ---
+
+_SENSITIVE_FLAG_RE = re.compile(
+    r"^(--?(?:token|api[-_]?key|password|passwd|secret|auth|authorization|cookie|bearer|credential|key))=(.*)$",
+    re.IGNORECASE,
+)
+_SENSITIVE_FLAG_NAMES = frozenset({
+    "-p", "--password", "--passwd", "--token", "--api-key", "--api_key",
+    "--secret", "--auth", "--authorization", "--cookie", "--bearer", "--credential",
+})
+
+
+@dataclass(frozen=True)
+class PluginAuditEntry:
+    """Audit record for plugin command execution: argv + sha256(stdout/stderr) only."""
+
+    plugin_id: str
+    argv: tuple[str, ...]
+    returncode: int
+    stdout_sha256: str
+    stderr_sha256: str
+    stdout_bytes: int
+    stderr_bytes: int
+    timestamp: str
+    status: str = "ok"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plugin_id": self.plugin_id,
+            "argv": list(self.argv),
+            "returncode": self.returncode,
+            "stdout_sha256": self.stdout_sha256,
+            "stderr_sha256": self.stderr_sha256,
+            "stdout_bytes": self.stdout_bytes,
+            "stderr_bytes": self.stderr_bytes,
+            "timestamp": self.timestamp,
+            "status": self.status,
+        }
+
+
+def sanitize_audit_argv(argv: Sequence[str]) -> tuple[str, ...]:
+    """Sanitize argv for audit logs so tokens, secrets, and credential flags are never stored."""
+    cleaned: list[str] = []
+    redact_next = False
+    for raw in argv:
+        arg = str(raw)
+        if redact_next:
+            cleaned.append("[redacted]")
+            redact_next = False
+            continue
+        if arg.casefold() in _SENSITIVE_FLAG_NAMES:
+            cleaned.append(arg)
+            redact_next = True
+            continue
+        flag_match = _SENSITIVE_FLAG_RE.fullmatch(arg)
+        if flag_match is not None:
+            cleaned.append(f"{flag_match.group(1)}=[redacted]")
+            continue
+        if "=" in arg:
+            left, _sep, right = arg.partition("=")
+            if any(priv in left.casefold() for priv in _PRIVATE_FIELDS) or contains_secret(right):
+                cleaned.append(f"{left}=[redacted]")
+                continue
+        if contains_secret(arg):
+            cleaned.append("[redacted]")
+            continue
+        cleaned.append(redact(arg))
+    return tuple(cleaned)
+
+
+def build_audit_entry(
+    plugin_id: str,
+    argv: Sequence[str],
+    *,
+    returncode: int,
+    stdout: bytes,
+    stderr: bytes,
+    status: str = "ok",
+    now: datetime | None = None,
+) -> PluginAuditEntry:
+    """Build an audit entry storing sanitized argv and sha256 digests of stdout/stderr."""
+    moment = now or datetime.now(UTC)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    ts = moment.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    out_bytes = bytes(stdout)
+    err_bytes = bytes(stderr)
+    return PluginAuditEntry(
+        plugin_id=plugin_id,
+        argv=sanitize_audit_argv(argv),
+        returncode=int(returncode),
+        stdout_sha256=hashlib.sha256(out_bytes).hexdigest(),
+        stderr_sha256=hashlib.sha256(err_bytes).hexdigest(),
+        stdout_bytes=len(out_bytes),
+        stderr_bytes=len(err_bytes),
+        timestamp=ts,
+        status=status,
+    )
+
+
+# --- H08-S07-04: Argv-only plugin command execution + 5s active-state transition check ---
+
+DEFAULT_ACTIVE_STATE_TIMEOUT_SECONDS = 5.0
+_SHELL_EXECUTABLES = frozenset({
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh",
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh",
+})
+_SHELL_EXEC_FLAGS = frozenset({"-c", "/c", "-command", "-encodedcommand"})
+
+
+def validate_plugin_argv(
+    argv: Sequence[str],
+    *,
+    allow_shell_wrapper: bool = False,
+) -> tuple[str, ...]:
+    """Enforce argv-only execution: no shell strings, no shell=True, no shell wrappers."""
+    if isinstance(argv, (str, bytes, bytearray)):
+        raise PluginError("plugin command must be an argv sequence, not a shell string", code="plugin_shell_forbidden")
+    if not isinstance(argv, Sequence) or len(argv) == 0:
+        raise PluginError("plugin command argv must be a non-empty sequence", code="plugin_argv_invalid")
+    items: list[str] = []
+    for index, part in enumerate(argv):
+        if not isinstance(part, str) or "\x00" in part:
+            raise PluginError("plugin command argv entries must be strings without NUL", code="plugin_argv_invalid")
+        if index == 0 and (not part.strip() or "\n" in part or "\r" in part):
+            raise PluginError("plugin command executable must be non-empty", code="plugin_argv_invalid")
+        items.append(part)
+    if not allow_shell_wrapper and len(items) >= 2:
+        exe_name = os.path.basename(items[0]).casefold()
+        if exe_name in _SHELL_EXECUTABLES and items[1].casefold() in _SHELL_EXEC_FLAGS:
+            raise PluginError("shell wrapper invocation is forbidden for plugin commands", code="plugin_shell_forbidden")
+    return tuple(items)
+
+
+@dataclass(frozen=True)
+class PluginCommandResult:
+    """Result of argv-only plugin command dispatch."""
+
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+    audit_entry: PluginAuditEntry
+
+
+def _terminate_process(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=1.0)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            proc.kill()
+            proc.wait(timeout=1.0)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def dispatch_plugin_command(
+    plugin_id: str,
+    argv: Sequence[str],
+    *,
+    cwd: Path | str | None = None,
+    env: Mapping[str, str] | None = None,
+    stdin_data: bytes | None = None,
+    active_state_timeout: float = DEFAULT_ACTIVE_STATE_TIMEOUT_SECONDS,
+    total_timeout: float = 60.0,
+    state_probe: Callable[[subprocess.Popen[bytes]], str | None] | None = None,
+    audit_sink: Callable[[PluginAuditEntry], None] | None = None,
+    allow_shell_wrapper: bool = False,
+    **extra_kwargs: Any,
+) -> PluginCommandResult:
+    """Execute a plugin child command strictly via argv (shell=False) with 5s active-state check.
+
+    If `shell=True` is passed, refuses immediately with `plugin_shell_forbidden`.
+    If the child fails to transition to active state within `active_state_timeout` (default 5s),
+    terminates the child and raises `PluginError(..., code="agent_prompt_stalled")`.
+    If `state_probe` reports `"blocked"`, terminates the child and raises
+    `PluginError(..., code="agent_blocked")`.
+    """
+    if extra_kwargs.get("shell"):
+        raise PluginError("shell=True is forbidden for plugin commands", code="plugin_shell_forbidden")
+    unknown = sorted(set(extra_kwargs) - {"shell"})
+    if unknown:
+        raise PluginError(f"unsupported dispatch_plugin_command options: {', '.join(unknown)}", code="plugin_argv_invalid")
+    if active_state_timeout <= 0:
+        raise PluginError("active_state_timeout must be positive", code="plugin_argv_invalid")
+
+    validated = validate_plugin_argv(argv, allow_shell_wrapper=allow_shell_wrapper)
+    proc = subprocess.Popen(
+        list(validated),
+        shell=False,
+        cwd=str(cwd) if cwd is not None else None,
+        env=dict(env) if env is not None else None,
+        stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+
+    if stdin_data is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(stdin_data)
+            proc.stdin.flush()
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    deadline = time.monotonic() + active_state_timeout
+    entered_active = False
+
+    if state_probe is not None:
+        while time.monotonic() < deadline:
+            state = state_probe(proc)
+            if state == "blocked":
+                _terminate_process(proc)
+                out_b = proc.stdout.read() if proc.stdout else b""
+                err_b = proc.stderr.read() if proc.stderr else b""
+                entry = build_audit_entry(plugin_id, validated, returncode=proc.returncode or -1, stdout=out_b, stderr=err_b, status="blocked")
+                if audit_sink is not None:
+                    audit_sink(entry)
+                raise PluginError(f"plugin {plugin_id} child reported blocked state", code="agent_blocked")
+            if state in {"active", "done"} or proc.poll() is not None:
+                entered_active = True
+                break
+            time.sleep(min(0.02, max(0.0, deadline - time.monotonic())))
+    else:
+        selector = selectors.DefaultSelector()
+        try:
+            if proc.stdout is not None:
+                selector.register(proc.stdout, selectors.EVENT_READ, data="stdout")
+            if proc.stderr is not None:
+                selector.register(proc.stderr, selectors.EVENT_READ, data="stderr")
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    entered_active = True
+                    break
+                remaining = max(0.0, deadline - time.monotonic())
+                events = selector.select(timeout=min(0.05, remaining))
+                if events:
+                    for key, _mask in events:
+                        chunk = os.read(key.fileobj.fileno(), 4096)
+                        if chunk:
+                            if key.data == "stdout":
+                                stdout_chunks.append(chunk)
+                            else:
+                                stderr_chunks.append(chunk)
+                            entered_active = True
+                    if entered_active or proc.poll() is not None:
+                        entered_active = True
+                        break
+        finally:
+            selector.close()
+
+    if not entered_active:
+        _terminate_process(proc)
+        if proc.stdout is not None:
+            try:
+                stdout_chunks.append(proc.stdout.read())
+            except OSError:
+                pass
+        if proc.stderr is not None:
+            try:
+                stderr_chunks.append(proc.stderr.read())
+            except OSError:
+                pass
+        entry = build_audit_entry(
+            plugin_id,
+            validated,
+            returncode=proc.returncode if proc.returncode is not None else -1,
+            stdout=b"".join(stdout_chunks),
+            stderr=b"".join(stderr_chunks),
+            status="stalled",
+        )
+        if audit_sink is not None:
+            audit_sink(entry)
+        raise PluginError(
+            f"plugin {plugin_id} child did not enter active state within {active_state_timeout:.1f}s",
+            code="agent_prompt_stalled",
+        )
+
+    try:
+        rest_out, rest_err = proc.communicate(timeout=total_timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process(proc)
+        rest_out, rest_err = proc.communicate()
+        stdout_bytes = b"".join(stdout_chunks) + (rest_out or b"")
+        stderr_bytes = b"".join(stderr_chunks) + (rest_err or b"")
+        entry = build_audit_entry(
+            plugin_id,
+            validated,
+            returncode=proc.returncode if proc.returncode is not None else -1,
+            stdout=stdout_bytes,
+            stderr=stderr_bytes,
+            status="stalled",
+        )
+        if audit_sink is not None:
+            audit_sink(entry)
+        raise PluginError(f"plugin {plugin_id} child timed out", code="agent_prompt_stalled") from None
+
+    stdout_bytes = b"".join(stdout_chunks) + (rest_out or b"")
+    stderr_bytes = b"".join(stderr_chunks) + (rest_err or b"")
+    rc = proc.returncode if proc.returncode is not None else 0
+    entry = build_audit_entry(
+        plugin_id,
+        validated,
+        returncode=rc,
+        stdout=stdout_bytes,
+        stderr=stderr_bytes,
+        status="ok" if rc == 0 else "error",
+    )
+    if audit_sink is not None:
+        audit_sink(entry)
+    return PluginCommandResult(
+        returncode=rc,
+        stdout=stdout_bytes,
+        stderr=stderr_bytes,
+        audit_entry=entry,
+    )
+
+
 __all__ = [
     "BUILTIN_POLICY_ID",
     "BUILTIN_REDACTION_ID",
+    "DEFAULT_ACTIVE_STATE_TIMEOUT_SECONDS",
     "MAX_PROMPT_CHARS",
     "PLUGIN_KINDS",
     "EnginesCheck",
     "EnginesSpec",
+    "PluginAuditEntry",
+    "PluginCommandResult",
     "PluginConflictError",
     "PluginEnginesError",
     "PluginError",
@@ -666,9 +1003,13 @@ __all__ = [
     "PluginManifestError",
     "PluginRegistry",
     "ToolResult",
+    "build_audit_entry",
     "builtin_manifests",
     "check_engines",
+    "dispatch_plugin_command",
     "ensure_disable_allowed",
     "harness_version",
     "resolve_enabled",
+    "sanitize_audit_argv",
+    "validate_plugin_argv",
 ]

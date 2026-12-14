@@ -27,7 +27,9 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import tarfile
+import tempfile
 import unicodedata
 import uuid
 import zipfile
@@ -41,15 +43,27 @@ from typing import Any
 from .atomic_write import atomic_write_bytes, atomic_write_text
 from .plugin_capabilities import (
     MAX_CONSENT_STORE_BYTES,
+    CapabilityError,
     ConsentRecord,
+    UpdateConsentDiff,
+    compute_update_consent_diff,
     consent_store_path,
+    find_consent,
     grant_consent,
     load_consents,
     require_consent,
     utc_now_iso,
     validate_capabilities,
 )
-from .plugins import PluginError, PluginManifest, check_engines
+from .plugin_scanner import ScanFinding, scan_plugin_files
+from .plugins import (
+    PluginAuditEntry,
+    PluginError,
+    PluginManifest,
+    build_audit_entry,
+    check_engines,
+    validate_plugin_argv,
+)
 from .port import ToolError
 
 PLUGIN_MANIFEST_NAME = "plugin.json"
@@ -72,6 +86,72 @@ COMPONENT_KEYS = frozenset({"skills", "commands", "mcp", "hooks"})
 _GZIP_MAGIC = b"\x1f\x8b"
 _ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+GIT_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def canonical_package_inventory(files: Mapping[str, bytes]) -> str:
+    """H08-S02-02: canonical SHA-256 inventory `<json.dumps(path)>\\t<sha256>\\n` in UTF-16 code unit order."""
+    lines: list[str] = []
+    for rel_path in sorted(files, key=lambda s: s.encode("utf-16-be")):
+        digest = hashlib.sha256(bytes(files[rel_path])).hexdigest()
+        lines.append(f"{json.dumps(rel_path)}\t{digest}\n")
+    return "".join(lines)
+
+
+def compute_package_digest(files: Mapping[str, bytes]) -> str:
+    """H08-S02-02: SHA-256 of the canonical UTF-16-ordered package inventory (`package-digest`)."""
+    inventory = canonical_package_inventory(files)
+    return hashlib.sha256(inventory.encode("utf-8")).hexdigest()
+
+
+canonical_tree_hash = compute_package_digest
+
+
+def _read_directory_tree(root: Path, *, ignore_git_dir: bool = False) -> dict[str, bytes]:
+    """Read all regular files under `root` safely, rejecting symlinks and special files."""
+    if root.is_symlink() or not root.is_dir():
+        raise PluginPackageError("plugin_path_invalid", "каталог плагина должен быть реальным каталогом")
+    files: dict[str, bytes] = {}
+    total = 0
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(dirpath)
+        if ignore_git_dir and ".git" in dirnames:
+            dirnames.remove(".git")
+        for dname in sorted(dirnames):
+            dpath = current / dname
+            if dpath.is_symlink():
+                raise PluginPackageError("plugin_member_type", f"{_clean(dpath.relative_to(root).as_posix())}: symlink запрещён")
+        for fname in sorted(filenames):
+            fpath = current / fname
+            rel = fpath.relative_to(root).as_posix()
+            info = fpath.lstat()
+            if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+                raise PluginPackageError("plugin_member_type", f"{_clean(rel)}: symlink/спец-файл запрещён")
+            count += 1
+            if count > MAX_MEMBERS:
+                raise PluginPackageError("plugin_too_many_members", f"больше {MAX_MEMBERS} файлов")
+            if info.st_size > MAX_MEMBER_BYTES:
+                raise PluginPackageError("plugin_member_size", f"{_clean(rel)}: файл больше {MAX_MEMBER_BYTES} байт")
+            total += info.st_size
+            if total > MAX_TOTAL_BYTES:
+                raise PluginPackageError("plugin_total_size", f"суммарный размер больше {MAX_TOTAL_BYTES} байт")
+            files[rel] = fpath.read_bytes()
+    return files
+
+
+def compute_directory_package_digest(root: Path | str, *, ignore_git_dir: bool = False) -> tuple[str, str]:
+    """Compute `(package_digest, canonical_inventory)` for a plugin directory without following symlinks."""
+    files = _read_directory_tree(Path(root), ignore_git_dir=ignore_git_dir)
+    inventory = canonical_package_inventory(files)
+    return hashlib.sha256(inventory.encode("utf-8")).hexdigest(), inventory
+
+
+def pin_git_sha(sha: str) -> str:
+    """Validate and normalize a full 40-character git commit SHA for pinning."""
+    if not isinstance(sha, str) or GIT_SHA40_RE.fullmatch(sha.strip().lower()) is None:
+        raise PluginPackageError("plugin_git_sha_invalid", "требуется полный 40-символьный git SHA")
+    return sha.strip().lower()
 
 
 class PluginPackageError(PluginError):
@@ -133,6 +213,17 @@ class PluginPackage:
 
     def file_names(self) -> tuple[str, ...]:
         return tuple(sorted(self.files))
+
+    def canonical_files(self) -> dict[str, bytes]:
+        """All files as written to disk, including canonical `plugin.json`."""
+        manifest = json.dumps(self.manifest_dict(), ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+        entries = dict(self.files)
+        entries[PLUGIN_MANIFEST_NAME] = manifest
+        return entries
+
+    def package_digest(self) -> str:
+        """Canonical UTF-16-ordered SHA-256 `package-digest` of the installed tree."""
+        return compute_package_digest(self.canonical_files())
 
     def manifest_dict(self) -> dict[str, Any]:
         """Канонический ``plugin.json``: только известные поля, стабильный порядок."""
@@ -692,6 +783,38 @@ def _validate_destination(root: Path, target: Path, records: Mapping[str, Any], 
         )
 
 
+def _inspect_installed_for_diff(
+    target: Path,
+    existing_record: Mapping[str, Any],
+    package: PluginPackage,
+) -> UpdateConsentDiff | None:
+    """Compute security-surface diff against an existing installed plugin directory."""
+    try:
+        installed_files = _read_directory_tree(target)
+    except (PluginPackageError, OSError):
+        return None
+    manifest_raw = installed_files.get(PLUGIN_MANIFEST_NAME)
+    if manifest_raw is None:
+        return None
+    try:
+        parsed = _decode_manifest(manifest_raw)
+        old_caps = validate_capabilities(parsed.get("capabilities", ()))
+        old_components = _parse_components(parsed.get("components"))
+    except (PluginError, ValueError):
+        return None
+    old_body = {rel: content for rel, content in installed_files.items() if rel != PLUGIN_MANIFEST_NAME}
+    return compute_update_consent_diff(
+        old_capabilities=old_caps,
+        old_hooks_path=old_components.hooks,
+        old_mcp_path=old_components.mcp,
+        old_files=old_body,
+        new_capabilities=package.capabilities,
+        new_hooks_path=package.components.hooks,
+        new_mcp_path=package.components.mcp,
+        new_files=package.files,
+    )
+
+
 def install_plugin_package(
     source: bytes | bytearray | Path | str,
     *,
@@ -702,8 +825,11 @@ def install_plugin_package(
     home: Path | None = None,
     now: datetime | None = None,
     emit: Callable[[dict[str, Any]], None] | None = None,
+    security_scan: bool = True,
+    update_diff_consent: bool = False,
+    reconsent_approved: bool = False,
 ) -> InstalledPlugin:
-    """Установить пакет: staging → atomic rename, consent-гейт и откат при любой ошибке."""
+    """Установить пакет: staging → atomic rename, security scan, consent-гейт и откат при любой ошибке."""
     if scope not in SCOPES:
         raise PluginPackageError("plugin_scope_invalid", f"неизвестный scope {_clean(scope, 40)!r}; допустимо: {', '.join(SCOPES)}")
     workspace_path = Path(workspace)
@@ -714,7 +840,14 @@ def install_plugin_package(
         raise PluginPackageError("plugin_install_failed", ".harness — symlink; установка отменена")
 
     package = parse_plugin_package(_read_source(source), expected_sha256=expected_sha256, emit=emit)
-    granted = require_consent(package.capabilities, consent, plugin_id=package.id)
+    if security_scan:
+        scan_report = scan_plugin_files(package.files)
+        if not scan_report.ok:
+            first = scan_report.findings[0]
+            raise PluginPackageError(
+                "plugin_security_scan_failed",
+                f"{len(scan_report.findings)} finding(s), first: {first.category}/{first.rule} in {_clean(first.file, 80)}",
+            )
 
     root = _plugin_root(workspace_path, scope, home)
     index_file = root / INDEX_NAME
@@ -730,6 +863,35 @@ def install_plugin_package(
     consent_preimage = _read_preimage(
         store_path, max_bytes=MAX_CONSENT_STORE_BYTES, code="capability_store_invalid", what="store согласий",
     )
+
+    granted: tuple[str, ...]
+    skip_reconsent = False
+    update_diff: UpdateConsentDiff | None = None
+    if update_diff_consent and target.exists() and package.id in records:
+        existing_rec = records[package.id]
+        existing_sha = existing_rec.get("sha256")
+        existing_consent = (
+            find_consent(store_path, package.id, existing_sha)
+            if isinstance(existing_sha, str) and _SHA256_RE.fullmatch(existing_sha) is not None
+            else None
+        )
+        update_diff = _inspect_installed_for_diff(target, existing_rec, package)
+        if (
+            update_diff is not None
+            and not update_diff.requires_reconsent
+            and existing_consent is not None
+            and set(package.capabilities).issubset(set(existing_consent.capabilities))
+        ):
+            skip_reconsent = True
+            granted = package.capabilities
+
+    if not skip_reconsent:
+        if update_diff is not None and update_diff.requires_reconsent and not package.capabilities and not reconsent_approved:
+            raise CapabilityError(
+                f"для обновления плагина {_clean(package.id, 80)} требуется повторное согласие ({', '.join(update_diff.reasons)})",
+                "capability_consent_required",
+            )
+        granted = require_consent(package.capabilities, consent, plugin_id=package.id)
 
     staging: Path | None = None
     retired: Path | None = None
@@ -814,6 +976,19 @@ def install_plugin_package(
     if retired is not None:
         shutil.rmtree(retired, ignore_errors=True)
 
+    # H08-S10-12 / H08-S10-15: automatically reset stale external grants when version/digest changes.
+    grants_file = workspace_path / ".harness" / "plugin-grants.json"
+    if grants_file.exists():
+        from .plugins_store import get_active_plugin_grant
+
+        get_active_plugin_grant(
+            workspace_path,
+            package.id,
+            version=package.version,
+            package_digest=package.package_digest(),
+            auto_reset=True,
+        )
+
     installed_files = tuple(sorted((*package.file_names(), PLUGIN_MANIFEST_NAME)))
     return InstalledPlugin(
         id=package.id,
@@ -830,8 +1005,150 @@ def install_plugin_package(
     )
 
 
+def update_plugin_package(
+    source: bytes | bytearray | Path | str,
+    *,
+    expected_sha256: str,
+    workspace: Path | str,
+    scope: str = "project",
+    consent: str | Iterable[str] = (),
+    reconsent_approved: bool = False,
+    home: Path | None = None,
+    now: datetime | None = None,
+    emit: Callable[[dict[str, Any]], None] | None = None,
+    security_scan: bool = True,
+) -> InstalledPlugin:
+    """H08-S01-05: update an installed plugin using update-diff consent."""
+    return install_plugin_package(
+        source,
+        expected_sha256=expected_sha256,
+        workspace=workspace,
+        scope=scope,
+        consent=consent,
+        home=home,
+        now=now,
+        emit=emit,
+        security_scan=security_scan,
+        update_diff_consent=True,
+        reconsent_approved=reconsent_approved,
+    )
+
+
+# --- H08-S10-12 / H08-S10-15: Throwaway preflight check with 40-char git SHA pinning ---
+
+@dataclass(frozen=True)
+class PreflightResult:
+    """Result of throwaway preflight verification of a git plugin source."""
+
+    pinned_sha: str
+    package_digest: str
+    inventory: str
+    files: tuple[str, ...]
+    manifest: Mapping[str, Any] | None
+    scan_findings: tuple[ScanFinding, ...]
+    audit_entries: tuple[PluginAuditEntry, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pinned_sha": self.pinned_sha,
+            "package_digest": self.package_digest,
+            "files": list(self.files),
+            "manifest": dict(self.manifest) if self.manifest is not None else None,
+            "scan_findings": [finding.to_dict() for finding in self.scan_findings],
+            "audit_entries": [entry.to_dict() for entry in self.audit_entries],
+        }
+
+
+def preflight_git_plugin_source(
+    repo_source: str | Path,
+    *,
+    expected_sha: str | None = None,
+    plugin_id: str = "preflight",
+    security_scan: bool = True,
+    timeout: float = 30.0,
+) -> PreflightResult:
+    """Run a throwaway preflight check in a temporary directory and pin the full 40-char git SHA.
+
+    The temporary directory is always cleaned up before returning. All git invocations use
+    argv-only `subprocess.run(..., shell=False)` and produce `PluginAuditEntry` records
+    (`argv` + `sha256(stdout/stderr)`).
+    """
+    pinned_expected = pin_git_sha(expected_sha) if expected_sha is not None else None
+    source_str = str(repo_source)
+    if not source_str or "\x00" in source_str or source_str.startswith("-"):
+        raise PluginPackageError("plugin_preflight_failed", "некорректный источник репозитория")
+
+    audit_entries: list[PluginAuditEntry] = []
+
+    def _run_git(argv: list[str]) -> subprocess.CompletedProcess[bytes]:
+        validated = validate_plugin_argv(argv)
+        proc = subprocess.run(
+            list(validated),
+            shell=False,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+        audit_entries.append(
+            build_audit_entry(
+                plugin_id,
+                validated,
+                returncode=proc.returncode,
+                stdout=proc.stdout,
+                stderr=proc.stderr,
+                status="ok" if proc.returncode == 0 else "error",
+            )
+        )
+        if proc.returncode != 0:
+            raise PluginPackageError("plugin_preflight_failed", f"git команда завершилась с кодом {proc.returncode}")
+        return proc
+
+    with tempfile.TemporaryDirectory(prefix="sqwidix-plugin-preflight-") as tmp_dir:
+        checkout_dir = Path(tmp_dir) / "repo"
+        _run_git(["git", "clone", "--no-checkout", "--", source_str, str(checkout_dir)])
+        target_ref = pinned_expected if pinned_expected is not None else "HEAD"
+        _run_git(["git", "-C", str(checkout_dir), "checkout", "--detach", target_ref])
+        rev_proc = _run_git(["git", "-C", str(checkout_dir), "rev-parse", "--verify", "HEAD^{commit}"])
+        resolved_sha = pin_git_sha(rev_proc.stdout.decode("ascii", errors="strict").strip())
+        if pinned_expected is not None and not hmac.compare_digest(resolved_sha, pinned_expected):
+            raise PluginPackageError(
+                "plugin_git_sha_mismatch",
+                f"ожидался {pinned_expected}, получено {resolved_sha}",
+            )
+
+        files = _read_directory_tree(checkout_dir, ignore_git_dir=True)
+        inventory = canonical_package_inventory(files)
+        digest = hashlib.sha256(inventory.encode("utf-8")).hexdigest()
+
+        manifest: Mapping[str, Any] | None = None
+        if PLUGIN_MANIFEST_NAME in files:
+            manifest = _decode_manifest(files[PLUGIN_MANIFEST_NAME])
+
+        scan_findings: tuple[ScanFinding, ...] = ()
+        if security_scan:
+            report = scan_plugin_files(files)
+            scan_findings = report.findings
+            if not report.ok:
+                first = report.findings[0]
+                raise PluginPackageError(
+                    "plugin_security_scan_failed",
+                    f"preflight: {first.category}/{first.rule} in {_clean(first.file, 80)}",
+                )
+
+    return PreflightResult(
+        pinned_sha=resolved_sha,
+        package_digest=digest,
+        inventory=inventory,
+        files=tuple(sorted(files)),
+        manifest=manifest,
+        scan_findings=scan_findings,
+        audit_entries=tuple(audit_entries),
+    )
+
+
 __all__ = [
     "COMPONENT_KEYS",
+    "GIT_SHA40_RE",
     "INDEX_NAME",
     "MANIFEST_KEYS",
     "MAX_INDEX_BYTES",
@@ -846,6 +1163,14 @@ __all__ = [
     "PackageComponents",
     "PluginPackage",
     "PluginPackageError",
+    "PreflightResult",
+    "canonical_package_inventory",
+    "canonical_tree_hash",
+    "compute_directory_package_digest",
+    "compute_package_digest",
     "install_plugin_package",
     "parse_plugin_package",
+    "pin_git_sha",
+    "preflight_git_plugin_source",
+    "update_plugin_package",
 ]

@@ -81,3 +81,39 @@ def discover_plugins() -> tuple[CliPlugin, ...]:
             _add_plugin(by_name, plugin)
 
     return tuple(by_name.values())
+
+
+def add_deep_inspect_flag(parser: argparse.ArgumentParser) -> None:
+    """H08-S03-07: register the opt-in `--deep` AST inspection flag on `plugins inspect`."""
+    parser.add_argument(
+        "--deep",
+        action="store_true",
+        default=False,
+        help="Выполнить статический AST-анализ Python-скриптов расширения (динамические импорты и getattr/__dict__)",
+    )
+
+
+def inspect_plugin_with_options(
+    details: Mapping[str, Any],
+    *,
+    deep: bool = False,
+    plugin_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Attach opt-in static AST diagnostic hints when `--deep` is enabled."""
+    result = dict(details)
+    if not deep:
+        return result
+    from .plugin_scanner import inspect_plugin_deep
+
+    target_dir: Path | None = None
+    if plugin_dir is not None:
+        target_dir = Path(plugin_dir)
+    elif isinstance(details.get("path"), str) and details["path"]:
+        candidate = Path(details["path"])
+        target_dir = candidate if candidate.is_dir() else candidate.parent
+    result["deep_inspection"] = (
+        inspect_plugin_deep(target_dir)
+        if target_dir is not None
+        else {"deep": True, "python_files_scanned": [], "hints": [], "hint_count": 0}
+    )
+    return result
