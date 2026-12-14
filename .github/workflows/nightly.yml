@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   live:
-    if: vars.SQWIDIX_ENABLE_LIVE == '1' && inputs.scenario != 'http-502'
+    if: github.event_name != 'push' && vars.SQWIDIX_ENABLE_LIVE == '1' && inputs.scenario != 'http-502'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     concurrency:

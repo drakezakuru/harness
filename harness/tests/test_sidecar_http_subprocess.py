@@ -27,8 +27,8 @@ AFTER = "approved edit\n"
 
 
 @contextmanager
-def _mock_provider() -> Iterator[tuple[str, list[str]]]:
-    script = iter([
+def _mock_provider(actions=None, *, final_observation: str | None = None) -> Iterator[tuple[str, list[str]]]:
+    script = iter(actions if actions is not None else [
         ("finish", {"summary": "Plan: change only message.txt"}),
         ("finish", {"summary": "Revised plan: change only the first line of message.txt"}),
         ("ask_user", {"text": "Use the approved wording?"}),
@@ -67,6 +67,12 @@ def _mock_provider() -> Iterator[tuple[str, list[str]]]:
                 return
             action, params = item
             if not request.get("messages"):
+                self._reply(400, {})
+                return
+            if final_observation is not None and action == "finish" and not any(
+                final_observation in str(message.get("content", "")) for message in request["messages"]
+            ):
+                calls.append("missing_observation")
                 self._reply(400, {})
                 return
             calls.append(action)
