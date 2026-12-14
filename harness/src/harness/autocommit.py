@@ -10,6 +10,7 @@ and a file that was already dirty before the agent touched it is reported and ex
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -37,6 +38,8 @@ class AutoCommitter:
         model: str = "",
         journal: Callable[[dict[str, Any]], None] | None = None,
         out: Callable[[str], None] | None = None,
+        guard: Callable[[list[str]], None] | None = None,
+        shell_hints: Callable[..., str] | None = None,
     ) -> None:
         if mode not in AUTO_COMMIT_MODES - {"off"}:
             raise ValueError(f"auto_commit: неизвестный режим {mode!r}")
@@ -44,6 +47,8 @@ class AutoCommitter:
         self._mode, self._template, self._trailer = mode, message, bool(trailer)
         self._model = " ".join(str(model).split())[:80]
         self._journal, self._out = journal, out
+        self._guard = guard
+        self._shell_hints = shell_hints
         self._pending: dict[str, str] = {}
         self._ours: set[str] = set()
         self._dirty: set[str] = set()
@@ -51,6 +56,11 @@ class AutoCommitter:
 
     # --- git plumbing ---
     def _git(self, args: list[str]) -> str:
+        if self._guard is not None:
+            try:
+                self._guard(args)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise AutoCommitError(redact(str(exc))) from None
         try:
             proc = subprocess.run(
                 ["git", *args],
@@ -66,6 +76,9 @@ class AutoCommitter:
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip().splitlines()
             tail = detail[-1][:300] if detail else f"код {proc.returncode}"
+            if self._shell_hints is not None:
+                tail = self._shell_hints(shlex.join(("git", *args)), tail, stderr=proc.stderr,
+                                         exit_code=proc.returncode)
             raise AutoCommitError(f"git {args[0]}: {redact(tail)}")
         return proc.stdout
 

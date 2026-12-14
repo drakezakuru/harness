@@ -68,3 +68,47 @@ def test_zero_step_preflight_does_not_run_commands(tmp_path):
     seen = detect(tmp_path)
     assert seen.commands["test"] == ("pytest -q",)
     assert seen.llm_steps == 0 and seen.within_budget and seen.elapsed_ms < 150
+
+
+def test_opt_in_shadow_roundtrip_preserves_unselected_files(tmp_path):
+    import hashlib
+
+    from harness.rewind import SessionRewind
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    owner_file = workspace / "owner.txt"
+    owner_file.write_text("current")
+    target = workspace / "draft.txt"
+    target.write_text("before")
+    session_dir = tmp_path / "session-z2"
+    session_dir.mkdir()
+    store = tmp_path / "shadow"
+    rewind = SessionRewind(session_dir, workspace)
+    snapshot = rewind.capture_shadow(store, paths=("draft.txt",))
+    target.write_text("after")
+    assert rewind.apply_shadow(store, snapshot, expected={"draft.txt": hashlib.sha256(b"after").hexdigest()}) == ("draft.txt",)
+    assert target.read_text() == "before"
+    assert owner_file.read_text() == "current"
+
+
+def test_port_claim_can_block_mutating_git_only_while_live(tmp_path):
+    import pytest
+
+    from harness.file_claims import FileClaimStore
+    from harness.port import ToolError
+    from harness.tools import LocalPort
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = FileClaimStore(tmp_path / "claims", pid_alive=lambda *_: True)
+    port = LocalPort(workspace, file_claims=store, worker_id="one", tab_id="tab-one")
+    contender = LocalPort(workspace, file_claims=store, worker_id="two", tab_id="tab-two")
+    assert port.begin_claimed_write("draft.txt")
+    assert contender.claim_warning("draft.txt")
+    contender.guard_git(["status"])
+    with pytest.raises(ToolError, match="active step"):
+        contender.guard_git(["add", "--", "draft.txt"])
+    port.end_claimed_write()
+    contender.guard_git(["add", "--", "draft.txt"])
+    assert not contender.claim_warning("draft.txt")

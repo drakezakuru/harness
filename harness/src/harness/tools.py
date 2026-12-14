@@ -441,6 +441,22 @@ class LocalPort(ToolPort):
         claim = self._file_claims.check(self._ws / rel, self._worker_id, self._tab_id)
         return f"File claim: {rel} is being edited by {claim.worker_id}." if claim else ""
 
+    def begin_claimed_write(self, path: str) -> bool:
+        if self._file_claims is None:
+            return False
+        rel = self.write_path(path)
+        self._file_claims.begin_step(self._worker_id, self._tab_id, self._ws)
+        try:
+            self._file_claims.claim(self._ws / rel, self._worker_id, self._tab_id)
+        except (OSError, ValueError):
+            self._file_claims.end_step(self._worker_id)
+            raise
+        return True
+
+    def end_claimed_write(self) -> None:
+        if self._file_claims is not None:
+            self._file_claims.end_step(self._worker_id)
+
     def guard_git(self, argv: list[str]) -> None:
         """Check an already-parsed argv at a local Git execution boundary."""
         if self._file_claims is not None:

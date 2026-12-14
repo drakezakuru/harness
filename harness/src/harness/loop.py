@@ -1072,6 +1072,8 @@ class AgentLoop:
                 model=str(getattr(self.model_config, "model", "") or ""),
                 journal=commit_journal,
                 out=self._line,
+                guard=self._local_port.guard_git if self._local_port is not None else None,
+                shell_hints=self._local_port.with_shell_hints if self._local_port is not None else None,
             )
 
     def _model_messages(self) -> list[dict[str, str]]:
@@ -2905,6 +2907,13 @@ class AgentLoop:
         if action.type in {"write", "edit", "delete", "mcp_call"}:
             intent = {"intent_id": uuid.uuid4().hex, "tool": f"intent:{action.type}", "step": self.step}
             s.session.record_tool_intent(**intent, status="running")
+        claimed = False
+        if (s.file_claims is not None and self._local_port is not None
+                and action.type in {"write", "edit", "delete"} and isinstance(action.params.get("path"), str)):
+            try:
+                claimed = self._local_port.begin_claimed_write(action.params["path"])
+            except (OSError, ValueError, ToolError):
+                pass  # advisory claims do not deny file operations
         try:
             if action.type == "run_background":
                 result = self._start_background(action)
@@ -2983,6 +2992,13 @@ class AgentLoop:
             result, note = self._tool_timeout(action, exc), TOOL_TIMEOUT_NOTE
         except (ToolError, TypeError, ValueError, OSError) as exc:
             result, note = f"Ошибка инструмента: {exc}", "ошибка"
+        finally:
+            # A timed-out call may still be running. Keep that claim until TTL.
+            if claimed and self._local_port is not None and timed_out is None:
+                try:
+                    self._local_port.end_claimed_write()
+                except (OSError, ValueError):
+                    pass
         if timed_out is None:
             self._tool_timeouts = 0  # инструмент ответил в срок — серия таймаутов прервана
         elif self._tool_timeouts >= self._max_tool_timeouts():

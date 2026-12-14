@@ -11,7 +11,8 @@ from pathlib import Path
 from .file_claims import FileClaimStore
 
 MUTATING_SUBCOMMANDS = frozenset(
-    {"commit", "stash", "restore", "checkout", "switch", "reset", "rebase", "merge", "cherry-pick", "clean"}
+    {"add", "apply", "rm", "mv", "update-index", "update-ref", "commit", "stash", "restore",
+     "checkout", "switch", "reset", "rebase", "merge", "cherry-pick", "clean", "revert"}
 )
 _STASH_READONLY = frozenset({"list", "show"})
 _GLOBAL_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"})

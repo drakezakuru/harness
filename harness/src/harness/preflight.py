@@ -6,6 +6,8 @@ Read-only, bounded file reads, no LLM steps, no subprocesses.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import re
 import time
 import tomllib
@@ -49,9 +51,10 @@ class PreflightResult:
 
 def _read(path: Path) -> str | None:
     try:
-        if not path.is_file():
-            return None
-        with path.open("rb") as fh:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return None
             return fh.read(MAX_READ_BYTES).decode("utf-8", "replace")
     except OSError:
         return None
