@@ -19,6 +19,7 @@ capabilities и consent — до записи, ``engines`` — через P1 ``c
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import io
@@ -43,6 +44,7 @@ from typing import Any
 from .atomic_write import atomic_write_bytes, atomic_write_text
 from .plugin_capabilities import (
     MAX_CONSENT_STORE_BYTES,
+    CapabilityCeiling,
     CapabilityError,
     ConsentRecord,
     UpdateConsentDiff,
@@ -595,12 +597,210 @@ def _verify_sha256(data: bytes, expected: Any) -> str:
     return digest
 
 
+SignatureVerifier = Callable[[bytes, bytes, bytes], bool]
+
+
+@dataclass(frozen=True)
+class SignatureVerificationResult:
+    """Result of Ed25519 package signature verification."""
+
+    ok: bool
+    backend: str
+    reason: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "backend": self.backend,
+            "reason": self.reason,
+        }
+
+
+def _decode_sig_or_key(value: bytes | bytearray | str, *, allow_base64: bool = False) -> bytes:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if not isinstance(value, str):
+        raise PluginPackageError("plugin_signature_invalid", "подпись/ключ должны быть bytes или str")
+    text = value.strip()
+    if not text:
+        return b""
+    if allow_base64 and not text.startswith("-----BEGIN "):
+        try:
+            decoded = base64.b64decode(text, validate=True)
+            if decoded:
+                return decoded
+        except (ValueError, TypeError):
+            pass
+    return text.encode("utf-8")
+
+
+def verify_ed25519_signature(
+    payload: bytes,
+    signature: bytes | bytearray | str,
+    public_key: bytes | bytearray | str,
+    *,
+    verifier: SignatureVerifier | None = None,
+    namespace: str = "sqwidix-plugin",
+    principal: str = "sqwidix",
+    timeout: float = 10.0,
+) -> SignatureVerificationResult:
+    """H08-S07-08: verify an Ed25519 package signature (fail-closed).
+
+    Uses a caller-supplied pure-stdlib `verifier(payload, signature_bytes, public_key_bytes) -> bool`
+    if provided; otherwise falls back to stdlib-subprocess `ssh-keygen -Y verify` (for SSHSIG /
+    `ssh-ed25519` keys) or `openssl pkeyutl -verify -rawin` (for PEM public keys).
+    """
+    if not isinstance(payload, (bytes, bytearray)):
+        return SignatureVerificationResult(False, "invalid", "payload_not_bytes")
+    data = bytes(payload)
+    try:
+        sig_bytes = _decode_sig_or_key(signature, allow_base64=True)
+        pk_bytes = _decode_sig_or_key(public_key, allow_base64=False)
+    except PluginPackageError as exc:
+        return SignatureVerificationResult(False, "invalid", exc.code)
+    if not sig_bytes or not pk_bytes:
+        return SignatureVerificationResult(False, "invalid", "empty_signature_or_key")
+
+    if verifier is not None:
+        try:
+            verified = bool(verifier(data, sig_bytes, pk_bytes))
+        except Exception as exc:  # noqa: BLE001 — fail-closed
+            return SignatureVerificationResult(False, "custom", f"verifier_error:{type(exc).__name__}")
+        return SignatureVerificationResult(verified, "custom", "" if verified else "signature_invalid")
+
+    is_ssh = (
+        b"-----BEGIN SSH SIGNATURE-----" in sig_bytes
+        or pk_bytes.lstrip().startswith(b"ssh-ed25519")
+    )
+    if is_ssh:
+        ssh_keygen = shutil.which("ssh-keygen")
+        if not ssh_keygen:
+            return SignatureVerificationResult(False, "ssh-keygen", "ssh_keygen_unavailable")
+        with tempfile.TemporaryDirectory(prefix="sqwidix-sig-ssh-") as tmp_dir:
+            tmp = Path(tmp_dir)
+            allowed = tmp / "allowed_signers"
+            sig_file = tmp / "payload.sig"
+            pk_line = pk_bytes.decode("utf-8", errors="replace").strip()
+            if not pk_line.startswith(f"{principal} "):
+                pk_line = f"{principal} {pk_line}"
+            allowed.write_text(pk_line + "\n", encoding="utf-8")
+            sig_file.write_bytes(sig_bytes)
+            try:
+                proc = subprocess.run(
+                    [
+                        ssh_keygen,
+                        "-Y",
+                        "verify",
+                        "-f",
+                        str(allowed),
+                        "-I",
+                        principal,
+                        "-n",
+                        namespace,
+                        "-s",
+                        str(sig_file),
+                    ],
+                    input=data,
+                    shell=False,
+                    capture_output=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return SignatureVerificationResult(False, "ssh-keygen", f"ssh_keygen_error:{type(exc).__name__}")
+            if proc.returncode == 0:
+                return SignatureVerificationResult(True, "ssh-keygen", "")
+            return SignatureVerificationResult(False, "ssh-keygen", "signature_invalid")
+
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return SignatureVerificationResult(False, "openssl", "openssl_unavailable")
+    with tempfile.TemporaryDirectory(prefix="sqwidix-sig-ssl-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        pub_file = tmp / "pub.pem"
+        sig_file = tmp / "payload.sig"
+        msg_file = tmp / "payload.bin"
+        pub_file.write_bytes(pk_bytes)
+        sig_file.write_bytes(sig_bytes)
+        msg_file.write_bytes(data)
+        try:
+            proc = subprocess.run(
+                [
+                    openssl,
+                    "pkeyutl",
+                    "-verify",
+                    "-pubin",
+                    "-inkey",
+                    str(pub_file),
+                    "-rawin",
+                    "-in",
+                    str(msg_file),
+                    "-sigfile",
+                    str(sig_file),
+                ],
+                shell=False,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return SignatureVerificationResult(False, "openssl", f"openssl_error:{type(exc).__name__}")
+        if proc.returncode == 0:
+            return SignatureVerificationResult(True, "openssl", "")
+        return SignatureVerificationResult(False, "openssl", "signature_invalid")
+
+
+def _enforce_signature(
+    payload: bytes,
+    *,
+    signature: bytes | bytearray | str | None,
+    public_key: bytes | bytearray | str | None,
+    require_signature: bool,
+    signature_verifier: SignatureVerifier | None,
+) -> None:
+    if not require_signature and signature is None:
+        return
+    if signature is None or public_key is None:
+        raise PluginPackageError(
+            "plugin_signature_required",
+            "требуется Ed25519 подпись и публичный ключ пакета",
+        )
+    result = verify_ed25519_signature(
+        payload,
+        signature,
+        public_key,
+        verifier=signature_verifier,
+    )
+    if not result.ok:
+        raise PluginPackageError(
+            "plugin_signature_invalid",
+            f"проверка подписи не прошла ({result.backend}: {result.reason})",
+        )
+
+
+def _normalize_ceiling(
+    ceiling: CapabilityCeiling | Iterable[str] | None,
+    *,
+    plugin_id: str = "",
+) -> CapabilityCeiling | None:
+    if ceiling is None:
+        return None
+    if isinstance(ceiling, CapabilityCeiling):
+        return ceiling
+    return CapabilityCeiling(allowed=tuple(ceiling), plugin_id=plugin_id)
+
+
 def parse_plugin_package(
     data: bytes | bytearray,
     *,
     expected_sha256: str,
     current_version: str | None = None,
     emit: Callable[[dict[str, Any]], None] | None = None,
+    signature: bytes | bytearray | str | None = None,
+    public_key: bytes | bytearray | str | None = None,
+    require_signature: bool = False,
+    signature_verifier: SignatureVerifier | None = None,
+    capability_ceiling: CapabilityCeiling | Iterable[str] | None = None,
 ) -> PluginPackage:
     """Проверить zip/tar.gz целиком в памяти. Никакой записи на диск не делает."""
     if not isinstance(data, (bytes, bytearray)):
@@ -609,6 +809,13 @@ def parse_plugin_package(
     if len(payload) > MAX_PACKAGE_BYTES:
         raise PluginPackageError("plugin_archive_size", f"архив больше {MAX_PACKAGE_BYTES} байт")
     digest = _verify_sha256(payload, expected_sha256)
+    _enforce_signature(
+        payload,
+        signature=signature,
+        public_key=public_key,
+        require_signature=require_signature,
+        signature_verifier=signature_verifier,
+    )
     files, dirs = _read_archive(payload)
     if PLUGIN_MANIFEST_NAME in dirs:
         raise PluginPackageError("plugin_manifest_missing", f"{PLUGIN_MANIFEST_NAME} в корне — каталог")
@@ -617,6 +824,9 @@ def parse_plugin_package(
         raise PluginPackageError("plugin_manifest_missing", f"в корне архива нет {PLUGIN_MANIFEST_NAME}")
     parsed = _decode_manifest(manifest_raw)
     manifest, description, components, event = _parse_manifest(parsed, current_version, emit)
+    ceiling = _normalize_ceiling(capability_ceiling, plugin_id=manifest.id)
+    if ceiling is not None:
+        ceiling.check(manifest.capabilities, plugin_id=manifest.id)
     for rel in components.paths():
         if rel in dirs or rel not in files:
             raise PluginPackageError("plugin_component_invalid", f"компонент {_clean(rel)} отсутствует в архиве")
@@ -828,6 +1038,11 @@ def install_plugin_package(
     security_scan: bool = True,
     update_diff_consent: bool = False,
     reconsent_approved: bool = False,
+    signature: bytes | bytearray | str | None = None,
+    public_key: bytes | bytearray | str | None = None,
+    require_signature: bool = False,
+    signature_verifier: SignatureVerifier | None = None,
+    capability_ceiling: CapabilityCeiling | Iterable[str] | None = None,
 ) -> InstalledPlugin:
     """Установить пакет: staging → atomic rename, security scan, consent-гейт и откат при любой ошибке."""
     if scope not in SCOPES:
@@ -839,7 +1054,16 @@ def install_plugin_package(
     if harness_dir.is_symlink():
         raise PluginPackageError("plugin_install_failed", ".harness — symlink; установка отменена")
 
-    package = parse_plugin_package(_read_source(source), expected_sha256=expected_sha256, emit=emit)
+    package = parse_plugin_package(
+        _read_source(source),
+        expected_sha256=expected_sha256,
+        emit=emit,
+        signature=signature,
+        public_key=public_key,
+        require_signature=require_signature,
+        signature_verifier=signature_verifier,
+        capability_ceiling=capability_ceiling,
+    )
     if security_scan:
         scan_report = scan_plugin_files(package.files)
         if not scan_report.ok:
@@ -1017,6 +1241,11 @@ def update_plugin_package(
     now: datetime | None = None,
     emit: Callable[[dict[str, Any]], None] | None = None,
     security_scan: bool = True,
+    signature: bytes | bytearray | str | None = None,
+    public_key: bytes | bytearray | str | None = None,
+    require_signature: bool = False,
+    signature_verifier: SignatureVerifier | None = None,
+    capability_ceiling: CapabilityCeiling | Iterable[str] | None = None,
 ) -> InstalledPlugin:
     """H08-S01-05: update an installed plugin using update-diff consent."""
     return install_plugin_package(
@@ -1031,6 +1260,11 @@ def update_plugin_package(
         security_scan=security_scan,
         update_diff_consent=True,
         reconsent_approved=reconsent_approved,
+        signature=signature,
+        public_key=public_key,
+        require_signature=require_signature,
+        signature_verifier=signature_verifier,
+        capability_ceiling=capability_ceiling,
     )
 
 
@@ -1164,6 +1398,8 @@ __all__ = [
     "PluginPackage",
     "PluginPackageError",
     "PreflightResult",
+    "SignatureVerificationResult",
+    "SignatureVerifier",
     "canonical_package_inventory",
     "canonical_tree_hash",
     "compute_directory_package_digest",
@@ -1173,4 +1409,5 @@ __all__ = [
     "pin_git_sha",
     "preflight_git_plugin_source",
     "update_plugin_package",
+    "verify_ed25519_signature",
 ]

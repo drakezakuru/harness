@@ -16,6 +16,7 @@ A20: единственные бюджеты зоны — ``zone_steps`` и ``zo
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -220,9 +221,19 @@ class ZoneState:
     pre_merge_sha: str | None = None
     merge_sha: str | None = None
     report_summary: str = ""
+    review_fingerprint: str = ""
+    stagnant_cycles: int = 0
+
+    @property
+    def reviewFingerprint(self) -> str:
+        return self.review_fingerprint
+
+    @property
+    def stagnantCycles(self) -> int:
+        return self.stagnant_cycles
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "id": self.zone.id,
             "title": self.zone.title,
             "wave": self.zone.wave,
@@ -242,6 +253,12 @@ class ZoneState:
             "pre_merge_sha": self.pre_merge_sha,
             "merge_sha": self.merge_sha,
         }
+        if self.review_fingerprint or self.stagnant_cycles:
+            data["review_fingerprint"] = self.review_fingerprint
+            data["reviewFingerprint"] = self.review_fingerprint
+            data["stagnant_cycles"] = self.stagnant_cycles
+            data["stagnantCycles"] = self.stagnant_cycles
+        return data
 
 
 @dataclass(frozen=True)
@@ -311,6 +328,43 @@ def _blockers(payload: object) -> list[str]:
     return [redact(str(item))[:240] for item in raw if str(item).strip()][:20]
 
 
+def compute_zone_defect_fingerprint(
+    open_ids: Sequence[str],
+    blockers: Sequence[str] = (),
+    *,
+    acceptance: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """H08-S07-08: SHA-256 fingerprint of open AcceptanceBoard defects for a zone."""
+    norm_open = sorted({str(item).strip() for item in open_ids if str(item).strip()})
+    norm_blockers = sorted({str(item).strip() for item in blockers if str(item).strip()})
+    open_entries = sorted(
+        (
+            {
+                "id": str(entry.get("id", "")).strip(),
+                "status": str(entry.get("status", "")).strip(),
+            }
+            for entry in acceptance
+            if isinstance(entry, Mapping)
+            and str(entry.get("id", "")).strip()
+            and str(entry.get("status", "")).strip() != "met"
+        ),
+        key=lambda item: item["id"],
+    )
+    if not norm_open and not norm_blockers and not open_entries:
+        return ""
+    payload = json.dumps(
+        {
+            "open_ids": norm_open,
+            "blockers": norm_blockers,
+            "acceptance": open_entries,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 class ZoneRunner:
     """Волновой запуск зон и последовательный merge в integration-worktree."""
 
@@ -319,7 +373,8 @@ class ZoneRunner:
                  config: object = None, checks: Mapping[str, str | Sequence[str]] | None = None,
                  observer: Observer | None = None, worktrees_root: Path | None = None,
                  keep_worktrees: bool | None = None,
-                 guard_checks: Sequence[str] | None = None) -> None:
+                 guard_checks: Sequence[str] | None = None,
+                 max_stagnant_cycles: int = 3) -> None:
         self.manager = manager
         self.repo = Path(repo)
         self.plan = plan
@@ -332,6 +387,7 @@ class ZoneRunner:
         self.worktrees_root = Path(worktrees_root) if worktrees_root is not None else self.zones_dir / "worktrees"
         self.keep_worktrees = self.config.keep_worktrees if keep_worktrees is None else bool(keep_worktrees)
         self.guard_checks = tuple(guard_checks) if guard_checks is not None else self.config.guard_checks
+        self.max_stagnant_cycles = max(1, int(max_stagnant_cycles))
         self._started_at = _utc_now()
         self._run_id = run_id or ""
         self._integration_path = self.worktrees_root / "integration"
@@ -659,14 +715,50 @@ class ZoneRunner:
             state.status = "rejected"
             state.reason = "acceptance_open"
             state.blockers = list(dict.fromkeys([*state.blockers, *open_ids]))
+            stagnation = self.record_zone_review_cycle(state, open_ids, state.blockers)
             self._emit_finished(state)
             self._emit("plan.zone.rejected", {
                 "run_id": self._run_id, "zone": state.zone.id, "reason": "acceptance_open",
                 "pre_merge_sha": None, "blockers": list(open_ids),
+                "review_fingerprint": stagnation["review_fingerprint"],
+                "reviewFingerprint": stagnation["reviewFingerprint"],
+                "stagnant_cycles": stagnation["stagnant_cycles"],
+                "stagnantCycles": stagnation["stagnantCycles"],
             })
             return
         state.status = "completed"
         self._emit_finished(state)
+
+    def record_zone_review_cycle(
+        self,
+        state: ZoneState,
+        open_ids: Sequence[str],
+        blockers: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """H08-S07-08: Track stagnation by SHA-256 fingerprint of open defects within A20 cycle limit."""
+        fp = compute_zone_defect_fingerprint(open_ids, blockers, acceptance=state.acceptance)
+        if fp and fp == state.review_fingerprint:
+            state.stagnant_cycles += 1
+        else:
+            state.stagnant_cycles = 0
+            state.review_fingerprint = fp
+        stagnated = state.stagnant_cycles >= self.max_stagnant_cycles
+        if stagnated:
+            self._emit("plan.zone.stagnant", {
+                "run_id": self._run_id,
+                "zone": state.zone.id,
+                "review_fingerprint": fp,
+                "reviewFingerprint": fp,
+                "stagnant_cycles": state.stagnant_cycles,
+                "stagnantCycles": state.stagnant_cycles,
+            })
+        return {
+            "review_fingerprint": fp,
+            "reviewFingerprint": fp,
+            "stagnant_cycles": state.stagnant_cycles,
+            "stagnantCycles": state.stagnant_cycles,
+            "stagnated": stagnated,
+        }
 
     def _emit_finished(self, state: ZoneState) -> None:
         self._emit("plan.zone.finished", {
