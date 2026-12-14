@@ -1,8 +1,14 @@
 # Changelog Sqwidix
 
+## v0.1.4.0.6
+
+В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.10`.
+
+- Локальный планировщик задач (`S138-09`, off по умолчанию, чистая MIT/stdlib-реализация): `cron_schedule.py` (подмножество RFC 5545 `FREQ=DAILY`/`FREQ=WEEKLY`/`BYDAY`, строгий IANA `zoneinfo` с корректной обработкой spring-forward/fall-back DST, политики `catch_up`, бюджет строго `seconds`/`steps` по A20), `cron_store.py` (`0700`/`0600` хранилище без симлинков, at-most-once `O_CREAT|O_EXCL` claim, доставка `local` и `telegram`), `cron_runner.py` и команда `sqwidix cron` (`status`, `enable-scheduler`, `disable-scheduler`, `add`, `list`, `enable`, `disable`, `validate`, `tick`, `history`).
+
 ## v0.1.4.0.5
 
-В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.9`.
+Внутренняя версия ядра и Desktop: `0.1.9`.
 
 - Тонкая web-поверхность наблюдения SSE/WebSocket (S138-05) и аутентификации (S138-06) в `sqwidix-remote`: `web_auth.py` (запрет wildcard-bind, одноразовый стартовый URL-токен → подписанная `HttpOnly`/`SameSite=Lax` cookie с `Secure` на HTTPS, `PairingStore` с `0600` и защитой от перебора, `Host`/`Origin` fence), `web_stream.py` (`ReplayRing` с `(epoch, seq)` и `truncation_watermark`, SSE + stdlib RFC 6455 WebSocket, только `status`/`review`/`steer` без чата/записи) и `web_gateway.py` + подкоманда `sqwidix web`.
 - Вкладки осмотра разговора в Desktop/Studio UI (S134-15): 8 read-only вкладок (`files`, `commits`, `planner`, `terminal`, `browser`, `usage`, `project`, `tasklist`) в lazy `ConversationTabsPanel` и ограниченный resizable split `30%`–`65%` (pointer + клавиатура) без переполнения узких экранов.
