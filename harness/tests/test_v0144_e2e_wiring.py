@@ -72,11 +72,21 @@ def test_cleanup_only_removes_clean_merged_scoped_worktree(tmp_path):
     git(repo, "init", "-b", "v0.1.4.0-work")
     git(repo, "config", "user.name", "Fixture")
     git(repo, "config", "user.email", "fixture@example.invalid")
+    env.update(GIT_AUTHOR_DATE="2000-01-01T00:00:00Z", GIT_COMMITTER_DATE="2000-01-01T00:00:00Z")
     git(repo, "commit", "--allow-empty", "-m", "base")
+    git(repo, "branch", "impl/orphan")
+    git(repo, "worktree", "add", "-b", "impl/elsewhere", str(tmp_path / "elsewhere"))
+    git(repo, "worktree", "lock", str(tmp_path / "elsewhere"))
     for name in ("merged", "dirty", "ahead"):
         git(repo, "worktree", "add", "-b", f"impl/{name}", str(root / f"w-{name}"))
     (root / "w-dirty" / "keep.txt").write_text("retain")
     git(root / "w-ahead", "commit", "--allow-empty", "-m", "not merged")
+    git(repo, "switch", "-c", "impl/unmerged")
+    git(repo, "commit", "--allow-empty", "-m", "unmerged")
+    git(repo, "switch", "v0.1.4.0-work")
+    del env["GIT_AUTHOR_DATE"], env["GIT_COMMITTER_DATE"]
+    git(repo, "commit", "--allow-empty", "-m", "recent")
+    git(repo, "branch", "impl/recent")
     tool = ["bash", str(script), "--repo", str(repo), "--root", str(root)]
     preview = subprocess.run(tool, env=env, check=True, capture_output=True, text=True)
     assert "PREVIEW" in preview.stdout and (root / "w-merged").is_dir()
@@ -85,3 +95,10 @@ def test_cleanup_only_removes_clean_merged_scoped_worktree(tmp_path):
     assert (root / "w-dirty" / "keep.txt").read_text() == "retain"
     assert (root / "w-ahead").is_dir()
     assert git(repo, "branch", "--list", "impl/merged").stdout == ""
+    assert git(repo, "branch", "--list", "impl/orphan").stdout.strip() == "impl/orphan"
+    option = [*tool, "--prune-stale-branches"]
+    preview = subprocess.run(option, env=env, check=True, capture_output=True, text=True)
+    assert "PREVIEW stale branch 'refs/heads/impl/orphan'" in preview.stdout
+    subprocess.run([*option, "--apply", "--yes"], env=env, check=True, capture_output=True)
+    refs = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads/impl/").stdout.splitlines()
+    assert refs == ["impl/ahead", "impl/dirty", "impl/elsewhere", "impl/recent", "impl/unmerged"]
