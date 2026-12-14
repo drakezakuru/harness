@@ -1,6 +1,6 @@
 # Sqwidix #8 — Сводная таблица 50 харнессов («кто на рынке и что у них есть»)
 
-- **Сгенерировано машинно:** 2026-12-14T12:35:26Z скриптом `merge_registry.py`.
+- **Сгенерировано машинно:** 2026-12-14T15:19:13Z скриптом `merge_registry.py`.
 - **Всего харнессов:** **50** (`flagship`: 29, `niche`: 21, `UX-only`: 6).
 - **База сравнения:** Sqwidix `v0.1.4.0.7` (`0.1.11`, Electron-only десктоп, 9-командное ядро + `sqwidix-remote`, `sqwidix web`, `sqwidix cron`, talker/worker `sqwidix chat`, policy/permissions, compare, plugins).
 

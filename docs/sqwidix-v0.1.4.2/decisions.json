@@ -1,0 +1,70 @@
+{
+  "version": "0.1.4.2",
+  "created_at": "2026-12-14",
+  "source": "docs/sqwidix-v0.1.4.1/decisions.json (12 items deferred from #8 109-item owner poll)",
+  "totals": {
+    "deferred_in_0_1_4_2": 12
+  },
+  "items": {
+    "H08-S03-06": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    },
+    "H08-S04-08": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    },
+    "H08-S04-09": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: «в версию 0141.1» (единый deferred-бакет 0.1.4.2)"
+    },
+    "H08-S04-10": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    },
+    "H08-S05-05": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    },
+    "H08-S05-07": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    },
+    "H08-S06-02": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: «в 1402» (deferred-бакет 0.1.4.2)"
+    },
+    "H08-S07-08": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    },
+    "H08-S07-09": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    },
+    "H08-S08-10": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: владелец уточнял версию deferred; единый deferred-бакет 0.1.4.2"
+    },
+    "H08-S10-13": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    },
+    "H08-S10-14": {
+      "decision": "take",
+      "target": "0.1.4.2",
+      "orig_note": "виджет: отложить"
+    }
+  }
+}
