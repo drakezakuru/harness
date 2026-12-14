@@ -90,10 +90,14 @@ def test_hard_usd_stops_without_final_turn_even_when_soft_usd_is_off(tmp_path):
 
 
 def test_unlimited_run_does_not_stop(tmp_path):
-    # Безлимитный бюджет: длинная серия одинаковых wait_children не должна упираться
-    # в no-progress guard (S139-11); он проверяется отдельно и здесь выключен максимумом.
+    # A genuinely progressing run isolates the unlimited step-budget contract.
     cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
-    model = FakeModel([act("wait_children")] * 40 + [act("finish", summary="ok")])
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True, exist_ok=True)
+    for i in range(40):
+        (ws / f"part-{i}.txt").write_text(f"part {i}")
+    model = FakeModel([act("read", path=f"part-{i}.txt") for i in range(40)]
+                      + [act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge())
     assert run_task(cfg, deps, "t", "s1").steps == 41
 

@@ -801,13 +801,8 @@ class LocalPort(ToolPort):
         return untrusted("code_map", self._budget("code_map", cmap.render()))
 
     def edit(self, path: str, search: str = "", replace: str = "",
-             blocks: list[dict[str, str]] | None = None, *,
-             hashline_edits: list[dict[str, Any]] | None = None) -> str:
+             blocks: list[dict[str, str]] | None = None) -> str:
         """S135-02: apply SEARCH/REPLACE blocks atomically (no journal; the loop uses write_journaled)."""
-        if hashline_edits is not None:
-            if blocks is not None or search or replace:
-                raise ToolError("edit: hashline and SEARCH/REPLACE modes are mutually exclusive")
-            return self.edit_hashlines(path, hashline_edits)
         rel = self.write_path(path)
         block_params: dict[str, object] = {"search": search, "replace": replace}
         if blocks is not None:

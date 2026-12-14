@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from harness.actions import Action
+from .actions import LOCAL_ACTION_OPTIONS
 
 # Длина текста ошибки инструмента в журнале шагов; полный текст — в наблюдении (transcript.jsonl).
 ERROR_JOURNAL_CHARS = 200
@@ -78,6 +79,8 @@ class ToolPort(abc.ABC):
 
 def call(port: ToolPort, action: Action) -> str:
     """Исполнить действие через одноимённый метод порта."""
+    if LOCAL_ACTION_OPTIONS.get(action.type, frozenset()).intersection(action.params):
+        raise ToolError("local action options require the foreground loop dispatch")
     return getattr(port, action.type)(**action.params)
 
 

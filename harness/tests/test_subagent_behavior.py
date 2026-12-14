@@ -177,7 +177,7 @@ def test_role_model_precedence_and_frozen_system_prefix_and_prompt_too_long_retr
     def ptl_script(messages):
         flaky_calls[0] += 1
         if flaky_calls[0] <= 7:
-            return act("search_files", pattern="*.py")
+            return act("search_files", pattern=f"file-{flaky_calls[0]}.py")
         if flaky_calls[0] == 8:
             raise ModelError("413 prompt_too_long")
         assert any("Экстренное сжатие" in m["content"] for m in messages)

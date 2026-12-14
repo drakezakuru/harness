@@ -151,3 +151,51 @@ def test_hashline_actions_use_real_local_safety_and_write_journal(tmp_path):
     assert src.read_text() == "after\n"
     journal = WriteJournal(tmp_path / "sessions" / "hashline")
     assert [record.phase for record in journal.records] == ["before", "after"]
+
+def test_local_options_are_rejected_before_generic_port_dispatch():
+    from unittest.mock import Mock
+
+    import pytest
+
+    from sqwidix.actions import validate
+    from sqwidix.port import ToolError, call
+
+    port = Mock()
+    with pytest.raises(ToolError, match="foreground loop"):
+        call(port, validate("read", {"path": "draft.txt", "hashline": True}))
+    port.read.assert_not_called()
+
+
+def test_repeat_guard_warns_then_stops_identical_consecutive_reads(tmp_path):
+    from pathlib import Path
+    from conftest import FakeBridge, FakeModel, act, make_config, make_deps
+    from sqwidix.loop import run_task
+
+    cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "draft.txt").write_text("same")
+    model = FakeModel([act("read", path="draft.txt")] * 9)
+    deps, _ = make_deps(model, FakeBridge())
+    report = run_task(cfg, deps, "read draft", "repeat")
+    assert report.stop_reason == "repeat_guard" and 3 < report.steps < 9
+    assert any("повтор остановит цикл" in m["content"] for call_messages in model.calls for m in call_messages)
+
+
+def test_repeat_warning_does_not_survive_intervening_progress(tmp_path):
+    from pathlib import Path
+    from conftest import FakeBridge, FakeModel, act, make_config, make_deps
+    from sqwidix.loop import run_task
+
+    cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True, exist_ok=True)
+    for name in ("same", "progress"):
+        (ws / f"{name}.txt").write_text(name)
+    repeat = act("read", path="same.txt")
+    model = FakeModel([repeat] * 4 + [act("read", path="progress.txt")] + [repeat] * 3
+                      + [act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge())
+    report = run_task(cfg, deps, "read two drafts", "intermittent")
+    assert (report.stop_reason, report.steps) == ("finish", 9)
+    assert any("повтор остановит цикл" in m["content"] for msgs in model.calls for m in msgs)

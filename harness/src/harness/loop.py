@@ -956,7 +956,7 @@ class AgentLoop:
         )
         # H08-S06-12 + H08-S10-08: unified RepeatGuard (unordered rounds, periods 1..10, mutating churn).
         self._destructive_refusal_guard = DestructiveRefusalGuard()
-        self._repeat_warning_active = False
+        self._repeat_warning: tuple[str, int | None, int] | None = None
         self._repeat_stop = False
         self._startup_hints: list[str] = []
         self._repeat_guard = RepeatGuard(max_identical_rounds=max(2, int(self.limits.repeated_actions)))
@@ -2497,9 +2497,6 @@ class AgentLoop:
                 pacer = s.sprint_pacer if self.is_root else None
                 if pacer is not None and pacer.is_expired():
                     return self._finish("sprint", "истёк бюджет Sprint", True)
-                if self._repeat_stop:
-                    return self._finish("repeat_guard", "повтор действий без прогресса", True,
-                                        pause_reason=PAUSE_NO_PROGRESS)
                 self._deliver_background_answers()
                 self._deliver_background_results()
                 self._deliver_background()
@@ -2534,6 +2531,9 @@ class AgentLoop:
                               "и без новых результатов инструментов")
                     self._line(f"остановка: {detail}")
                     return self._final_turn("no_progress", detail)
+                if self._repeat_stop:
+                    return self._finish("repeat_guard", "повтор действий без прогресса", True,
+                                        pause_reason=PAUSE_NO_PROGRESS)
                 self._compact()
                 self._heartbeat_tick()
                 # S139-10: reminders are a separate observation channel and never spend a step.
@@ -3834,7 +3834,7 @@ class AgentLoop:
         # H08-S06-12 + H08-S10-08: RepeatGuard tracks shown + returned hashes; resets only on real tree move.
         if committed_file_change:
             self._repeat_guard.note_tree_moved()
-            self._repeat_warning_active = False
+            self._repeat_warning = None
         repeat_verdict = self._repeat_guard.record_round([
             ToolCallObservation(
                 tool=action.type,
@@ -3845,14 +3845,21 @@ class AgentLoop:
             )
         ])
         if repeat_verdict.triggered:
-            if self._repeat_warning_active:
-                self._repeat_stop = True
+            kind = repeat_verdict.kind
+            if kind == "identical_rounds" or kind == "periodic_cycle":
+                key = (kind, repeat_verdict.period)
+                prior = self._repeat_warning
+                if prior and prior[:2] == key and repeat_verdict.streak > prior[2]:
+                    self._repeat_stop = True
+                elif not prior or prior[:2] != key or repeat_verdict.streak < prior[2]:
+                    self._repeat_warning = (*key, repeat_verdict.streak)
+                    notice = "Обнаружен повтор действий без прогресса. Измени подход; повтор остановит цикл."
+                    self.s.session.append_transcript({"agent": self.agent_id, "step": self.step,
+                                                      "role": "observation", "content": notice})
+                    self._observe(notice)
             else:
-                self._repeat_warning_active = True
-                notice = "Обнаружен повтор действий без прогресса. Измени подход; повтор остановит цикл."
-                self.s.session.append_transcript({"agent": self.agent_id, "step": self.step,
-                                                  "role": "observation", "content": notice})
-                self._observe(notice)
+                # Mutating churn is telemetry, not proof of a consecutive repeated outcome.
+                self._repeat_warning = None
             self.s.session.append_step({
                 "agent": self.agent_id,
                 "step": self.step,
@@ -3863,6 +3870,8 @@ class AgentLoop:
                 "tool": repeat_verdict.tool,
                 "detail": repeat_verdict.detail,
             })
+        else:
+            self._repeat_warning = None
         # H08-S06-10: autonomous goal circuit breaker tracks consecutive turns without committed_file_change.
         if self._goal_circuit_breaker is not None and action.type != "finish":
             self._goal_circuit_breaker.record_turn(

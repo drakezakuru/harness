@@ -56,12 +56,19 @@ def checkpoint_from_file(path: Path, sid: str = "s1") -> dict[str, Any]:
     return json.loads((path / sid / "checkpoint.json").read_text(encoding="utf-8"))
 
 
+def _read_parts(cfg, count):
+    # Distinct meaningful results keep repetition policy out of this persistence fixture.
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        (ws / f"part-{i}.txt").write_text(f"part {i}")
+    return [act("read", path=f"part-{i}.txt") for i in range(count)]
+
+
 def test_runtime_writes_checkpoints_parts_and_stream_to_sqlite(tmp_path: Path) -> None:
     store = SQLiteStore(tmp_path / "runtime.sqlite3", "node-a")
-    # Серия одинаковых wait_children проверяет чекпоинты/поток, а не прогресс:
-    # no-progress guard (S139-11) поднят до максимума.
     cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
-    model = FakeModel([act("wait_children")] * 11 + [act("finish", summary="ok")])
+    model = FakeModel(_read_parts(cfg, 11) + [act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge(), session_factory=sqlite_session_factory(store))
     report = run_task(cfg, deps, "задача", "s1")
     assert report.stop_reason == "finish"
@@ -81,7 +88,7 @@ def test_resume_survives_provider_outage_and_node_restart(tmp_path: Path) -> Non
     cfg = make_config(tmp_path, model={"input_usd_per_mtok": 1_000_000.0},
                       limits={"no_progress_steps": 40})
     first = SQLiteStore(tmp_path / "a.sqlite3", "node-a")
-    script = [act("wait_children")] * 12 + [ModelError("network outage")]
+    script = _read_parts(cfg, 12) + [ModelError("network outage")]
     deps, _ = make_deps(FakeModel(script, tokens=(1, 0)), FakeBridge(),
                         session_factory=sqlite_session_factory(first))
     run = run_task(cfg, deps, "переживи обрыв", "s1")

@@ -32,13 +32,16 @@ class ActionSpec:
     handler: str = "port"  # port — метод ToolPort с тем же именем; loop — обрабатывает цикл
 
 
+LOCAL_ACTION_OPTIONS = {"read": frozenset({"hashline"}), "edit": frozenset({"hashline_edits"})}
+
+
 ACTIONS: dict[str, ActionSpec] = {
     spec.name: spec
     for spec in (
-        ActionSpec("read", ("path",), ("offset", "limit", "start_line", "end_line", "hashline")),
+        ActionSpec("read", ("path",), ("offset", "limit", "start_line", "end_line")),
         ActionSpec("write", ("path", "content")),
         # S135-02: `search`+`replace` or `blocks`; validate() normalizes to `blocks`.
-        ActionSpec("edit", ("path",), ("search", "replace", "blocks", "hashline_edits")),
+        ActionSpec("edit", ("path",), ("search", "replace", "blocks")),
         # S135-01: read-only ranked repository map; no token budget, artifact offload by _budget.
         ActionSpec("code_map", (), ("query", "path", "top")),
         ActionSpec("grep", ("pattern",), ("path",)),
@@ -137,7 +140,9 @@ def validate(action_type: str, params: dict[str, Any], *,
     missing = [p for p in spec.required if p not in params]
     if missing:
         raise ProtocolError(f"{action_type}: нет параметров {', '.join(missing)}")
-    extra = [p for p in params if p not in spec.required and p not in spec.optional]
+    # These opt-ins dispatch inside AgentLoop, not through the abstract ToolPort.
+    local_modes = LOCAL_ACTION_OPTIONS.get(action_type, frozenset())
+    extra = [p for p in params if p not in spec.required and p not in spec.optional and p not in local_modes]
     if extra:
         raise ProtocolError(f"{action_type}: лишние параметры {', '.join(sorted(extra))}")
     if action_type == "mcp_call" and not isinstance(params.get("arguments", {}), dict):

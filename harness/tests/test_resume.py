@@ -20,14 +20,21 @@ def cp(cfg, sid="s1"):
     return json.loads((Path(cfg.session.dir) / sid / "checkpoint.json").read_text(encoding="utf-8"))
 
 
+def _read_parts(cfg, count):
+    # Distinct meaningful results keep repetition policy out of this persistence fixture.
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        (ws / f"part-{i}.txt").write_text(f"part {i}")
+    return [act("read", path=f"part-{i}.txt") for i in range(count)]
+
+
 def test_checkpoint_written_every_ten_steps_not_before(tmp_path, monkeypatch):
-    # Серия одинаковых wait_children — про чекпоинты, а не про прогресс:
-    # no-progress guard (S139-11) поднят до максимума и не мешает сценарию.
     cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
     written: list[int] = []
     orig = Session.write_checkpoint
     monkeypatch.setattr(Session, "write_checkpoint", lambda self, st: (written.append(st["step"]), orig(self, st))[1])
-    model = FakeModel([act("wait_children")] * 25 + [act("finish", summary="ok")])
+    model = FakeModel(_read_parts(cfg, 25) + [act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge())
     run_task(cfg, deps, "t", "s1")
     assert written == [10, 20, 26]  # 10, 20 и финальный при остановке
@@ -35,10 +42,9 @@ def test_checkpoint_written_every_ten_steps_not_before(tmp_path, monkeypatch):
 
 
 def test_resume_continues_from_last_checkpoint_with_counters(tmp_path):
-    # Длинная серия wait_children нужна для чекпоинта; no-progress guard — максимум.
     cfg = make_config(tmp_path, model={"input_usd_per_mtok": 1_000_000.0},
                       limits={"no_progress_steps": 40})
-    script = [act("wait_children")] * 12 + [ModelError("упала сеть")]
+    script = _read_parts(cfg, 12) + [ModelError("упала сеть")]
     model1 = FakeModel(script, tokens=(1, 0))
     notifier = RecordingNotifier()
     deps, _ = make_deps(model1, FakeBridge(), notifier)
