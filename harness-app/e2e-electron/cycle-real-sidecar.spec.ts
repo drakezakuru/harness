@@ -96,6 +96,10 @@ async function localModel() {
       send(res, 429, { error: { code: "insufficient_quota" } });
       return;
     }
+    if (!fallback && data.model === model && data.messages?.at(-1)?.content?.includes("Side fixture question?")) {
+      send(res, 200, { choices: [{ message: { content: "Independent side fixture answer." } }] });
+      return;
+    }
     const next = replies.shift();
     if (data.model !== (fallback ? fallbackModel : model) || !next || !Array.isArray(data.messages) ||
         (next.expects && !data.messages.some(message => message.content?.includes(next.expects!)))) {
@@ -359,6 +363,7 @@ async function verifyArtifacts(session: NativeSession, target: string, cycle: un
   expect(await readFile(target, "utf8")).toBe(updated);
   await preview.getByRole("button", { name: "Apply rollback", exact: true }).click();
   await expect(rewind.getByText("Applied: 1 · Kept: 0", { exact: true })).toBeVisible();
+  await expect(rewind.locator(`[data-write-seq="${fakeKey ? 2 : 0}"][data-rollback-target="applied"]`)).toBeVisible();
   expect(await readFile(target, "utf8")).toBe(fakeKey ? interim : initial);
 
   const exportFormat = runStatus.getByRole("combobox", { name: /^Export format\b/ });
@@ -429,6 +434,14 @@ test("Electron and the real sidecar: revise, approve, answer, edit, rollback, ex
     const asked = await observed(native, "question", e => e.cycle === first.cycle);
     await expect(ownerQuestion(page)).toContainText("Which fixture wording should be used?");
     expect(await readFile(target, "utf8")).toBe(initial);
+    const sideInput = page.getByRole("textbox", { name: "Message", exact: true });
+    await sideInput.fill("/btw Side fixture question?");
+    await sideInput.press("Enter");
+    const side = page.getByRole("complementary", { name: "Side question (/btw)" });
+    await expect(side).toContainText("Independent side fixture answer.");
+    await sideInput.press("Escape");
+    await expect(side).toHaveCount(0);
+    await expect(ownerQuestion(page)).toBeVisible();
     await ownerQuestion(page).getByLabel("Custom answer").fill(answer);
     await ownerQuestion(page).getByRole("button", { name: "Send answer", exact: true }).click();
     await observed(native, "question.answered", e => e.question_id === asked.question_id && e.by === "owner");

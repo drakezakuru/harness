@@ -173,6 +173,10 @@ export interface CycleUserDecision {
 }
 
 export interface CycleRunSnapshot {
+  checkpointStep?: number;
+  idle?: "active" | "warning" | "stalled";
+  claims?: readonly import("../shell/fileClaims").FileClaimInfo[];
+  suggestions?: readonly import("../components/SuggestionChips").SuggestionChip[];
   cycle: string;
   folderId: string;
   folderToken: string;

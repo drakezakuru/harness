@@ -12,7 +12,7 @@ DEFAULT_UNTIL_STOP_STEPS = 100
 DEFAULT_UNTIL_STOP_MINUTES = 60
 
 VALID_COMMANDS = frozenset({
-    "start", "steer", "stop", "answer", "permission",
+    "start", "btw", "steer", "stop", "answer", "permission",
     "plan.approve", "limits.update", "findings.triage", "status", "shutdown",
 })
 
@@ -109,7 +109,7 @@ EVENT_SPECIFIC_FIELDS: dict[str, frozenset[str]] = {
     "stop.deferred": frozenset({"mode", "request_id", "tool", "effect"}),
     "stopped": frozenset({"reason", "partial", "aborted", "effect", "last_checkpoint", "aborted_step", "models_used"}),
     "finished": frozenset({
-        "summary", "partial", "stop_reason", "exit_code", "stage",
+        "suggestions", "summary", "partial", "stop_reason", "exit_code", "stage",
         "limitations", "evidence", "not_checked", "models_used",
     }),
     "plan.ready": frozenset({"plan_id", "summary", "files_planned", "risks"}),
@@ -122,7 +122,7 @@ EVENT_SPECIFIC_FIELDS: dict[str, frozenset[str]] = {
     "usage": frozenset({"tokens_in", "tokens_out", "usd", "tracked"}),
     "budget.warning": frozenset({"pct", "limit_kind", "threshold"}),
     "error": frozenset({"code", "message", "fatal", "step"}),
-    "heartbeat": frozenset({"step", "elapsed_ms", "activity"}),
+    "heartbeat": frozenset({"step", "elapsed_ms", "activity", "idle", "claims"}),
 }
 VALID_EVENTS = frozenset(EVENT_SPECIFIC_FIELDS)
 
@@ -133,6 +133,7 @@ COMMAND_ALLOWED_FIELDS: dict[str, frozenset[str]] = {
         "network", "limits", "plan_before_edit", "verification_policy", "usage_tracked",
         "mode",
     }),
+    "btw": frozenset({"v", "id", "cmd", "text"}),
     "steer": frozenset({"v", "id", "cmd", "request_id", "kind", "text", "agent"}),
     "stop": frozenset({"v", "id", "cmd", "mode", "target", "child", "reason"}),
     "answer": frozenset({"v", "id", "cmd", "question_id", "option_id", "text"}),
@@ -261,6 +262,9 @@ def validate_command(raw: Any, *, state: str | None = None, permission: str | No
                     or type(timeout) not in (int, float) or not 0 <= timeout <= 120):
                 raise ProtocolValidationError("invalid_request", "invalid verification review/retry options")
 
+    elif cmd == "btw":
+        if not isinstance(raw.get("text"), str) or not 1 <= len(raw["text"].strip()) <= 4000:
+            raise ProtocolValidationError("invalid_request", "invalid side question")
     elif cmd == "steer":
         if raw.get("kind") not in ("note", "goal"):
             raise ProtocolValidationError("invalid_request", "steer kind must be note|goal")

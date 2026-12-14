@@ -27,6 +27,7 @@ from urllib.parse import urlsplit
 from sqwidix.actions import Action
 from sqwidix.arbiter import ArbiterEscalator
 from sqwidix.config import Config, ModelConfig, load as load_config
+from sqwidix.btw import normalize_history_messages, run_btw
 from sqwidix.atomic_write import atomic_write_text, safe_open_read_bytes
 from sqwidix.cycle import (
     CycleBusy, CycleProtocolError, CycleRegistry, EventLedger, GlobalCycleRegistry,
@@ -45,6 +46,9 @@ from sqwidix.cycle_protocol import (
     validate_command,
     validate_event,
 )
+from sqwidix.file_claims import FileClaimStore
+from sqwidix.progress_heartbeat import WorkerIdleClassifier
+from sqwidix.summary_cards import SUMMARY_CARD_FILENAME, build_suggestion_chips
 from sqwidix.findings import FindingItem, FindingsEnvelope, FindingsError, build_safe_steer_payload, parse_findings_envelope
 from sqwidix.hooks import CLOSE_HOOK_BUDGET_MS, HookEngine, HookResult
 from sqwidix.limits import Limits
@@ -174,6 +178,7 @@ class SidecarServer:
         self._cond = threading.Condition(self._state_lock)
 
         self._rpc_cache: dict[str, dict[str, Any]] = {}
+        self._btw_worker: threading.Thread | None = None
         self._worker: threading.Thread | None = None
         self._shutdown_requested = False
 
@@ -305,6 +310,8 @@ class SidecarServer:
                 ev["seq"] = self._event_seq
                 validate_event(ev)
                 persisted = dict(ev)
+            if hasattr(self, "_idle") and event_name in {"step", "checkpoint", "usage", "child.started", "child.finished", "steer.applied"}:
+                self._idle.record_progress()
             nxt_state, nxt_partial = reduce_cycle_state(self.state, persisted)
             self.state = nxt_state
             if nxt_state in TERMINAL_CYCLE_STATES:
@@ -679,6 +686,8 @@ class SidecarServer:
                     out=self._log_err,
                 )
             )
+            self._btw_model = (base_deps.model if self.deps_factory is not None else
+                               HttpModel(replace(effective_cfg.model, timeout=min(12, effective_cfg.model.timeout)), wait_window_s=0.0))
             proxied_model = self._model_for_cycle(
                 base_deps.model, effective_cfg.model,
                 effective_cfg.fallback_model if self.deps_factory is None else None,
@@ -759,6 +768,7 @@ class SidecarServer:
                     base_deps,
                     model=proxied_model, clock=self._clock,
                     browser=None, web=port_web,
+                    file_claims=base_deps.file_claims or self._claim_store,
                     project_memory=capabilities.project_memory, skills_index=capabilities.skills_index,
                     project_commands=capabilities.project_commands, mcp_call=mcp_call,
                     role_model_factory=role_model,
@@ -964,6 +974,7 @@ class SidecarServer:
                             "partial": bool(report.partial),
                             "stop_reason": fin_sr,
                             "exit_code": exit_c,
+                            **({"suggestions": chips} if (chips := self._summary_suggestions()) else {}),
                             **({"limitations": redact(report.limitations)[:2000]} if report.limitations else {}),
                             **({"evidence": self._verification_evidence} if self._verification_evidence else {}),
                             **({"not_checked": self._not_checked} if self._not_checked else {}),
@@ -1227,6 +1238,8 @@ class SidecarServer:
         cmd = validated["cmd"]
         if cmd == "start":
             self._handle_start(validated)
+        elif cmd == "btw":
+            self._handle_btw(validated)
         elif cmd == "steer":
             self._handle_steer(validated)
         elif cmd == "stop":
@@ -1418,6 +1431,17 @@ class SidecarServer:
             self.ledger = ledger
             self.cycle_id = token.cycle_id if token is not None else str(cmd["cycle"])
             self.workspace = ws
+            self._btw_model = None
+            self._idle = WorkerIdleClassifier(clock=self._clock)
+            self._claim_store = None
+            self._claim_workspace = ws
+            if not state_dir.is_relative_to(ws):
+                try:
+                    claim_dir = state_dir / ("claims-" + folder_token_for(ws).split(":")[-1])
+                    if not any(path.is_symlink() for path in (claim_dir, claim_dir / "claims", claim_dir / "steps")):
+                        self._claim_store = FileClaimStore(claim_dir)
+                except OSError:
+                    pass
             self.session_id, self.session_dir = sid, session_dir
             self.steer_store, self._question_store = steer_store, question_store
             self._question_answers.clear()
@@ -1553,6 +1577,37 @@ class SidecarServer:
                 self._worker = None
                 self._release_simple_lock()
                 raise
+
+    def _handle_btw(self, cmd: dict[str, Any]) -> None:
+        request_id = str(cmd["id"])
+        with self._state_lock:
+            model = getattr(self, "_btw_model", None)
+            session_dir = self.session_dir
+            if model is None or session_dir is None or self.state in TERMINAL_CYCLE_STATES or self.state == "idle":
+                self._rpc_err(request_id, "btw", "cycle_terminal", "no active context")
+                return
+            if self._btw_worker is not None and self._btw_worker.is_alive():
+                self._rpc_err(request_id, "btw", "side_question_busy", "another side question is running")
+                return
+
+            def answer() -> None:
+                try:
+                    history = []
+                    try:
+                        raw, _, _ = safe_open_read_bytes(session_dir, "checkpoint.json", max_bytes=8 * 1024 * 1024)
+                        checkpoint = json.loads(raw)
+                        if isinstance(checkpoint, dict) and isinstance(checkpoint.get("messages"), list):
+                            history = normalize_history_messages(checkpoint["messages"])
+                    except (OSError, ValueError, ToolError):
+                        pass
+                    result = run_btw(cmd["text"], model=model, history=history, tool_schemas=())
+                    self._rpc_ok(request_id, "btw", {"answer": redact(result.answer)[:12000],
+                                                     "ephemeral": True, "steps": result.steps})
+                except Exception:
+                    self._rpc_err(request_id, "btw", "side_question_failed", "side question failed")
+
+            self._btw_worker = threading.Thread(target=answer, daemon=True, name="sqwidix-btw")
+            self._btw_worker.start()
 
     def _handle_steer(self, cmd: dict[str, Any]) -> None:
         cmd_id = cmd["id"]
@@ -1746,6 +1801,34 @@ class SidecarServer:
                         self._warned_limits.discard(k)
             self._rpc_ok(cmd_id, "limits.update", {"limits": dict(self.limits_dict)})
 
+    def _summary_suggestions(self) -> list[dict[str, Any]]:
+        try:
+            if self.session_dir is not None:
+                raw, _, _ = safe_open_read_bytes(self.session_dir, SUMMARY_CARD_FILENAME, max_bytes=65536)
+                body = json.loads(raw)
+                if isinstance(body, dict) and isinstance(body.get("suggestions"), list):
+                    return [{k: redact(v) if isinstance(v, str) else v for k, v in chip.items()}
+                            for chip in build_suggestion_chips(body["suggestions"])]
+        except (OSError, ValueError, ToolError):
+            pass
+        return []
+
+    def _activity_payload(self) -> dict[str, Any]:
+        working = self.state in {"running", "stalled"}
+        idle = self._idle.classify().state if working and hasattr(self, "_idle") else "active"
+        store = getattr(self, "_claim_store", None)
+        claims = []
+        if store is not None and self.session_dir is not None and self.state not in TERMINAL_CYCLE_STATES:
+            workspace = getattr(self, "_claim_workspace", None)
+            if workspace is not None:
+                for claim in store.list_claims()[:24]:
+                    path = Path(claim.path)
+                    if path.is_relative_to(workspace):
+                        claims.append({"path": str(path.relative_to(workspace))[:512],
+                                       "tab_id": claim.tab_id, "worker_id": claim.worker_id,
+                                       "expires_at": claim.expires_at})
+        return {"idle": idle, "claims": claims}
+
     def _handle_status(self, cmd: dict[str, Any]) -> None:
         with self._state_lock:
             res = {
@@ -1763,6 +1846,7 @@ class SidecarServer:
                 "findings": self._findings_payload(self.state == "waiting_review") if self._findings else None,
                 "last_checkpoint": self._last_checkpoint,
                 "waiting_on": self.waiting_on,
+                **self._activity_payload(),
                 "aborted": self.aborted,
                 "partial": self.partial,
                 **({"summary": self.summary} if self.summary else {}),
@@ -1805,6 +1889,15 @@ class SidecarServer:
             signal.signal(signal.SIGINT, _on_sig)
             signal.signal(signal.SIGTERM, _on_sig)
 
+        def activity_tick() -> None:
+            while not stop_activity.wait(5):
+                with self._state_lock:
+                    if self.state == "idle" or self.state in TERMINAL_CYCLE_STATES:
+                        continue
+                    self._emit_event("heartbeat", self._activity_payload(), step=self.step)
+        stop_activity = threading.Event()
+        activity_thread = threading.Thread(target=activity_tick, daemon=True, name="sqwidix-activity")
+        activity_thread.start()
         try:
             self._emit_ready()
             while not self._shutdown_requested:
@@ -1827,6 +1920,7 @@ class SidecarServer:
                 if not stripped:
                     continue
                 self.handle_command(stripped)
+            stop_activity.set()
             if self._worker is not None and self._worker.is_alive():
                 self._worker.join(timeout=5.0)
                 if self._worker.is_alive():
@@ -1837,6 +1931,7 @@ class SidecarServer:
                 # Normal close: the worker's finally already released; this covers an idle server.
                 self._release_simple_lock()
         finally:
+            stop_activity.set()
             if in_main:
                 if prev_int is not None:
                     signal.signal(signal.SIGINT, prev_int)

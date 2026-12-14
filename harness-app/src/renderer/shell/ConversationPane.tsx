@@ -261,8 +261,11 @@ export default function ConversationPane({ permission, claims }: { permission?: 
   const { thread, folderName, diffs, openTab, tab, togglePane } = studio;
   const cycle = useOptionalCycle();
   const btw = useOptionalBtw();
+  const current = cycle?.activeCycle?.folderId === studio.folderId ? cycle?.activeCycle : null;
+  const visibleClaims = claims ?? current?.claims;
+  const lastCycle = cycle?.runs.find(run => run.folderId === studio.folderId);
   return <section className="hc-chat" aria-label={t("Local chat", "Локальный чат")}>
-    <header className="hc-header"><div className="hc-location"><h1 title={thread?.title}>{thread?.title || t("New task", "Новая задача")}</h1><span className="hc-folder" title={folderName}><Folder size={12} />{folderName || t("No folder", "Без папки")}</span>{claims && claims.length > 0 && <Suspense fallback={null}><FileClaimBadge claims={claims} tabId={thread?.id ?? "default"} /></Suspense>}</div>
+    <header className="hc-header"><div className="hc-location"><h1 title={thread?.title}>{thread?.title || t("New task", "Новая задача")}</h1><span className="hc-folder" title={folderName}><Folder size={12} />{folderName || t("No folder", "Без папки")}</span>{visibleClaims && visibleClaims.length > 0 && <Suspense fallback={null}><FileClaimBadge claims={visibleClaims} tabId={thread?.id ?? "default"} /></Suspense>}</div>
       <div className="hc-header-tools">{cycle?.engineMode === "real" ? <span className="hc-offline" role="status">{t("Real mode", "Реальный режим")}<span className="hc-offline-long"> · {cycle.statusLoading ? t("Checking engine…", "Проверка движка…") : cycle.statusUnavailable ? t("Engine unavailable", "Движок недоступен") : t("Local engine", "Локальный движок")}</span></span> : <span className="hc-offline" title={t("Replies are simulated locally. No model or commands are run.", "Ответы симулируются локально. Модель и команды не запускаются.")}>{t("Simulation", "Симуляция")}</span>}
         <button type="button" aria-label={t("View local preview", "Открыть локальный предпросмотр")} title={t("View local preview", "Открыть локальный предпросмотр")} onClick={() => openTab("diff")}><Eye size={16} /></button>
         <button type="button" aria-label={t(`Diff (${diffs.length})`, `Изменения (${diffs.length})`)} title={t("Open Diff", "Открыть вкладку «Изменения»")} onClick={() => openTab("diff")}><FileDiff size={16} /><small>{diffs.length}</small></button>
@@ -272,6 +275,9 @@ export default function ConversationPane({ permission, claims }: { permission?: 
     {thread && <ThreadLog key={thread.id} thread={thread} studio={studio} />}
     <div className={thread ? "hc-dock" : "hc-empty"}><div className="hc-column">
       {thread ? <ProgressPills thread={thread} openTab={openTab} /> : <><Greeting real={cycle?.engineMode === "real"} /><FirstRunChecklist /></>}
+      {current?.idle === "stalled" && <p role="status">{t("Worker stalled", "Воркер простаивает")}</p>}
+      {!!lastCycle?.suggestions?.length && !cycle?.midCycleLocked && <SuggestionChips chips={lastCycle.suggestions} onSelect={prompt => studio.setDraft(prompt)} />}
+      {current?.checkpointStep !== undefined && <small>{t(`Durable checkpoint: step ${current.checkpointStep}`, `Сохранённая точка: шаг ${current.checkpointStep}`)}</small>}
       <CyclePanel folderId={studio.folderId} folderName={folderName} threadId={thread?.id ?? "default"} currentPermission={studio.permissionMode} />
       <Suspense fallback={null}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}<Composer />
       {!thread && <QuickActions openTab={openTab} />}

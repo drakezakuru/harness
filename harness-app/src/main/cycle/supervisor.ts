@@ -480,7 +480,9 @@ export class CycleSupervisor {
     }
 
     let cmd: Record<string, unknown>;
-    if (args.op === "cycle.steer") {
+    if (args.op === "cycle.btw") {
+      cmd = { cmd: "btw", text: args.params["text"] };
+    } else if (args.op === "cycle.steer") {
       cmd = {
         cmd: "steer",
         request_id: args.params["requestId"],
@@ -545,7 +547,7 @@ export class CycleSupervisor {
       throw bridgeError("invalid_request", "unknown_operation", `unsupported cycle command ${args.op}`);
     }
 
-    const reply = await s.sidecar.sendCommand(cmd, { state: s.state, permission: s.permission });
+    const reply = await s.sidecar.sendCommand(cmd, { state: s.state, permission: s.permission, ...(args.op === "cycle.btw" ? { timeoutMs: 30000 } : {}) });
     if (!reply.ok) {
       throw bridgeError(
         "conflict",

@@ -1065,6 +1065,10 @@
       "timeoutMs": 0,
       "note": "Starts a supervised local `harness sidecar` child without SSH or --detach; goal/settings cross via stdin start command."
     },
+    "cycle.btw": {
+      "transport": "sidecar", "kind": "json", "folder": "required",
+      "mutation": false, "params": ["cycle", "text"], "timeoutMs": 30000
+    },
     "cycle.steer": {
       "transport": "sidecar",
       "kind": "json",

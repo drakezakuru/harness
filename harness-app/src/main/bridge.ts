@@ -556,6 +556,7 @@ export class LocalFolderBridge {
     switch (op) {
       case "cycle.grant":
         return this.supervisor.grantCycle({ folderId: folderId!, folderPath: folderPath!, params });
+      case "cycle.btw":
       case "cycle.steer":
       case "cycle.stop":
       case "cycle.answer":
