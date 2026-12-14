@@ -10,6 +10,12 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+from .terminal_sanitize import (
+    sanitize_terminal_command,
+    sanitize_terminal_path,
+    sanitize_terminal_text,
+)
+
 
 @dataclass(frozen=True)
 class CliContext:
@@ -93,6 +99,60 @@ def add_deep_inspect_flag(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def sanitize_plugin_display(details: Mapping[str, Any]) -> dict[str, Any]:
+    """H08-S05-02: Sanitize plugin paths, commands, hooks, and MCP entries before terminal display."""
+    clean = dict(details)
+    if isinstance(clean.get("id"), str):
+        clean["id"] = sanitize_terminal_text(clean["id"])
+    if isinstance(clean.get("name"), str):
+        clean["name"] = sanitize_terminal_text(clean["name"])
+    if isinstance(clean.get("path"), (str, Path)):
+        clean["path"] = sanitize_terminal_path(clean["path"])
+    if isinstance(clean.get("command"), str):
+        clean["command"] = sanitize_terminal_command(clean["command"])
+    elif isinstance(clean.get("command"), Sequence):
+        clean["command"] = sanitize_terminal_command(clean["command"])
+    if isinstance(clean.get("commands"), Sequence) and not isinstance(clean["commands"], (str, bytes)):
+        sanitized_cmds: list[Any] = []
+        for item in clean["commands"]:
+            if isinstance(item, (str, Path)):
+                sanitized_cmds.append(sanitize_terminal_command(str(item)))
+            elif isinstance(item, Mapping):
+                entry = dict(item)
+                if isinstance(entry.get("path"), (str, Path)):
+                    entry["path"] = sanitize_terminal_path(entry["path"])
+                if isinstance(entry.get("command"), (str, Sequence)) and not isinstance(entry.get("command"), bytes):
+                    entry["command"] = sanitize_terminal_command(entry["command"])
+                sanitized_cmds.append(entry)
+            else:
+                sanitized_cmds.append(item)
+        clean["commands"] = sanitized_cmds
+    return clean
+
+
+def format_plugin_summary(details: Mapping[str, Any]) -> str:
+    """H08-S05-02: Format plugin identity, local path, and commands safely for terminal output."""
+    safe = sanitize_plugin_display(details)
+    parts: list[str] = []
+    plugin_id = safe.get("id") or safe.get("name") or "<unknown>"
+    parts.append(f"plugin={plugin_id}")
+    if safe.get("path"):
+        parts.append(f"path={safe['path']}")
+    if safe.get("command"):
+        parts.append(f"command={safe['command']}")
+    if safe.get("commands"):
+        rendered = []
+        for item in safe["commands"]:
+            if isinstance(item, Mapping):
+                rendered.append(str(item.get("command") or item.get("path") or ""))
+            else:
+                rendered.append(str(item))
+        rendered = [r for r in rendered if r]
+        if rendered:
+            parts.append(f"commands={', '.join(rendered)}")
+    return " ".join(parts)
+
+
 def inspect_plugin_with_options(
     details: Mapping[str, Any],
     *,
@@ -100,17 +160,17 @@ def inspect_plugin_with_options(
     plugin_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """Attach opt-in static AST diagnostic hints when `--deep` is enabled."""
-    result = dict(details)
-    if not deep:
-        return result
-    from .plugin_scanner import inspect_plugin_deep
-
     target_dir: Path | None = None
     if plugin_dir is not None:
         target_dir = Path(plugin_dir)
     elif isinstance(details.get("path"), str) and details["path"]:
         candidate = Path(details["path"])
         target_dir = candidate if candidate.is_dir() else candidate.parent
+    result = sanitize_plugin_display(details)
+    if not deep:
+        return result
+    from .plugin_scanner import inspect_plugin_deep
+
     result["deep_inspection"] = (
         inspect_plugin_deep(target_dir)
         if target_dir is not None
