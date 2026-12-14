@@ -13,6 +13,9 @@ from harness.config import Config
 from harness.memory import DEFAULT_DB_NAME, Fact, MemoryDB, MemorySkill, redact
 from harness.soul import Persona
 
+from .memory_inbox import MemoryInbox
+from .memory_mirror import MemoryMirror, MemorySearch
+
 if TYPE_CHECKING:
     from harness.self_review import ReviewResult
 
@@ -47,6 +50,9 @@ class MemoryRuntime:
         max_facts: int = 50,
         persona: Persona | None = None,
         clock: Callable[[], float] = time.time,
+        inbox_enabled: bool = False,
+        inbox_dir: str | Path | None = None,
+        skills_dir: str | Path | None = None,
     ) -> None:
         if context_chars < 200:
             raise ValueError("бюджет скрытого промпта слишком мал")
@@ -68,6 +74,15 @@ class MemoryRuntime:
             every_n_tasks=review_every_n_tasks, max_facts=max_facts,
         )
         self.user_id, self.context_chars = user_id, context_chars
+        # Opt-in reviewable inbox: OFF by default; the agent only gets `inbox.agent_api()`.
+        self.inbox = MemoryInbox(
+            Path(inbox_dir) if inbox_dir is not None else path.with_name("memory-inbox"),
+            self.db, user_id=user_id, skills_dir=skills_dir, enabled=inbox_enabled,
+        )
+        self.search = MemorySearch(self.db, user_id)
+
+    def mirror(self, path: str | Path) -> MemoryMirror:
+        return MemoryMirror(self.db, self.user_id, path)
 
     @classmethod
     def from_config(cls, cfg: Config, *, session_dir: str | Path) -> MemoryRuntime:
