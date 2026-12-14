@@ -335,26 +335,35 @@ async def test_agent_limits_set_is_cas_and_out_of_range_changes_nothing(cfg, app
     assert code == EXIT_OK, err
     start = frame(out)["data"]
     assert start["max_steps"] is None and start["revision"] == "1"
-    for bad in ({"max_steps": "9"}, {"max_steps": "5001"}, {"max_tokens": "255"}, {"max_tokens": "32769"}, {"max_steps": "ten"}):
-        code, _, err = await parity(cfg, "limits.set", *p(**{"max_steps": "50", "max_tokens": "4096", **bad}), "--revision", "1")
+    # Seed the older panel setting independently of the A20 parity surface.
+    seeded = await command(app_client, headers, "PATCH", "/api/settings/agent-limits",
+                           {"max_steps": None, "max_tokens": 4096}, revision="1")
+    assert (seeded["max_steps"], seeded["max_tokens"], seeded["revision"]) == (None, 4096, "2")
+    for bad in ({"max_steps": "9"}, {"max_steps": "5001"}, {"max_steps": "ten"}, {"max_tokens": "4096"}):
+        code, _, _ = await parity(cfg, "limits.set", *p(**{"max_steps": "50", **bad}), "--revision", "2")
         assert code == EXIT_USAGE, bad
     async with transaction(sessionmaker) as s:
         db = await s.get(AgentLimitSettingsRow, 1, populate_existing=True)
-        assert (db.max_steps, db.max_tokens, db.revision) == (None, None, 1)
-    code, _, err = await parity(cfg, "limits.set", *p(max_steps="50", max_tokens="4096"), "--revision", "4")
+        assert (db.max_steps, db.max_tokens, db.revision) == (None, 4096, 2)
+    code, _, err = await parity(cfg, "limits.set", *p(max_steps="50"), "--revision", "99")
     assert code == EXIT_CONFLICT and "stale_revision" in err
-    code, out, err = await parity(cfg, "limits.set", *p(max_steps="50", max_tokens="4096"), "--revision", "1")
+    async with transaction(sessionmaker) as s:
+        db = await s.get(AgentLimitSettingsRow, 1, populate_existing=True)
+        assert (db.max_steps, db.max_tokens, db.revision) == (None, 4096, 2)
+    code, out, err = await parity(cfg, "limits.set", *p(max_steps="50"), "--revision", "2")
     assert code == EXIT_OK, err
     async with transaction(sessionmaker) as s:
         db = await s.get(AgentLimitSettingsRow, 1, populate_existing=True)
-        assert (db.max_steps, db.max_tokens, db.revision) == (50, 4096, 2)
+        assert (db.max_steps, db.max_tokens, db.revision) == (50, 4096, 3)
     seen = await panel(app_client, headers, "/api/settings/agent-limits")
-    assert (seen["max_steps"], seen["max_tokens"], seen["revision"], seen["effective_max_steps"]) == (50, 4096, "2", 50)
-    code, out, err = await parity(cfg, "limits.set", *p(max_steps="null", max_tokens="null"), "--revision", "2")  # null = environment value
+    assert (seen["max_steps"], seen["max_tokens"], seen["revision"], seen["effective_max_steps"]) == (50, 4096, "3", 50)
+    code, out, err = await parity(cfg, "limits.set", *p(max_steps="null"), "--revision", "3")
     assert code == EXIT_OK, err
     async with transaction(sessionmaker) as s:
         db = await s.get(AgentLimitSettingsRow, 1, populate_existing=True)
-        assert (db.max_steps, db.max_tokens, db.revision) == (None, None, 3)
+        assert (db.max_steps, db.max_tokens, db.revision) == (None, 4096, 4)
+    seen = await panel(app_client, headers, "/api/settings/agent-limits")
+    assert seen["effective_max_steps"] == start["effective_max_steps"]
 
 
 async def test_models_get_set_roundtrip_with_revision(cfg, app_client, headers, sessionmaker):
