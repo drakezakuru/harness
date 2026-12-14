@@ -12,8 +12,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import atomic_write_text
-from harness.execution import (
+from .atomic_write import atomic_write_text
+from .execution import (
     SANDBOX_COMPLETENESS_FULL,
     NamespaceStatus,
     SandboxBackendProfile,
@@ -23,7 +23,7 @@ from harness.execution import (
     sandbox_enforcement_event,
     verify_sandbox_boundaries,
 )
-from harness.safety import redact
+from .safety import redact
 
 _FORBIDDEN_KEYS = frozenset({"cli_path", "executable", "argv", "env", "environ", "headers", "password", "token"})
 

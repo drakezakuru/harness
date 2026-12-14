@@ -27,13 +27,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from harness.commands import ProjectCommand
-    from harness.config import Config
-    from harness.project_memory import ProjectMemoryStore
-    from harness.skills_progressive import SkillsProgressiveIndex
-    from harness.subagent_registry import SubagentRegistry
+    from .commands import ProjectCommand
+    from .config import Config
+    from .project_memory import ProjectMemoryStore
+    from .skills_progressive import SkillsProgressiveIndex
+    from .subagent_registry import SubagentRegistry
 
-from harness.atomic_write import WriteTransaction, atomic_write_bytes, safe_open_read_bytes
+from .atomic_write import WriteTransaction, atomic_write_bytes, safe_open_read_bytes
 from .actions import ProtocolError, validate
 from .background import (
     AUTO_BACKGROUND_NEVER_ACTIONS,
@@ -43,8 +43,8 @@ from .background import (
     format_auto_background_response,
     validate_auto_background_timeout_ms,
 )
-from harness.children import ChildManager
-from harness.code_search import ReadTracker
+from .children import ChildManager
+from .code_search import ReadTracker
 from .code_map import MAX_MAP_TOP, build_code_map
 from .edit_blocks import (
     EditProtocolError,
@@ -53,7 +53,7 @@ from .edit_blocks import (
     format_edit_error,
     normalize_edit_blocks,
 )
-from harness.images import (
+from .images import (
     MAX_IMAGE_BYTES,
     ImageInfo,
     ImageRegistry,
@@ -62,14 +62,14 @@ from harness.images import (
     sniff_image,
     within_limits,
 )
-from harness.limits import parse_physical_limits
-from harness.network_gate import NetworkDeniedError, NetworkGate, fetch_pinned_public_bytes, resolve_and_validate_public_ip
+from .limits import parse_physical_limits
+from .network_gate import NetworkDeniedError, NetworkGate, fetch_pinned_public_bytes, resolve_and_validate_public_ip
 from .plugins import PluginRegistry
-from harness.port import ToolError, ToolPort
-from harness.safety import redact
-from harness.secret_paths import assert_write_path_allowed, is_secret_read_denied, is_vcs_or_config_path
-from harness.session import Session
-from harness.subagent_registry import WorkerLiveness
+from .port import ToolError, ToolPort
+from .safety import redact
+from .secret_paths import assert_write_path_allowed, is_secret_read_denied, is_vcs_or_config_path
+from .session import Session
+from .subagent_registry import WorkerLiveness
 
 OUTPUT_LIMIT = 8000       # символов в контекст; больше — в артефакт, в контекст хвост и путь
 TAIL_CHARS = 2000
@@ -1159,11 +1159,11 @@ def workspace_capabilities(
     diagnostic: Callable[[str], None] | None = None,
 ) -> WorkspaceCapabilities:
     """Shared sidecar/CLI construction; network and project command execution default to denied."""
-    from harness.commands import load_project_commands
-    from harness.cycle import folder_token_for
-    from harness.project_memory import ProjectMemoryStore
-    from harness.skills_progressive import SkillsProgressiveIndex
-    from harness.subagent_registry import default_registry
+    from .commands import load_project_commands
+    from .cycle import folder_token_for
+    from .project_memory import ProjectMemoryStore
+    from .skills_progressive import SkillsProgressiveIndex
+    from .subagent_registry import default_registry
 
     workspace = Path(cfg.workspace.root).resolve()
     state = Path(cfg.session.dir).resolve()

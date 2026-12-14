@@ -15,18 +15,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from harness.approvals import validate_approval_entry, validate_auto_class
-from harness.limits import Limits, finite_limit
-from harness.network_gate import (
+from .approvals import validate_approval_entry, validate_auto_class
+from .limits import Limits, finite_limit
+from .network_gate import (
     NETWORK_MODES,
     NetworkMode,
     NetworkPolicy,
     NetworkPolicyScopeError,
     scope_network_policy,
 )
-from harness.permissions import PermissionRuleError, parse_host_rules
-from harness.profile import ProfileError, ServerProfile
-from harness.progress_heartbeat import DEFAULT_INTERVAL_S
+from .permissions import PermissionRuleError, parse_host_rules
+from .profile import ProfileError, ServerProfile
+from .progress_heartbeat import DEFAULT_INTERVAL_S
 
 # S134-04: имя LLM-профиля — короткий стабильный идентификатор, не путь и не Model ID.
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")

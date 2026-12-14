@@ -16,17 +16,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from harness.actions import Action
-from harness.approvals import ScoreAuthorization, ScoreAuthorizationStore
-from harness.breakage_report import REVIEWER, WATCHDOG
-from harness.policy_rails import (
+from .actions import Action
+from .approvals import ScoreAuthorization, ScoreAuthorizationStore
+from .breakage_report import REVIEWER, WATCHDOG
+from .policy_rails import (
     AnalysisResult,
     EnsembleSecurityAnalyzer,
     RiskLevel,
     default_ensemble,
     normalize_command_text,
 )
-from harness.safety import redact
+from .safety import redact
 
 BLOCK_ABOVE = 0.6       # «нет» увереннее этого — блок сразу
 NEAR_NO_FROM = 0.4      # от этого до BLOCK_ABOVE включительно — «почти-нет»

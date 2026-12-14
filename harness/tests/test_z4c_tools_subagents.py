@@ -11,8 +11,8 @@ from typing import Any
 import pytest
 
 from conftest import FakeModel, act, make_config, make_deps
-from harness.acp import AcpServer
-from harness.background import (
+from sqwidix.acp import AcpServer
+from sqwidix.background import (
     AUTO_BACKGROUND_NEVER_ACTIONS,
     AutoBackgroundResult,
     BackgroundTasks,
@@ -20,15 +20,15 @@ from harness.background import (
     format_auto_background_response,
     validate_auto_background_timeout_ms,
 )
-from harness.persistent_worker import (
+from sqwidix.persistent_worker import (
     SeatStopPrecondition as PWSeatStopPrecondition,
     WorkerLiveness as PWWorkerLiveness,
     WorkerSeat as PWWorkerSeat,
     checked_seat_stop as pw_checked_seat_stop,
     liveness_from_snapshot,
 )
-from harness.port import ToolError
-from harness.subagent_registry import (
+from sqwidix.port import ToolError
+from sqwidix.subagent_registry import (
     ACTIVITY_LIVENESS_VALUES,
     RESUMABILITY_VALUES,
     SESSION_LIVENESS_VALUES,
@@ -38,7 +38,7 @@ from harness.subagent_registry import (
     checked_seat_stop,
     classify_worker_liveness,
 )
-from harness.tools import AutoBackgroundToolPort, LocalPort
+from sqwidix.tools import AutoBackgroundToolPort, LocalPort
 
 
 # ---------------------------------------------------------------------------

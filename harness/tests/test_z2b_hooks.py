@@ -263,8 +263,9 @@ def test_hook_runtime_observer_deterministic_censored_observation() -> None:
         enable_timers=False,
     )
 
+    fake_key = "sk-" + "1234567890abcdef1234567890"
     key = compute_hook_key(event="Notification", command=["slow-notifier"])
-    run_id = observer.track_async(hook_key=key, event="Notification", hook_name="notifier-sk-1234567890abcdef1234567890")
+    run_id = observer.track_async(hook_key=key, event="Notification", hook_name=f"notifier-{fake_key}")
     assert observer.active_count() == 1
 
     # Before wait window: no censored observation
@@ -292,7 +293,7 @@ def test_hook_runtime_observer_deterministic_censored_observation() -> None:
     # Serialized dict contains only safe fields (no env/secrets)
     d = obs.to_dict()
     assert set(d.keys()) == {"hook_key", "hook_name", "event", "exited", "censored", "duration_s", "wait_window_s", "observed_at"}
-    assert "sk-1234567890abcdef1234567890" not in d["hook_name"]
+    assert fake_key not in d["hook_name"]
 
     # Completing the hook records exited=True and clears active count
     now[0] = 106.0

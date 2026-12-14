@@ -14,7 +14,7 @@ from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
-from harness.subagent_registry import (
+from .subagent_registry import (
     ACTIVITY_LIVENESS_VALUES,
     RESUMABILITY_VALUES,
     SESSION_LIVENESS_VALUES,
@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover — optional server_deps
     bindings = None  # type: ignore[assignment]
 
 try:
-    from harness.offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker, WorkerError
+    from .offline_worker import Assignment, FakeRuntime, FakeTransport, OfflineWorker, WorkerError
 except ImportError:  # pragma: no cover — optional server_deps
     Assignment = Any  # type: ignore[misc,assignment]
     FakeRuntime = None  # type: ignore[misc,assignment]

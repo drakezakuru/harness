@@ -19,15 +19,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import (
+from .atomic_write import (
     atomic_write_bytes,
     file_identity,
     safe_open_read_bytes,
     sha256_bytes,
 )
-from harness.port import ToolError
-from harness.session import Session, read_tool_intents
-from harness.write_journal import MAX_VERSION_BYTES
+from .port import ToolError
+from .session import Session, read_tool_intents
+from .write_journal import MAX_VERSION_BYTES
 
 VALID_TOOL_INTENT_STATUSES = frozenset({"pending", "running", "completed", "interrupted"})
 INFLIGHT_INTENT_STATUSES = frozenset({"pending", "running", "interrupted"})

@@ -30,10 +30,10 @@ from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from harness.actions import ACTIONS
-from harness.policy_rails import extract_action_texts, normalize_command_text
-from harness.safety import outside_workspace, redact
-from harness.trust import TrustStore
+from .actions import ACTIONS
+from .policy_rails import extract_action_texts, normalize_command_text
+from .safety import outside_workspace, redact
+from .trust import TrustStore
 
 LOGGER = logging.getLogger(__name__)
 

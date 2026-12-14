@@ -23,8 +23,8 @@ from typing import Any
 import pytest
 
 from conftest import FakeBridge
-from harness.actions import Action
-from harness.approvals import (
+from sqwidix.actions import Action
+from sqwidix.approvals import (
     ApprovalPolicy,
     ConfirmationReason,
     PolicySnapshot,
@@ -33,8 +33,8 @@ from harness.approvals import (
     compute_policy_revision,
     is_prompt_user,
 )
-from harness.jev import JevGate, JevLog, JevMetrics, StepRecord, build_request, escape_xml_content
-from harness.permissions import (
+from sqwidix.jev import JevGate, JevLog, JevMetrics, StepRecord, build_request, escape_xml_content
+from sqwidix.permissions import (
     EXPLICIT_ACTIONS,
     PROMPT_USER_EFFECT,
     PermissionPolicy,
@@ -46,7 +46,7 @@ from harness.permissions import (
     parse_policy_toml,
     wildcard_blocked_by_explicit_actions,
 )
-from harness.policy_rails import (
+from sqwidix.policy_rails import (
     RAIL_CATASTROPHIC_DELETE,
     RAIL_FETCH_TO_EXEC,
     RAIL_RAW_DISK_OP,
@@ -58,7 +58,7 @@ from harness.policy_rails import (
     evaluate_policy_rails,
     normalize_command_text,
 )
-from harness.saved_approvals import (
+from sqwidix.saved_approvals import (
     CHOICE_ALWAYS,
     CHOICE_ONCE,
     EVENT_SAVE_REFUSED,

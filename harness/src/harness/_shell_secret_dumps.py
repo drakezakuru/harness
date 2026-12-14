@@ -16,7 +16,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from harness.policy_rails import normalize_command_text
+from .policy_rails import normalize_command_text
 
 RULE_ID_SECRET_DUMP = "H08-S04-14"
 

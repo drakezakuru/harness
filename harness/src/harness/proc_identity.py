@@ -1,4 +1,3 @@
-# SPDX-License-Identifier: MIT
 """Process identity helpers for PID-reuse-safe lock and lease ownership (H08-S02-04).
 
 On Linux, reads field 22 (``starttime``) from ``/proc/<pid>/stat``, parsing

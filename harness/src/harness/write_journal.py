@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from harness.atomic_write import (
+from .atomic_write import (
     FileIdentity,
     _check_regular_stat,
     _open_dir_chain,
@@ -24,10 +24,10 @@ from harness.atomic_write import (
     safe_open_read_bytes,
     sha256_bytes,
 )
-from harness.port import ToolError
-from harness.safety import contains_secret
-from harness.secret_paths import assert_write_path_allowed
-from harness.snapshot import (
+from .port import ToolError
+from .safety import contains_secret
+from .secret_paths import assert_write_path_allowed
+from .snapshot import (
     MAX_BINARY_SNAPSHOT_BYTES,
     SandboxGuaranteeError,
     assert_metadata_outside_workspace,
@@ -116,7 +116,7 @@ class WriteRecord:
 
 
 def _valid_path(rel: str) -> None:
-    from harness.rollback import validate_cycle_relpath
+    from .rollback import validate_cycle_relpath
 
     validate_cycle_relpath(rel)
     assert_write_path_allowed(rel)

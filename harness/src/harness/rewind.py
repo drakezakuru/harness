@@ -17,12 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.atomic_write import atomic_write_bytes, file_identity, safe_open_read_bytes, safe_unlink
-from harness.port import ToolError
-from harness.rollback import RollbackItem, RollbackResult
-from harness.session import READABLE_VERSIONS, SESSION_ID, Session, read_rewind_history
-from harness.snapshot import SAFE_GIT_FLAGS, build_safe_git_command, run_safe_git
-from harness.write_journal import MAX_VERSION_BYTES, WriteJournal, WriteRecord, read_version_blob
+from .atomic_write import atomic_write_bytes, file_identity, safe_open_read_bytes, safe_unlink
+from .port import ToolError
+from .rollback import RollbackItem, RollbackResult
+from .session import READABLE_VERSIONS, SESSION_ID, Session, read_rewind_history
+from .snapshot import SAFE_GIT_FLAGS, build_safe_git_command, run_safe_git
+from .write_journal import MAX_VERSION_BYTES, WriteJournal, WriteRecord, read_version_blob
 
 
 @dataclass(frozen=True)

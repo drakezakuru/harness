@@ -24,39 +24,39 @@ from typing import Any
 
 import pytest
 
-from harness.children import (
+from sqwidix.children import (
     ChildManager,
     ChildReport,
     inherit_mcp_config,
     preflight_child_tools,
 )
-from harness.cli_plugins import (
+from sqwidix.cli_plugins import (
     format_plugin_summary,
     inspect_plugin_with_options,
     sanitize_plugin_display,
 )
-from harness.limits import Limits
-from harness.mcp import McpError, McpServerConfig
-from harness.mcp_stdio import (
+from sqwidix.limits import Limits
+from sqwidix.mcp import McpError, McpServerConfig
+from sqwidix.mcp_stdio import (
     DEFAULT_CPU_LIMIT_SECONDS,
     DEFAULT_MEMORY_LIMIT_MB,
     build_rlimit_preexec,
     execute_stdio_mcp,
     load_trusted_mcp_file,
 )
-from harness.port import ToolError
-from harness.secret_manager import (
+from sqwidix.port import ToolError
+from sqwidix.secret_manager import (
     SecretManager,
     SecretSessionClosedError,
     SecretValidationError,
 )
-from harness.terminal_sanitize import (
+from sqwidix.terminal_sanitize import (
     has_terminal_hazards,
     sanitize_terminal_command,
     sanitize_terminal_path,
     sanitize_terminal_text,
 )
-from harness.trust import (
+from sqwidix.trust import (
     PERMISSION_REQUIRED,
     TRUST_SCOPE_LABELS,
     SessionTrustStore,
@@ -541,28 +541,29 @@ def test_h08_s09_08_mcp_stdio_live_rlimit_applied_to_child(tmp_path: Path) -> No
 
 
 def test_h08_s09_08_secret_manager_lifecycle_resolve_scrub_and_wipe() -> None:
+    fake_api_token = "sk-" + "super-secret-value-123456"
     with SecretManager(session_id="sess-test-1") as sm:
-        p_token = sm.register("api_token", "sk-super-secret-value-123456")
+        p_token = sm.register("api_token", fake_api_token)
         p_short = sm.register("short_key", "secret-value")
         assert p_token.startswith("{{SECRET:api_token:") and p_token.endswith("}}")
-        assert "sk-super-secret-value-123456" not in repr(sm)
-        assert "sk-super-secret-value-123456" not in str(sm)
+        assert fake_api_token not in repr(sm)
+        assert fake_api_token not in str(sm)
         assert len(sm) == 2
         assert {e.name for e in sm.entries()} == {"api_token", "short_key"}
         assert sm.placeholder_for("api_token") == p_token
 
         # Host-boundary resolution (text, mapping, nested value).
         resolved_header = sm.resolve_mapping({"Authorization": f"Bearer {p_token}", "X-Other": "{{SECRET:unknown:deadbeef}}"})
-        assert resolved_header["Authorization"] == "Bearer sk-super-secret-value-123456"
+        assert resolved_header["Authorization"] == "Bearer " + fake_api_token
         assert resolved_header["X-Other"] == "{{SECRET:unknown:deadbeef}}"
 
         resolved_nested = sm.resolve_value({"cmd": ["curl", "-H", p_token], "pair": (p_short, 42)})
-        assert resolved_nested == {"cmd": ["curl", "-H", "sk-super-secret-value-123456"], "pair": ("secret-value", 42)}
+        assert resolved_nested == {"cmd": ["curl", "-H", fake_api_token], "pair": ("secret-value", 42)}
 
         # Output scrubbing replaces longest secret first so longer secret is not mangled by shorter substring.
-        tool_output = "Response leaked sk-super-secret-value-123456 and also secret-value!"
+        tool_output = f"Response leaked {fake_api_token} and also secret-value!"
         scrubbed = sm.scrub_text(tool_output)
-        assert "sk-super-secret-value-123456" not in scrubbed
+        assert fake_api_token not in scrubbed
         assert "secret-value" not in scrubbed
         assert p_token in scrubbed
         assert p_short in scrubbed

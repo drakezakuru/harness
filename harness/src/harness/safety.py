@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness._shell_secret_dumps import (
+from ._shell_secret_dumps import (
     DEFAULT_GIT_HOLD,
     DEFAULT_SECRET_DUMP_GUARD,
     RULE_ID_SECRET_DUMP,
@@ -39,9 +39,9 @@ from harness._shell_secret_dumps import (
     check_shell_secret_dump,
     is_shell_secret_dump,
 )
-from harness.actions import Action
-from harness.policy_rails import normalize_command_text
-from harness.secret_paths import (
+from .actions import Action
+from .policy_rails import normalize_command_text
+from .secret_paths import (
     SECRET_COMPONENTS,
     SECRET_PREFIXES,
     SECRET_SUFFIXES,

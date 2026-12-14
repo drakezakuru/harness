@@ -22,9 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from harness.atomic_write import atomic_write_text
-from harness.execution import run_bounded
-from harness.safety import redact
+from .atomic_write import atomic_write_text
+from .execution import run_bounded
+from .safety import redact
 
 HookEvent = Literal[
     "SessionStart",

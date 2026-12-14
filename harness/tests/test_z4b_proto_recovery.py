@@ -22,18 +22,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from harness import cli
-from harness.crash_recovery import (
+from sqwidix import cli
+from sqwidix.crash_recovery import (
     UNKNOWN_OUTCOME_MARKER,
     FileEvidence,
     find_inflight_intents,
     recover_interrupted_edit,
     recover_interrupted_session,
 )
-from harness.port import ToolError
-from harness.rewind import SAFE_GIT_FLAGS as REWIND_SAFE_GIT_FLAGS
-from harness.rewind import build_safe_git_command as rewind_build_safe_git_command
-from harness.session import (
+from sqwidix.port import ToolError
+from sqwidix.rewind import SAFE_GIT_FLAGS as REWIND_SAFE_GIT_FLAGS
+from sqwidix.rewind import build_safe_git_command as rewind_build_safe_git_command
+from sqwidix.session import (
     MemorySession,
     Session,
     append_context_edit,
@@ -41,7 +41,7 @@ from harness.session import (
     read_context_edits,
     read_tool_intents,
 )
-from harness.snapshot import (
+from sqwidix.snapshot import (
     SAFE_GIT_FLAGS,
     SandboxGuaranteeError,
     assert_metadata_outside_workspace,
@@ -52,15 +52,15 @@ from harness.snapshot import (
     run_safe_git,
     validate_snapshot_target,
 )
-from harness.stdout_guard import take_over_stdout, takeOverStdout
-from harness.summary_cards import (
+from sqwidix.stdout_guard import take_over_stdout, takeOverStdout
+from sqwidix.summary_cards import (
     VALID_ACTION_STATUSES,
     card_from_finish,
     classify_action_status,
     render_html,
     summarize_action_receipts,
 )
-from harness.write_journal import WriteHook, WriteJournal, validate_edit_target
+from sqwidix.write_journal import WriteHook, WriteJournal, validate_edit_target
 
 
 # ---------------------------------------------------------------------------
