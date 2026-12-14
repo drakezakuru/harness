@@ -44,6 +44,20 @@ export default function Composer() {
   }, [draft]);
   function send() {
     if (!value || tooLong || steeringRef.current) return;
+    const btwQuestion = parseBtwCommand(value);
+    if (btwQuestion !== null && btw) {
+      setDraft("");
+      input.current?.focus();
+      if (realTarget && cycle && btwQuestion.trim()) {
+        void cycle.askBtw(realTarget.cycle, btwQuestion).then(
+          answer => { if (latestDraft.current.context === draftContext) btw.ask(btwQuestion, answer); },
+          () => { if (latestDraft.current.context === draftContext) btw.ask(btwQuestion, t("Side question unavailable.", "Не удалось ответить на побочный вопрос.")); },
+        );
+      } else {
+        btw.ask(btwQuestion);
+      }
+      return;
+    }
     if (realTarget) {
       if (!canSteer || !cycle) return;
       steeringRef.current = true;
@@ -52,13 +66,6 @@ export default function Composer() {
       void cycle.steerCycle(realTarget.cycle, value).then(ok => {
         if (ok && latestDraft.current.text === sentDraft && latestDraft.current.context === draftContext) setDraft("");
       }).finally(() => { steeringRef.current = false; setSteering(false); });
-      return;
-    }
-    const btwQuestion = parseBtwCommand(value);
-    if (btwQuestion !== null && btw) {
-      btw.ask(btwQuestion);
-      setDraft("");
-      input.current?.focus();
       return;
     }
     const cycleGoal = parseCycleTrigger(value);

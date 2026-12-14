@@ -38,6 +38,7 @@ it("starts only the host, renders sequenced events, revises/approves and steers 
     if (r.type === "stream.start" && r.op === "cycle.start") { cycle = String(r.params?.cycle); return { ok: true, data: { streamId: "stream" } }; }
     if (r.type === "confirm.request" && r.op === "cycle.planApprove") return { ok: true, data: { confirmed: true, confirmationId: "approved" } };
     if (r.type === "invoke" && r.op === "cycle.planApprove") return invokeFrame(r.op);
+    if (r.type === "invoke" && r.op === "cycle.btw") return invokeFrame(r.op, { answer: "Side reply only." });
     if (r.type === "invoke" && r.op === "cycle.steer") return reject ? error("Steer refused") : invokeFrame(r.op);
     throw new Error(`unexpected ${r.type}`);
   });
@@ -73,6 +74,15 @@ it("starts only the host, renders sequenced events, revises/approves and steers 
   expect(screen.getByText("Which file?")).toBeTruthy();
   desktop.dispatch(cycle, 7, "question.answered", { question_id: "q1", by: "owner", answer: "Docs" });
   expect(screen.queryByText("Which file?")).toBeNull();
+  fireEvent.change(composer, { target: { value: "/btw Any side notes?" } });
+  fireEvent.keyDown(composer, { key: "Enter" });
+  const popover = await screen.findByRole("complementary", { name: "Side question (/btw)" });
+  expect(popover.textContent).toContain("Side reply only.");
+  expect(desktop.rpc).toHaveBeenCalledWith(expect.objectContaining({ type: "invoke", op: "cycle.btw", folderId: folder.id,
+    params: { cycle, text: "Any side notes?" } }));
+  expect(desktop.rpc.mock.calls.some(([r]) => r.type === "invoke" && r.op === "cycle.steer")).toBe(false);
+  fireEvent.click(within(popover).getByRole("button", { name: "Close side answer" }));
+  expect(screen.queryByRole("complementary", { name: "Side question (/btw)" })).toBeNull();
   fireEvent.change(composer, { target: { value: "Inspect only the docs" } });
   fireEvent.click(screen.getByRole("button", { name: "Steer" }));
   expect((await screen.findByRole("alert")).textContent).toContain("Steer refused");
@@ -82,6 +92,13 @@ it("starts only the host, renders sequenced events, revises/approves and steers 
   await waitFor(() => expect(composer.value).toBe(""));
   expect(desktop.rpc).toHaveBeenCalledWith(expect.objectContaining({ type: "invoke", op: "cycle.steer", folderId: folder.id,
     params: expect.objectContaining({ cycle, steerKind: "note", text: "Inspect only the docs" }) }));
+  desktop.dispatch(cycle, 8, "heartbeat", { idle: "stalled",
+    claims: [{ path: "notes.txt", worker_id: "worker2", tab_id: "tab2", expires_at: Date.now() / 1000 + 60 }] });
+  expect(await screen.findByText("Worker stalled")).toBeTruthy();
+  desktop.dispatch(cycle, 9, "finished", { partial: false, stop_reason: "finish", summary: "Done",
+    suggestions: [{ label: "Review notes", prompt: "Review the notes." }] });
+  fireEvent.click(await screen.findByRole("button", { name: "Review notes" }));
+  expect(composer.value).toBe("Review the notes.");
 });
 
 it("hydrates a resumable terminal cycle and uses the same folder and cycle after explicit review", async () => {

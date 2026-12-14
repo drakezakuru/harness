@@ -5,6 +5,7 @@ export const MAX_FRAME_BYTES = 65_536;
 
 export const VALID_COMMANDS = new Set([
   "start",
+  "btw",
   "steer",
   "stop",
   "answer",
@@ -119,7 +120,7 @@ export const EVENT_SPECIFIC_FIELDS: Record<string, ReadonlySet<string>> = {
   "stop.deferred": new Set(["mode", "request_id", "tool", "effect"]),
   stopped: new Set(["reason", "partial", "aborted", "effect", "last_checkpoint", "aborted_step", "models_used"]),
   finished: new Set([
-    "summary",
+    "suggestions", "summary",
     "partial",
     "stop_reason",
     "exit_code",
@@ -139,7 +140,7 @@ export const EVENT_SPECIFIC_FIELDS: Record<string, ReadonlySet<string>> = {
   usage: new Set(["tokens_in", "tokens_out", "usd", "tracked"]),
   "budget.warning": new Set(["pct", "limit_kind", "threshold"]),
   error: new Set(["code", "message", "fatal", "step"]),
-  heartbeat: new Set(["step", "elapsed_ms", "activity"]),
+  heartbeat: new Set(["step", "elapsed_ms", "activity", "idle", "claims"]),
 };
 
 export const COMMAND_ALLOWED_FIELDS: Record<string, ReadonlySet<string>> = {
@@ -164,6 +165,7 @@ export const COMMAND_ALLOWED_FIELDS: Record<string, ReadonlySet<string>> = {
     "verification_policy",
     "usage_tracked",
   ]),
+  btw: new Set(["v", "id", "cmd", "text"]),
   steer: new Set(["v", "id", "cmd", "request_id", "kind", "text", "agent"]),
   stop: new Set(["v", "id", "cmd", "mode", "target", "child", "reason"]),
   answer: new Set(["v", "id", "cmd", "question_id", "option_id", "text"]),

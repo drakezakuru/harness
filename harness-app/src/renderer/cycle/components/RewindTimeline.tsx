@@ -36,11 +36,13 @@ function RewindControls({ onSelectPoint, points, native, onApplied }: OnSelect &
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [result, setResult] = useState<{ applied: string[]; kept: string[]; unresolved: string[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [verifiedRollbackSeq, setVerifiedRollbackSeq] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const uid = useId();
 
   const point = points.find(pt => pt.id === selected?.id);
+  const rolledBackAfterId = verifiedRollbackSeq === null ? null : `write-${verifiedRollbackSeq}`;
   const params = native && point?.targetWriteSeq !== undefined ? { cycle: native.cycle, targetWriteSeq: point.targetWriteSeq } : null;
   const entries = params ? preview?.entries : undefined;
   const actionable = entries?.filter(item => item.status !== "ignored") ?? [];
@@ -58,9 +60,10 @@ function RewindControls({ onSelectPoint, points, native, onApplied }: OnSelect &
   return <section className="cy-card cy-rewind-timeline" role="region" aria-label={t("Rewind timeline", "Лента отката")}>
     <h4>{t("Rewind checkpoints", "Точки отката")}</h4>
     <div className="cy-row">
-      {points.map(pt => <button key={pt.id} type="button" data-write-seq={pt.targetWriteSeq} disabled={busy} aria-pressed={point?.id === pt.id}
+      {points.map(pt => <button key={pt.id} type="button" data-write-seq={pt.targetWriteSeq} data-rollback-target={rolledBackAfterId === pt.id ? "applied" : undefined}
+        data-checkpoint-status={verifiedRollbackSeq !== null && pt.targetWriteSeq !== undefined && pt.targetWriteSeq > verifiedRollbackSeq ? "rolledback" : undefined} disabled={busy} aria-pressed={point?.id === pt.id}
         onClick={() => { setSelected(pt); setPreview(null); setChoices({}); setResult(null); setError(null); onSelectPoint?.(pt); }}>
-        {language === "ru" ? pt.labelRu : pt.labelEn}
+        {language === "ru" ? pt.labelRu : pt.labelEn}{rolledBackAfterId === pt.id ? ` · ${t("Restored", "Восстановлено")}` : verifiedRollbackSeq !== null && pt.targetWriteSeq !== undefined && pt.targetWriteSeq > verifiedRollbackSeq ? ` · ${t("Rolled back", "Откачено")}` : ""}
       </button>)}
     </div>
     {point && <p role="status" className="ss-detail">{t(
@@ -104,13 +107,19 @@ function RewindControls({ onSelectPoint, points, native, onApplied }: OnSelect &
       {actionable.length > 0 && native && params && preview && <button type="button" disabled={!canApply || busy} onClick={() => void run(async () => {
         const resolutions = Object.fromEntries(actionable.filter(needsChoice).map(item => [item.path, choices[item.path]]));
         const applyParams = { ...params, previewToken: preview.token, ...(Object.keys(resolutions).length ? { resolutions } : {}) };
+        setVerifiedRollbackSeq(null);
         let frame;
         try { frame = await native.client.confirmedFrame("cycle.rollback", applyParams, native.folder, true); }
         catch (error) { setPreview(null); setChoices({}); onApplied?.(); throw error; }
         if (frame === null) return;
         setPreview(null); setChoices({}); onApplied?.();
         const unresolved = [...new Set([...asPaths(frame.unresolved), ...asPaths(frame.conflicts)])];
-        setResult({ applied: Array.isArray(frame.applied) ? asPaths(frame.applied) : [...asPaths(frame.restored), ...asPaths(frame.deleted)], kept: asPaths(frame.kept), unresolved });
+        const applied = Array.isArray(frame.applied) ? asPaths(frame.applied) : [...asPaths(frame.restored), ...asPaths(frame.deleted)];
+        const kept = asPaths(frame.kept);
+        if (frame.cycle === params.cycle && frame.targetWriteSeq === params.targetWriteSeq && !unresolved.length && !kept.length && applied.length > 0) {
+          setVerifiedRollbackSeq(params.targetWriteSeq);
+        }
+        setResult({ applied, kept, unresolved });
       })}>{t("Apply rollback", "Применить откат")}</button>}
     </div>}
     {busy && <p role="status">{t("Working…", "Выполнение…")}</p>}

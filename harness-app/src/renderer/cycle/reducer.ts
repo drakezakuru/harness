@@ -157,9 +157,17 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       r.usage = { tokens_in: num(w.tokens_in), tokens_out: num(w.tokens_out), tracked: w.tracked === true, usd: typeof w.usd === "number" ? w.usd : null };
       break;
     case "budget.warning": r.budgetWarning = { pct: num(w.pct), limit_kind: str(w.limit_kind), threshold: num(w.threshold) }; break;
+    case "heartbeat":
+      if (w.idle === "active" || w.idle === "warning" || w.idle === "stalled") r.idle = w.idle;
+      r.claims = objects(w.claims).filter(c => typeof c.path === "string" && typeof c.worker_id === "string" && typeof c.tab_id === "string" && typeof c.expires_at === "number")
+        .map(c => ({ path: str(c.path), workerId: str(c.worker_id), tabId: str(c.tab_id), expiresAt: num(c.expires_at) * 1000 }));
+      break;
     case "checkpoint":
       // Resume durability does not imply the file versions needed for rewind still exist.
-      if (w.durable === true) r.isPausedWithCheckpoint = true;
+      if (w.durable === true) {
+        r.isPausedWithCheckpoint = true;
+        if (typeof w.step === "number" && Number.isSafeInteger(w.step) && w.step >= 0) r.checkpointStep = w.step;
+      }
       break;
     case "findings": case "findings.updated": {
       if (w.awaiting_triage === true) r.state = "waiting_review";
@@ -189,6 +197,10 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       const partial = w.partial !== false || reason !== "finish" || (typeof w.exit_code === "number" && w.exit_code !== 0);
       end(!partial ? "completed" : ["finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed", "dispute_unresolved"].includes(reason) ? "stopped" : "error", reason, partial);
       r.summary = str(w.summary) || null;
+      r.claims = [];
+      r.idle = "active";
+      r.suggestions = objects(w.suggestions).filter(c => typeof c.label === "string" && typeof c.prompt === "string")
+        .slice(0, 2).map(c => ({ label: str(c.label), prompt: str(c.prompt), description: str(c.description) }));
       r.limitations = strings(w.limitations);
       r.modelsUsed = strings(w.models_used); addEvidence(r, w); break;
     }
@@ -227,6 +239,7 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
         pendingPermission: pending ? permission(pending) : null, pendingPlan: pendingPlan ? plan(pendingPlan) : null,
         summary: str(w.summary) || r.summary,
         limitations: Array.isArray(w.limitations) ? strings(w.limitations) : r.limitations,
+        checkpointStep: typeof obj(w.last_checkpoint)?.step === "number" ? num(obj(w.last_checkpoint)?.step) : r.checkpointStep,
         isPausedWithCheckpoint: hasCheckpoint(w, r.isPausedWithCheckpoint) };
       return upsert(list, next, item => item.cycle === w.cycle);
     }, runs);

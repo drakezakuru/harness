@@ -131,6 +131,7 @@ export interface CycleContextValue {
   approvePlan: (cycleId: string, decision: "approve" | "revise", note?: string) => Promise<void>;
   answerQuestion: (cycleId: string, questionId: string, ans: { optionId?: string; text?: string }) => Promise<boolean>;
   resolvePermission: (cycleId: string, permissionId: string, decision: PermissionDecision, note?: string) => Promise<boolean>;
+  askBtw: (cycleId: string, text: string) => Promise<string>;
   steerCycle: (cycleId: string, text: string) => Promise<boolean>;
   triageFinding: (cycleId: string, findingId: string, action: "fix" | "dismiss" | "clarify", note?: string) => Promise<void>;
   updateLimits: (cycleId: string, extraMinutes: number) => Promise<void>;
@@ -548,6 +549,12 @@ export function CycleProvider({
     approvePlan,
     answerQuestion,
     resolvePermission,
+    askBtw: async (id, text) => {
+      const result = await command("cycle.btw", id, { text });
+      const answer = result.frames[0]?.["answer"];
+      if (typeof answer !== "string") throw new Error("Missing side-question answer");
+      return answer;
+    },
     steerCycle,
     triageFinding,
     updateLimits,
