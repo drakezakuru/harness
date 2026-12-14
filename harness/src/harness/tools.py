@@ -16,6 +16,8 @@ import re
 import socket
 import stat
 import sys
+import threading
+import time
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -33,6 +35,14 @@ if TYPE_CHECKING:
 
 from harness.atomic_write import WriteTransaction, atomic_write_bytes, safe_open_read_bytes
 from .actions import ProtocolError, validate
+from .background import (
+    AUTO_BACKGROUND_NEVER_ACTIONS,
+    AutoBackgroundResult,
+    BackgroundTasks,
+    DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS,
+    format_auto_background_response,
+    validate_auto_background_timeout_ms,
+)
 from harness.children import ChildManager
 from harness.code_search import ReadTracker
 from .code_map import MAX_MAP_TOP, build_code_map
@@ -59,6 +69,7 @@ from harness.port import ToolError, ToolPort
 from harness.safety import redact
 from harness.secret_paths import assert_write_path_allowed, is_secret_read_denied, is_vcs_or_config_path
 from harness.session import Session
+from harness.subagent_registry import WorkerLiveness
 
 OUTPUT_LIMIT = 8000       # символов в контекст; больше — в артефакт, в контекст хвост и путь
 TAIL_CHARS = 2000
@@ -272,12 +283,117 @@ class LazyBrowser:
         return self._get().screenshot()
 
 
+def _snapshot_active_workers(children: Any) -> list[dict[str, Any]]:
+    """Best-effort non-blocking snapshot of active child workers for progress events."""
+    if children is None:
+        return []
+    provider = getattr(children, "active_workers", None)
+    if callable(provider):
+        try:
+            items = provider()
+            if isinstance(items, list):
+                return [dict(item) if isinstance(item, dict) else {"worker_id": str(item)} for item in items]
+        except Exception:  # noqa: BLE001 — progress snapshot must never fail wait_children
+            return []
+    workers: list[dict[str, Any]] = []
+    lock = getattr(children, "_lock", None)
+    try:
+        if lock is not None:
+            acquired = lock.acquire(blocking=False)
+            if not acquired:
+                return [{"worker_id": "unknown", "liveness": WorkerLiveness().as_dict()}]
+        else:
+            acquired = False
+        try:
+            live_ids = sorted(getattr(children, "_live", ()) or ())
+            bg_threads = getattr(children, "_background_threads", None) or {}
+            seen: set[str] = set()
+            for cid in live_ids:
+                seen.add(cid)
+                thread = bg_threads.get(cid)
+                alive = thread.is_alive() if thread is not None else None
+                liveness = WorkerLiveness(
+                    session="active" if alive is True else "not_verified",
+                    activity="running" if alive is True else "not_verified",
+                    resumability="not_verified",
+                )
+                workers.append({"worker_id": cid, "liveness": liveness.as_dict()})
+            for cid, thread in sorted(bg_threads.items()):
+                if cid in seen:
+                    continue
+                if thread is not None and thread.is_alive():
+                    liveness = WorkerLiveness(
+                        session="active",
+                        activity="running",
+                        resumability="not_verified",
+                    )
+                    workers.append({"worker_id": cid, "liveness": liveness.as_dict()})
+        finally:
+            if lock is not None and acquired:
+                lock.release()
+    except Exception:  # noqa: BLE001 — progress snapshot must never fail wait_children
+        return []
+    return workers
+
+
+class _WaitProgressNotifier:
+    """Periodic non-blocking progress emitter during long `wait_children` calls."""
+
+    def __init__(
+        self,
+        callback: Callable[[dict[str, Any]], None],
+        *,
+        interval_s: float,
+        children: Any,
+        child_id: str | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._callback = callback
+        self._interval_s = max(0.01, float(interval_s))
+        self._children = children
+        self._child_id = child_id
+        self._clock = clock
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        started = self._clock()
+
+        def _loop() -> None:
+            while not self._stop.wait(self._interval_s):
+                active = _snapshot_active_workers(self._children)
+                event = {
+                    "type": "wait_children_progress",
+                    "elapsed_s": round(max(0.0, self._clock() - started), 3),
+                    "child_id": self._child_id,
+                    "active_workers": active,
+                    "active_count": len(active),
+                }
+                try:
+                    self._callback(event)
+                except Exception:  # noqa: BLE001 — progress callback error must not break wait
+                    pass
+
+        self._thread = threading.Thread(target=_loop, name="sqwidix-wait-progress", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+
+
 class LocalPort(ToolPort):
     def __init__(
         self, workspace: Path, session: Session | None = None, *, browser: BrowserDriver | None = None,
         web: WebClient | None = None, children: ChildManager | None = None, protected: tuple[Path, ...] = (),
         read_tracker: ReadTracker | None = None, agent_id: str = "default", context_epoch: int = 0,
         vision: bool = False, skill_roots: tuple[Path, ...] = (),
+        background_tasks: BackgroundTasks | None = None,
+        auto_background_timeout_ms: int = DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS,
+        wait_progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        wait_progress_interval_s: float = 0.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._ws = Path(workspace).resolve()
         self._session, self._browser, self._web, self._children = session, browser, web, children
@@ -291,6 +407,42 @@ class LocalPort(ToolPort):
         # S139-04: маршрут с явным [model] vision = true принимает изображения в контекст.
         self._vision = vision
         self.images = ImageRegistry()
+        self._clock = clock
+        self._auto_background_timeout_ms = validate_auto_background_timeout_ms(auto_background_timeout_ms)
+        self._background_tasks = background_tasks
+        self._wait_progress_callback = wait_progress_callback
+        self._wait_progress_interval_s = max(0.0, float(wait_progress_interval_s))
+
+    @property
+    def auto_background_timeout_ms(self) -> int:
+        return self._auto_background_timeout_ms
+
+    @auto_background_timeout_ms.setter
+    def auto_background_timeout_ms(self, value: int) -> None:
+        self._auto_background_timeout_ms = validate_auto_background_timeout_ms(value)
+        if self._background_tasks is not None:
+            self._background_tasks.auto_background_timeout_ms = self._auto_background_timeout_ms
+
+    @property
+    def background_tasks(self) -> BackgroundTasks:
+        if self._background_tasks is None:
+            self._background_tasks = BackgroundTasks(
+                clock=self._clock,
+                auto_background_timeout_ms=self._auto_background_timeout_ms,
+            )
+        return self._background_tasks
+
+    def call_with_auto_background(
+        self,
+        action: str,
+        params: dict[str, Any],
+        invoke: Callable[[], str],
+        *,
+        timeout_ms: int | None = None,
+    ) -> AutoBackgroundResult:
+        """H08-S06-04: run `invoke` with auto-backgrounding; never auto-backgrounds `wait_children`."""
+        effective_ms = self._auto_background_timeout_ms if timeout_ms is None else timeout_ms
+        return self.background_tasks.run_with_auto_background(action, params, invoke, timeout_ms=effective_ms)
 
     def _check_raw_input(self, path: str) -> str:
         if not isinstance(path, str) or not path:
@@ -727,14 +879,162 @@ class LocalPort(ToolPort):
             kwargs["parent_conversation_id"] = parent_conversation_id.strip()
         return self._children.spawn(role, goal, **kwargs)
 
-    def wait_children(self, child_id: str | None = None) -> str:
+    def wait_children(
+        self,
+        child_id: str | None = None,
+        *,
+        progress_callback: Callable[[dict[str, Any]], None] | None = None,
+        progress_interval_s: float | None = None,
+    ) -> str:
         if self._children is None:
             raise ToolError("порождение недоступно")
+        normalized_id: str | None = None
         if child_id is not None:
             if not isinstance(child_id, str) or not child_id.strip():
                 raise ToolError("child_id должен быть непустой строкой")
-            return self._children.wait_child(child_id.strip())
-        return self._children.wait_children()
+            normalized_id = child_id.strip()
+        cb = progress_callback if progress_callback is not None else self._wait_progress_callback
+        interval = (
+            max(0.0, float(progress_interval_s))
+            if progress_interval_s is not None
+            else (self._wait_progress_interval_s if self._wait_progress_interval_s > 0 else (1.0 if progress_callback is not None else 0.0))
+        )
+        notifier: _WaitProgressNotifier | None = None
+        if cb is not None and interval > 0:
+            notifier = _WaitProgressNotifier(
+                cb,
+                interval_s=interval,
+                children=self._children,
+                child_id=normalized_id,
+                clock=self._clock,
+            )
+            notifier.start()
+        try:
+            if normalized_id is not None:
+                return self._children.wait_child(normalized_id)
+            return self._children.wait_children()
+        finally:
+            if notifier is not None:
+                notifier.stop()
+
+
+class AutoBackgroundToolPort(ToolPort):
+    """H08-S06-04: ToolPort wrapper that auto-backgrounds slow tool calls past `auto_background_timeout_ms`.
+
+    When a call exceeds `auto_background_timeout_ms` (> 0), the running operation is NOT cancelled;
+    it continues as a tracked task in `background_tasks`, and this port returns a structured JSON
+    payload containing `task_id` and `backgrounded: true`. `wait_children` is NEVER auto-backgrounded.
+    """
+
+    def __init__(
+        self,
+        inner: ToolPort,
+        *,
+        background_tasks: BackgroundTasks | None = None,
+        auto_background_timeout_ms: int = DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._inner = inner
+        self._timeout_ms = validate_auto_background_timeout_ms(auto_background_timeout_ms)
+        self.background_tasks = (
+            background_tasks
+            if background_tasks is not None
+            else BackgroundTasks(clock=clock, auto_background_timeout_ms=self._timeout_ms)
+        )
+
+    @property
+    def auto_background_timeout_ms(self) -> int:
+        return self._timeout_ms
+
+    @auto_background_timeout_ms.setter
+    def auto_background_timeout_ms(self, value: int) -> None:
+        self._timeout_ms = validate_auto_background_timeout_ms(value)
+        self.background_tasks.auto_background_timeout_ms = self._timeout_ms
+
+    def execute_structured(self, name: str, params: dict[str, Any]) -> AutoBackgroundResult:
+        def _invoke() -> str:
+            method = getattr(self._inner, name, None)
+            if method is None:
+                raise ToolError(f"действие {name} недоступно порту")
+            return method(**params)
+
+        return self.background_tasks.run_with_auto_background(
+            name,
+            params,
+            _invoke,
+            timeout_ms=self._timeout_ms,
+        )
+
+    def _run(self, name: str, **kwargs: Any) -> str:
+        params = {key: value for key, value in kwargs.items() if value is not None}
+        res = self.execute_structured(name, params)
+        return format_auto_background_response(res)
+
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
+        return self._run("read", path=path, offset=offset, limit=limit,
+                         start_line=start_line, end_line=end_line)
+
+    def write(self, path: str, content: str) -> str:
+        return self._run("write", path=path, content=content)
+
+    def search_files(self, pattern: str, path: str = ".") -> str:
+        return self._run("search_files", pattern=pattern, path=path)
+
+    def grep(self, pattern: str, path: str = ".") -> str:
+        return self._run("grep", pattern=pattern, path=path)
+
+    def search_text(self, pattern: str, path: str = ".") -> str:
+        return self._run("search_text", pattern=pattern, path=path)
+
+    def code_map(self, query: str = "", path: str = ".", top: int = 20) -> str:
+        return self._run("code_map", query=query, path=path, top=top)
+
+    def edit(self, path: str, search: str = "", replace: str = "",
+             blocks: list[dict[str, str]] | None = None) -> str:
+        kwargs: dict[str, Any] = {"path": path}
+        if blocks is None:
+            kwargs.update(search=search, replace=replace)
+        else:
+            kwargs["blocks"] = blocks
+        return self._run("edit", **kwargs)
+
+    def browser_open(self, url: str) -> str:
+        return self._run("browser_open", url=url)
+
+    def browser_click(self, selector: str, label: str = "") -> str:
+        return self._run("browser_click", selector=selector, label=label)
+
+    def browser_type(self, selector: str, text: str) -> str:
+        return self._run("browser_type", selector=selector, text=text)
+
+    def browser_screenshot(self) -> str:
+        return self._run("browser_screenshot")
+
+    def web_search(self, query: str, limit: int = 5) -> str:
+        return self._run("web_search", query=query, limit=limit)
+
+    def web_fetch(self, url: str) -> str:
+        return self._run("web_fetch", url=url)
+
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False,
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str:
+        return self._run("spawn", role=role, goal=goal, limits=limits, model=model,
+                         worktree=worktree, background=background, task_id=task_id,
+                         target=target, isolation=isolation, brief=brief,
+                         isolation_note=isolation_note,
+                         parent_conversation_id=parent_conversation_id)
+
+    def wait_children(self, child_id: str | None = None) -> str:
+        # Defense-in-depth: wait_children is NEVER auto-backgrounded.
+        assert "wait_children" in AUTO_BACKGROUND_NEVER_ACTIONS
+        if child_id is not None:
+            return self._inner.wait_children(child_id=child_id)
+        return self._inner.wait_children()
 
 
 class PluginToolPort(ToolPort):

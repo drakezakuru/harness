@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, replace
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -681,3 +682,291 @@ def default_registry(workspace: Path | None = None) -> SubagentRegistry:
     if root.is_symlink() or roles.is_symlink():
         return SubagentRegistry.load()
     return SubagentRegistry.load(extra_dirs=(roles,))
+
+
+# ---------------------------------------------------------------------------
+# H08-S10-11: 3-axis worker liveness taxonomy & checked-seat-stop precondition
+# ---------------------------------------------------------------------------
+
+SESSION_LIVENESS_VALUES = frozenset({"active", "exited", "stopped", "missing", "unknown", "not_verified"})
+ACTIVITY_LIVENESS_VALUES = frozenset({"running", "idle", "waiting", "quiescent", "stalled", "unknown", "not_verified"})
+RESUMABILITY_VALUES = frozenset({"resumable", "non_resumable", "requires_reconciliation", "unknown", "not_verified"})
+_UNVERIFIED_MARKERS = frozenset({"unknown", "not_verified"})
+
+
+@dataclass(frozen=True)
+class WorkerLiveness:
+    """3-axis worker liveness taxonomy (`session` x `activity` x `resumability`).
+
+    Never guesses: missing or unprobed observations remain `"not_verified"` or `"unknown"`.
+    """
+
+    session: str = "not_verified"
+    activity: str = "not_verified"
+    resumability: str = "not_verified"
+    verified_at: float | None = None
+    evidence: str = ""
+
+    def __post_init__(self) -> None:
+        if self.session not in SESSION_LIVENESS_VALUES:
+            raise ValueError(f"invalid session liveness value: {self.session!r}")
+        if self.activity not in ACTIVITY_LIVENESS_VALUES:
+            raise ValueError(f"invalid activity liveness value: {self.activity!r}")
+        if self.resumability not in RESUMABILITY_VALUES:
+            raise ValueError(f"invalid resumability value: {self.resumability!r}")
+
+    @property
+    def is_verified(self) -> bool:
+        return (
+            self.session not in _UNVERIFIED_MARKERS
+            and self.activity not in _UNVERIFIED_MARKERS
+            and self.resumability not in _UNVERIFIED_MARKERS
+        )
+
+    @property
+    def is_live(self) -> bool:
+        return self.session == "active" and self.activity in {"running", "idle", "waiting", "stalled"}
+
+    def as_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "session": self.session,
+            "activity": self.activity,
+            "resumability": self.resumability,
+            "verified": self.is_verified,
+        }
+        if self.verified_at is not None:
+            payload["verified_at"] = round(self.verified_at, 3)
+        if self.evidence:
+            payload["evidence"] = self.evidence
+        return payload
+
+
+def classify_worker_liveness(
+    *,
+    session_alive: bool | None = None,
+    session_stopped: bool | None = None,
+    session_missing: bool = False,
+    executing: bool | None = None,
+    waiting: bool | None = None,
+    pending_children: int | None = None,
+    stalled: bool = False,
+    has_resume_state: bool | None = None,
+    execution_unknown: bool = False,
+    probe_failed: bool = False,
+    verified_at: float | None = None,
+    evidence: str = "",
+) -> WorkerLiveness:
+    """Derive honest 3-axis `WorkerLiveness` from observed signals without guessing."""
+    fallback = "unknown" if probe_failed else "not_verified"
+
+    if session_missing:
+        session = "missing"
+    elif session_stopped is True:
+        session = "stopped"
+    elif session_alive is True:
+        session = "active"
+    elif session_alive is False:
+        session = "exited"
+    else:
+        session = fallback
+
+    if executing is True:
+        if stalled:
+            activity = "stalled"
+        elif waiting is True:
+            activity = "waiting"
+        else:
+            activity = "running"
+    elif executing is False:
+        if pending_children is None:
+            activity = "unknown"
+        elif pending_children > 0:
+            activity = "waiting"
+        elif session in {"exited", "stopped", "missing"}:
+            activity = "quiescent"
+        else:
+            activity = "idle"
+    elif waiting is True:
+        activity = "waiting"
+    else:
+        activity = fallback
+
+    if execution_unknown:
+        resumability = "requires_reconciliation"
+    elif has_resume_state is True:
+        resumability = "resumable"
+    elif has_resume_state is False:
+        resumability = "non_resumable"
+    else:
+        resumability = fallback
+
+    return WorkerLiveness(
+        session=session,
+        activity=activity,
+        resumability=resumability,
+        verified_at=verified_at,
+        evidence=evidence,
+    )
+
+
+@dataclass(frozen=True)
+class WorkerSeat:
+    """Observed worker identity, seat binding, and 3-axis liveness snapshot."""
+
+    worker_id: str
+    seat_id: str
+    run_epoch: int = 1
+    session_id: str = ""
+    liveness: WorkerLiveness = field(default_factory=WorkerLiveness)
+
+
+@dataclass(frozen=True)
+class SeatStopPrecondition:
+    """Preconditions verified before a forced stop (`checked-seat-stop`)."""
+
+    worker_id: str
+    seat_id: str
+    expected_run_epoch: int | None = None
+    expected_session_id: str | None = None
+    require_live: bool = True
+    allow_unverified: bool = False
+
+
+@dataclass(frozen=True)
+class SeatStopResult:
+    """Outcome of a precondition-checked forced stop request."""
+
+    ok: bool
+    stopped: bool
+    reason: str
+    worker_id: str = ""
+    seat_id: str = ""
+    liveness: WorkerLiveness | None = None
+    action: str = "checked-seat-stop"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "action": self.action,
+            "ok": self.ok,
+            "stopped": self.stopped,
+            "reason": self.reason,
+            "worker_id": self.worker_id,
+            "seat_id": self.seat_id,
+            "liveness": self.liveness.as_dict() if self.liveness is not None else None,
+        }
+
+
+def checked_seat_stop(
+    current: WorkerSeat | None,
+    precondition: SeatStopPrecondition,
+    stop_fn: Callable[[WorkerSeat], bool | None],
+) -> SeatStopResult:
+    """Verify worker identity, seat, epoch/session, and liveness before calling `stop_fn`.
+
+    Refuses stale, mismatched, already-stopped, or unverified forced-stop requests cleanly
+    without invoking `stop_fn`.
+    """
+    if current is None:
+        return SeatStopResult(
+            ok=False,
+            stopped=False,
+            reason="seat_missing",
+            worker_id=precondition.worker_id,
+            seat_id=precondition.seat_id,
+        )
+    if current.seat_id != precondition.seat_id:
+        return SeatStopResult(
+            ok=False,
+            stopped=False,
+            reason="seat_id_mismatch",
+            worker_id=current.worker_id,
+            seat_id=current.seat_id,
+            liveness=current.liveness,
+        )
+    if current.worker_id != precondition.worker_id:
+        return SeatStopResult(
+            ok=False,
+            stopped=False,
+            reason="worker_id_mismatch",
+            worker_id=current.worker_id,
+            seat_id=current.seat_id,
+            liveness=current.liveness,
+        )
+    if precondition.expected_run_epoch is not None and current.run_epoch != precondition.expected_run_epoch:
+        return SeatStopResult(
+            ok=False,
+            stopped=False,
+            reason="stale_run_epoch",
+            worker_id=current.worker_id,
+            seat_id=current.seat_id,
+            liveness=current.liveness,
+        )
+    if precondition.expected_session_id is not None and current.session_id != precondition.expected_session_id:
+        return SeatStopResult(
+            ok=False,
+            stopped=False,
+            reason="session_id_mismatch",
+            worker_id=current.worker_id,
+            seat_id=current.seat_id,
+            liveness=current.liveness,
+        )
+    if current.liveness.session in {"exited", "stopped", "missing"}:
+        return SeatStopResult(
+            ok=False,
+            stopped=False,
+            reason="already_stopped",
+            worker_id=current.worker_id,
+            seat_id=current.seat_id,
+            liveness=current.liveness,
+        )
+    if precondition.require_live:
+        if current.liveness.session in _UNVERIFIED_MARKERS and not precondition.allow_unverified:
+            return SeatStopResult(
+                ok=False,
+                stopped=False,
+                reason="liveness_unverified",
+                worker_id=current.worker_id,
+                seat_id=current.seat_id,
+                liveness=current.liveness,
+            )
+        if current.liveness.session != "active" and not (
+            precondition.allow_unverified and current.liveness.session in _UNVERIFIED_MARKERS
+        ):
+            return SeatStopResult(
+                ok=False,
+                stopped=False,
+                reason="not_live",
+                worker_id=current.worker_id,
+                seat_id=current.seat_id,
+                liveness=current.liveness,
+            )
+
+    try:
+        outcome = stop_fn(current)
+    except Exception as exc:  # noqa: BLE001 — stop failure reported as structured refusal
+        return SeatStopResult(
+            ok=False,
+            stopped=False,
+            reason=f"stop_failed:{type(exc).__name__}",
+            worker_id=current.worker_id,
+            seat_id=current.seat_id,
+            liveness=current.liveness,
+        )
+    if outcome is False:
+        return SeatStopResult(
+            ok=False,
+            stopped=False,
+            reason="stop_refused",
+            worker_id=current.worker_id,
+            seat_id=current.seat_id,
+            liveness=current.liveness,
+        )
+    updated_liveness = replace(current.liveness, session="stopped")
+    return SeatStopResult(
+        ok=True,
+        stopped=True,
+        reason="stopped",
+        worker_id=current.worker_id,
+        seat_id=current.seat_id,
+        liveness=updated_liveness,
+    )
