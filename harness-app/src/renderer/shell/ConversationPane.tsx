@@ -227,10 +227,10 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
         <ChangeSummary diffs={studio.diffs} diffOrigin={studio.diffOrigin} rollbackId={studio.rollbackId} openTab={studio.openTab} />
       </div>
     </div>
-    {thread.messages.length > 0 && <Suspense fallback={null}><CheckpointRail messages={thread.messages} running={thread.running} previewIndex={previewIndex} onPreview={setPreviewIndex} /></Suspense>}
     {away && <button type="button" className="hc-jump" aria-controls={transcriptId} onClick={() => {
       follow(true); sync(); scroll.current?.focus({ preventScroll: true });
     }}><ArrowDown size={14} aria-hidden="true" />{t("Jump to latest", "К последним")}</button>}
+    {thread.messages.length > 0 && <Suspense fallback={null}><CheckpointRail messages={thread.messages} running={thread.running} previewIndex={previewIndex} onPreview={setPreviewIndex} /></Suspense>}
   </div>;
 }
 function ProgressPills({ thread, openTab }: { thread: Thread; openTab: Studio["openTab"] }) {
