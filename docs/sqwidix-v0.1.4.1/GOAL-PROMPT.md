@@ -5,7 +5,7 @@
 ---
 
 ```text
-/goal Продолжи очередь версий Sqwidix с `0.1.4.1` по `0.1.4.3` включительно в worktree `/home/deck/.cache/sqwidix-v0140/work` на ветке `v0.1.4.0-work` строго по `docs/PLAN-QUEUE.md`. Не трогай `/home/deck/Desktop/sqwidix` (там старая ветка `v0.1.3-work`).
+/goal Продолжи очередь версий Sqwidix с `0.1.4.1` по `0.1.4.3` включительно в `/home/deck/Desktop/sqwidix` на ветке `v0.1.4.0-work` строго по `docs/PLAN-QUEUE.md`.
 
 Перед стартом прочитай `AGENTS.md`, `dontdo/ЗАПРЕТЫ.md`, `docs/PLAN-QUEUE.md`, `docs/sqwidix-v0.1.4.1/{PLAN.md,decisions.json,REVIEW-97.md}`, а также `docs/sqwidix-v0.1.4.{2,3}/{PLAN.md,decisions.json}`. Списки пунктов из `decisions.json` не переписывай — исполняй строго по ним (с учётом слияний и scope_note в `PLAN.md`).
 
