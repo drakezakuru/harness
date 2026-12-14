@@ -5,17 +5,18 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from typing import Any, Protocol
 
-from harness.config import MODEL_KEY, ModelConfig, read_secret_file
-from harness.images import wire_messages
+from .config import MODEL_KEY, ModelConfig, read_secret_file, resolve_secret_ref
+from .images import wire_messages
 
 LOGGER = logging.getLogger(__name__)
 
@@ -221,6 +222,129 @@ def cost_usd(cfg: ModelConfig, reply: ModelReply) -> float:
     return (reply.input_tokens * cfg.input_usd_per_mtok + reply.output_tokens * cfg.output_usd_per_mtok) / 1_000_000
 
 
+# H08-S08-12: host-only custom gateway headers; never passed to agent child process env.
+_HEADER_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,127}\Z")
+GATEWAY_HEADER_ENV_PREFIXES: tuple[str, ...] = (
+    "SQWIDIX_GATEWAY_HEADER_",
+    "HARNESS_GATEWAY_HEADER_",
+    "SQWIDIX_PROVIDER_HEADER_",
+    "OPENAI_CUSTOM_HEADERS",
+)
+GATEWAY_HEADER_ENV_KEYS: frozenset[str] = frozenset({
+    "SQWIDIX_GATEWAY_HEADERS",
+    "HARNESS_GATEWAY_HEADERS",
+    "SQWIDIX_PROVIDER_HEADERS",
+    "OPENAI_EXTRA_HEADERS",
+})
+
+
+def validate_gateway_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
+    """Validate and copy custom gateway HTTP headers for host-only transport injection."""
+    if not headers:
+        return {}
+    if not isinstance(headers, Mapping):
+        raise ValueError("gateway_headers must be a mapping of header name to string value")
+    cleaned: dict[str, str] = {}
+    for raw_name, raw_val in headers.items():
+        if not isinstance(raw_name, str) or not isinstance(raw_val, str):
+            raise ValueError("gateway header names and values must be strings")
+        name = raw_name.strip()
+        if not name or not _HEADER_NAME_RE.fullmatch(name):
+            raise ValueError(f"invalid gateway header name: {raw_name!r}")
+        if any(ch in raw_val for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"invalid control character in gateway header {name!r}")
+        cleaned[name] = raw_val
+    return cleaned
+
+
+def build_host_transport_headers(
+    base_headers: Mapping[str, str] | None = None,
+    gateway_headers: Mapping[str, str] | None = None,
+    *,
+    api_key: str = "",
+) -> dict[str, str]:
+    """Assemble outbound HTTP transport headers strictly inside the host layer."""
+    out: dict[str, str] = {"Content-Type": "application/json"}
+    if base_headers:
+        out.update(base_headers)
+    if gateway_headers:
+        out.update(validate_gateway_headers(gateway_headers))
+    if api_key and not any(k.lower() == "authorization" for k in out):
+        out["Authorization"] = f"Bearer {api_key}"
+    return out
+
+
+def strip_gateway_headers_from_env(
+    env: Mapping[str, str],
+    *,
+    extra_header_names: Iterable[str] = (),
+) -> dict[str, str]:
+    """Strip any custom gateway header variables before spawning an agent child process (`H08-S08-12`)."""
+    blocked_exact = {k.upper() for k in GATEWAY_HEADER_ENV_KEYS}
+    blocked_prefixes = tuple(p.upper() for p in GATEWAY_HEADER_ENV_PREFIXES)
+    for name in extra_header_names:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        norm = re.sub(r"[^A-Za-z0-9]+", "_", name.strip()).strip("_").upper()
+        if norm:
+            blocked_exact.add(norm)
+            blocked_exact.add(f"SQWIDIX_GATEWAY_HEADER_{norm}")
+            blocked_exact.add(f"HARNESS_GATEWAY_HEADER_{norm}")
+            blocked_exact.add(f"HTTP_{norm}")
+    cleaned: dict[str, str] = {}
+    for key, val in env.items():
+        upper = key.upper()
+        if upper in blocked_exact or any(upper.startswith(prefix) for prefix in blocked_prefixes):
+            continue
+        cleaned[key] = val
+    return cleaned
+
+
+class StreamStartBuffer:
+    """Buffer a streaming `start` event until the first real response chunk arrives (`H08-S09-05`).
+
+    If a provider fails before emitting its first real chunk, `discard()` drops the
+    buffered `start` so failover to another provider/key emits a single seamless `start`.
+    """
+
+    def __init__(self, sink: Callable[[dict[str, Any]], None]) -> None:
+        self._sink = sink
+        self._pending_start: dict[str, Any] | None = None
+        self._started = False
+
+    @property
+    def started(self) -> bool:
+        return self._started
+
+    @property
+    def has_buffered_start(self) -> bool:
+        return self._pending_start is not None
+
+    def buffer_start(self, event: dict[str, Any]) -> None:
+        if not self._started:
+            self._pending_start = dict(event)
+
+    def emit_chunk(self, event: dict[str, Any]) -> None:
+        if not self._started:
+            if self._pending_start is not None:
+                start_ev = self._pending_start
+                self._pending_start = None
+                self._started = True
+                self._sink(start_ev)
+            else:
+                self._started = True
+        self._sink(event)
+
+    def emit_end(self, event: dict[str, Any]) -> None:
+        if self._started:
+            self._sink(event)
+        else:
+            self._pending_start = None
+
+    def discard(self) -> None:
+        self._pending_start = None
+
+
 class HttpModel:
     """OpenAI-compatible HTTP transport, with optional bounded wait window."""
 
@@ -236,13 +360,17 @@ class HttpModel:
         sleep: Callable[[float], None] | None = None,
         clock: Callable[[], float] | None = None,
         on_wait: Callable[[int, float, str], None] | None = None,
+        gateway_headers: Mapping[str, str] | None = None,
+        on_stream_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._cfg = cfg
         self.check_error: str | None = None
         self.catalog: ModelCatalog | None = None
         self._key = ""
         if cfg.key_file:
-            self._key = read_secret_file(cfg.key_file, required_key=MODEL_KEY)[MODEL_KEY]
+            self._key = resolve_secret_ref(cfg.key_file, required_key=MODEL_KEY)
+        self._gateway_headers = validate_gateway_headers(gateway_headers)
+        self._on_stream_event = on_stream_event
         self._wait_window_s = max(0.0, float(wait_window_s))
         self._retry_delay_s = max(0.0, float(retry_delay_s))
         self._retry_max = max(0, int(retry_max))
@@ -268,9 +396,7 @@ class HttpModel:
         return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
 
     def _request(self, path: str, body: dict | None = None) -> urllib.request.Request:
-        headers = {"Content-Type": "application/json"}
-        if self._key:
-            headers["Authorization"] = f"Bearer {self._key}"
+        headers = build_host_transport_headers(gateway_headers=self._gateway_headers, api_key=self._key)
         data = None if body is None else json.dumps(body).encode()
         return urllib.request.Request(self._cfg.base_url.rstrip("/") + path, data=data, headers=headers)
 
@@ -282,7 +408,7 @@ class HttpModel:
         return self._complete(messages, limit,
                               budget_limited=self._cfg.timeout is None or remaining <= self._cfg.timeout)
 
-    def _read_sse(self, resp: Any) -> ModelReply:
+    def _read_sse(self, resp: Any, *, stream_buffer: StreamStartBuffer | None = None) -> ModelReply:
         """Assemble a streamed reply from SSE `data:` chunks.
 
         Only `delta.content` counts as the final text — reasoning deltas are
@@ -295,6 +421,11 @@ class HttpModel:
         discarded here so it can never reach `parse_action` — a half-written
         JSON object may still be valid JSON even though the model was cut off.
         """
+        buf = stream_buffer
+        if buf is None and self._on_stream_event is not None:
+            buf = StreamStartBuffer(self._on_stream_event)
+        if buf is not None:
+            buf.buffer_start({"event": "start", "provider": self._cfg.base_url, "model": self._cfg.model})
         text_parts: list[str] = []
         usage: dict[str, Any] = {}
         finish: str | None = None
@@ -329,6 +460,13 @@ class HttpModel:
                 text_parts.append(piece)
                 if piece:
                     content_parts += 1
+                    if buf is not None:
+                        buf.emit_chunk({
+                            "event": "chunk",
+                            "delta": piece,
+                            "provider": self._cfg.base_url,
+                            "model": self._cfg.model,
+                        })
             reasoning = delta.get("reasoning_content")
             if reasoning is None:
                 reasoning = delta.get("reasoning")
@@ -338,6 +476,8 @@ class HttpModel:
             if isinstance(reason, str):
                 finish = reason
         if not done and finish is None:
+            if buf is not None and not buf.started:
+                buf.discard()
             if content_parts:
                 # S135-16: the first content part already arrived; replaying the
                 # request would duplicate visible output, so this is terminal.
@@ -345,6 +485,9 @@ class HttpModel:
                                        reason="поток оборван после первого пришедшего part; повтор запрещён")
             raise ModelUnavailable(usage_uncertain=True, kind="stream_truncated",
                                    reason="поток оборван до первого part")
+        if buf is not None:
+            buf.emit_end({"event": "end", "provider": self._cfg.base_url, "model": self._cfg.model,
+                          "finish_reason": finish})
         tin, tout = usage.get("prompt_tokens"), usage.get("completion_tokens")
         known_in = type(tin) is int and tin >= 0
         known_out = type(tout) is int and tout >= 0
@@ -403,6 +546,13 @@ class HttpModel:
             reasoning = msg.get("reasoning_content")
             if reasoning is None:
                 reasoning = msg.get("reasoning")
+            if self._on_stream_event is not None and content:
+                buf = StreamStartBuffer(self._on_stream_event)
+                buf.buffer_start({"event": "start", "provider": self._cfg.base_url, "model": self._cfg.model})
+                buf.emit_chunk({"event": "chunk", "delta": content, "provider": self._cfg.base_url,
+                                "model": self._cfg.model})
+                buf.emit_end({"event": "end", "provider": self._cfg.base_url, "model": self._cfg.model,
+                              "finish_reason": finish_reason})
             return ModelReply(
                 content,
                 tin if known_in else 0, tout if known_out else 0, usage_known=known_in and known_out,
@@ -564,12 +714,15 @@ class FallbackModel:
         sleep: Callable[[float], None] | None = None,
         clock: Callable[[], float] | None = None,
         on_wait: Callable[[int, float, str], None] | None = None,
+        primary_headers: Mapping[str, str] | None = None,
+        fallback_headers: Mapping[str, str] | None = None,
+        on_stream_event: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self._routes = (
             (HttpModel(primary, retry_max=retry_max, retry_base_s=retry_base_s, sleep=sleep, clock=clock,
-                       on_wait=on_wait), primary),
+                       on_wait=on_wait, gateway_headers=primary_headers, on_stream_event=on_stream_event), primary),
             (HttpModel(fallback, retry_max=retry_max, retry_base_s=retry_base_s, sleep=sleep, clock=clock,
-                       on_wait=on_wait), fallback),
+                       on_wait=on_wait, gateway_headers=fallback_headers, on_stream_event=on_stream_event), fallback),
         )
         self._active = 0
         self._wait_window_s = max(0.0, float(wait_window_s))

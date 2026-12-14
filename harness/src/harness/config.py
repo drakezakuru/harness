@@ -5,10 +5,14 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import stat
 import string
+import subprocess
 import threading
+import time
 import tomllib
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from math import isfinite
 from pathlib import Path
@@ -467,8 +471,10 @@ def _route_from_fields(raw: dict[str, Any], section: str) -> ModelConfig:
         raise ConfigError(f"[{section}]: нужны base_url (HTTP(S) без учётных данных) и model")
     key_file = fields.get("key_file")
     # `None` means "no external key file" (the dump round-trips it explicitly).
-    if key_file is not None and (not isinstance(key_file, str) or not key_file.strip()):
-        raise ConfigError(f"[{section}].key_file: нужен путь к файлу")
+    if key_file is not None:
+        if not isinstance(key_file, str) or not key_file.strip():
+            raise ConfigError(f"[{section}].key_file: нужен путь к файлу, env:VAR_NAME или !command")
+        validate_secret_ref(key_file, section=section)
     if "stream" in fields and not isinstance(fields["stream"], bool):
         raise ConfigError(f"[{section}].stream: нужно true или false")
     if "vision" in fields and not isinstance(fields["vision"], bool):
@@ -636,6 +642,10 @@ def parse(data: dict[str, Any]) -> Config:
             raise ConfigError(f"[model].retry_max: нужно целое 0..10, получено {value!r}")
     if "retry_base_s" in m:
         m["retry_base_s"] = _number("model", "retry_base_s", m["retry_base_s"], integer=False, allow_off=False)
+    if m.get("key_file") is not None:
+        if not isinstance(m["key_file"], str) or not m["key_file"].strip():
+            raise ConfigError("[model].key_file: нужен путь к файлу, env:VAR_NAME или !command")
+        validate_secret_ref(m["key_file"], section="model")
     model = ModelConfig(**{key: value for key, value in m.items() if key in MODEL_FIELDS})
     model_wait_window_s = None
     if "wait_window_s" in m:
@@ -877,3 +887,196 @@ def read_secret_file(path: str | os.PathLike[str], *, required_key: str | None =
     if required_key is not None and not out.get(required_key):
         raise ConfigError(f"файл модели должен содержать {required_key}=VALUE")
     return out
+
+
+# H08-S05-04: provider secret references (`env:VAR_NAME` and `!command`) with
+# process-memory-only cache (never written to disk or logs; complementary to S134-01).
+ENV_SECRET_PREFIX = "env:"
+CMD_SECRET_PREFIX = "!"
+DEFAULT_SECRET_CMD_TIMEOUT_S = 5.0
+MAX_SECRET_CMD_TIMEOUT_S = 60.0
+_ENV_VAR_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def is_env_secret_ref(ref: str | None) -> bool:
+    return isinstance(ref, str) and ref.startswith(ENV_SECRET_PREFIX)
+
+
+def is_cmd_secret_ref(ref: str | None) -> bool:
+    return isinstance(ref, str) and ref.startswith(CMD_SECRET_PREFIX)
+
+
+def parse_env_secret_ref(ref: str) -> str:
+    """Validate `env:VAR_NAME` and return only the environment variable name."""
+    if not is_env_secret_ref(ref):
+        raise ConfigError("ожидалась ссылка вида env:VAR_NAME")
+    var_name = ref[len(ENV_SECRET_PREFIX):]
+    if not var_name or not _ENV_VAR_NAME.fullmatch(var_name):
+        raise ConfigError(f"недопустимое имя переменной окружения в ссылке {ref!r}")
+    return var_name
+
+
+def format_env_secret_ref(var_name: str) -> str:
+    """Build a disk-safe `env:VAR_NAME` reference (stores only the name, never the secret)."""
+    if not isinstance(var_name, str) or not _ENV_VAR_NAME.fullmatch(var_name):
+        raise ConfigError(f"недопустимое имя переменной окружения: {var_name!r}")
+    return f"{ENV_SECRET_PREFIX}{var_name}"
+
+
+def parse_cmd_secret_ref(ref: str) -> tuple[str, ...]:
+    """Validate `!command ...` and split into an argv tuple (no shell execution)."""
+    if not is_cmd_secret_ref(ref):
+        raise ConfigError("ожидалась ссылка вида !command")
+    raw = ref[len(CMD_SECRET_PREFIX):].strip()
+    if not raw or "\x00" in raw or "\n" in raw or "\r" in raw:
+        raise ConfigError("недопустимая команда получения секрета")
+    try:
+        argv = shlex.split(raw)
+    except ValueError:
+        raise ConfigError("команда получения секрета не разобралась (проверьте кавычки)") from None
+    if not argv or not argv[0]:
+        raise ConfigError("пустая команда получения секрета")
+    return tuple(argv)
+
+
+def validate_secret_ref(ref: str, *, section: str = "model") -> str:
+    """Validate a provider `key_file` reference (`env:VAR_NAME`, `!command`, or file path)."""
+    if not isinstance(ref, str) or not ref.strip() or "\x00" in ref:
+        raise ConfigError(f"[{section}].key_file: нужен путь к файлу, env:VAR_NAME или !command")
+    if is_env_secret_ref(ref):
+        parse_env_secret_ref(ref)
+        return ref
+    if is_cmd_secret_ref(ref):
+        parse_cmd_secret_ref(ref)
+        return ref
+    return ref
+
+
+class SecretResolverCache:
+    """Process-memory-only cache for resolved `!command` secrets (`H08-S05-04`).
+
+    Never persists to disk, never logs secret values, and redacts its own `repr`.
+    """
+
+    def __init__(
+        self,
+        *,
+        ttl_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl_s = None if ttl_s is None else max(0.0, float(ttl_s))
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[str, float]] = {}
+
+    def __repr__(self) -> str:
+        with self._lock:
+            count = len(self._entries)
+        return f"<SecretResolverCache entries={count}>"
+
+    def get(self, key: str) -> str | None:
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                return None
+            value, stored_at = item
+            if self._ttl_s is not None and (self._clock() - stored_at) >= self._ttl_s:
+                self._entries.pop(key, None)
+                return None
+            return value
+
+    def set(self, key: str, value: str) -> None:
+        with self._lock:
+            self._entries[key] = (value, self._clock())
+
+    def invalidate(self, key: str) -> None:
+        with self._lock:
+            self._entries.pop(key, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+_SECRET_CACHE = SecretResolverCache()
+
+
+def clear_secret_cache() -> None:
+    """Clear the process-memory secret resolver cache."""
+    _SECRET_CACHE.clear()
+
+
+def resolve_secret_ref(
+    ref: str,
+    *,
+    required_key: str | None = MODEL_KEY,
+    environ: Mapping[str, str] | None = None,
+    cache: SecretResolverCache | None = None,
+    timeout_s: float = DEFAULT_SECRET_CMD_TIMEOUT_S,
+    use_cache: bool = True,
+    runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> str:
+    """Resolve a provider secret from `env:VAR_NAME`, `!command`, or a mode-0600 file (`H08-S05-04`).
+
+    - `env:VAR_NAME`: reads from `environ` (default `os.environ`); only the var name is stored on disk.
+    - `!command`: executes argv with `shell=False` and bounded timeout, strips trailing newline(s),
+      and stores the result in a process-memory-only cache (never written to disk or logs).
+    - file path: delegates to `read_secret_file` (mode-0600 `KEY=VALUE`).
+    """
+    if not isinstance(ref, str) or not ref.strip():
+        raise ConfigError("пустая ссылка на секрет")
+
+    if is_env_secret_ref(ref):
+        var_name = parse_env_secret_ref(ref)
+        env_map = os.environ if environ is None else environ
+        raw_val = env_map.get(var_name)
+        if raw_val is None:
+            raise ConfigError(f"переменная окружения {var_name} не задана")
+        secret = raw_val.rstrip("\r\n").strip()
+        if not secret:
+            raise ConfigError(f"переменная окружения {var_name} пуста")
+        return secret
+
+    if is_cmd_secret_ref(ref):
+        argv = parse_cmd_secret_ref(ref)
+        if isinstance(timeout_s, bool) or not isinstance(timeout_s, int | float) or not isfinite(timeout_s) or not 0 < timeout_s <= MAX_SECRET_CMD_TIMEOUT_S:
+            raise ConfigError(f"некорректный timeout_s для команды секрета: нужен (0, {MAX_SECRET_CMD_TIMEOUT_S}]")
+        target_cache = _SECRET_CACHE if cache is None else cache
+        cache_key = f"cmd:{'\x1f'.join(argv)}"
+        if use_cache:
+            cached = target_cache.get(cache_key)
+            if cached is not None:
+                return cached
+        exec_fn = subprocess.run if runner is None else runner
+        try:
+            proc = exec_fn(
+                list(argv),
+                shell=False,
+                capture_output=True,
+                text=True,
+                timeout=float(timeout_s),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise ConfigError(f"команда получения секрета превысила таймаут {timeout_s:g}s") from None
+        except OSError as exc:
+            raise ConfigError(f"не удалось запустить команду получения секрета: {type(exc).__name__}") from None
+        if proc.returncode != 0:
+            raise ConfigError(f"команда получения секрета завершилась с кодом {proc.returncode}")
+        secret = (proc.stdout or "").rstrip("\r\n")
+        if not secret:
+            raise ConfigError("команда получения секрета вернула пустое значение")
+        if use_cache:
+            target_cache.set(cache_key, secret)
+        return secret
+
+    secrets = read_secret_file(ref, required_key=required_key)
+    if required_key is not None:
+        return secrets[required_key]
+    if not secrets:
+        raise ConfigError(f"файл с ключами {ref} не содержит значений")
+    return next(iter(secrets.values()))
