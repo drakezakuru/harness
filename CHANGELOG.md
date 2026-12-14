@@ -1,5 +1,13 @@
 # Changelog Sqwidix
 
+## v0.1.4.3
+
+В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.14`.
+
+- **Глубокий Linux sandbox (`bwrap`/`seccomp`/`Landlock`/systemd, 5 пунктов):** запуск проверочных подпроцессов в transient systemd user scope с `KillMode=control-group` (`H08-S04-06`), чистый stdlib BPF `seccomp`-фильтр `no_network` с `--check` и fail-closed кодом `126` (`H08-S08-10`), `bwrap` `privateLoopback` с маскированием кредов `/dev/null` и пробросом `/etc/resolv.conf` (`H08-S09-02`), read-only `git-common-dir` и CoW `bwrap --overlay` с показом удалений `D` и замен `R` (`H08-S09-03`), fail-closed `exec_sandbox` с `O_NOFOLLOW`, `(st_dev, st_ino)` и отказом на `st_nlink > 1` (`H08-S10-13`).
+- **Эволюция `AcceptanceBoard`, shadow git и MCP Ledger (6 пунктов):** общий bare-ish `ShadowGitStore` с дедупликацией `objects/` и pruning осиротевших refs (`H08-S03-06`), `McpLedger` с маркер-блоками, приоритетом пользовательских записей и проверкой хешей на старте (`H08-S07-05`), структурированные `evidenceRefs` с верификацией артефактов (`H08-S07-07`), стагнация по SHA-256 отпечатку дефектов + опциональная Ed25519-подпись плагинов и неизменяемый `CapabilityCeiling` (`H08-S07-08`), пост-ревью проверка `review-impact` (`H08-S08-03`), `EvidenceSpan` (±3 строки), 4-паттерновый детектор стагнации, `Watchdog` A20 от исходного `created_at` и ровно-1 ретрай по `idempotency_key` (`H08-S10-14`).
+- **Многовкладочный UI, cron extras, opt-in память и clean-room UX (8 пунктов):** opt-in `/memory inbox` (off по умолчанию, только `propose` для агента, `0600`) (`H08-S01-10`), двустороннее зеркало `MEMORY.md` с сохранением ручных блоков и SQLite FTS5 поиском (`H08-S10-04`), Zero-Step Preflight (<150мс, 0 шагов LLM) + не-мутирующая подсказка раскладки `EN <-> RU` (`H08-S04-08`), destination-bound эфемерные HMAC-SHA256 теги секретов и адаптация edit-подсказок под семейство моделей (`H08-S04-10`), облегчённый TTSR (`ttsr.py`) на regex/AST (`H08-S05-07`), идемпотентный `turn_id`, `focus_wait`, L1-пресеты (`report_only`/`draft_only`/`watch_only`) и `public_safe_text` в `cron` (`H08-S07-09`), `advisory file claims` + жёсткая блокировка мутирующего Git при чужом активном шаге (`H08-S08-05`), вертикальный `CheckpointRail` в Electron UI (`H08-S08-06`).
+
 ## v0.1.4.2
 
 В разработке, не опубликована. Внутренняя версия ядра и Desktop: `0.1.13`.

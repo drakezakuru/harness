@@ -16,7 +16,7 @@
    - `Z4-REWIND-WORKTREES` (`b4f4936`, 4 пункта, слияние `/rewind`) — слита, `23 passed`.
    - `Z6-TOOLS-GATE` (`4ebfbcb`, 4 пункта) — слита, `117 passed`.
 4. **Гейт `D1-GATE` (`4620856`):**
-   - Версия поднята `0.1.12` → `0.1.13`, обновлён `CHANGELOG.md`, устранены legacy-префиксы `HARNESS_GATEWAY_HEADER*` (`rename_guard`) и строковый литерал в `session.py` (`test_self_install`).
+   - Версия поднята `0.1.12` → `0.1.13`, обновлён `CHANGELOG.md`, устранены legacy-префиксы gateway-заголовков (`rename_guard`) и строковый литерал в `session.py` (`test_self_install`).
    - Локально: 4 guard'а без ошибок (`check-docs` 0, `gen_secret_paths` 0, `secret_scan` `183/0` на `4934` файлах, `rename_guard` `450 files`), матрица `8/8`, `harness-app` `typecheck` + `11/11 vitest` + `pnpm build` (`build-verify: ok`).
    - CI: `acceptance.yml` `49350928810` — **5/5 job success** (`core-and-wheels`: `4281 passed, 1 skipped, 59 deselected` + `36` + `1` + `5` wheel; `server-and-pg`: `58` + `745`; `desktop-renderer`: `84/457 vitest` + `70 Playwright`; `desktop-native`: `3` Electron; `docs-and-guards`: green); `nightly.yml` `49350936456` (`scenario=http-502`) — **success**.
 5. **Тег и Draft Release `v0.1.4.2`:**
