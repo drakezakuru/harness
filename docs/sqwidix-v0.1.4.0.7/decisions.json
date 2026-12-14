@@ -1,0 +1,34 @@
+{
+  "version": "0.1.4.0.7",
+  "internal_version": "0.1.11",
+  "decided_at": "2026-12-14",
+  "owner_decision": "A",
+  "title": "Убрать Tauri/Rust Desktop полностью; оставить Electron единственным десктопом",
+  "reason": "Поддержка двух десктопных стеков (Electron + Tauri/Rust с toolchain rustc/cargo/tauri-driver/WebKitWebDriver и регулярными расхождениями нормализатора с Python-протоколом) нецелесообразна. Выбран единый стек Electron; точечный системный Rust вне GUI (harness/src/harness/rust_supervisor.rs и backend/scripts/h_rust_supervisor.rs без Cargo/Tauri) сохраняется.",
+  "preserved_non_gui_rust": [
+    "harness/src/harness/rust_supervisor.rs",
+    "backend/scripts/h_rust_supervisor.rs"
+  ],
+  "removed_desktop_tauri_surfaces": [
+    "harness-app/src-tauri/",
+    "harness-app/e2e-tauri/",
+    "Tauri/Cargo build and test steps in .github/workflows/{release-desktop,acceptance,nightly}.yml and scripts/run-bench-matrix.sh"
+  ],
+  "recalculated_matrix_suites": [
+    "core",
+    "wheel",
+    "server",
+    "backend",
+    "pg_roundtrip",
+    "frontend",
+    "desktop_engine",
+    "electron"
+  ],
+  "recalculated_release_assets": {
+    "per_arch_targets": ["deb", "spdx.json"],
+    "checksum_lines": 4,
+    "dist_release_files": 6,
+    "docs_assets": 2,
+    "total_draft_release_assets": 8
+  }
+}
