@@ -40,7 +40,26 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from harness.execution import run_bounded
+from harness.execution import (
+    SANDBOX_COMPLETENESS_FULL,
+    SANDBOX_COMPLETENESS_NONE,
+    SANDBOX_COMPLETENESS_PARTIAL,
+    NamespaceStatus,
+    SandboxBackendProfile,
+    SandboxBoundaryError,
+    SandboxBoundaryReport,
+    SandboxCompleteness,
+    SandboxIsolationError,
+    SandboxProbeResult,
+    classify_sandbox_completeness,
+    enforce_isolation_level,
+    enforcement_completeness,
+    probe_namespace_isolation,
+    require_sandbox_boundaries,
+    run_bounded,
+    sandbox_enforcement_event,
+    verify_sandbox_boundaries,
+)
 from harness.workspace_manifest import (
     ManifestEntry,
     ManifestError,

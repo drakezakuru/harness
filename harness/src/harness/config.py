@@ -17,6 +17,13 @@ from urllib.parse import urlsplit
 
 from harness.approvals import validate_approval_entry, validate_auto_class
 from harness.limits import Limits, finite_limit
+from harness.network_gate import (
+    NETWORK_MODES,
+    NetworkMode,
+    NetworkPolicy,
+    NetworkPolicyScopeError,
+    scope_network_policy,
+)
 from harness.permissions import PermissionRuleError, parse_host_rules
 from harness.profile import ProfileError, ServerProfile
 from harness.progress_heartbeat import DEFAULT_INTERVAL_S
@@ -275,6 +282,41 @@ class PermissionsConfig:
 
 
 @dataclass(frozen=True)
+class NetworkConfig:
+    """H08-S02-09: сетевая политика (`mode`: `deny` | `allowlist` | `allow`, `allowed_hosts`)."""
+
+    mode: NetworkMode = "deny"
+    allowed_hosts: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        policy = NetworkPolicy(mode=self.mode, allowed_hosts=self.allowed_hosts)
+        object.__setattr__(self, "mode", policy.mode)
+        object.__setattr__(self, "allowed_hosts", policy.allowed_hosts)
+
+    def to_policy(self) -> NetworkPolicy:
+        return NetworkPolicy(mode=self.mode, allowed_hosts=self.allowed_hosts)
+
+
+def scope_network_config(
+    global_network: NetworkConfig | Config,
+    project_network: NetworkConfig | Config | None,
+    *,
+    fail_closed: bool = True,
+) -> NetworkConfig:
+    """Enforce local scoping of project ``[network]`` against global ``[network]`` (`H08-S02-09`).
+
+    A project config can never weaken global ``mode`` (e.g. ``deny`` -> ``allowlist``/``allow``)
+    and can never widen ``allowed_hosts`` beyond the globally trusted host list.
+    """
+    g_cfg = global_network.network if isinstance(global_network, Config) else global_network
+    if project_network is None:
+        return g_cfg
+    p_cfg = project_network.network if isinstance(project_network, Config) else project_network
+    scoped = scope_network_policy(g_cfg.to_policy(), p_cfg.to_policy(), fail_closed=fail_closed)
+    return NetworkConfig(mode=scoped.mode, allowed_hosts=scoped.allowed_hosts)
+
+
+@dataclass(frozen=True)
 class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     jev: JevConfig = field(default_factory=JevConfig)
@@ -302,6 +344,8 @@ class Config:
     approvals: ApprovalConfig = field(default_factory=ApprovalConfig)
     # S133-02: ordered action/resource/effect rules checked before JEV.
     permissions: PermissionsConfig = field(default_factory=PermissionsConfig)
+    # H08-S02-09: scoped network policy (`deny` | `allowlist` | `allow` + `allowed_hosts`).
+    network: NetworkConfig = field(default_factory=NetworkConfig)
     fallback_model: ModelConfig | None = None
     mini_model: ModelConfig | None = None
     # S135-07: separate plan/act routes. The architect answers the plan phase,
@@ -546,8 +590,23 @@ def _plan_split_section(data: dict[str, Any]) -> Any:
         raise ConfigError(f"[plan_split] {exc}") from None
 
 
+def _network_section(data: dict[str, Any]) -> NetworkConfig:
+    """H08-S02-09: строгий `[network]`; mode (`deny`|`allowlist`|`allow`) и `allowed_hosts`."""
+    section = _section(data, "network", {"mode", "allowed_hosts"})
+    mode = section.get("mode", NetworkConfig.mode)
+    if not isinstance(mode, str) or mode not in NETWORK_MODES:
+        raise ConfigError(f"[network].mode: нужно 'deny', 'allowlist' или 'allow', получено {mode!r}")
+    raw_hosts = section.get("allowed_hosts", [])
+    if not isinstance(raw_hosts, list) or not all(isinstance(item, str) for item in raw_hosts):
+        raise ConfigError("[network].allowed_hosts: нужен массив строк-хостов")
+    try:
+        return NetworkConfig(mode=mode, allowed_hosts=tuple(raw_hosts))  # type: ignore[arg-type]
+    except ValueError as exc:
+        raise ConfigError(f"[network]: {exc}") from None
+
+
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "cycle", "profiles", "approvals", "permissions", "plan_split"}
+    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "cycle", "profiles", "approvals", "permissions", "plan_split", "network"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -628,6 +687,7 @@ def parse(data: dict[str, Any]) -> Config:
     profiles = _profiles_section(data)
     approvals = _approvals_section(data)
     permissions = _permissions_section(data)
+    network = _network_section(data)
     cycle = _cycle_section(data)
     plan_split = _plan_split_section(data)
     sk = _section(data, "skills", {"enabled", "root", "manifest_path", "context_budget_tokens", "max_skills"})
@@ -766,7 +826,7 @@ def parse(data: dict[str, Any]) -> Config:
         context=c, skills=skills, web=WebConfig(**{k: web[k] for k in web}),
         instructions=instructions,
         model_profiles=profiles, approvals=approvals,
-        permissions=permissions, cycle=cycle,
+        permissions=permissions, network=network, cycle=cycle,
         plan_split=plan_split,
     )
 
