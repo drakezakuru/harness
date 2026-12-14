@@ -200,3 +200,15 @@
 .hc-btw-close:hover { color: var(--fg-primary); }
 .hc-btw-question { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
 .hc-btw-answer { margin: 0; font-size: 13px; color: var(--fg-muted); white-space: pre-wrap; }
+
+/* Checkpoint rail (H08-S08-06) and advisory claim badge (H08-S08-05) */
+.hc-chat .hc-rail { position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; max-height: 70%; overflow-y: auto; padding: 6px 3px; border-inline-start: 1px solid var(--border); z-index: 2; }
+.hc-chat .hc-rail-dot { width: 10px; height: 10px; min-height: 0; padding: 0; border-radius: 50%; border: 1px solid var(--border-hover); background: var(--fg-caption); cursor: pointer; }
+.hc-chat .hc-rail-dot[data-status="edits"] { background: #3fb950; }
+.hc-chat .hc-rail-dot[data-status="readonly"] { background: #8b949e; }
+.hc-chat .hc-rail-dot[data-status="active"] { background: #58a6ff; }
+.hc-chat .hc-rail-dot[data-status="rolledback"] { background: #d29922; }
+.hc-chat .hc-rail-dot[aria-pressed="true"] { outline: 2px solid var(--fg-primary); outline-offset: 1px; }
+.hc-chat .hc-rail-exit { font-size: var(--text-meta); writing-mode: vertical-rl; }
+.hc-chat .hc-messages > .hc-dim { opacity: .38; pointer-events: none; }
+.hc-claim-badge { display: inline-flex; align-items: center; gap: 3px; color: #d29922; font-size: var(--text-meta); }
