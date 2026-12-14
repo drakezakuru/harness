@@ -1080,6 +1080,9 @@ def _action_text(action: Action) -> str:
         for block in params.get("blocks") or []:
             if isinstance(block, dict):
                 parts.extend(str(block.get(key, "")) for key in ("search", "replace"))
+        for edit in params.get("hashline_edits") or []:
+            if isinstance(edit, dict):
+                parts.append(edit.get("replace", ""))
         return "\n".join(str(part) for part in parts if isinstance(part, str))
     return str(params.get("content", ""))
 

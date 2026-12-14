@@ -108,7 +108,7 @@ from .model_orchestrator import Complexity, estimate_complexity
 from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact, micro_compact_observations
 from .acceptance import AcceptanceBoard, CompletionGate
 from .background import BackgroundTasks, format_background_event
-from .edit_blocks import SearchReplaceError, apply_search_replace, format_edit_error
+from .edit_blocks import EditProtocolError, SearchReplaceError, apply_hashline_edits, apply_search_replace, format_edit_error
 from .json_repair import diagnose_truncated_json
 from .autocommit import AutoCommitter
 from .context_refs import REFS_MARKER, expand_refs
@@ -958,6 +958,7 @@ class AgentLoop:
         self._destructive_refusal_guard = DestructiveRefusalGuard()
         self._repeat_warning_active = False
         self._repeat_stop = False
+        self._startup_hints: list[str] = []
         self._repeat_guard = RepeatGuard(max_identical_rounds=max(2, int(self.limits.repeated_actions)))
         self._transport = transport if depth == 0 else None  # серверные дети — только у корня
         self.children: ChildStrategy | None = None
@@ -2107,6 +2108,9 @@ class AgentLoop:
                 return model.complete(msgs)
 
             messages = self._model_messages()
+            if self.step == 0 and self._startup_hints and len(messages) > 1:
+                # Keep the task last and the pinned system prefix unchanged.
+                messages = [*messages[:-1], {"role": "user", "content": "\n".join(self._startup_hints)}, messages[-1]]
             if self.messages:
                 pin_check = self._prefix_pin.verify(
                     system_prompt=self.messages[0]["content"],
@@ -2337,15 +2341,18 @@ class AgentLoop:
                                     TRUST_REQUIRED_TEXT.format(workspace=self.s.workspace), True,
                                     "автономный режим не начат: нет отметки доверия")
             self._start_heartbeat()
+            self._prepare_context()  # Phase G: @-ссылки задачи, инструкции проекта, условные навыки
             if self.is_root and self.step == 0:
                 if "edit" in self.allowed:
-                    self._observe(edit_hint(str(getattr(self.model_config, "model", ""))))
+                    self._startup_hints.append(edit_hint(str(getattr(self.model_config, "model", ""))))
+                    if self._local_port is not None and "read" in self.allowed:
+                        self._startup_hints.append("Optional local edit: read with hashline=true; then edit with "
+                                      "hashline_edits=[{anchor: L<num>:<hash>, replace: text}]. Do not mix modes.")
                 preflight = detect_preflight(self.s.workspace)
                 self.s.session.append_step({"agent": self.agent_id, "step": 0,
                                             "kind": "zero_step_preflight", **preflight.to_dict()})
                 if preflight.within_budget and preflight.toolchains:
-                    self._observe(preflight.summary())
-            self._prepare_context()  # Phase G: @-ссылки задачи, инструкции проекта, условные навыки
+                    self._startup_hints.append(preflight.summary())
             if self._input_question_id is not None:
                 blocked = self._resume_input()
                 if blocked is not None:
@@ -2930,6 +2937,15 @@ class AgentLoop:
                     result = self._call_tool(lambda: s.mcp_call(*args), action)
             elif action.type == "spawn":
                 result = self._call_tool(lambda: self._spawn_action(action), action)
+            elif action.type == "read" and action.params.get("hashline") is True:
+                local = self._local_port
+                if local is None:
+                    raise ToolError("hashline read requires the local port")
+                result = self._call_tool(lambda: local.read_hashlines(
+                    action.params["path"], start_line=action.params.get("start_line"),
+                    end_line=action.params.get("end_line")), action)
+                s.session.append_step({"agent": self.agent_id, "step": self.step,
+                                       "tool": "read", "ok": True, "chars": len(result), "hashline": True})
             elif action.type == "edit":
                 result = self._execute_edit(action)
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
@@ -3051,7 +3067,10 @@ class AgentLoop:
         """Read the file, apply blocks, then publish through the same journaled atomic write."""
         s = self.s
         local = self._local_port
+        edits = action.params.get("hashline_edits")
         if local is None:
+            if edits is not None:
+                raise ToolError("edit: hashline requires the local port")
             # Server (or a custom port): the adapter owns read/apply/write; the failure streak
             # lives here so the write fallback still works.
             try:
@@ -3081,9 +3100,11 @@ class AgentLoop:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             raise ToolError("edit: файл не в UTF-8") from None
-        blocks = action.params["blocks"]
+        blocks = edits if edits is not None else action.params["blocks"]
         try:
-            new_text = apply_search_replace(text, blocks)
+            new_text = apply_hashline_edits(text, edits) if edits is not None else apply_search_replace(text, blocks)
+        except EditProtocolError as exc:
+            raise ToolError(f"edit: {exc}") from None
         except SearchReplaceError as exc:
             self._edit_failures += 1
             message = format_edit_error(exc, failures=self._edit_failures)
@@ -3118,6 +3139,7 @@ class AgentLoop:
         s.session.append_step({
             "agent": self.agent_id, "step": self.step, "tool": "edit", "ok": True,
             "chars": len(new_text), "blocks": len(blocks),
+            **({"hashline": True} if edits is not None else {}),
         })
         if self._autocommit is not None:
             self._autocommit.note_written("edit", rel)

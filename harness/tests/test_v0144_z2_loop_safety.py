@@ -112,3 +112,42 @@ def test_port_claim_can_block_mutating_git_only_while_live(tmp_path):
     port.end_claimed_write()
     contender.guard_git(["add", "--", "draft.txt"])
     assert not contender.claim_warning("draft.txt")
+
+
+def test_hashline_actions_use_real_local_safety_and_write_journal(tmp_path):
+    import json
+
+    from sqwidix.config import Config, ModelConfig, SessionConfig, WorkspaceConfig
+    from sqwidix.edit_blocks import line_anchor
+    from sqwidix.limits import Limits
+    from sqwidix.loop import Deps, run_task
+    from sqwidix.model import ModelReply
+    from sqwidix.write_journal import WriteJournal
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    src = ws / "draft.txt"
+    src.write_text("before\n")
+    anchor = line_anchor(1, "before")
+    actions = iter([
+        {"action": "read", "params": {"path": "draft.txt", "hashline": True}},
+        {"action": "edit", "params": {"path": "draft.txt", "hashline_edits": [
+            {"anchor": anchor, "replace": "after"},
+        ]}},
+        {"action": "finish", "params": {"summary": "updated", "limitations": ""}},
+    ])
+
+    class Model:
+        def complete(self, messages):
+            action = next(actions)
+            if action["action"] == "edit":
+                assert any(anchor in message["content"] for message in messages)
+            return ModelReply(text=json.dumps(action), input_tokens=1, output_tokens=1)
+
+    cfg = Config(model=ModelConfig(model="fake-local"), workspace=WorkspaceConfig(root=str(ws)),
+                 session=SessionConfig(dir=str(tmp_path / "sessions")), limits=Limits(steps=10))
+    result = run_task(cfg, Deps(model=Model(), approval_mode="ultra", unsafe_auto=True), "edit draft", "hashline")
+    assert result.stop_reason == "finish"
+    assert src.read_text() == "after\n"
+    journal = WriteJournal(tmp_path / "sessions" / "hashline")
+    assert [record.phase for record in journal.records] == ["before", "after"]
