@@ -77,7 +77,7 @@ describe("Studio shell", () => {
     expect(state.chooseFolder).toHaveBeenCalledTimes(4);
   });
 
-  it("localizes elapsed time and keeps palette search bilingual without changing user titles", () => {
+  it("localizes elapsed time and keeps palette search bilingual without changing user titles", async () => {
     state.threads[1]!.updated = Date.now() - 21 * 60000;
     const app = () => <LanguageProvider><SwitchLanguage /><StudioShell /></LanguageProvider>;
     const view = render(app());
@@ -89,7 +89,7 @@ describe("Studio shell", () => {
     expect(row.textContent).toMatch(/21\s*мин/);
     expect(screen.getByRole("button", { name: "Типографика · В работе" })).toBeTruthy();
     state.palette = true; view.rerender(app());
-    const dialog = within(screen.getByRole("dialog", { name: "Палитра команд" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Палитра команд" }));
     const input = dialog.getByRole("combobox", { name: "Поиск команд, проектов и тредов" });
     fireEvent.change(input, { target: { value: "toggle inspector" } });
     expect(dialog.getByRole("option", { name: /Переключить инспектор/ })).toBeTruthy();
@@ -98,7 +98,7 @@ describe("Studio shell", () => {
     expect(dialog.getByRole("listbox", { name: "Результаты поиска" })).toBeTruthy();
   });
 
-  it("resolves only local palette entries, navigates by keyboard and restores focus", () => {
+  it("resolves only local palette entries, navigates by keyboard and restores focus", async () => {
     const view = render(<StudioShell />);
     const trigger = screen.getByRole("button", { name: /Command Palette/i });
     trigger.focus();
@@ -106,7 +106,7 @@ describe("Studio shell", () => {
     expect(state.setPalette).toHaveBeenCalledWith(true);
     state.palette = true;
     view.rerender(<StudioShell />);
-    const dialog = within(screen.getByRole("dialog", { name: /Command Palette/i }));
+    const dialog = within(await screen.findByRole("dialog", { name: /Command Palette/i }));
     const input = dialog.getByRole("combobox");
     expect(document.activeElement).toBe(input);
     fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
@@ -132,10 +132,10 @@ describe("Studio shell", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("offers only demo preview in the browser and a workspace preview for a selected native folder", () => {
+  it("offers only demo preview in the browser and a workspace preview for a selected native folder", async () => {
     state.palette = true; state.folderId = "";
     const view = render(<StudioShell />);
-    const input = screen.getByRole("combobox");
+    const input = await screen.findByRole("combobox");
     fireEvent.change(input, { target: { value: "diff" } });
     const demo = screen.getByRole("option", { name: /Example diff/ });
     fireEvent.click(demo);
@@ -171,7 +171,7 @@ describe("Studio shell", () => {
     expect(state.togglePane).toHaveBeenCalledTimes(1);
     state.palette = true;
     view.rerender(<StudioShell />);
-    const search = screen.getByRole("combobox");
+    const search = await screen.findByRole("combobox");
     fireEvent.keyDown(search, { key: "n", ctrlKey: true });
     fireEvent.keyDown(search, { key: "Escape" });
     expect(state.setPalette).toHaveBeenCalledWith(false);

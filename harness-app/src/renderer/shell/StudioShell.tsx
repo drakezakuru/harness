@@ -122,7 +122,16 @@ function StudioShellInner() {
   }, [compact, drawer, inspectorOverlay, s.toggleSidebar, s.hidePane]);
   useEffect(() => {
     function shortcut(e: KeyboardEvent) {
-      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat || s.palette || s.settings !== null) return;
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return;
+      // A cold lazy chunk has not mounted its own Escape handler yet.
+      if (s.palette) {
+        if (e.key === "Escape" && !document.querySelector("dialog[data-escape-owner='command-palette'][open]")) {
+          e.preventDefault();
+          s.setPalette(false);
+        }
+        return;
+      }
+      if (s.settings !== null) return;
       const key = e.key.toLowerCase();
       if (e.altKey || e.shiftKey) return;
       if ((e.ctrlKey || e.metaKey) && !(e.ctrlKey && e.metaKey)) {

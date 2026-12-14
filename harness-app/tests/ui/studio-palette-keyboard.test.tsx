@@ -6,6 +6,16 @@ import { StudioProvider } from "../../src/renderer/studio";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
+it("can dismiss the palette immediately while its chunk is loading", () => {
+  render(<StudioProvider><StudioShell /></StudioProvider>);
+  const opener = screen.getByRole("button", { name: /Command Palette/ });
+  opener.focus();
+  fireEvent.click(opener);
+  fireEvent.keyDown(document.activeElement ?? opener, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Command Palette" })).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});
+
 function setup() {
   render(<StudioProvider><StudioShell /></StudioProvider>);
   const editor = screen.getByRole("textbox", { name: "Message" });
@@ -13,10 +23,10 @@ function setup() {
   fireEvent.keyDown(editor, { key: "Enter" });
   const threadRow = screen.getByRole("button", { name: /^New thread notes(?: · In progress)?$/ });
   const opener = screen.getByRole("button", { name: /Command Palette/ });
-  function open() {
+  async function open() {
     opener.focus();
     fireEvent.click(opener);
-    const dialog = screen.getByRole("dialog", { name: "Command Palette" });
+    const dialog = await screen.findByRole("dialog", { name: "Command Palette" });
     const input = within(dialog).getByRole("combobox", { name: "Search commands, projects and threads" });
     const results = within(dialog).getByRole("listbox", { name: "Search results" });
     expect(input.getAttribute("aria-controls")).toBe(results.id);
@@ -35,16 +45,16 @@ function expectActive(input: HTMLElement, option: HTMLElement) {
   expect(option.getAttribute("aria-selected")).toBe("true");
 }
 
-it("filters commands and threads, wraps the active option, and runs only the chosen entry", () => {
+it("filters commands and threads, wraps the active option, and runs only the chosen entry", async () => {
   const { open, opener, threadRow } = setup();
-  const first = open();
+  const first = await open();
   expectActive(first.input, first.command);
   fireEvent.keyDown(first.input, { key: "Enter" });
   expect(first.dialog.isConnected).toBe(false);
   expect(threadRow.getAttribute("aria-current")).toBeNull();
   expect(document.activeElement).toBe(opener);
 
-  const { dialog, input, command, thread } = open();
+  const { dialog, input, command, thread } = await open();
   fireEvent.keyDown(input, { key: "ArrowUp" });
   expectActive(input, thread);
   fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -57,9 +67,9 @@ it("filters commands and threads, wraps the active option, and runs only the cho
   expect(document.activeElement).toBe(opener);
 });
 
-it.each(["Enter", "Escape", "ArrowDown", "ArrowUp"])("leaves IME %s to the candidate picker", key => {
+it.each(["Enter", "Escape", "ArrowDown", "ArrowUp"])("leaves IME %s to the candidate picker", async key => {
   const { open, opener, threadRow } = setup();
-  const { dialog, input, command } = open();
+  const { dialog, input, command } = await open();
   for (const ime of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
     const unhandled = fireEvent.keyDown(input, { key, ...ime });
     expect(dialog.isConnected).toBe(true);

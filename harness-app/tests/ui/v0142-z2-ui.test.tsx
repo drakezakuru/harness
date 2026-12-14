@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BtwPopover, parseBtwCommand } from "../../src/renderer/components/BtwPopover";
 import {
@@ -282,8 +282,11 @@ describe("H08-S07-06: Quote into input («Цитировать в ввод»)", 
 
     const assistantContainer = document.querySelector(".hc-assistant") as HTMLElement;
     expect(assistantContainer).toBeTruthy();
-    const paragraph = assistantContainer.querySelector("p") as HTMLElement;
-    expect(paragraph).toBeTruthy();
+    const paragraph = await waitFor(() => {
+      const node = assistantContainer.querySelector(".hc-markdown p");
+      expect(node).toBeTruthy();
+      return node!;
+    });
     const expectedSnippet = (paragraph.textContent ?? "").trim().slice(0, 24);
     expect(expectedSnippet.length).toBeGreaterThan(0);
 
