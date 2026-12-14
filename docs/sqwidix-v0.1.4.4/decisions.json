@@ -1,0 +1,82 @@
+{
+  "version": "0.1.4.4",
+  "internal_version": "0.1.15",
+  "decided_at": "2026-12-14",
+  "source": "docs/sqwidix-v0.1.4.4/PLAN.md (сквозная интеграция модулей 0.1.4.1–0.1.4.3, разгрузка Electron index.js и E2E-обкатка)",
+  "totals": {
+    "items": 14
+  },
+  "merges": [],
+  "items": {
+    "W044-01": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "trust discovery + --scope + --approve/--no-approve в cli_extras.py (не трогать 9 core-команд в cli_parser.py)"
+    },
+    "W044-02": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "doctor --verify-sandbox + SandboxCompleteness + /keys + zero-cost endpoints"
+    },
+    "W044-03": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "McpLedger в plugins install/uninstall + startup hash check + plugins inspect --deep"
+    },
+    "W044-04": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "sqwidix chat: /memory inbox (opt-in off), /memory export|import, /rewind (3 modes+bookmarks+fork), layout_recovery side hint"
+    },
+    "W044-05": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "Zero-Step Preflight (<150ms, 0 LLM steps A20) + edit_hints в AgentLoop без нарушения PromptPrefixPin"
+    },
+    "W044-06": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "Sprint-режим (--sprint-seconds, [time: elapsed, left], A20) в CLI и AgentLoop"
+    },
+    "W044-07": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "SecretManager / SecretMasker (secret_tags) на границе хоста и mcp_stdio"
+    },
+    "W044-08": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "FileClaimStore + git_guard в LocalPort без изменения сигнатур ToolPort"
+    },
+    "W044-09": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "shell_hints + opt-in hashline в LocalPort с обратной совместимостью"
+    },
+    "W044-10": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "разгрузка index-*.js ниже 420 kB через React.lazy (лимит 500 kB, build-verify: ok)"
+    },
+    "W044-11": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "проброс FileClaimInfo[], событий CheckpointRail и живого /btw через Electron sidecar IPC"
+    },
+    "W044-12": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "Playwright/Electron E2E на /btw, Escape-стек, Цитировать в ввод, SuggestionChips, CheckpointRail, FileClaimBadge"
+    },
+    "W044-13": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "сквозные интеграционные тесты CLI -> AgentLoop -> LocalPort -> Session -> sidecar + nightly"
+    },
+    "W044-14": {
+      "decision": "take",
+      "target": "0.1.4.4",
+      "scope_note": "безопасная очистка слитых worktree w-* и старого gitignored harness-app/src-tauri/target/"
+    }
+  }
+}
