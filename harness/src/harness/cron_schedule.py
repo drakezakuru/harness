@@ -19,9 +19,11 @@ VALID_DELIVERY_MODES: frozenset[str] = frozenset({"local", "telegram"})
 DEFAULT_AT = "09:00"
 DEFAULT_MAX_CATCH_UP = 50
 DEFAULT_GRACE_SECONDS = 60
+DEFAULT_CATCH_UP_WINDOW_SECONDS = 3600
+CATCH_UP_BLOCKED_SOURCES: frozenset[str] = frozenset({"import", "sync", "profile_switch"})
 
 _SPEC_FIELDS: frozenset[str] = frozenset(
-    {"enabled", "rrule", "at", "tzid", "budget", "catch_up", "delivery"}
+    {"enabled", "rrule", "at", "tzid", "budget", "catch_up", "catch_up_window_seconds", "delivery"}
 )
 _BUDGET_FIELDS: frozenset[str] = frozenset({"seconds", "steps", "cycles"})
 _FORBIDDEN_ZONES: frozenset[str] = frozenset({"localtime", "posixrules"})
@@ -33,11 +35,13 @@ CatchUpPolicy = Literal["none", "latest", "all"]
 DeliveryMode = Literal["local", "telegram"]
 
 __all__ = [
+    "CATCH_UP_BLOCKED_SOURCES",
     "CatchUpPolicy",
     "CronBudget",
     "CronSpec",
     "CronValidationError",
     "DEFAULT_AT",
+    "DEFAULT_CATCH_UP_WINDOW_SECONDS",
     "DEFAULT_GRACE_SECONDS",
     "DEFAULT_MAX_CATCH_UP",
     "DeliveryMode",
@@ -45,6 +49,7 @@ __all__ = [
     "VALID_DAYS",
     "VALID_DELIVERY_MODES",
     "due_occurrences",
+    "is_catch_up_blocked",
     "next_fire_after",
     "parse_cron_json",
     "parse_cron_spec",
@@ -151,6 +156,7 @@ class CronSpec:
     enabled: bool = False
     catch_up: CatchUpPolicy = "none"
     delivery: DeliveryMode = "local"
+    catch_up_window_seconds: int | None = None
 
     def __post_init__(self) -> None:
         errors: list[str] = []
@@ -167,6 +173,10 @@ class CronSpec:
             errors.append("budget.required")
         if type(self.catch_up) is not str or self.catch_up not in VALID_CATCH_UP_POLICIES:
             errors.append("catch_up.invalid")
+        if self.catch_up_window_seconds is not None and (
+            type(self.catch_up_window_seconds) is not int or self.catch_up_window_seconds < 0
+        ):
+            errors.append("catch_up.window_invalid")
         if type(self.delivery) is not str or self.delivery not in VALID_DELIVERY_MODES:
             errors.append("delivery.invalid")
         if errors:
@@ -185,7 +195,7 @@ class CronSpec:
         return ZoneInfo(self.tzid)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "enabled": self.enabled,
             "rrule": self.rrule,
             "at": self.at,
@@ -194,6 +204,9 @@ class CronSpec:
             "catch_up": self.catch_up,
             "delivery": self.delivery,
         }
+        if self.catch_up_window_seconds is not None:
+            out["catch_up_window_seconds"] = self.catch_up_window_seconds
+        return out
 
 
 def parse_cron_spec(
@@ -263,6 +276,15 @@ def parse_cron_spec(
         else:
             catch_up = raw_catch_up  # type: ignore[assignment]
 
+    catch_up_window_seconds: int | None = None
+    if "catch_up_window_seconds" in data:
+        raw_window = data["catch_up_window_seconds"]
+        if raw_window is not None:
+            if type(raw_window) is not int or raw_window < 0:
+                errors.append("catch_up.window_invalid")
+            else:
+                catch_up_window_seconds = raw_window
+
     delivery: DeliveryMode = "local"
     if "delivery" in data:
         raw_delivery = data["delivery"]
@@ -285,6 +307,7 @@ def parse_cron_spec(
         enabled=enabled,
         catch_up=catch_up,
         delivery=delivery,
+        catch_up_window_seconds=catch_up_window_seconds,
     )
 
 
@@ -437,6 +460,25 @@ def next_fire_after(spec: CronSpec, after_utc: datetime) -> datetime:
     return _next_fire_with_anchor(spec, after_norm, anchor_ref=after_norm)
 
 
+def _normalize_trigger_token(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise CronValidationError("catch_up.source_invalid")
+    normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
+    return normalized or None
+
+
+def is_catch_up_blocked(*, source: str | None = None, reason: str | None = None) -> bool:
+    """Return ``True`` when ``source`` or ``reason`` forbids catch-up (import/sync/profile_switch)."""
+    norm_source = _normalize_trigger_token(source)
+    norm_reason = _normalize_trigger_token(reason)
+    return (
+        norm_source in CATCH_UP_BLOCKED_SOURCES
+        or norm_reason in CATCH_UP_BLOCKED_SOURCES
+    )
+
+
 def due_occurrences(
     spec: CronSpec,
     last_run_utc: datetime | None,
@@ -444,10 +486,16 @@ def due_occurrences(
     *,
     max_catch_up: int = DEFAULT_MAX_CATCH_UP,
     grace_seconds: int = DEFAULT_GRACE_SECONDS,
+    catch_up_window_seconds: int | None = None,
+    source: str | None = None,
+    reason: str | None = None,
 ) -> list[datetime]:
     """Compute due UTC fire instants up to ``now_utc`` according to ``spec.catch_up``.
 
     - If ``spec.enabled`` is ``False``, always returns ``[]`` (off by default).
+    - If ``source`` or ``reason`` is in ``CATCH_UP_BLOCKED_SOURCES`` (``import``,
+      ``sync``, ``profile_switch``), catch-up is explicitly blocked and ``[]`` is
+      returned.
     - If ``last_run_utc`` is ``None`` (no prior run baseline), only an occurrence
       falling inside the current grace window ``[now_utc - grace_seconds, now_utc]``
       is returned (no historical backfill without a prior anchor).
@@ -455,10 +503,13 @@ def due_occurrences(
       - ``catch_up == "none"``: returns ``[latest]`` only if the latest occurrence in
         ``(last_run_utc, now_utc]`` lies within ``[now_utc - grace_seconds, now_utc]``;
         otherwise returns ``[]``.
-      - ``catch_up == "latest"``: returns ``[latest]`` for the most recent missed
-        occurrence in ``(last_run_utc, now_utc]`` (at most 1), or ``[]``.
-      - ``catch_up == "all"``: returns chronological missed occurrences in
-        ``(last_run_utc, now_utc]``, capped at ``max_catch_up`` to prevent DoS.
+      - When ``catch_up_window_seconds`` (or ``spec.catch_up_window_seconds``) is set:
+        allows catching up ONLY the latest missed window within
+        ``[now_utc - catch_up_window_seconds, now_utc]`` (at most 1 occurrence).
+      - ``catch_up == "latest"`` (unbounded legacy): returns ``[latest]`` for the most
+        recent missed occurrence in ``(last_run_utc, now_utc]`` (at most 1), or ``[]``.
+      - ``catch_up == "all"`` (unbounded legacy): returns chronological missed
+        occurrences in ``(last_run_utc, now_utc]``, capped at ``max_catch_up``.
     """
     if not isinstance(spec, CronSpec):
         raise CronValidationError("spec.object")
@@ -468,6 +519,17 @@ def due_occurrences(
         raise CronValidationError("catch_up.max_invalid")
     if type(grace_seconds) is not int or grace_seconds < 0:
         raise CronValidationError("catch_up.grace_invalid")
+
+    effective_window = (
+        catch_up_window_seconds
+        if catch_up_window_seconds is not None
+        else spec.catch_up_window_seconds
+    )
+    if effective_window is not None and (type(effective_window) is not int or effective_window < 0):
+        raise CronValidationError("catch_up.window_invalid")
+
+    if is_catch_up_blocked(source=source, reason=reason):
+        return []
 
     if not spec.enabled:
         return []
@@ -484,6 +546,13 @@ def due_occurrences(
 
     if spec.catch_up == "none":
         window_start = now - timedelta(seconds=grace_seconds)
+        latest = _latest_fire_at_or_before(spec, now, anchor_ref=last_run)
+        if latest is not None and latest > last_run and latest >= window_start:
+            return [latest]
+        return []
+
+    if effective_window is not None:
+        window_start = now - timedelta(seconds=effective_window)
         latest = _latest_fire_at_or_before(spec, now, anchor_ref=last_run)
         if latest is not None and latest > last_run and latest >= window_start:
             return [latest]

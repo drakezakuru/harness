@@ -28,6 +28,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from sqwidix.proc_identity import (
+    current_process_identity,
+    is_pid_reused,
+    is_same_process_alive,
+)
 from sqwidix.safety import redact
 from sqwidix.session import SessionError, _clean
 
@@ -35,6 +40,7 @@ HANDOFF_VERSION = 1
 TERMINAL_LOG = "handoff.jsonl"
 TERMINAL_STATE = "handoff.json"
 ATTEMPT_STATE = "handoff-attempt.json"
+RUN_LOCK_FILE = ".handoff-run.lock"
 
 
 class HandoffError(SessionError):
@@ -46,7 +52,7 @@ class HandoffBusy(HandoffError):
 
 
 @contextmanager
-def _lock(path: Path, *, blocking: bool = False) -> Iterator[None]:
+def _lock(path: Path, *, blocking: bool = False, record_owner: bool = False) -> Iterator[None]:
     with path.open("a+b") as fd:
         if os.name == "nt":
             import msvcrt
@@ -63,6 +69,13 @@ def _lock(path: Path, *, blocking: bool = False) -> Iterator[None]:
                 fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
             except BlockingIOError as exc:
                 raise HandoffBusy("сессия уже выполняется другим запуском") from exc
+        if record_owner:
+            ident = current_process_identity()
+            payload = (json.dumps(ident.to_dict(), sort_keys=True) + "\n").encode("utf-8")
+            fd.seek(0)
+            fd.truncate(0)
+            fd.write(payload)
+            fd.flush()
         yield
 
 
@@ -285,15 +298,101 @@ class HandoffStore:
     def claim(self) -> Iterator[None]:
         """Удерживать право запуска/восстановления до записи терминального результата."""
         try:
-            with _lock(self.dir / ".handoff-run.lock"):
+            with _lock(self.dir / RUN_LOCK_FILE, record_owner=True):
                 yield
         except OSError as exc:
             raise HandoffError("ошибка доступа к файлам handoff или сессии") from exc
 
+    def read_lock_owner(self) -> dict[str, Any] | None:
+        """Read recorded ``{pid, owner_started_at}`` from ``.handoff-run.lock`` if present."""
+        lock_path = self.dir / RUN_LOCK_FILE
+        try:
+            raw = lock_path.read_text("utf-8").strip()
+            if not raw:
+                return None
+            data = json.loads(raw)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("pid"), int):
+            return None
+        return data
+
+    def is_lock_owner_alive(
+        self,
+        *,
+        proc_root: Path | str = "/proc",
+        pid_alive_fn: Callable[[int], bool] | None = None,
+    ) -> bool:
+        """Check whether the recorded ``.handoff-run.lock`` owner is still the same live process."""
+        owner = self.read_lock_owner()
+        if owner is None:
+            return False
+        return is_same_process_alive(
+            owner.get("pid"),
+            owner.get("owner_started_at"),
+            proc_root=proc_root,
+            pid_alive_fn=pid_alive_fn,
+        )
+
+    def read_attempt_marker(self, *, agent_id: str = "root") -> dict[str, Any] | None:
+        """Read attempt marker JSON (including ``pid`` and ``owner_started_at``)."""
+        name = ATTEMPT_STATE if agent_id == "root" else f"handoff-attempt-{agent_id}.json"
+        try:
+            data = json.loads((self.dir / name).read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def is_attempt_owner_alive(
+        self,
+        *,
+        agent_id: str = "root",
+        proc_root: Path | str = "/proc",
+        pid_alive_fn: Callable[[int], bool] | None = None,
+    ) -> bool:
+        """Return ``True`` only if the process recorded in the attempt marker is still the same live process."""
+        marker = self.read_attempt_marker(agent_id=agent_id)
+        if marker is None:
+            return False
+        return is_same_process_alive(
+            marker.get("pid"),
+            marker.get("owner_started_at"),
+            proc_root=proc_root,
+            pid_alive_fn=pid_alive_fn,
+        )
+
+    def can_reclaim_orphan(
+        self,
+        *,
+        agent_id: str = "root",
+        proc_root: Path | str = "/proc",
+        pid_alive_fn: Callable[[int], bool] | None = None,
+    ) -> bool:
+        """Return ``True`` when the recorded attempt owner is dead or its PID was reused."""
+        marker = self.read_attempt_marker(agent_id=agent_id)
+        if marker is None:
+            return not self.is_lock_owner_alive(proc_root=proc_root, pid_alive_fn=pid_alive_fn)
+        return not is_same_process_alive(
+            marker.get("pid"),
+            marker.get("owner_started_at"),
+            proc_root=proc_root,
+            pid_alive_fn=pid_alive_fn,
+        )
+
     def begin(self, attempt_id: str, *, agent_id: str = "root",
               initial: dict[str, Any] | None = None) -> None:
         name = ATTEMPT_STATE if agent_id == "root" else f"handoff-attempt-{agent_id}.json"
-        _atomic_json(self.dir / name, {"attempt_id": attempt_id, "agent_id": agent_id, "initial": _clean(initial)})
+        ident = current_process_identity()
+        _atomic_json(
+            self.dir / name,
+            {
+                "attempt_id": attempt_id,
+                "agent_id": agent_id,
+                "pid": ident.pid,
+                "owner_started_at": ident.owner_started_at,
+                "initial": _clean(initial),
+            },
+        )
         _sync_dir(self.dir.parent)
 
     def initial_checkpoint(self, attempt_id: str) -> dict[str, Any] | None:
@@ -500,13 +599,23 @@ def _recover(store: HandoffStore, session_id: str | None, cause: str,
                                         reason="orphan_finalized" if legacy_report is None else reason)
         if checkpoint_ref is not None:
             continuation["checkpoint"] = str(checkpoint_ref)
+        owner_pid = marker.get("pid") if attempt_id is not None else None
+        owner_started_at = marker.get("owner_started_at") if attempt_id is not None else None
+        evidence: dict[str, Any] = {
+            "source": "handoff.finalize_orphan",
+            "attempt_marked": attempt_id is not None,
+            "cost_accounting": "not_reconciled",
+            "ack": {"method": "fsync+replace", "durable": True},
+        }
+        if owner_pid is not None:
+            evidence["owner_pid"] = owner_pid
+            evidence["owner_started_at"] = owner_started_at
+            evidence["pid_reused"] = is_pid_reused(owner_pid, owner_started_at)
         receipt = new_receipt(
             session_id=sid, agent_id=agent_id, status=status, stop_reason=reason,
             summary=summary, steps=steps, usd=usd, cause=receipt_cause, now=now, receipt_id=attempt_id,
             continuation=continuation,
-            evidence={"source": "handoff.finalize_orphan", "attempt_marked": attempt_id is not None,
-                      "cost_accounting": "not_reconciled",
-                      "ack": {"method": "fsync+replace", "durable": True}},
+            evidence=evidence,
         )
         if store.emit(receipt, primary=is_root) and is_root and status is TerminalStatus.died:
             root_receipt = receipt
