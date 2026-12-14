@@ -9,17 +9,50 @@ otherwise (`stop` reports that the call may still be running).
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 MAX_BACKGROUND_TASKS = 4
+DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS = 0
+AUTO_BACKGROUND_NEVER_ACTIONS = frozenset({"wait_children"})
+
+
+def validate_auto_background_timeout_ms(value: int) -> int:
+    """Validate `auto_background_timeout_ms` (A20 time units: non-negative int ms, 0 = disabled)."""
+    if type(value) is not int or value < 0:
+        raise ValueError(f"auto_background_timeout_ms must be a non-negative integer (got {value!r})")
+    return value
 
 
 class BackgroundLimitError(ValueError):
     """Too many live background tasks in this agent loop."""
+
+
+@dataclass(frozen=True)
+class AutoBackgroundResult:
+    """Structured outcome of executing a tool call with an auto-backgrounding threshold."""
+    action: str
+    backgrounded: bool
+    task_id: str | None = None
+    result: str = ""
+    elapsed_s: float = 0.0
+    timeout_ms: int = 0
+
+    def as_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "action": self.action,
+            "backgrounded": self.backgrounded,
+            "task_id": self.task_id,
+            "elapsed_s": round(self.elapsed_s, 3),
+            "timeout_ms": self.timeout_ms,
+        }
+        if not self.backgrounded:
+            payload["result"] = self.result
+        return payload
 
 
 @dataclass
@@ -28,11 +61,13 @@ class _Task:
     action: str
     params: dict[str, Any]
     thread: threading.Thread | None = None
+    done_event: threading.Event = field(default_factory=threading.Event)
     done: bool = False
     cancelled: bool = False
     ok: bool = False
     result: str = ""
     error: str = ""
+    exc: BaseException | None = None
     elapsed_s: float = 0.0
 
 
@@ -61,13 +96,28 @@ class BackgroundEvent:
 class BackgroundTasks:
     """Owns the daemon threads and the queue of completed, not-yet-delivered events."""
 
-    def __init__(self, *, max_tasks: int = MAX_BACKGROUND_TASKS, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        *,
+        max_tasks: int = MAX_BACKGROUND_TASKS,
+        clock: Callable[[], float] = time.monotonic,
+        auto_background_timeout_ms: int = DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS,
+    ) -> None:
         self._lock = threading.Lock()
         self._max_tasks = max(1, int(max_tasks))
         self._clock = clock
+        self._auto_background_timeout_ms = validate_auto_background_timeout_ms(auto_background_timeout_ms)
         self._tasks: dict[str, _Task] = {}
         self._events: list[BackgroundEvent] = []
         self._seq = 0
+
+    @property
+    def auto_background_timeout_ms(self) -> int:
+        return self._auto_background_timeout_ms
+
+    @auto_background_timeout_ms.setter
+    def auto_background_timeout_ms(self, value: int) -> None:
+        self._auto_background_timeout_ms = validate_auto_background_timeout_ms(value)
 
     def start(self, action: str, params: dict[str, Any], invoke: Callable[[], str]) -> str:
         with self._lock:
@@ -86,17 +136,79 @@ class BackgroundTasks:
             thread.start()
             return task_id
 
+    def run_with_auto_background(
+        self,
+        action: str,
+        params: dict[str, Any],
+        invoke: Callable[[], str],
+        *,
+        timeout_ms: int | None = None,
+    ) -> AutoBackgroundResult:
+        """H08-S06-04: run `invoke`, auto-backgrounding it if it exceeds `timeout_ms`.
+
+        - `0` disables auto-backgrounding and executes synchronously.
+        - `wait_children` is NEVER auto-backgrounded.
+        - On threshold breach, the running operation is NOT cancelled; it remains a tracked
+          background task and returns `AutoBackgroundResult(backgrounded=True, task_id=...)`.
+        """
+        effective_ms = (
+            self._auto_background_timeout_ms
+            if timeout_ms is None
+            else validate_auto_background_timeout_ms(timeout_ms)
+        )
+        if effective_ms <= 0 or action in AUTO_BACKGROUND_NEVER_ACTIONS:
+            started = self._clock()
+            result = str(invoke())
+            return AutoBackgroundResult(
+                action=action,
+                backgrounded=False,
+                task_id=None,
+                result=result,
+                elapsed_s=self._clock() - started,
+                timeout_ms=effective_ms,
+            )
+
+        started = self._clock()
+        task_id = self.start(action, params, invoke)
+        with self._lock:
+            task = self._tasks[task_id]
+        task.done_event.wait(timeout=effective_ms / 1000.0)
+        with self._lock:
+            if task.done:
+                self._events = [ev for ev in self._events if ev.task_id != task_id]
+                self._tasks.pop(task_id, None)
+                if task.exc is not None:
+                    raise task.exc
+                return AutoBackgroundResult(
+                    action=action,
+                    backgrounded=False,
+                    task_id=None,
+                    result=task.result,
+                    elapsed_s=task.elapsed_s,
+                    timeout_ms=effective_ms,
+                )
+        return AutoBackgroundResult(
+            action=action,
+            backgrounded=True,
+            task_id=task_id,
+            result="",
+            elapsed_s=self._clock() - started,
+            timeout_ms=effective_ms,
+        )
+
     def _run(self, task: _Task, invoke: Callable[[], str]) -> None:
         started = self._clock()
         result, error, ok = "", "", False
+        caught: BaseException | None = None
         try:
             result = str(invoke())
             ok = True
         except Exception as exc:  # noqa: BLE001 — a background tool failure is data, not a crash
+            caught = exc
             error = f"{exc.__class__.__name__}: {exc}"
         elapsed = self._clock() - started
         with self._lock:
-            task.done, task.ok, task.error, task.elapsed_s = True, ok, error, elapsed
+            task.done, task.ok, task.error, task.exc, task.elapsed_s = True, ok, error, caught, elapsed
             task.result = "" if task.cancelled else result
             self._events.append(BackgroundEvent(
                 task_id=task.task_id,
@@ -107,6 +219,7 @@ class BackgroundTasks:
                 elapsed_s=elapsed,
                 cancelled=task.cancelled,
             ))
+            task.done_event.set()
 
     def stop(self, task_id: str) -> str:
         """`running` — cancelled (late result discarded), `done` — already finished, `missing`."""
@@ -177,10 +290,22 @@ def format_background_event(event: BackgroundEvent) -> str:
     return f"{header}\n{event.result}" if event.result else header
 
 
+def format_auto_background_response(res: AutoBackgroundResult) -> str:
+    """Return raw tool output when synchronous, or structured JSON when auto-backgrounded."""
+    if not res.backgrounded:
+        return res.result
+    return json.dumps(res.as_dict(), ensure_ascii=False)
+
+
 __all__ = [
+    "AUTO_BACKGROUND_NEVER_ACTIONS",
+    "AutoBackgroundResult",
     "BackgroundEvent",
     "BackgroundLimitError",
     "BackgroundTasks",
+    "DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS",
     "MAX_BACKGROUND_TASKS",
+    "format_auto_background_response",
     "format_background_event",
+    "validate_auto_background_timeout_ms",
 ]

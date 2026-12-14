@@ -109,6 +109,8 @@ class AcpServer:
         permission_timeout_s: float = DEFAULT_PERMISSION_TIMEOUT_S,
         run_task_fn: Callable[[Config, Deps, str, str], Report] = run_task,
         clock: Callable[[], float] = time.monotonic,
+        wait_progress_interval_s: float = 5.0,
+        active_workers_provider: Callable[[], list[dict[str, Any]]] | None = None,
     ) -> None:
         import sys
 
@@ -121,9 +123,12 @@ class AcpServer:
         self._permission_timeout_s = max(1.0, float(permission_timeout_s))
         self._run_task = run_task_fn
         self._clock = clock
+        self._wait_progress_interval_s = max(0.0, float(wait_progress_interval_s))
+        self._active_workers_provider = active_workers_provider
         self._policy = ApprovalPolicy.from_config(cfg)
         self._sessions: dict[str, AcpSession] = {}
         self._waiters: dict[str, _Waiter] = {}
+        self._progress_stops: dict[tuple[str, str], threading.Event] = {}
         self._threads: list[threading.Thread] = []
         self._write_lock = threading.Lock()
         self._state_lock = threading.Lock()
@@ -165,6 +170,10 @@ class AcpServer:
             self._closed = True
             sessions = list(self._sessions.values())
             threads = list(self._threads)
+            progress_stops = list(self._progress_stops.values())
+            self._progress_stops.clear()
+        for stop_ev in progress_stops:
+            stop_ev.set()
         for session in sessions:
             if session.cancel is not None:
                 session.cancel.request("interrupt", reason="eof")
@@ -226,6 +235,7 @@ class AcpServer:
             return
         if session.cancel is not None:
             session.cancel.request("interrupt", reason="acp_cancel")
+        self._stop_session_progress(session.session_id)
         self._cancel_waiters(session.session_id)
 
     def _resolve_response(self, message: dict[str, Any]) -> None:
@@ -395,6 +405,7 @@ class AcpServer:
         except Exception as exc:  # noqa: BLE001 — ошибка хода возвращается клиенту, сервер живёт
             self._error(request_id, -32603, f"session/prompt failed: {type(exc).__name__}")
         finally:
+            self._stop_session_progress(session.session_id)
             session.cancel = None
             with session.lock:
                 session.running = False
@@ -415,26 +426,112 @@ class AcpServer:
             return self._sessions.get(session_id)
 
     # --- ACP-события -------------------------------------------------------------------------------------------
+    def _active_workers_snapshot(self) -> list[dict[str, Any]]:
+        if self._active_workers_provider is None:
+            return []
+        try:
+            workers = self._active_workers_provider()
+            if isinstance(workers, list):
+                return [dict(w) if isinstance(w, dict) else {"worker_id": str(w)} for w in workers]
+        except Exception:  # noqa: BLE001 — progress snapshot must never crash ACP server
+            pass
+        return []
+
+    def _start_wait_progress(self, session: AcpSession, call_id: str, title: str) -> None:
+        if self._wait_progress_interval_s <= 0:
+            return
+        key = (session.session_id, call_id)
+        stop_ev = threading.Event()
+        with self._state_lock:
+            prev = self._progress_stops.pop(key, None)
+            self._progress_stops[key] = stop_ev
+        if prev is not None:
+            prev.set()
+        started = self._clock()
+        interval = max(0.01, self._wait_progress_interval_s)
+
+        def _ticker() -> None:
+            while not stop_ev.wait(interval):
+                if self._closed or (session.cancel is not None and session.cancel.is_set):
+                    break
+                workers = self._active_workers_snapshot()
+                elapsed_s = round(max(0.0, self._clock() - started), 3)
+                self._notify("session/update", {
+                    "sessionId": session.session_id,
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "title": title,
+                        "kind": _tool_kind("wait_children"),
+                        "status": "in_progress",
+                        "progress": {
+                            "elapsed_s": elapsed_s,
+                            "active_workers": workers,
+                            "active_count": len(workers),
+                        },
+                    },
+                })
+
+        thread = threading.Thread(target=_ticker, name=f"acp-progress-{call_id}", daemon=True)
+        with self._state_lock:
+            self._threads.append(thread)
+        thread.start()
+
+    def _stop_wait_progress(self, session_id: str, call_id: str) -> None:
+        with self._state_lock:
+            stop_ev = self._progress_stops.pop((session_id, call_id), None)
+        if stop_ev is not None:
+            stop_ev.set()
+
+    def _stop_session_progress(self, session_id: str) -> None:
+        with self._state_lock:
+            keys = [k for k in self._progress_stops if k[0] == session_id]
+            stops = [self._progress_stops.pop(k) for k in keys]
+        for stop_ev in stops:
+            stop_ev.set()
+
     def _tool_event(self, session: AcpSession, event: dict[str, Any]) -> None:
         action = str(event.get("action") or "")
         if action in ("finish", ""):
             return
         call_id = f"call-{event.get('step', 0)}-{action}"
+        title = self.secrets.redact_text(str(event.get("label") or action))
         update: dict[str, Any] = {
             "toolCallId": call_id,
-            "title": self.secrets.redact_text(str(event.get("label") or action)),
+            "title": title,
             "kind": _tool_kind(action),
         }
-        if event.get("phase") == "start":
+        phase = event.get("phase")
+        if phase == "start":
             update.update({"sessionUpdate": "tool_call", "status": "in_progress"})
-        else:
-            note = str(event.get("note") or "")
+            self._notify("session/update", {"sessionId": session.session_id, "update": update})
+            if action == "wait_children":
+                self._start_wait_progress(session, call_id, title)
+            return
+        if phase == "progress":
+            workers = event.get("active_workers")
+            if not isinstance(workers, list):
+                workers = self._active_workers_snapshot()
+            elapsed = event.get("elapsed_s", 0.0)
             update.update({
                 "sessionUpdate": "tool_call_update",
-                "status": "failed" if _failed_note(note) else "completed",
-                "content": [{"type": "content",
-                             "content": {"type": "text", "text": self.secrets.redact_text(note)[:2000]}}],
+                "status": "in_progress",
+                "progress": {
+                    "elapsed_s": round(float(elapsed), 3) if isinstance(elapsed, (int, float)) else 0.0,
+                    "active_workers": workers,
+                    "active_count": len(workers),
+                },
             })
+            self._notify("session/update", {"sessionId": session.session_id, "update": update})
+            return
+        self._stop_wait_progress(session.session_id, call_id)
+        note = str(event.get("note") or "")
+        update.update({
+            "sessionUpdate": "tool_call_update",
+            "status": "failed" if _failed_note(note) else "completed",
+            "content": [{"type": "content",
+                         "content": {"type": "text", "text": self.secrets.redact_text(note)[:2000]}}],
+        })
         self._notify("session/update", {"sessionId": session.session_id, "update": update})
 
     def _confirm(self, session: AcpSession, action: Any, label: str, reason: str) -> bool:
