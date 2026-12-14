@@ -14,12 +14,19 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from harness.safety import redact
+from .safety import redact
 
 DEFAULT_INTERVAL_S = 600.0
 MAX_WHAT_CHARS = 160
 MAX_WHY_CHARS = 160
 MAX_TEXT_CHARS = 700
+
+# H08-S08-02: deterministic two-tier worker idle classifier thresholds.
+IDLE_WARN_SECONDS: float = 120.0
+IDLE_STALLED_SECONDS: float = 600.0
+IDLE_STATE_ACTIVE: str = "active"
+IDLE_STATE_WARNING: str = "warning"
+IDLE_STATE_STALLED: str = "stalled"
 
 
 @dataclass(frozen=True)
@@ -131,3 +138,139 @@ class ProgressHeartbeat:
             return True
         finally:
             self._lock.release()
+
+
+def _validate_threshold(value: float, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite positive number")
+    return float(value)
+
+
+@dataclass(frozen=True)
+class IdleStatus:
+    """Deterministic snapshot from `WorkerIdleClassifier` (`H08-S08-02`)."""
+
+    state: str
+    idle_seconds: float
+    sticky_stalled: bool
+    warn_seconds: float = IDLE_WARN_SECONDS
+    stalled_seconds: float = IDLE_STALLED_SECONDS
+    last_progress_at: float = 0.0
+    checked_at: float = 0.0
+    stalled_since: float | None = None
+    progress_events: int = 0
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "state": self.state,
+            "idle_seconds": round(self.idle_seconds, 3),
+            "sticky_stalled": self.sticky_stalled,
+            "warn_seconds": self.warn_seconds,
+            "stalled_seconds": self.stalled_seconds,
+            "last_progress_at": self.last_progress_at,
+            "checked_at": self.checked_at,
+            "stalled_since": self.stalled_since,
+            "progress_events": self.progress_events,
+        }
+
+
+class WorkerIdleClassifier:
+    """Two-tier deterministic worker idle classifier (`H08-S08-02`).
+
+    - ``< warn_seconds`` (default 120s) without events -> ``"active"``
+    - ``>= warn_seconds`` and ``< stalled_seconds`` (default 600s) -> ``"warning"``
+    - ``>= stalled_seconds`` -> sticky ``"stalled"``, cleared ONLY by ``record_progress()``.
+    """
+
+    def __init__(
+        self,
+        *,
+        warn_seconds: float = IDLE_WARN_SECONDS,
+        stalled_seconds: float = IDLE_STALLED_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        warn = _validate_threshold(warn_seconds, "warn_seconds")
+        stalled = _validate_threshold(stalled_seconds, "stalled_seconds")
+        if warn >= stalled:
+            raise ValueError("warn_seconds must be strictly less than stalled_seconds")
+        self._warn_seconds = warn
+        self._stalled_seconds = stalled
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._last_progress_at = float(clock())
+        self._stalled = False
+        self._stalled_since: float | None = None
+        self._progress_events = 0
+
+    @property
+    def warn_seconds(self) -> float:
+        return self._warn_seconds
+
+    @property
+    def stalled_seconds(self) -> float:
+        return self._stalled_seconds
+
+    @property
+    def is_stalled(self) -> bool:
+        with self._lock:
+            return self._stalled
+
+    @property
+    def progress_events(self) -> int:
+        with self._lock:
+            return self._progress_events
+
+    def record_progress(self, now: float | None = None) -> IdleStatus:
+        """Record a new progress event, resetting idle time and clearing sticky `stalled`."""
+        with self._lock:
+            at = float(self._clock() if now is None else now)
+            self._last_progress_at = at
+            self._stalled = False
+            self._stalled_since = None
+            self._progress_events += 1
+            return IdleStatus(
+                state=IDLE_STATE_ACTIVE,
+                idle_seconds=0.0,
+                sticky_stalled=False,
+                warn_seconds=self._warn_seconds,
+                stalled_seconds=self._stalled_seconds,
+                last_progress_at=self._last_progress_at,
+                checked_at=at,
+                stalled_since=None,
+                progress_events=self._progress_events,
+            )
+
+    def classify(self, now: float | None = None) -> IdleStatus:
+        """Return the current `IdleStatus` without clearing sticky `stalled`."""
+        with self._lock:
+            at = float(self._clock() if now is None else now)
+            idle = max(0.0, at - self._last_progress_at)
+            if self._stalled:
+                state = IDLE_STATE_STALLED
+            elif idle >= self._stalled_seconds:
+                self._stalled = True
+                self._stalled_since = at
+                state = IDLE_STATE_STALLED
+            elif idle >= self._warn_seconds:
+                state = IDLE_STATE_WARNING
+            else:
+                state = IDLE_STATE_ACTIVE
+            return IdleStatus(
+                state=state,
+                idle_seconds=idle,
+                sticky_stalled=self._stalled,
+                warn_seconds=self._warn_seconds,
+                stalled_seconds=self._stalled_seconds,
+                last_progress_at=self._last_progress_at,
+                checked_at=at,
+                stalled_since=self._stalled_since,
+                progress_events=self._progress_events,
+            )
+
+    def status(self, now: float | None = None) -> IdleStatus:
+        """Alias for `classify(now=now)`."""
+        return self.classify(now=now)
+
+    def snapshot(self, now: float | None = None) -> dict[str, object]:
+        """Return a JSON-serializable snapshot dictionary of current idle state."""
+        return self.classify(now=now).to_dict()

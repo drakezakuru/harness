@@ -271,6 +271,158 @@ def artifact_from_checkpoint(raw: Any) -> PlanArtifact | None:
     )
 
 
+# --- H08-S02-07: plan -> build structured handover block ---
+HANDOVER_HEADING = "## Plan-to-Build Handover"
+HANDOVER_SECTIONS = ("Discoveries", "Relevant Files", "Implementation Notes")
+
+
+def _clean_handover_items(items: Sequence[str]) -> tuple[str, ...]:
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        clean = " ".join(redact(item).split())
+        if clean:
+            out.append(clean)
+    return tuple(dict.fromkeys(out))
+
+
+def _clean_handover_files(items: Sequence[str]) -> tuple[str, ...]:
+    out: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        clean = redact(item).strip()
+        if not clean or clean.startswith("/") or ".." in Path(clean).parts or not _REL_PATH_RE.fullmatch(clean):
+            continue
+        out.append(clean)
+    return tuple(dict.fromkeys(out))
+
+
+@dataclass(frozen=True)
+class PlanHandover:
+    """Structured handover passed from Plan phase to Build phase without duplicating `plan-N.md`."""
+
+    plan_id: str = ""
+    plan_path: str = ""
+    discoveries: tuple[str, ...] = ()
+    relevant_files: tuple[str, ...] = ()
+    implementation_notes: tuple[str, ...] = ()
+    from_phase: str = PHASE_PLAN
+    to_phase: str = PHASE_BUILD
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "from_phase": self.from_phase,
+            "to_phase": self.to_phase,
+            "plan_id": self.plan_id,
+            "plan_path": self.plan_path,
+            "discoveries": list(self.discoveries),
+            "relevant_files": list(self.relevant_files),
+            "implementation_notes": list(self.implementation_notes),
+        }
+
+    def format_block(self) -> str:
+        return format_handover_block(self)
+
+
+def build_plan_to_build_handover(
+    artifact: PlanArtifact | Mapping[str, Any] | None = None,
+    *,
+    discoveries: Sequence[str] = (),
+    relevant_files: Sequence[str] = (),
+    implementation_notes: Sequence[str] = (),
+    from_phase: str = PHASE_PLAN,
+    to_phase: str = PHASE_BUILD,
+) -> PlanHandover:
+    """Build a structured Plan -> Build handover without duplicating raw `plan-N.md` text."""
+    src_phase = phase_from_mode(from_phase) or str(from_phase or "").strip().lower()
+    dst_phase = phase_from_mode(to_phase) or str(to_phase or "").strip().lower()
+    if src_phase != PHASE_PLAN or dst_phase != PHASE_BUILD:
+        raise PlanModeError(
+            f"handover поддерживается только при переходе plan -> build, получено {from_phase!r} -> {to_phase!r}"
+        )
+
+    plan_id = ""
+    plan_path = ""
+    summary = ""
+    artifact_files: list[str] = []
+    artifact_notes: list[str] = []
+
+    if isinstance(artifact, PlanArtifact):
+        plan_id = redact(artifact.plan_id).strip()
+        plan_path = redact(artifact.rel_path if artifact.path else "").strip()
+        summary = " ".join(redact(artifact.summary).split())
+        artifact_files.extend(artifact.files_planned)
+        artifact_notes.extend(f"Risk: {r}" for r in artifact.risks if isinstance(r, str) and r.strip())
+        artifact_notes.extend(f"Check: {c}" for c in artifact.checks if isinstance(c, str) and c.strip())
+    elif isinstance(artifact, Mapping):
+        raw_id = artifact.get("plan_id")
+        if isinstance(raw_id, str):
+            plan_id = redact(raw_id).strip()
+        raw_path = artifact.get("plan_path")
+        if isinstance(raw_path, str) and raw_path.strip():
+            plan_path = redact(f"{PLAN_DIRNAME}/{Path(raw_path).name}").strip()
+        raw_summary = artifact.get("summary")
+        if isinstance(raw_summary, str):
+            summary = " ".join(redact(raw_summary).split())
+        raw_files = artifact.get("files_planned")
+        if isinstance(raw_files, Sequence) and not isinstance(raw_files, (str, bytes)):
+            artifact_files.extend(x for x in raw_files if isinstance(x, str))
+        raw_risks = artifact.get("risks")
+        if isinstance(raw_risks, Sequence) and not isinstance(raw_risks, (str, bytes)):
+            artifact_notes.extend(f"Risk: {r}" for r in raw_risks if isinstance(r, str) and r.strip())
+        raw_checks = artifact.get("checks")
+        if isinstance(raw_checks, Sequence) and not isinstance(raw_checks, (str, bytes)):
+            artifact_notes.extend(f"Check: {c}" for c in raw_checks if isinstance(c, str) and c.strip())
+    elif artifact is not None:
+        raise PlanModeError("artifact должен быть PlanArtifact, mapping или None")
+
+    discovery_items = list(discoveries)
+    if not discovery_items and summary:
+        discovery_items.append(summary)
+
+    merged_files = [*artifact_files, *relevant_files]
+    merged_notes = [*implementation_notes, *artifact_notes]
+
+    return PlanHandover(
+        plan_id=plan_id,
+        plan_path=plan_path,
+        discoveries=_clean_handover_items(discovery_items),
+        relevant_files=_clean_handover_files(merged_files),
+        implementation_notes=_clean_handover_items(merged_notes),
+        from_phase=PHASE_PLAN,
+        to_phase=PHASE_BUILD,
+    )
+
+
+def format_handover_block(handover: PlanHandover) -> str:
+    """Render a `PlanHandover` into a 3-section Markdown block for the Build phase."""
+    lines: list[str] = [HANDOVER_HEADING]
+    if handover.plan_id or handover.plan_path:
+        ref = " ".join(
+            part for part in (
+                handover.plan_id,
+                f"({handover.plan_path})" if handover.plan_path else "",
+            ) if part
+        )
+        lines.append(f"Plan reference: {ref}")
+    lines.append("")
+
+    def _append_section(title: str, items: tuple[str, ...]) -> None:
+        lines.append(f"### {title}")
+        if items:
+            lines.extend(f"- {item}" for item in items)
+        else:
+            lines.append("- (none)")
+        lines.append("")
+
+    _append_section("Discoveries", handover.discoveries)
+    _append_section("Relevant Files", handover.relevant_files)
+    _append_section("Implementation Notes", handover.implementation_notes)
+    return "\n".join(lines).rstrip() + "\n"
+
+
 # --- S133-10: критерии приёмки ---
 _CONTAINS_PREFIX = "contains:"
 

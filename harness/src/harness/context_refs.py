@@ -28,7 +28,17 @@ from pathlib import Path
 from typing import Any
 
 from .atomic_write import safe_open_read_bytes
-from .instructions import normalize_rel, walk_tree
+from .instructions import (
+    DOC_INDEX_PATH,
+    DocIndexCache,
+    DocIndexEntry,
+    LazyDocLoader,
+    LoadedDoc,
+    doc_trigger_matches,
+    normalize_rel,
+    parse_doc_index,
+    walk_tree,
+)
 from .port import ToolError
 from .safety import redact
 from .secret_paths import is_secret_read_denied

@@ -19,6 +19,13 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, BinaryIO
 
+from sqwidix.progress_heartbeat import (
+    IDLE_STALLED_SECONDS,
+    IDLE_WARN_SECONDS,
+    IdleStatus,
+    WorkerIdleClassifier,
+)
+
 __all__ = [
     "ALLOWED_STEER_ACTIONS",
     "ALLOWED_STEER_KINDS",
@@ -26,6 +33,9 @@ __all__ = [
     "DEFAULT_MAX_STEER_BYTES",
     "DEFAULT_MAX_WS_PAYLOAD_BYTES",
     "DEFAULT_REPLAY_CAPACITY",
+    "IDLE_STALLED_SECONDS",
+    "IDLE_WARN_SECONDS",
+    "IdleStatus",
     "WS_GUID",
     "WS_OP_BINARY",
     "WS_OP_CLOSE",
@@ -43,6 +53,7 @@ __all__ = [
     "WebStreamBroker",
     "WebStreamError",
     "WebSurfaceError",
+    "WorkerIdleClassifier",
     "build_ws_handshake_headers",
     "decode_ws_frame",
     "decode_ws_frame_with_consumed",
@@ -535,7 +546,7 @@ class ReplayRing:
 
 
 class WebStreamBroker:
-    """Thin web-surface broker combining `ReplayRing` and bounded `steer` intake."""
+    """Thin web-surface broker combining `ReplayRing`, idle classification, and bounded `steer` intake."""
 
     def __init__(
         self,
@@ -544,14 +555,61 @@ class WebStreamBroker:
         initial_epoch: int = 1,
         max_steer_bytes: int = DEFAULT_MAX_STEER_BYTES,
         on_steer: Callable[[dict[str, Any]], Any] | None = None,
+        idle_warn_seconds: float = IDLE_WARN_SECONDS,
+        idle_stalled_seconds: float = IDLE_STALLED_SECONDS,
+        idle_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._ring = ReplayRing(max_events=max_events, initial_epoch=initial_epoch)
         self._max_steer_bytes = max_steer_bytes
         self._on_steer = on_steer
+        self._idle_classifier = WorkerIdleClassifier(
+            warn_seconds=idle_warn_seconds,
+            stalled_seconds=idle_stalled_seconds,
+            clock=idle_clock,
+        )
+        self._idle_lock = threading.Lock()
+        self._last_idle_state: str = "active"
 
     @property
     def ring(self) -> ReplayRing:
         return self._ring
+
+    @property
+    def idle_classifier(self) -> WorkerIdleClassifier:
+        return self._idle_classifier
+
+    def record_progress(self, *, now: float | None = None) -> IdleStatus:
+        """Record worker progress and clear any sticky `stalled` idle status."""
+        return self._idle_classifier.record_progress(now=now)
+
+    def idle_status(self, *, now: float | None = None) -> IdleStatus:
+        """Return the current deterministic `IdleStatus` for this broker."""
+        return self._idle_classifier.classify(now=now)
+
+    def idle_snapshot(self, *, now: float | None = None) -> dict[str, Any]:
+        """Return a JSON-serializable worker idle snapshot for `sqwidix web`."""
+        return dict(self._idle_classifier.snapshot(now=now))
+
+    def check_idle(
+        self,
+        *,
+        now: float | None = None,
+        emit_on_change: bool = True,
+        force_emit: bool = False,
+    ) -> tuple[IdleStatus, StreamEvent | None]:
+        """Evaluate idle status and optionally emit a `status.idle` event to the stream.
+
+        Emitting `status.idle` does NOT count as worker progress and never clears sticky `stalled`.
+        """
+        with self._idle_lock:
+            status = self._idle_classifier.classify(now=now)
+            changed = status.state != self._last_idle_state
+            should_emit = force_emit or (emit_on_change and changed)
+            self._last_idle_state = status.state
+        if should_emit:
+            event = self._ring.publish("status.idle", status.to_dict(), surface="status")
+            return status, event
+        return status, None
 
     def publish(
         self,
@@ -560,13 +618,21 @@ class WebStreamBroker:
         *,
         surface: str | None = None,
     ) -> StreamEvent:
-        return self._ring.publish(kind, data, surface=surface)
+        event = self._ring.publish(kind, data, surface=surface)
+        if kind != "status.idle":
+            self._idle_classifier.record_progress()
+        return event
 
     def publish_status(self, data: Mapping[str, Any], *, kind: str = "status") -> StreamEvent:
-        return self._ring.publish(kind, data, surface="status")
+        event = self._ring.publish(kind, data, surface="status")
+        if kind != "status.idle":
+            self._idle_classifier.record_progress()
+        return event
 
     def publish_review(self, data: Mapping[str, Any], *, kind: str = "review") -> StreamEvent:
-        return self._ring.publish(kind, data, surface="review")
+        event = self._ring.publish(kind, data, surface="review")
+        self._idle_classifier.record_progress()
+        return event
 
     def submit_steer(self, payload: Any) -> StreamEvent:
         validated = validate_steer_payload(payload, max_bytes=self._max_steer_bytes)

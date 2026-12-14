@@ -32,7 +32,8 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterable, Iterator, Sequence
+import threading
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -809,3 +810,362 @@ class InstructionLoader:
                 self._reported.add(label)
                 failed.append(InstructionFailure(label, error))
         return InstructionBatch(tuple(sorted(fresh, key=InstructionDoc.sort_key)), tuple(failed), tuple(notes))
+
+
+# --- H08-S08-04: lazy project documentation index (`docs/harness/index.md`) -----------------------------
+DOC_INDEX_PATH = "docs/harness/index.md"
+
+_DOC_COL_FILE = frozenset({"файл", "file", "путь", "path", "документ", "doc"})
+_DOC_COL_PURPOSE = frozenset({"назначение", "purpose", "описание", "description"})
+_DOC_COL_TRIGGER = frozenset({"триггер загрузки", "триггер", "trigger", "load trigger", "условие загрузки"})
+_MD_LINK_RE = re.compile(r"^\[[^\]]*\]\(([^)]+)\)$")
+_SEP_CELL_RE = re.compile(r"^:?-{1,}:?$")
+_FILENAME_PATTERN_RE = re.compile(r"^[\w.\-]+\.[A-Za-z][A-Za-z0-9]{0,7}$")
+
+
+@dataclass(frozen=True)
+class DocIndexEntry:
+    """One row from the 3-column `docs/harness/index.md` markdown table."""
+
+    file: str
+    purpose: str
+    trigger: str
+    patterns: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class LoadedDoc:
+    """A lazily loaded project documentation file with cache provenance."""
+
+    entry: DocIndexEntry
+    text: str
+    digest: str
+    from_cache: bool
+
+
+@dataclass(frozen=True)
+class _StatCacheEntry:
+    mtime_ns: int
+    size: int
+    content: str
+    digest: str
+
+
+def _split_md_row(line: str) -> list[str] | None:
+    stripped = line.strip()
+    if "|" not in stripped:
+        return None
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith(r"\|"):
+        stripped = stripped[:-1]
+    cells: list[str] = []
+    current: list[str] = []
+    escaped = False
+    for ch in stripped:
+        if escaped:
+            current.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == "|":
+            cells.append("".join(current).strip())
+            current = []
+        else:
+            current.append(ch)
+    if escaped:
+        current.append("\\")
+    cells.append("".join(current).strip())
+    return cells
+
+
+def _clean_header_cell(cell: str) -> str:
+    cleaned = cell.strip().strip("`*_ ").lower()
+    return " ".join(cleaned.split())
+
+
+def _extract_doc_file(cell: str) -> str | None:
+    raw = cell.strip()
+    link = _MD_LINK_RE.fullmatch(raw)
+    if link:
+        raw = link.group(1).strip()
+    raw = raw.strip("`\"' ").strip()
+    if not raw:
+        return None
+    normalized = normalize_rel(raw)
+    return normalized if normalized else None
+
+
+def _parse_trigger_patterns(raw: str) -> tuple[str, ...]:
+    patterns: list[str] = []
+    for piece in re.split(r"[,;]", raw or ""):
+        token = piece.strip().strip("`\"' ").strip()
+        if token:
+            patterns.append(token)
+    return tuple(dict.fromkeys(patterns))
+
+
+def parse_doc_index(text: str) -> tuple[DocIndexEntry, ...]:
+    """Parse 3-column markdown tables (`файл`/`file`, `назначение`/`purpose`, `триггер загрузки`/`trigger`)."""
+    lines = (text or "").replace("\r\n", "\n").split("\n")
+    entries: list[DocIndexEntry] = []
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        header_cells = _split_md_row(lines[idx])
+        if header_cells is not None and len(header_cells) == 3 and idx + 1 < total:
+            sep_cells = _split_md_row(lines[idx + 1])
+            if sep_cells is not None and len(sep_cells) == 3 and all(_SEP_CELL_RE.fullmatch(c.strip()) for c in sep_cells):
+                col_map: dict[str, int] = {}
+                for pos, raw_col in enumerate(header_cells):
+                    key = _clean_header_cell(raw_col)
+                    if key in _DOC_COL_FILE and "file" not in col_map:
+                        col_map["file"] = pos
+                    elif key in _DOC_COL_PURPOSE and "purpose" not in col_map:
+                        col_map["purpose"] = pos
+                    elif key in _DOC_COL_TRIGGER and "trigger" not in col_map:
+                        col_map["trigger"] = pos
+                if len(col_map) == 3:
+                    idx += 2
+                    while idx < total:
+                        row = _split_md_row(lines[idx])
+                        if row is None or len(row) != 3:
+                            break
+                        if all(_SEP_CELL_RE.fullmatch(c.strip()) for c in row):
+                            idx += 1
+                            continue
+                        file_rel = _extract_doc_file(row[col_map["file"]])
+                        purpose = " ".join(row[col_map["purpose"]].strip().split())
+                        trigger = " ".join(row[col_map["trigger"]].strip().split())
+                        patterns = _parse_trigger_patterns(trigger)
+                        if file_rel and patterns:
+                            dedupe_key = (file_rel, patterns)
+                            if dedupe_key not in seen:
+                                seen.add(dedupe_key)
+                                entries.append(DocIndexEntry(
+                                    file=file_rel,
+                                    purpose=purpose,
+                                    trigger=trigger,
+                                    patterns=patterns,
+                                ))
+                        idx += 1
+                    continue
+        idx += 1
+
+    return tuple(entries)
+
+
+def doc_trigger_matches(entry: DocIndexEntry, *, task: str = "", paths: Sequence[str] = ()) -> bool:
+    """Return True iff at least one trigger pattern on `entry` matches `task` or `paths`."""
+    if not entry.patterns:
+        return False
+
+    candidate_paths: list[str] = []
+    for raw_path in paths:
+        norm = normalize_rel(raw_path)
+        if norm:
+            candidate_paths.append(norm)
+    for mention in path_mentions(task):
+        norm = normalize_rel(mention)
+        if norm:
+            candidate_paths.append(norm)
+    candidate_paths = list(dict.fromkeys(candidate_paths))
+
+    path_tokens: set[str] = set()
+    for p in candidate_paths:
+        for tok in re.split(r"[/._\-]+", p.lower()):
+            if tok:
+                path_tokens.add(tok)
+
+    for pattern in entry.patterns:
+        is_path_or_glob = (
+            any(ch in pattern for ch in ("/", *_GLOB_META))
+            or _FILENAME_PATTERN_RE.fullmatch(pattern) is not None
+        )
+        if is_path_or_glob:
+            if candidate_paths and any(glob_matches((pattern,), p) for p in candidate_paths):
+                return True
+            if task and "/" not in pattern and not any(ch in pattern for ch in _GLOB_META):
+                if re.search(r"(?<!\w)" + re.escape(pattern) + r"(?!\w)", task, re.IGNORECASE):
+                    return True
+        else:
+            if task and re.search(r"(?<!\w)" + re.escape(pattern) + r"(?!\w)", task, re.IGNORECASE):
+                return True
+            if pattern.lower() in path_tokens:
+                return True
+    return False
+
+
+class DocIndexCache:
+    """In-session `(mtime_ns, size)` stat cache for lazy project documentation files (`H08-S08-04`)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, _StatCacheEntry] = {}
+        self.hits: int = 0
+        self.misses: int = 0
+        self.invalidations: int = 0
+
+    def read_cached(
+        self,
+        workspace: Path,
+        rel: str,
+        *,
+        reader: Callable[[Path, str], bytes] | None = None,
+    ) -> tuple[str, str, bool]:
+        """Return `(redacted_text, sha256, from_cache)` using `(mtime_ns, size)` stat validation."""
+        normalized = normalize_rel(rel)
+        if not normalized:
+            raise InstructionError(f"недопустимый путь документа: {rel!r}")
+        if is_secret_read_denied(normalized):
+            raise InstructionError(f"секретный путь недоступен: {normalized}")
+
+        ws = Path(os.path.realpath(workspace))
+        full = ws.joinpath(*normalized.split("/"))
+        try:
+            st = os.lstat(full)
+        except OSError:
+            with self._lock:
+                self._entries.pop(normalized, None)
+            raise
+        if stat.S_ISLNK(st.st_mode):
+            raise InstructionError(f"{normalized}: symlink — не читается")
+        if not stat.S_ISREG(st.st_mode):
+            raise InstructionError(f"{normalized}: не обычный файл")
+
+        stat_key = (st.st_mtime_ns, st.st_size)
+        with self._lock:
+            cached = self._entries.get(normalized)
+            if cached is not None and (cached.mtime_ns, cached.size) == stat_key:
+                self.hits += 1
+                return cached.content, cached.digest, True
+
+        if reader is not None:
+            raw = reader(ws, normalized)
+        else:
+            raw, _, _ = safe_open_read_bytes(ws, normalized)
+
+        decoded = raw.decode("utf-8", errors="replace")
+        content = _redact_file(decoded)
+        digest = hashlib.sha256(raw).hexdigest()
+
+        with self._lock:
+            if normalized in self._entries:
+                self.invalidations += 1
+            self.misses += 1
+            self._entries[normalized] = _StatCacheEntry(
+                mtime_ns=stat_key[0],
+                size=stat_key[1],
+                content=content,
+                digest=digest,
+            )
+        return content, digest, False
+
+    def invalidate(self, rel: str | None = None) -> None:
+        with self._lock:
+            if rel is None:
+                self._entries.clear()
+            else:
+                normalized = normalize_rel(rel) or rel
+                self._entries.pop(normalized, None)
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "hits": self.hits,
+                "misses": self.misses,
+                "invalidations": self.invalidations,
+                "entries": len(self._entries),
+            }
+
+
+class LazyDocLoader:
+    """Lazy loader for `docs/harness/index.md` domain rules backed by `DocIndexCache` (`H08-S08-04`)."""
+
+    def __init__(
+        self,
+        workspace: Path,
+        *,
+        index_path: str = DOC_INDEX_PATH,
+        cache: DocIndexCache | None = None,
+        reader: Callable[[Path, str], bytes] | None = None,
+    ) -> None:
+        self._ws = Path(os.path.realpath(workspace))
+        self._index_path = index_path
+        self._cache = cache if cache is not None else DocIndexCache()
+        self._reader = reader
+        self._index_digest: str | None = None
+        self._parsed_entries: tuple[DocIndexEntry, ...] = ()
+        self._last_failures: tuple[InstructionFailure, ...] = ()
+
+    @property
+    def cache(self) -> DocIndexCache:
+        return self._cache
+
+    @property
+    def last_failures(self) -> tuple[InstructionFailure, ...]:
+        return self._last_failures
+
+    def load_index(self) -> tuple[DocIndexEntry, ...]:
+        """Load and parse `docs/harness/index.md` using the `(mtime_ns, size)` stat cache."""
+        try:
+            text, digest, from_cache = self._cache.read_cached(
+                self._ws, self._index_path, reader=self._reader
+            )
+        except FileNotFoundError:
+            self._index_digest = None
+            self._parsed_entries = ()
+            return ()
+        except (InstructionError, ToolError, OSError, ValueError) as exc:
+            self._last_failures = (InstructionFailure(self._index_path, _short(exc)),)
+            self._index_digest = None
+            self._parsed_entries = ()
+            return ()
+
+        if from_cache and self._index_digest == digest:
+            return self._parsed_entries
+
+        self._parsed_entries = parse_doc_index(text)
+        self._index_digest = digest
+        return self._parsed_entries
+
+    def match_entries(self, *, task: str = "", paths: Sequence[str] = ()) -> tuple[DocIndexEntry, ...]:
+        """Return index entries whose trigger matches the current task or file paths."""
+        entries = self.load_index()
+        return tuple(entry for entry in entries if doc_trigger_matches(entry, task=task, paths=paths))
+
+    def load_for_context(self, *, task: str = "", paths: Sequence[str] = ()) -> tuple[LoadedDoc, ...]:
+        """Lazily load ONLY the domain docs whose trigger matches `task` or `paths`."""
+        matched = self.match_entries(task=task, paths=paths)
+        loaded: list[LoadedDoc] = []
+        failures: list[InstructionFailure] = []
+        for entry in matched:
+            try:
+                text, digest, from_cache = self._cache.read_cached(
+                    self._ws, entry.file, reader=self._reader
+                )
+            except (InstructionError, ToolError, OSError, ValueError) as exc:
+                failures.append(InstructionFailure(entry.file, _short(exc)))
+                continue
+            loaded.append(LoadedDoc(entry=entry, text=text, digest=digest, from_cache=from_cache))
+        self._last_failures = tuple(failures)
+        return tuple(loaded)
+
+    def render_for_context(self, *, task: str = "", paths: Sequence[str] = ()) -> str:
+        """Render matched lazy domain docs inside `<untrusted_content>`, or empty string if none match."""
+        docs = self.load_for_context(task=task, paths=paths)
+        if not docs and not self._last_failures:
+            return ""
+        lines: list[str] = [f"[ДОКУМЕНТАЦИЯ ПРОЕКТА: {self._index_path}]"]
+        for doc in docs:
+            header = f"--- {doc.entry.file}"
+            if doc.entry.purpose:
+                header += f" · {doc.entry.purpose}"
+            lines.append(header)
+            lines.append(doc.text)
+        if self._last_failures:
+            lines.append("Не загружено:")
+            lines.extend(f"- {item.label}: {item.error}" for item in self._last_failures)
+        return untrusted("project-docs", "\n".join(lines))
