@@ -28,8 +28,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from harness.actions import PORT_ACTIONS
-from harness.port import ToolError
+from .actions import PORT_ACTIONS
+from .linux_sandbox import build_systemd_scope_argv, is_systemd_user_available
+from .port import ToolError
 
 _REAP_S = 5.0
 
@@ -112,16 +113,23 @@ def run_bounded(
     cwd: str | os.PathLike[str] | None = None,
     env: Mapping[str, str] | None = None,
     text: bool = True,
+    use_systemd_scope: bool = False,
+    systemd_unit_name: str | None = None,
 ) -> subprocess.CompletedProcess:
     """Выполнить команду с пределом времени; по таймауту — вся группа процессов, затем ``TimeoutExpired``.
 
     Аналог ``subprocess.run(capture_output=True, timeout=…)``, но процесс идёт в новой сессии,
     и при нарушении срока убивается его группа целиком. ``timeout=None`` — без срока.
+    При ``use_systemd_scope=True`` на Linux с доступным user systemd-менеджером оборачивает
+    запуск в transient systemd user scope (`H08-S04-06`).
     """
     if timeout is not None and (isinstance(timeout, bool) or not timeout > 0):
         raise ValueError("timeout должен быть положительным числом или None")
+    cmd_argv = list(argv)
+    if use_systemd_scope and is_systemd_user_available():
+        cmd_argv = build_systemd_scope_argv(cmd_argv, unit_name=systemd_unit_name)
     proc = subprocess.Popen(
-        list(argv),
+        cmd_argv,
         stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
