@@ -227,13 +227,7 @@ function parseOpPayload(
     }
     permission = parsePermissionMode(raw.permission);
   }
-  if (raw.op === "cycle.start" || raw.op === "cycle.grant") {
-    const rawPerm = permission ?? params["permission"];
-    permission = parsePermissionMode(rawPerm);
-    if (params["permission"] === undefined) {
-      params["permission"] = permission;
-    }
-  }
+  // Contract 4: `cycle.grant` / `cycle.start` carry {text, approval, phase, budget, model}; no permission field.
 
   // Validate params early on IPC boundary for fast, uniform errors.
   validateOperationParams(raw.op, params);

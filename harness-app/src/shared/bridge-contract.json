@@ -34,18 +34,7 @@
     "paramsJson": "text:32768",
     "revision": "revision",
     "cycle": "cycleId",
-    "goal": "text:20000",
-    "permission": [
-      "read_only",
-      "ask",
-      "full"
-    ],
     "role": "name",
-    "network": [
-      "denied",
-      "gate"
-    ],
-    "deadlineMinutes": "integer:1:1440",
     "steerKind": [
       "note",
       "goal"
@@ -94,7 +83,6 @@
     "commandName": "name",
     "argsText": "text:4000",
     "limitsJson": "execution-settings",
-    "planBeforeEdit": "bool",
     "resume": "bool",
     "reason": "text:200",
     "baseUrl": "text:2048",
@@ -110,13 +98,17 @@
     "pickFallbackKey": "bool",
     "waitWindowS": "integer:0:600",
     "settingsSection": ["skills", "hooks", "mcp", "subagents", "data-memory"],
-    "presetCycle": [
-      "custom",
-      "bugfix",
-      "refactor",
-      "audit",
-      "migration"
-    ]
+    "approval": ["careful", "smart", "ultra", "always"],
+    "phase": ["plan", "build"],
+    "budget": "budget",
+    "presetSlug": "preset-slug",
+    "presetName": "preset-name",
+    "presetLayers": "preset-layers",
+    "presetFiles": ["manifest", "snapshot"],
+    "sessionId": "session-id",
+    "turn": "integer:0:100000",
+    "subagentSlug": "subagent-slug",
+    "subagentJson": "subagent-template"
   },
   "operations": {
     "desktop.resources.get": {
@@ -1013,18 +1005,20 @@
       "folder": "required",
       "mutation": false,
       "issuesGrant": "cycle",
-      "permission": true,
       "workspace": true,
       "params": [
-        "goal",
-        "permission"
+        "text",
+        "approval",
+        "phase"
       ],
       "optionalParams": [
-        "presetCycle",
-        "role",
-        "planBeforeEdit"
+        "budget",
+        "model"
       ],
-      "note": "Issues a 15-minute single-use cycle grant scoped to (folder, draft) after explicit launch card review."
+      "paramRules": {
+        "text": "text:20000"
+      },
+      "note": "Contract 4 (0.1.4.6): issues a 15-minute single-use cycle grant scoped to (folder, launch draft {text, approval, phase, budget, model}). No goal/role/preset/permission form fields; main derives the sidecar permission."
     },
     "cycle.start": {
       "transport": "sidecar",
@@ -1041,29 +1035,28 @@
       "mutation": true,
       "confirmation": "grant",
       "grant": "cycle",
-      "permission": true,
       "workspace": true,
       "params": [
-        "goal",
-        "permission",
-        "role",
-        "network"
+        "text",
+        "approval",
+        "phase"
       ],
       "optionalParams": [
+        "budget",
+        "model",
         "cycle",
-        "deadlineMinutes",
-        "resume",
-        "planBeforeEdit",
-        "presetCycle",
-        "limitsJson"
+        "resume"
       ],
+      "paramRules": {
+        "text": "text:20000"
+      },
       "emits": [
         "ready",
         "cycle.started",
         "cycle.resumed"
       ],
       "timeoutMs": 0,
-      "note": "Starts a supervised local `harness sidecar` child without SSH or --detach; goal/settings cross via stdin start command."
+      "note": "Contract 4 (0.1.4.6): cycle.start({text, approval, phase, budget{seconds|steps}, model}) with the project as folderId. The message text is the cycle goal; budget is time/steps only (A20). Starts a supervised local `harness sidecar` child without SSH or --detach; the start command crosses via stdin."
     },
     "cycle.btw": {
       "transport": "sidecar", "kind": "json", "folder": "required",
@@ -1379,7 +1372,16 @@
         "argsText"
       ],
       "timeoutMs": 15000
-    }
+    },
+    "presets.list": {"transport": "host", "kind": "json", "folder": "optional", "mutation": false, "params": [], "timeoutMs": 15000, "note": "`sqwidix presets list --json`; rows are whitelisted to the preset DTO (no paths, no secrets)."},
+    "presets.show": {"transport": "host", "kind": "json", "folder": "optional", "mutation": false, "params": ["presetSlug"], "timeoutMs": 15000, "note": "`sqwidix presets show <slug> --json`."},
+    "presets.save": {"transport": "host", "kind": "json", "folder": "optional", "mutation": true, "params": ["presetName"], "optionalParams": ["sessionId", "turn", "presetLayers", "presetFiles"], "timeoutMs": 60000, "note": "`sqwidix presets save <name> --json --config <desktop config> [--from] [--at] [--layers a,b] [--files manifest|snapshot]`; no key fields exist on this request (secrets_policy refs_only)."},
+    "presets.apply": {"transport": "host", "kind": "json", "folder": "required", "workspace": true, "mutation": true, "confirmation": "native", "params": ["presetSlug"], "timeoutMs": 60000, "note": "`sqwidix presets apply <slug> --workdir <bound folder> --json --config <folder config>`; the core checks folder trust; untrusted imports stay CLI-only (`--trust`)."},
+    "presets.delete": {"transport": "host", "kind": "json", "folder": "optional", "mutation": true, "confirmation": "native", "params": ["presetSlug"], "timeoutMs": 15000, "note": "`sqwidix presets delete <slug> --json`."},
+    "subagents.list": {"transport": "host", "kind": "json", "folder": "optional", "mutation": false, "params": [], "timeoutMs": 15000, "note": "`sqwidix subagents list --json`: built-in (read-only) and user templates."},
+    "subagents.get": {"transport": "host", "kind": "json", "folder": "optional", "mutation": false, "params": ["subagentSlug"], "timeoutMs": 15000, "note": "`sqwidix subagents show <slug> --json`."},
+    "subagents.save": {"transport": "host", "kind": "json", "folder": "optional", "mutation": true, "confirmation": "native", "params": ["subagentJson"], "timeoutMs": 15000, "note": "`sqwidix subagents save --json` reading the contract-3 template JSON from stdin; written by the core via atomic_write_text."},
+    "subagents.delete": {"transport": "host", "kind": "json", "folder": "optional", "mutation": true, "confirmation": "native", "params": ["subagentSlug"], "timeoutMs": 15000, "note": "`sqwidix subagents delete <slug> --json`; built-in roles cannot be deleted."}
   },
   "exitCodes": {
     "0": "ok",
@@ -1410,7 +1412,7 @@
     "cycle": {
       "ttlMs": 900000,
       "scope": "folder+draft",
-      "note": "the owner approved the launch card for this folder + draft; single-use, consumed atomically before spawn"
+      "note": "the owner sent this message (launch draft) for this folder; single-use, consumed atomically before spawn"
     }
   }
 }

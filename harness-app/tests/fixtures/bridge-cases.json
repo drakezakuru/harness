@@ -3,13 +3,25 @@
   "cases": [
     {
       "id": "unknown_operation",
-      "request": { "type": "invoke", "op": "exec.shell" },
-      "expect": { "category": "invalid_request", "code": "unknown_operation" }
+      "request": {
+        "type": "invoke",
+        "op": "exec.shell"
+      },
+      "expect": {
+        "category": "invalid_request",
+        "code": "unknown_operation"
+      }
     },
     {
       "id": "auth_set_rejected",
-      "request": { "type": "auth.set", "password": "secret" },
-      "expect": { "category": "invalid_request", "code": "invalid_request" }
+      "request": {
+        "type": "auth.set",
+        "password": "secret"
+      },
+      "expect": {
+        "category": "invalid_request",
+        "code": "invalid_request"
+      }
     },
     {
       "id": "unknown_permission_never",
@@ -17,10 +29,16 @@
         "type": "stream.start",
         "op": "cycle.start",
         "folderId": "00000000-0000-4000-8000-000000000001",
-        "permission": "never",
-        "params": { "goal": "hi", "permission": "never", "role": "lead", "network": "denied" }
+        "params": {
+          "text": "hi",
+          "approval": "never",
+          "phase": "build"
+        }
       },
-      "expect": { "category": "invalid_request", "code": "unknown_permission" }
+      "expect": {
+        "category": "invalid_request",
+        "code": "unknown_permission"
+      }
     },
     {
       "id": "cycle_start_rejects_ssh_field",
@@ -28,15 +46,29 @@
         "type": "stream.start",
         "op": "cycle.start",
         "folderId": "00000000-0000-4000-8000-000000000001",
-        "permission": "ask",
-        "params": { "goal": "hi", "permission": "ask", "role": "lead", "network": "denied", "detach": true }
+        "params": {
+          "text": "hi",
+          "approval": "careful",
+          "phase": "build",
+          "detach": true
+        }
       },
-      "expect": { "category": "invalid_request", "code": "unexpected_param" }
+      "expect": {
+        "category": "invalid_request",
+        "code": "unexpected_param"
+      }
     },
     {
       "id": "grant_op_requires_folder",
-      "request": { "type": "invoke", "op": "sync.upload", "params": {} },
-      "expect": { "category": "forbidden", "code": "folder_required" }
+      "request": {
+        "type": "invoke",
+        "op": "sync.upload",
+        "params": {}
+      },
+      "expect": {
+        "category": "forbidden",
+        "code": "folder_required"
+      }
     },
     {
       "id": "resources_set_requires_folder",
@@ -51,21 +83,115 @@
           "cpuQuotaPercent": 100
         }
       },
-      "expect": { "category": "forbidden", "code": "folder_required" }
+      "expect": {
+        "category": "forbidden",
+        "code": "folder_required"
+      }
     },
     {
       "id": "mutation_requires_native_confirmation",
       "request": {
         "type": "invoke",
         "op": "parity.plain",
-        "params": { "parityAction": "chat.send", "paramsJson": "{}" }
+        "params": {
+          "parityAction": "chat.send",
+          "paramsJson": "{}"
+        }
       },
-      "expect": { "category": "forbidden", "code": "confirmation_required" }
+      "expect": {
+        "category": "forbidden",
+        "code": "confirmation_required"
+      }
     },
     {
       "id": "unexpected_field_on_app_info",
-      "request": { "type": "app.info", "extra": 1 },
-      "expect": { "category": "invalid_request", "code": "invalid_request" }
+      "request": {
+        "type": "app.info",
+        "extra": 1
+      },
+      "expect": {
+        "category": "invalid_request",
+        "code": "invalid_request"
+      }
+    },
+    {
+      "id": "cycle_start_rejects_form_goal",
+      "request": {
+        "type": "stream.start",
+        "op": "cycle.start",
+        "folderId": "00000000-0000-4000-8000-000000000001",
+        "params": {
+          "text": "hi",
+          "approval": "careful",
+          "phase": "build",
+          "goal": "old form"
+        }
+      },
+      "expect": {
+        "category": "invalid_request",
+        "code": "unexpected_param"
+      }
+    },
+    {
+      "id": "cycle_grant_rejects_form_role",
+      "request": {
+        "type": "invoke",
+        "op": "cycle.grant",
+        "folderId": "00000000-0000-4000-8000-000000000001",
+        "params": {
+          "text": "hi",
+          "approval": "careful",
+          "phase": "build",
+          "role": "lead"
+        }
+      },
+      "expect": {
+        "category": "invalid_request",
+        "code": "unexpected_param"
+      }
+    },
+    {
+      "id": "presets_save_rejects_key_field",
+      "request": {
+        "type": "invoke",
+        "op": "presets.save",
+        "params": {
+          "presetName": "demo",
+          "apiKey": "not-a-key"
+        }
+      },
+      "expect": {
+        "category": "invalid_request",
+        "code": "unexpected_param"
+      }
+    },
+    {
+      "id": "presets_delete_requires_confirmation",
+      "request": {
+        "type": "invoke",
+        "op": "presets.delete",
+        "params": {
+          "presetSlug": "demo"
+        }
+      },
+      "expect": {
+        "category": "forbidden",
+        "code": "confirmation_required"
+      }
+    },
+    {
+      "id": "subagents_save_requires_confirmation",
+      "request": {
+        "type": "invoke",
+        "op": "subagents.save",
+        "params": {
+          "subagentJson": "{\"slug\":\"reviewer\",\"color\":\"teal\",\"prompt\":\"Review.\"}"
+        }
+      },
+      "expect": {
+        "category": "forbidden",
+        "code": "confirmation_required"
+      }
     }
   ],
   "host": {
@@ -75,131 +201,1219 @@
     "pastedCredential": "staged-fixture",
     "corePreview": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "configProbe": {
-      "request": { "type": "invoke", "op": "doctor", "params": {} },
-      "argv": ["doctor", "--json", "--config", "@DESKTOP_CONFIG@"],
-      "frames": [{ "type": "doctor", "status": "ok" }]
+      "request": {
+        "type": "invoke",
+        "op": "doctor",
+        "params": {}
+      },
+      "argv": [
+        "doctor",
+        "--json",
+        "--config",
+        "@DESKTOP_CONFIG@"
+      ],
+      "frames": [
+        {
+          "type": "doctor",
+          "status": "ok"
+        }
+      ]
     },
     "modelName": "démo \"quoted\" \\path",
-    "probe": { "path": "/v1/models", "status": 202 },
+    "probe": {
+      "path": "/v1/models",
+      "status": 202
+    },
     "desktopConfig": "[session]\ndir = @SESSIONS_QUOTED@\n\n[owner]\napi_base = \"https://owner.invalid\"\n\n[model]\nbase_url = @BASE_URL_QUOTED@\nmodel = \"démo \\\"quoted\\\" \\\\path\"\nkey_file = @KEY_FILE_QUOTED@\n",
     "workspaceConfigPrefix": "[workspace]\nroot = @WORKSPACE_QUOTED@\n\n",
     "start": {
       "request": {
-        "type": "stream.start", "op": "cycle.start", "folderId": "@FOLDER_ID@", "permission": "ask",
-        "params": { "goal": "Exercise host parity", "permission": "ask", "role": "lead", "network": "denied", "cycle": "c-host-parity", "deadlineMinutes": 7 }
+        "type": "stream.start",
+        "op": "cycle.start",
+        "folderId": "@FOLDER_ID@",
+        "params": {
+          "text": "Exercise host parity",
+          "approval": "careful",
+          "phase": "build",
+          "budget": {
+            "seconds": 420
+          },
+          "cycle": "c-host-parity"
+        }
       },
-      "argv": ["sidecar", "--json", "--config", "@CONFIG@", "--cycle-profile", "advanced"],
-      "stdin": { "v": 1, "cmd": "start", "cycle": "c-host-parity", "session": null, "resume": false, "workspace": "@WORKSPACE@", "folder_token": "@FOLDER_TOKEN@", "goal": "Exercise host parity", "role": "lead", "permission": "ask", "network": "denied", "deadline": { "kind": "minutes", "minutes": 7 }, "plan_before_edit": false },
-      "frame": { "type": "cycle.start", "cycle": "c-host-parity", "session": "s-parity", "folderToken": "@FOLDER_TOKEN@" },
+      "argv": [
+        "sidecar",
+        "--json",
+        "--config",
+        "@CONFIG@",
+        "--cycle-profile",
+        "advanced"
+      ],
+      "stdin": {
+        "v": 1,
+        "cmd": "start",
+        "cycle": "c-host-parity",
+        "session": null,
+        "resume": false,
+        "workspace": "@WORKSPACE@",
+        "folder_token": "@FOLDER_TOKEN@",
+        "goal": "Exercise host parity",
+        "role": "lead",
+        "permission": "ask",
+        "network": "denied",
+        "deadline": {
+          "kind": "until_stop"
+        },
+        "mode": "build",
+        "plan_before_edit": false,
+        "limits": {
+          "seconds": 420
+        }
+      },
+      "frame": {
+        "type": "cycle.start",
+        "cycle": "c-host-parity",
+        "session": "s-parity",
+        "folderToken": "@FOLDER_TOKEN@"
+      },
       "diagnosticLine": "parity core ready"
     },
     "stop": {
-      "stdin": { "v": 1, "cmd": "stop", "mode": "graceful", "target": "cycle", "reason": "parity stop" },
-      "terminal": { "event": "stopped", "cycle": "c-host-parity", "partial": true, "aborted": false, "effect": "none", "reason": "user" }
+      "stdin": {
+        "v": 1,
+        "cmd": "stop",
+        "mode": "graceful",
+        "target": "cycle",
+        "reason": "parity stop"
+      },
+      "terminal": {
+        "event": "stopped",
+        "cycle": "c-host-parity",
+        "partial": true,
+        "aborted": false,
+        "effect": "none",
+        "reason": "user"
+      }
     },
     "cases": [
       {
-        "op": "model.stageKey", "effect": "staged-key",
-        "params": { "modelKeyInput": "@PASTED_CREDENTIAL@" },
-        "frames": [{ "type": "model.stageKey", "modelKeyId": "@STAGED_KEY_ID@", "keyFileName": null }]
-      },
-      {
-        "op": "model.pickKey", "effect": "key-picker",
-        "frames": [{ "type": "model.pickKey", "modelKeyId": "@MODEL_KEY_ID@", "keyFileName": "@KEY_FILE_NAME@" }]
-      },
-      {
-        "op": "model.test", "effect": "model-probe",
-        "params": { "baseUrl": "@BASE_URL@/", "model": " @MODEL_NAME@ ", "modelKeyId": "@MODEL_KEY_ID@" },
-        "frames": [{ "type": "model.test", "reachable": true, "statusCode": 202, "modelListed": true }]
-      },
-      {
-        "op": "model.save", "effect": "private-config",
-        "params": { "baseUrl": "@BASE_URL@/", "model": " @MODEL_NAME@ ", "modelKeyId": "@MODEL_KEY_ID@" },
-        "frames": [{ "type": "model.save", "baseUrl": "@BASE_URL@", "model": "@MODEL_NAME@", "configured": true, "hasKeyFile": true, "keyFileName": "@KEY_FILE_NAME@", "hasFallbackKeyFile": false }]
-      },
-      {
-        "op": "model.get", "effect": "persisted-model",
-        "frames": [{ "type": "model.get", "baseUrl": "@BASE_URL@", "model": "@MODEL_NAME@", "configured": true, "hasKeyFile": true, "keyFileName": "@KEY_FILE_NAME@", "hasFallbackKeyFile": false }]
-      },
-      {
-        "op": "cycle.grant", "folder": true, "effect": "start-cycle",
-        "params": { "goal": "Exercise host parity", "permission": "ask", "role": "lead" },
-        "frames": [{ "type": "cycle.grant", "grantId": "@GRANT_ID@", "folderToken": "@FOLDER_TOKEN@", "expiresAt": "@GRANT_EXPIRY@" }]
-      },
-      {
-        "op": "cycle.stopAll", "confirm": true, "effect": "stop-cycle",
-        "params": { "reason": "parity stop" },
-        "cli": { "argv": ["cycle", "stop-all", "--state-dir", "@SESSIONS@", "--reason", "parity stop", "--json"], "stdin": "", "frames": [{ "type": "cycle.stopAll", "count": 1, "cycles": ["c-registered-parity"] }], "exit": 0 },
-        "frames": [{ "type": "cycle.stopAll", "count": 2, "cycles": ["c-host-parity", "c-registered-parity"] }]
-      },
-      {
-        "op": "cycle.diff", "folder": true, "params": { "cycle": "c-host-parity" },
-        "cli": { "argv": ["cycle", "diff", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json"], "stdin": "", "exit": 0 },
-        "frames": [{ "type": "cycle.diff", "cycle": "c-host-parity", "entries": [{ "path": "notes.txt", "kind": "modified", "diff": "-before\n+after\n" }] }]
-      },
-      {
-        "op": "cycle.rewindPoints", "folder": true, "params": { "cycle": "c-host-parity" },
-        "cli": { "argv": ["cycle", "rewind-points", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json"], "stdin": "", "exit": 0 },
-        "frames": [{ "type": "cycle.rewindPoints", "cycle": "c-host-parity", "points": [{ "targetWriteSeq": 0, "label": "Before cycle" }, { "targetWriteSeq": 2, "label": "After write #2" }] }]
-      },
-      {
-        "op": "cycle.rollbackPreview", "folder": true, "effect": "opaque-preview", "params": { "cycle": "c-host-parity", "targetWriteSeq": 2 },
-        "cli": {
-          "argv": ["cycle", "rollback", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json", "--target-write-seq", "2"], "stdin": "", "exit": 0,
-          "frames": [{ "type": "cycle.rollbackPreview", "cycle": "c-host-parity", "targetWriteSeq": 2, "previewToken": "@CORE_PREVIEW@", "entries": [{ "path": "notes.txt", "status": "unsafe", "current_sha256": null }] }]
+        "op": "model.stageKey",
+        "effect": "staged-key",
+        "params": {
+          "modelKeyInput": "@PASTED_CREDENTIAL@"
         },
-        "frames": [{ "type": "cycle.rollbackPreview", "cycle": "c-host-parity", "targetWriteSeq": 2, "previewToken": "@PREVIEW_ID@", "entries": [{ "path": "notes.txt", "status": "unsafe", "current_sha256": null }] }]
+        "frames": [
+          {
+            "type": "model.stageKey",
+            "modelKeyId": "@STAGED_KEY_ID@",
+            "keyFileName": null
+          }
+        ]
       },
       {
-        "op": "cycle.rollback", "folder": true, "confirm": true, "effect": "consume-preview",
-        "params": { "cycle": "c-host-parity", "targetWriteSeq": 2, "previewToken": "@PREVIEW_ID@", "resolutions": { "notes.txt": "revert_agent" } },
-        "cli": { "argv": ["cycle", "rollback", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json", "--apply", "--target-write-seq", "2", "--preview-token", "@CORE_PREVIEW@", "--resolutions-json", "{\"notes.txt\":\"revert_agent\"}", "--expected-current-json", "{\"notes.txt\":null}"], "stdin": "", "exit": 0 },
-        "frames": [{ "type": "cycle.rollback", "cycle": "c-host-parity", "applied": ["notes.txt"], "skipped": [] }]
+        "op": "model.pickKey",
+        "effect": "key-picker",
+        "frames": [
+          {
+            "type": "model.pickKey",
+            "modelKeyId": "@MODEL_KEY_ID@",
+            "keyFileName": "@KEY_FILE_NAME@"
+          }
+        ]
       },
       {
-        "op": "cycle.export", "folder": true, "confirm": true, "effect": "private-export",
-        "params": { "cycle": "c-host-parity", "exportFormat": "markdown" },
-        "cli": { "argv": ["cycle", "export", "--workspace", "@WORKSPACE@", "--state-dir", "@SESSIONS@", "--cycle", "c-host-parity", "--json", "--format", "markdown", "--output", "@EXPORT_FILE@"], "stdin": "", "exit": 0 },
+        "op": "model.test",
+        "effect": "model-probe",
+        "params": {
+          "baseUrl": "@BASE_URL@/",
+          "model": " @MODEL_NAME@ ",
+          "modelKeyId": "@MODEL_KEY_ID@"
+        },
+        "frames": [
+          {
+            "type": "model.test",
+            "reachable": true,
+            "statusCode": 202,
+            "modelListed": true
+          }
+        ]
+      },
+      {
+        "op": "model.save",
+        "effect": "private-config",
+        "params": {
+          "baseUrl": "@BASE_URL@/",
+          "model": " @MODEL_NAME@ ",
+          "modelKeyId": "@MODEL_KEY_ID@"
+        },
+        "frames": [
+          {
+            "type": "model.save",
+            "baseUrl": "@BASE_URL@",
+            "model": "@MODEL_NAME@",
+            "configured": true,
+            "hasKeyFile": true,
+            "keyFileName": "@KEY_FILE_NAME@",
+            "hasFallbackKeyFile": false
+          }
+        ]
+      },
+      {
+        "op": "model.get",
+        "effect": "persisted-model",
+        "frames": [
+          {
+            "type": "model.get",
+            "baseUrl": "@BASE_URL@",
+            "model": "@MODEL_NAME@",
+            "configured": true,
+            "hasKeyFile": true,
+            "keyFileName": "@KEY_FILE_NAME@",
+            "hasFallbackKeyFile": false
+          }
+        ]
+      },
+      {
+        "op": "cycle.grant",
+        "folder": true,
+        "effect": "start-cycle",
+        "params": {
+          "text": "Exercise host parity",
+          "approval": "careful",
+          "phase": "build",
+          "budget": {
+            "seconds": 420
+          }
+        },
+        "frames": [
+          {
+            "type": "cycle.grant",
+            "grantId": "@GRANT_ID@",
+            "folderToken": "@FOLDER_TOKEN@",
+            "expiresAt": "@GRANT_EXPIRY@"
+          }
+        ]
+      },
+      {
+        "op": "cycle.stopAll",
+        "confirm": true,
+        "effect": "stop-cycle",
+        "params": {
+          "reason": "parity stop"
+        },
+        "cli": {
+          "argv": [
+            "cycle",
+            "stop-all",
+            "--state-dir",
+            "@SESSIONS@",
+            "--reason",
+            "parity stop",
+            "--json"
+          ],
+          "stdin": "",
+          "frames": [
+            {
+              "type": "cycle.stopAll",
+              "count": 1,
+              "cycles": [
+                "c-registered-parity"
+              ]
+            }
+          ],
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "cycle.stopAll",
+            "count": 2,
+            "cycles": [
+              "c-host-parity",
+              "c-registered-parity"
+            ]
+          }
+        ]
+      },
+      {
+        "op": "cycle.diff",
+        "folder": true,
+        "params": {
+          "cycle": "c-host-parity"
+        },
+        "cli": {
+          "argv": [
+            "cycle",
+            "diff",
+            "--workspace",
+            "@WORKSPACE@",
+            "--state-dir",
+            "@SESSIONS@",
+            "--cycle",
+            "c-host-parity",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "cycle.diff",
+            "cycle": "c-host-parity",
+            "entries": [
+              {
+                "path": "notes.txt",
+                "kind": "modified",
+                "diff": "-before\n+after\n"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "cycle.rewindPoints",
+        "folder": true,
+        "params": {
+          "cycle": "c-host-parity"
+        },
+        "cli": {
+          "argv": [
+            "cycle",
+            "rewind-points",
+            "--workspace",
+            "@WORKSPACE@",
+            "--state-dir",
+            "@SESSIONS@",
+            "--cycle",
+            "c-host-parity",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "cycle.rewindPoints",
+            "cycle": "c-host-parity",
+            "points": [
+              {
+                "targetWriteSeq": 0,
+                "label": "Before cycle"
+              },
+              {
+                "targetWriteSeq": 2,
+                "label": "After write #2"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "cycle.rollbackPreview",
+        "folder": true,
+        "effect": "opaque-preview",
+        "params": {
+          "cycle": "c-host-parity",
+          "targetWriteSeq": 2
+        },
+        "cli": {
+          "argv": [
+            "cycle",
+            "rollback",
+            "--workspace",
+            "@WORKSPACE@",
+            "--state-dir",
+            "@SESSIONS@",
+            "--cycle",
+            "c-host-parity",
+            "--json",
+            "--target-write-seq",
+            "2"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "type": "cycle.rollbackPreview",
+              "cycle": "c-host-parity",
+              "targetWriteSeq": 2,
+              "previewToken": "@CORE_PREVIEW@",
+              "entries": [
+                {
+                  "path": "notes.txt",
+                  "status": "unsafe",
+                  "current_sha256": null
+                }
+              ]
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "cycle.rollbackPreview",
+            "cycle": "c-host-parity",
+            "targetWriteSeq": 2,
+            "previewToken": "@PREVIEW_ID@",
+            "entries": [
+              {
+                "path": "notes.txt",
+                "status": "unsafe",
+                "current_sha256": null
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "cycle.rollback",
+        "folder": true,
+        "confirm": true,
+        "effect": "consume-preview",
+        "params": {
+          "cycle": "c-host-parity",
+          "targetWriteSeq": 2,
+          "previewToken": "@PREVIEW_ID@",
+          "resolutions": {
+            "notes.txt": "revert_agent"
+          }
+        },
+        "cli": {
+          "argv": [
+            "cycle",
+            "rollback",
+            "--workspace",
+            "@WORKSPACE@",
+            "--state-dir",
+            "@SESSIONS@",
+            "--cycle",
+            "c-host-parity",
+            "--json",
+            "--apply",
+            "--target-write-seq",
+            "2",
+            "--preview-token",
+            "@CORE_PREVIEW@",
+            "--resolutions-json",
+            "{\"notes.txt\":\"revert_agent\"}",
+            "--expected-current-json",
+            "{\"notes.txt\":null}"
+          ],
+          "stdin": "",
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "cycle.rollback",
+            "cycle": "c-host-parity",
+            "applied": [
+              "notes.txt"
+            ],
+            "skipped": []
+          }
+        ]
+      },
+      {
+        "op": "cycle.export",
+        "folder": true,
+        "confirm": true,
+        "effect": "private-export",
+        "params": {
+          "cycle": "c-host-parity",
+          "exportFormat": "markdown"
+        },
+        "cli": {
+          "argv": [
+            "cycle",
+            "export",
+            "--workspace",
+            "@WORKSPACE@",
+            "--state-dir",
+            "@SESSIONS@",
+            "--cycle",
+            "c-host-parity",
+            "--json",
+            "--format",
+            "markdown",
+            "--output",
+            "@EXPORT_FILE@"
+          ],
+          "stdin": "",
+          "exit": 0
+        },
         "exportBytes": "# Parity export\n",
-        "frames": [{ "type": "cycle.export", "cycle": "c-host-parity", "format": "markdown", "content": "# Parity export\n" }]
+        "frames": [
+          {
+            "type": "cycle.export",
+            "cycle": "c-host-parity",
+            "format": "markdown",
+            "content": "# Parity export\n"
+          }
+        ]
       },
       {
-        "op": "diagnostics.bundle", "folder": true, "confirm": true, "effect": "private-diagnostics",
-        "frames": [{ "type": "diagnostics.bundle", "id": "@DIAGNOSTIC_ID@", "sizeBytes": "@DIAGNOSTIC_SIZE@", "redacted": true }]
+        "op": "diagnostics.bundle",
+        "folder": true,
+        "confirm": true,
+        "effect": "private-diagnostics",
+        "frames": [
+          {
+            "type": "diagnostics.bundle",
+            "id": "@DIAGNOSTIC_ID@",
+            "sizeBytes": "@DIAGNOSTIC_SIZE@",
+            "redacted": true
+          }
+        ]
       },
       {
-        "op": "workspace.settings", "folder": true, "params": { "settingsSection": "mcp" },
-        "cli": { "argv": ["desktop-workspace", "settings", "--workspace", "@WORKSPACE@", "--section", "mcp", "--state-dir", "@SESSIONS@"], "stdin": "", "exit": 0 },
-        "frames": [{ "type": "workspace.settings", "section": "mcp", "items": [{ "name": "parity-mcp", "enabled": true }] }]
+        "op": "workspace.settings",
+        "folder": true,
+        "params": {
+          "settingsSection": "mcp"
+        },
+        "cli": {
+          "argv": [
+            "desktop-workspace",
+            "settings",
+            "--workspace",
+            "@WORKSPACE@",
+            "--section",
+            "mcp",
+            "--state-dir",
+            "@SESSIONS@"
+          ],
+          "stdin": "",
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "workspace.settings",
+            "section": "mcp",
+            "items": [
+              {
+                "name": "parity-mcp",
+                "enabled": true
+              }
+            ]
+          }
+        ]
       },
       {
-        "op": "commands.list", "folder": true,
-        "cli": { "argv": ["desktop-workspace", "commands-list", "--workspace", "@WORKSPACE@"], "stdin": "", "exit": 0 },
-        "frames": [{ "type": "commands.list", "commands": [{ "name": "parity-command", "description": "Only a fixture" }] }]
+        "op": "commands.list",
+        "folder": true,
+        "cli": {
+          "argv": [
+            "desktop-workspace",
+            "commands-list",
+            "--workspace",
+            "@WORKSPACE@"
+          ],
+          "stdin": "",
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "commands.list",
+            "commands": [
+              {
+                "name": "parity-command",
+                "description": "Only a fixture"
+              }
+            ]
+          }
+        ]
       },
       {
-        "op": "commands.preview", "folder": true,
-        "params": { "commandName": "parity-command", "argsText": " first arg\nsecond café\n" },
-        "cli": { "argv": ["desktop-workspace", "commands-preview", "--workspace", "@WORKSPACE@", "--name=parity-command"], "stdin": " first arg\nsecond café\n", "exit": 0 },
-        "frames": [{ "type": "commands.preview", "command": "parity-command", "preview": "Test preview: café", "untrusted": true }]
+        "op": "commands.preview",
+        "folder": true,
+        "params": {
+          "commandName": "parity-command",
+          "argsText": " first arg\nsecond café\n"
+        },
+        "cli": {
+          "argv": [
+            "desktop-workspace",
+            "commands-preview",
+            "--workspace",
+            "@WORKSPACE@",
+            "--name=parity-command"
+          ],
+          "stdin": " first arg\nsecond café\n",
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "commands.preview",
+            "command": "parity-command",
+            "preview": "Test preview: café",
+            "untrusted": true
+          }
+        ]
       },
       {
-        "op": "roles.save", "folder": true, "confirm": true,
-        "params": { "role": "reviewer", "roleMarkdown": "# Reviewer\n\nReview café without writing.\n" },
-        "cli": { "argv": ["desktop-workspace", "roles-save", "--workspace", "@WORKSPACE@", "--name=reviewer"], "stdin": "# Reviewer\n\nReview café without writing.\n", "exit": 0 },
-        "frames": [{ "type": "roles.save", "role": "reviewer", "saved": true }]
+        "op": "roles.save",
+        "folder": true,
+        "confirm": true,
+        "params": {
+          "role": "reviewer",
+          "roleMarkdown": "# Reviewer\n\nReview café without writing.\n"
+        },
+        "cli": {
+          "argv": [
+            "desktop-workspace",
+            "roles-save",
+            "--workspace",
+            "@WORKSPACE@",
+            "--name=reviewer"
+          ],
+          "stdin": "# Reviewer\n\nReview café without writing.\n",
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "roles.save",
+            "role": "reviewer",
+            "saved": true
+          }
+        ]
       },
       {
-        "op": "mcp.testConnection", "folder": true, "confirm": true, "params": { "serverName": "parity-mcp" },
-        "cli": { "argv": ["desktop-workspace", "mcp-test", "--workspace", "@WORKSPACE@", "--name=parity-mcp", "--approved"], "stdin": "", "exit": 0 },
-        "frames": [{ "type": "mcp.testConnection", "server": "parity-mcp", "status": "ok" }]
+        "op": "mcp.testConnection",
+        "folder": true,
+        "confirm": true,
+        "params": {
+          "serverName": "parity-mcp"
+        },
+        "cli": {
+          "argv": [
+            "desktop-workspace",
+            "mcp-test",
+            "--workspace",
+            "@WORKSPACE@",
+            "--name=parity-mcp",
+            "--approved"
+          ],
+          "stdin": "",
+          "exit": 0
+        },
+        "frames": [
+          {
+            "type": "mcp.testConnection",
+            "server": "parity-mcp",
+            "status": "ok"
+          }
+        ]
+      },
+      {
+        "op": "presets.list",
+        "cli": {
+          "argv": [
+            "presets",
+            "list",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "presets": [
+                {
+                  "schema": 1,
+                  "name": "Хранение пресетов",
+                  "slug": "storage-model",
+                  "created_at": "2026-12-15T10:00:00Z",
+                  "source": {
+                    "session_id": "s-parity",
+                    "turn": 3
+                  },
+                  "layers": {
+                    "conversation": {
+                      "included": true,
+                      "mode": "full",
+                      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "path": "/home/owner/.sqwidix/presets/storage-model/conversation.jsonl"
+                    },
+                    "files": {
+                      "included": true,
+                      "mode": "manifest",
+                      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "path": "files.json"
+                    },
+                    "desktop": {
+                      "included": false,
+                      "mode": "none",
+                      "sha256": null,
+                      "path": null
+                    }
+                  },
+                  "secrets_policy": "refs_only",
+                  "api_key_ref": "env:SQWIDIX_API_KEY"
+                }
+              ]
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "presets.list",
+            "presets": [
+              {
+                "slug": "storage-model",
+                "name": "Хранение пресетов",
+                "createdAt": "2026-12-15T10:00:00Z",
+                "source": {
+                  "sessionId": "s-parity",
+                  "turn": 3
+                },
+                "layers": {
+                  "conversation": {
+                    "included": true,
+                    "mode": "full",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  },
+                  "files": {
+                    "included": true,
+                    "mode": "manifest",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  },
+                  "desktop": {
+                    "included": false,
+                    "mode": "none"
+                  }
+                },
+                "secretsPolicy": "refs_only",
+                "untrusted": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "presets.show",
+        "params": {
+          "presetSlug": "storage-model"
+        },
+        "cli": {
+          "argv": [
+            "presets",
+            "show",
+            "storage-model",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "type": "presets.show",
+              "preset": {
+                "schema": 1,
+                "name": "Хранение пресетов",
+                "slug": "storage-model",
+                "created_at": "2026-12-15T10:00:00Z",
+                "source": {
+                  "session_id": "s-parity",
+                  "turn": 3
+                },
+                "layers": {
+                  "conversation": {
+                    "included": true,
+                    "mode": "full",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "path": "/home/owner/.sqwidix/presets/storage-model/conversation.jsonl"
+                  },
+                  "files": {
+                    "included": true,
+                    "mode": "manifest",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "path": "files.json"
+                  },
+                  "desktop": {
+                    "included": false,
+                    "mode": "none",
+                    "sha256": null,
+                    "path": null
+                  }
+                },
+                "secrets_policy": "refs_only",
+                "api_key_ref": "env:SQWIDIX_API_KEY"
+              }
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "presets.show",
+            "preset": {
+              "slug": "storage-model",
+              "name": "Хранение пресетов",
+              "createdAt": "2026-12-15T10:00:00Z",
+              "source": {
+                "sessionId": "s-parity",
+                "turn": 3
+              },
+              "layers": {
+                "conversation": {
+                  "included": true,
+                  "mode": "full",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "files": {
+                  "included": true,
+                  "mode": "manifest",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "desktop": {
+                  "included": false,
+                  "mode": "none"
+                }
+              },
+              "secretsPolicy": "refs_only",
+              "untrusted": false
+            }
+          }
+        ]
+      },
+      {
+        "op": "presets.save",
+        "params": {
+          "presetName": "Хранение пресетов",
+          "sessionId": "s-parity",
+          "turn": 3,
+          "presetLayers": [
+            "files",
+            "conversation"
+          ],
+          "presetFiles": "manifest"
+        },
+        "cli": {
+          "argv": [
+            "presets",
+            "save",
+            "Хранение пресетов",
+            "--json",
+            "--config",
+            "@DESKTOP_CONFIG@",
+            "--from",
+            "s-parity",
+            "--at",
+            "3",
+            "--layers",
+            "conversation,files",
+            "--files",
+            "manifest"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "schema": 1,
+              "name": "Хранение пресетов",
+              "slug": "storage-model",
+              "created_at": "2026-12-15T10:00:00Z",
+              "source": {
+                "session_id": "s-parity",
+                "turn": 3
+              },
+              "layers": {
+                "conversation": {
+                  "included": true,
+                  "mode": "full",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "path": "/home/owner/.sqwidix/presets/storage-model/conversation.jsonl"
+                },
+                "files": {
+                  "included": true,
+                  "mode": "manifest",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "path": "files.json"
+                },
+                "desktop": {
+                  "included": false,
+                  "mode": "none",
+                  "sha256": null,
+                  "path": null
+                }
+              },
+              "secrets_policy": "refs_only",
+              "api_key_ref": "env:SQWIDIX_API_KEY"
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "presets.save",
+            "preset": {
+              "slug": "storage-model",
+              "name": "Хранение пресетов",
+              "createdAt": "2026-12-15T10:00:00Z",
+              "source": {
+                "sessionId": "s-parity",
+                "turn": 3
+              },
+              "layers": {
+                "conversation": {
+                  "included": true,
+                  "mode": "full",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "files": {
+                  "included": true,
+                  "mode": "manifest",
+                  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                "desktop": {
+                  "included": false,
+                  "mode": "none"
+                }
+              },
+              "secretsPolicy": "refs_only",
+              "untrusted": false
+            }
+          }
+        ]
+      },
+      {
+        "op": "presets.apply",
+        "folder": true,
+        "confirm": true,
+        "params": {
+          "presetSlug": "storage-model"
+        },
+        "cli": {
+          "argv": [
+            "presets",
+            "apply",
+            "storage-model",
+            "--workdir",
+            "@WORKSPACE@",
+            "--json",
+            "--config",
+            "@CONFIG@"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "session": "s-applied",
+              "warnings": [
+                "1 file changed since the preset was saved"
+              ],
+              "workdir": "@WORKSPACE@"
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "presets.apply",
+            "slug": "storage-model",
+            "session": "s-applied",
+            "warnings": [
+              "1 file changed since the preset was saved"
+            ]
+          }
+        ]
+      },
+      {
+        "op": "presets.delete",
+        "confirm": true,
+        "params": {
+          "presetSlug": "storage-model"
+        },
+        "cli": {
+          "argv": [
+            "presets",
+            "delete",
+            "storage-model",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "deleted": "storage-model"
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "presets.delete",
+            "slug": "storage-model",
+            "deleted": true
+          }
+        ]
+      },
+      {
+        "op": "subagents.list",
+        "cli": {
+          "argv": [
+            "subagents",
+            "list",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "subagents": [
+                {
+                  "name": "scout",
+                  "title": "Разведчик",
+                  "description": "Read-only code scout",
+                  "color": "teal",
+                  "model": "inherit",
+                  "tools": [
+                    "read",
+                    "search_files"
+                  ],
+                  "disallowed_tools": [],
+                  "read_only": true,
+                  "inject_agents_md": false,
+                  "prompt": "Find the code.",
+                  "builtin": true,
+                  "source_path": "builtin"
+                },
+                {
+                  "name": "reviewer",
+                  "title": "Ревьюер",
+                  "description": "Reviews diffs",
+                  "color": "violet",
+                  "model": "local-qwen",
+                  "tools": [
+                    "read"
+                  ],
+                  "disallowed_tools": [
+                    "write_file"
+                  ],
+                  "read_only": true,
+                  "inject_agents_md": true,
+                  "prompt": "Review café diffs.",
+                  "builtin": false,
+                  "source_path": "/home/owner/.sqwidix/subagents/reviewer.md"
+                }
+              ]
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "subagents.list",
+            "subagents": [
+              {
+                "slug": "scout",
+                "title": "Разведчик",
+                "description": "Read-only code scout",
+                "color": "teal",
+                "model": "inherit",
+                "tools": [
+                  "read",
+                  "search_files"
+                ],
+                "disallowedTools": [],
+                "readOnly": true,
+                "injectAgentsMd": false,
+                "prompt": "Find the code.",
+                "builtin": true,
+                "overridesBuiltin": false,
+                "enabled": true
+              },
+              {
+                "slug": "reviewer",
+                "title": "Ревьюер",
+                "description": "Reviews diffs",
+                "color": "violet",
+                "model": "local-qwen",
+                "tools": [
+                  "read"
+                ],
+                "disallowedTools": [
+                  "write_file"
+                ],
+                "readOnly": true,
+                "injectAgentsMd": true,
+                "prompt": "Review café diffs.",
+                "builtin": false,
+                "overridesBuiltin": false,
+                "enabled": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "op": "subagents.get",
+        "params": {
+          "subagentSlug": "scout"
+        },
+        "cli": {
+          "argv": [
+            "subagents",
+            "show",
+            "scout",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "subagent": {
+                "name": "scout",
+                "title": "Разведчик",
+                "description": "Read-only code scout",
+                "color": "teal",
+                "model": "inherit",
+                "tools": [
+                  "read",
+                  "search_files"
+                ],
+                "disallowed_tools": [],
+                "read_only": true,
+                "inject_agents_md": false,
+                "prompt": "Find the code.",
+                "builtin": true,
+                "source_path": "builtin"
+              }
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "subagents.get",
+            "subagent": {
+              "slug": "scout",
+              "title": "Разведчик",
+              "description": "Read-only code scout",
+              "color": "teal",
+              "model": "inherit",
+              "tools": [
+                "read",
+                "search_files"
+              ],
+              "disallowedTools": [],
+              "readOnly": true,
+              "injectAgentsMd": false,
+              "prompt": "Find the code.",
+              "builtin": true,
+              "overridesBuiltin": false,
+              "enabled": true
+            }
+          }
+        ]
+      },
+      {
+        "op": "subagents.save",
+        "confirm": true,
+        "params": {
+          "subagentJson": "{\"slug\": \"reviewer\", \"title\": \"Ревьюер\", \"description\": \"Reviews diffs\", \"color\": \"violet\", \"model\": \"local-qwen\", \"tools\": [\"read\"], \"disallowedTools\": [\"write_file\"], \"readOnly\": true, \"injectAgentsMd\": true, \"prompt\": \"Review café diffs.\"}"
+        },
+        "cli": {
+          "argv": [
+            "subagents",
+            "save",
+            "--json"
+          ],
+          "stdin": "{\"name\":\"reviewer\",\"title\":\"Ревьюер\",\"description\":\"Reviews diffs\",\"color\":\"violet\",\"model\":\"local-qwen\",\"tools\":[\"read\"],\"disallowed_tools\":[\"write_file\"],\"read_only\":true,\"inject_agents_md\":true,\"prompt\":\"Review café diffs.\"}\n",
+          "exit": 0,
+          "frames": [
+            {
+              "type": "subagents.save",
+              "role": {
+                "name": "reviewer",
+                "title": "Ревьюер",
+                "description": "Reviews diffs",
+                "color": "violet",
+                "model": "local-qwen",
+                "tools": [
+                  "read"
+                ],
+                "disallowed_tools": [
+                  "write_file"
+                ],
+                "read_only": true,
+                "inject_agents_md": true,
+                "prompt": "Review café diffs.",
+                "builtin": false,
+                "source_path": "/home/owner/.sqwidix/subagents/reviewer.md"
+              }
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "subagents.save",
+            "subagent": {
+              "slug": "reviewer",
+              "title": "Ревьюер",
+              "description": "Reviews diffs",
+              "color": "violet",
+              "model": "local-qwen",
+              "tools": [
+                "read"
+              ],
+              "disallowedTools": [
+                "write_file"
+              ],
+              "readOnly": true,
+              "injectAgentsMd": true,
+              "prompt": "Review café diffs.",
+              "builtin": false,
+              "overridesBuiltin": false,
+              "enabled": true
+            }
+          }
+        ]
+      },
+      {
+        "op": "subagents.delete",
+        "confirm": true,
+        "params": {
+          "subagentSlug": "reviewer"
+        },
+        "cli": {
+          "argv": [
+            "subagents",
+            "delete",
+            "reviewer",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "deleted": true
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "subagents.delete",
+            "slug": "reviewer",
+            "deleted": true
+          }
+        ]
       }
     ],
     "cliFailure": {
-      "op": "commands.list", "folder": true,
-      "cli": { "argv": ["desktop-workspace", "commands-list", "--workspace", "@WORKSPACE@"], "stdin": "", "exit": 3 },
-      "frames": [{ "type": "commands.list", "commands": [] }],
-      "error": { "category": "conflict", "code": "exit_3", "exitCode": 3 }
+      "op": "commands.list",
+      "folder": true,
+      "cli": {
+        "argv": [
+          "desktop-workspace",
+          "commands-list",
+          "--workspace",
+          "@WORKSPACE@"
+        ],
+        "stdin": "",
+        "exit": 3
+      },
+      "frames": [
+        {
+          "type": "commands.list",
+          "commands": []
+        }
+      ],
+      "error": {
+        "category": "conflict",
+        "code": "exit_3",
+        "exitCode": 3
+      }
     }
   }
 }

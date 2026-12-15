@@ -37,6 +37,9 @@ export type CycleState = (typeof CYCLE_STATES)[number];
 
 export const TERMINAL_CYCLE_STATES = new Set<CycleState>(["stopped", "completed", "error", "crashed"]);
 
+export const CHILD_STEP_KINDS = new Set(["thought", "cmd", "read", "search", "edit", "text"]);
+export const MAX_CHILD_TEXT_CHARS = 4000;
+
 export const PERMISSION_DECISIONS = new Set(["allow_once", "allow_session", "allow_project", "deny"]);
 export const EFFECT_VALUES = new Set(["none", "applied", "unknown"]);
 export const STAGE_STATUS_VALUES = new Set(["pending", "running", "done", "failed", "partial", "aborted", "skipped"]);
@@ -108,6 +111,10 @@ export const EVENT_SPECIFIC_FIELDS: Record<string, ReadonlySet<string>> = {
   "child.started": new Set(["child_id", "parent", "role", "goal", "background", "max_turns"]),
   "child.finished": new Set(["child_id", "status", "summary", "stop_reason", "partial"]),
   waiting_children: new Set(),
+  // Contract 2 (0.1.4.6): live subagent events; only added, the dotted child.* events above stay unchanged.
+  child_spawned: new Set(["child_id", "parent", "role", "goal", "color", "model"]),
+  child_step: new Set(["child_id", "kind", "label", "detail", "ms"]),
+  child_finished: new Set(["child_id", "state", "summary"]),
   "permission.request": new Set(["permission_id", "action", "reason", "risk", "files", "expires_at"]),
   "permission.resolved": new Set(["permission_id", "decision", "by"]),
   question: new Set(["question_id", "text", "options", "default", "why", "step", "stage_id", "branch", "source",
@@ -164,6 +171,7 @@ export const COMMAND_ALLOWED_FIELDS: Record<string, ReadonlySet<string>> = {
     "plan_before_edit",
     "verification_policy",
     "usage_tracked",
+    "mode",
   ]),
   btw: new Set(["v", "id", "cmd", "text"]),
   steer: new Set(["v", "id", "cmd", "request_id", "kind", "text", "agent"]),

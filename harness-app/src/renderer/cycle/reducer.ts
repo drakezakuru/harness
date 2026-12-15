@@ -1,5 +1,7 @@
 import { isPermissionMode } from "../../shared/permissions";
-import type { CycleDraft, CycleRunSnapshot, CycleState } from "./types";
+import { isApprovalMode, isCyclePhase, permissionForLaunch } from "../../shared/cycle-launch";
+import { isSubagentColor } from "../../shared/subagents";
+import type { CycleDraft, CycleLaunch, CycleRunSnapshot, CycleState, CycleSubagent, CycleSubagentStep, CycleTaskItem } from "./types";
 
 type Wire = Record<string, unknown>;
 export const isTerminalCycle = (state: CycleState) => ["stopped", "completed", "error", "crashed"].includes(state);
@@ -14,11 +16,16 @@ const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v i
 const objects = (value: unknown): Wire[] => Array.isArray(value) ? value.map(obj).filter((v): v is Wire => v !== null) : [];
 const upsert = <T,>(list: T[], value: T, same: (item: T) => boolean): T[] => list.some(same) ? list.map(item => same(item) ? value : item) : [...list, value];
 
-export function newRealRun(cycle: string, folderId: string, folderName = "", draft?: CycleDraft): CycleRunSnapshot {
+/** New projection for a launch (contract 4); a legacy `CycleDraft` is still accepted until the form code is gone. */
+export function newRealRun(cycle: string, folderId: string, folderName = "", start?: CycleLaunch | CycleDraft): CycleRunSnapshot {
+  const draft = start && "goal" in start ? start : undefined;
+  const launch = start && "text" in start ? start : undefined;
   return {
-    cycle, folderId, folderToken: folderId, folderName, goal: draft?.goal ?? "", role: draft?.role,
-    preset: draft?.preset ?? "custom", planBeforeEdit: draft?.planBeforeEdit, permission: draft?.permission ?? "ask", network: draft?.network ?? "denied",
-    launchDraft: draft,
+    cycle, folderId, folderToken: folderId, folderName, goal: launch?.text.trim() ?? draft?.goal ?? "", role: draft?.role ?? "lead",
+    preset: draft?.preset ?? "custom", planBeforeEdit: draft?.planBeforeEdit,
+    permission: launch ? permissionForLaunch(launch) : draft?.permission ?? "ask", network: draft?.network ?? "denied",
+    ...(draft ? { launchDraft: draft } : {}),
+    ...(launch ? { launch, approval: launch.approval, phase: launch.phase, budget: launch.budget ?? {}, ...(launch.model ? { model: launch.model } : {}) } : {}),
     state: "starting", partial: false, aborted: false, step: 0, lastSeq: 0, stages: [], activeStageId: null,
     steps: [], subagents: [], pendingPlan: null, pendingQuestions: [], pendingPermission: null,
     findings: [], evidence: [], notChecked: [], usage: { tokens_in: 0, tokens_out: 0, usd: null, tracked: false },
@@ -56,6 +63,20 @@ function addEvidence(r: CycleRunSnapshot, w: Wire) {
     r.evidence = upsert(r.evidence, { check_id: id, status, exit_code: typeof ev.exit_code === "number" ? ev.exit_code : null, error_code: str(ev.error_code) }, e => e.check_id === id);
   }
   r.notChecked = [...new Set([...r.notChecked, ...strings(w.not_checked)])];
+}
+
+const MAX_CHILD_STEPS = 200;
+const CHILD_KINDS = new Set(["thought", "cmd", "read", "search", "edit", "text"]);
+function childStep(w: Wire): CycleSubagentStep {
+  const kind = CHILD_KINDS.has(str(w.kind)) ? str(w.kind) as CycleSubagentStep["kind"] : "text";
+  return { kind, label: str(w.label), ...(str(w.detail) ? { detail: str(w.detail) } : {}),
+    ...(typeof w.ms === "number" && Number.isFinite(w.ms) && w.ms >= 0 ? { ms: w.ms } : {}) };
+}
+function childState(value: unknown): CycleSubagent["state"] {
+  if (value === "failed" || value === "error" || value === "crashed") return "failed";
+  if (value === "stopped" || value === "cancelled" || value === "canceled" || value === "interrupted") return "stopped";
+  if (value === "partial") return "partial";
+  return "completed";
 }
 
 export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRunSnapshot {
@@ -126,8 +147,28 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       if (id) {
         const p = r.subagents.find(c => c.child_id === id);
         const state = w.event === "child.started" ? "running" : w.status === "failed" || w.status === "stopped" || w.status === "partial" ? w.status : "completed";
-        r.subagents = upsert(r.subagents, { child_id: id, parent: str(w.parent, p?.parent), goal: str(w.goal, p?.goal), role: str(w.role, p?.role), background: p?.background ?? Boolean(w.background), state, summary: str(w.summary) || undefined }, c => c.child_id === id);
+        r.subagents = upsert(r.subagents, { ...p, child_id: id, parent: str(w.parent, p?.parent), goal: str(w.goal, p?.goal), role: str(w.role, p?.role), background: p?.background ?? Boolean(w.background), state, summary: str(w.summary) || undefined, steps: p?.steps ?? [] }, c => c.child_id === id);
       }
+      if (r.state === "waiting_children" && r.subagents.every(c => c.state !== "running")) r.state = unblocked();
+      break;
+    }
+    case "child_spawned": case "child_step": case "child_finished": {
+      const id = str(w.child_id);
+      if (!id) break;
+      const p = r.subagents.find(c => c.child_id === id);
+      const base: CycleSubagent = p ?? { child_id: id, parent: str(w.parent, "root"), role: str(w.role), goal: str(w.goal), background: false, state: "running", steps: [] };
+      const at = Date.parse(str(w.ts));
+      let next: CycleSubagent;
+      if (w.event === "child_spawned") {
+        next = { ...base, parent: str(w.parent, base.parent), role: str(w.role, base.role), goal: str(w.goal, base.goal),
+          color: isSubagentColor(w.color) ? w.color : base.color ?? null, model: str(w.model) || base.model, state: "running",
+          ...(Number.isFinite(at) ? { startedAt: at } : {}) };
+      } else if (w.event === "child_step") {
+        next = { ...base, steps: [...base.steps, childStep(w)].slice(-MAX_CHILD_STEPS) };
+      } else {
+        next = { ...base, state: childState(w.state), summary: str(w.summary) || base.summary, ...(Number.isFinite(at) ? { finishedAt: at } : {}) };
+      }
+      r.subagents = upsert(r.subagents, next, c => c.child_id === id);
       if (r.state === "waiting_children" && r.subagents.every(c => c.state !== "running")) r.state = unblocked();
       break;
     }
@@ -235,7 +276,9 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
       const next: CycleRunSnapshot = { ...updated, state: w.state, lastSeq: seq, step: num(w.step), folderToken: str(w.folderToken, r.folderToken),
         goal: str(w.goal, r.goal), partial: w.partial === true, stopReason: str(w.stop_reason ?? w.stopReason) || r.stopReason,
         permission: isPermissionMode(w.permission) ? w.permission : r.permission, network: w.network === "gate" || w.network === "denied" ? w.network : r.network,
-        role: str(w.role) || r.role, planBeforeEdit: typeof w.plan_before_edit === "boolean" ? w.plan_before_edit : r.planBeforeEdit, pendingQuestions: objects(w.pending_questions).map(question).filter(q => q.question_id),
+        role: str(w.role) || r.role, planBeforeEdit: typeof w.plan_before_edit === "boolean" ? w.plan_before_edit : r.planBeforeEdit,
+        approval: isApprovalMode(w.approval) ? w.approval : r.approval, phase: isCyclePhase(w.phase) ? w.phase : r.phase,
+        model: str(w.model) || r.model, pendingQuestions: objects(w.pending_questions).map(question).filter(q => q.question_id),
         pendingPermission: pending ? permission(pending) : null, pendingPlan: pendingPlan ? plan(pendingPlan) : null,
         summary: str(w.summary) || r.summary,
         limitations: Array.isArray(w.limitations) ? strings(w.limitations) : r.limitations,
@@ -255,4 +298,38 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
   const run = p ?? newRealRun(action.cycle, action.folderId!);
   const next = projectCycleEvent(run, action.envelope);
   return next === run ? runs : upsert(runs, next, r => r.cycle === action.cycle);
+}
+
+/** Subagents still working (the «Активно N» pill and its avatar stack). */
+export function selectActiveSubagents(run: CycleRunSnapshot | null | undefined): CycleSubagent[] {
+  return run ? run.subagents.filter(c => c.state === "running") : [];
+}
+
+export interface CycleTaskProgress {
+  done: number;
+  total: number;
+  items: CycleTaskItem[];
+  source: "tasks" | "subagents";
+}
+
+/**
+ * «Задачи N/M»: the engine task list when the run has one; otherwise every subagent is one task
+ * (the core has no todo event in the protocol yet). Returns null when there is nothing to count.
+ */
+export function selectTaskProgress(run: CycleRunSnapshot | null | undefined): CycleTaskProgress | null {
+  if (!run) return null;
+  if (run.tasks && run.tasks.length) {
+    return { done: run.tasks.filter(t => t.done).length, total: run.tasks.length, items: run.tasks, source: "tasks" };
+  }
+  if (!run.subagents.length) return null;
+  const items = run.subagents.map(c => ({ id: c.child_id, title: c.goal || c.role, done: c.state !== "running", active: c.state === "running" }));
+  return { done: items.filter(t => t.done).length, total: items.length, items, source: "subagents" };
+}
+
+/** Elapsed time of a subagent: finished − started, or now − started while running; else the sum of step times. */
+export function subagentElapsedMs(child: CycleSubagent, now = Date.now()): number {
+  if (child.startedAt !== undefined && (child.finishedAt !== undefined || child.state === "running")) {
+    return Math.max(0, (child.finishedAt ?? now) - child.startedAt);
+  }
+  return child.steps.reduce((sum, step) => sum + (step.ms ?? 0), 0);
 }

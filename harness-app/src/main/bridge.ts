@@ -23,6 +23,7 @@ import {
   type StreamStopResult,
 } from "../shared/ipc";
 import { ConfirmationBroker, type NativeConfirmHandler } from "./confirm";
+import { CoreCatalog, isCoreCatalogOp } from "./core-catalog";
 import { GrantLedger } from "./cycle/grants";
 import { reduceCycleState } from "./cycle/protocol";
 import { SidecarProcess } from "./cycle/sidecar-process";
@@ -160,6 +161,7 @@ export class LocalFolderBridge {
   readonly grants = new GrantLedger();
   readonly confirmer: ConfirmationBroker;
   readonly supervisor: CycleSupervisor;
+  private readonly catalog: CoreCatalog;
 
   constructor(private readonly opts: DesktopBridgeOptions) {
     mkdirSync(opts.sessionDir, { recursive: true, mode: 0o700 });
@@ -167,7 +169,7 @@ export class LocalFolderBridge {
     this.supervisor = new CycleSupervisor({
       cli: opts.cli,
       sessionDir: opts.sessionDir,
-      configForFolder: (fid, fpath) => this.configFor({ id: fid, path: fpath, name: fid }),
+      configForFolder: (fid, fpath, model) => this.configFor({ id: fid, path: fpath, name: fid }, model),
       emit: opts.emit,
       grants: this.grants,
       sidecarFactory: opts.sidecarFactory ?? ((cli, argv, cwd, callbacks) => {
@@ -175,6 +177,12 @@ export class LocalFolderBridge {
         const key = keyFile ? verifyModelKey(keyFile).secret : undefined;
         return new SidecarProcess(cli, argv, cwd, callbacks, [key]);
       }),
+    });
+    this.catalog = new CoreCatalog({
+      cli: opts.cli,
+      sessionDir: opts.sessionDir,
+      configFor: (folder) => this.configFor(folder ? { id: folder.id, path: folder.path, name: folder.id } : undefined),
+      signal: this.lifetime.signal,
     });
   }
 
@@ -399,7 +407,7 @@ export class LocalFolderBridge {
   }
 
   /** The CLI sees only a private main-generated config, for either a bound folder or desktop scope. */
-  private configFor(folder?: FolderRecord): string {
+  private configFor(folder?: FolderRecord, modelOverride?: string): string {
     const file = folder
       ? join(this.opts.sessionDir, "folders", `${folder.id}.toml`)
       : join(this.opts.sessionDir, "desktop.toml");
@@ -410,7 +418,7 @@ export class LocalFolderBridge {
     const body = (folder ? `[workspace]\nroot = ${tomlString(assertBoundFolder(folder.path))}\n\n` : "") +
       `[session]\ndir = ${tomlString(this.opts.sessionDir)}\n\n` +
       `[owner]\napi_base = ${tomlString(this.opts.ownerApiBase)}\n\n` +
-      `[model]\nbase_url = ${tomlString(profile.baseUrl)}\nmodel = ${tomlString(profile.model)}\n` +
+      `[model]\nbase_url = ${tomlString(profile.baseUrl)}\nmodel = ${tomlString(modelOverride ?? profile.model)}\n` +
       (keyFile ? `key_file = ${tomlString(keyFile)}\n` : "") +
       (profile.waitWindowS && profile.waitWindowS > 0 ? `wait_window_s = ${profile.waitWindowS}\n` : "") +
       (profile.fallbackBaseUrl && profile.fallbackModel
@@ -447,6 +455,17 @@ export class LocalFolderBridge {
 
     if (spec.confirmation === "native" && op !== "model.save") {
       this.confirmer.consume({ confirmationId, op, folderId: folder?.id, params });
+    }
+
+    // Session presets / subagent templates: fixed core CLI argv built in main (contract 4, 0.1.4.6).
+    if (isCoreCatalogOp(op)) {
+      const running = this.catalog.run(op, params, folder && boundPath ? { id: folder.id, path: boundPath } : undefined);
+      this.cliRuns.add(running);
+      try {
+        return await running;
+      } finally {
+        this.cliRuns.delete(running);
+      }
     }
 
     // Host / Sidecar supervisor routes (`bridge-contract.json` v2)

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { contract, type GrantKind } from "../../shared/contract";
+import type { NormalizedLaunch } from "../../shared/cycle-launch";
 import { bridgeError } from "../../shared/ipc";
 
 interface CycleGrantRecord {
@@ -11,21 +12,16 @@ interface CycleGrantRecord {
   used: boolean;
 }
 
-export function computeDraftDigest(draft: {
-  goal: string;
-  permission: string;
-  preset?: string;
-  role?: string;
-  planBeforeEdit?: boolean;
-}): string {
+/** Digest of the canonical launch draft (contract 4): text, approval, phase, budget and model. */
+export function computeDraftDigest(draft: NormalizedLaunch): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
-        goal: draft.goal,
-        permission: draft.permission,
-        preset: draft.preset ?? "custom",
-        role: draft.role ?? "lead",
-        planBeforeEdit: Boolean(draft.planBeforeEdit),
+        text: draft.text,
+        approval: draft.approval,
+        phase: draft.phase,
+        budget: { seconds: draft.budget.seconds ?? null, steps: draft.budget.steps ?? null },
+        model: draft.model ?? null,
       }),
       "utf8",
     )
@@ -92,22 +88,12 @@ export class GrantLedger {
   issueCycleGrant(args: {
     folderId: string;
     folderToken: string;
-    goal: string;
-    permission: string;
-    preset?: string;
-    role?: string;
-    planBeforeEdit?: boolean;
+    launch: NormalizedLaunch;
   }): { grantId: string; folderToken: string; expiresAt: number } {
     const ttl = contract.grants.cycle?.ttlMs ?? 900_000;
     const expiresAt = this.now() + ttl;
     const id = randomUUID();
-    const draftDigest = computeDraftDigest({
-      goal: args.goal,
-      permission: args.permission,
-      preset: args.preset,
-      role: args.role,
-      planBeforeEdit: args.planBeforeEdit,
-    });
+    const draftDigest = computeDraftDigest(args.launch);
     this.cycleGrants.set(`${args.folderId}:${args.folderToken}`, {
       id,
       folderId: args.folderId,
@@ -126,16 +112,12 @@ export class GrantLedger {
   consumeCycleGrantSync(args: {
     folderId: string;
     folderToken: string;
-    goal: string;
-    permission: string;
-    preset?: string;
-    role?: string;
-    planBeforeEdit?: boolean;
+    launch: NormalizedLaunch;
   }): void {
     const k = `${args.folderId}:${args.folderToken}`;
     const rec = this.cycleGrants.get(k);
     if (!rec) {
-      throw bridgeError("forbidden", "grant_missing", "no cycle grant for this folder; open the start card first");
+      throw bridgeError("forbidden", "grant_missing", "no cycle grant for this folder; send the message again");
     }
     if (rec.used) {
       this.cycleGrants.delete(k);
@@ -145,15 +127,9 @@ export class GrantLedger {
       this.cycleGrants.delete(k);
       throw bridgeError("forbidden", "grant_expired", "cycle grant has expired");
     }
-    const digest = computeDraftDigest({
-      goal: args.goal,
-      permission: args.permission,
-      preset: args.preset,
-      role: args.role,
-      planBeforeEdit: args.planBeforeEdit,
-    });
+    const digest = computeDraftDigest(args.launch);
     if (rec.draftDigest !== digest) {
-      throw bridgeError("forbidden", "grant_stale", "cycle draft changed since launch grant was issued");
+      throw bridgeError("forbidden", "grant_stale", "cycle launch changed since the grant was issued");
     }
     rec.used = true;
     this.cycleGrants.delete(k);

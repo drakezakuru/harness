@@ -1,6 +1,8 @@
 import { isPlainObject, utf8ByteLength } from "../../shared/contract";
 import {
   ALIAS_FORBIDDEN_IN_OUTPUT,
+  CHILD_STEP_KINDS,
+  MAX_CHILD_TEXT_CHARS,
   COMMAND_ALLOWED_FIELDS,
   deriveEngineApproval,
   EFFECT_VALUES,
@@ -15,6 +17,34 @@ import {
   VALID_COMMANDS,
   type CycleState,
 } from "./protocol";
+
+const childText = (value: unknown, required: boolean) =>
+  value === undefined || value === null ? !required : typeof value === "string" && value.length <= MAX_CHILD_TEXT_CHARS && (!required || value.length > 0);
+
+/** Contract 2: `child_spawned` / `child_step` / `child_finished` payload shapes. */
+function validateChildPayload(ev: string, raw: Record<string, unknown>): void {
+  const id = raw["child_id"];
+  if (typeof id !== "string" || !id || id.length > 128) {
+    throw new ProtocolValidationError("invalid_request", `${ev} requires child_id`);
+  }
+  if (ev === "child_spawned") {
+    if (!childText(raw["parent"], false) || !childText(raw["role"], true) || !childText(raw["goal"], false) ||
+        !childText(raw["color"], false) || !childText(raw["model"], false)) {
+      throw new ProtocolValidationError("invalid_request", "invalid child_spawned payload");
+    }
+  } else if (ev === "child_step") {
+    const ms = raw["ms"];
+    if (typeof raw["kind"] !== "string" || !CHILD_STEP_KINDS.has(raw["kind"]) || !childText(raw["label"], false) ||
+        !childText(raw["detail"], false) ||
+        (ms !== undefined && ms !== null && (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0))) {
+      throw new ProtocolValidationError("invalid_request", "invalid child_step payload");
+    }
+  } else if (ev === "child_finished") {
+    if (!childText(raw["state"], true) || !childText(raw["summary"], false)) {
+      throw new ProtocolValidationError("invalid_request", "invalid child_finished payload");
+    }
+  }
+}
 
 function validateQuestionPayload(raw: Record<string, unknown>): void {
   const opts = raw["options"];
@@ -350,6 +380,8 @@ export function validateEventEnvelope(raw: unknown): Record<string, unknown> {
     }
   } else if (ev === "question") {
     validateQuestionPayload(raw);
+  } else if (ev === "child_spawned" || ev === "child_step" || ev === "child_finished") {
+    validateChildPayload(ev, raw);
   } else if (ev === "question.answered") {
     if (typeof raw["question_id"] !== "string" || !raw["question_id"] ||
         (raw["by"] === "owner" ? typeof raw["answer"] !== "string" : raw["by"] !== "stop" || raw["answer"] !== null)) {

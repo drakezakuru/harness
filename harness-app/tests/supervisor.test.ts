@@ -54,19 +54,19 @@ describe("CycleSupervisor, atomic GrantLedger & PermissionBroker", () => {
       },
     });
 
-    const draft = { goal: "Audit module", permission: "ask", role: "lead", network: "denied" };
+    const draft = { text: "Audit module", approval: "careful", phase: "build" };
     const grantRes = await bridge.rpc({
       type: "invoke",
       op: "cycle.grant",
       folderId: fA,
-      params: { goal: draft.goal, permission: draft.permission, role: draft.role },
+      params: draft,
     });
     expect(grantRes.ok).toBe(true);
 
     // Fire two concurrent cycle.start requests racing against the same grant: exactly ONE must win!
     const [r1, r2] = await Promise.all([
-      bridge.rpc({ type: "stream.start", op: "cycle.start", folderId: fA, permission: "ask", params: { ...draft, cycle: "c-race-1" } }),
-      bridge.rpc({ type: "stream.start", op: "cycle.start", folderId: fA, permission: "ask", params: { ...draft, cycle: "c-race-2" } }),
+      bridge.rpc({ type: "stream.start", op: "cycle.start", folderId: fA, params: { ...draft, cycle: "c-race-1" } }),
+      bridge.rpc({ type: "stream.start", op: "cycle.start", folderId: fA, params: { ...draft, cycle: "c-race-2" } }),
     ]);
     await new Promise((r) => setTimeout(r, 40));
     expect([r1.ok, r2.ok]).toContain(true);
@@ -84,7 +84,7 @@ describe("CycleSupervisor, atomic GrantLedger & PermissionBroker", () => {
 
     // Grant & start on folder B works independently; follow drops only heartbeats under backpressure
     expect(
-      (await bridge.rpc({ type: "invoke", op: "cycle.grant", folderId: fB, params: { goal: "Fix B", permission: "read_only" } })).ok,
+      (await bridge.rpc({ type: "invoke", op: "cycle.grant", folderId: fB, params: { text: "Fix B", approval: "careful", phase: "plan" } })).ok,
     ).toBe(true);
     const followSub = await bridge.rpc({
       type: "stream.start",
@@ -118,9 +118,10 @@ describe("CycleSupervisor, atomic GrantLedger & PermissionBroker", () => {
       const workspace = join(root, name);
       mkdirSync(workspace);
       const folderId = store.addFolder(workspace, name).id;
-      const params = { goal: `Check ${name}`, permission: "ask", role: "lead", network: "denied", cycle: `c-${name}` };
-      expect((await bridge.rpc({ type: "invoke", op: "cycle.grant", folderId, params: { goal: params.goal, permission: "ask", role: "lead" } })).ok).toBe(true);
-      const start = await bridge.rpc({ type: "stream.start", op: "cycle.start", folderId, permission: "ask", params });
+      const launch = { text: `Check ${name}`, approval: "careful", phase: "build" };
+      const params = { ...launch, cycle: `c-${name}` };
+      expect((await bridge.rpc({ type: "invoke", op: "cycle.grant", folderId, params: launch })).ok).toBe(true);
+      const start = await bridge.rpc({ type: "stream.start", op: "cycle.start", folderId, params });
       expect(start.ok).toBe(true);
       if (!start.ok) throw new Error("cycle did not start");
       return { workspace, folderId, cycle: params.cycle, streamId: (start.data as { streamId: string }).streamId };
