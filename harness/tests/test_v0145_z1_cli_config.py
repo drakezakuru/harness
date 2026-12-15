@@ -280,7 +280,7 @@ def test_resume_hint_actually_unblocks_the_write(tmp_path):
 
 
 def test_write_outside_workspace_names_hard_floor_without_flag(tmp_path):
-    model = FakeModel([act("write", path="../escape.txt", content="pwned")])
+    model = FakeModel([act("write", path="../escape.txt", content="pwned")] * 2)  # W045-05: stop after limits.denied_in_row=2
     code, out, _ = _run(tmp_path, model, ["--non-interactive", "--approval", "ultra", "escape"], json_mode=False)
     assert code == 1 and not (tmp_path / "escape.txt").exists()
     hint = next(line for line in out.splitlines() if line.startswith("подсказка: "))
@@ -290,7 +290,7 @@ def test_write_outside_workspace_names_hard_floor_without_flag(tmp_path):
 
 
 def test_secret_write_is_floor_too(tmp_path):
-    model = FakeModel([act("write", path=".env", content="K=V")])
+    model = FakeModel([act("write", path=".env", content="K=V")] * 2)  # W045-05: stop after limits.denied_in_row=2
     code, out, _ = _run(tmp_path, model, ["--non-interactive", "--approval", "ultra", "env"])
     final = _final(out)
     assert final["stop_reason"] == "secret_required" and final["permission_hint"]["approval"] is None

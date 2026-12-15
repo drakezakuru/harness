@@ -57,7 +57,11 @@ def test_unattended_stops_on_approval_and_leaves_resumable_checkpoint(tmp_path, 
     assert code == 1 and final["partial"] and final["stop_reason"] == reason
     assert len(model.calls) == (2 if reason == "secret_required" else 1)
     assert not (tmp_path / "work" / path).exists()
-    assert shlex.split(final["resume_command"])[-4:] == ["--config", str(tmp_path / "config with spaces.toml"), "--mode", mode]
+    # W045-04 (0.1.4.5): resume hints name the flag that lifts the stop and never use --mode.
+    resume = shlex.split(final["resume_command"])
+    assert "--mode" not in resume and resume[-2:] == ["--approval", "ultra"]
+    assert resume[resume.index("--config") + 1] == str(tmp_path / "config with spaces.toml")
+    assert ("--non-interactive" in resume) == (mode == "careful")
     assert not json.loads((session / "checkpoint.json").read_text())["finished"]
 
 

@@ -415,7 +415,7 @@ def test_cli_run_plan_mode_pauses_and_build_resume_applies(tmp_path: Path, capsy
     plan_deps, _ = make_deps(FakeModel([act("plan_write", plan="# Plan\n- build d.txt")]))
     assert main(["run", "--offline", "--mode", "plan", "составь план", "--config", cfg], plan_deps) == 1
     out = capsys.readouterr().out
-    assert "waiting_plan" in out and "--mode build" in out
+    assert "waiting_plan" in out and "--phase build" in out  # W045-04
     sid = next((tmp_path / "sessions").iterdir()).name
 
     build_deps, _ = make_deps(FakeModel([act("write", path="d.txt", content="ok"), act("finish", summary="готово")]))
