@@ -1,7 +1,8 @@
 """Intake skill careful-режима: глубокий опрос → feature-идеи на одобрение → реализация.
 
-Паттерн room-1: research → spec → implement. ULTRA — counterpart без вопросов: те же
-артефакты создаются авто-ответами и авто-одобрением, чтобы результат был проверяем.
+Паттерн room-1: research → spec → implement. ULTRA — counterpart без вопросов: ответы владельца
+не выдумываются (W045-02) — в spec попадает только исходная задача, неотвеченные поля помечаются
+`unknown`, а feature-идеи строятся только из того, что действительно сказано.
 Внешние взаимодействия идут только через переданные колбэки; состояние пишется атомарно.
 """
 
@@ -203,21 +204,29 @@ def build_questions(goal: str) -> list[Question]:
 
 
 def build_feature_ideas(goal: str, answers: Mapping[str, str]) -> list[FeatureIdea]:
-    """Предложения фич, которые агент выносит на одобрение до начала реализации."""
-    acceptance = answers.get("acceptance") or "проверяемый результат"
-    constraints = answers.get("constraints") or "текущие ограничения проекта"
-    users = answers.get("users") or "пользователь"
-    risks = answers.get("risks") or "существующий контур"
-    return [
-        FeatureIdea("mvp", f"Рабочее ядро: {goal}",
-                    "Даёт минимальный проверяемый результат первым шагом.", ("реализация",)),
-        FeatureIdea("verification", "Автоматические проверки и регрессионные тесты",
-                    f"Подтверждает критерий готовности: {acceptance}.", ("pytest", "тесты")),
-        FeatureIdea("safety", "Защита существующего контура и план отката",
-                    f"Учитывает ограничения и риски: {constraints}; {risks}.", ("откат", "границы")),
-        FeatureIdea("adoption", f"Короткая инструкция для {users}",
-                    "Снижает стоимость ввода результата в работу.", ("документация",)),
-    ]
+    """Предложения фич на одобрение; идея появляется только из реального ответа владельца.
+
+    W045-02: без ответа на ``acceptance``/``constraints``/``risks``/``users`` соответствующая
+    идея не строится — иначе в spec попадают выдуманные требования («критерий готовности: pytest»).
+    """
+    def said(key: str) -> str:
+        return str(answers.get(key) or "").strip()
+
+    ideas = [FeatureIdea("mvp", f"Рабочее ядро: {goal}",
+                         "Даёт минимальный проверяемый результат первым шагом.", ("реализация",))]
+    acceptance = said("acceptance")
+    if acceptance:
+        ideas.append(FeatureIdea("verification", "Автоматические проверки и регрессионные тесты",
+                                 f"Подтверждает критерий готовности: {acceptance}.", ("тесты",)))
+    limits = "; ".join(part for part in (said("constraints"), said("risks")) if part)
+    if limits:
+        ideas.append(FeatureIdea("safety", "Защита существующего контура и план отката",
+                                 f"Учитывает ограничения и риски: {limits}.", ("откат", "границы")))
+    users = said("users")
+    if users:
+        ideas.append(FeatureIdea("adoption", f"Короткая инструкция для пользователей ({users})",
+                                 "Снижает стоимость ввода результата в работу.", ("документация",)))
+    return ideas
 
 
 @dataclass
@@ -264,8 +273,7 @@ class IntakeSkill:
         if set(self.decisions) - {i.id for i in self.ideas}:
             raise IntakeError("решение по неизвестной идее")
         if self.mode is IntakeMode.ULTRA and self.phase is Phase.RESEARCH:
-            self.answers = {q.id: q.default or (q.options[0] if q.options else "без уточнений")
-                            for q in self.questions}
+            # W045-02: ultra не подставляет дефолты и первые варианты вместо владельца.
             self.ideas = self.ideas or build_feature_ideas(self.goal, self.answers)
             self.decisions = {i.id: Decision(i.id, True, "ultra: авто-одобрение") for i in self.ideas}
             self.spec = self._render_spec()
@@ -388,10 +396,14 @@ class IntakeSkill:
         return self.spec or self._render_spec()
 
     def _render_spec(self) -> str:
-        lines = [f"# Spec: {self.goal}", "", "## Исследование (room-1: research)"]
+        lines = [f"# Spec: {self.goal}", "", "## Задача владельца (дословно)", self.goal, "",
+                 "## Исследование (room-1: research)"]
         for question in self.questions:
             if question.id in self.answers:
                 lines.append(f"- {question.id}: {self.answers[question.id]}")
+        unknown = [q.id for q in self.questions if q.id not in self.answers]
+        if unknown:
+            lines.append(f"- не уточнено владельцем (unknown, не додумывать): {', '.join(unknown)}")
         lines += ["", "## Одобренные feature-идеи (room-1: spec)"]
         approved = [i for i in self.ideas if self.decisions.get(i.id, Decision(i.id, False)).approved]
         rejected = [i for i in self.ideas if i not in approved]

@@ -160,11 +160,15 @@ def test_ultra_is_careful_counterpart_without_owner_questions():
     skill = conduct("сделать API", ask=ask, approve=approve, mode="ultra")
     assert asked == []
     assert skill.mode is IntakeMode.ULTRA and skill.phase is Phase.IMPLEMENT
-    assert len(skill.answers) == len(build_questions("сделать API"))
+    # W045-02: ultra не выдумывает ответы владельца; неотвеченные поля помечены unknown.
+    assert skill.answers == {}
+    assert [idea.id for idea in skill.ideas] == ["mvp"]
     assert all(decision.approved for decision in skill.decisions.values())
     assert skill.decisions[skill.ideas[0].id] == Decision(skill.ideas[0].id, True, "ultra: авто-одобрение")
-    assert "## Одобренные feature-идеи" in skill.handoff()
-    assert all(f"- {q.id}:" in skill.handoff() for q in skill.questions)
+    spec = skill.handoff()
+    assert "## Одобренные feature-идеи" in spec and "сделать API" in spec
+    assert "unknown" in spec and all(q.id in spec for q in build_questions("сделать API"))
+    assert "pytest" not in spec and "acceptance:" not in spec
 
 
 def test_conduct_asks_every_question_then_every_idea_and_persists(tmp_path: Path):
