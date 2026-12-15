@@ -186,7 +186,11 @@ DOC_RULES: dict[str, Callable[[Path, dict[Path, str]], list[str]] | None] = {
     "sqwidix-v0.1.4.2": None,
     "sqwidix-v0.1.4.3": None,
     "sqwidix-v0.1.4.4": None,
+    "sqwidix-v0.1.4.5": None,
 }
+
+# Entry documents outside the version folders (W045-15): links and fences only.
+ENTRY_DOCS = ("README.md", "AGENTS.md", "THIRD_PARTY_NOTICES.md", "docs/README.md")
 
 
 def check_directory(directory: Path) -> tuple[int, list[str]]:
@@ -215,8 +219,31 @@ def check_directory(directory: Path) -> tuple[int, list[str]]:
     return len(md_files), errors
 
 
+def check_entry_docs() -> tuple[int, list[str]]:
+    errors: list[str] = []
+    for name in ENTRY_DOCS:
+        path = REPO_ROOT / name
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            errors.append(f"{name}: could not read Markdown ({exc})")
+            continue
+        lines, unclosed = markdown_content(text)
+        if unclosed is not None:
+            errors.append(f"{name}:{unclosed}: unbalanced code fence (not closed)")
+        errors.extend(check_links(path, lines))
+    return len(ENTRY_DOCS), errors
+
+
 def main() -> int:
     failed = False
+    count, errors = check_entry_docs()
+    for error in errors:
+        print(f"FAIL: {error}", file=sys.stderr)
+    if errors:
+        failed = True
+    else:
+        print(f"OK: checked {count} entry markdown files ({', '.join(ENTRY_DOCS)}); 0 errors.")
     for name in DOC_RULES:
         directory = REPO_ROOT / "docs" / name
         count, errors = check_directory(directory)
