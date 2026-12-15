@@ -14,7 +14,11 @@
     "maxStagesCount": 32,
     "maxNoteBytes": 4000,
     "maxMinutes": 1440,
-    "maxSteps": 10000
+    "maxSteps": 10000,
+    "maxBudgetSeconds": 86400,
+    "maxBudgetSteps": 10000,
+    "maxPresetNameChars": 80,
+    "maxSubagentPromptBytes": 32768
   },
   "patterns": {
     "uuid": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
@@ -22,7 +26,10 @@
     "name": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
     "agent": "^(?:root(?:\\.[0-9]+)*|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
     "cycleId": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
-    "folderToken": "^sha256:[0-9a-f]{16,64}$"
+    "folderToken": "^sha256:[0-9a-f]{16,64}$",
+    "presetSlug": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+    "sessionId": "^[A-Za-z0-9_-]{1,64}$",
+    "subagentSlug": "^[a-z0-9][a-z0-9-]{0,47}$"
   },
   "enums": {
     "permission": ["read_only", "ask", "full"],
@@ -35,7 +42,12 @@
     "network": ["denied", "gate"],
     "planDecision": ["approve", "revise"],
     "findingTriageAction": ["fix", "dismiss", "clarify"],
-    "preset": ["custom", "bugfix", "refactor", "audit", "migration"]
+    "preset": ["custom", "bugfix", "refactor", "audit", "migration"],
+    "approval": ["careful", "smart", "ultra", "always"],
+    "phase": ["plan", "build"],
+    "presetLayer": ["conversation", "instructions", "settings", "files", "desktop"],
+    "presetFiles": ["manifest", "snapshot"],
+    "subagentColor": ["teal", "violet", "orange", "blue", "pink", "green", "red", "yellow"]
   },
   "forbiddenCycleStartFields": [
     "ssh",
@@ -48,7 +60,19 @@
     "exec",
     "command",
     "env",
-    "path"
+    "path",
+    "goal",
+    "role",
+    "preset",
+    "presetCycle",
+    "permission",
+    "network",
+    "deadlineMinutes",
+    "planBeforeEdit",
+    "limitsJson",
+    "tokens",
+    "maxTokens",
+    "max_tokens"
   ],
   "vcsAndConfigComponents": [".git", ".harness"],
   "vcsAndConfigExact": [

@@ -49,7 +49,7 @@ describe("bridge contract v2", () => {
 
     const sidecar = buildCommand(
       "cycle.start",
-      { goal: "Check cycle", permission: "ask", role: "lead", network: "denied" },
+      { text: "Check cycle", approval: "careful", phase: "build", budget: { seconds: 600 } },
       ctx,
     );
     expect(sidecar.argv).toEqual(["sidecar", "--json", "--config", ctx.config, "--cycle-profile", "advanced"]);

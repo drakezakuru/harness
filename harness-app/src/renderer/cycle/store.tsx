@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { PermissionMode } from "../../shared/permissions";
 import { DesktopClient, RpcError, newId } from "../api/client";
+import { launchParams } from "../api/cycle";
 import type { BridgeEvent } from "../../shared/ipc";
 import { UUID_RE, type OperationName } from "../../shared/contract";
 import { isTerminalCycle, newRealRun, realCycleReducer } from "./reducer";
@@ -18,11 +19,34 @@ import type { FakeCycleTransport, FakeScenarioHooks } from "./fake-core";
 import { applyPresetWithMonotonicity } from "./presets";
 import type {
   CycleDraft,
+  CycleLaunch,
   CyclePresetId,
   CycleRunSnapshot,
   FollowupTask,
   PermissionDecision,
 } from "./types";
+
+/** Legacy form draft → contract 4 launch (the form itself is removed in 0.1.4.6, Q4). */
+export function launchFromDraft(draft: CycleDraft, project: string | null): CycleLaunch {
+  return {
+    text: draft.goal.trim(),
+    approval: draft.permission === "full" ? "ultra" : "careful",
+    phase: draft.permission === "read_only" ? "plan" : "build",
+    budget: draft.deadlineKind === "minutes" ? { seconds: Math.max(1, Math.min(1440, draft.deadlineMinutes)) * 60 } : {},
+    project,
+  };
+}
+
+/** Rebuilds a launch for a run restored from `cycle.status` (no launch recorded in this window). */
+export function launchFromRun(run: CycleRunSnapshot): Omit<CycleLaunch, "project"> {
+  return {
+    text: run.goal,
+    approval: run.approval ?? (run.permission === "full" ? "ultra" : "careful"),
+    phase: run.phase ?? (run.permission === "read_only" ? "plan" : "build"),
+    budget: run.budget ?? {},
+    ...(run.model ? { model: run.model } : {}),
+  };
+}
 
 const REAL_CYCLES_FLAG_KEY = "sqwidix:cycles_real";
 const FOLLOWUP_STORAGE_KEY = "sqwidix:followup_queue_v1";
@@ -119,10 +143,16 @@ export interface CycleContextValue {
   resuming: boolean;
   resumeFolderMismatch: boolean;
   midCycleLocked: boolean;
+  /** Contract 4: start a cycle from a composer message (no form). */
+  startCycle: (args: { launch: CycleLaunch; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks }) => Promise<boolean>;
+  /** Resume a stopped run from its checkpoint directly with its recorded launch (no form). */
+  relaunchCycle: (cycleId: string) => Promise<boolean>;
+  /** @deprecated legacy Start cycle form (removed by Q4); kept until the StartCard is deleted. */
   openStartCard: (opts?: { goal?: string; preset?: CyclePresetId; currentPermission?: PermissionMode }) => void;
   cancelStartCard: () => void;
   selectPreset: (preset: CyclePresetId, currentPermission: PermissionMode) => void;
   updateDraft: (patch: Partial<CycleDraft>) => void;
+  /** @deprecated legacy form submit; maps the draft onto `startCycle`. */
   confirmStart: (args: {
     folderId: string | null;
     folderName: string;
@@ -367,7 +397,8 @@ export function CycleProvider({
     const run = runs.find(r => r.cycle === cycleId);
     if (engineMode !== "real" || !run?.isPausedWithCheckpoint || !isTerminalCycle(run.state) || run.state === "completed") return;
     const d = run.launchDraft ?? { ...applyPresetWithMonotonicity(run.preset, run.permission, { goal: run.goal }),
-      permission: run.permission, network: run.network, role: run.role || "lead", planBeforeEdit: run.planBeforeEdit ?? false };
+      permission: run.permission, network: run.network, role: run.role || "lead", planBeforeEdit: run.planBeforeEdit ?? false,
+      ...(run.budget?.seconds ? { deadlineKind: "minutes" as const, deadlineMinutes: Math.max(1, Math.round(run.budget.seconds / 60)) } : {}) };
     queuedLaunch.current = null;
     setResumeTarget(run);
     setError(null);
@@ -375,13 +406,18 @@ export function CycleProvider({
     setDraftOpen(true);
   }, [engineMode, runs]);
 
-  const confirmStart = useCallback(async (args: {
-    folderId: string | null; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks;
+  /**
+   * Contract 4 launch (chat-first): the message text is the goal. Real engine → `cycle.grant` + `cycle.start`
+   * with {text, approval, phase, budget, model} and the project as folderId; fake engine → FakeCycleTransport.
+   */
+  const launchCycle = useCallback(async (args: {
+    launch: CycleLaunch; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks;
+    resume?: CycleRunSnapshot | null; legacyDraft?: CycleDraft;
   }): Promise<boolean> => {
-    if (!draft || !draft.goal.trim() || launchInProgress.current || (engineMode === "fake" && !fakeTransport)) return false;
-    const resume = resumeTarget;
-    const queued = queuedLaunch.current;
-    const targetFolder = args.folderId;
+    const { launch } = args;
+    if (!launch.text.trim() || launchInProgress.current || (engineMode === "fake" && !fakeTransport)) return false;
+    const resume = args.resume ?? null;
+    const targetFolder = launch.project;
     if (engineMode === "real" && (statusLoading || statusUnavailable || !client || !targetFolder || !UUID_RE.test(targetFolder) || (resume && resume.folderId !== targetFolder))) return false;
     if (engineMode === "real" && runs.some(r => r.folderId === targetFolder && !isTerminalCycle(r.state))) return false;
     const cycleId = resume?.cycle ?? `c-${newId()}`;
@@ -390,17 +426,15 @@ export function CycleProvider({
     setError(null);
     try {
       if (engineMode === "real" && client && targetFolder) {
-        const params = { goal: draft.goal.trim(), permission: draft.permission, role: draft.role,
-          presetCycle: draft.preset, planBeforeEdit: draft.planBeforeEdit };
-        const grant = await client.invokeFrame("cycle.grant", params, targetFolder, { permission: draft.permission });
-        const run = { ...newRealRun(cycleId, targetFolder, args.folderName, draft), folderToken: typeof grant.folderToken === "string" ? grant.folderToken : targetFolder };
+        const params = launchParams(launch);
+        const grant = await client.invokeFrame("cycle.grant", params, targetFolder);
+        const run = { ...newRealRun(cycleId, targetFolder, args.folderName, launch), ...(args.legacyDraft ? { launchDraft: args.legacyDraft } : {}),
+          folderToken: typeof grant.folderToken === "string" ? grant.folderToken : targetFolder };
         dispatch({ type: "launch", run: resume ? { ...run, state: "recovering", folderToken: resume.folderToken } : run });
         try {
           const { streamId } = await client.startStream("cycle.start", {
-            ...params, cycle: cycleId, network: draft.network,
-            ...(resume ? { resume: true } : {}),
-            ...(draft.deadlineKind === "minutes" ? { deadlineMinutes: draft.deadlineMinutes } : {}),
-          }, targetFolder, { permission: draft.permission });
+            ...params, cycle: cycleId, ...(resume ? { resume: true } : {}),
+          }, targetFolder);
           launchStreams.current.set(streamId, { cycle: cycleId, previous: resume ?? undefined });
           const early = earlyStreamEnd.current.get(streamId);
           if (early) {
@@ -421,13 +455,8 @@ export function CycleProvider({
         }
         const localFolder = targetFolder ?? "local-preview";
         fakeTransport.startCycle({ cycleId, folderId: localFolder, folderName: args.folderName,
-          folderToken: args.folderToken ?? previewFolderToken(localFolder), draft, scenario });
+          folderToken: args.folderToken ?? previewFolderToken(localFolder), launch, ...(args.legacyDraft ? { draft: args.legacyDraft } : {}), scenario });
       } else return false;
-      if (queued) {
-        updateQueues(prev => ({ ...prev, items: { ...prev.items, [queued.key]: (prev.items[queued.key] ?? []).filter(item => item.id !== queued.id) } }));
-      }
-      queuedLaunch.current = null;
-      setDraftOpen(false); setDraft(null); setResumeTarget(null);
       return true;
     } catch (e) {
       setError(cycleError(e));
@@ -437,7 +466,33 @@ export function CycleProvider({
       earlyStreamEnd.current.clear();
       setBusy(false);
     }
-  }, [client, draft, engineMode, fakeTransport, resumeTarget, runs, settleLaunch, updateQueues, statusLoading, statusUnavailable]);
+  }, [client, engineMode, fakeTransport, runs, settleLaunch, statusLoading, statusUnavailable]);
+
+  const startCycle = useCallback((args: { launch: CycleLaunch; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks }) =>
+    launchCycle(args), [launchCycle]);
+
+  const relaunchCycle = useCallback(async (cycleId: string): Promise<boolean> => {
+    const run = runs.find(r => r.cycle === cycleId);
+    if (engineMode !== "real" || !run?.isPausedWithCheckpoint || !isTerminalCycle(run.state) || run.state === "completed") return false;
+    const launch: CycleLaunch = run.launch ?? { ...launchFromRun(run), project: run.folderId };
+    return launchCycle({ launch: { ...launch, project: run.folderId }, folderName: run.folderName, resume: run });
+  }, [engineMode, runs, launchCycle]);
+
+  const confirmStart = useCallback(async (args: {
+    folderId: string | null; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks;
+  }): Promise<boolean> => {
+    if (!draft || !draft.goal.trim()) return false;
+    const queued = queuedLaunch.current;
+    const ok = await launchCycle({ launch: launchFromDraft(draft, args.folderId), folderName: args.folderName,
+      folderToken: args.folderToken, scenario: args.scenario, resume: resumeTarget, legacyDraft: draft });
+    if (!ok) return false;
+    if (queued) {
+      updateQueues(prev => ({ ...prev, items: { ...prev.items, [queued.key]: (prev.items[queued.key] ?? []).filter(item => item.id !== queued.id) } }));
+    }
+    queuedLaunch.current = null;
+    setDraftOpen(false); setDraft(null); setResumeTarget(null);
+    return true;
+  }, [draft, launchCycle, resumeTarget, updateQueues]);
 
   const runAction = useCallback(async (work: () => unknown | Promise<unknown>) => {
     setError(null);
@@ -486,7 +541,8 @@ export function CycleProvider({
     const target = targetFor(id);
     if (!target) return;
     // A20: budgets are time and steps, never tokens.
-    const minutes = (target.launchDraft?.deadlineMinutes ?? 30) + extraMinutes;
+    const baseMinutes = target.budget?.seconds ? Math.round(target.budget.seconds / 60) : target.launchDraft?.deadlineMinutes ?? 30;
+    const minutes = baseMinutes + extraMinutes;
     await runAction(() => engineMode === "real" ? command("cycle.limitsUpdate", id, { limitsJson: JSON.stringify({ minutes }) }) : fakeTransport?.updateLimits(id, extraMinutes));
   };
   const stopCycle: CycleContextValue["stopCycle"] = async (id, mode = "graceful") => {
@@ -548,6 +604,8 @@ export function CycleProvider({
     selectPreset,
     updateDraft,
     confirmStart,
+    startCycle,
+    relaunchCycle,
     approvePlan,
     answerQuestion,
     resolvePermission,

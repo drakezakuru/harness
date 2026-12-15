@@ -1,6 +1,9 @@
+import { permissionForLaunch } from "../../shared/cycle-launch";
 import type {
   CycleDraft,
+  CycleLaunch,
   CycleFinding,
+  CycleSubagent,
   CycleRunSnapshot,
   CycleStage,
   PendingPermissionRequest,
@@ -20,6 +23,127 @@ export interface FakeScenarioHooks {
   verificationStatus?: "pass" | "real_fail" | "timeout" | "infra" | "flaky";
   deferInterrupt?: boolean;
   autoCompleteMs?: number;
+  /** Approved mock-up state to render on fake-core (0.1.4.6 screens `running`, `ask`, `approve`, plus `plan`). */
+  mockup?: FakeMockupScreen;
+}
+
+export type FakeMockupScreen = "running" | "ask" | "approve" | "plan";
+export const FAKE_MOCKUP_SCREENS: readonly FakeMockupScreen[] = ["running", "ask", "approve", "plan"];
+export const MOCKUP_GOAL =
+  "Спроектируй хранение пресетов сессий: что сохраняем, где лежит, как применить к новой папке. Сначала разведка по коду.";
+
+const MOCKUP_DIFF = [
+  "--- /dev/null",
+  "+++ b/harness/src/harness/presets.py",
+  "@@ -0,0 +1,15 @@",
+  '+"""Пресеты сессий: манифест и слои."""',
+  "+from dataclasses import dataclass",
+  "+",
+  '+LAYERS = ("conversation", "instructions",',
+  '+          "settings", "files", "desktop")',
+  "+",
+  "+@dataclass(frozen=True)",
+  "+class Preset:",
+  "+    name: str",
+  "+    layers: tuple[str, ...]",
+  "+    source_session: str | None",
+  "+    at_turn: int | None",
+  "+",
+  "+def save(name, session, *, layers, at=None):",
+  '+    """Секреты — только ссылки env:/!cmd."""',
+].join("\n");
+
+/**
+ * Deterministic data of the approved mock-ups (`docs/sqwidix-v0.1.4.6/mockups`): two subagents with live
+ * feeds, task pill 3/5, a two-question ask card, a write permission with its diff, and a plan.
+ * `now` pins elapsed times so screenshots are stable.
+ */
+export function applyMockup(base: CycleRunSnapshot, screen: FakeMockupScreen, now = Date.now()): CycleRunSnapshot {
+  const r: CycleRunSnapshot = { ...base, goal: base.goal || MOCKUP_GOAL, pendingQuestions: [], pendingPermission: null, pendingPlan: null };
+  const done = screen !== "running";
+  const scout: CycleSubagent = {
+    child_id: "root.1", parent: "root", role: "scout", background: false,
+    goal: "Найти все места сохранения сессии и чекпоинта", color: "teal", model: "qwen3-coder",
+    state: done ? "completed" : "running", startedAt: now - 12_000, ...(done ? { finishedAt: now - 2_000 } : {}),
+    ...(done ? { summary: "Найдено 3 механизма: закладка, fork, снимок рабочей папки." } : {}),
+    steps: [
+      { kind: "search", label: "Искал", detail: "save_bookmark|fork_at_turn|checkpoint", ms: 900 },
+      { kind: "read", label: "Прочитал", detail: "session.py:413–470", ms: 300 },
+      { kind: "read", label: "Прочитал", detail: "rewind.py:520–600", ms: 280 },
+      { kind: "text", label: "Найдено 3 механизма: закладка (тег → id сессии + ход), fork (новая сессия из префикса транскрипта), снимок рабочей папки (git-объекты в .sqwidix/snapshots).", ms: 2_100 },
+      { kind: "search", label: "Ищет", detail: "profiles, [profiles.*] в config.py", ms: 400 },
+    ],
+  };
+  const security: CycleSubagent = {
+    child_id: "root.2", parent: "root", role: "security", background: false,
+    goal: "Какие слои пресета могут унести секреты", color: "violet", model: "qwen3-coder",
+    state: done ? "completed" : "running", startedAt: now - 9_000, ...(done ? { finishedAt: now - 1_000 } : {}),
+    ...(done ? { summary: "Ключи сохраняются только ссылками env:/!command." } : {}),
+    steps: [
+      { kind: "thought", label: "Думал", detail: "какие слои содержат значения ключей", ms: 3_000 },
+      { kind: "cmd", label: "Выполнил", detail: "rg -n \"api_key|key_file\" harness/src", ms: 600 },
+      { kind: "read", label: "Прочитал", detail: "profiles.py", ms: 250 },
+    ],
+  };
+  r.subagents = [scout, security];
+  r.tasks = [
+    { id: "t1", title: "Разведка: где сохраняется сессия", done: true },
+    { id: "t2", title: "Проверка слоёв на секреты", done: true },
+    { id: "t3", title: "Формат preset.json", done: true },
+    { id: "t4", title: "Модуль presets.py", done: false, active: screen === "approve" },
+    { id: "t5", title: "Команда sqwidix presets", done: false },
+  ];
+  r.steps = [
+    { step: 1, action: "think", phase: "completed", note: "4 с" },
+    { step: 2, action: "run_command", phase: "completed", note: 'rg -n "save_bookmark"' },
+    { step: 3, action: "run_command", phase: "completed", note: 'rg "fork_at_turn"' },
+    { step: 4, action: "run_command", phase: "completed", note: "ls ~/.sqwidix" },
+    { step: 5, action: "read", phase: "completed", note: "session.py" },
+    { step: 6, action: "read", phase: "completed", note: "rewind.py" },
+    { step: 7, action: "read", phase: "completed", note: "config.py" },
+    { step: 8, action: "read", phase: "completed", note: "profiles.py" },
+  ];
+  r.step = r.steps.length;
+  r.state = "running";
+  if (screen === "ask") {
+    r.pendingQuestions = [
+      {
+        question_id: "q-mock-files", text: "Что сохранять из рабочей папки по умолчанию?", why: "Файлы", step: r.step, stage_id: null,
+        branch: "main", source: "root", default: "snapshot",
+        options: [
+          { id: "manifest", label: "Только список и хеши", description: "Лёгкий пресет; при применении покажет, что файлы изменились" },
+          { id: "snapshot", label: "Снимок папки по запросу", description: "По умолчанию выключен, включается галочкой при сохранении" },
+          { id: "full", label: "Всегда полный снимок", description: "Тяжело и может унести лишнее; не рекомендуется" },
+        ],
+      },
+      {
+        question_id: "q-mock-store", text: "Где хранить пресеты?", why: "Хранение", step: r.step, stage_id: null,
+        branch: "main", source: "root", default: "local",
+        options: [
+          { id: "local", label: "Только локально", description: "~/.sqwidix/presets, перенос через export/import" },
+          { id: "server", label: "Синхронизировать через сервер", description: "Отдельной версией" },
+        ],
+      },
+    ];
+    r.state = "waiting_user";
+  } else if (screen === "approve") {
+    r.steps = [...r.steps, { step: r.step + 1, action: "write_file", phase: "started", note: "harness/src/harness/presets.py +48" }];
+    r.step += 1;
+    r.pendingPermission = {
+      permission_id: "perm-mock-write", action: "write_file", reason: "Создать presets.py? Запись в рабочей папке.",
+      risk: "medium", files: ["harness/src/harness/presets.py"], expires_at: new Date(now + 120_000).toISOString(),
+    };
+    r.fileChanges = [{ path: "harness/src/harness/presets.py", status: "added", added: 48, removed: 0, unified_diff: MOCKUP_DIFF }];
+    r.state = "waiting_permission";
+  } else if (screen === "plan") {
+    r.pendingPlan = {
+      plan_id: "pl-mock", summary: "Модуль session_presets.py, команда sqwidix presets и манифест preset.json v1 со слоями.",
+      files_planned: ["harness/src/harness/session_presets.py", "harness/src/harness/cli_presets.py"],
+      risks: ["Секреты — только ссылками env:/!command"],
+    };
+    r.state = "waiting_plan";
+  }
+  return r;
 }
 
 /**
@@ -52,9 +176,23 @@ export class FakeCycleTransport {
     folderId: string;
     folderToken: string;
     folderName: string;
-    draft: CycleDraft;
+    /** Contract 4 launch (chat-first). */
+    launch?: CycleLaunch;
+    /** @deprecated legacy form draft (still used by older UI tests). */
+    draft?: CycleDraft;
     scenario?: FakeScenarioHooks;
   }): CycleRunSnapshot {
+    const legacy = args.draft;
+    const launch = args.launch;
+    const d = {
+      goal: launch?.text.trim() ?? legacy?.goal ?? "",
+      role: legacy?.role ?? "lead",
+      preset: legacy?.preset ?? "custom",
+      permission: launch ? permissionForLaunch(launch) : legacy?.permission ?? "ask",
+      network: legacy?.network ?? "denied",
+      planBeforeEdit: legacy?.planBeforeEdit ?? false,
+      usageTracked: legacy?.usageTracked ?? false,
+    } as const;
     const existingActive = [...this.runs.values()].find(
       (r) =>
         r.folderId === args.folderId &&
@@ -79,11 +217,11 @@ export class FakeCycleTransport {
       folderId: args.folderId,
       folderToken: args.folderToken,
       folderName: args.folderName,
-      goal: args.draft.goal,
-      preset: args.draft.preset,
-      permission: args.draft.permission,
-      network: args.draft.network,
-      state: args.draft.planBeforeEdit ? "waiting_plan" : "running",
+      goal: d.goal,
+      preset: d.preset,
+      permission: d.permission,
+      network: d.network,
+      state: d.planBeforeEdit ? "waiting_plan" : "running",
       partial: false,
       aborted: false,
       step: 1,
@@ -95,16 +233,18 @@ export class FakeCycleTransport {
         {
           child_id: `${args.cycleId}.1`,
           parent: "root",
-          role: args.draft.role,
-          goal: `Analyze: ${args.draft.goal.slice(0, 60)}`,
+          role: d.role,
+          goal: `Analyze: ${d.goal.slice(0, 60)}`,
           background: false,
           state: "running",
+          color: "teal",
+          steps: [{ kind: "read", label: "Read", detail: "workspace overview", ms: 120 }],
         },
       ],
-      pendingPlan: args.draft.planBeforeEdit
+      pendingPlan: d.planBeforeEdit
         ? {
             plan_id: `pl-${args.cycleId}`,
-            summary: `Read-only pre-plan for ${args.draft.preset}: inspect targets and verify tests.`,
+            summary: `Read-only pre-plan for ${d.preset}: inspect targets and verify tests.`,
             files_planned: ["src/app.ts", "tests/app.test.ts"],
             risks: ["Fake simulation preview — no files modified"],
           }
@@ -147,7 +287,7 @@ export class FakeCycleTransport {
           line_start: 14,
           line_end: 18,
           verified_location: true,
-          source_role: args.draft.role,
+          source_role: d.role,
           status: "open",
         },
       ],
@@ -160,19 +300,27 @@ export class FakeCycleTransport {
         },
       ],
       notChecked: sc.verificationStatus === "pass" ? [] : ["integration"],
-      usage: { tokens_in: 420, tokens_out: 180, usd: args.draft.usageTracked ? 0.012 : null, tracked: args.draft.usageTracked },
-      budgetWarning: sc.emitBudgetWarning ? { pct: 82, limit_kind: "tokens", threshold: 80 } : null,
+      usage: { tokens_in: 420, tokens_out: 180, usd: d.usageTracked ? 0.012 : null, tracked: d.usageTracked },
+      budgetWarning: sc.emitBudgetWarning ? { pct: 82, limit_kind: "seconds", threshold: 80 } : null,
       rewindPoints: [
         { id: "before_cycle", labelEn: "Before cycle", labelRu: "До цикла", step: 0, kind: "before_cycle" },
         { id: "last_checkpoint", labelEn: "Last checkpoint (step 1)", labelRu: "Последний checkpoint (шаг 1)", step: 1, kind: "last_checkpoint" },
       ],
       modelsUsed: ["fake/local-sim"],
+      ...(launch ? { launch, approval: launch.approval, phase: launch.phase, budget: launch.budget ?? {}, ...(launch.model ? { model: launch.model } : {}) } : {}),
     };
 
-    if (snapshot.pendingQuestions.length > 0 && !args.draft.planBeforeEdit) {
+    if (snapshot.pendingQuestions.length > 0 && !d.planBeforeEdit) {
       snapshot.state = "waiting_user";
-    } else if (snapshot.pendingPermission && !args.draft.planBeforeEdit) {
+    } else if (snapshot.pendingPermission && !d.planBeforeEdit) {
       snapshot.state = "waiting_permission";
+    }
+
+    if (sc.mockup) {
+      const mocked = applyMockup(snapshot, sc.mockup);
+      this.runs.set(args.cycleId, mocked);
+      this.notify();
+      return { ...mocked };
     }
 
     if (sc.triggerBudgetFuse) {

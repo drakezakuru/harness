@@ -3,6 +3,9 @@ import rawRules from "./contract-rules.json";
 import { ContractError } from "./errors";
 import { PERMISSION_MODES, parsePermissionMode } from "./permissions";
 import { isSecretPath, VCS_AND_CONFIG_COMPONENTS, VCS_AND_CONFIG_EXACT } from "./secretPaths.generated";
+import { MODEL_INHERIT, parseApprovalMode, parseCycleBudget, parseCyclePhase, parseModelChoice } from "./cycle-launch";
+import { parsePresetLayers, parsePresetName, parsePresetSlug, SESSION_ID_RE } from "./presets";
+import { MAX_SUBAGENT_JSON_BYTES, parseSubagentSaveInput, parseSubagentSlug } from "./subagents";
 
 export { ContractError } from "./errors";
 export {
@@ -28,6 +31,8 @@ export interface OperationSpec {
   permission?: boolean;
   params?: readonly string[];
   optionalParams?: readonly string[];
+  /** Per-operation override of a global parameter rule (e.g. `cycle.start` text up to 20000 bytes). */
+  paramRules?: Readonly<Record<string, ParamRule>>;
   stdin?: string;
   grant?: GrantKind;
   issuesGrant?: GrantKind;
@@ -71,6 +76,10 @@ export interface ContractRules {
     maxNoteBytes: number;
     maxMinutes: number;
     maxSteps: number;
+    maxBudgetSeconds?: number;
+    maxBudgetSteps?: number;
+    maxPresetNameChars?: number;
+    maxSubagentPromptBytes?: number;
   };
   patterns: {
     uuid: string;
@@ -79,6 +88,9 @@ export interface ContractRules {
     agent: string;
     cycleId: string;
     folderToken: string;
+    presetSlug?: string;
+    sessionId?: string;
+    subagentSlug?: string;
   };
   enums: Record<string, readonly string[]>;
   forbiddenCycleStartFields: readonly string[];
@@ -154,6 +166,52 @@ export function isOperation(name: string): name is OperationName {
 function checkRule(rule: ParamRule, name: string, value: unknown): string[] {
   if (name === "permission") {
     return [parsePermissionMode(value)];
+  }
+  if (name === "approval") {
+    // Contract 4: `never` and the old permission names are refused like an unknown permission.
+    return [parseApprovalMode(value)];
+  }
+  if (name === "phase") {
+    return [parseCyclePhase(value)];
+  }
+  if (rule === "budget") {
+    return [JSON.stringify(parseCycleBudget(value))];
+  }
+  if (rule === "model-id") {
+    if (value === null || value === undefined) {
+      throw new ContractError("invalid_request", "invalid_param", `${name}: inherit or a model/profile id expected`);
+    }
+    return [parseModelChoice(value) ?? MODEL_INHERIT];
+  }
+  if (rule === "preset-slug") {
+    return [parsePresetSlug(value)];
+  }
+  if (rule === "preset-name") {
+    return [parsePresetName(value)];
+  }
+  if (rule === "preset-layers") {
+    return [parsePresetLayers(value).join(",")];
+  }
+  if (rule === "session-id") {
+    if (typeof value !== "string" || !SESSION_ID_RE.test(value)) {
+      throw new ContractError("invalid_request", "invalid_param", `${name}: session id expected`);
+    }
+    return [value];
+  }
+  if (rule === "subagent-slug") {
+    return [parseSubagentSlug(value)];
+  }
+  if (rule === "subagent-template") {
+    if (typeof value !== "string" || utf8ByteLength(value) > MAX_SUBAGENT_JSON_BYTES) {
+      throw new ContractError("invalid_request", "invalid_param", `${name}: template JSON up to ${MAX_SUBAGENT_JSON_BYTES} bytes expected`);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      throw new ContractError("invalid_request", "invalid_param", `${name}: invalid template JSON`);
+    }
+    return [JSON.stringify(parseSubagentSaveInput(parsed))];
   }
   if (Array.isArray(rule)) {
     if (typeof value !== "string" || !rule.includes(value)) {
@@ -277,8 +335,8 @@ function checkRule(rule: ParamRule, name: string, value: unknown): string[] {
   throw new ContractError("protocol", "invalid_contract", `${name}: unsupported contract rule`);
 }
 
-export function checkParam(name: string, value: unknown): string[] {
-  const rule = contract.params[name];
+export function checkParam(name: string, value: unknown, op?: OperationName): string[] {
+  const rule = (op ? contract.operations[op]?.paramRules?.[name] : undefined) ?? contract.params[name];
   if (!rule) throw new ContractError("protocol", "invalid_contract", `contract has no rule for parameter ${name}`);
   return checkRule(rule, name, value);
 }
@@ -306,11 +364,11 @@ export function validateOperationParams(op: OperationName, params: Record<string
 
   const checked = new Map<string, string[]>();
   for (const key of required) {
-    checked.set(key, checkParam(key, params[key]));
+    checked.set(key, checkParam(key, params[key], op));
   }
   for (const key of optional) {
     if (params[key] !== undefined) {
-      checked.set(key, checkParam(key, params[key]));
+      checked.set(key, checkParam(key, params[key], op));
     }
   }
   if (spec.permission && params["permission"] === undefined) {

@@ -6,6 +6,18 @@ import { bridgeError, type BridgeEvent, type InvokeResult } from "../../shared/i
 import { folderTokenFor } from "../guard";
 import { redactText, redactValue } from "../redact";
 import { PermissionBroker, type PermissionRisk } from "../permissions/broker";
+import {
+  limitsForBudget,
+  normalizeLaunchParams,
+  permissionForLaunch,
+  type ApprovalMode,
+  type CycleBudget,
+  type CyclePhase,
+} from "../../shared/cycle-launch";
+
+/** Chat-first launches have no role/network form fields (contract 4): the root role and a closed network. */
+const LAUNCH_ROLE = "lead";
+const LAUNCH_NETWORK = "denied";
 import { GrantLedger } from "./grants";
 import { reduceCycleState, TERMINAL_CYCLE_STATES, type CycleState } from "./protocol";
 import { ClosedCycles } from "./registry";
@@ -45,6 +57,10 @@ interface CycleSession {
   folderToken: string;
   goal: string;
   permission: string;
+  approval: ApprovalMode;
+  phase: CyclePhase;
+  budget: CycleBudget;
+  model?: string;
   state: CycleState;
   partial: boolean;
   step: number;
@@ -58,7 +74,6 @@ interface CycleSession {
   pendingPlan?: Record<string, unknown>;
   findings?: Record<string, unknown>;
   network: string;
-  planBeforeEdit: boolean;
   role: string;
   closed: boolean;
 }
@@ -96,7 +111,7 @@ export class CycleSupervisor {
     private readonly opts: {
       cli: string;
       sessionDir: string;
-      configForFolder: (folderId: string, folderPath: string) => string;
+      configForFolder: (folderId: string, folderPath: string, model?: string) => string;
       emit?: (event: BridgeEvent) => void;
       grants: GrantLedger;
       sidecarFactory?: SidecarFactory;
@@ -133,7 +148,10 @@ export class CycleSupervisor {
       findings: s.findings ?? null,
       network: s.network,
       role: s.role,
-      plan_before_edit: s.planBeforeEdit,
+      approval: s.approval,
+      phase: s.phase,
+      budget: s.budget,
+      model: s.model ?? null,
       resumable: (s.state === "stopped" || s.state === "crashed") && Boolean(s.session && s.lastCheckpoint),
     };
   }
@@ -264,11 +282,7 @@ export class CycleSupervisor {
     const grant = this.opts.grants.issueCycleGrant({
       folderId: args.folderId,
       folderToken: token,
-      goal: String(args.params["goal"]),
-      permission: String(args.params["permission"]),
-      preset: typeof args.params["presetCycle"] === "string" ? args.params["presetCycle"] : undefined,
-      role: typeof args.params["role"] === "string" ? args.params["role"] : undefined,
-      planBeforeEdit: Boolean(args.params["planBeforeEdit"]),
+      launch: normalizeLaunchParams(args.params),
     });
     return {
       ok: true,
@@ -285,21 +299,18 @@ export class CycleSupervisor {
     params: Record<string, unknown>;
   }): Promise<InvokeResult> {
     const folderToken = folderTokenFor(args.folderPath);
-    const goal = String(args.params["goal"]);
-    const permission = String(args.params["permission"]);
-    const preset = typeof args.params["presetCycle"] === "string" ? args.params["presetCycle"] : undefined;
-    const role = String(args.params["role"]);
-    const planBeforeEdit = Boolean(args.params["planBeforeEdit"]);
+    // Contract 4: the message text is the goal; main derives the sidecar permission from approval + phase.
+    const launch = normalizeLaunchParams(args.params);
+    const goal = launch.text;
+    const permission = permissionForLaunch(launch);
+    const role = LAUNCH_ROLE;
+    const network = LAUNCH_NETWORK;
 
     // Consume single-use cycle grant SYNCHRONOUSLY BEFORE any await or spawn (`PLAN.md §bridge-cycle`).
     this.opts.grants.consumeCycleGrantSync({
       folderId: args.folderId,
       folderToken,
-      goal,
-      permission,
-      preset,
-      role,
-      planBeforeEdit,
+      launch,
     });
 
     if (this.resumingFolders.has(args.folderId)) {
@@ -342,7 +353,7 @@ export class CycleSupervisor {
       }
       if (this.lifetime.signal.aborted) throw bridgeError("unavailable", "sidecar_unavailable", "desktop is closing");
     }
-    const configPath = this.opts.configForFolder(args.folderId, args.folderPath);
+    const configPath = this.opts.configForFolder(args.folderId, args.folderPath, launch.model);
     const built = buildCommand("cycle.start", args.params, {
       config: configPath,
       workspace: args.folderPath,
@@ -355,6 +366,10 @@ export class CycleSupervisor {
       folderToken,
       goal,
       permission,
+      approval: launch.approval,
+      phase: launch.phase,
+      budget: launch.budget,
+      ...(launch.model ? { model: launch.model } : {}),
       state: "starting",
       partial: false,
       step: 0,
@@ -363,9 +378,8 @@ export class CycleSupervisor {
       sidecar: undefined as unknown as SidecarLike,
       events: [],
       pendingQuestions: [],
-      network: String(args.params["network"]),
+      network,
       role,
-      planBeforeEdit,
       closed: false,
       ...(resumeSession ? { session: resumeSession } : {}),
     };
@@ -404,7 +418,7 @@ export class CycleSupervisor {
     this.folderActiveCycle.set(args.folderId, cycleId);
     this.syncRegistry(session);
 
-    const mins = typeof args.params["deadlineMinutes"] === "number" ? args.params["deadlineMinutes"] : undefined;
+    const limits = limitsForBudget(launch.budget);
     const startCmd: Record<string, unknown> = {
       cmd: "start",
       cycle: cycleId,
@@ -415,17 +429,13 @@ export class CycleSupervisor {
       goal,
       role,
       permission,
-      network: String(args.params["network"]),
-      deadline: mins ? { kind: "minutes", minutes: mins } : { kind: "until_stop" },
-      plan_before_edit: planBeforeEdit,
+      network,
+      // A20: the budget is time/steps in `limits`; the deadline stays open until stop.
+      deadline: { kind: "until_stop" },
+      mode: launch.phase,
+      plan_before_edit: false,
+      ...(limits ? { limits } : {}),
     };
-    if (typeof args.params["limitsJson"] === "string") {
-      try {
-        startCmd["limits"] = JSON.parse(args.params["limitsJson"]) as Record<string, unknown>;
-      } catch {
-        // already validated
-      }
-    }
 
     try {
       const reply = await sidecar.sendCommand(startCmd, { permission });

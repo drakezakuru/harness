@@ -1,4 +1,9 @@
 import type { PermissionMode } from "../../shared/permissions";
+import type { ApprovalMode, CycleBudget, CycleLaunch, CyclePhase } from "../../shared/cycle-launch";
+import type { SubagentColor } from "../../shared/subagents";
+
+export type { ApprovalMode, CycleBudget, CycleLaunch, CyclePhase } from "../../shared/cycle-launch";
+export type { SubagentColor } from "../../shared/subagents";
 
 export type CycleState =
   | "idle"
@@ -32,6 +37,10 @@ export interface CyclePreset {
   network: "denied" | "gate";
 }
 
+/**
+ * @deprecated 0.1.4.6 (Q4): the Start cycle form is removed; launches use `CycleLaunch` (contract 4).
+ * Kept only so the legacy `StartCard` compiles until Z4 deletes it; `confirmStart` maps it onto `CycleLaunch`.
+ */
 export interface CycleDraft {
   goal: string;
   preset: CyclePresetId;
@@ -104,14 +113,52 @@ export interface CycleFinding {
   status: "open" | "fixed" | "dismissed" | "clarify";
 }
 
+/** Contract 2 `child_step.kind`. */
+export type CycleSubagentStepKind = "thought" | "cmd" | "read" | "search" | "edit" | "text";
+
+export interface CycleSubagentStep {
+  kind: CycleSubagentStepKind;
+  label: string;
+  detail?: string;
+  ms?: number;
+}
+
+export type CycleSubagentState = "running" | "completed" | "partial" | "failed" | "stopped";
+
 export interface CycleSubagent {
   child_id: string;
   parent: string;
   role: string;
   goal: string;
   background: boolean;
-  state: "running" | "completed" | "partial" | "failed" | "stopped";
+  state: CycleSubagentState;
   summary?: string;
+  /** Palette colour of the role template (`child_spawned.color`); null when the core sent none. */
+  color?: SubagentColor | null;
+  /** Model id the child runs on (`child_spawned.model`). */
+  model?: string;
+  /** Live feed of the child (`child_step`), newest last, capped. */
+  steps: CycleSubagentStep[];
+  /** Epoch ms from the envelope `ts` of `child_spawned` / `child_finished`. */
+  startedAt?: number;
+  finishedAt?: number;
+}
+
+/** One file change shown in the diff tab (fake-core and mock-ups; the real core answers `cycle.diff`). */
+export interface CycleFileChange {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  added: number;
+  removed: number;
+  unified_diff?: string;
+}
+
+/** Item of the «Задачи N/M» pill. */
+export interface CycleTaskItem {
+  id: string;
+  title: string;
+  done: boolean;
+  active?: boolean;
 }
 
 export interface CycleToolStep {
@@ -183,6 +230,13 @@ export interface CycleRunSnapshot {
   folderName: string;
   goal: string;
   role?: string;
+  /** Contract 4 launch of this run (chat-first). */
+  launch?: CycleLaunch;
+  approval?: ApprovalMode;
+  phase?: CyclePhase;
+  budget?: CycleBudget;
+  model?: string;
+  /** @deprecated legacy form draft; see `CycleDraft`. */
   launchDraft?: CycleDraft;
   planBeforeEdit?: boolean;
   preset: CyclePresetId;
@@ -217,4 +271,8 @@ export interface CycleRunSnapshot {
   modelWait?: ModelWaitState | null;
   lastUserDecision?: CycleUserDecision | null;
   modelsUsed: string[];
+  /** Task list behind the «Задачи N/M» pill when the engine reports one (fake-core); else derived from subagents. */
+  tasks?: CycleTaskItem[];
+  /** File changes for the diff tab (fake-core / mock-ups). */
+  fileChanges?: CycleFileChange[];
 }

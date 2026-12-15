@@ -211,6 +211,11 @@ function parseOpPayload(
     }
     folderId = requireUuid(raw.folderId, "folderId");
   }
+  // B3, fail-closed first: a granted op without a bound folder is refused before any field is
+  // examined, so a stale renderer (e.g. the pre-contract-4 launch form) gets `folder_required`.
+  if (spec.grant && spec.folder === "required" && folderId === undefined) {
+    throw new ContractError("forbidden", "folder_required", `${raw.op}: a bound folder is required`);
+  }
 
   let confirmationId: string | undefined;
   if (raw.confirmationId !== undefined) {
@@ -227,13 +232,7 @@ function parseOpPayload(
     }
     permission = parsePermissionMode(raw.permission);
   }
-  if (raw.op === "cycle.start" || raw.op === "cycle.grant") {
-    const rawPerm = permission ?? params["permission"];
-    permission = parsePermissionMode(rawPerm);
-    if (params["permission"] === undefined) {
-      params["permission"] = permission;
-    }
-  }
+  // Contract 4: `cycle.grant` / `cycle.start` carry {text, approval, phase, budget, model}; no permission field.
 
   // Validate params early on IPC boundary for fast, uniform errors.
   validateOperationParams(raw.op, params);
