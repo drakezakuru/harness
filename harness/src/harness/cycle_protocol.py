@@ -98,8 +98,8 @@ EVENT_SPECIFIC_FIELDS: dict[str, frozenset[str]] = {
     "stage.finished": frozenset({"stage", "status", "summary", "evidence", "not_checked", "files"}),
     "step": frozenset({"step", "action", "phase", "note"}),
     "step.aborted": frozenset({"step", "action", "effect", "reason"}),
-    "child.started": frozenset({"child_id", "parent", "role", "goal", "background", "max_turns"}),
-    "child.finished": frozenset({"child_id", "status", "summary", "stop_reason", "partial"}),
+    "child.started": frozenset({"child_id", "parent", "role", "goal", "background", "max_turns", "task_id"}),
+    "child.finished": frozenset({"child_id", "status", "summary", "stop_reason", "partial", "task_id"}),
     "waiting_children": frozenset(),
     # 0.1.4.6 contract 2: additive Desktop feed events for subagents.
     "child_spawned": frozenset({"child_id", "parent", "role", "goal", "color", "model"}),
