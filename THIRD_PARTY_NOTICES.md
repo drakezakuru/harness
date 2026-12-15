@@ -2,9 +2,15 @@
 
 ## Repository Component Licenses
 
-- `harness/` (OSS core CLI & sidecar engine): **MIT** (`harness/LICENSE`, `harness/NOTICE`)
+**Package licenses (owner decision Q2, 2026-12-15, Sqwidix 0.1.4.5):** the Python packages
+`sqwidix` (`harness/`) and `sqwidix-remote` (`harness-remote/`) are **MIT**; the Desktop app
+`harness-app/` (Sqwidix Electron, the `.deb` release artifacts) stays **AGPL-3.0-or-later**.
+Moving the Desktop to MIT requires a separate owner decision.
+
+- `harness/` (OSS core CLI & engine, package `sqwidix`): **MIT** (`harness/LICENSE`, `harness/NOTICE`, `license = "MIT"` in `harness/pyproject.toml`)
+- `harness-remote/` (remote/server/sidecar/web plane, package `sqwidix-remote`): **MIT** (`harness-remote/LICENSE`, `harness-remote/NOTICE`, `license = "MIT"` in `harness-remote/pyproject.toml`)
 - `roles/local/` (local clean-room desktop/CLI role prompts & manifest): **MIT** (`roles/local/manifest.json`)
-- `harness-app/` (Desktop Studio, Electron/Tauri host & bridge): **AGPL-3.0-or-later** (`harness-app/LICENSE`, `harness-app/src-tauri/Cargo.toml`)
+- `harness-app/` (Desktop, Electron-only host & bridge; Tauri removed in 0.1.4.0.7): **AGPL-3.0-or-later** (`harness-app/LICENSE`, `"license"` in `harness-app/package.json`)
 - `backend/` (Server/guard backend): **AGPL-3.0-or-later** (`backend/LICENSE`)
 
 ## Quarantined Server Roles
