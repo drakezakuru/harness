@@ -89,7 +89,8 @@ def init_project(workdir: Path, *, force: bool = False, model: ModelConfig = Mod
     config_created = False
 
     workdir.mkdir(parents=True, exist_ok=True)
-    sessions_dir.mkdir(parents=True, exist_ok=True)
+    sessions_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _narrow_dir(sessions_dir)
     workspace_root.mkdir(parents=True, exist_ok=True)
     if not marker.is_file() or force:
         _atomic_write(marker, json.dumps(
@@ -105,6 +106,19 @@ def init_project(workdir: Path, *, force: bool = False, model: ModelConfig = Mod
         sessions_dir=sessions_dir, created=created or config_created,
         config_created=config_created, already_initialized=already and not config_created,
     )
+
+
+def _narrow_dir(path: Path, mode: int = 0o700) -> None:
+    """Сузить права каталога до `mode`, не следуя по симлинкам (W045-03 для `init`)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return  # симлинк или нет доступа — не трогаем
+    try:
+        if os.fstat(fd).st_uid == os.getuid():
+            os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -129,18 +143,99 @@ def resolve_config(workdir: str | None, config_path: str | None, *, base: Config
     Приоритет: явный `--config` > `harness.toml`/`.harness/config.toml` в `--workdir` >
     встроенные значения. Относительные `workspace.root` и `session.dir` при заданном
     `--workdir` считаются от него, а не от текущего каталога процесса.
+    Поиск проекта от cwd вверх — в `choose_config` (W045-01).
     """
     if config_path is not None:
         cfg = load(config_path)
         return _rebase(cfg, Path(workdir).expanduser().resolve()) if workdir is not None else cfg
     if workdir is not None:
         wd = Path(workdir).expanduser().resolve()
-        for candidate in (wd / DEFAULT_CONFIG_NAME, wd / HARNESS_DIR / "config.toml"):
-            if candidate.is_file():
-                return _rebase(load(candidate), wd)
+        candidate = _project_config_file(wd)
+        if candidate is not None:
+            return _rebase(load(candidate), wd)
         default = base if base is not None else Config()
         return _rebase(default, wd)
     return base if base is not None else load(None)
+
+
+CONFIG_SOURCES = ("flag", "workdir", "discovered", "default")
+
+
+@dataclass(frozen=True)
+class ConfigChoice:
+    """W045-01: какой конфиг выбран и почему (`doctor` печатает это одной строкой)."""
+
+    source: str              # flag | workdir | discovered | default
+    path: Path | None        # файл конфига; None — встроенные значения
+    workdir: Path | None     # каталог, от которого считаются относительные пути
+    reason: str
+
+    def describe(self) -> str:
+        where = str(self.path) if self.path is not None else "встроенные значения"
+        return f"конфиг: {where} (источник: {self.source} — {self.reason})"
+
+    def to_dict(self) -> dict:
+        return {"source": self.source, "path": str(self.path) if self.path is not None else None,
+                "workdir": str(self.workdir) if self.workdir is not None else None, "reason": self.reason}
+
+
+def _project_files(directory: Path) -> tuple[Path, Path, Path]:
+    """`harness.toml`, `.harness/config.toml` и маркер `.harness/project.json` каталога."""
+    inner = directory / HARNESS_DIR
+    return directory / DEFAULT_CONFIG_NAME, inner / "config.toml", inner / PROJECT_MARKER
+
+
+def _project_config_file(directory: Path) -> Path | None:
+    for candidate in _project_files(directory)[:2]:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def discover_project_dir(start: Path | str | None = None) -> Path | None:
+    """Найти каталог проекта от `start` (по умолчанию cwd) вверх.
+
+    Проект — каталог с `harness.toml`, `.harness/config.toml` или маркером
+    `.harness/project.json`. Поиск останавливается на корне git-репозитория
+    (каталог с `.git`, включая файл `.git` у worktree), а вне git — на `/`.
+    """
+    try:
+        current = Path(start if start is not None else Path.cwd()).expanduser().resolve()
+    except OSError:
+        return None
+    for directory in (current, *current.parents):
+        if _project_config_file(directory) is not None or _project_files(directory)[2].is_file():
+            return directory
+        if (directory / ".git").exists():
+            return None
+    return None
+
+
+def choose_config(workdir: str | None, config_path: str | None, *,
+                  cwd: Path | str | None = None, loader=load) -> tuple[Config, ConfigChoice]:
+    """W045-01: единый порядок `--config` > `--workdir` > поиск от cwd вверх > встроенные значения.
+
+    `loader` читает явный `--config` без `--workdir` и встроенные значения (`loader(None)`).
+    """
+    if config_path is not None:
+        wd = Path(workdir).expanduser().resolve() if workdir is not None else None
+        cfg = resolve_config(workdir, config_path) if workdir is not None else loader(config_path)
+        return cfg, ConfigChoice("flag", Path(config_path).expanduser(), wd, "указан --config")
+    if workdir is not None:
+        wd = Path(workdir).expanduser().resolve()
+        found = _project_config_file(wd)
+        reason = (f"--workdir {wd}" if found is not None
+                  else f"--workdir {wd}: файла конфига нет, встроенные значения от этой папки")
+        return resolve_config(workdir, None), ConfigChoice("workdir", found, wd, reason)
+    project = discover_project_dir(cwd)
+    if project is not None:
+        found = _project_config_file(project)
+        reason = (f"найден поиском от текущей папки вверх в {project}" if found is not None
+                  else f"маркер проекта {_project_files(project)[2]}, встроенные значения от этой папки")
+        return resolve_config(str(project), None), ConfigChoice("discovered", found, project, reason)
+    return (loader(None), ConfigChoice(
+        "default", None, None,
+        "проект не найден от текущей папки вверх до корня git; укажите --config или --workdir"))
 
 
 def _rebase(cfg: Config, workdir: Path) -> Config:

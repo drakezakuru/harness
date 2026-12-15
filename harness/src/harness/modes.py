@@ -107,6 +107,43 @@ def split_cli_mode(value: str | None, *, approval_modes: frozenset[str]) -> tupl
     raise ValueError(f"неизвестный режим: {value!r}")
 
 
+MODE_DEPRECATION_WARNING = (
+    "предупреждение: --mode устарел; используйте --approval {careful,smart,ultra,always} "
+    "для подтверждений и --phase {plan,build} для фазы"
+)
+
+
+class ModeFlagConflict(ValueError):
+    """`--mode` given together with `--approval`/`--phase` (usage error)."""
+
+
+def resolve_cli_flags(
+    *, mode: str | None, approval: str | None, phase: str | None, approval_modes: frozenset[str],
+) -> tuple[str | None, str | None]:
+    """W045-04: `(phase, approval)` from `--approval`/`--phase` or the legacy `--mode` alias.
+
+    `--mode` keeps its old meaning through `split_cli_mode`; mixing it with the
+    new flags is ambiguous and raises `ModeFlagConflict`. `--phase` accepts the
+    aliases `architect` (= plan) and `act` (= build).
+    """
+    if mode is not None and (approval is not None or phase is not None):
+        both = " и ".join(flag for flag, value in (("--approval", approval), ("--phase", phase)) if value is not None)
+        raise ModeFlagConflict(f"--mode несовместим с {both}: укажите только --approval/--phase")
+    if mode is not None:
+        return split_cli_mode(mode, approval_modes=approval_modes)
+    resolved_phase = None
+    if phase is not None:
+        resolved_phase = MODE_PHASE_ALIASES.get(phase.strip().lower())
+        if resolved_phase is None:
+            raise ValueError(f"неизвестная фаза: {phase!r}")
+    resolved_approval = None
+    if approval is not None:
+        resolved_approval = approval.strip().lower()
+        if resolved_approval not in approval_modes:
+            raise ValueError(f"неизвестный режим подтверждений: {approval!r}")
+    return resolved_phase, resolved_approval
+
+
 def plan_allowed(full: frozenset[str], *, root: bool) -> frozenset[str]:
     """Narrow a role's action set to the hard read-only Plan phase."""
     narrowed = frozenset(full) & PLAN_ALLOWED_ACTIONS
