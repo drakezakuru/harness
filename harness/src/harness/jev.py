@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.error
@@ -163,20 +164,31 @@ class JevMetrics:
             return {k: v for k, v in self.__dict__.items() if k != "lock"}
 
 
+_JEV_APPEND_FLAGS = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+
+
 class JevLog:
     """Файл `jev.log`: по строке JSON на событие. Пустой путь — журнал в памяти (тесты)."""
 
     def __init__(self, path: Path | None) -> None:
         self._path, self._lock, self.events = path, threading.Lock(), []  # type: ignore[var-annotated]
         if path is not None:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def write(self, event: dict[str, Any]) -> None:
         event = {"ts": round(time.time(), 3), **event}
         with self._lock:
             self.events.append(event)
             if self._path is not None:
-                with open(self._path, "a", encoding="utf-8") as fh:
+                # W045-03: журнал JEV приватный (0600) и не пишется через симлинк.
+                fd = os.open(self._path, _JEV_APPEND_FLAGS, 0o600)
+                try:
+                    fh = os.fdopen(fd, "a", encoding="utf-8")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with fh:
                     fh.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
 
 

@@ -7,13 +7,14 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from .atomic_write import atomic_write_bytes
 from .safety import redact
@@ -45,6 +46,66 @@ class SessionError(RuntimeError):
     pass
 
 
+# W045-03: всё в каталоге сессии — только владельцу.
+PRIVATE_FILE_MODE = 0o600
+PRIVATE_DIR_MODE = 0o700
+_APPEND_FLAGS = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0))
+_HARDEN_DEPTH = 2  # <sid>/, его подкаталоги (artifacts/, versions/, …) и их содержимое
+
+
+def open_private_append(path: Path | str) -> IO[str]:
+    """Открыть журнал на дозапись с правами 0600; симлинк на месте файла — ошибка, а не запись мимо."""
+    fd = os.open(path, _APPEND_FLAGS, PRIVATE_FILE_MODE)
+    try:
+        return os.fdopen(fd, "a", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _harden_entry(dir_path: Path, name: str, *, depth: int, dir_fd: int | None = None) -> int:
+    """Сузить права одного элемента без следования по симлинкам; вернуть число исправленных."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        st = os.lstat(name, dir_fd=dir_fd) if dir_fd is not None else os.lstat(dir_path / name)
+    except OSError:
+        return 0
+    if stat.S_ISDIR(st.st_mode):
+        want = PRIVATE_DIR_MODE
+        flags |= getattr(os, "O_DIRECTORY", 0)
+    elif stat.S_ISREG(st.st_mode):
+        want = PRIVATE_FILE_MODE
+    else:
+        return 0  # симлинки, сокеты, fifo не трогаем
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd) if dir_fd is not None else os.open(dir_path / name, flags)
+    except OSError:
+        return 0
+    fixed = 0
+    try:
+        cur = os.fstat(fd)
+        if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino) or cur.st_uid != os.geteuid():
+            return 0
+        if stat.S_IMODE(cur.st_mode) & 0o077:
+            os.fchmod(fd, stat.S_IMODE(cur.st_mode) & want)
+            fixed = 1
+        if stat.S_ISDIR(cur.st_mode) and depth < _HARDEN_DEPTH:
+            for child in os.listdir(fd):
+                fixed += _harden_entry(dir_path / name, child, depth=depth + 1, dir_fd=fd)
+    except OSError:
+        return fixed
+    finally:
+        os.close(fd)
+    return fixed
+
+
+def harden_session_dir(session_dir: Path | str) -> int:
+    """W045-03: исправить права файлов старой сессии (0644 → 0600, 0755 → 0700). Возвращает их число."""
+    path = Path(session_dir)
+    return _harden_entry(path.parent, path.name, depth=0)
+
+
 def new_session_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
 
@@ -71,8 +132,23 @@ class Session:
         self._query_seq: int | None = None
 
     def create(self) -> "Session":
-        self.artifacts.mkdir(parents=True, exist_ok=True)
+        # W045-03: каталоги сессии приватные (0700). `parents=True` даёт режим только листу,
+        # поэтому каждый уровень создаётся явно; существующие каталоги правит `_harden_existing`.
+        self.dir.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+        existed = self.dir.is_dir()
+        self.dir.mkdir(exist_ok=True, mode=PRIVATE_DIR_MODE)
+        self.artifacts.mkdir(exist_ok=True, mode=PRIVATE_DIR_MODE)
+        if existed:
+            # Открытие старой сессии на запись (resume): права файлов до 0.1.16 были 0644/0755.
+            fixed = harden_session_dir(self.dir)
+            if fixed:
+                self._append_jsonl("session.jsonl", {"kind": "permissions_fixed", "count": fixed,
+                                                     "file_mode": "0600", "dir_mode": "0700"})
         return self
+
+    def ensure_private_subdir(self, name: str) -> None:
+        """Сузить права подкаталога сессии (например, `versions/`, созданного чужим модулем) до 0700."""
+        _harden_entry(self.dir, name, depth=0)
 
     @property
     def jev_log_path(self) -> Path:
@@ -86,7 +162,7 @@ class Session:
         """Дописать строку; возвращает её номер (1..n) в файле этой сессии — он же стабильный seq события."""
         line = json.dumps(_clean(record), ensure_ascii=False, default=str) + "\n"
         with self._journal_lock:
-            with open(self.dir / name, "a", encoding="utf-8") as fh:
+            with open_private_append(self.dir / name) as fh:
                 fh.write(line)
             if name == "session.jsonl":
                 self._observed_seq += 1
@@ -126,7 +202,7 @@ class Session:
                 self._query_seq, torn = _query_journal_lines(path)
             else:
                 torn = False
-            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+            fd = os.open(path, _APPEND_FLAGS, PRIVATE_FILE_MODE)
             try:
                 os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "a", encoding="utf-8") as fh:
@@ -177,7 +253,7 @@ class Session:
             }
             line = json.dumps(_clean(record), ensure_ascii=False, default=str) + "\n"
             # The history mirrors checkpoint.json (messages may contain session state), so keep it 0600.
-            fd = os.open(self.dir / CHECKPOINT_HISTORY, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+            fd = os.open(self.dir / CHECKPOINT_HISTORY, _APPEND_FLAGS, PRIVATE_FILE_MODE)
             try:
                 os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "a", encoding="utf-8") as fh:
@@ -206,7 +282,7 @@ class Session:
     def save_artifact(self, name: str, data: bytes | str, suffix: str = ".txt") -> Path:
         safe = re.sub(r"[^A-Za-z0-9_\-]", "_", name)[:40] or "artifact"
         path = self.artifacts / f"{safe}-{uuid.uuid4().hex[:8]}{suffix}"
-        self.artifacts.mkdir(parents=True, exist_ok=True)
+        self.artifacts.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
         if isinstance(data, str):
             data = redact(data).encode("utf-8")
         atomic_write_bytes(path, data, mode=0o600, create_parents=True)
@@ -1292,7 +1368,7 @@ def save_bookmark(
     )
     line = json.dumps(_clean(bookmark.to_dict()), ensure_ascii=False) + "\n"
     path = sdir / BOOKMARKS_FILE
-    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    fd = os.open(path, _APPEND_FLAGS, PRIVATE_FILE_MODE)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as fh:

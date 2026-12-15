@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import time
 from collections.abc import Mapping, Sequence
 from html import escape
+from pathlib import Path
 from typing import Any
 
 from .safety import redact
@@ -578,6 +580,80 @@ def build_card_action_buttons(
     return buttons
 
 
+def _text_lines(raw: bytes | None) -> list[str] | None:
+    if raw is None:
+        return []
+    try:
+        return raw.decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        return None  # бинарный файл: строки не считаются
+
+
+MAX_DELTA_LINES = 5000  # больше — тип изменения без подсчёта строк (карточка не должна тормозить finish)
+
+
+def _line_delta(before: list[str], after: list[str]) -> tuple[int, int] | None:
+    if len(before) > MAX_DELTA_LINES or len(after) > MAX_DELTA_LINES:
+        return None
+    added = removed = 0
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if tag in {"replace", "delete"}:
+            removed += i2 - i1
+        if tag in {"replace", "insert"}:
+            added += j2 - j1
+    return added, removed
+
+
+def changes_from_write_journal(session_dir: Path, *, max_items: int = MAX_LIST_ITEMS) -> list[str]:
+    """W045-06: `changes` из журнала записей сессии (`writes.jsonl` + `versions/`).
+
+    Одна строка на путь: тип (`create`/`edit`/`delete`) и, если обе версии сохранены
+    и текстовые, число добавленных/удалённых строк между первой и последней версией.
+    Битый или отсутствующий журнал — пустой список (карточка не должна ронять finish).
+    """
+    from .port import ToolError
+    from .write_journal import WriteJournal, read_version_blob
+
+    try:
+        records = WriteJournal(Path(session_dir)).records
+    except (OSError, ToolError, ValueError):
+        return []
+    first: dict[str, Any] = {}
+    last: dict[str, Any] = {}
+    for record in records:
+        if record.phase != "after":
+            continue
+        first.setdefault(record.rel_path, record)
+        last[record.rel_path] = record
+    out: list[str] = []
+    for rel, start in first.items():
+        end = last[rel]
+        if start.before_sha256 is None and end.after_sha256 is not None:
+            kind = "create"
+        elif end.after_sha256 is None:
+            kind = "delete"
+        else:
+            kind = "edit"
+        delta = ""
+        if start.versioned and end.versioned:
+            try:
+                before = read_version_blob(session_dir, start.before_sha256) if start.before_sha256 else None
+                after = read_version_blob(session_dir, end.after_sha256) if end.after_sha256 else None
+                old_lines, new_lines = _text_lines(before), _text_lines(after)
+                counted = (_line_delta(old_lines, new_lines)
+                           if old_lines is not None and new_lines is not None else None)
+                if counted is not None:
+                    delta = f" (+{counted[0]} -{counted[1]})"
+            except (OSError, ToolError, ValueError):
+                delta = ""
+        text = _clean_text(f"{rel}: {kind}{delta}")
+        if text:
+            out.append(text)
+        if len(out) >= max_items:
+            break
+    return out
+
+
 def card_from_finish(
     params: Mapping[str, Any] | None,
     report: Any | None = None,
@@ -588,8 +664,14 @@ def card_from_finish(
     action_events: Sequence[Mapping[str, Any]] | None = None,
     suggestions: Sequence[Mapping[str, Any]] | None = None,
     action_buttons: Sequence[Mapping[str, Any]] | None = None,
+    session_changes: Sequence[str] | None = None,
+    session_evidence: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Build a schema-v1 finish summary card from trusted Report metrics and redacted fields."""
+    """Build a schema-v1 finish summary card from trusted Report metrics and redacted fields.
+
+    W045-06: `session_changes`/`session_evidence` — факты сессии (журнал записей и
+    успешные проверки после них); идут первыми, заявленное моделью — после, без дублей.
+    """
     outer = params if isinstance(params, Mapping) else {}
     inner = outer.get("params")
     payload = inner if isinstance(inner, Mapping) and "summary" not in outer else outer
@@ -619,6 +701,12 @@ def card_from_finish(
     else:
         changes = []
         evidence = []
+    if session_changes:
+        changes, t_chg = _extract_list([list(session_changes), changes], dedup=True)
+        truncated = truncated or t_chg
+    if session_evidence:
+        evidence, t_evd = _extract_list([list(session_evidence), evidence], dedup=True)
+        truncated = truncated or t_evd
 
     rep_limitations = _field(report, "limitations", "")
     has_explicit_lim = (

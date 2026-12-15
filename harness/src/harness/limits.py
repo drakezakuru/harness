@@ -37,7 +37,7 @@ def finite_limit(value: object) -> bool:
 def bad_limit(limits: Limits) -> str | None:
     """Имя первого негодного лимита: nan/inf/bool/нечисло не отключают бюджет молча."""
     for name in ("steps", "minutes", "usd", "hard_usd", "max_children", "tokens", "seconds", "cycles",
-                 "protocol_errors", "repeated_actions", "no_progress_steps"):
+                 "protocol_errors", "repeated_actions", "no_progress_steps", "denied_in_row"):
         value = getattr(limits, name)
         if value is not None and not finite_limit(value):
             return name
@@ -67,6 +67,9 @@ class Limits:
     # S139-11: consecutive steps without a file change or a new tool result.
     # These are cycle guards, not token budgets (A20).
     no_progress_steps: int = 8
+    # W045-05: --non-interactive — отказов жёсткого пола подряд до остановки `permission_required`
+    # (меньше — отказ возвращается модели наблюдением `denied: …`, действие не исполняется).
+    denied_in_row: int = 2
 
 
 def parse_physical_limits(raw: object) -> Limits:
@@ -281,4 +284,5 @@ def child_limits(parent: Limits, child: Limits | None) -> Limits:
         protocol_errors=min(parent.protocol_errors, child.protocol_errors),
         repeated_actions=min(parent.repeated_actions, child.repeated_actions),
         no_progress_steps=min(parent.no_progress_steps, child.no_progress_steps),
+        denied_in_row=min(parent.denied_in_row, child.denied_in_row),
     )

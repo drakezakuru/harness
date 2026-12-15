@@ -166,10 +166,16 @@ class SkillsConfig:
     """
 
     enabled: bool = False
-    root: str = "/home/ubuntu/skilldex-all-skills"
+    # W045-14: пустой root — скиллы выключены (нет путей владельца в OSS-дефолте).
+    root: str = ""
     manifest_path: str | None = None
     context_budget_tokens: int = 1500
     max_skills: int = 5
+
+    def __post_init__(self) -> None:
+        # W045-14: без каталога скиллы не индексируются — пустой root означает «выключено».
+        if self.enabled and not str(self.root or "").strip():
+            object.__setattr__(self, "enabled", False)
 
 
 @dataclass(frozen=True)
@@ -665,7 +671,7 @@ def parse(data: dict[str, Any]) -> Config:
                           "ограничивают только время и число шагов — используйте [limits].seconds и [limits].steps")
     lim = _section(data, "limits", {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth",
                                     "seconds", "cycles", "protocol_errors", "repeated_actions",
-                                    "no_progress_steps"})
+                                    "no_progress_steps", "denied_in_row"})
     protocol_errors = lim.get("protocol_errors", Limits().protocol_errors)
     if type(protocol_errors) is not int or not 3 <= protocol_errors <= 10:
         raise ConfigError(f"[limits].protocol_errors: нужно целое 3..10, получено {protocol_errors!r}")
@@ -675,6 +681,9 @@ def parse(data: dict[str, Any]) -> Config:
     no_progress_steps = lim.get("no_progress_steps", Limits().no_progress_steps)
     if type(no_progress_steps) is not int or not 3 <= no_progress_steps <= 40:
         raise ConfigError(f"[limits].no_progress_steps: нужно целое 3..40, получено {no_progress_steps!r}")
+    denied_in_row = lim.get("denied_in_row", Limits().denied_in_row)
+    if type(denied_in_row) is not int or not 1 <= denied_in_row <= 10:
+        raise ConfigError(f"[limits].denied_in_row: нужно целое 1..10, получено {denied_in_row!r}")
     limits = Limits(
         steps=_number("limits", "steps", lim.get("steps"), integer=True, allow_off=True),  # type: ignore[arg-type]
         minutes=_number("limits", "minutes", lim.get("minutes"), integer=False, allow_off=True),  # type: ignore[arg-type]
@@ -687,6 +696,7 @@ def parse(data: dict[str, Any]) -> Config:
         protocol_errors=protocol_errors,
         repeated_actions=repeated_actions,
         no_progress_steps=no_progress_steps,
+        denied_in_row=denied_in_row,
     )
 
     w = _section(data, "workspace", {"root"})

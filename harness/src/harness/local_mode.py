@@ -10,6 +10,7 @@ endpoints. Cloud auto-provisioning is explicitly not part of v1.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -90,6 +91,23 @@ def local_config_text(
     return text
 
 
+def _private_dir(path: Path) -> None:
+    """Сузить права уже существующего каталога до 0700 без следования по симлинку."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    try:
+        st = os.fstat(fd)
+        if st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) & 0o077:
+            os.fchmod(fd, stat.S_IMODE(st.st_mode) & 0o700)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def init_local(
     *,
     config_path: str | os.PathLike[str],
@@ -121,7 +139,10 @@ def init_local(
             target = Path(directory)
             if target.exists() and not target.is_dir():
                 raise LocalModeError(f"local directory path is not a directory: {directory}")
-            target.mkdir(parents=True, exist_ok=True)
+        Path(workspace).mkdir(parents=True, exist_ok=True)
+        # W045-03: каталог сессий хранит журналы и транскрипты — только владельцу (0700).
+        Path(sessions).mkdir(parents=True, exist_ok=True, mode=0o700)
+        _private_dir(Path(sessions))
     if status in {"created", "replaced"}:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")

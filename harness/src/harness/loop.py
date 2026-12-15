@@ -82,13 +82,14 @@ from harness.session import (
     NOT_SAVED_REF,
     Session,
     SessionError,
+    harden_session_dir,
     purge_artifacts,
     query_ref,
     truncation_marker,
     truncate_for_journal,
 )
 from harness.stop import CancelToken
-from .summary_cards import SUMMARY_CARD_FILENAME, card_from_finish, card_to_json
+from .summary_cards import SUMMARY_CARD_FILENAME, card_from_finish, card_to_json, changes_from_write_journal
 from harness.subagent_registry import (
     RoleNotFoundError,
     RoleSpec,
@@ -216,6 +217,15 @@ NON_EVIDENCE_ACTIONS = frozenset({
     "stage_start", "stage_finish", "jev_ask", "switch_llm",
 })
 MAX_GOAL_EVIDENCE_ITEMS = 200
+# W045-06: факты для summary card — успешные записи и проверки после них (последние N, метки redacted).
+CARD_WRITE_ACTIONS = MUTATING_ACTIONS | {"delete"}
+MAX_CARD_EVIDENCE = 8
+# W045-07: повтор этих действий — законный опрос (итог меняется при том же ключе): только предупреждение.
+REPEAT_STOP_EXEMPT = frozenset({"wait_children"})
+REPEAT_STOP_NOTICE = " Следующий такой же повтор остановит цикл."
+REPEAT_STOP = "<repeat-stop>"  # маркер `_note_action_repetition`: сравнивается по `is`
+# W045-05: отказ жёсткого пола в non-interactive — наблюдение модели, а не конец сессии.
+FLOOR_DENIED_NOTE = "denied (пол безопасности)"
 # Plan-state tools (stages, questions, todo) are part of the harness protocol, not a role
 # capability: the frozen roles manifest does not list them, so the root gets them here.
 PLAN_STATE_TOOLS = frozenset({"stage_start", "stage_finish", "ask_user", "todo_write", "todo_read"})
@@ -976,6 +986,11 @@ class AgentLoop:
         self._last_action_key: str | None = None
         self._repeated_actions = 0
         self._pending_repeat_notice: str | None = None
+        # W045-05: подряд идущие отказы жёсткого пола в --non-interactive.
+        self._denied_in_row = 0
+        # W045-06: успешные записи (тип, путь) и проверки после них — для summary card.
+        self._card_writes: list[tuple[str, str]] = []
+        self._card_evidence: list[str] = []
         # S139-11: progress accounting for the root cycle.
         self._no_progress = 0
         self._seen_results: dict[str, int] = {}
@@ -1936,7 +1951,9 @@ class AgentLoop:
                 "report": report.report,
                 "assumptions": list(report.assumptions),
             }
-            card = card_from_finish(params, report, self.s.session.id, seconds=elapsed_s)
+            changes, evidence = self._card_facts()
+            card = card_from_finish(params, report, self.s.session.id, seconds=elapsed_s,
+                                    session_changes=changes, session_evidence=evidence)
             payload = card_to_json(card).encode("utf-8")
             atomic_write_bytes(
                 Path(self.s.session.dir) / SUMMARY_CARD_FILENAME,
@@ -2678,6 +2695,17 @@ class AgentLoop:
         # S135-17: a separate observation + protocol error counter for identical
         # consecutive actions; the journal keeps only the action name, not params.
         repeat_notice = self._note_action_repetition(action)
+        if repeat_notice is REPEAT_STOP:
+            count = self._repeated_actions
+            self._line(f"шаг {self.step}  {label:<40} не выполнено: повтор {count} раз подряд")
+            self.s.session.append_step({
+                "agent": self.agent_id, "step": self.step, "kind": "repeated_action",
+                "action": action.type, "count": count, "stop": True,
+            })
+            return self._finish("repeat_guard",
+                                f"повтор действий без прогресса: {action.type} {count} раз подряд "
+                                f"(limits.repeated_actions={max(2, int(self.limits.repeated_actions))})",
+                                True, pause_reason=PAUSE_NO_PROGRESS)
         if repeat_notice is not None and self.protocol_errors >= self.limits.protocol_errors:
             self._line(f"шаг {self.step}  (повтор действий: {self.protocol_errors} ошибок протокола)")
             return self._finish("protocol_errors",
@@ -3311,6 +3339,22 @@ class AgentLoop:
         if self.s.non_interactive:
             reason = "secret_required" if secret else "permission_required"
             summary = redact(f"требуется участие владельца для {action.type}: {ask}")
+            if getattr(ask, "source", None) == "safety_floor":
+                # W045-05: спросить некого, а пол не ослабляется — действие НЕ исполняется,
+                # модель получает отказ наблюдением и может выбрать другое действие.
+                self._denied_in_row += 1
+                limit = max(1, int(getattr(self.limits, "denied_in_row", 2)))
+                self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "floor_denied",
+                                            "action": action.type, "reason": reason,
+                                            "count": self._denied_in_row, "limit": limit})
+                if self._denied_in_row < limit:
+                    left = limit - self._denied_in_row
+                    return self._done_step(
+                        action, label, FLOOR_DENIED_NOTE,
+                        redact(f"denied: {ask}. Действие не выполнено: в режиме без вопросов владельцу пол "
+                               f"безопасности не обходится. Выбери другое действие (внутри рабочей папки, без "
+                               f"секретов); ещё {left} таких отказа подряд остановят сессию."))
+                summary = redact(f"{summary} ({self._denied_in_row} отказа пола безопасности подряд)")
             self._done_step(action, label, reason, f"{summary}. Действие не выполнено. При возобновлении запроси разрешение заново.")
             return self._finish(reason, summary, True)
         if rejected:
@@ -3640,6 +3684,40 @@ class AgentLoop:
         self._done_step(action, label, "verifier: not yet", verification.not_yet_text())
         return "reject", None
 
+    # --- W045-06: факты для summary card ---
+    def _note_card_fact(self, action: Action, label: str, note: str) -> None:
+        if not note.startswith("ok"):
+            return
+        if action.type in CARD_WRITE_ACTIONS:
+            path = action.params.get("path")
+            self._card_writes.append((action.type, redact(str(path)) if isinstance(path, str) else ""))
+            # W045-03: каталог версий создаёт журнал записей (0755 по umask) — сузить до 0700.
+            harden = getattr(self.s.session, "ensure_private_subdir", None)
+            if callable(harden) and not getattr(self.s.session, "ephemeral", False):
+                try:
+                    harden("versions")
+                except OSError:
+                    pass
+            return
+        if self._card_writes and action.type not in NON_EVIDENCE_ACTIONS:
+            self._card_evidence.append(redact(f"шаг {self.step}: {label.strip()} — {note}")[:240])
+            del self._card_evidence[:-MAX_CARD_EVIDENCE]
+
+    def _card_facts(self) -> tuple[list[str], list[str]]:
+        """Изменения из `writes.jsonl` сессии (или из успешных шагов) и проверки после записей."""
+        changes: list[str] = []
+        if not getattr(self.s.session, "ephemeral", False):
+            changes = changes_from_write_journal(Path(self.s.session.dir))
+        if not changes:
+            seen: dict[str, str] = {}
+            for kind, path in self._card_writes:
+                seen.setdefault(path, kind)
+            changes = [f"{path}: {kind}" if path else kind for path, kind in seen.items()]
+        evidence = list(self._card_evidence)
+        if changes and not evidence:
+            evidence = ["проверок после записи не было; запись подтверждена журналом шагов"]
+        return changes, evidence
+
     # --- S135-17 / S139-11: cycle progress guards ---
     def _note_action_repetition(self, action: Action) -> str | None:
         """Count identical consecutive actions; at N raise a separate notice + K2."""
@@ -3649,6 +3727,10 @@ class AgentLoop:
         else:
             self._last_action_key, self._repeated_actions = key, 1
         threshold = max(2, int(self.limits.repeated_actions))
+        stoppable = action.type not in REPEAT_STOP_EXEMPT
+        # W045-07: N-е одинаковое действие подряд — предупреждение, N+1-е — остановка до исполнения.
+        if stoppable and self._repeated_actions > threshold:
+            return REPEAT_STOP
         if self._repeated_actions < threshold or self._repeated_actions % threshold:
             return None
         self.protocol_errors += 1
@@ -3658,6 +3740,8 @@ class AgentLoop:
             "protocol_errors": self.protocol_errors,
         })
         notice = REPEATED_ACTION_PROTOCOL_TEXT.format(action=action.type, count=self._repeated_actions)
+        if stoppable:
+            notice += REPEAT_STOP_NOTICE
         self._pending_repeat_notice = notice
         return notice
 
@@ -3831,6 +3915,9 @@ class AgentLoop:
                                               "role": "observation", "content": notice})
             self._observe(notice)
         self._track_progress(action, note, observation)
+        if note != FLOOR_DENIED_NOTE:
+            self._denied_in_row = 0  # W045-05: любой другой исход шага прерывает серию отказов
+        self._note_card_fact(action, label, note)
         # H08-S06-12 + H08-S10-08: RepeatGuard tracks shown + returned hashes; resets only on real tree move.
         if committed_file_change:
             self._repeat_guard.note_tree_moved()
@@ -3846,7 +3933,13 @@ class AgentLoop:
         ])
         if repeat_verdict.triggered:
             kind = repeat_verdict.kind
-            if kind == "identical_rounds" or kind == "periodic_cycle":
+            # W045-07: одинаковый ключ действия подряд — зона счётчика повторов (`_note_action_repetition`):
+            # он один предупреждает на N-м и останавливает на N+1-м; здесь не дублируем.
+            owned = (action.type not in REPEAT_STOP_EXEMPT and self._last_action_key == action.key()
+                     and (kind == "identical_rounds" or (kind == "periodic_cycle" and repeat_verdict.period == 1)))
+            if owned:
+                self._repeat_warning = None
+            elif kind == "identical_rounds" or kind == "periodic_cycle":
                 key = (kind, repeat_verdict.period)
                 prior = self._repeat_warning
                 if prior and prior[:2] == key and repeat_verdict.streak > prior[2]:
@@ -4044,9 +4137,17 @@ def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str =
         # that must leave no session artefacts on disk.
         return _run_claimed(cfg, deps, task, session, role)
     store = _handoff_support().HandoffStore(session.dir)
-    with store.claim():
-        store.recover(session_id=session_id)
-        return _run_claimed(cfg, deps, task, session, role)
+    try:
+        with store.claim():
+            store.recover(session_id=session_id)
+            return _run_claimed(cfg, deps, task, session, role)
+    finally:
+        # W045-03: файлы, созданные в каталоге сессии другими модулями (handoff, хуки, вопросы…)
+        # с правами по umask, сужаются до 0600/0700; сам каталог уже 0700.
+        try:
+            harden_session_dir(session.dir)
+        except OSError:
+            pass
 
 
 def _run_claimed(cfg: Config, deps: Deps, task: str, session: Session, role: str) -> Report:
