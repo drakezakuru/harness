@@ -72,9 +72,10 @@ APPROVAL_CHOICES: tuple[str, ...] = ("careful", "smart", "ultra", "always", "nev
 PHASE_CHOICES: tuple[str, ...] = ("plan", "build", "architect", "act")
 
 
-def _add_approval_phase_options(parser: argparse.ArgumentParser) -> None:
+def _add_approval_phase_options(parser: argparse.ArgumentParser, *, allow_never: bool = True) -> None:
+    choices = APPROVAL_CHOICES if allow_never else tuple(c for c in APPROVAL_CHOICES if c != "never")
     parser.add_argument(
-        "--approval", choices=APPROVAL_CHOICES, default=None,
+        "--approval", choices=choices, default=None,
         help="режим подтверждений: careful (по умолчанию, спрашивать перед изменениями), smart|ultra "
              "(рутину внутри рабочей папки без вопросов), always; never — только с run --unsafe-auto",
     )
@@ -171,7 +172,7 @@ def _build_parser() -> SqwidixParser:
     chat_p = sub.add_parser("chat", help="Интерактивный терминальный режим (REPL)")
     chat_p.add_argument("--config")
     chat_p.add_argument("--sprint-seconds", type=int, metavar="SECONDS")
-    _add_approval_phase_options(chat_p)
+    _add_approval_phase_options(chat_p, allow_never=False)
     chat_p.add_argument("--mode", choices=sorted(SELECTABLE_CHAT_MODES | frozenset(MODE_PHASE_ALIASES)), default=None,
                         help="устарел: используйте --approval и --phase (значение раскладывается так же)")
     chat_p.add_argument("--intake", choices=("careful", "ultra", "off"), default="off",

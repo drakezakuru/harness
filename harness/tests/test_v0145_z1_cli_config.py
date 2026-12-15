@@ -195,7 +195,9 @@ def test_mode_with_new_flags_conflicts(extra):
 def test_run_and_chat_share_flag_choices():
     parser = _build_parser()
     for cmd in ("run", "chat"):
-        for value in ("careful", "smart", "ultra", "always", "never"):
+        # `never` is a test-only mode for `run --unsafe-auto`; chat does not offer it at all.
+        approvals = ("careful", "smart", "ultra", "always") + (("never",) if cmd == "run" else ())
+        for value in approvals:
             assert parser.parse_args([cmd, "--approval", value]).approval == value
         for value in ("plan", "build", "architect", "act"):
             assert parser.parse_args([cmd, "--phase", value]).phase == value
@@ -215,11 +217,15 @@ def test_mode_conflict_is_usage_error(tmp_path, cmd, flag):
 def test_never_requires_unsafe_auto(tmp_path):
     cfg = tmp_path / "c.toml"
     cfg.write_text(f'[workspace]\nroot = "{tmp_path}/w"\n[session]\ndir = "{tmp_path}/s"\n', encoding="utf-8")
-    for cmd in (["run", "--offline", "x"], ["chat", "--offline"]):
-        err = io.StringIO()
-        assert main([*cmd, "--config", str(cfg), "--approval", "never"], deps=Deps(FakeModel([]), FakeBridge()),
-                    stdout=io.StringIO(), stderr=err) == 2
-        assert "never" in err.getvalue()
+    err = io.StringIO()
+    assert main(["run", "--offline", "x", "--config", str(cfg), "--approval", "never"],
+                deps=Deps(FakeModel([]), FakeBridge()), stdout=io.StringIO(), stderr=err) == 2
+    assert "never" in err.getvalue()
+    # chat rejects `never` already in the parser (usage error, exit 2).
+    with pytest.raises(SystemExit) as exc:
+        main(["chat", "--offline", "--config", str(cfg), "--approval", "never"],
+             deps=Deps(FakeModel([]), FakeBridge()), stdout=io.StringIO(), stderr=io.StringIO())
+    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize(("argv", "approval", "phase", "warned"), [

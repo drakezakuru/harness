@@ -1271,10 +1271,10 @@ def _limits_from_payload(raw: object) -> Limits | None:
 
 
 _LIMITS_FIELDS = {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth", "tokens", "seconds", "cycles",
-                  "protocol_errors", "repeated_actions", "no_progress_steps"}
+                  "protocol_errors", "repeated_actions", "no_progress_steps", "denied_in_row"}
 # S135-17 / S139-11: cycle-guard thresholds share the configured ranges; a snapshot
 # outside them cannot have come from config, so the whole snapshot is ignored.
-_LIMITS_RANGES = {"repeated_actions": (2, 10), "no_progress_steps": (3, 40)}
+_LIMITS_RANGES = {"repeated_actions": (2, 10), "no_progress_steps": (3, 40), "denied_in_row": (1, 10)}
 
 
 def _parse_child_limits(raw: object, known_ids: set[str]) -> dict[str, Limits] | None:

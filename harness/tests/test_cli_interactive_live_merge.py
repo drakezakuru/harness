@@ -26,7 +26,8 @@ def _chat_choices():
     parser = _build_parser()
     chat = next(action for action in parser._actions if getattr(action, "dest", None) == "cmd")
     chat_parser = chat.choices["chat"]
-    return next(a for a in chat_parser._actions if a.dest == "mode").choices
+    # W045-04: approval modes moved to --approval; --mode is a legacy alias that also takes phases.
+    return next(a for a in chat_parser._actions if a.dest == "approval").choices
 
 
 def test_external_approval_gate_modes_reach_the_cli_parser_and_repl():

@@ -318,7 +318,8 @@ def test_cli_data_commands_do_not_load_config_or_run(source, monkeypatch):
     from sqwidix import cli
 
     root, file = source
-    monkeypatch.setattr(cli, "resolve_config", lambda *_: pytest.fail("unexpected config"))
+    # W045-01: every non-data command resolves its config through `choose_config`.
+    monkeypatch.setattr(cli, "choose_config", lambda *_a, **_k: pytest.fail("unexpected config"))
     monkeypatch.setattr(cli, "_cmd_run", lambda *_: pytest.fail("unexpected runner"))
     common = (file, "--workdir", str(root))
     code, out, err = cli_call("validate", *common, "--json")
