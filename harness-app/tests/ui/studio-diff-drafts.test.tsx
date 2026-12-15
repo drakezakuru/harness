@@ -6,6 +6,7 @@ import * as studio from "../../src/renderer/studio";
 import StudioDiffViewer from "../../src/renderer/components/StudioDiffViewer";
 import Composer from "../../src/renderer/shell/Composer";
 import App from "../../src/renderer/App";
+import { saveNote } from "./composerNote";
 
 const path = "src/строка.ts", second = "other/строка.ts";
 function patch(file: string) {
@@ -98,7 +99,7 @@ it("keeps a hidden line draft when the composer starts its thread in the same pa
   click("Import");
   const target = line(10, en.old, "one"), draft = "  clarify this line\nlater  ";
   click(target); write(editor(en, 10), draft); click("Hide");
-  write(screen.getByRole("textbox", { name: "Message" }), "Start this review"); click("Send");
+  saveNote("Start this review");
   expect(screen.getByLabelText("Posted notes").textContent).toBe("Start this review");
   click("Reopen"); click(target);
   expect(editor(en, 10).value).toBe(draft);
@@ -115,8 +116,7 @@ it.each([true, false])("keeps the visible preview's fold state and composer focu
   click(line(2, en.next, "Open a local review.", file)); write(editor(en, 2, file), draft);
   if (folded) fireEvent.click(toggle());
   const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
-  composer.focus(); write(composer, "First message from the composer");
-  fireEvent.keyDown(composer, { key: "Enter" });
+  composer.focus(); saveNote("First message from the composer", composer);
   expect(screen.getByRole("heading", { name: "First message from the composer" })).toBeTruthy();
   expect.soft(toggle().getAttribute("aria-expanded")).toBe(String(!folded));
   expect(document.activeElement === composer).toBe(true);
@@ -136,7 +136,7 @@ it("never attaches an empty conversation's line draft to an existing thread, eve
       {s.threads.map(thread => <button key={thread.id} onClick={() => s.selectThread(thread.id)}>{thread.title}</button>)}</>;
   }
   render(<LanguageProvider><studio.StudioProvider><Shell text={patch(path)} /><Composer /><Navigation /></studio.StudioProvider></LanguageProvider>);
-  write(screen.getByRole("textbox", { name: "Message" }), "Earlier thread"); click("Send");
+  saveNote("Earlier thread");
   click("New conversation"); click("Import");
   const target = line(10, en.old, "one");
   click(target); write(editor(en, 10), "not for the earlier thread"); click("Hide");
@@ -159,7 +159,7 @@ it.each(["replacement import", "different project"])("does not attach invalidate
     click("Choose example project"); expect((await screen.findByLabelText("Selected project")).textContent).toBe("Example project");
   }
   click("Import"); // Same path, coordinates and contents, but not the same review.
-  write(screen.getByRole("textbox", { name: "Message" }), "Start the new review"); click("Send");
+  saveNote("Start the new review");
   click(target); expect(editor(en, 10).value).toBe("");
   expect(screen.getByLabelText("Posted notes").textContent).toBe("Start the new review");
 });

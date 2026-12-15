@@ -25,7 +25,7 @@ export default function PlanCard() {
     <section className="cy-card cy-plan-card" role="region" aria-label={t("Pre-edit plan review", "План перед правками")}>
       <header className="cy-card-head">
         <h3>{t("Plan ready for approval", "План готов к утверждению")}</h3>
-        <span className="badge">waiting_plan</span>
+        <span className="badge" data-state="waiting_plan">{t("Awaiting plan approval", "Ждёт утверждения плана")}</span>
       </header>
       <p>{plan.summary}</p>
       <ul>
@@ -52,6 +52,7 @@ export default function PlanCard() {
       <div className="cy-actions">
         <button
           type="button"
+          className="cy-primary"
           disabled={readOnly || busy}
           onClick={() => void decide("approve")}
         >

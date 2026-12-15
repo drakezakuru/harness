@@ -13,7 +13,7 @@ import FirstRunChecklist from "./FirstRunChecklist";
 import { useOptionalCycle } from "../cycle/store";
 
 import { useStudio } from "../studio";
-import { useI18n } from "../i18n";
+import { useI18n, useMessage } from "../i18n";
 import { chatCount } from "./chatCounts";
 import { buildCheckpoints } from "./checkpoints";
 import type { FileClaimInfo } from "./fileClaims";
@@ -30,13 +30,13 @@ type Thread = NonNullable<Studio["thread"]>;
 type Message = Thread["messages"][number];
 
 function Greeting({ real }: { real: boolean }) {
-  const { t } = useI18n(), hour = new Date().getHours();
-  const greeting = hour < 5 ? t("Hello", "Доброй ночи") : hour < 12 ? t("Good morning", "Доброе утро") : hour < 18 ? t("Good afternoon", "Добрый день") : t("Good evening", "Добрый вечер");
+  // W045-13: no time-of-day salutation; W045-12: copy matches Send → Start cycle.
+  const message = useMessage();
   return <div className="hc-greeting">
     <HarnessChibi />
-    <h2 className="hc-wordmark">Sqwidix</h2><p className="hc-salutation">{greeting}.</p>
-    <p>{real ? t("Describe a task and choose Cycle to review its launch settings.", "Опишите задачу и выберите «Цикл», чтобы проверить параметры запуска.")
-      : t("What would you like to work on? Describe a task to try in a local simulation.", "С чего начнём? Опишите задачу, чтобы попробовать её в локальной симуляции.")}</p>
+    <h2 className="hc-wordmark">Sqwidix</h2><p className="hc-salutation">{message("greetingHello")}.</p>
+    <p className="hc-greeting-hint">{message(real ? "greetingRealHint" : "greetingFakeHint")}</p>
+    <p className="hc-greeting-hint">{message("greetingNoteHint")}</p>
   </div>;
 }
 function QuickActions({ openTab }: Pick<Studio, "openTab">) {

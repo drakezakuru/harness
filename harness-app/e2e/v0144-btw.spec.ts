@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveNote } from "./composer-note";
 
 test("a side question is ephemeral and Escape dismisses it", async ({ page }) => {
   await page.goto("/");
@@ -16,8 +17,7 @@ test("a side question is ephemeral and Escape dismisses it", async ({ page }) =>
 test("quotes a selected assistant fragment without posting it", async ({ page }) => {
   await page.goto("/");
   const input = page.getByRole("textbox", { name: "Message", exact: true });
-  await input.fill("Keep a local note");
-  await input.press("Enter");
+  await saveNote(page, "Keep a local note");
   const paragraph = page.locator("[data-assistant-id] .hc-markdown p").first();
   await expect(paragraph).toBeVisible();
   const quoted = await paragraph.evaluate(el => {

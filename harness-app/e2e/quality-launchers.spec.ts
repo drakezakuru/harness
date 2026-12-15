@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { QualityShift } from "../src/renderer/quality/shift";
+import { saveNote } from "./composer-note";
 
 const labels = {
   en: { actions: "Local actions", review: "Local QA review", palette: "Command Palette", editor: "Message",
@@ -156,8 +157,7 @@ for (const scenario of [
     const toggle = shift.getByRole("button", exact(l.active));
     // Exercise both modes: an existing transcript must not gain a row; an empty thread must not be created.
     if (lang === "en") {
-      await editor.fill(note);
-      await editor.press("Enter");
+      await saveNote(page, note);
       await expect(history).toContainText("No agent was started.");
     }
     const rowCount = lang === "en" ? await history.locator(":scope > *").count() : 0;

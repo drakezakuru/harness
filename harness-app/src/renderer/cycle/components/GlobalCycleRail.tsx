@@ -17,7 +17,7 @@ export default function GlobalCycleRail() {
       <div className="cy-rail-head">
         <strong>{t("Cycles", "Циклы")}</strong>
         {activeRuns.length > 0 && (
-          <button type="button" onClick={() => void stopAllCycles()}>
+          <button type="button" className="cy-danger" onClick={() => void stopAllCycles()}>
             {t("Stop all", "Стоп всех")}
           </button>
         )}
@@ -28,7 +28,7 @@ export default function GlobalCycleRail() {
           return (
             <li key={r.cycle} data-folder={r.folderId}>
               <span>
-                <strong>{r.folderName}</strong> · {displayStatusLabel(deriveDisplayStatus(r), language)} (step {r.step})
+                <strong>{r.folderName}</strong> · {displayStatusLabel(deriveDisplayStatus(r), language)} ({t(`step ${r.step}`, `шаг ${r.step}`)})
               </span>
               {running && (
                 <button type="button" onClick={() => void stopCycle(r.cycle, "graceful")}>

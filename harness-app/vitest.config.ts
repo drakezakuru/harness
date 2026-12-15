@@ -7,5 +7,7 @@ export default defineConfig({
     // Parallel jsdom imports and layout queries can starve each other on Steam Deck.
     maxWorkers: 2,
     restoreMocks: true,
+    // Fixed UI locale (navigator.language = en-US); see tests/setup-locale.ts.
+    setupFiles: ["tests/setup-locale.ts"],
   },
 });

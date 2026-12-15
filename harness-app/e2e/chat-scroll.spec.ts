@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { saveNote } from "./composer-note";
 
 test.beforeEach(async ({ context, baseURL }) => {
   const origin = new URL(baseURL!).origin;
@@ -17,8 +18,7 @@ const gap = (page: Page) => transcript(page).evaluate(el => el.scrollHeight - el
 const wrappingText = "The review compares the current layout with the proposed changes. ".repeat(7);
 
 async function send(page: Page, text: string) {
-  await editor(page).fill(text);
-  await editor(page).press("Enter");
+  await saveNote(page, text);
 }
 async function history(page: Page) {
   await page.goto("/");

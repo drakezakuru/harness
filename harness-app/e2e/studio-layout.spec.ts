@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { saveNote } from "./composer-note";
 
 const sizes = [[320, 568], [360, 640], [800, 600], [1280, 800]] as const;
 const names = ["A", "B"].map(end => `Layout-${"Ж".repeat(54)}-${end}`);
@@ -47,8 +48,7 @@ async function openStudio(page: Page, lang: Lang, width: number, height: number)
   await expect(page.getByTitle(names[0]!, { exact: true }).first()).toBeAttached();
   await expect(page.locator(".studio-shell")).toHaveCSS("font-size", "18px");
   const editor = page.getByRole("textbox", { name: copy[lang].message, exact: true });
-  await editor.fill(threadTitle);
-  await editor.press("Enter");
+  await saveNote(page, threadTitle);
   await expect(page.getByRole("heading", { name: threadTitle, exact: true })).toBeVisible();
 }
 

@@ -1,6 +1,7 @@
 import { useState, type KeyboardEvent } from "react";
 import { isTerminalCycle } from "../reducer";
 import { useI18n } from "../../i18n";
+import "./cycle.css";
 import { buildSafeHunkSteerPayload, useOptionalCycle } from "../store";
 
 export default function DiffHunkComments({

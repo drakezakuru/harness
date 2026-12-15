@@ -23,7 +23,9 @@ export default defineConfig({
     baseURL,
     browserName: "chromium",
     headless: true,
-    locale: "ru-RU",
+    // W045-13: the UI language follows navigator.language (ru* → Russian). Specs assert
+    // English copy, so the default locale is fixed; Russian specs opt in with test.use({ locale: "ru-RU" }).
+    locale: "en-US",
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
     serviceWorkers: "block",

@@ -1,5 +1,6 @@
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import type { QualityShift } from "../src/renderer/quality/shift";
+import { saveNote } from "./composer-note";
 
 const KEY = "harness.studio.quality-session.v1";
 const GOAL = "Проверить интерфейс";
@@ -83,7 +84,7 @@ async function inlineAboveComposer(card: Locator, field: Locator) {
 
 test("the composer asks before starting; the fixed local review survives RU, reload and Stop", async ({ page }, info) => {
   const history = page.getByRole("log");
-  await send(page, "A normal local chat note");
+  await saveNote(page, "A normal local chat note");
   await page.clock.runFor(2_000);
   await expect(history).toContainText("No agent was started.");
   // Count actual message rows; lazy Markdown may commit after the local reply is already visible.
@@ -162,7 +163,7 @@ test("the composer asks before starting; the fixed local review survives RU, rel
   await page.reload(); // A new renderer of the same tab, not a seeded checkpoint.
   await expect(button(ru, "Остановить локальную проверку")).toBeVisible();
   expect(await checkpoint(page)).toEqual(second);
-  await send(page, "Обычная заметка во время проверки", "Сообщение");
+  await saveNote(page, "Обычная заметка во время проверки");
   await page.clock.runFor(2_000);
   await expect(history).toContainText("Обычная заметка во время проверки");
   await expect(history).toContainText("Агент не запускался.");
@@ -194,7 +195,7 @@ test("the composer asks before starting; the fixed local review survives RU, rel
 
 test("a bare command in a thread saves a generic objective, never the thread or unsent draft", async ({ page }) => {
   const title = "Private thread marker", draft = "Private draft marker";
-  await send(page, title);
+  await saveNote(page, title);
   await page.clock.runFor(2_000);
   await expect(page.getByRole("log")).toContainText("No agent was started.");
   await send(page, "work 15 min");
