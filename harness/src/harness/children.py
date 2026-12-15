@@ -33,6 +33,70 @@ from harness.subagent_registry import BUILTIN_CORE_TOOLS, RoleNotFoundError, Sub
 
 ALWAYS = frozenset({"jev_ask", "finish"})
 ROLES = BUILTIN_CORE_TOOLS
+
+# ---------------------------------------------------------------------------
+# 0.1.4.6 contract 2: child_spawned / child_step / child_finished stream events
+# ---------------------------------------------------------------------------
+
+CHILD_STEP_KINDS = ("thought", "cmd", "read", "search", "edit", "text")
+CHILD_FINISHED_STATES = ("completed", "partial", "failed", "stopped")
+CHILD_DETAIL_MAX = 160
+_STEP_KIND_BY_ACTION: dict[str, str] = {
+    **dict.fromkeys(("read", "skill_view", "todo_read", "web_fetch", "browser_screenshot"), "read"),
+    **dict.fromkeys(("grep", "search_text", "search_files", "code_search", "code_map", "web_search"), "search"),
+    **dict.fromkeys(("write", "edit", "str_replace"), "edit"),
+    **dict.fromkeys(("todo_write", "plan_write", "plan_split", "stage_start", "stage_finish", "jev_ask"), "thought"),
+    **dict.fromkeys(("finish", "ask_user"), "text"),
+}
+_DETAIL_KEYS = ("path", "pattern", "query", "url", "command", "name", "selector", "task_id", "summary", "question")
+
+
+def child_step_kind(action_type: str) -> str:
+    """Map a child's tool to the Desktop feed grammar; anything that runs something is `cmd`."""
+    return _STEP_KIND_BY_ACTION.get(action_type, "cmd")
+
+
+def child_step_detail(params: Mapping[str, Any] | None) -> str:
+    """Short, redacted, single-line detail of a child step (never the whole argument set)."""
+    if not isinstance(params, Mapping):
+        return ""
+    for key in _DETAIL_KEYS:
+        value = params.get(key)
+        if isinstance(value, (str, int, float)) and str(value).strip():
+            text = " ".join(redact(str(value)).split())
+            return text if len(text) <= CHILD_DETAIL_MAX else text[: CHILD_DETAIL_MAX - 1] + "…"
+    return ""
+
+
+def child_finished_state(stop_reason: str, partial: bool) -> str:
+    if not partial and stop_reason == "finish":
+        return "completed"
+    if stop_reason in ("stopped", "cancelled", "user_cancel"):
+        return "stopped"
+    return "partial" if partial else "failed"
+
+
+def child_spawned_payload(registry: SubagentRegistry, *, child_id: str, parent: str, role: str, goal: str,
+                          per_invocation_model: str | None = None) -> dict[str, Any]:
+    from .subagent_registry import MODEL_INHERIT, color_for_role, effective_color
+
+    try:
+        spec = registry.get(role)
+    except RoleNotFoundError:
+        color, model = color_for_role(role), None
+    else:
+        color, model = effective_color(spec), spec.model
+    goal_text = " ".join(redact(str(goal)).split())
+    return {
+        "child_id": child_id, "parent": parent, "role": role,
+        "goal": goal_text if len(goal_text) <= 2000 else goal_text[:1999] + "…",
+        "color": color, "model": per_invocation_model or model or MODEL_INHERIT,
+    }
+
+
+def child_summary_text(summary: Any) -> str:
+    text = " ".join(redact(str(summary or "")).split())
+    return text if len(text) <= 2000 else text[:1999] + "…"
 MAX_PARALLEL_CHILDREN = 4
 # S139-13: Codebuff MAX_SPAWN_AGENTS_PER_CALL / MAX_LIVE_SUBAGENTS_PER_ROOT.
 MAX_SPAWNS_PER_CALL = 6
