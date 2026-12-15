@@ -1,4 +1,5 @@
 import {expect, test} from "@playwright/test";
+import { saveNote } from "./composer-note";
 
 test("keeps proposal edits and keyboard focus across the first message, and warns only until Cancel", async ({ page }) => {
   await page.goto("/");
@@ -7,7 +8,7 @@ test("keeps proposal edits and keyboard focus across the first message, and warn
   const minutes = page.getByRole("spinbutton", { name: "Duration (min)" });
   await editor.fill("work 1 hour: Review labels"); await editor.press("Enter");
   await goal.fill("Inspect edited form"); await minutes.fill("17");
-  await editor.fill("A real local thread"); await editor.press("Enter");
+  await saveNote(page, "A real local thread");
   await expect(page.getByRole("log")).toContainText("A real local thread");
   await expect(editor).toBeFocused(); await expect(goal).toHaveValue("Inspect edited form");
   const newThread = page.getByRole("button", { name: /^New thread/ });

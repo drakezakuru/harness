@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import App from "../../src/renderer/App";
+import { saveNote } from "./composerNote";
 
 const goal = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Objective" });
 const minutes = () => screen.getByRole<HTMLInputElement>("spinbutton", { name: "Duration (min)" });
@@ -36,7 +37,7 @@ it("keeps an unstarted QA draft when the greeting becomes a thread and when navi
   const objective = await screen.findByRole("textbox", { name: "Objective" });
   fireEvent.change(objective, { target: { value: "Inspect keyboard navigation" } });
   fireEvent.change(minutes(), { target: { value: "17" } });
-  typeCommand("Open a local thread");
+  saveNote("Open a local thread");
   expect(screen.getByRole("log")).toBeTruthy();
   expect([goal().value, minutes().value]).toEqual(["Inspect keyboard navigation", "17"]);
   const back = screen.getByRole("button", { name: "Back" });
@@ -64,7 +65,7 @@ it("warns before unloading edited proposal fields, without writing or starting a
 });
 
 it("disarms QA action buttons when a keyboard shortcut changes the conversation", async () => {
-  render(<App />); typeCommand("Existing thread"); typeCommand("work 10 min: Review labels");
+  render(<App />); saveNote("Existing thread"); typeCommand("work 10 min: Review labels");
   const start = await screen.findByRole("button", { name: "Start local QA" });
   start.focus(); fireEvent.keyDown(start, { key: "n", ctrlKey: true });
   expect(screen.queryByRole("log")).toBeNull();

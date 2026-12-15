@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveNote } from "./composer-note";
 
 test("downloads exactly the current transcript as UTF-8 in the isolated browser", async ({ page }) => {
   await page.goto("/");
@@ -6,10 +7,10 @@ test("downloads exactly the current transcript as UTF-8 in the isolated browser"
   const save = page.getByRole("button", { name: "Save transcript (.txt)", exact: true });
   const input = page.getByRole("textbox", { name: "Message", exact: true });
   await actions.click(); await expect(save).toHaveCount(0); await actions.press("Escape");
-  await input.fill("Another local thread"); await input.press("Enter");
+  await saveNote(page, "Another local thread");
   await page.keyboard.press("Control+n");
   const authored = "CON / Разбор\n\n```ts\n  const 値 = '<b>';  \n\treturn 値;\n```";
-  await input.fill(authored); await input.press("Enter");
+  await saveNote(page, authored);
   await expect(page.getByRole("log")).toContainText("No agent was started.");
   await input.fill("unsent — this must stay private");
   const title = await page.getByRole("heading", { level: 1 }).innerText();
@@ -41,7 +42,7 @@ test("a stalled clipboard can't block manual export or overwrite its selection w
   });
   await page.goto("/");
   const editor = page.getByRole("textbox", { name: "Message", exact: true });
-  await editor.fill("A submitted note"); await editor.press("Enter");
+  await saveNote(page, "A submitted note");
   await editor.fill("Not part of the export");
   const actions = page.getByLabel("Local actions", { exact: true });
   await actions.click(); await page.getByRole("button", { name: "Save transcript (.txt)", exact: true }).click();
@@ -73,7 +74,7 @@ test("Electron renderer offers manual copy without a download on a compact scree
   let downloads = 0; page.on("download", () => downloads++);
   await page.goto("/");
   const input = page.getByRole("textbox", { name: "Message" }), actions = page.getByLabel("Local actions");
-  await input.fill("Review this change"); await input.press("Enter");
+  await saveNote(page, "Review this change");
   await actions.click();
   const save = page.getByRole("button", { name: "Save transcript (.txt)" });
   await expect(save).toBeInViewport({ ratio: 1 });

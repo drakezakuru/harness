@@ -6,6 +6,7 @@ import { StudioProvider, useStudio } from "../../src/renderer/studio";
 import { LanguageProvider, useI18n } from "../../src/renderer/i18n";
 import type { DesktopApiLike } from "../../src/renderer/api/client";
 import { transcriptFilename } from "../../src/renderer/studio/transcript";
+import { saveNote } from "./composerNote";
 
 const enSave = "Save transcript (.txt)", ruSave = "Сохранить переписку (.txt)";
 const text = "Код / code:\n\n```js\n  const 漢 = '<tag>';  \n\treturn 漢;\n```";
@@ -51,7 +52,7 @@ function menuItem(name: string, menuName = "Local actions") {
 }
 function send(value: string) {
   const box = screen.getByRole("textbox", { name: "Message" });
-  fireEvent.change(box, { target: { value } }); fireEvent.keyDown(box, { key: "Enter" });
+  saveNote(value, box);
 }
 function read(blob: Blob) {
   return new Promise<string>((resolve, reject) => {

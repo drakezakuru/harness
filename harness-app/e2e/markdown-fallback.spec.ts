@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveNote } from "./composer-note";
 
 test("a missing Markdown chunk leaves the local thread and unsent draft usable", async ({ page, context, baseURL }) => {
   const origin = new URL(baseURL!).origin;
@@ -43,7 +44,7 @@ test("a missing Markdown chunk leaves the local thread and unsent draft usable",
   let original: string | null;
   try {
     await editor.fill(authored);
-    await editor.press("Enter");
+    await saveNote(page);
     await editor.fill(draft);
     await expect(raw).toContainText("**Diff**"); // The real Suspense placeholder, before the failure.
     original = await raw.textContent();
@@ -63,7 +64,7 @@ test("a missing Markdown chunk leaves the local thread and unsent draft usable",
   await page.getByRole("button", { name: "Закрыть настройки" }).click();
   await expect(notice).toHaveText(/форматирован.*продолжать/i);
   await expect(editor).toHaveValue(draft);
-  await editor.press("Enter");
+  await saveNote(page);
   await expect(history).toContainText(draft.trim());
   await expect(notice).toHaveCount(2); // A new reply also survives the cached rejection.
   expect(imports).toEqual([aborted]);

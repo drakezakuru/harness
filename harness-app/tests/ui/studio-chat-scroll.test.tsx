@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import { LanguageProvider, useI18n } from "../../src/renderer/i18n";
 import ConversationPane from "../../src/renderer/shell/ConversationPane";
 import { StudioProvider, useStudio } from "../../src/renderer/studio";
+import { saveNote } from "./composerNote";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
@@ -15,8 +16,7 @@ function SwitchLanguage() {
 function start(extra?: ReactNode) {
   render(<LanguageProvider><StudioProvider>{extra}<SwitchLanguage /><ConversationPane /></StudioProvider></LanguageProvider>);
   const input = screen.getByRole("textbox", { name: "Message" });
-  fireEvent.change(input, { target: { value: "First note" } });
-  fireEvent.keyDown(input, { key: "Enter" });
+  saveNote("First note", input);
   return screen.getByRole("region", { name: "Chat transcript" });
 }
 
@@ -51,7 +51,7 @@ it("a local send resumes follow even when its user row is batched with an activi
   const input = screen.getByRole("textbox", { name: "Message" });
   fireEvent.change(input, { target: { value: "My follow-up" } });
   expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy(); // editing alone is not a send
-  fireEvent.keyDown(input, { key: "Enter" });
+  saveNote(undefined, input);
   expect(screen.getByRole("log").textContent).toContain("My follow-up");
   expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
   expect(document.activeElement).toBe(input);

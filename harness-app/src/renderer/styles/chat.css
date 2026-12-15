@@ -40,7 +40,8 @@
 .hc-chat .hc-greeting { margin: 0 auto 24px; text-align: center; }
 .hc-chat .hc-greeting .hc-wordmark { margin: 0; color: var(--fg-primary); font-size: clamp(2em, 5cqw, 2.7em); line-height: 1.12; font-weight: 650; letter-spacing: -.055em; }
 .hc-chat .hc-greeting .hc-salutation { margin: 8px auto 0; color: var(--fg-secondary); font-size: var(--ui-font-size); font-weight: 500; }
-.hc-chat .hc-greeting p:last-child { margin: 8px auto 0; color: var(--fg-caption); max-width: 42ch; text-wrap: balance; }
+.hc-chat .hc-greeting .hc-greeting-hint { margin: 8px auto 0; color: var(--fg-caption); max-width: 42ch; text-wrap: balance; }
+.hc-chat .hc-greeting .hc-greeting-hint + .hc-greeting-hint { margin-top: 4px; font-size: var(--text-meta); }
 .hc-chat .hc-setup { margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
 .hc-chat .hc-setup h3 { margin: 0; font-size: 1em; }
 .hc-chat .hc-setup ol { margin: 8px 0; padding-inline-start: 24px; }
@@ -174,7 +175,7 @@
 @container hc-chat (max-width: 445px) {
   .hc-chat .hc-header { gap: 5px; padding-inline: 10px 6px; }.hc-chat .hc-header-tools { gap: 0; }
   .hc-chat .hc-header-tools button { min-width: 28px; }.hc-chat .hc-policy > span, .hc-chat .hc-context, .hc-chat .hc-stop span { display: none; }
-  .hc-chat .hc-model { max-width: 26cqw; }.hc-chat .hc-user { max-width: 92%; }.hc-chat .hc-greeting p:last-child { max-width: 32ch; }
+  .hc-chat .hc-model { max-width: 26cqw; }.hc-chat .hc-user { max-width: 92%; }.hc-chat .hc-greeting .hc-greeting-hint { max-width: 32ch; }
   .hc-chat .hc-quick { gap: 5px; }.hc-chat .hc-quick button { padding-inline: 8px; }
 }
 @media (max-height: 560px) {

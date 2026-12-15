@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { QualityShift } from "../src/renderer/quality/shift";
+import { saveNote } from "./composer-note";
 
 const thread = "Existing keyboard review";
 const objective = "Inspect keyboard labels";
@@ -20,7 +21,7 @@ test.beforeEach(async ({ page }) => {
   await page.clock.install({ time: new Date(noon - minute) });
   await page.clock.pauseAt(new Date(noon));
   await page.goto("/");
-  await send(page, thread);
+  await saveNote(page, thread);
   await expect(page.getByRole("log")).toContainText(thread);
 });
 

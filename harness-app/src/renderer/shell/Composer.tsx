@@ -1,7 +1,7 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, BookOpen, ChevronDown, FileDiff, Folder, Layers2, ListChecks, Plus, ShieldCheck, Square } from "lucide-react";
+import { ArrowUp, BookOpen, ChevronDown, FileDiff, Folder, Layers2, ListChecks, NotebookPen, Plus, ShieldCheck, Square } from "lucide-react";
 import { useStudio } from "../studio";
-import { localModelLabel, useI18n } from "../i18n";
+import { localModelLabel, useI18n, useMessage } from "../i18n";
 import { permissionLabel, PERMISSION_MODES, type PermissionMode } from "../../shared/permissions";
 import { parseBtwCommand, useOptionalBtw } from "../components/BtwPopover";
 import TranscriptExport from "../components/transcriptExport";
@@ -13,6 +13,7 @@ import { useEscapeLayer } from "./escapeLayers";
 export default function Composer() {
   const { thread, draft, setDraft, submit, stop, model, models, setModel, permissionMode, setPermissionMode, folderName, folderId, openTab, openExample, native } = useStudio();
   const { language, t } = useI18n();
+  const message = useMessage();
   const quality = useQualityShift();
   const cycle = useOptionalCycle();
   const btw = useOptionalBtw();
@@ -75,6 +76,17 @@ export default function Composer() {
       return;
     }
     if (quality.requestCommand(value)) { setDraft(""); return; }
+    // W045-12 (Q3): Send with a task opens Start cycle with the goal filled in.
+    // A running local simulation keeps its steer semantics; notes live in the + menu.
+    if (cycle && !running) {
+      cycle.openStartCard({ goal: value, currentPermission: permissionMode });
+      setDraft("");
+      return;
+    }
+    submit(value, "composer"); input.current?.focus();
+  }
+  function saveNote() {
+    if (!value || tooLong) return;
     submit(value, "composer"); input.current?.focus();
   }
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -102,6 +114,7 @@ export default function Composer() {
           onKeyDown={e => { if (e.key === "Escape" && menu.current?.open) { e.preventDefault(); e.stopPropagation(); menuAction(() => {}); } }}>
           <summary aria-label={actionsLabel} title={actionsLabel}><Plus size={17} aria-hidden="true" /></summary>
           <div className="hc-menu"><span className="hc-menu-folder"><Folder size={13} />{folderName || t("No folder selected", "Папка не выбрана")}</span>
+            <button type="button" disabled={!value || tooLong || Boolean(realTarget)} title={message("composerNoteTitle")} onClick={() => menuAction(saveNote)}><NotebookPen size={15} aria-hidden="true" />{message("composerNote")}</button>
             <button type="button" onClick={() => menuAction(() => openTab("diff"))}><FileDiff size={15} />{t("View change preview", "Предпросмотр изменений")}</button>
             <button type="button" onClick={() => menuAction(openExample)}><BookOpen size={15} />{t("Open example thread", "Открыть пример треда")}</button>
             {thread && count > 0 && <TranscriptExport key={thread.id} thread={thread} native={native} menuAction={menuAction} />}

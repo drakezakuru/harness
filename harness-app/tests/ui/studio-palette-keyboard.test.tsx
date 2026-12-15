@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it } from "vitest";
 import StudioShell from "../../src/renderer/shell/StudioShell";
 import { StudioProvider } from "../../src/renderer/studio";
+import { saveNote } from "./composerNote";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
@@ -19,8 +20,7 @@ it("can dismiss the palette immediately while its chunk is loading", () => {
 function setup() {
   render(<StudioProvider><StudioShell /></StudioProvider>);
   const editor = screen.getByRole("textbox", { name: "Message" });
-  fireEvent.change(editor, { target: { value: "New thread notes" } });
-  fireEvent.keyDown(editor, { key: "Enter" });
+  saveNote("New thread notes", editor);
   const threadRow = screen.getByRole("button", { name: /^New thread notes(?: · In progress)?$/ });
   const opener = screen.getByRole("button", { name: /Command Palette/ });
   async function open() {

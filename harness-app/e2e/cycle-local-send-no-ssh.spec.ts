@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { saveNote } from "./composer-note";
 
 test("Local send and Cycle launch never emit SSH or legacy task.run fields", async ({ page }) => {
   await page.addInitScript(() => {
@@ -16,7 +17,7 @@ test("Local send and Cycle launch never emit SSH or legacy task.run fields", asy
   await page.goto("/");
   const editor = page.getByRole("textbox", { name: "Message", exact: true });
   await editor.fill("Check local note safety");
-  await editor.press("Enter");
+  await saveNote(page);
 
   await page.getByRole("button", { name: "Cycle", exact: true }).click();
   await page.getByLabel("Goal").fill("Local run without ssh");
