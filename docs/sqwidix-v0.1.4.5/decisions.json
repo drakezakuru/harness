@@ -1,0 +1,200 @@
+{
+  "version": "0.1.4.5",
+  "internal_version": "0.1.16",
+  "decided_at": "2026-12-15",
+  "status": "decided",
+  "source": "docs/sqwidix-v0.1.4.5/REVIEW.md + USAGE-LOG.md (ручное использование 0.1.15 2026-12-15: 6 P1 + 9 P2 + 5 P3)",
+  "totals": {
+    "items": 17,
+    "owner_questions": 3
+  },
+  "merges": [],
+  "items": {
+    "W045-01": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-01"
+      ],
+      "zone": "Z1-CLI-CONFIG",
+      "scope_note": "единый резолвер harness.toml для всех команд кроме init; doctor показывает выбранный конфиг"
+    },
+    "W045-02": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-02"
+      ],
+      "zone": "Z3-CHAT",
+      "scope_note": "режим подтверждений не включает intake; ultra-intake без выдуманных ответов по умолчанию; склонение в шаблонах"
+    },
+    "W045-03": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-03"
+      ],
+      "zone": "Z2-SESSION-LOOP",
+      "scope_note": "0600 для всех файлов сессии (session/transcript/jev), 0700 для каталогов, починка прав при resume"
+    },
+    "W045-04": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-04"
+      ],
+      "zone": "Z1-CLI-CONFIG",
+      "scope_note": "--approval и --phase раздельно в run и chat; --mode — алиас с deprecated; точные подсказки permission_required"
+    },
+    "W045-05": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-07"
+      ],
+      "zone": "Z2-SESSION-LOOP",
+      "scope_note": "non-interactive: отказ пола -> наблюдение denied, stop после limits.denied_in_row (2) подряд"
+    },
+    "W045-06": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-08"
+      ],
+      "zone": "Z2-SESSION-LOOP",
+      "scope_note": "summary card: changes из writes.jsonl, evidence из успешных проверок"
+    },
+    "W045-07": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-09"
+      ],
+      "zone": "Z2-SESSION-LOOP",
+      "scope_note": "одно предупреждение о повторе; N -> warn, N+1 -> stop; тест на точный шаг"
+    },
+    "W045-08": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-10"
+      ],
+      "zone": "Z3-CHAT",
+      "scope_note": "мутирующие слэш-команды при активном воркере -> worker_busy; задача при занятом воркере -> предложение /queue"
+    },
+    "W045-09": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-11"
+      ],
+      "zone": "Z3-CHAT",
+      "scope_note": "/status из одного снапшота воркера без дублей и нулевых счётчиков"
+    },
+    "W045-10": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-12"
+      ],
+      "zone": "Z3-CHAT",
+      "scope_note": "/btw разворачивает протокольный JSON в текст; промпт без JSON-протокола"
+    },
+    "W045-11": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-05"
+      ],
+      "zone": "Z4-ELECTRON-UI",
+      "scope_note": "cycle.css для .cy-* + Playwright screenshot-тесты Start/running/finished в двух темах"
+    },
+    "W045-12": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-06"
+      ],
+      "zone": "Z4-ELECTRON-UI",
+      "scope_note": "Send с задачей открывает Start cycle с заполненной целью (Q3); заметка — отдельное действие"
+    },
+    "W045-13": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-16",
+        "R-17"
+      ],
+      "zone": "Z4-ELECTRON-UI + Z1-CLI-CONFIG",
+      "scope_note": "локаль UI ru/en, приветствие, отступы чипов, дубль running; doctor 'итог' последней строкой, JEV-предупреждение один раз"
+    },
+    "W045-14": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-13"
+      ],
+      "zone": "Z2-SESSION-LOOP",
+      "scope_note": "убрать /home/ubuntu/skilldex-all-skills из дефолтов config.py и skills_kb.py"
+    },
+    "W045-15": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-14",
+        "R-18"
+      ],
+      "zone": "Z5-GUARDS-DOCS",
+      "scope_note": "README про Sqwidix, AGENTS.md разделить (Sqwidix в корне, swarmdeck в backend/), docs/README.md индекс, предпросмотр уборки dist/e2e-*; README и THIRD_PARTY_NOTICES.md фиксируют AGPL-3.0-or-later для harness-app при MIT-ядре (Q2)"
+    },
+    "W045-16": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "R-15"
+      ],
+      "zone": "Z5-GUARDS-DOCS",
+      "scope_note": "CI-guard неподключённых модулей по импорт-графу из точек входа + allowlist с причинами"
+    },
+    "W045-17": {
+      "decision": "take",
+      "target": "0.1.4.5",
+      "review": [
+        "tests"
+      ],
+      "zone": "Z5-GUARDS-DOCS",
+      "scope_note": "CLI-smoke на mock-провайдере (init/doctor/run/status/sessions/chat), права файлов, summary card; в acceptance.yml"
+    }
+  },
+  "owner_questions": {
+    "Q1": {
+      "topic": "main и публикация",
+      "options": [
+        "fast-forward main после 0.1.4.5 и опубликовать 0.1.16",
+        "публиковать каждую версию",
+        "оставить Draft"
+      ],
+      "recommendation": "fast-forward main после 0.1.4.5 и опубликовать 0.1.16",
+      "decision": "fast-forward main после 0.1.4.5 и опубликовать 0.1.16"
+    },
+    "Q2": {
+      "topic": "лицензия harness-app (AGPL-3.0-or-later при MIT-ядре)",
+      "options": [
+        "подтвердить AGPL и задокументировать",
+        "перевести Desktop на MIT"
+      ],
+      "recommendation": null,
+      "decision": "подтвердить AGPL и задокументировать",
+      "note": "рекомендации не было; владелец ответил «по рекомендациям» — выбран вариант без изменения лицензии (статус-кво), фиксируется в README и THIRD_PARTY_NOTICES.md в W045-15; перевод на MIT — отдельным решением"
+    },
+    "Q3": {
+      "topic": "поведение Send в Desktop",
+      "options": [
+        "открывать Start cycle с заполненной целью",
+        "сразу запускать с последними настройками"
+      ],
+      "recommendation": "открывать Start cycle с заполненной целью",
+      "decision": "открывать Start cycle с заполненной целью"
+    }
+  }
+}

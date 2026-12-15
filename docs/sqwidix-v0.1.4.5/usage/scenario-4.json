@@ -1,0 +1,7 @@
+[
+ {"action":"write","params":{"path":"notes.md","content":"# notes\n"}},
+ {"action":"finish","params":{"summary":"created notes.md"}},
+ "Side answer: 42",
+ {"action":"read","params":{"path":"notes.md"}},
+ {"action":"finish","params":{"summary":"read notes"}}
+]
