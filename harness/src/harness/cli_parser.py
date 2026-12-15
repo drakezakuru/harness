@@ -67,6 +67,23 @@ def _add_cycle_profile_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+# W045-04: одинаковый набор для `run` и `chat`; `never` — только вместе с `run --unsafe-auto`.
+APPROVAL_CHOICES: tuple[str, ...] = ("careful", "smart", "ultra", "always", "never")
+PHASE_CHOICES: tuple[str, ...] = ("plan", "build", "architect", "act")
+
+
+def _add_approval_phase_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--approval", choices=APPROVAL_CHOICES, default=None,
+        help="режим подтверждений: careful (по умолчанию, спрашивать перед изменениями), smart|ultra "
+             "(рутину внутри рабочей папки без вопросов), always; never — только с run --unsafe-auto",
+    )
+    parser.add_argument(
+        "--phase", choices=PHASE_CHOICES, default=None,
+        help="фаза сессии: plan|architect — только чтение и plan-файл; build|act — исполнение (по умолчанию)",
+    )
+
+
 def _add_local_capability_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--network", choices=("denied", "gate"), default="denied",
@@ -132,8 +149,9 @@ def _build_parser() -> SqwidixParser:
     run_p.add_argument("--command-id", help="UUID команды создания: тот же запрос после неизвестного исхода")
     run_p.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS", help="период опроса журнала событий")
     run_p.add_argument("--role", default=None)
+    _add_approval_phase_options(run_p)
     run_p.add_argument("--mode", choices=sorted(APPROVAL_MODES | frozenset(MODE_PHASE_ALIASES)), default=None,
-                       help="режим подтверждений (по умолчанию careful) или фаза: plan|architect (только чтение и plan-файл), build|act")
+                       help="устарел: используйте --approval и --phase (значение раскладывается так же)")
     run_p.add_argument("--goal", metavar="OBJECTIVE",
                        help="цель: /goal-режим с независимым verifier по свежему tool-доказательству")
     run_p.add_argument("--goal-check", action="append", default=[], metavar="CHECK",
@@ -153,10 +171,11 @@ def _build_parser() -> SqwidixParser:
     chat_p = sub.add_parser("chat", help="Интерактивный терминальный режим (REPL)")
     chat_p.add_argument("--config")
     chat_p.add_argument("--sprint-seconds", type=int, metavar="SECONDS")
-    chat_p.add_argument("--mode", choices=sorted(SELECTABLE_CHAT_MODES), default="careful",
-                        help="режим подтверждения; plan|build|architect|act — фаза сессии "
-                             "(plan: только чтение и plan-файл, переход в build — явный)")
-    chat_p.add_argument("--phase", choices=("plan", "build"), default=None, help=argparse.SUPPRESS)
+    _add_approval_phase_options(chat_p)
+    chat_p.add_argument("--mode", choices=sorted(SELECTABLE_CHAT_MODES | frozenset(MODE_PHASE_ALIASES)), default=None,
+                        help="устарел: используйте --approval и --phase (значение раскладывается так же)")
+    chat_p.add_argument("--intake", choices=("careful", "ultra", "off"), default="off",
+                        help="интервью перед задачей: off (по умолчанию) | careful | ultra; не зависит от --approval")
     chat_p.add_argument("--session", help="локальная сессия или UUID серверной задачи")
     chat_p.add_argument("--offline", action="store_true")
     chat_p.add_argument(

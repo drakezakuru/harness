@@ -22,6 +22,7 @@ if __name__ == "__main__" and sys.argv[1:3] in (["cycle", "export"], ["cycle", "
 import argparse
 import dataclasses
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -37,6 +38,7 @@ from typing import Any
 from . import plan_ingest
 from ._env import getenv
 from .atomic_write import atomic_write_text
+from .cli_parser import APPROVAL_CHOICES
 from .cli_parser import _build_parser as _build_parser
 from .cli_plugins import CliContext
 from .client_session import (
@@ -67,14 +69,28 @@ from .jev import HttpJevBridge
 from .local_mode import DEFAULT_CONFIG_NAME, LocalModeError, init_local
 from .loop import Deps, resume_task, run_task
 from .model import FallbackModel, HttpModel
-from .modes import MODE_PHASE_ALIASES, PHASE_BUILD, PHASE_PLAN, split_cli_mode
+from .modes import (
+    MODE_DEPRECATION_WARNING,
+    MODE_PHASE_ALIASES,
+    PHASE_BUILD,
+    ModeFlagConflict,
+    resolve_cli_flags,
+)
 from .notify import TelegramNotifier
 from .observability import ProgressPhase, agent_events, format_progress, render_progress_line
 from .profile import ProfileError
-from .project import cancel_session, init_project, read_cancel_marker, resolve_config, session_state, session_views
-from .safety import APPROVAL_MODES, SELECTABLE_CHAT_MODES, redact
+from .project import (
+    cancel_session,
+    choose_config,
+    init_project,
+    read_cancel_marker,
+    session_state,
+    session_views,
+)
+from .safety import APPROVAL_MODES, redact
 from .saved_approvals import CONFIRM_PROMPT, owner_answer
 from .secret_paths import is_secret_path, is_vcs_or_config_path
+from . import session as session_module
 from .session import SESSION_ID, VALID_WORKSPACE_STATUSES, Session, SessionError, new_session_id
 from .stdout_guard import take_over_stdout, takeOverStdout
 from .summary_cards import (
@@ -340,6 +356,15 @@ class _Env:
         self.stdin, self.stdout, self.stderr, self.environ = stdin, stdout, stderr, environ
         self.owner_factory, self.parser = owner_factory, parser
         self._owner = None
+        # W045-13: разовые предупреждения на весь запуск `main` (copy(env) делит этот set).
+        self.notices: set[str] = set()
+
+    def notice_once(self, key: str) -> bool:
+        """True только при первом вызове с `key` за запуск: повтор предупреждения не печатается."""
+        if key in self.notices:
+            return False
+        self.notices.add(key)
+        return True
 
     @property
     def server_mode(self) -> bool:
@@ -625,6 +650,51 @@ def _stats_diff(usage: dict[str, Any], stats: dict[str, Any]) -> None:
             stats["diff_artifact"] = str(usage["diff_artifact"])
 
 
+RUN_APPROVAL_MODES: frozenset[str] = frozenset(APPROVAL_CHOICES)
+_MODE_CAUSE = re.compile(r"режим (careful|always)\s*$")
+
+
+def _approval_phase(args: argparse.Namespace) -> tuple[str | None, str | None]:
+    """W045-04: `(phase, approval)` из `--approval`/`--phase` или устаревшего `--mode`."""
+    return resolve_cli_flags(mode=getattr(args, "mode", None), approval=getattr(args, "approval", None),
+                             phase=getattr(args, "phase", None), approval_modes=RUN_APPROVAL_MODES)
+
+
+def _permission_hint(stop_reason: str, summary: str) -> dict[str, Any]:
+    """W045-04: какой флаг снимает именно эту причину `permission_required` (или что флага нет).
+
+    `approval` — значение `--approval` для подсказки resume; `None`, если блок — жёсткий пол
+    или правило политики: их не снимает ни `--approval`, ни `--phase`.
+    """
+    text = str(summary or "")
+    action = ""
+    head = text.split(":", 1)[0]
+    if head.startswith("требуется участие владельца для "):
+        action = head.removeprefix("требуется участие владельца для ").strip()
+    subject = f"{action} " if action else ""
+    if stop_reason == "secret_required":
+        return {"cause": "secret", "approval": None,
+                "text": (f"действие {subject}касается секретов — жёсткий пол безопасности: флага, который его "
+                         "снимает, нет (--approval и --phase не помогут); подтвердите действие в интерактивном "
+                         "запуске (без --non-interactive) или измените задачу")}
+    match = _MODE_CAUSE.search(text)
+    if match:
+        return {"cause": "approval_mode", "approval": "ultra",
+                "text": (f"действие {subject}внутри рабочей папки ждёт подтверждения режима {match.group(1)}; "
+                         "без вопросов его разрешает --approval ultra (пол безопасности сохраняется)")}
+    if "вне рабочей папки" in text:
+        return {"cause": "safety_floor", "approval": None,
+                "text": (f"{subject}вне рабочей папки — жёсткий пол безопасности: флага, который его снимает, "
+                         "нет (--approval ultra и --phase build не помогут); измените задачу или подтвердите "
+                         "действие в интерактивном запуске (без --non-interactive)")}
+    if "не помечена доверенной" in text:
+        return {"cause": "workspace_trust", "approval": None, "text": ""}
+    return {"cause": "policy", "approval": None,
+            "text": ("подтверждения требует правило политики прав или пол безопасности — флагом --approval/--phase "
+                     "не снимается; подтвердите действие в интерактивном запуске (без --non-interactive) "
+                     "или измените правило")}
+
+
 def _cmd_run_impl(env: _Env) -> int:
     args, cfg = env.args, env.cfg
     json_mode = args.json
@@ -674,11 +744,15 @@ def _cmd_run_impl(env: _Env) -> int:
         return _run_server(env, sink, prompt)
 
     unsafe_auto = bool(getattr(args, "unsafe_auto", False))
-    explicit_mode = getattr(args, "mode", None)
     try:
-        phase, mode_approval = split_cli_mode(explicit_mode, approval_modes=APPROVAL_MODES)
+        phase, mode_approval = _approval_phase(args)
+    except ModeFlagConflict as exc:
+        return _project_error(env, "usage", f"ошибка: {exc}")
     except ValueError as exc:
         return _project_error(env, "invalid_mode", f"ошибка: {exc}")
+    if mode_approval == "never" and not unsafe_auto:
+        return _project_error(env, "invalid_permission_mode",
+                              "ошибка: --approval never — тестовый режим, доступен только вместе с --unsafe-auto")
     goal_text = getattr(args, "goal", None)
     goal_spec: GoalSpec | None = None
     if goal_text is not None:
@@ -878,7 +952,8 @@ def _cmd_run_impl(env: _Env) -> int:
         deps = dataclasses.replace(deps, session_factory=MemorySession, ephemeral=True)
     deps = dataclasses.replace(deps, stop_after_model=True, should_stop=cancel_fn)
 
-    def resume_command(mode_override: str | None = None) -> str:
+    def resume_command(*, approval: str | None = None, phase_override: str | None = None,
+                       headless: bool = False) -> str:
         if ephemeral:
             return ""
         try:
@@ -892,9 +967,15 @@ def _cmd_run_impl(env: _Env) -> int:
             value = getattr(args, option, None)
             if value:
                 command.extend((f"--{option}", str(value)))
-        mode_value = mode_override or getattr(args, "mode", None)
-        if mode_value:
-            command.extend(("--mode", str(mode_value)))
+        if headless:
+            command.append("--non-interactive")
+        # W045-04: подсказка называет раздельные флаги, а не устаревший --mode.
+        approval_value = approval or (mode_approval if mode_approval != "never" else None)
+        phase_value = phase_override or phase
+        if approval_value:
+            command.extend(("--approval", str(approval_value)))
+        if phase_value:
+            command.extend(("--phase", str(phase_value)))
         return shlex.join(command)
 
     if json_mode:
@@ -982,8 +1063,18 @@ def _cmd_run_impl(env: _Env) -> int:
         else (str(args.output_last_message) if args.output_last_message else "")
     )
     is_cancelled = report.aborted or report.stop_reason in ("stopped", "cancelled", "user_cancel", "interrupted")
-    resume = (resume_command("build" if report.stop_reason == "waiting_plan" else None)
-              if report.partial or report.exit_code != 0 else "")
+    permission_hint = (_permission_hint(report.stop_reason, report.summary)
+                       if non_interactive and report.stop_reason in ("permission_required", "secret_required")
+                       else None)
+    resume = ""
+    if report.partial or report.exit_code != 0:
+        if report.stop_reason == "waiting_plan":
+            resume = resume_command(phase_override=PHASE_BUILD)
+        elif permission_hint is not None and permission_hint["approval"]:
+            resume = resume_command(approval=permission_hint["approval"], headless=True)
+        else:
+            resume = resume_command()
+    jev_warning = bool(getattr(report, "jev_off", False)) and env.notice_once("jev_off")
     terminal_payload = format_progress(
         ProgressPhase.CANCELLED if is_cancelled else ProgressPhase.COMPLETED,
         step=report.steps,
@@ -1010,12 +1101,14 @@ def _cmd_run_impl(env: _Env) -> int:
         item_payload.update(model_sub)
         if report.pause_reason:
             item_payload["pause_reason"] = report.pause_reason
-        if getattr(report, "jev_off", False):
+        if jev_warning:
             item_payload["warnings"] = [
                 "JEV выключен (решение владельца): опасные действия без второго мнения"
             ]
         if resume:
             item_payload["resume_command"] = resume
+        if permission_hint is not None:
+            item_payload["permission_hint"] = permission_hint
         if non_interactive or report.assumptions:
             item_payload["assumptions"] = list(report.assumptions)
         sink.event({"type": "item.completed", "item": item_payload})
@@ -1042,8 +1135,8 @@ def _cmd_run_impl(env: _Env) -> int:
         return report.exit_code
     resume_hint = f"\nпродолжить: {resume}" if resume else ""
     assumption_summary = "\nдопущения:\n" + "\n".join(f"- {item}" for item in report.assumptions) if report.assumptions else ""
-    jev_hint = ("\nJEV выключен (решение владельца): опасные действия без второго мнения"
-                if getattr(report, "jev_off", False) else "")
+    jev_hint = "\nJEV выключен (решение владельца): опасные действия без второго мнения" if jev_warning else ""
+    permission_line = f"\nподсказка: {permission_hint['text']}" if permission_hint and permission_hint["text"] else ""
     diff_hint = f"\n{diff['note']}" if diff.get("note") else ""
     env.out(
         f"\n{render_progress_line(terminal_payload)}\n"
@@ -1051,7 +1144,8 @@ def _cmd_run_impl(env: _Env) -> int:
         f"{'пауза=' + report.pause_reason + '  ' if report.pause_reason else ''}"
         f"сессия: {report.session}  шагов: {report.steps}  потрачено: {report.usd:.4f} USD  "
         f"токены: in={report.tokens_in} out={report.tokens_out}"
-        f"{'  [partial]' if report.partial else ''}{diff_hint}{assumption_summary}{jev_hint}{resume_hint}"
+        f"{'  [partial]' if report.partial else ''}{diff_hint}{assumption_summary}{jev_hint}{permission_line}"
+        f"{resume_hint}"
     )
     return report.exit_code
 
@@ -1092,16 +1186,17 @@ def _run_server(env: _Env, sink: Sink, prompt: str) -> int:
 def _cmd_chat(env: _Env) -> int:
     args, cfg = env.args, env.cfg
     try:
-        phase, mode_approval = split_cli_mode(args.mode, approval_modes=SELECTABLE_CHAT_MODES)
+        phase, mode_approval = _approval_phase(args)
     except ValueError as exc:
         env.err(f"ошибка: {exc}")
         return EXIT_USAGE
-    if getattr(args, "phase", None) in (PHASE_PLAN, PHASE_BUILD):
-        phase = args.phase
+    if mode_approval == "never":
+        env.err("ошибка: --approval never — тестовый режим только для run --unsafe-auto; в чате недоступен")
+        return EXIT_USAGE
     approval = mode_approval or "careful"
     if cfg.server is not None and not args.offline:
         if phase is not None:
-            env.err("ошибка: --mode plan требует локального чата (--offline): фаза сессии живёт на этой машине")
+            env.err("ошибка: --phase требует локального чата (--offline): фаза сессии живёт на этой машине")
             return EXIT_USAGE
         if cfg.owner is None:
             env.err("ошибка конфигурации: профиль [server] требует раздел [owner] (no local fallback); локальный чат — только с --offline")
@@ -1135,11 +1230,16 @@ def _cmd_chat(env: _Env) -> int:
         return EXIT_USAGE
     if args.offline:
         env.err("локальный offline-режим (явно): сервер не используется, работает модель из конфигурации")
+    extra: dict[str, Any] = {}
+    # Стык с W045-02 (Z3): intake только по явному --intake, независимо от --approval/--mode.
+    # Параметр `intake_mode` у run_chat_repl появляется после слияния Z3.
+    if "intake_mode" in inspect.signature(run_chat_repl).parameters:
+        extra["intake_mode"] = getattr(args, "intake", "off")
     return run_chat_repl(cfg, env.deps, client=env.client, input_fn=env.input_fn, out_fn=env.out,
                          approval_mode=approval, initial_session_id=args.session,
                          phase=phase,
                          blocking_turn=bool(getattr(args, "blocking_turn", False)),
-                         queue_limit=int(queue_limit))
+                         queue_limit=int(queue_limit), **extra)
 
 
 def _server_task_view(task: dict) -> dict:
@@ -1601,6 +1701,12 @@ def _cmd_sessions_local(env: _Env) -> int:
         if cmd == "card":
             return _cmd_sessions_card(env, base)
         if cmd == "list":
+            # Стык с W045-03 (Z2): `harden_session_dir` сужает права старых сессий (0700/0600).
+            harden = getattr(session_module, "harden_session_dir", None)
+            if harden is not None and base.is_dir():
+                for entry in sorted(base.iterdir()):
+                    if SESSION_ID.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink():
+                        harden(entry)
             items = list_sessions(base)
             if getattr(args, "json", False):
                 _emit({"type": "sessions.list", "items": items}, env.stdout)
@@ -1860,6 +1966,12 @@ def _cmd_doctor(env: _Env) -> int:
         doc.checks.append(DoctorCheck("jev", True,
                                       "JEV выключен (решение владельца 2026-12-11): опасные действия без второго мнения",
                                       status="warn"))
+    # Стык с W045-05 (Z2): поле `Limits.denied_in_row` появляется после слияния Z2.
+    denied_in_row = getattr(getattr(cfg, "limits", None), "denied_in_row", None)
+    if denied_in_row is not None:
+        doc.checks.append(DoctorCheck(
+            "limits.denied_in_row", True,
+            f"{denied_in_row}: столько отказов пола подряд в --non-interactive до stop permission_required"))
 
     if diagnose_catalog is not None:
         catalog = diagnose_catalog()
@@ -1931,9 +2043,12 @@ def _cmd_doctor(env: _Env) -> int:
                 return CompletedProcess(argv, 126, "", "")
         sandbox = verify_sandbox_boundaries(cfg.workspace.root, backend="exec_sandbox", command_runner=isolated)
         doc.checks.append(DoctorCheck("sandbox", sandbox.ok, str(sandbox.completeness)))
+    choice = getattr(args, "config_choice", None)
     if args.json:
         payload = doc.to_dict()
         payload.update(keymap_conflicts=keymap, endpoints=endpoints)
+        if choice is not None:
+            payload["config_source"] = choice.to_dict()
         if sandbox is not None:
             payload["sandbox"] = sandbox.as_dict()
         if notify_receipt is not None:
@@ -1942,10 +2057,18 @@ def _cmd_doctor(env: _Env) -> int:
     elif args.summary:
         env.out(doc.summary())
     else:
-        env.out(doc.format())
+        # W045-13: «итог» — последняя строка, после keymap и эндпоинтов;
+        # W045-01: сразу под заголовком — какой конфиг выбран и почему.
+        lines = doc.format().splitlines()
+        verdict = lines.pop() if lines and lines[-1].startswith("итог:") else None
+        if choice is not None:
+            lines.insert(1 if lines else 0, choice.describe())
+        env.out("\n".join(lines))
         env.out(keymap["summary"])
         reachability = "доступны" if endpoints["ok"] else "не подтверждены"
         env.out(f"Эндпоинты (справочно): {reachability}; DNS/TCP/HTTP, без генерации.")
+        if verdict is not None:
+            env.out(verdict)
     if doc.ok:
         return EXIT_OK
     for c in doc.checks:
@@ -1955,15 +2078,18 @@ def _cmd_doctor(env: _Env) -> int:
 
 
 def _resolve_cli_config(args: argparse.Namespace) -> Config:
-    if getattr(args, "cmd", None) in {"init", "plugins"} or (args.cmd == "recipe" and args.recipe_cmd != "run"):
+    """W045-01: один порядок для всех команд, кроме `init`/`plugins`/`recipe` без run.
+
+    `--config` > `--workdir` > `harness.toml`/`.harness/config.toml` от cwd вверх до корня
+    git (или `/`) > встроенные значения. Выбор и причина — в `args.config_choice` (doctor).
+    """
+    cmd = getattr(args, "cmd", None)
+    if cmd in {"init", "plugins"} or (cmd == "recipe" and getattr(args, "recipe_cmd", None) != "run"):
+        # Осознанно: init создаёт конфиг, plugins и recipe validate/render работают без профиля.
         return Config()
-    workdir = getattr(args, "workdir", None)
-    if (workdir is None and args.cmd in {"run", "status", "review", "cancel", "recipe"}
-            and args.config is None and (Path.cwd() / ".harness" / "project.json").is_file()):
-        workdir = str(Path.cwd())
-    if workdir is not None:
-        return resolve_config(workdir, getattr(args, "config", None))
-    return load(getattr(args, "config", None))
+    cfg, choice = choose_config(getattr(args, "workdir", None), getattr(args, "config", None), loader=load)
+    args.config_choice = choice
+    return cfg
 
 
 def _project_workdir(args: argparse.Namespace) -> Path:
@@ -2113,7 +2239,11 @@ def _cmd_surfaces(args: argparse.Namespace, stdout) -> int:
 
 
 def _rewrite_chat_phase(argv: list[str]) -> list[str]:
-    """`chat --mode plan|build` -> hidden `--phase` (keeps approval-mode choices stable)."""
+    """`chat --mode plan|build` -> `--phase` (совместимость; `main` больше не переписывает argv).
+
+    С W045-04 `chat --mode` разбирается тем же `resolve_cli_flags`, что и `run`, и печатает
+    предупреждение об устаревании; функция оставлена для внешних вызовов.
+    """
     if not argv or argv[0] != "chat":
         return argv
     out: list[str] = []
@@ -2165,7 +2295,6 @@ def main(
         warnings.warn("The 'harness' command is deprecated; use 'sqwidix' instead", DeprecationWarning)
     parser = _build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
-    argv = _rewrite_chat_phase(argv)
 
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
@@ -2207,6 +2336,10 @@ def main(
             argv = plugin.preprocess_argv(argv)
 
     args = parser.parse_args(argv)
+    if (args.cmd in ("run", "chat") and getattr(args, "mode", None) is not None
+            and getattr(args, "approval", None) is None and getattr(args, "phase", None) is None):
+        # W045-04: --mode остаётся алиасом; одно предупреждение на запуск (конфликт — ошибка в обработчике).
+        print(MODE_DEPRECATION_WARNING, file=stderr)
 
     if args.cmd == "surfaces":
         try:
@@ -2230,7 +2363,7 @@ def main(
         cfg = None
         if plugin.needs_config:
             try:
-                cfg = resolve_config(args.workdir, getattr(args, "config", None)) if getattr(args, "workdir", None) is not None else _resolve_cli_config(args)
+                cfg = _resolve_cli_config(args)
             except (ConfigError, OSError) as exc:
                 print(f"ошибка конфигурации: {exc}", file=stderr)
                 if plugin.json_config_error and getattr(args, "json", False):
