@@ -40,6 +40,10 @@ FINISHED_STOP_REASONS = frozenset({
     "verification_failed", "dispute_unresolved", "error", "model_error",
     "protocol_errors", "child_crash", "no_progress",
 })
+CHILD_COLORS = frozenset({"teal", "violet", "orange", "blue", "pink", "green", "red", "yellow"})
+CHILD_STEP_KINDS = frozenset({"thought", "cmd", "read", "search", "edit", "text"})
+CHILD_FINISHED_STATES = frozenset({"completed", "partial", "failed", "stopped"})
+CHILD_STEP_DETAIL_MAX = 160
 ALIAS_FORBIDDEN_IN_OUTPUT = frozenset({"cycleId", "questionId", "optionIndex", "interrupted", "type"})
 
 # Cycle protocol texts (S133-05, S139-10, S139-12, S135-17, S139-06): these are
@@ -97,6 +101,10 @@ EVENT_SPECIFIC_FIELDS: dict[str, frozenset[str]] = {
     "child.started": frozenset({"child_id", "parent", "role", "goal", "background", "max_turns"}),
     "child.finished": frozenset({"child_id", "status", "summary", "stop_reason", "partial"}),
     "waiting_children": frozenset(),
+    # 0.1.4.6 contract 2: additive Desktop feed events for subagents.
+    "child_spawned": frozenset({"child_id", "parent", "role", "goal", "color", "model"}),
+    "child_step": frozenset({"child_id", "kind", "label", "detail", "ms"}),
+    "child_finished": frozenset({"child_id", "state", "summary"}),
     "permission.request": frozenset({"permission_id", "action", "reason", "risk", "files", "expires_at"}),
     "permission.resolved": frozenset({"permission_id", "decision", "by"}),
     "question": frozenset({"question_id", "text", "options", "default", "why", "step", "stage_id", "branch",
@@ -397,6 +405,33 @@ def _valid_finding(row: Any) -> bool:
             and type(row["verified_location"]) is bool)
 
 
+def _validate_child_event(ev: str, raw: dict[str, Any]) -> None:
+    """0.1.4.6 contract 2: every field of a child_* event is required and typed."""
+    missing = sorted(EVENT_SPECIFIC_FIELDS[ev] - set(raw))
+    if missing:
+        raise ProtocolValidationError("invalid_request", f"{ev} missing {', '.join(missing)}")
+    if not isinstance(raw["child_id"], str) or not raw["child_id"]:
+        raise ProtocolValidationError("invalid_request", f"{ev}.child_id must be a non-empty string")
+    if ev == "child_spawned":
+        if not all(isinstance(raw[k], str) for k in ("parent", "role", "goal", "model")) or not raw["role"]:
+            raise ProtocolValidationError("invalid_request", "invalid child_spawned payload")
+        if raw["color"] not in CHILD_COLORS:
+            raise ProtocolValidationError("invalid_request", f"invalid child color: {raw['color']!r}")
+    elif ev == "child_step":
+        if raw["kind"] not in CHILD_STEP_KINDS:
+            raise ProtocolValidationError("invalid_request", f"invalid child_step kind: {raw['kind']!r}")
+        if (not isinstance(raw["label"], str) or not isinstance(raw["detail"], str)
+                or len(raw["detail"]) > CHILD_STEP_DETAIL_MAX):
+            raise ProtocolValidationError("invalid_request", "invalid child_step label/detail")
+        if type(raw["ms"]) is not int or raw["ms"] < 0:
+            raise ProtocolValidationError("invalid_request", "child_step.ms must be int >= 0")
+    else:
+        if raw["state"] not in CHILD_FINISHED_STATES:
+            raise ProtocolValidationError("invalid_request", f"invalid child_finished state: {raw['state']!r}")
+        if not isinstance(raw["summary"], str):
+            raise ProtocolValidationError("invalid_request", "child_finished.summary must be a string")
+
+
 def validate_event(raw: Any) -> dict[str, Any]:
     """Validate one canonical event object (`ready` or `EventEnvelope`)."""
     if not isinstance(raw, dict):
@@ -462,6 +497,8 @@ def validate_event(raw: Any) -> dict[str, Any]:
                 or not isinstance(raw.get("recommendations"), list) or not all(isinstance(r, str) for r in raw["recommendations"])
                 or not isinstance(raw.get("findings"), list) or not all(_valid_finding(f) for f in raw["findings"])):
             raise ProtocolValidationError("invalid_request", "invalid findings payload")
+    elif ev in ("child_spawned", "child_step", "child_finished"):
+        _validate_child_event(ev, raw)
     elif ev == "permission.request":
         if not isinstance(raw.get("permission_id"), str) or not raw["permission_id"]:
             raise ProtocolValidationError("invalid_request", "permission_id required")

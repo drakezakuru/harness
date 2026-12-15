@@ -23,6 +23,8 @@ from harness.approvals import ApprovalPolicy
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
+from .children import (child_finished_state, child_spawned_payload, child_step_detail, child_step_kind,
+                       child_summary_text)
 from harness.code_search import ReadTracker
 from harness.compaction import emergency_compact
 from harness.config import DEFAULT_MAX_CONSECUTIVE_TIMEOUTS, DEFAULT_TOOL_TIMEOUT_S, Config, ModelConfig
@@ -1172,10 +1174,14 @@ class AgentLoop:
                    zone: Any | None = None) -> ChildReport:
         if self.s.child_observer is not None:
             self.s.child_observer("child.started", {
-                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": goal,
+                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": redact(goal),
                 "background": background,
                 **({"task_id": task_id} if task_id is not None else {}),
             })
+            # 0.1.4.6 contract 2: additive Desktop feed event (the legacy one above is unchanged).
+            self._emit_child_event("child_spawned", child_spawned_payload(
+                self.s.registry, child_id=child_id, parent=self.agent_id, role=role, goal=goal,
+                per_invocation_model=per_invocation_model))
         child_shared = self.s
         worktree_dir: Path | None = None
         if zone is not None:
@@ -1253,6 +1259,9 @@ class AgentLoop:
                     "child_id": child_id, "status": "failed",
                     "summary": f"ребёнок упал: {type(exc).__name__}", "stop_reason": "crash", "partial": True,
                 })
+                self._emit_child_event("child_finished", {
+                    "child_id": child_id, "state": "failed", "summary": f"ребёнок упал: {type(exc).__name__}",
+                })
             raise
         finally:
             if zone is None and worktree_dir is not None and worktree_dir.exists():
@@ -1287,9 +1296,13 @@ class AgentLoop:
                 else "failed"
             )
             self.s.child_observer("child.finished", {
-                "child_id": child_id, "status": status, "summary": summary,
+                "child_id": child_id, "status": status, "summary": redact(summary),
                 "stop_reason": report.stop_reason, "partial": report.partial,
                 **({"task_id": task_id} if task_id is not None else {}),
+            })
+            self._emit_child_event("child_finished", {
+                "child_id": child_id, "state": child_finished_state(report.stop_reason, report.partial),
+                "summary": child_summary_text(summary),
             })
         report_obj = ChildReport(child_id, role, summary, report.partial, report.stop_reason, report=rich,
                                  resume_state=child.state() if task_id is not None else None)
@@ -3413,8 +3426,35 @@ class AgentLoop:
         path = action.params.get("path")
         return f"{action.type} {json.dumps(redact(path), ensure_ascii=False)}" if isinstance(path, str) else action.type
 
+    def _emit_child_event(self, name: str, payload: dict[str, Any]) -> None:
+        """0.1.4.6 contract 2: child_* feed events; an observer failure never touches the cycle."""
+        hook = self.s.child_observer
+        if hook is None:
+            return
+        try:
+            hook(name, payload)
+        except Exception:  # noqa: BLE001 — лента Desktop не должна ронять исполнение
+            LOGGER.warning("child event %s was not delivered", name)
+
+    def _child_step(self, phase: str, action: Action) -> None:
+        """A child's step for the Desktop feed: `start` arms the timer, `done` reports it."""
+        if self.depth == 0 or self.s.child_observer is None:
+            return
+        if phase == "start":
+            self._child_step_started = time.monotonic()
+            if action.type != "finish":
+                return
+        started = getattr(self, "_child_step_started", None)
+        self._child_step_started = None
+        ms = int(max(0.0, time.monotonic() - started) * 1000) if started is not None else 0
+        self._emit_child_event("child_step", {
+            "child_id": self.agent_id, "kind": child_step_kind(action.type), "label": action.type,
+            "detail": child_step_detail(action.params), "ms": ms,
+        })
+
     def _notify_action(self, phase: str, action: Action, label: str, note: str = "") -> None:
         """S134-07: событие действия для внешнего протокола (ACP); сбой наблюдателя не влияет на цикл."""
+        self._child_step(phase, action)
         hook = self.s.action_observer
         if hook is None:
             return
