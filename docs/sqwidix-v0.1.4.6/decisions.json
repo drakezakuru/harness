@@ -1,0 +1,197 @@
+{
+  "version": "0.1.4.6",
+  "internal_version": "0.1.17",
+  "decided_at": null,
+  "status": "awaiting_owner",
+  "source": "DRAFT.md (пожелания владельца 2026-12-15) + ZCODE-UX.md (UX-разбор ZCode, clean-room) + mockups/ (одобрены владельцем 2026-12-15)",
+  "mockups_approved_at": "2026-12-15",
+  "totals": {
+    "items": 18,
+    "owner_questions": 6
+  },
+  "merges": [],
+  "items": {
+    "W046-01": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §A",
+      "zone": "Z1-CORE-PRESETS",
+      "scope_note": "модуль session_presets.py: манифест v1, слои, 0700/0600, секреты только ссылками, apply с доверием папке"
+    },
+    "W046-02": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §A",
+      "zone": "Z1-CORE-PRESETS",
+      "scope_note": "CLI sqwidix presets save/list/show/apply/export/import/delete; импорт read-only до --trust"
+    },
+    "W046-03": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §A",
+      "zone": "Z1-CORE-PRESETS",
+      "scope_note": "чат /preset save|load|list; пресеты проверок -> /checks с алиасом на одну версию (Q3)"
+    },
+    "W046-04": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §A",
+      "zone": "Z3-DESKTOP-BRIDGE+Z5-SETTINGS-PRESETS",
+      "scope_note": "Desktop: «Сохранить как пресет», группа в сайдбаре, карточки на пустом экране, раздел настроек"
+    },
+    "W046-05": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL+Z3-DESKTOP-BRIDGE",
+      "scope_note": "убрать StartCard и Cycle/Send: отправка сразу запускает цикл; пресеты проверок через /"
+    },
+    "W046-06": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL",
+      "scope_note": "composer: чипы режима (поповер 4 режима, цвет по риску), срока A20, модели; ↑/■; очередь; полоса проекта"
+    },
+    "W046-07": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL",
+      "scope_note": "модалка «Включить полный доступ?» с текстом про жёсткий пол и галочкой"
+    },
+    "W046-08": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL",
+      "scope_note": "лента без рамок: пузырь пользователя, однострочники шагов, «Работает N с», без step-card"
+    },
+    "W046-09": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL",
+      "scope_note": "вопрос/разрешение/план — карточка на месте composer; клавиши; бейдж «Ждёт решения»"
+    },
+    "W046-10": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z2-CORE-CHILDREN+Z3-DESKTOP-BRIDGE+Z4-DESKTOP-SHELL",
+      "scope_note": "child_spawned/child_step/child_finished; строки субагентов в ленте, вкладка в правой панели, пилюли Задачи/Активно"
+    },
+    "W046-11": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL",
+      "scope_note": "правая панель с вкладками: субагент, план, diff; поиск вкладок; итог «N файлов изменено · Отменить»"
+    },
+    "W046-12": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL",
+      "scope_note": "пустой экран и шапка по макету; убрать Harness, абзац и строку Fake core над composer"
+    },
+    "W046-13": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL",
+      "scope_note": "сайдбар: Новая задача/Автоматизации/Плагины; задачи по проектам со временем, спиннером, непрочитанным, бейджем"
+    },
+    "W046-14": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z2-CORE-CHILDREN+Z3-DESKTOP-BRIDGE+Z5-SETTINGS-PRESETS",
+      "scope_note": "настройки как режим окна; Субагенты: список и редактор (цвет, модель, инструменты, промпт, AGENTS.md); роль уходит из запуска"
+    },
+    "W046-15": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "DRAFT.md §B + ZCODE-UX.md + mockups/",
+      "zone": "Z4-DESKTOP-SHELL",
+      "scope_note": "монохромные токены обеих тем, 3 вида кнопок, тумблер, свои иконки и кальмарики (Q5)"
+    },
+    "W046-16": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "PLAN.md блок C",
+      "zone": "Z5-SETTINGS-PRESETS",
+      "scope_note": "визуальные спеки 9 состояний × 2 темы по вычисленным стилям + Electron e2e «первые 5 минут» на mock-провайдере"
+    },
+    "W046-17": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "PLAN.md блок C",
+      "zone": "Z5-SETTINGS-PRESETS",
+      "scope_note": "i18n ru/en всех новых строк; в ru нет английских строк на 9 экранах"
+    },
+    "W046-18": {
+      "decision": "take",
+      "target": "0.1.4.6",
+      "source": "PLAN.md блок C",
+      "zone": "Z5-SETTINGS-PRESETS",
+      "scope_note": "ленивые чанки; entry < 320 kB; allowlist unwired_guard без удалённых модулей"
+    }
+  },
+  "owner_questions": {
+    "Q1": {
+      "question": "Что из файлов входит в пресет по умолчанию",
+      "recommendation": "всегда манифест (список + sha256), полный снимок только галочкой",
+      "options": [
+        "manifest_default_snapshot_optin",
+        "snapshot_always"
+      ],
+      "answer": null
+    },
+    "Q2": {
+      "question": "Где живут пресеты",
+      "recommendation": "только локально ~/.sqwidix/presets, перенос через export/import",
+      "options": [
+        "local_only",
+        "local_plus_server_sync"
+      ],
+      "answer": null
+    },
+    "Q3": {
+      "question": "Кому достаётся /preset в чате",
+      "recommendation": "/preset — пресеты сессий; пресеты проверок -> /checks с алиасом на одну версию",
+      "options": [
+        "preset_for_sessions",
+        "keep_preset_for_checks"
+      ],
+      "answer": null
+    },
+    "Q4": {
+      "question": "Старая форма Start cycle",
+      "recommendation": "удалить полностью, пресеты проверок через /",
+      "options": [
+        "remove",
+        "keep_behind_setting"
+      ],
+      "answer": null
+    },
+    "Q5": {
+      "question": "Набор иконок",
+      "recommendation": "свой SVG-набор (Lucide под ISC не входит в MIT/Apache/BSD)",
+      "options": [
+        "own_svg",
+        "lucide_isc_exception"
+      ],
+      "answer": null
+    },
+    "Q6": {
+      "question": "Выпуск после гейта",
+      "recommendation": "как 0.1.4.5: ff main без force и публикация 0.1.17 после независимой проверки Draft",
+      "options": [
+        "ff_main_and_publish",
+        "draft_only"
+      ],
+      "answer": null
+    }
+  }
+}
