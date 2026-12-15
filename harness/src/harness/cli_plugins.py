@@ -80,6 +80,11 @@ def discover_plugins() -> tuple[CliPlugin, ...]:
     for plugin in cli_extras.PLUGINS:
         _add_plugin(by_name, plugin)
 
+    from . import cli_subagents  # 0.1.4.6 Z2: `sqwidix subagents` (contract 3)
+
+    for plugin in cli_subagents.PLUGINS:
+        _add_plugin(by_name, plugin)
+
     if find_spec("harness_remote") is not None and find_spec("harness_remote.cli_plugins") is not None:
         from harness_remote import cli_plugins as remote_cli_plugins
 

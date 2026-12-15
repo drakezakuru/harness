@@ -6,6 +6,7 @@ back to quarantined server roles in `roles/deploy/verification/` or `roles/rooms
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable
@@ -57,6 +58,9 @@ _SCHEMA_HINTS = {
     "findings": "findings (список, обязателен), verdict (pass|fail|needs-info), evidence (список строк)",
     "implementation": "filesChanged (список строк, обязателен), testsRun (список строк), blockers (список строк)",
 }
+# 0.1.4.6 contract 3: the eight avatar colours of the Desktop palette, in display order.
+SUBAGENT_COLORS: tuple[str, ...] = ("teal", "violet", "orange", "blue", "pink", "green", "red", "yellow")
+MODEL_INHERIT = "inherit"
 _SERVER_ROLES = ("coder", "researcher", "reviewer", "implementer", "qa-engineer", "security-auditor", "finder")
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
@@ -113,6 +117,13 @@ class RoleSpec:
     inject_agents_md: bool = False
     source_path: str = "builtin"
     builtin: bool = False
+    # 0.1.4.6 contract 3: template fields. `color` is one of SUBAGENT_COLORS (None means
+    # "derive from the role name"), `origin` says where the definition came from
+    # (`builtin` = package roles, `user` = ~/.sqwidix/subagents, `workspace` = .harness/roles),
+    # and a user template may replace a built-in role only with `overrides_builtin: true`.
+    color: str | None = None
+    origin: str = "builtin"
+    overrides_builtin: bool = False
 
 
 def resolve_model(
@@ -273,6 +284,14 @@ def _role_from_meta(meta: dict[str, Any], prompt: str, *, source_path: str) -> R
     model = meta.get("model")
     if model is not None and (not isinstance(model, str) or not model.strip()):
         raise RoleValidationError(f"{source_path}: invalid model {model!r}")
+    if isinstance(model, str) and model.strip() == MODEL_INHERIT:
+        model = None
+    color = meta.get("color")
+    if color is not None and (not isinstance(color, str) or color not in SUBAGENT_COLORS):
+        raise RoleValidationError(f"{source_path}: color must be one of {', '.join(SUBAGENT_COLORS)}")
+    overrides_builtin = meta.get("overrides_builtin", False)
+    if not isinstance(overrides_builtin, bool):
+        raise RoleValidationError(f"{source_path}: overrides_builtin must be boolean")
     raw_tags = meta.get("tags", [])
     if not isinstance(raw_tags, list) or not all(isinstance(t, str) for t in raw_tags):
         raise RoleValidationError(f"{source_path}: tags must be list of strings")
@@ -340,6 +359,8 @@ def _role_from_meta(meta: dict[str, Any], prompt: str, *, source_path: str) -> R
         inject_agents_md=inject_agents_md,
         source_path=source_path,
         builtin=False,
+        color=color,
+        overrides_builtin=overrides_builtin,
     )
 
 
@@ -463,6 +484,7 @@ class SubagentRegistry:
         *,
         include_builtins: bool = True,
         extra_dirs: tuple[Path, ...] = (),
+        user_dir: Path | None = None,
     ) -> SubagentRegistry:
         roles: dict[str, RoleSpec] = _builtin_specs() if include_builtins else {}
         explicit = roles_dir is not None
@@ -479,7 +501,13 @@ class SubagentRegistry:
 
         errors: list[str] = []
         custom_dirs = set(extra_dirs)
+        user_loaded = False
         for rdir in dirs_to_load:
+            if not user_loaded and rdir in custom_dirs:
+                # Contract 3: user templates come after the package roles and before
+                # workspace roles; a workspace keeps its existing (unchanged) behaviour.
+                _load_user_templates(roles, user_dir, errors)
+                user_loaded = True
             custom = rdir in custom_dirs
             try:
                 entries = sorted(rdir.glob("*.md"))
@@ -505,7 +533,9 @@ class SubagentRegistry:
                         raise RoleValidationError(f"invalid local role: {md_path.name}") from exc
                     errors.append(f"invalid role: {redact(md_path.name)}")
                     continue
-                roles[spec.name] = spec
+                roles[spec.name] = replace(spec, origin="workspace") if custom else spec
+        if not user_loaded:
+            _load_user_templates(roles, user_dir, errors)
 
         # A wheel without optional catalog data must still provide the sealed read-only roles
         # required by the review/arbiter flow.
@@ -675,13 +705,317 @@ class SubagentRegistry:
 
 
 def default_registry(workspace: Path | None = None) -> SubagentRegistry:
+    user = user_subagents_dir()
     if workspace is None:
-        return SubagentRegistry.load()
+        return SubagentRegistry.load(user_dir=user)
     root = Path(workspace).resolve() / ".harness"
     roles = root / "roles"
     if root.is_symlink() or roles.is_symlink():
-        return SubagentRegistry.load()
-    return SubagentRegistry.load(extra_dirs=(roles,))
+        return SubagentRegistry.load(user_dir=user)
+    return SubagentRegistry.load(extra_dirs=(roles,), user_dir=user)
+
+
+# ---------------------------------------------------------------------------
+# 0.1.4.6 contract 3: subagent templates (`~/.sqwidix/subagents/<slug>.md`)
+# ---------------------------------------------------------------------------
+
+USER_SUBAGENTS_ENV = "SQWIDIX_SUBAGENTS_DIR"
+USER_SUBAGENTS_DIR_MODE = 0o700
+USER_SUBAGENT_FILE_MODE = 0o600
+# Roles a template can never replace: the root orchestrator and the dispute arbiter.
+PROTECTED_ROLES = frozenset({"lead", "arbiter"})
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+# Tools that write the workspace or run commands, and tools that reach the network:
+# the Desktop editor marks them with a red dot.
+WRITE_TOOLS = frozenset({"write", "edit", "str_replace", "run_background", "stop_background", "mcp_call",
+                         "browser_click", "browser_type", "plan_write", "plan_run", "plan_split"})
+NETWORK_TOOLS = frozenset({"web_search", "web_fetch", "browser_open", "browser_click", "browser_type",
+                           "browser_screenshot", "mcp_call"})
+
+
+class TemplateError(ValueError):
+    """A subagent template operation was refused (fail-closed)."""
+
+
+def user_subagents_dir(environ: dict[str, str] | None = None) -> Path:
+    """`~/.sqwidix/subagents`, or `$SQWIDIX_SUBAGENTS_DIR` (tests, portable installs)."""
+    import os
+
+    env = os.environ if environ is None else environ
+    override = env.get(USER_SUBAGENTS_ENV)
+    if override:
+        return Path(override).expanduser()
+    home = env.get("HOME")
+    return (Path(home) if home else Path.home()) / ".sqwidix" / "subagents"
+
+
+def known_tools() -> frozenset[str]:
+    """Every tool name a template may grant (catalog actions plus the read-only helpers)."""
+    from .actions import ACTIONS
+
+    names = set(ACTIONS) | set(READ_ONLY_TOOLS) | set(ALWAYS) | {"code_search", "str_replace"}
+    for tools in BUILTIN_CORE_TOOLS.values():
+        names |= tools
+    return frozenset(names)
+
+
+def tool_risk(name: str) -> str | None:
+    if name in WRITE_TOOLS:
+        return "write"
+    if name in NETWORK_TOOLS:
+        return "network"
+    return None
+
+
+def effective_color(spec: RoleSpec) -> str:
+    """Template colour, otherwise a stable choice from the palette by the role name."""
+    if spec.color in SUBAGENT_COLORS:
+        return spec.color  # type: ignore[return-value]
+    return color_for_role(spec.name)
+
+
+def color_for_role(role: str) -> str:
+    digest = hashlib.sha256(str(role).encode("utf-8")).digest()
+    return SUBAGENT_COLORS[digest[0] % len(SUBAGENT_COLORS)]
+
+
+def _base_role_names(roles: dict[str, RoleSpec]) -> frozenset[str]:
+    return frozenset(roles) | frozenset({"reviewer", "arbiter"}) | frozenset(BUILTIN_CORE_TOOLS)
+
+
+def _validate_template_spec(spec: RoleSpec, base: dict[str, RoleSpec], *, slug: str) -> None:
+    if spec.name != slug:
+        raise TemplateError("template name must match its file name")
+    if spec.name in PROTECTED_ROLES:
+        raise TemplateError(f"role {spec.name!r} is protected and cannot be replaced by a template")
+    if spec.can_spawn:
+        raise TemplateError("a subagent template cannot spawn children")
+    unknown = sorted(set(spec.tools) - known_tools())
+    if unknown:
+        raise TemplateError("unknown tools: " + ", ".join(unknown))
+    names = _base_role_names(base)
+    if spec.name in names:
+        if not spec.overrides_builtin:
+            raise TemplateError(
+                f"template {spec.name!r} has the name of a built-in role; set overrides_builtin: true to replace it")
+        original = base.get(spec.name)
+        if (original is None or original.read_only) and not spec.read_only:
+            raise TemplateError(f"built-in role {spec.name!r} is read-only; its replacement must stay read-only")
+    elif spec.overrides_builtin:
+        raise TemplateError("overrides_builtin is set but there is no built-in role with this name")
+    if spec.model is not None and not _MODEL_ID_RE.fullmatch(spec.model):
+        raise TemplateError("model must be 'inherit' or an LLM profile id")
+
+
+def _load_user_templates(roles: dict[str, RoleSpec], user_dir: Path | None, errors: list[str]) -> None:
+    if user_dir is None:
+        return
+    rdir = Path(user_dir)
+    if rdir.is_symlink() or not rdir.is_dir():
+        return
+    base = dict(roles)
+    try:
+        entries = sorted(rdir.glob("*.md"))
+    except OSError:
+        errors.append("user subagents directory unreadable")
+        return
+    for md_path in entries:
+        try:
+            spec = _read_template_file(rdir, md_path.stem)
+            _validate_template_spec(spec, base, slug=md_path.stem)
+        except (ValueError, OSError, ToolError):
+            errors.append(f"invalid subagent template: {redact(md_path.name)}")
+            continue
+        roles[spec.name] = spec
+
+
+def _read_template_file(rdir: Path, slug: str) -> RoleSpec:
+    if not VALID_ROLE_SLUG.fullmatch(slug):
+        raise TemplateError("invalid template slug")
+    raw, _, _ = safe_open_read_bytes(rdir, f"{slug}.md", max_bytes=MAX_ROLE_BYTES)
+    path = rdir / f"{slug}.md"
+    spec = _role_from_meta(*parse_role_markdown(raw.decode("utf-8"), source_path=str(path)), source_path=str(path))
+    return replace(spec, origin="user")
+
+
+def render_role_markdown(spec: RoleSpec) -> str:
+    """Serialize a role/template in the strict frontmatter subset `parse_role_markdown` reads."""
+    lines = ["---", f"name: {spec.name}",
+             f"title: {json.dumps(spec.title, ensure_ascii=False)}",
+             f"description: {json.dumps(spec.description, ensure_ascii=False)}",
+             "license: MIT",
+             f"read_only: {'true' if spec.read_only else 'false'}",
+             f"can_ask_user: {'true' if spec.can_ask_user else 'false'}",
+             f"can_spawn: {'true' if spec.can_spawn else 'false'}",
+             f"spawnable: {'true' if spec.spawnable else 'false'}",
+             f"output: {spec.output}",
+             f"max_turns: {'null' if spec.max_turns is None else spec.max_turns}",
+             f"model: {json.dumps(spec.model if spec.model is not None else MODEL_INHERIT, ensure_ascii=False)}"]
+    if spec.color is not None:
+        lines.append(f"color: {spec.color}")
+    lines.append(f"inject_agents_md: {'true' if spec.inject_agents_md else 'false'}")
+    if spec.overrides_builtin:
+        lines.append("overrides_builtin: true")
+    lines.append("tags:")
+    lines.extend(f"  - {tag}" for tag in spec.tags)
+    lines.append("tools:")
+    lines.extend(f"  - {tool}" for tool in sorted(spec.tools))
+    if spec.disallowed_tools:
+        lines.append("disallowed_tools:")
+        lines.extend(f"  - {tool}" for tool in sorted(spec.disallowed_tools))
+    lines += ["---", spec.prompt, ""]
+    return "\n".join(lines)
+
+
+def template_payload(spec: RoleSpec, *, with_prompt: bool = False) -> dict[str, Any]:
+    """JSON view of a role for `sqwidix subagents` and Desktop (no absolute paths)."""
+    source = "user" if spec.origin == "user" else ("workspace" if spec.origin == "workspace" else "builtin")
+    out: dict[str, Any] = {
+        "slug": spec.name,
+        "name": spec.title,
+        "description": spec.description,
+        "source": source,
+        "editable": source == "user",
+        "color": effective_color(spec),
+        "model": spec.model if spec.model is not None else MODEL_INHERIT,
+        "inject_agents_md": spec.inject_agents_md,
+        "read_only": spec.read_only,
+        "spawnable": spec.spawnable,
+        "overrides_builtin": spec.overrides_builtin,
+        "tools": [{"name": tool, "risk": tool_risk(tool)} for tool in sorted(spec.tools - ALWAYS)],
+    }
+    if with_prompt:
+        out["prompt"] = spec.prompt
+    return out
+
+
+def _package_roles() -> dict[str, RoleSpec]:
+    registry = SubagentRegistry.load()
+    return {spec.name: spec for spec in registry.list_all()}
+
+
+def list_templates(*, user_dir: Path | None = None) -> list[dict[str, Any]]:
+    """User templates first, then built-in roles; a replaced built-in is listed once (as user)."""
+    rdir = user_subagents_dir() if user_dir is None else Path(user_dir)
+    registry = SubagentRegistry.load(user_dir=rdir)
+    specs = registry.list_all()
+    user = [template_payload(s) for s in specs if s.origin == "user"]
+    builtin = [template_payload(s) for s in specs if s.origin != "user" and s.name not in PROTECTED_ROLES]
+    return user + builtin
+
+
+def get_template(slug: str, *, user_dir: Path | None = None) -> dict[str, Any]:
+    if not isinstance(slug, str) or not VALID_ROLE_SLUG.fullmatch(slug):
+        raise TemplateError("invalid template slug")
+    rdir = user_subagents_dir() if user_dir is None else Path(user_dir)
+    registry = SubagentRegistry.load(user_dir=rdir)
+    try:
+        return template_payload(registry.get(slug), with_prompt=True)
+    except RoleNotFoundError:
+        raise TemplateError(f"unknown subagent {slug!r}") from None
+
+
+_TEMPLATE_FIELDS = frozenset({
+    "slug", "name", "description", "prompt", "color", "model", "tools", "read_only",
+    "inject_agents_md", "overrides_builtin", "max_turns", "output", "tags",
+})
+
+
+def _ensure_private_dir(rdir: Path) -> None:
+    import os
+
+    if rdir.is_symlink():
+        raise TemplateError("user subagents directory must not be a symlink")
+    rdir.mkdir(parents=True, exist_ok=True, mode=USER_SUBAGENTS_DIR_MODE)
+    os.chmod(rdir, USER_SUBAGENTS_DIR_MODE)
+
+
+def save_template(data: Any, *, user_dir: Path | None = None) -> dict[str, Any]:
+    """Validate and atomically write one user template; any doubt refuses the write."""
+    if not isinstance(data, dict):
+        raise TemplateError("template must be a JSON object")
+    extra = sorted(set(data) - _TEMPLATE_FIELDS)
+    if extra:
+        raise TemplateError("unknown template fields: " + ", ".join(extra))
+    slug = data.get("slug")
+    if not isinstance(slug, str) or not VALID_ROLE_SLUG.fullmatch(slug):
+        raise TemplateError("invalid template slug")
+    for key in ("name", "description", "prompt", "model", "output"):
+        if key in data and data[key] is not None and not isinstance(data[key], str):
+            raise TemplateError(f"{key} must be a string")
+    for key in ("read_only", "inject_agents_md", "overrides_builtin"):
+        if key in data and type(data[key]) is not bool:
+            raise TemplateError(f"{key} must be boolean")
+    color = data.get("color")
+    if color is not None and color not in SUBAGENT_COLORS:
+        raise TemplateError("color must be one of " + ", ".join(SUBAGENT_COLORS))
+    model = data.get("model") or MODEL_INHERIT
+    if model != MODEL_INHERIT and not _MODEL_ID_RE.fullmatch(model):
+        raise TemplateError("model must be 'inherit' or an LLM profile id")
+    tools = data.get("tools")
+    if tools is not None and (not isinstance(tools, list) or not all(isinstance(t, str) for t in tools)):
+        raise TemplateError("tools must be a list of strings")
+    tags = data.get("tags") or []
+    if not isinstance(tags, list) or not all(isinstance(t, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", t)
+                                             for t in tags):
+        raise TemplateError("tags must be short lowercase slugs")
+    max_turns = data.get("max_turns")
+    if max_turns is not None and (type(max_turns) is not int or not 0 < max_turns <= 10_000):
+        raise TemplateError("max_turns must be a positive integer")
+    prompt = redact(str(data.get("prompt") or "")).strip()
+    if not prompt:
+        raise TemplateError("prompt must not be empty")
+    title = redact(str(data.get("name") or slug)).strip().replace("\n", " ")[:120] or slug
+    description = redact(str(data.get("description") or "")).strip().replace("\n", " ")[:1000]
+    read_only = bool(data.get("read_only", True))
+    meta: dict[str, Any] = {
+        "name": slug, "title": title, "description": description, "license": "MIT",
+        "read_only": read_only, "can_ask_user": False, "can_spawn": False, "spawnable": True,
+        "output": data.get("output") or ("findings" if read_only else "summary"),
+        "max_turns": max_turns, "model": model, "tags": list(tags),
+        "inject_agents_md": bool(data.get("inject_agents_md", False)),
+        "overrides_builtin": bool(data.get("overrides_builtin", False)),
+    }
+    if color is not None:
+        meta["color"] = color
+    if tools is not None:
+        meta["tools"] = list(tools)
+    rdir = user_subagents_dir() if user_dir is None else Path(user_dir)
+    try:
+        spec = _role_from_meta(meta, prompt, source_path=f"{slug}.md")
+    except RoleValidationError as exc:
+        raise TemplateError(str(exc)) from None
+    spec = replace(spec, origin="user")
+    _validate_template_spec(spec, _package_roles(), slug=slug)
+    text = render_role_markdown(spec)
+    if len(text.encode("utf-8")) > MAX_ROLE_BYTES:
+        raise TemplateError("template is too large")
+    # The rendered file must read back to the same template before it replaces anything.
+    reread = _role_from_meta(*parse_role_markdown(text, source_path=f"{slug}.md"), source_path=f"{slug}.md")
+    if reread.tools != spec.tools or reread.read_only != spec.read_only or reread.color != spec.color:
+        raise TemplateError("template does not round-trip")
+    _ensure_private_dir(rdir)
+    path = rdir / f"{slug}.md"
+    if path.is_symlink():
+        raise TemplateError("template file must not be a symlink")
+    atomic_write_text(path, text, mode=USER_SUBAGENT_FILE_MODE)
+    return template_payload(replace(spec, source_path=str(path)), with_prompt=True)
+
+
+def delete_template(slug: str, *, user_dir: Path | None = None) -> bool:
+    """Delete one user template. Built-in roles are never deleted; returns False when absent."""
+    if not isinstance(slug, str) or not VALID_ROLE_SLUG.fullmatch(slug):
+        raise TemplateError("invalid template slug")
+    rdir = user_subagents_dir() if user_dir is None else Path(user_dir)
+    path = rdir / f"{slug}.md"
+    if not path.exists() and not path.is_symlink():
+        if slug in _base_role_names(_package_roles()):
+            raise TemplateError(f"{slug!r} is a built-in role and cannot be deleted")
+        return False
+    if rdir.is_symlink() or path.is_symlink() or not path.is_file():
+        raise TemplateError("template path is not a regular file")
+    path.unlink()
+    return True
 
 
 # ---------------------------------------------------------------------------
