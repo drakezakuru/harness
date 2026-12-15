@@ -49,7 +49,9 @@ def test_prompt_returns_before_worker_completes_and_transitions_idle_running_idl
     seen_states_at_prompt = []
 
     def fake_run_task(effective_cfg, turn_deps, task, sid):
-        seen_models.append((effective_cfg.model.model, turn_deps.model is deps.model))
+        # W045-09: the worker model is a usage-tap proxy over the same REPL model.
+        seen_models.append((effective_cfg.model.model,
+                            getattr(turn_deps.model, "__wrapped__", turn_deps.model) is deps.model))
         started.set()
         assert release.wait(timeout=5.0)
         return Report(f"done:{task}", False, "finish", 2, 0.01, sid, tokens_in=3, tokens_out=4)
@@ -394,6 +396,7 @@ def test_careful_intake_runs_before_spawning_worker(cfg, monkeypatch):
         input_fn=_drive_repl(["сделать API"] + ["ответ"] * 10 + ["y"] * 4 + [wait_done_and_exit]),
         out_fn=output.append,
         approval_mode="careful",
+        intake_mode="careful",  # W045-02: intake is explicit, not implied by approval mode
     )
     assert code == 0
     assert len(seen_tasks) == 1
