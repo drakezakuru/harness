@@ -122,7 +122,7 @@ describe("desktop bridge flows & security invariants (v2)", () => {
         op,
         params:
           op === "cycle.start"
-            ? { text: "Run", approval: "careful", phase: "build" }
+            ? { goal: "Run", permission: "ask", role: "lead", network: "denied" }
             : op === "desktop.resources.set"
               ? {
                   expectedRevision: "1",
@@ -136,6 +136,7 @@ describe("desktop bridge flows & security invariants (v2)", () => {
                 : op === "sync.rollback"
                   ? { stagingId: "run-1", rollbackId: "rb-1" }
                   : {},
+        ...(op === "cycle.start" ? { permission: "ask" } : {}),
       });
       expect(res.ok).toBe(false);
       if (!res.ok) {

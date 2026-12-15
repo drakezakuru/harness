@@ -1016,7 +1016,8 @@
         "model"
       ],
       "paramRules": {
-        "text": "text:20000"
+        "text": "text:20000",
+        "model": "model-id"
       },
       "note": "Contract 4 (0.1.4.6): issues a 15-minute single-use cycle grant scoped to (folder, launch draft {text, approval, phase, budget, model}). No goal/role/preset/permission form fields; main derives the sidecar permission."
     },
@@ -1048,7 +1049,8 @@
         "resume"
       ],
       "paramRules": {
-        "text": "text:20000"
+        "text": "text:20000",
+        "model": "model-id"
       },
       "emits": [
         "ready",

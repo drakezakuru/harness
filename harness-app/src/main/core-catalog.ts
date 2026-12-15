@@ -121,6 +121,7 @@ function errorOf(frames: readonly CliFrame[], text: string): { code?: unknown; m
   if (frame) return frame;
   const doc = coreDocument([], text);
   if (!isObj(doc)) return undefined;
+  if (doc["type"] === "error") return doc;
   if (isObj(doc["error"])) return doc["error"];
   if (typeof doc["error"] === "string") return { code: doc["code"], message: doc["error"] };
   return undefined;

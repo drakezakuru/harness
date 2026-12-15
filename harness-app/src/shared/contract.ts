@@ -3,7 +3,7 @@ import rawRules from "./contract-rules.json";
 import { ContractError } from "./errors";
 import { PERMISSION_MODES, parsePermissionMode } from "./permissions";
 import { isSecretPath, VCS_AND_CONFIG_COMPONENTS, VCS_AND_CONFIG_EXACT } from "./secretPaths.generated";
-import { parseApprovalMode, parseCycleBudget, parseCyclePhase } from "./cycle-launch";
+import { MODEL_INHERIT, parseApprovalMode, parseCycleBudget, parseCyclePhase, parseModelChoice } from "./cycle-launch";
 import { parsePresetLayers, parsePresetName, parsePresetSlug, SESSION_ID_RE } from "./presets";
 import { MAX_SUBAGENT_JSON_BYTES, parseSubagentSaveInput, parseSubagentSlug } from "./subagents";
 
@@ -88,6 +88,9 @@ export interface ContractRules {
     agent: string;
     cycleId: string;
     folderToken: string;
+    presetSlug?: string;
+    sessionId?: string;
+    subagentSlug?: string;
   };
   enums: Record<string, readonly string[]>;
   forbiddenCycleStartFields: readonly string[];
@@ -173,6 +176,12 @@ function checkRule(rule: ParamRule, name: string, value: unknown): string[] {
   }
   if (rule === "budget") {
     return [JSON.stringify(parseCycleBudget(value))];
+  }
+  if (rule === "model-id") {
+    if (value === null || value === undefined) {
+      throw new ContractError("invalid_request", "invalid_param", `${name}: inherit or a model/profile id expected`);
+    }
+    return [parseModelChoice(value) ?? MODEL_INHERIT];
   }
   if (rule === "preset-slug") {
     return [parsePresetSlug(value)];
