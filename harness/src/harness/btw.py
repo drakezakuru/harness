@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +24,14 @@ from .session import SESSION_ID
 
 DEFAULT_BTW_MAX_STEPS = 2
 
-_BTW_PROMPT_TAG = "[/btw side-question — answer directly using existing context; tools are disabled]"
+_BTW_PROMPT_TAG = (
+    "[/btw side-question — answer directly using existing context in plain text. "
+    "Do NOT use the JSON action protocol (no {\"action\": ...} envelope, no finish) "
+    "and do NOT call tools: tools are disabled]"
+)
+# Keys of a protocol envelope that carry the human-readable answer (W045-10).
+_ANSWER_KEYS = ("summary", "answer", "text", "content", "message")
+_FENCE_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
 
 
 class _DenyAllToolset:
@@ -169,6 +177,33 @@ def load_session_btw_context(
     )
 
 
+def _protocol_object(text: str) -> dict[str, Any] | None:
+    """Parse a JSON protocol envelope (optionally inside a ```json fence); ``None`` for plain text."""
+    raw = text.strip()
+    fenced = _FENCE_RE.match(raw)
+    if fenced:
+        raw = fenced.group(1).strip()
+    if not (raw.startswith("{") and raw.endswith("}")):
+        return None
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _answer_from(obj: Mapping[str, Any]) -> str:
+    """Human-readable text of a protocol envelope: top-level keys, then ``params``/``args``."""
+    for scope in (obj, obj.get("params"), obj.get("args"), obj.get("arguments")):
+        if not isinstance(scope, Mapping):
+            continue
+        for key in _ANSWER_KEYS:
+            val = scope.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
 def _extract_tool_call(reply: Any) -> tuple[str, dict[str, Any]] | None:
     """Detect whether a model reply attempted a tool call (attribute or JSON action envelope)."""
     tool_calls = getattr(reply, "tool_calls", None)
@@ -182,35 +217,25 @@ def _extract_tool_call(reply: Any) -> tuple[str, dict[str, Any]] | None:
         name = str(getattr(first, "name", None) or getattr(first, "tool", "unknown"))
         return name, {}
 
-    text = str(getattr(reply, "text", reply) or "").strip()
-    if text.startswith("{") and text.endswith("}"):
-        try:
-            obj = json.loads(text)
-        except ValueError:
-            return None
-        if isinstance(obj, dict):
-            action = obj.get("action") or obj.get("tool")
-            if isinstance(action, str) and action and action.lower() not in ("finish", "answer", "reply"):
-                args = obj.get("args") or obj.get("arguments") or {}
-                return action, dict(args) if isinstance(args, Mapping) else {}
+    obj = _protocol_object(str(getattr(reply, "text", reply) or ""))
+    if obj is not None:
+        action = obj.get("action") or obj.get("tool")
+        if isinstance(action, str) and action and action.lower() not in ("finish", "answer", "reply"):
+            args = obj.get("args") or obj.get("arguments") or obj.get("params") or {}
+            return action, dict(args) if isinstance(args, Mapping) else {}
     return None
 
 
 def _extract_reply_text(reply: Any) -> str:
+    """Plain answer text; a protocol envelope (``finish``+``summary``, ``{"text": ...}``) is unwrapped."""
     text = str(getattr(reply, "text", reply) or "").strip()
-    if text.startswith("{") and text.endswith("}"):
-        try:
-            obj = json.loads(text)
-        except ValueError:
-            return text
-        if isinstance(obj, dict):
-            action = str(obj.get("action") or "").lower()
-            if action in ("finish", "answer", "reply"):
-                for key in ("summary", "answer", "text", "content", "message"):
-                    val = obj.get(key)
-                    if isinstance(val, str) and val.strip():
-                        return val.strip()
-    return text
+    obj = _protocol_object(text)
+    if obj is None:
+        return text
+    action = str(obj.get("action") or "").lower()
+    if action and action not in ("finish", "answer", "reply"):
+        return text
+    return _answer_from(obj) or text
 
 
 def _call_model(
@@ -288,7 +313,7 @@ def run_btw(
                     "role": "user",
                     "content": (
                         f"{denial['error']}. "
-                        "Answer the /btw question directly in plain text without calling tools."
+                        "Answer the /btw question directly in plain text, without the JSON action protocol and without calling tools."
                     ),
                 }
             )
