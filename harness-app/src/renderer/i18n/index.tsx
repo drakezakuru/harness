@@ -1,3 +1,4 @@
+import { messages, type MessageKey } from "./messages";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 
 export type Language = "en" | "ru";
@@ -15,7 +16,13 @@ const storageKey = "harness.studio.language.v1";
 const supported = (value: unknown): value is Language => value === "en" || value === "ru";
 function initialLanguage(): Language {
   try { const saved = localStorage.getItem(storageKey); if (supported(saved)) return saved; } catch { /* Storage is optional. */ }
-  return "en";
+  return systemLanguage();
+}
+/** W045-13: an explicit choice wins; otherwise `ru*` system locales start in Russian, everything else in English. */
+export function systemLanguage(locale?: string | null): Language {
+  let value = locale;
+  if (value === undefined) { try { value = typeof navigator === "undefined" ? null : navigator.language; } catch { value = null; } }
+  return typeof value === "string" && /^ru(?:[-_]|$)/i.test(value.trim()) ? "ru" : "en";
 }
 interface I18n {
   language: Language;
@@ -38,6 +45,12 @@ export function LanguageProvider({children}: {children: ReactNode}) {
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 }
 export const useI18n = () => useContext(LanguageContext);
+export { messages, type MessageKey } from "./messages";
+/** Dictionary lookup for shared copy (greeting, composer, cycle panel). */
+export function useMessage() {
+  const { language } = useI18n();
+  return useCallback((key: MessageKey) => messages[key][language], [language]);
+}
 
 /** Local simulation modes have translated names. External model IDs are verbatim. */
 export function localModelLabel(name: string, t: I18n["t"]): string {

@@ -1,4 +1,5 @@
 import { expect, test as base, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { saveNote } from "./composer-note";
 
 // Keep Playwright's per-test page/context. Install guards before the first
 // navigation (including in the lazy-chunk test), not after the app has loaded.
@@ -69,9 +70,28 @@ async function fitsScreen(page: Page, controls: Locator) {
   expect(covered, "control centers must be reachable on screen").toEqual([]);
 }
 
-test("Russian browser locale starts in English; language persists and switches back", async ({ page }, info) => {
+test("English browser locale starts in English (fixed e2e locale en-US)", async ({ page }) => {
   await page.goto("/");
-  expect(await page.evaluate(() => navigator.language)).toBe("ru-RU");
+  expect(await page.evaluate(() => navigator.language)).toBe("en-US");
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+});
+
+test.describe("Russian system locale", () => {
+  test.use({ locale: "ru-RU" });
+  test("starts in Russian until a language is chosen", async ({ page }) => {
+    await page.goto("/");
+    expect(await page.evaluate(() => navigator.language)).toBe("ru-RU");
+    await expect(page.locator("html")).toHaveAttribute("lang", "ru");
+    await expect(page.getByRole("heading", { name: "Проекты", exact: true })).toBeVisible();
+    await expect(button(page, "Отправить")).toBeVisible();
+    await expect(page.locator(".hc-greeting")).toContainText("Здравствуйте.");
+    await expect(page.locator(".hc-greeting")).not.toContainText(/Доброе утро|Добрый день|Добрый вечер|Доброй ночи/);
+  });
+});
+
+test("an explicit language choice persists and switches back", async ({ page }, info) => {
+  await page.goto("/");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   await expect(button(page, "Send")).toBeVisible();
@@ -103,8 +123,7 @@ test("live language changes preserve authored text, drafts and inspector input",
   const authored = "Новый тред / New thread — user text";
   const draft = "  Оформление / Appearance\nоставить как есть  ";
   const staging = "Draft-007";
-  await message(page, "en").fill(authored);
-  await button(page, "Send").click();
+  await saveNote(page, authored);
   await expect(page.getByRole("log")).toContainText("No agent was started.");
   await message(page, "en").fill(draft);
   await button(page, "Diff (0)").click();

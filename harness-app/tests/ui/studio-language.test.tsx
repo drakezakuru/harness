@@ -2,15 +2,19 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import { LanguageProvider, useI18n } from "../../src/renderer/i18n";
+import { LanguageProvider, systemLanguage, useI18n } from "../../src/renderer/i18n";
 import { StudioProvider, useStudio } from "../../src/renderer/studio";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
 const wrapper = ({children}:{children:ReactNode}) => <LanguageProvider><StudioProvider>{children}</StudioProvider></LanguageProvider>;
 const mount = () => renderHook(() => ({...useStudio(), ...useI18n()}), {wrapper});
 
-it("starts in English regardless of browser locale and persists only an explicit Russian selection", () => {
+it("follows a Russian browser locale until an explicit choice is saved, then keeps that choice", () => {
   vi.spyOn(navigator, "language", "get").mockReturnValue("ru-RU");
+  const ru=mount();
+  expect(ru.result.current.language).toBe("ru");
+  expect(document.documentElement.lang).toBe("ru");
+  ru.unmount(); vi.restoreAllMocks();
   const view=mount();
   expect(view.result.current.language).toBe("en");
   expect(document.documentElement.lang).toBe("en");
@@ -109,4 +113,9 @@ it("still switches languages if browser storage is blocked", () => {
   vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new Error("blocked")});
   const {result}=mount(); expect(result.current.language).toBe("en");
   act(()=>result.current.setLanguage("ru")); expect(result.current.t("Review","Просмотр")).toBe("Просмотр");
+});
+
+it("maps system locales: ru* → Russian, everything else → English", () => {
+  for (const ru of ["ru", "ru-RU", "ru_UA", "RU-ru"]) expect(systemLanguage(ru)).toBe("ru");
+  for (const en of ["en-US", "uk-UA", "be-BY", "de", "", null, "rus"]) expect(systemLanguage(en)).toBe("en");
 });

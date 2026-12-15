@@ -43,7 +43,7 @@ test("Sqwidix reopens a v0.0.3 Electron userData directory without moving sessio
     env.SQWIDIX_CLI = process.env.SQWIDIX_CLI ?? process.env.HARNESS_CLI ?? "/bin/false";
     const app = await _electron.launch({
       executablePath: process.env.SQWIDIX_E2E_ELECTRON ?? process.env.HARNESS_E2E_ELECTRON ?? require("electron") as string,
-      args: ["-r", loader, "--disable-background-networking", "--disable-setuid-sandbox", appDir], cwd: appDir, env,
+      args: ["-r", loader, "--lang=en-US", "--disable-background-networking", "--disable-setuid-sandbox", appDir], cwd: appDir, env,
       chromiumSandbox: true, timeout: 20_000,
     });
     try {

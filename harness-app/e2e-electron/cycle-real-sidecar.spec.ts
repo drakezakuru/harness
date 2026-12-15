@@ -153,7 +153,7 @@ async function launch(root: string, workspace: string, profile: Profile, extraWo
   const executablePath = process.env.SQWIDIX_E2E_ELECTRON ?? process.env.HARNESS_E2E_ELECTRON ?? require("electron") as string;
   if (!isAbsolute(executablePath)) throw new Error("SQWIDIX_E2E_ELECTRON must be an absolute Electron binary path");
   const app = await _electron.launch({
-    executablePath, args: ["-r", loader, "--disable-background-networking", "--disable-setuid-sandbox", entry], cwd: appDir, env,
+    executablePath, args: ["-r", loader, "--lang=en-US", "--disable-background-networking", "--disable-setuid-sandbox", entry], cwd: appDir, env,
     chromiumSandbox: true, timeout: 20_000,
   });
   try {
