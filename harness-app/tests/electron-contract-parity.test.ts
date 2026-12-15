@@ -1,7 +1,10 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { isVcsOrConfigPath, safeRelPath } from "../src/shared/contract";
+import { contract, contractRules, isVcsOrConfigPath, safeRelPath } from "../src/shared/contract";
+import { APPROVAL_MODES, CYCLE_PHASES, MAX_BUDGET_SECONDS, MAX_BUDGET_STEPS } from "../src/shared/cycle-launch";
+import { PRESET_FILE_MODES, PRESET_LAYERS, PRESET_SLUG_RE, SESSION_ID_RE } from "../src/shared/presets";
+import { SUBAGENT_COLORS, SUBAGENT_SLUG_RE } from "../src/shared/subagents";
 
 const ROOT = resolve(__dirname, "..");
 
@@ -84,6 +87,34 @@ describe("Electron-only contract, security & redaction parity", () => {
     expect(ipcSrc).toContain("auth.requestUnlock");
     expect(ipcSrc).not.toContain("stderr_tail");
     expect(ipcSrc).not.toMatch(/stderrTail\??\s*:/);
+  });
+
+  it("keeps contract-rules.json in step with the 0.1.4.6 launch, preset and subagent rules (contracts 1, 3, 4)", () => {
+    expect(contractRules.enums.approval).toEqual([...APPROVAL_MODES]);
+    expect(contractRules.enums.approval).not.toContain("never");
+    expect(contractRules.enums.phase).toEqual([...CYCLE_PHASES]);
+    expect(contractRules.enums.presetLayer).toEqual([...PRESET_LAYERS]);
+    expect(contractRules.enums.presetFiles).toEqual([...PRESET_FILE_MODES]);
+    expect(contractRules.enums.subagentColor).toEqual([...SUBAGENT_COLORS]);
+    expect(contractRules.patterns.presetSlug).toBe(PRESET_SLUG_RE.source);
+    expect(contractRules.patterns.sessionId).toBe(SESSION_ID_RE.source);
+    expect(contractRules.patterns.subagentSlug).toBe(SUBAGENT_SLUG_RE.source);
+    expect(contractRules.limits.maxBudgetSeconds).toBe(MAX_BUDGET_SECONDS);
+    expect(contractRules.limits.maxBudgetSteps).toBe(MAX_BUDGET_STEPS);
+    // The launch form is gone (Q4): its fields and any token budget are forbidden on cycle.grant/start (A20).
+    for (const field of ["goal", "role", "preset", "presetCycle", "permission", "deadlineMinutes", "planBeforeEdit", "tokens", "max_tokens"]) {
+      expect(contractRules.forbiddenCycleStartFields).toContain(field);
+    }
+    for (const op of ["cycle.grant", "cycle.start"]) {
+      expect(contract.operations[op]?.permission, op).toBeUndefined();
+      expect(contract.params["approval"]).toEqual(contractRules.enums.approval);
+      expect(contract.params["phase"]).toEqual(contractRules.enums.phase);
+    }
+    expect(contract.params["presetFiles"]).toEqual(contractRules.enums.presetFiles);
+    // Host ops for presets/subagents never carry an argv template from the contract: main builds it.
+    for (const [op, spec] of Object.entries(contract.operations)) {
+      if (op.startsWith("presets.") || op.startsWith("subagents.")) expect(spec.argv, op).toBeUndefined();
+    }
   });
 
   it("ensures renderer files do not reference __TAURI__ globals or @tauri-apps/api", () => {
