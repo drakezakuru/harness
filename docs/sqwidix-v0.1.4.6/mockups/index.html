@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sqwidix 0.1.4.6 — макеты Desktop</title>
+<style>
+/* Свои токены Sqwidix. Ориентир — монохромная схема из ZCODE-UX.md §8 (тон вместо рамок,
+   инверсная основная кнопка, цвет только у статусов). Ассеты и CSS ZCode не используются. */
+:root, [data-theme="dark"] {
+  --shell:#232323; --sidebar:#2a2a2a; --canvas:#161616; --pane:#161616;
+  --card:#2a2a2a; --card-2:#212121; --hover:#ffffff0f; --sel:#ffffff17; --pick:#3d3d3d;
+  --bubble:#282828; --fg:#f4f4f4; --fg-2:#9a9a9a; --fg-3:#6d6d6d; --line:#ffffff1a;
+  --primary:#ffffff; --primary-fg:#111; --ok:#46bf72; --warn:#ff8a30; --bad:#ff5c5c; --link:#7cb8ff;
+  --diff-add:#1f3523; --diff-del:#3a2022; --kbd:#ffffff14; --scrim:#0009; --shadow:0 12px 40px #0008;
+}
+[data-theme="light"] {
+  --shell:#e6e6e8; --sidebar:#ececee; --canvas:#f8f8f8; --pane:#f8f8f8;
+  --card:#ffffff; --card-2:#f1f1f2; --hover:#0000000a; --sel:#00000012; --pick:#ececee;
+  --bubble:#ececec; --fg:#171717; --fg-2:#6f6f6f; --fg-3:#a2a2a2; --line:#0000001a;
+  --primary:#111; --primary-fg:#fff; --ok:#1f9d55; --warn:#d96a10; --bad:#d93636; --link:#1d6fd6;
+  --diff-add:#e3f5e6; --diff-del:#fbe6e6; --kbd:#0000000d; --scrim:#0005; --shadow:0 12px 40px #0002;
+}
+* { box-sizing:border-box; }
+html,body { margin:0; background:#0d0d0d; font:14px/1.45 "Inter","Noto Sans",system-ui,sans-serif; color:var(--fg); }
+body[data-page-theme="light"] { background:#cfcfd2; }
+button { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
+.toolbar { position:sticky; top:0; z-index:50; display:flex; gap:6px; flex-wrap:wrap; align-items:center;
+  padding:10px 16px; background:#0d0d0de6; backdrop-filter:blur(8px); color:#ddd; font-size:13px; }
+.toolbar b { margin-right:8px; }
+.toolbar button { padding:5px 10px; border-radius:8px; color:#bbb; }
+.toolbar button[aria-pressed="true"] { background:#fff; color:#111; }
+.toolbar .sep { flex:1; }
+.note { max-width:1280px; margin:14px auto 0; color:#9a9a9a; font-size:13px; padding:0 4px; }
+body[data-page-theme="light"] .note, body[data-page-theme="light"] .toolbar { color:#333; }
+.stage { display:flex; justify-content:center; padding:12px 16px 40px; }
+
+/* ---------- окно ---------- */
+.win { width:1280px; height:800px; background:var(--sidebar); border-radius:12px; overflow:hidden;
+  display:flex; position:relative; box-shadow:0 30px 80px #000a; color:var(--fg); }
+.side { width:264px; flex:none; display:flex; flex-direction:column; padding:10px 8px; gap:2px; }
+.side .top { display:flex; align-items:center; gap:6px; padding:2px 8px 10px; color:var(--fg-2); }
+.logo { width:22px; height:22px; border-radius:6px; background:var(--fg); color:var(--canvas); display:grid; place-items:center; }
+.row { display:flex; align-items:center; gap:10px; height:34px; padding:0 10px; border-radius:8px; color:var(--fg); white-space:nowrap; }
+.row:hover { background:var(--hover); }
+.row.sel { background:var(--sel); }
+.row .hint { margin-left:auto; color:var(--fg-3); font-size:12px; }
+.row svg { color:var(--fg-2); flex:none; }
+.grp { display:flex; align-items:center; gap:6px; padding:14px 10px 4px; color:var(--fg-3); font-size:12.5px; }
+.grp .r { margin-left:auto; display:flex; gap:8px; }
+.task { display:flex; align-items:center; gap:8px; height:32px; padding:0 10px 0 12px; border-radius:8px; font-size:13.5px; }
+.task:hover { background:var(--hover); }
+.task.sel { background:var(--sel); }
+.task .t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+.task .time { color:var(--fg-3); font-size:12px; }
+.dot { width:7px; height:7px; border-radius:50%; background:var(--link); flex:none; }
+.spin { width:12px; height:12px; border-radius:50%; border:1.6px solid var(--fg-3); border-top-color:var(--fg); flex:none; }
+.ico-slot { width:12px; flex:none; display:grid; place-items:center; }
+.badge-wait { font-size:11px; padding:1px 7px; border-radius:99px; color:var(--ok); background:color-mix(in srgb, var(--ok) 16%, transparent); }
+.side .foot { margin-top:auto; display:flex; align-items:center; gap:8px; padding:8px 8px 2px; color:var(--fg-2); }
+.ava { width:26px; height:26px; border-radius:50%; background:var(--card); display:grid; place-items:center; font-size:12px; color:var(--fg); }
+.side .foot .r { margin-left:auto; display:flex; gap:12px; }
+
+.canvas { flex:1; min-width:0; margin:6px 6px 6px 0; background:var(--canvas); border-radius:14px; display:flex; position:relative; overflow:hidden; }
+.main { flex:1; min-width:0; display:flex; flex-direction:column; position:relative; }
+.head { height:48px; flex:none; display:flex; align-items:center; gap:10px; padding:0 14px 0 20px; }
+.head .title { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.head.narrow .status-pill span { display:none; }
+.head .r { margin-left:auto; display:flex; gap:14px; align-items:center; color:var(--fg-2); }
+.winbtns { display:flex; gap:16px; color:var(--fg-2); margin-left:8px; }
+.status-pill { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--fg-2); padding:3px 9px; border-radius:99px; background:var(--card-2); }
+.status-pill i { width:6px; height:6px; border-radius:50%; background:var(--ok); }
+
+/* ---------- лента ---------- */
+.feed { flex:1; overflow:hidden; padding:8px 0 12px; }
+.col { max-width:740px; margin:0 auto; padding:0 28px; }
+.u-msg { display:flex; justify-content:flex-end; margin:14px 0 18px; }
+.u-msg div { background:var(--bubble); padding:9px 14px; border-radius:14px; max-width:78%; }
+.a-msg { margin:10px 0 14px; }
+.a-msg p { margin:0 0 8px; }
+.a-msg code, .mono { font:12.5px/1.5 "JetBrains Mono","Noto Sans Mono",ui-monospace,monospace; }
+.a-msg code { background:var(--card); padding:1px 5px; border-radius:5px; }
+.line { display:flex; align-items:center; gap:8px; height:28px; white-space:nowrap; color:var(--fg-2); font-size:13.5px; }
+.line .d { color:var(--fg-3); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.line .chev { color:var(--fg-3); }
+.line.sep { border-top:1px solid var(--line); margin-top:8px; padding-top:6px; height:36px; }
+.think { border-left:2px solid var(--line); margin:2px 0 8px 7px; padding:2px 0 2px 14px; color:var(--fg-3); font-size:13px; }
+.agent-line { display:flex; align-items:center; gap:9px; height:34px; padding:0 8px; margin:0 -8px; border-radius:8px; }
+.agent-line:hover, .agent-line.open { background:var(--hover); }
+.agent-line .n { font-weight:600; }
+.agent-line .g { color:var(--fg-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.agent-line .st { white-space:nowrap; flex:none; margin-left:auto; color:var(--fg-3); font-size:12px; display:flex; gap:6px; align-items:center; }
+.squid { width:22px; height:22px; flex:none; }
+.working { display:flex; gap:8px; align-items:center; color:var(--fg-2); height:30px; }
+.dots { width:14px; height:14px; position:relative; }
+.dots::before { content:""; position:absolute; inset:0; border-radius:50%; border:2px dotted var(--fg-2); animation:rot 1.6s linear infinite; }
+@keyframes rot { to { transform:rotate(360deg); } }
+.changed { display:flex; align-items:center; gap:10px; background:var(--card); border-radius:12px; padding:10px 14px; margin:10px 0; }
+.changed .r { margin-left:auto; display:flex; gap:8px; }
+.plus { color:var(--ok); } .minus { color:var(--bad); }
+
+/* ---------- composer ---------- */
+.dock { flex:none; padding:0 0 16px; position:relative; }
+.pills { display:flex; justify-content:center; gap:8px; margin-bottom:8px; }
+.pill { display:flex; align-items:center; gap:6px; height:28px; padding:0 11px; border-radius:99px; background:var(--card); font-size:12.5px; color:var(--fg-2); }
+.pill .stack { display:flex; }
+.pill .stack .squid { width:18px; height:18px; margin-left:-5px; }
+.pill .stack .squid:first-child { margin-left:0; }
+.composer { background:var(--card); border-radius:16px; border:1px solid var(--line); }
+.composer .proj { display:flex; align-items:center; gap:8px; padding:8px 14px; background:var(--card-2); border-radius:16px 16px 0 0; color:var(--fg-2); font-size:13px; border-bottom:1px solid var(--line); }
+.composer .input { padding:14px 16px 6px; color:var(--fg-3); min-height:48px; }
+.composer .input.big { min-height:64px; }
+.composer .input .typed { color:var(--fg); }
+.composer .bar { display:flex; align-items:center; gap:4px; padding:6px 8px 8px; }
+.chip { display:flex; align-items:center; gap:6px; height:30px; padding:0 9px; border-radius:8px; color:var(--fg-2); font-size:13px; }
+.chip:hover, .chip.on { background:var(--hover); color:var(--fg); }
+.chip.risk-hi { color:var(--warn); }
+.chip.risk-mid { color:var(--link); }
+.chip .lvl { color:var(--fg-3); }
+.bar .r { margin-left:auto; display:flex; align-items:center; gap:4px; }
+.send { width:32px; height:32px; border-radius:50%; background:var(--primary); color:var(--primary-fg); display:grid; place-items:center; margin-left:4px; }
+.send.off { background:var(--pick); color:var(--fg-3); }
+.suggest { display:flex; gap:8px; justify-content:center; margin-top:14px; flex-wrap:wrap; }
+.suggest span { display:flex; gap:7px; align-items:center; padding:7px 12px; border:1px solid var(--line); border-radius:10px; color:var(--fg-2); font-size:13px; }
+
+/* ---------- карточка решения на месте composer ---------- */
+.decide { background:var(--card); border-radius:16px; border:1px solid var(--line); padding:14px 14px 12px; }
+.decide .q { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+.tag { font-size:11.5px; padding:2px 8px; border-radius:6px; background:var(--card-2); color:var(--fg-2); }
+.tag.ok { color:var(--ok); background:color-mix(in srgb, var(--ok) 14%, transparent); }
+.decide .q b { font-size:14.5px; }
+.decide .q .pg { margin-left:auto; color:var(--fg-3); display:flex; gap:10px; align-items:center; font-size:12.5px; }
+.opt { display:flex; gap:12px; padding:9px 10px; border-radius:10px; align-items:flex-start; }
+.opt.pick { background:var(--pick); }
+.opt .k { width:20px; height:20px; border-radius:6px; background:var(--card-2); color:var(--fg-2); font-size:12px; display:grid; place-items:center; flex:none; margin-top:1px; }
+.opt.pick .k { background:var(--primary); color:var(--primary-fg); }
+.opt .s { color:var(--fg-2); font-size:13px; }
+.opt.free .s { color:var(--fg-3); }
+.decide .foot { display:flex; align-items:center; gap:8px; margin-top:10px; color:var(--fg-3); font-size:12px; }
+.decide .foot .r { margin-left:auto; display:flex; gap:8px; }
+.btn { height:32px; padding:0 14px; border-radius:9px; font-size:13.5px; font-weight:500; display:inline-flex; align-items:center; gap:6px; }
+.btn.p { background:var(--primary); color:var(--primary-fg); }
+.btn.s { border:1px solid var(--line); color:var(--fg); }
+.btn.d { background:var(--bad); color:#fff; }
+.btn.g { color:var(--bad); }
+.kbd { font:11.5px ui-monospace,monospace; padding:1px 6px; border-radius:5px; background:var(--kbd); color:var(--fg-2); }
+
+/* ---------- правая панель ---------- */
+.pane { width:470px; flex:none; background:var(--pane); border-left:1px solid var(--line); display:flex; flex-direction:column; }
+.pane .tabs { height:48px; display:flex; align-items:center; gap:4px; padding:0 10px; border-bottom:1px solid var(--line); color:var(--fg-2); }
+.ptab { display:flex; align-items:center; gap:7px; height:30px; padding:0 10px; border-radius:8px; font-size:13px; }
+.ptab.on { background:var(--sel); color:var(--fg); }
+.pane .tabs .r { margin-left:auto; display:flex; gap:14px; align-items:center; }
+.pane .body { flex:1; overflow:hidden; padding:14px 18px; }
+.prompt-card { background:var(--card); border-radius:12px; padding:10px 12px; color:var(--fg-2); font-size:13px; margin-bottom:10px; }
+.prompt-card b { color:var(--fg); display:flex; gap:6px; align-items:center; margin-bottom:4px; }
+.diffhead { display:flex; align-items:center; gap:8px; padding:4px 0 10px; }
+.diff { font:12.5px/1.65 "JetBrains Mono",ui-monospace,monospace; border-radius:10px; overflow:hidden; background:var(--card-2); }
+.diff div { padding:0 10px; white-space:pre; }
+.diff .a { background:var(--diff-add); } .diff .x { background:var(--diff-del); }
+.diff .n { color:var(--fg-3); display:inline-block; width:28px; }
+
+/* ---------- меню / модалка ---------- */
+.menu { position:absolute; background:var(--card); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow); padding:6px; width:330px; z-index:5; }
+.mi { display:flex; gap:10px; padding:8px 10px; border-radius:8px; align-items:flex-start; }
+.mi:hover, .mi.on { background:var(--hover); }
+.mi .s { color:var(--fg-2); font-size:12.5px; }
+.mi .chk { margin-left:auto; color:var(--fg); }
+.mi.hi b { color:var(--warn); }
+.menu hr { border:0; border-top:1px solid var(--line); margin:4px 6px; }
+.scrim { position:absolute; inset:0; background:var(--scrim); backdrop-filter:blur(2px); z-index:8; display:grid; place-items:center; }
+.modal { width:460px; background:var(--card); border-radius:16px; padding:22px; box-shadow:var(--shadow); border:1px solid var(--line); }
+.modal h3 { margin:0 0 6px; font-size:17px; }
+.modal .sub { color:var(--fg-2); margin-bottom:14px; }
+.modal .it { display:flex; gap:12px; padding:9px 0; }
+.modal .it .s { color:var(--fg-2); font-size:13px; }
+.warnbox { background:color-mix(in srgb, var(--warn) 12%, transparent); color:var(--warn); border-radius:10px; padding:9px 12px; font-size:13px; margin:12px 0; }
+.check { display:flex; gap:10px; align-items:center; color:var(--fg-2); margin:12px 0 18px; }
+.box { width:16px; height:16px; border:1.5px solid var(--fg-3); border-radius:4px; }
+.box.on { background:var(--primary); border-color:var(--primary); position:relative; }
+.box.on::after { content:""; position:absolute; left:4px; top:1px; width:4px; height:8px; border:solid var(--primary-fg); border-width:0 2px 2px 0; transform:rotate(45deg); }
+.modal .acts { display:flex; justify-content:flex-end; gap:8px; }
+
+/* ---------- настройки ---------- */
+.sett-side .back { display:flex; align-items:center; gap:8px; height:34px; padding:0 10px; border-radius:8px; background:var(--hover); margin:2px 0 8px; }
+.search { display:flex; align-items:center; gap:8px; height:32px; padding:0 10px; border-radius:8px; border:1px solid var(--line); color:var(--fg-3); margin-bottom:4px; }
+.sett { flex:1; overflow:hidden; padding:34px 0; }
+.sett .col { max-width:820px; padding:0 44px; }
+.sett h1 { font-size:27px; margin:0 0 4px; font-weight:650; }
+.sett .lead { color:var(--fg-2); margin-bottom:22px; }
+.sett .tools { display:flex; align-items:center; gap:10px; margin:18px 0 10px; }
+.sett .tools .r { margin-left:auto; display:flex; gap:8px; align-items:center; }
+.scope { display:flex; align-items:center; gap:7px; height:30px; padding:0 10px; border-radius:8px; background:var(--card); color:var(--fg-2); font-size:13px; }
+.group { background:var(--card); border-radius:12px; }
+.srow { display:flex; align-items:center; gap:12px; padding:13px 16px; border-top:1px solid var(--line); }
+.srow:first-child { border-top:0; }
+.srow .tx { flex:1; min-width:0; }
+.srow .tx .s { color:var(--fg-2); font-size:13px; }
+.chiptag { font-size:11.5px; padding:1px 7px; border-radius:6px; background:var(--card-2); color:var(--fg-2); margin-left:6px; font-weight:400; }
+.toggle { width:34px; height:20px; border-radius:99px; background:var(--primary); position:relative; flex:none; }
+.toggle::after { content:""; position:absolute; top:3px; left:17px; width:14px; height:14px; border-radius:50%; background:var(--primary-fg); }
+.toggle.off { background:var(--pick); } .toggle.off::after { left:3px; background:var(--fg-3); }
+.field { margin-bottom:16px; }
+.field label { display:block; font-weight:600; margin-bottom:6px; }
+.field .s { color:var(--fg-2); font-size:13px; margin:-2px 0 6px; }
+.inp { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:9px 12px; color:var(--fg); }
+.inp.ta { min-height:96px; color:var(--fg-2); font-size:13px; }
+.toolsgrid { display:grid; grid-template-columns:repeat(3,1fr); gap:8px 14px; background:var(--card); border-radius:10px; padding:12px 14px; }
+.toolsgrid span { display:flex; gap:8px; align-items:center; font-size:13px; }
+.toolsgrid i { width:6px; height:6px; border-radius:50%; background:var(--bad); }
+.colors { display:flex; gap:8px; }
+.colors .squid { width:28px; height:28px; border-radius:50%; padding:2px; }
+.colors .squid.on { outline:2px solid var(--fg); outline-offset:2px; }
+.crumbs { color:var(--fg-2); margin-bottom:16px; display:flex; gap:8px; align-items:center; }
+.crumbs b { color:var(--fg); }
+
+.layers .srow { padding:11px 14px; }
+.hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div class="toolbar" id="tb"><b>Sqwidix 0.1.4.6 · макеты</b></div>
+<p class="note" id="note"></p>
+<div class="stage"><div class="win" id="win"></div></div>
+
+<svg width="0" height="0" style="position:absolute">
+  <!-- Собственные линейные иконки, 16px, штрих 1.6 -->
+  <defs>
+    <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 16 16"><path d="M3 13h3l7-7-3-3-7 7z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1.5"/></symbol>
+    <symbol id="i-puzzle" viewBox="0 0 16 16"><path d="M3 5h3a2 2 0 1 1 4 0h3v3a2 2 0 1 0 0 4v1H3z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4"/><path d="M10 10l3 3"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 16 16"><path d="M3 4h10M5 8h6M7 12h2"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2M3.8 3.8l1.4 1.4M10.8 10.8l1.4 1.4M3.8 12.2l1.4-1.4M10.8 5.2l1.4-1.4"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 16 16"><rect x="5" y="2" width="6" height="12" rx="1.5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 16 16"><circle cx="4" cy="8" r=".8"/><circle cx="8" cy="8" r=".8"/><circle cx="12" cy="8" r=".8"/></symbol>
+    <symbol id="i-share" viewBox="0 0 16 16"><path d="M8 10V3M5 5.5 8 2.5l3 3M3 9v4h10V9"/></symbol>
+    <symbol id="i-term" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 7l2 1.5L5 10M8.5 10.5H11"/></symbol>
+    <symbol id="i-pane" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M10 3v10"/></symbol>
+    <symbol id="i-min" viewBox="0 0 16 16"><path d="M4 8h8"/></symbol>
+    <symbol id="i-max" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z"/></symbol>
+    <symbol id="i-shieldok" viewBox="0 0 16 16"><path d="M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4z"/><path d="M6 8l1.5 1.5L10.5 6.5"/></symbol>
+    <symbol id="i-bulb" viewBox="0 0 16 16"><path d="M6 12h4M6.5 14h3M8 2a4 4 0 0 0-2.5 7.1V11h5V9.1A4 4 0 0 0 8 2z"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 16 16"><path d="M5 6.5l3 3 3-3"/></symbol>
+    <symbol id="i-right" viewBox="0 0 16 16"><path d="M6.5 4.5l3.5 3.5-3.5 3.5"/></symbol>
+    <symbol id="i-left" viewBox="0 0 16 16"><path d="M9.5 4.5 6 8l3.5 3.5"/></symbol>
+    <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 13V3.5M4 7l4-4 4 4"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="7.5" rx="2"/><path d="M4 8a4 4 0 0 0 8 0M8 12v2"/></symbol>
+    <symbol id="i-brain" viewBox="0 0 16 16"><path d="M6 3a2 2 0 0 0-2 2 2 2 0 0 0-1 3.5A2 2 0 0 0 5 12a2 2 0 0 0 3 1V3.5A2 2 0 0 0 6 3zM10 3a2 2 0 0 1 2 2 2 2 0 0 1 1 3.5 2 2 0 0 1-2 3.5 2 2 0 0 1-3 1"/></symbol>
+    <symbol id="i-cmd" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.5l2 1.5-2 1.5"/></symbol>
+    <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></symbol>
+    <symbol id="i-list" viewBox="0 0 16 16"><path d="M6 4h7M6 8h7M6 12h7M3 4h.01M3 8h.01M3 12h.01"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5 4 2.5 6.5 5 9"/><path d="M2.5 6.5H10a3.5 3.5 0 0 1 0 7H7"/></symbol>
+    <symbol id="i-q" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M6.5 6.5a1.5 1.5 0 1 1 2 1.4c-.4.2-.5.5-.5.9M8 11h.01"/></symbol>
+    <symbol id="i-net" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c2 2 2 9 0 11M8 2.5c-2 2-2 9 0 11"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 16 16"><path d="M4.5 2.5h7v11L8 11l-3.5 2.5z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 3v3h-3"/></symbol>
+    <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 3v9.5M4 9l4 4 4-4"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 16 16"><path d="M8 2.5 14 6 8 9.5 2 6zM2 9.5 8 13l6-3.5"/></symbol>
+  </defs>
+</svg>
+
+<script>
+const I = (n, s = 16) => `<svg width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><use href="#i-${n}"/></svg>`;
+// Собственный аватар субагента: «кальмарчик» Sqwidix — купол, глаза и три щупальца.
+const SQ = (c, cls = "squid") => `<svg class="${cls}" viewBox="0 0 24 24"><circle cx="12" cy="12" r="12" fill="${c}" opacity=".18"/><path d="M6.5 12a5.5 5.5 0 0 1 11 0v2h-11z" fill="${c}"/><path d="M8 14v3.5M12 14v4.5M16 14v3.5" stroke="${c}" stroke-width="1.8" stroke-linecap="round"/><circle cx="10" cy="11" r="1.1" fill="#111"/><circle cx="14" cy="11" r="1.1" fill="#111"/></svg>`;
+const C = { teal:"#2fc6b4", violet:"#9b7bff", orange:"#ff9a4a", blue:"#5aa2ff", pink:"#ff6fb1", green:"#4cc777", red:"#ff6b6b", yellow:"#e8c547" };
+
+const sidebar = ({ sel = "t1", waiting = false } = {}) => `
+<aside class="side">
+  <div class="top"><div class="logo">${I("layers",14)}</div>${I("left")}${I("right")}</div>
+  <div class="row">${I("edit")}Новая задача<span class="hint">Ctrl+N</span></div>
+  <div class="row">${I("clock")}Автоматизации</div>
+  <div class="row">${I("puzzle")}Плагины и скиллы</div>
+  <div class="grp">Задачи<span class="r">${I("search",14)}${I("filter",14)}</span></div>
+  <div class="grp" style="padding-top:4px">${I("bookmark",13)}Пресеты</div>
+  <div class="task"><span class="ico-slot">${I("bookmark",12)}</span><span class="t">Ревью релиза · полный контекст</span><span class="time">2д</span></div>
+  <div class="grp" style="padding-top:8px">${I("folder",13)}sqwidix <span style="color:var(--fg-3)">(4)</span></div>
+  <div class="task ${sel==="t1"?"sel":""}"><span class="ico-slot">${waiting?"":`<span class="spin"></span>`}</span><span class="t">Пресеты сессий: модель хранения</span>${waiting?`<span class="badge-wait">Ждёт решения</span>`:`<span class="time">сейчас</span>`}</div>
+  <div class="task"><span class="ico-slot"><span class="dot"></span></span><span class="t">Почему падает test_recipes</span><span class="time">3м</span></div>
+  <div class="task"><span class="ico-slot"></span><span class="t">Сравнить лимиты A20 и чекпоинт</span><span class="time">2ч</span></div>
+  <div class="task"><span class="ico-slot"></span><span class="t">Release notes 0.1.16</span><span class="time">1д</span></div>
+  <div class="grp" style="padding-top:8px">${I("folder",13)}harness-remote <span style="color:var(--fg-3)">(1)</span></div>
+  <div class="task"><span class="ico-slot"></span><span class="t">Проверить sidecar на VPS</span><span class="time">4д</span></div>
+  <div class="foot"><div class="ava">D</div>drake<span class="r">${I("phone")}${I("gear")}</span></div>
+</aside>`;
+
+const head = (title, { pane = false } = {}) => `
+<div class="head ${pane?"narrow":""}">${I("folder")}<span class="title">${title}</span><span style="color:var(--fg-3)">${I("more")}</span>
+  <span class="r"><span class="status-pill" title="Локальное ядро · сеть закрыта"><i></i><span>Локальное ядро · сеть закрыта</span></span>${I("share")}${I("term")}${I("pane")}${pane?"":`<span class="winbtns">${I("min")}${I("max")}${I("x")}</span>`}</span></div>`;
+
+const bar = ({ mode = "ask", running = false, empty = false, narrow = false } = {}) => {
+  const modes = { plan:["bulb","Только план",""], ask:["shield","Спрашивать перед правками",""], smart:["shieldok","Спрашивать при риске","risk-mid"], full:["shield","Полный доступ","risk-hi"] };
+  const [ic, label, cls] = modes[mode];
+  return `<div class="bar">
+    <span class="chip">${I("plus")}</span>
+    <span class="chip ${cls}">${I(ic)}${narrow?"":label}${I("chev",14)}</span>
+    <span class="chip">${I("clock")}${narrow?"":"без лимита"}</span>
+    <span class="r"><span class="chip">qwen3-coder <span class="lvl">высокое</span>${I("chev",14)}</span><span class="chip">${I("mic")}</span>
+    <span class="send ${empty?"off":""}">${running?I("stop"):I("up")}</span></span></div>`;
+};
+
+const SCREENS = {
+/* 1 ─────────────────────────────── */
+empty: { name:"Пустой экран", note:"Новая задача: одно приветствие, composer с полосой проекта, 4 подсказки. Внизу — пресеты сессий (A): «продолжить с этим контекстом». Нет формы, нет названия «Harness», нет абзаца-инструкции. Статус ядра и сети — пилюлей в шапке.",
+render: () => `${sidebar({sel:""})}
+<div class="canvas"><div class="main">${head("Новая задача")}
+  <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding-bottom:60px">
+    <div style="opacity:.07;margin-bottom:-6px">${SQ("var(--fg)","squid").replace('class="squid"','class="squid" style="width:120px;height:120px"')}</div>
+    <div style="font-size:28px;margin-bottom:26px">Здравствуйте! С чего начнём?</div>
+    <div style="width:680px">
+      <div class="composer">
+        <div class="proj">${I("folder",14)}sqwidix ${I("chev",14)}<span style="margin-left:auto">${I("plus",14)}</span></div>
+        <div class="input big">Опишите задачу — @ добавить файл, / команды и пресеты</div>
+        ${bar({empty:true})}
+      </div>
+      <div class="suggest"><span>${I("search",14)}Разобрать падающий тест</span><span>${I("file",14)}Ревью изменений</span><span>${I("list",14)}План по issue</span><span>${I("clock",14)}Задача на ночь</span></div>
+      <div style="margin-top:28px;color:var(--fg-3);font-size:12.5px;display:flex;align-items:center;gap:6px">${I("bookmark",13)}Пресеты сессий</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+        <div class="group" style="padding:11px 14px"><b>Ревью релиза · полный контекст</b><div style="color:var(--fg-2);font-size:12.5px">разговор до хода 42 · правила · qwen3-coder · спрашивать при риске</div></div>
+        <div class="group" style="padding:11px 14px"><b>Ночной рефакторинг</b><div style="color:var(--fg-2);font-size:12.5px">резюме · скиллы tests, lint · ⏱ 2 ч · 300 шагов</div></div>
+      </div>
+    </div>
+  </div>
+</div></div>` },
+
+/* 2 ─────────────────────────────── */
+running: { name:"Идёт задача + субагенты", note:"Лента без рамок: пузырь пользователя справа, ответ — текстом, шаги — однострочники. Субагенты — строки с цветным кальмариком; клик открывает их ленту во вкладке правой панели. Над composer только пилюли: задачи 3/5 и активные субагенты. Composer во время работы принимает follow-up в очередь, кнопка — стоп.",
+render: () => `${sidebar()}
+<div class="canvas"><div class="main">${head("Пресеты сессий: модель хранения",{pane:true})}
+  <div class="feed"><div class="col">
+    <div class="u-msg"><div>Спроектируй хранение пресетов сессий: что сохраняем, где лежит, как применить к новой папке. Сначала разведка по коду.</div></div>
+    <div class="line">${I("brain")}Думал 4 с<span class="chev">${I("chev",14)}</span></div>
+    <div class="a-msg"><p>Начну с того, что уже есть: закладки <code>/resume save</code>, fork на ходе и снимки папки. Параллельно запущу двух субагентов.</p></div>
+    <div class="agent-line open">${SQ(C.teal)}<span class="n" style="color:${C.teal}">Разведчик</span><span class="g">Найти все места сохранения сессии и чекпоинта</span><span class="st"><span class="spin"></span>12 с</span></div>
+    <div class="agent-line">${SQ(C.violet)}<span class="n" style="color:${C.violet}">Безопасность</span><span class="g">Какие слои пресета могут унести секреты</span><span class="st"><span class="spin"></span>9 с</span></div>
+    <div class="line">${I("cmd")}Выполнил 3 команды<span class="d">rg -n "save_bookmark" · rg "fork_at_turn" · ls ~/.sqwidix</span></div>
+    <div class="line">${I("file")}Прочитал 4 файла<span class="d">session.py, rewind.py, config.py, profiles.py</span></div>
+    <div class="line sep">${I("clock")}Работает уже 41 с<span class="chev">${I("right",14)}</span></div>
+    <div class="a-msg"><p>Закладка хранит только указатель на ход; для пресета нужен отдельный манифест со слоями. Жду отчёты субагентов, затем предложу формат.</p></div>
+    <div class="working"><span class="dots"></span>Работает 53 с</div>
+  </div></div>
+  <div class="dock"><div class="col">
+    <div class="pills"><span class="pill">${I("check",14)}Задачи 3/5</span><span class="pill"><span class="stack">${SQ(C.teal)}${SQ(C.violet)}</span>Активно 2</span></div>
+    <div class="composer"><div class="input">Пишите дальше — сообщение встанет в очередь</div>${bar({mode:"smart",running:true,narrow:true})}</div>
+  </div></div>
+</div>
+<div class="pane">
+  <div class="tabs"><span class="ptab on">${SQ(C.teal).replace('class="squid"','class="squid" style="width:16px;height:16px"')}Разведчик${I("x",13)}</span><span class="ptab">${I("list",14)}План</span><span style="color:var(--fg-3)">${I("plus",14)}</span>
+    <span class="r">${I("chev")}${I("max",14)}<span class="winbtns" style="margin-left:4px">${I("min")}${I("max")}${I("x")}</span></span></div>
+  <div class="body">
+    <div class="prompt-card"><b>${I("chev",14)}Задание</b>Найди все места, где сессия сохраняется на диск или восстанавливается: закладки, fork, чекпоинт, снимки. Верни список с путями и форматом.</div>
+    <div class="line" style="color:var(--fg-3)">Модель qwen3-coder · только чтение</div>
+    <div class="line">${I("search")}Искал<span class="d">save_bookmark|fork_at_turn|checkpoint</span></div>
+    <div class="line">${I("file")}Прочитал<span class="d">session.py:413–470</span></div>
+    <div class="line">${I("file")}Прочитал<span class="d">rewind.py:520–600</span></div>
+    <div class="a-msg" style="font-size:13.5px"><p>Найдено 3 механизма: закладка (тег → id сессии + ход), fork (новая сессия из префикса транскрипта), снимок рабочей папки (git-объекты в <code>.sqwidix/snapshots</code>).</p></div>
+    <div class="line">${I("search")}Ищет<span class="d">profiles, [profiles.*] в config.py</span></div>
+    <div class="working"><span class="dots"></span>Работает 12 с</div>
+  </div>
+</div></div>` },
+
+/* 3 ─────────────────────────────── */
+ask: { name:"Вопрос на месте composer", note:"Когда агент спрашивает, composer превращается в карточку вопроса: варианты с пояснением, свой ответ, листание вопросов, Пропустить / Продолжить. В ленте — строка «Задаёт вопросы»; в сайдбаре у задачи — «Ждёт решения».",
+render: () => `${sidebar({waiting:true})}
+<div class="canvas"><div class="main">${head("Пресеты сессий: модель хранения")}
+  <div class="feed"><div class="col">
+    <div class="u-msg"><div>Спроектируй хранение пресетов сессий…</div></div>
+    <div class="line sep">${I("clock")}Работа заняла 1 мин 12 с<span class="chev">${I("right",14)}</span></div>
+    <div class="agent-line">${SQ(C.teal)}<span class="n" style="color:${C.teal}">Разведчик</span><span class="g">Найти все места сохранения сессии</span><span class="st">${I("check",14)}готово</span></div>
+    <div class="agent-line">${SQ(C.violet)}<span class="n" style="color:${C.violet}">Безопасность</span><span class="g">Какие слои могут унести секреты</span><span class="st">${I("check",14)}готово</span></div>
+    <div class="a-msg"><p>Формат: каталог <code>~/.sqwidix/presets/&lt;имя&gt;/</code> с <code>preset.json</code> и слоями. Секреты сохраняются только ссылками <code>env:</code>. Остались два решения за вами.</p></div>
+    <div class="line">${I("q")}Задаёт вопросы<span class="d">2</span></div>
+  </div></div>
+  <div class="dock"><div class="col">
+    <div class="decide">
+      <div class="q"><span class="tag">Файлы</span><b>Что сохранять из рабочей папки по умолчанию?</b><span class="pg">${I("left",14)}1/2${I("right",14)}</span></div>
+      <div class="opt"><span class="k">1</span><div><b>Только список и хеши</b><div class="s">Лёгкий пресет; при применении покажет, что файлы изменились</div></div></div>
+      <div class="opt pick"><span class="k">2</span><div><b>Снимок папки по запросу</b><div class="s">По умолчанию выключен, включается галочкой при сохранении</div></div></div>
+      <div class="opt"><span class="k">3</span><div><b>Всегда полный снимок</b><div class="s">Тяжело и может унести лишнее; не рекомендуется</div></div></div>
+      <div class="opt free"><span class="k">4</span><div><div class="s">Свой ответ…</div></div></div>
+      <div class="foot">${I("q",13)}Tab и стрелки — выбор, Enter — ответить<span class="r"><span class="btn s">Пропустить</span><span class="btn p">Продолжить</span></span></div>
+    </div>
+  </div></div>
+</div></div>` },
+
+/* 4 ─────────────────────────────── */
+approve: { name:"Разрешение на правку + diff", note:"Разрешение на запись — та же карточка на месте composer, с вариантами вместо Да/Нет. Diff открывается во вкладке правой панели. После применения в ленте — строка «1 файл изменён · Отменить».",
+render: () => `${sidebar({waiting:true})}
+<div class="canvas"><div class="main">${head("Пресеты сессий: модель хранения",{pane:true})}
+  <div class="feed"><div class="col">
+    <div class="a-msg"><p>Добавляю модуль <code>presets.py</code> и команду <code>sqwidix presets</code>.</p></div>
+    <div class="line">${I("edit")}Правит<span class="d">harness/src/harness/presets.py</span><span class="plus">+48</span></div>
+    <div class="line">${I("shield")}Нужно разрешение<span class="d">запись в рабочей папке</span></div>
+  </div></div>
+  <div class="dock"><div class="col">
+    <div class="decide">
+      <div class="q"><span class="tag ok">Разрешение</span><b>Создать presets.py?</b><span class="pg mono">+48 −0</span></div>
+      <div class="opt pick"><span class="k">1</span><div><b>Разрешить</b></div></div>
+      <div class="opt"><span class="k">2</span><div><b>Разрешить правки в этой папке до конца сессии</b></div></div>
+      <div class="opt"><span class="k">3</span><div><b>Запретить</b><div class="s">Модель получит отказ и предложит другой путь</div></div></div>
+      <div class="opt free"><span class="k">4</span><div><div class="s">Сказать, что сделать иначе…</div></div></div>
+      <div class="foot"><span class="kbd">Esc</span> запретить<span class="r"><span class="btn s">Запретить</span><span class="btn p">Разрешить</span></span></div>
+    </div>
+  </div></div>
+</div>
+<div class="pane">
+  <div class="tabs"><span class="ptab on">${I("file",14)}presets.py${I("x",13)}</span><span class="ptab">${SQ(C.teal).replace('class="squid"','class="squid" style="width:16px;height:16px"')}Разведчик</span>
+    <span class="r">${I("chev")}<span class="winbtns" style="margin-left:4px">${I("min")}${I("max")}${I("x")}</span></span></div>
+  <div class="body">
+    <div class="diffhead"><span class="mono" style="color:var(--fg-2)">harness/src/harness/presets.py</span><span class="plus mono" style="margin-left:auto">+48</span></div>
+    <div class="diff">
+      <div class="a"><span class="n">1</span>"""Пресеты сессий: манифест и слои."""</div>
+      <div class="a"><span class="n">2</span>from dataclasses import dataclass</div>
+      <div class="a"><span class="n">3</span></div>
+      <div class="a"><span class="n">4</span>LAYERS = ("conversation", "instructions",</div>
+      <div class="a"><span class="n">5</span>          "settings", "files", "desktop")</div>
+      <div class="a"><span class="n">6</span></div>
+      <div class="a"><span class="n">7</span>@dataclass(frozen=True)</div>
+      <div class="a"><span class="n">8</span>class Preset:</div>
+      <div class="a"><span class="n">9</span>    name: str</div>
+      <div class="a"><span class="n">10</span>    layers: tuple[str, ...]</div>
+      <div class="a"><span class="n">11</span>    source_session: str | None</div>
+      <div class="a"><span class="n">12</span>    at_turn: int | None</div>
+      <div class="a"><span class="n">13</span></div>
+      <div class="a"><span class="n">14</span>def save(name, session, *, layers, at=None):</div>
+      <div class="a"><span class="n">15</span>    """Секреты — только ссылки env:/!cmd."""</div>
+      <div><span class="n">…</span></div>
+    </div>
+  </div>
+</div></div>` },
+
+/* 5 ─────────────────────────────── */
+access: { name:"Меню режима и срока", note:"Режим — свой чип-поповер с описанием каждого режима (careful / smart / ultra и фаза plan) вместо системного select. Цвет чипа по риску. Срок (A20) — отдельный чип ⏱: время или шаги, без токенов.",
+render: (menus = true) => `${sidebar({sel:""})}
+<div class="canvas"><div class="main">${head("Новая задача")}
+  <div style="flex:1"></div>
+  <div class="dock"><div class="col" style="position:relative">${menus ? `
+    <div class="menu" style="bottom:56px;left:24px">
+      <div class="mi"><span>${I("bulb")}</span><div><b>Только план</b><div class="s">Читает и пишет план, ничего не меняет</div></div></div>
+      <div class="mi on"><span>${I("shield")}</span><div><b>Спрашивать перед правками</b><div class="s">Каждая запись и команда — с вашим разрешением</div></div><span class="chk">${I("check")}</span></div>
+      <div class="mi"><span style="color:var(--link)">${I("shieldok")}</span><div><b>Спрашивать при риске</b><div class="s">Рутина в рабочей папке — без вопросов</div></div></div>
+      <div class="mi hi"><span style="color:var(--warn)">${I("shield")}</span><div><b>Полный доступ</b><div class="s">Меньше подтверждений. Жёсткий пол (вне папки, секреты) остаётся</div></div></div>
+      <hr><div class="mi" style="color:var(--fg-3);font-size:12px">Ctrl+Shift+M — переключить режим</div>
+    </div>
+    <div class="menu" style="bottom:56px;left:372px;width:230px">
+      <div class="mi on"><div><b>Без лимита</b></div><span class="chk">${I("check")}</span></div>
+      <div class="mi"><div><b>30 минут</b></div></div>
+      <div class="mi"><div><b>2 часа</b></div></div>
+      <div class="mi"><div><b>200 шагов</b></div></div>
+      <hr><div class="mi"><div class="s">Свой срок…</div></div>
+    </div>` : ""}
+    <div class="composer"><div class="input"><span class="typed">Перенеси хранение закладок в пресеты</span></div>${bar({mode:"ask"})}</div>
+  </div></div>
+</div>
+</div>` },
+
+/* 6 ─────────────────────────────── */
+full: { name:"Модалка «Полный доступ»", note:"Выбор «Полный доступ» в меню режима открывает модалку: что именно станет без вопросов, что остаётся запрещённым (жёсткий пол), галочка «понимаю риски». После включения чип режима становится оранжевым.",
+render: () => SCREENS.access.render(false).replace(/<\/div>\s*$/, "") + `
+<div class="scrim"><div class="modal">
+  <h3>Включить полный доступ?</h3><div class="sub">Агент будет реже спрашивать подтверждение в этой задаче.</div>
+  <div class="it">${I("folder")}<div><b>Файлы рабочей папки</b><div class="s">Создание, правка и удаление без вопросов</div></div></div>
+  <div class="it">${I("term")}<div><b>Команды терминала</b><div class="s">Запуск команд внутри песочницы</div></div></div>
+  <div class="it">${I("net")}<div><b>Сеть</b><div class="s">Остаётся закрытой, пока вы не откроете её отдельно</div></div></div>
+  <div class="warnbox">Запись вне папки и в секреты по-прежнему запрещена — это жёсткий пол, его не снять.</div>
+  <div class="check"><span class="box on"></span>Понимаю риски для этой задачи</div>
+  <div class="acts"><span class="btn s">Отмена</span><span class="btn d">Включить</span></div>
+</div></div>
+</div>` },
+
+/* 6 ─────────────────────────────── */
+subagents: { name:"Настройки → Субагенты", note:"Роль — это сохранённый шаблон субагента в настройках, а не поле формы запуска. Настройки — режим окна: «← Назад к работе», поиск, три группы. Строка — аватар, имя, бейджи (модель, инструменты), описание, тумблер.",
+render: () => `<aside class="side sett-side">
+  <div class="top"><div class="logo">${I("layers",14)}</div></div>
+  <div class="back">${I("left")}Назад к работе</div>
+  <div class="search">${I("search",14)}Поиск в настройках</div>
+  <div class="grp">Основное</div>
+  <div class="row">${I("gear")}Общие</div><div class="row">${I("layers")}Внешний вид</div><div class="row">${I("brain")}Модели</div><div class="row">${I("term")}Клавиши</div>
+  <div class="grp">Агент</div>
+  <div class="row">${I("edit")}Инструкции</div><div class="row">${I("shield")}Доступ и песочница</div><div class="row">${I("bookmark")}Память</div>
+  <div class="row sel">${SQ("var(--fg-2)").replace('class="squid"','class="squid" style="width:16px;height:16px"')}Субагенты</div>
+  <div class="row">${I("puzzle")}Скиллы и плагины</div><div class="row">${I("net")}MCP-серверы</div><div class="row">${I("cmd")}Хуки и команды</div>
+  <div class="grp">Данные</div>
+  <div class="row">${I("bookmark")}Пресеты сессий</div><div class="row">${I("clock")}Статистика</div>
+</aside>
+<div class="canvas"><div class="sett"><div class="col">
+  <h1>Субагенты</h1><div class="lead">Шаблоны помощников, которых агент запускает для частей задачи. Роль = имя, инструменты и инструкции.</div>
+  <div class="tools"><span class="scope">${I("folder",14)}Этот компьютер · Пользователь${I("chev",14)}</span><span class="r"><span class="search" style="margin:0;width:200px">${I("search",14)}Поиск</span><span style="color:var(--fg-2)">${I("refresh")}</span><span class="btn p">${I("plus",14)}Новый</span></span></div>
+  <div style="color:var(--fg-3);font-size:12.5px;margin:6px 2px 8px">Свои · 3</div>
+  <div class="group">
+    <div class="srow">${SQ(C.teal)}<div class="tx"><b>Разведчик</b><span class="chiptag">как у задачи</span><span class="chiptag">только чтение · 4</span><div class="s">Ищет по коду и докам, ничего не меняет. Возвращает пути и короткие выводы.</div></div><span class="toggle"></span><span style="color:var(--fg-3)">${I("trash")}</span></div>
+    <div class="srow">${SQ(C.violet)}<div class="tx"><b>Безопасность</b><span class="chiptag">qwen3-coder</span><span class="chiptag">5 инструментов</span><div class="s">Проверяет изменения на секреты, права файлов и выход за рабочую папку.</div></div><span class="toggle"></span><span style="color:var(--fg-3)">${I("trash")}</span></div>
+    <div class="srow">${SQ(C.orange)}<div class="tx"><b>Тестировщик</b><span class="chiptag">как у задачи</span><span class="chiptag">7 инструментов</span><div class="s">Запускает точечные тесты и разбирает падения. Полный прогон — только на CI.</div></div><span class="toggle off"></span><span style="color:var(--fg-3)">${I("trash")}</span></div>
+  </div>
+  <div style="color:var(--fg-3);font-size:12.5px;margin:18px 2px 8px">Встроенные</div>
+  <div class="group">
+    <div class="srow">${SQ(C.blue)}<div class="tx"><b>general</b><span class="chiptag">все инструменты</span><div class="s">Универсальный помощник для многошаговых частей задачи.</div></div><span class="toggle"></span></div>
+  </div>
+</div></div></div>` },
+
+/* 7 ─────────────────────────────── */
+editor: { name:"Редактор субагента", note:"Редактор шаблона: имя, цвет-кальмарик, модель, описание, разрешённые инструменты (красная точка — пишущие/опасные), системный промпт, «Подмешивать AGENTS.md». Удалить слева, Сохранить/Отмена справа.",
+render: () => SCREENS.subagents.render().replace(/<div class="canvas">[\s\S]*$/, `
+<div class="canvas"><div class="sett"><div class="col">
+  <div class="crumbs">Субагенты ${I("right",14)}<b>Безопасность</b></div>
+  <div style="display:grid;grid-template-columns:1fr 220px 180px;gap:14px">
+    <div class="field"><label>Имя</label><div class="inp">Безопасность</div></div>
+    <div class="field"><label>Цвет</label><div class="colors" style="padding-top:4px">${[C.teal,C.violet,C.orange,C.blue,C.pink].map((c,i)=>SQ(c,"squid"+(i===1?" on":""))).join("")}</div></div>
+    <div class="field"><label>Модель</label><div class="inp" style="display:flex;justify-content:space-between">qwen3-coder${I("chev",14)}</div></div>
+  </div>
+  <div class="field"><label>Описание</label><div class="s">По нему основной агент решает, когда звать этого помощника</div><div class="inp">Проверяет изменения на секреты, права файлов и выход за рабочую папку.</div></div>
+  <div class="field"><label>Разрешённые инструменты</label>
+    <div class="toolsgrid">
+      <span><span class="box on"></span>Чтение</span><span><span class="box on"></span>Поиск</span><span><span class="box on"></span>Список файлов</span>
+      <span><span class="box on"></span>git diff</span><span><span class="box on"></span>Секрет-скан</span><span><span class="box"></span>Запись<i></i></span>
+      <span><span class="box"></span>Команды<i></i></span><span><span class="box"></span>Сеть<i></i></span><span><span class="box"></span>Субагенты</span>
+    </div></div>
+  <div class="field"><label>Системный промпт</label><div class="inp ta">Ты проверяешь дифф перед коммитом. Ищи: ключи и токены, права 0644 у файлов сессии, пути вне рабочей папки, отключённые проверки. Ничего не исправляй — верни список находок с файлом и строкой.</div></div>
+  <div class="group"><div class="srow"><div class="tx"><b>Подмешивать AGENTS.md</b><div class="s">Правила проекта попадут в контекст субагента</div></div><span class="toggle"></span></div></div>
+  <div style="display:flex;margin-top:18px"><span class="btn g">${I("trash",14)}Удалить</span><span style="margin-left:auto;display:flex;gap:8px"><span class="btn s">Отмена</span><span class="btn p">Сохранить</span></span></div>
+</div></div></div>`) },
+
+/* 8 ─────────────────────────────── */
+preset: { name:"Сохранить как пресет (A)", note:"Пресет сессии: из меню задачи «··· → Сохранить как пресет». Выбор хода и слоёв; секреты не сохраняются — только ссылки. Пресет появляется в сайдбаре и на пустом экране.",
+render: () => SCREENS.running.render().replace(/<\/div>\s*$/, "") + `
+<div class="scrim"><div class="modal" style="width:520px">
+  <h3>Сохранить как пресет</h3><div class="sub">Новую задачу можно будет начать с этим контекстом в любой папке.</div>
+  <div class="field"><label>Название</label><div class="inp">Пресеты · разведка готова</div></div>
+  <div class="field"><label>До какого хода</label><div class="inp" style="display:flex;justify-content:space-between">Текущий (ход 7 из 7)${I("chev",14)}</div></div>
+  <div class="field" style="margin-bottom:6px"><label>Что сохранить</label></div>
+  <div class="group layers">
+    <div class="srow"><div class="tx"><b>Разговор</b><div class="s">Полностью · или сжатым резюме</div></div><span class="chip" style="height:26px">полностью${I("chev",14)}</span><span class="toggle"></span></div>
+    <div class="srow"><div class="tx"><b>Инструкции</b><div class="s">Роль, AGENTS.md, скиллы, память проекта</div></div><span class="toggle"></span></div>
+    <div class="srow"><div class="tx"><b>Настройки</b><div class="s">Модель, режим доступа, срок, MCP</div></div><span class="toggle"></span></div>
+    <div class="srow"><div class="tx"><b>Файлы</b><div class="s">Снимок рабочей папки</div></div><span class="toggle off"></span></div>
+    <div class="srow"><div class="tx"><b>Вид</b><div class="s">Тема, панели, язык</div></div><span class="toggle"></span></div>
+  </div>
+  <div class="warnbox" style="color:var(--fg-2);background:var(--card-2)">${I("shield",14)} Ключи и токены не сохраняются — только ссылки вида <span class="mono">env:NAME</span>.</div>
+  <div class="acts"><span class="btn s">Отмена</span><span class="btn p">Сохранить пресет</span></div>
+</div></div></div>` },
+};
+
+const tb = document.getElementById("tb"), win = document.getElementById("win"), note = document.getElementById("note");
+let cur = location.hash.slice(1) || "empty", theme = localStorage.getItem("mk-theme") || "dark";
+function draw() {
+  win.dataset.theme = theme; document.body.dataset.pageTheme = theme;
+  win.innerHTML = SCREENS[cur].render(); note.textContent = SCREENS[cur].note;
+  tb.querySelectorAll("button[data-s]").forEach(b => b.setAttribute("aria-pressed", b.dataset.s === cur));
+  tb.querySelector("#th").textContent = theme === "dark" ? "Светлая тема" : "Тёмная тема";
+}
+Object.entries(SCREENS).forEach(([k, s], i) => { const b = document.createElement("button"); b.dataset.s = k; b.textContent = `${i+1}. ${s.name}`; b.onclick = () => { cur = k; location.hash = k; draw(); }; tb.append(b); });
+const sp = document.createElement("span"); sp.className = "sep"; tb.append(sp);
+const th = document.createElement("button"); th.id = "th"; th.onclick = () => { theme = theme === "dark" ? "light" : "dark"; localStorage.setItem("mk-theme", theme); draw(); }; tb.append(th);
+addEventListener("keydown", e => { const ks = Object.keys(SCREENS); const n = +e.key; if (n >= 1 && n <= ks.length) { cur = ks[n-1]; location.hash = cur; draw(); } if (e.key === "t") th.click(); });
+draw();
+</script>
+</body>
+</html>
