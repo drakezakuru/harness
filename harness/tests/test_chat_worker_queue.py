@@ -33,7 +33,7 @@ def test_fifo_queue_single_worker_never_runs_concurrently(cfg, monkeypatch):
                 first_started.set()
                 assert release_first.wait(5.0)
             executed.append(task)
-            if len(executed) == 3:
+            if len(executed) == 4:
                 all_done.set()
             return Report(f"ok:{task}", False, "finish", 1, 0.0, sid)
         finally:
@@ -41,7 +41,7 @@ def test_fifo_queue_single_worker_never_runs_concurrently(cfg, monkeypatch):
                 active -= 1
 
     monkeypatch.setattr(chat_repl, "run_task", fake_run_task)
-    ids = iter(["q-1", "q-2", "q-3"])
+    ids = iter(["q-1", "q-2", "q-3", "q-4"])
     monkeypatch.setattr(chat_repl, "new_session_id", lambda: next(ids))
 
     output: list[str] = []
@@ -50,7 +50,7 @@ def test_fifo_queue_single_worker_never_runs_concurrently(cfg, monkeypatch):
         lambda: (first_started.wait(5.0), "/queue task-2")[1],
         "/queue task-3",
         "/queue",
-        "concurrent-rejected",
+        "task-4",  # W045-08: a plain task while busy is queued (non-tty: without asking)
         lambda: (release_first.set(), all_done.wait(5.0), "/status")[2],
         "/exit",
     ])
@@ -63,8 +63,8 @@ def test_fifo_queue_single_worker_never_runs_concurrently(cfg, monkeypatch):
 
     assert code == 0
     assert max_active == 1
-    assert executed == ["task-1", "task-2", "task-3"]
-    assert any("worker_busy: используйте /queue <текст> или /stop-worker" in line for line in output)
+    assert executed == ["task-1", "task-2", "task-3", "task-4"]
+    assert any("задача поставлена в очередь" in line for line in output)
     assert any("1. [q-2] task-2" in line and "2. [q-3] task-3" in line for line in output)
 
 

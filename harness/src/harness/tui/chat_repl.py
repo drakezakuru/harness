@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import sys
@@ -206,6 +207,86 @@ def render_chat_output(text: str, *, kind: str = "reply", allow_sgr: bool = Fals
     return sanitize_model_reply(text, allow_sgr=allow_sgr)
 
 
+# ---- W045-08/W045-09: worker-busy guard and live worker stats ----
+
+INTAKE_OFF = "off"
+INTAKE_CHOICES = ("careful", "ultra", INTAKE_OFF)
+QUEUE_OFFER_PROMPT = "воркер занят — поставить задачу в очередь? [Y/n] "
+
+
+class LiveWorkerStats:
+    """Live per-session step/token counters fed by worker events (observer + model replies)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._data: dict[str, list[int]] = {}
+
+    def step(self, session_id: str) -> None:
+        with self._lock:
+            self._data.setdefault(session_id, [0, 0, 0])[0] += 1
+
+    def tokens(self, session_id: str, tokens_in: int, tokens_out: int) -> None:
+        with self._lock:
+            row = self._data.setdefault(session_id, [0, 0, 0])
+            row[1] += max(0, int(tokens_in or 0))
+            row[2] += max(0, int(tokens_out or 0))
+
+    def get(self, session_id: str | None) -> tuple[int, int, int]:
+        with self._lock:
+            row = self._data.get(session_id or "")
+            return (row[0], row[1], row[2]) if row else (0, 0, 0)
+
+    def drop(self, session_id: str) -> None:
+        with self._lock:
+            self._data.pop(session_id, None)
+
+
+class _UsageTapModel:
+    """Transparent model proxy: forwards everything, reports each reply's token usage."""
+
+    _TAPPED = frozenset({"complete", "complete_with_timeout", "complete_step"})
+
+    def __init__(self, inner: Any, on_reply: Callable[[Any], None]) -> None:
+        self.__wrapped__ = inner
+        self._on_reply = on_reply
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self.__wrapped__, name)
+        if name not in self._TAPPED or not callable(attr):
+            return attr
+        on_reply = self._on_reply
+
+        def tapped(*args: Any, **kwargs: Any) -> Any:
+            reply = attr(*args, **kwargs)
+            with contextlib.suppress(Exception):  # accounting must never break a model call
+                on_reply(reply)
+            return reply
+
+        return tapped
+
+
+def _mutating_command(cmd: str, args: list[str]) -> bool:
+    """Slash commands that change files, history or context and so race with a running worker."""
+    if cmd in ("/undo", "/redo", "/clear", "/new"):
+        return True
+    if cmd == "/rewind":
+        return not (args and args[0].lower() == "list")
+    if cmd == "/memory":
+        return bool(args) and args[0] == "import"
+    if cmd == "/branch":
+        return bool(args) and args[0] != "list"
+    if cmd == "/resume":
+        return bool(args) and args[0] != "save"
+    return False
+
+
+def _stdin_is_tty() -> bool:
+    try:
+        return bool(sys.stdin is not None and sys.stdin.isatty())
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
 def list_non_empty_sessions(base_dir: Path) -> list[dict[str, Any]]:
     """List local sessions while filtering out empty zero-user-message sessions (`H08-S05-09`)."""
     return filter_non_empty_sessions(list_sessions(base_dir), base_dir=base_dir)
@@ -257,6 +338,35 @@ class ChatReplState:
     memory_inbox_enabled: bool = False
     btw_system_prompt: str = ""
     btw_tool_schemas: list[dict[str, Any]] = field(default_factory=list)
+    # W045-02: intake is opt-in (--intake / /intake), never implied by the approval mode.
+    intake_mode: str = INTAKE_OFF
+    # W045-09: live counters of the running worker session for /status.
+    live: LiveWorkerStats = field(default_factory=LiveWorkerStats)
+
+    def worker_busy(self) -> bool:
+        return self.worker is not None and self.worker.state != "idle"
+
+    def worker_turn_deps(self, session_id: str) -> Deps:
+        """Turn deps of a background task: worker events feed the live /status counters."""
+        deps = self.turn_deps()
+        live = self.live
+        previous = deps.observer
+
+        def observe(seq: int, kind: str, summary: str) -> None:
+            if kind == "step_done":
+                live.step(session_id)
+            if previous is not None:
+                previous(seq, kind, summary)
+
+        def on_reply(reply: Any) -> None:
+            live.tokens(session_id, getattr(reply, "input_tokens", 0), getattr(reply, "output_tokens", 0))
+
+        model = _UsageTapModel(deps.model, on_reply) if deps.model is not None else None
+        return replace(deps, observer=observe, model=model)
+
+    def worker_task(self, session_id: str, task: str, display: str) -> WorkerTask:
+        return WorkerTask(session_id=session_id, task_text=task, display_text=display,
+                          effective_cfg=self.effective_cfg(), turn_deps=self.worker_turn_deps(session_id))
 
     def account_report(self, report: Report) -> None:
         """Replace a session's cumulative contribution, including partial reports."""
@@ -309,7 +419,10 @@ def intake_turn(
     input_fn: Callable[[str], str],
     out_fn: Callable[[str], None],
 ) -> str:
-    """Careful: глубокий опрос и одобрение фич. Ultra: те же артефакты без вопросов владельца."""
+    """Careful: глубокий опрос и одобрение фич. Ultra: без вопросов и без выдуманных ответов (W045-02).
+
+    Запускается только при явном ``state.intake_mode`` (``--intake``/``/intake``), не от режима подтверждений.
+    """
 
     def ask(question) -> str:
         out_fn(f"intake-вопрос [{question.id}]: {question.text}")
@@ -328,7 +441,7 @@ def intake_turn(
         return is_approve(input_fn("одобрить? [y/N] "))
 
     store = Path(cfg.session.dir) / f"intake-{session_id}.json"
-    skill = conduct(goal, ask=ask, approve=approve, mode=state.approval_mode,
+    skill = conduct(goal, ask=ask, approve=approve, mode=state.intake_mode,
                     session_id=session_id, store=store)
     state.last_intake = skill
     out_fn(f"spec одобрена (режим={skill.mode.value}, идей={len(skill.ideas)}); начинаю реализацию")
@@ -383,13 +496,7 @@ def dispatch_composer_input(
 
     sid = new_session_id()
     task = _apply_pending_plan(state, expanded)
-    wtask = WorkerTask(
-        session_id=sid,
-        task_text=task,
-        display_text=display_text.strip() or expanded,
-        effective_cfg=state.effective_cfg(),
-        turn_deps=state.turn_deps(),
-    )
+    wtask = state.worker_task(sid, task, display_text.strip() or expanded)
     if action == SUBMIT_ACTION_QUEUE:
         ok, msg = state.worker.enqueue(wtask)
     else:
@@ -411,11 +518,17 @@ def run_chat_repl(
     phase: str | None = None,
     blocking_turn: bool = False,
     queue_limit: int = DEFAULT_QUEUE_LIMIT,
+    intake_mode: str = INTAKE_OFF,
+    interactive: bool | None = None,
 ) -> int:
     """Interactive terminal chat session with slash commands (`/sync`, `/agents`, `/steer`, `/preset`, `/status`, `/resume`, `/clear`)."""
     if approval_mode not in SELECTABLE_CHAT_MODES:
         raise ValueError(f"неизвестный режим подтверждения: {approval_mode}")
     validated_limit = validate_queue_limit(queue_limit)
+    if intake_mode not in INTAKE_CHOICES:
+        raise ValueError(f"неизвестный режим intake: {intake_mode}")
+    # W045-08: the queue offer asks only on a real terminal; piped input queues without asking.
+    ask_queue = (_stdin_is_tty() and input_fn is input) if interactive is None else bool(interactive)
     api = client or LocalOfflineSwarmdeckClient(cfg)
     state = ChatReplState(
         cfg=cfg,
@@ -427,6 +540,7 @@ def run_chat_repl(
         phase=phase if phase in (PHASE_PLAN, PHASE_BUILD) else PHASE_BUILD,
         plan_gate=_plan_review_with(input_fn, out_fn),
         cycle_snapshot_failed=lambda message: out_fn(message),
+        intake_mode=intake_mode,
     )
     state_lock = threading.Lock()
     worker: WorkerController | None = None
@@ -436,13 +550,18 @@ def run_chat_repl(
                 state.active_session_id = getattr(report, "session", wtask.session_id)
                 state.account_report(report)
                 state.last_report = report
+                state.live.drop(wtask.session_id)
                 _absorb_plan_report(state, report, worker.say if worker is not None else out_fn)
+
+        def _on_worker_error(wtask: WorkerTask, _exc: BaseException) -> None:
+            state.live.drop(wtask.session_id)
 
         worker = WorkerController(
             run_task_fn=lambda c, d, t, s: run_task(c, d, t, s),
             out_fn=out_fn,
             queue_limit=validated_limit,
             on_complete=_on_worker_complete,
+            on_error=_on_worker_error,
             on_state_change=lambda s: setattr(state, "worker_status", s),
         )
         state.worker = worker
@@ -513,7 +632,7 @@ def run_chat_repl(
 
             if worker is not None:
                 if worker.state != "idle":
-                    say("worker_busy: используйте /queue <текст> или /stop-worker")
+                    _offer_queue(state, display_line, expanded_line, ask_queue, input_fn, say)
                     continue
                 err = validate_task_text(expanded_line)
                 if err is not None:
@@ -529,7 +648,7 @@ def run_chat_repl(
                     state.history.append(expanded_line)
                     task = _apply_pending_plan(state, expanded_line)
                     effective = state.effective_cfg()
-                if state.approval_mode in INTAKE_MODES:
+                if state.intake_mode in INTAKE_MODES:
                     try:
                         task = intake_turn(effective, state, expanded_line, sid, input_fn, say)
                     except (IntakeError, EOFError) as exc:
@@ -541,7 +660,7 @@ def run_chat_repl(
                         task_text=task,
                         display_text=display_line,
                         effective_cfg=effective,
-                        turn_deps=state.turn_deps(),
+                        turn_deps=state.worker_turn_deps(sid),
                     )
                 )
                 if not ok:
@@ -559,7 +678,7 @@ def run_chat_repl(
             state.history.append(expanded_line)
             task = _apply_pending_plan(state, expanded_line)
             effective = state.effective_cfg()
-            if state.approval_mode in INTAKE_MODES:
+            if state.intake_mode in INTAKE_MODES:
                 try:
                     task = intake_turn(effective, state, expanded_line, sid, input_fn, say)
                 except (IntakeError, EOFError) as exc:
@@ -592,6 +711,33 @@ def run_chat_repl(
     finally:
         if worker is not None:
             worker.stop(clear_queue=True, timeout=0.1)
+
+
+def _offer_queue(state: ChatReplState, display: str, text: str, ask: bool,
+                 input_fn: Callable[[str], str], out_fn: Callable[[str], None]) -> bool:
+    """W045-08: a new task while the worker is busy is offered to the queue (Enter = yes).
+
+    Non-interactive input (not a tty) queues without asking and says so. Same path as ``/queue <текст>``.
+    """
+    assert state.worker is not None
+    err = validate_task_text(text)
+    if err is not None:
+        out_fn(err)
+        return False
+    if ask:
+        try:
+            answer = input_fn(QUEUE_OFFER_PROMPT).strip().lower()
+        except EOFError:
+            answer = "n"
+        if answer not in ("", "y", "yes", "д", "да"):
+            out_fn("задача не поставлена: воркер занят (/queue <текст> или /stop-worker).")
+            return False
+    else:
+        out_fn("воркер занят — задача поставлена в очередь (как /queue).")
+    sid = new_session_id()
+    ok, msg = state.worker.enqueue(state.worker_task(sid, _apply_pending_plan(state, text), display))
+    out_fn(sanitize_terminal_output(msg))
+    return ok
 
 
 def _begin_cycle_turn(state: ChatReplState, sid: str, out_fn: Callable[[str], None]) -> None:
@@ -725,6 +871,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /queue [<текст>|clear]     — поставить задачу в очередь, показать очередь или очистить её\n"
             "  /stop-worker [--clear]     — остановить текущий фоновый воркер (--clear очищает очередь)\n"
             "  /mode <ultra|careful|smart|always|never|plan|build|architect> — режим подтверждения или фаза сессии\n"
+            "  /intake <careful|ultra|off> — опрос перед задачей (по умолчанию off; режим подтверждения его не включает)\n"
             "  /plan                      — жёсткий read-only Plan-режим (только чтение и plan-файл)\n"
             "  /build [задача]            — режим реализации; одобренный план подставляется в задачу\n"
             "  /goal <objective> --check <contains:|regex:|absent:|exit:> — цель с независимым verifier\n"
@@ -751,6 +898,23 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /keys [refresh]            — диагностика конфликтов горячих клавиш ОС и терминала\n"
             "  /quit, /exit               — выход из чата"
         )
+        return False, 0
+
+    if state.worker_busy() and _mutating_command(cmd, args):
+        # W045-08: no file/context mutation while the background worker may be writing.
+        out_fn(f"worker_busy: {cmd} недоступна, пока воркер работает; дождитесь завершения или /stop-worker")
+        return False, 0
+
+    if cmd == "/intake":
+        if not args:
+            out_fn(f"intake: {state.intake_mode} (доступно: {', '.join(INTAKE_CHOICES)})")
+            return False, 0
+        value = args[0].lower()
+        if value not in INTAKE_CHOICES:
+            out_fn(f"использование: /intake <{'|'.join(INTAKE_CHOICES)}>")
+            return False, 0
+        state.intake_mode = value
+        out_fn(f"intake: {value}" + ("" if value == INTAKE_OFF else " — следующая задача начнётся с intake"))
         return False, 0
 
     if cmd == "/btw":
@@ -1108,9 +1272,17 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
     if cmd == "/status":
         srv = state.cfg.server.server_id if state.cfg.server else "local"
         model_name = state.model_override or state.cfg.model.model
+        # W045-09: one worker snapshot per line; live counters of the running session are added
+        # on top of already accounted reports (replacement, not double counting).
+        steps, tokens_in, tokens_out = state.last_steps, state.last_tokens_in, state.last_tokens_out
         if state.worker is not None:
             st = state.worker.status()
-            worker_label = st.state
+            if st.session_id and st.state != "idle":
+                live_steps, live_in, live_out = state.live.get(st.session_id)
+                prev = state.session_totals.get(st.session_id, (0.0, 0, 0, 0))
+                steps += max(0, live_steps - prev[1])
+                tokens_in += max(0, live_in - prev[2])
+                tokens_out += max(0, live_out - prev[3])
             worker_part = (
                 f" | worker: {st.state} | worker_session: {st.session_id or 'нет'}"
                 f" | elapsed: {st.elapsed_s:.1f}s | queue: {st.queue_len}/{st.queue_limit}"
@@ -1120,14 +1292,14 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             elif st.last_summary:
                 worker_part += f" | last_summary: {st.last_summary[:120]}"
         else:
-            worker_label = state.worker_status
-            worker_part = ""
+            worker_part = " | worker: нет (--blocking-turn)"
+        intake_part = f"intake: {state.intake_mode} | " if state.intake_mode != INTAKE_OFF else ""
         out_fn(
             f"сессия: {state.active_session_id or 'нет'} | модель: {model_name} | "
-            f"режим: {state.approval_mode} | фаза: {state.phase} | ветка: {state.active_branch} | "
-            f"цель: {'активна' if state.goal else 'нет'} | воркер: {worker_label} | сервер: {srv} | "
-            f"шагов: {state.last_steps} | расход: {state.last_usd:.4f} USD | "
-            f"токены: in={state.last_tokens_in} out={state.last_tokens_out}"
+            f"режим: {state.approval_mode} | {intake_part}фаза: {state.phase} | ветка: {state.active_branch} | "
+            f"цель: {'активна' if state.goal else 'нет'} | сервер: {srv} | "
+            f"шагов: {steps} | расход: {state.last_usd:.4f} USD | "
+            f"токены: in={tokens_in} out={tokens_out}"
             f"{worker_part}"
         )
         return False, 0
@@ -1158,15 +1330,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             return False, 0
         sid = new_session_id()
         task = _apply_pending_plan(state, rest)
-        _, msg = state.worker.enqueue(
-            WorkerTask(
-                session_id=sid,
-                task_text=task,
-                display_text=rest_raw,
-                effective_cfg=state.effective_cfg(),
-                turn_deps=state.turn_deps(),
-            )
-        )
+        _, msg = state.worker.enqueue(state.worker_task(sid, task, rest_raw))
         out_fn(msg)
         return False, 0
 
