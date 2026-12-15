@@ -13,6 +13,7 @@ import QuestionCard from "./QuestionCard";
 import StartCard from "./StartCard";
 import StatusCard from "./StatusCard";
 import type { PermissionMode } from "../../../shared/permissions";
+import "./cycle.css";
 
 const ContextXray = lazy(() => import("./ContextXray"));
 const RewindTimeline = lazy(() => import("./RewindTimeline"));

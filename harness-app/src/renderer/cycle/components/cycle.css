@@ -1,0 +1,244 @@
+/*
+ * W045-11 (R-05): the cycle panel — launch form, cycle rail, status, findings,
+ * plan/permission/question cards, follow-up queue and rewind. Theme tokens only
+ * (styles/tokens.css); the shell picks light/dark on documentElement.
+ * Selectors carry the panel class so they beat `.hc-chat :where(button)` resets.
+ */
+.cy-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 0 0 10px;
+  color: var(--fg-primary);
+  font-size: var(--text-sidebar);
+  line-height: 1.45;
+}
+.cy-panel :where(*, *::before, *::after) { box-sizing: border-box; }
+.cy-panel :where(h3, h4, p, ul, ol) { margin: 0; }
+/* Layout rules below must never un-hide a folded list or panel. */
+:is(.cy-panel, .cy-hunk-comment) [hidden] { display: none !important; }
+
+/* Chips: engine and network status, states, severities. */
+.cy-panel .cy-badges,
+.cy-panel .cy-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+:is(.cy-panel, .cy-hunk-comment) .badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-sidepane);
+  color: var(--fg-caption);
+  font: 500 11px/1.3 var(--font-sans);
+  white-space: nowrap;
+}
+.cy-panel .badge[data-network="denied"],
+.cy-panel .badge[data-chip="pass"],
+.cy-panel .badge[data-state="completed"] { color: color-mix(in srgb, var(--success) 75%, var(--fg-primary)); border-color: color-mix(in srgb, var(--success) 40%, transparent); }
+.cy-panel .badge:is([data-state="running"], [data-state="starting"], [data-status="awaiting_user_confirmation"]) { color: color-mix(in srgb, var(--brand) 70%, var(--fg-primary)); border-color: color-mix(in srgb, var(--brand) 45%, transparent); }
+.cy-panel .badge:is([data-state="error"], [data-state="crashed"], [data-chip="real_fail"], [data-risk="high"]) { color: color-mix(in srgb, var(--destructive) 75%, var(--fg-primary)); border-color: color-mix(in srgb, var(--destructive) 45%, transparent); }
+.cy-panel .badge:is([data-status="rate_limited"], [data-status="user_rejected"], [data-risk="medium"]) { color: color-mix(in srgb, var(--warning) 75%, var(--fg-primary)); border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
+
+/* Cards. */
+.cy-panel .cy-card,
+.cy-panel .cy-global-rail {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--bg-card);
+  overflow-wrap: anywhere;
+}
+.cy-panel :is(.cy-plan-card, .cy-permission-card, .cy-question-card) { border-inline-start: 3px solid var(--warning); }
+.cy-panel .cy-card-head,
+.cy-panel .cy-rail-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.cy-panel .cy-card-head h3,
+.cy-panel .cy-card > h4 { font-size: 1em; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; }
+.cy-panel .cy-card > h4 { font-size: var(--text-sidebar); }
+.cy-panel .cy-card-head small { color: var(--fg-muted); font-size: var(--text-meta); }
+.cy-panel :is(.ss-detail, .cy-summary) { color: var(--fg-secondary); }
+.cy-panel .ss-detail { margin: 4px 0 0; color: var(--fg-caption); font-size: var(--text-meta); }
+.cy-panel p[role="status"]:not([class]) { color: var(--fg-caption); font-size: var(--text-meta); }
+.cy-panel .ss-stack { display: grid; gap: 8px; }
+.cy-panel .ss-card { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-row); background: var(--bg-canvas); }
+
+/* Form grid: the caption sits above its control with a gap; never on one line. */
+.cy-panel .cy-field,
+.cy-panel .cy-row > label:not(.cy-check),
+.cy-panel .cy-card > label:not(.cy-check),
+.cy-panel .ss-stack label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.cy-panel .cy-field > label,
+.cy-panel .cy-field > span,
+.cy-panel .cy-row > label > span,
+.cy-panel .ss-stack label { color: var(--fg-caption); font-size: var(--text-meta); font-weight: 560; }
+.cy-panel .cy-field > .badge { justify-self: start; }
+.cy-panel .cy-row,
+.cy-hunk-comment .cy-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  min-width: 0;
+}
+.cy-panel .cy-row > label:not(.cy-check) { flex: 1 1 180px; }
+.cy-panel .cy-row > :is(input, select) { flex: 1 1 200px; }
+.cy-panel .cy-check {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.cy-panel .cy-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--brand); }
+
+:is(.cy-panel, .cy-hunk-comment) :is(select, textarea, input:not([type="checkbox"], [type="radio"])) {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-row);
+  background: var(--bg-canvas);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: var(--text-sidebar);
+}
+.cy-panel textarea { display: block; min-height: 68px; resize: vertical; line-height: 1.45; }
+:is(.cy-panel, .cy-hunk-comment) :is(select, textarea, input)::placeholder { color: var(--fg-muted); opacity: 1; }
+:is(.cy-panel, .cy-hunk-comment) :is(select, textarea, input):hover:not(:disabled) { border-color: color-mix(in srgb, var(--fg-primary) 35%, transparent); }
+:is(.cy-panel, .cy-hunk-comment) :is(select, textarea, input):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; border-color: transparent; }
+.cy-panel option { color: var(--fg-primary); background: var(--bg-card); }
+:is(.cy-panel, .cy-hunk-comment) :is(select, textarea, input):disabled { opacity: .55; cursor: not-allowed; }
+
+/* Buttons: secondary by default, primary for the main action, danger for stop. */
+:is(.cy-panel, .cy-hunk-comment) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-row);
+  background: var(--bg-sidepane);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: var(--text-meta);
+  font-weight: 560;
+  line-height: 1.25;
+  white-space: normal;
+  text-align: center;
+  cursor: pointer;
+}
+:is(.cy-panel, .cy-hunk-comment) button:hover:not(:disabled) { background: color-mix(in srgb, var(--fg-primary) 8%, var(--bg-sidepane)); color: var(--fg-primary); }
+:is(.cy-panel, .cy-hunk-comment) button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+:is(.cy-panel, .cy-hunk-comment) button:disabled { opacity: .5; cursor: not-allowed; }
+.cy-panel button.cy-primary { border-color: transparent; background: var(--brand); color: var(--brand-fg); font-weight: 600; }
+.cy-panel button.cy-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--brand) 88%, var(--bg-canvas)); color: var(--brand-fg); }
+:where([data-theme="light"], [data-theme="dark"]) .cy-panel button.cy-primary { --brand-fg: var(--agent-badge-ink); }
+.cy-panel button.cy-danger { border-color: color-mix(in srgb, var(--destructive) 50%, transparent); color: color-mix(in srgb, var(--destructive) 80%, var(--fg-primary)); }
+.cy-panel button.cy-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--destructive) 12%, var(--bg-sidepane)); color: color-mix(in srgb, var(--destructive) 80%, var(--fg-primary)); }
+.cy-panel button[aria-pressed="true"] { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 14%, var(--bg-sidepane)); }
+.cy-panel .cy-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.cy-panel .cy-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.cy-panel > button { justify-self: start; }
+
+/* Banners and warnings. */
+.cy-panel .cy-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-inline-start: 3px solid var(--brand);
+  border-radius: var(--radius-row);
+  background: color-mix(in srgb, var(--brand) 8%, var(--bg-card));
+}
+.cy-panel .cy-banner :is(span) { flex: 1 1 200px; }
+.cy-panel .cy-banner:is(.cy-warning, .cy-rejection, .cy-budget-warning, .cy-model-wait) { border-inline-start-color: var(--warning); background: color-mix(in srgb, var(--warning) 9%, var(--bg-card)); }
+.cy-panel .cy-warning { color: color-mix(in srgb, var(--warning) 62%, var(--fg-primary)); }
+.cy-panel .cy-banner.cy-warning { color: var(--fg-primary); }
+.cy-panel > .cy-warning { padding: 8px 10px; border-radius: var(--radius-row); background: color-mix(in srgb, var(--warning) 9%, var(--bg-card)); }
+
+/* Status details. */
+.cy-panel .cy-limitations { padding-inline-start: 1.3em; color: var(--fg-caption); }
+.cy-panel .cy-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--fg-caption);
+  font-size: var(--text-meta);
+  font-variant-numeric: tabular-nums;
+}
+.cy-panel .cy-subagents { display: grid; gap: 6px; }
+.cy-panel .cy-subagent-row { display: grid; align-content: center; gap: 2px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-row); }
+.cy-panel .cy-subagent-row .badge { margin-inline-start: 6px; }
+.cy-panel .cy-subagent-row small { color: var(--fg-muted); font-size: var(--text-meta); }
+.cy-panel .cy-folding { display: grid; gap: 4px; }
+.cy-panel .cy-folding > button { justify-self: start; min-height: 28px; padding: 3px 8px 3px 4px; border-color: transparent; background: transparent; color: var(--fg-caption); }
+.cy-panel .cy-folding ul { display: grid; gap: 2px; padding-inline-start: 22px; color: var(--fg-caption); font: var(--text-meta)/1.5 var(--font-mono); }
+
+/* Cycles across folders. */
+.cy-panel .cy-global-rail { padding-block: 10px; }
+.cy-panel .cy-global-rail ul { display: grid; gap: 0; padding: 0; list-style: none; }
+.cy-panel .cy-global-rail li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding-block: 6px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-secondary);
+}
+.cy-panel .cy-global-rail li strong { color: var(--fg-primary); font-weight: 600; }
+
+/* Findings. */
+.cy-panel .cy-findings-list { display: grid; gap: 8px; padding: 0; list-style: none; }
+.cy-panel .cy-finding-row {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-row);
+  background: var(--bg-canvas);
+}
+.cy-panel .cy-finding-row > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.cy-panel .cy-finding-row > div:first-child > .ss-detail { flex-basis: 100%; }
+.cy-panel .cy-finding-row small { color: var(--fg-muted); font: var(--text-meta)/1.4 var(--font-mono); }
+.cy-panel .cy-finding-row:not([data-status="open"]) { opacity: .72; }
+.cy-panel .cy-finding-row .cy-actions { justify-content: flex-start; }
+
+/* Follow-up queue and rewind. */
+.cy-panel .cy-followup-banner { display: grid; gap: 6px; padding: 8px 10px; border: 1px dashed var(--border-hover); border-radius: var(--radius-row); }
+.cy-panel .cy-followup-banner .cy-row { align-items: center; gap: 8px; }
+.cy-panel .cy-followup-banner ul { padding-inline-start: 1.3em; color: var(--fg-caption); }
+.cy-panel .cy-rewind-timeline .cy-row { align-items: center; gap: 6px; }
+.cy-panel .cy-rewind-timeline code { font: var(--text-meta)/1.4 var(--font-mono); }
+
+/* Diff hunk comments live in the inspector, outside the panel. */
+.cy-hunk-comment { display: grid; gap: 6px; margin: 4px 0; font-size: var(--text-sidebar); }
+.cy-hunk-comment > button { justify-self: start; }
+.cy-hunk-comment .cy-row { align-items: center; gap: 6px; }
+.cy-hunk-comment .cy-row > input { flex: 1 1 200px; }
+
+@media (pointer: coarse) {
+  :is(.cy-panel, .cy-hunk-comment) :is(button, select, input:not([type="checkbox"])) { min-height: 40px; }
+}

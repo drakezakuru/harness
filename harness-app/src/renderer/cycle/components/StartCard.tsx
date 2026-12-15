@@ -107,7 +107,7 @@ export default function StartCard({
       </div>
 
       <div className="cy-row">
-        <label>
+        <label className="cy-check">
           <input
             type="checkbox"
             checked={draft.planBeforeEdit}
@@ -130,7 +130,7 @@ export default function StartCard({
       </div>
 
       {draft.deadlineKind === "minutes" && (
-        <label>
+        <label className="cy-field">
           <span>{t("Minutes (1..1440)", "Минут (1..1440)")}</span>
           <input
             type="number"
@@ -143,7 +143,8 @@ export default function StartCard({
       )}
 
       <div className="cy-row">
-        <label>{t("Network policy", "Правила сети")}
+        <label>
+          <span>{t("Network policy", "Правила сети")}</span>
           <select value={draft.network} onChange={e => updateDraft({ network: e.currentTarget.value === "gate" ? "gate" : "denied" })}>
             <option value="denied">{t("Denied", "Запрещена")}</option>
             <option value="gate">{t("Require approval", "По разрешению")}</option>
@@ -162,6 +163,7 @@ export default function StartCard({
         </button>
         <button
           type="button"
+          className="cy-primary"
           disabled={!canStart}
           onClick={() => {
             void confirmStart({ folderId, folderName }).then((snap) => {

@@ -137,13 +137,16 @@ export default function StatusCard() {
     >
       <header className="cy-card-head">
         <h3>
-          {formatTerminalHeadline(
-            activeCycle.state,
-            activeCycle.partial,
-            activeCycle.stopReason,
-            language,
-            activeCycle.summary ?? activeCycle.errorMessage,
-          )}
+          {/* R-16: a live cycle shows its state once, in the badge, not as "running running". */}
+          {isTerminal
+            ? formatTerminalHeadline(
+                activeCycle.state,
+                activeCycle.partial,
+                activeCycle.stopReason,
+                language,
+                activeCycle.summary ?? activeCycle.errorMessage,
+              )
+            : t("Cycle", "Цикл")}
         </h3>
         <span
           className="badge"
@@ -304,11 +307,11 @@ export default function StatusCard() {
         </ul>
       </div>
 
-      {canResume && <div className="cy-actions"><button type="button" disabled={busy || draftOpen} onClick={() => resumeCycle(activeCycle.cycle)}>{t("Resume", "Возобновить")}</button></div>}
+      {canResume && <div className="cy-actions"><button type="button" className="cy-primary" disabled={busy || draftOpen} onClick={() => resumeCycle(activeCycle.cycle)}>{t("Resume", "Возобновить")}</button></div>}
       {real && isTerminal && <CycleArtifacts key={activeCycle.cycle} run={activeCycle} />}
       {!isTerminal && (
         <div className="cy-actions">
-          <button type="button" disabled={real && ["starting", "recovering", "stopping"].includes(activeCycle.state)} onClick={() => void stopCycle(activeCycle.cycle, "graceful")}>
+          <button type="button" className="cy-danger" disabled={real && ["starting", "recovering", "stopping"].includes(activeCycle.state)} onClick={() => void stopCycle(activeCycle.cycle, "graceful")}>
             <Square size={12} aria-hidden="true" /> {pendingModel && !pendingModel.fallbackTo ? t("Cancel model wait", "Отменить ожидание модели") : t("Stop", "Стоп")}
           </button>
           <button type="button" disabled={real && ["starting", "recovering"].includes(activeCycle.state)} onClick={() => void stopCycle(activeCycle.cycle, "interrupt")}>

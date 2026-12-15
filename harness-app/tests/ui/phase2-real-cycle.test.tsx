@@ -120,7 +120,10 @@ it("hydrates a resumable terminal cycle and uses the same folder and cycle after
   await waitFor(() => expect(desktop.rpc).toHaveBeenCalledWith(expect.objectContaining({ type: "stream.start", op: "cycle.start", folderId: folder.id,
     params: expect.objectContaining({ cycle: "cycle-old", resume: true, goal: "Recover this run" }) })));
   desktop.dispatch("cycle-old", 42, "cycle.resumed");
-  expect(within(screen.getByRole("region", { name: "Cycle status" })).getByRole("heading", { name: "running" })).toBeTruthy();
+  // R-16: the state is shown once, in the badge; the heading no longer repeats it.
+  const status = screen.getByRole("region", { name: "Cycle status" });
+  expect(within(status).getByRole("heading", { name: "Cycle" })).toBeTruthy();
+  expect(status.querySelector(".badge[data-state='running']")?.textContent).toBe("running");
   expect(fakeSubscribe).not.toHaveBeenCalled();
   expect(fakeStart).not.toHaveBeenCalled();
 });

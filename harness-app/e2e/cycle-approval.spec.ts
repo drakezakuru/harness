@@ -24,5 +24,6 @@ test("4-scope PermissionCard supports Deny with refusal note and hides persisten
   await permCard.getByRole("button", { name: "Deny", exact: true }).click();
 
   await expect(permCard).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "Cycle status" })).toContainText("running");
+  // The badge shows the presentation status ("Rejected by you"); data-state keeps the transport truth.
+  await expect(page.getByRole("region", { name: "Cycle status" }).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
 });
