@@ -193,9 +193,10 @@ def test_repeat_warning_does_not_survive_intervening_progress(tmp_path):
     for name in ("same", "progress"):
         (ws / f"{name}.txt").write_text(name)
     repeat = act("read", path="same.txt")
-    model = FakeModel([repeat] * 4 + [act("read", path="progress.txt")] + [repeat] * 3
+    # W045-07 (0.1.4.5): N-й повтор (N=3) — предупреждение, N+1-й — stop; поэтому серия до прогресса — 3.
+    model = FakeModel([repeat] * 3 + [act("read", path="progress.txt")] + [repeat] * 3
                       + [act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge())
     report = run_task(cfg, deps, "read two drafts", "intermittent")
-    assert (report.stop_reason, report.steps) == ("finish", 9)
+    assert (report.stop_reason, report.steps) == ("finish", 8)
     assert any("повтор остановит цикл" in m["content"] for msgs in model.calls for m in msgs)

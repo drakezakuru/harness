@@ -50,9 +50,12 @@ def test_unattended_reversible_assumption_is_in_result(tmp_path):
     ("careful", "output.txt", "permission_required"), ("ultra", ".env", "secret_required"),
 ])
 def test_unattended_stops_on_approval_and_leaves_resumable_checkpoint(tmp_path, mode, path, reason):
-    model = FakeModel([act("write", path=path, content="blocked")])
+    # W045-05 (0.1.4.5): отказ пола (секрет) сначала возвращается модели как `denied: …`;
+    # остановка — после limits.denied_in_row (2) отказов подряд. careful-вопрос — по-прежнему сразу.
+    model = FakeModel([act("write", path=path, content="blocked")] * 2)
     code, final, session = _run(tmp_path, model, ["--non-interactive", "--mode", mode, "prepare output"])
     assert code == 1 and final["partial"] and final["stop_reason"] == reason
+    assert len(model.calls) == (2 if reason == "secret_required" else 1)
     assert not (tmp_path / "work" / path).exists()
     assert shlex.split(final["resume_command"])[-4:] == ["--config", str(tmp_path / "config with spaces.toml"), "--mode", mode]
     assert not json.loads((session / "checkpoint.json").read_text())["finished"]

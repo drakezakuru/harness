@@ -23,7 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-SKILLDEX_DEFAULT = "/home/ubuntu/skilldex-all-skills"
+# W045-14: в OSS-дефолте нет пути; каталог задаётся профилем ([skills].root), пустой — выключено.
+SKILLDEX_DEFAULT = ""
 INDEX_FILE = "skills-index.json"
 SKILL_FILE = "SKILL.md"
 INDEX_VERSION = 1
@@ -258,6 +259,8 @@ class SkillIndex:
     @classmethod
     def build(cls, root: str | Path, *, include_curated: bool = True) -> SkillIndex:
         """Проиндексировать skilldex: ``skills-index.json`` или каталоги со SKILL.md."""
+        if not str(root).strip():
+            raise SkillIndexError("каталог скиллов не задан ([skills].root пуст)")
         base = Path(root)
         if not base.is_dir():
             raise SkillIndexError(f"нет каталога скиллов: {base}")
@@ -576,7 +579,7 @@ def attach_skills(messages: list[dict[str, str]], cfg: HasSkills, task: str) -> 
     ``system`` префикс, вставляет скиллы после него, чтобы не сбивать KV/prefix-кэш.
     """
     settings = cfg.skills
-    if not settings.enabled:
+    if not settings.enabled or not str(settings.root or "").strip():
         return messages
     manifest = SkillManifest.load(settings.manifest_path) if settings.manifest_path else SkillManifest()
     kb = SkillKnowledgeBase.from_skilldex(
