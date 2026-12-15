@@ -39,7 +39,7 @@ def tree(tmp_path) -> Path:
            "def lazy():\n    from .inside_function import x\n"
            "    import importlib\n    importlib.import_module('harness.by_literal')\n"
            "    importlib.import_module('.relative_literal', __package__)\n"
-           "    __import__('sqwidix.via_alias')\n    from harness.remote_only import y\n")
+           "    __import__('sqwidix.via_alias')\n    from sqwidix.remote_only import y\n")
     for name in ("relative_mod", "absolute_mod", "inside_function", "by_literal", "via_alias",
                  "acp", "cron_runner", "orphan", "allowed_orphan"):
         _write(tmp_path, f"{h}/{name}.py")

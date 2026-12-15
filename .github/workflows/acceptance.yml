@@ -34,6 +34,8 @@ jobs:
         run: |
           python3 -I scripts/rename_guard.py
           python3 -I -B tests/test_rename_guard.py -q
+      - name: Verify every core module is wired into an entry point
+        run: python3 -I scripts/unwired_guard.py
 
   core-and-wheels:
     runs-on: ubuntu-24.04
@@ -67,6 +69,8 @@ jobs:
           # Browser artifact checks must execute in CI (V13-B04/K8), never skip.
           python3 -m pip install playwright
           python3 -m playwright install --with-deps chromium
+          # Includes the W045-17 CLI smoke (tests/test_v0145_cli_smoke.py, unmarked, offline
+          # mock on 127.0.0.1) and the unwired guard tests; checks/run_cli_smoke.sh is the manual run.
           python3 -m pytest -m 'not server_deps and not live_eval' --ignore=tests/test_installed_package.py -q --tb=short -rs
           python3 -m pytest tests/test_self_install*.py tests/test_rust_profile_supervisor.py -q --junitxml=scope.xml
           python3 -I -c 'from xml.etree import ElementTree as ET; r = ET.parse("scope.xml"); assert r.findall(".//testcase") and not r.findall(".//skipped")'
