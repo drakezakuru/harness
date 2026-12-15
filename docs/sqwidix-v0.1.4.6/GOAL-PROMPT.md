@@ -1,9 +1,9 @@
 # Sqwidix 0.1.4.6 — промпт цели (`/goal`)
 
-Статус: в [decisions.json](./decisions.json) стоит `awaiting_owner`. Перед запуском владелец отвечает на Q1–Q6 (или «по рекомендациям»). После ответа нужно записать решения в `decisions.json` (`status: decided`, `decided_at`), в раздел «Решения владельца» в `PLAN.md` и подставить их в строку решений ниже.
+Решения Q1–Q6 приняты 2026-12-15 («по рекомендациям»), `status` в [decisions.json](./decisions.json) — `decided`. Промпт готов к запуску.
 
 ```text
-/goal Выполни версию Sqwidix `0.1.4.6` (внутр. `0.1.17`) в `/home/deck/Desktop/sqwidix` на ветке `v0.1.4.0-work` строго по `docs/PLAN-QUEUE.md`, `docs/sqwidix-v0.1.4.6/PLAN.md`, `docs/sqwidix-v0.1.4.6/decisions.json`, `docs/sqwidix-v0.1.4.6/PHASES.md`, `docs/sqwidix-v0.1.4.6/ZCODE-UX.md` и одобренным макетам `docs/sqwidix-v0.1.4.6/mockups/index.html`. Объём: все 18 пунктов `W046-01`..`W046-18`. Решения владельца: <Q1–Q6 из decisions.json>. Расхождение реализации с макетом считается дефектом.
+/goal Выполни версию Sqwidix `0.1.4.6` (внутр. `0.1.17`) в `/home/deck/Desktop/sqwidix` на ветке `v0.1.4.0-work` строго по `docs/PLAN-QUEUE.md`, `docs/sqwidix-v0.1.4.6/PLAN.md`, `docs/sqwidix-v0.1.4.6/decisions.json`, `docs/sqwidix-v0.1.4.6/PHASES.md`, `docs/sqwidix-v0.1.4.6/ZCODE-UX.md` и одобренным макетам `docs/sqwidix-v0.1.4.6/mockups/index.html`. Объём: все 18 пунктов `W046-01`..`W046-18`. Решения владельца: Q1 — в пресете всегда манифест файлов (список + sha256), полный снимок только галочкой; Q2 — пресеты только локально, перенос через `export`/`import`; Q3 — `/preset` для пресетов сессий, пресеты проверок → `/checks` с алиасом на одну версию; Q4 — форма Start cycle удаляется полностью; Q5 — свой набор SVG-иконок; Q6 — после гейта и независимой проверки Draft fast-forward `main` (без force, при расхождении — стоп и вопрос) и публикация `0.1.17`. Расхождение реализации с макетом считается дефектом.
 
 Организация и неизменные правила:
 - Зоны веди параллельно субагентами: до 3 одновременно, каждая в своём worktree `impl/0.1.4.6-<зона>`, `git stash` запрещён. Порядок волн: W1 (`Z1-CORE-PRESETS`, `Z2-CORE-CHILDREN`, `Z3-DESKTOP-BRIDGE`; слияние Z2 → Z1 → Z3) → W2 (`Z4-DESKTOP-SHELL`, `Z5-SETTINGS-PRESETS`) → `D1-GATE`. Вливай последовательно, после каждого слияния — точечные тесты и 5 guards. Контракты 1–4 из PLAN.md фиксированы.

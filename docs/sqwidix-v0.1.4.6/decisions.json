@@ -1,8 +1,8 @@
 {
   "version": "0.1.4.6",
   "internal_version": "0.1.17",
-  "decided_at": null,
-  "status": "awaiting_owner",
+  "decided_at": "2026-12-15",
+  "status": "decided",
   "source": "DRAFT.md (пожелания владельца 2026-12-15) + ZCODE-UX.md (UX-разбор ZCode, clean-room) + mockups/ (одобрены владельцем 2026-12-15)",
   "mockups_approved_at": "2026-12-15",
   "totals": {
@@ -146,7 +146,7 @@
         "manifest_default_snapshot_optin",
         "snapshot_always"
       ],
-      "answer": null
+      "answer": "manifest_default_snapshot_optin"
     },
     "Q2": {
       "question": "Где живут пресеты",
@@ -155,7 +155,7 @@
         "local_only",
         "local_plus_server_sync"
       ],
-      "answer": null
+      "answer": "local_only"
     },
     "Q3": {
       "question": "Кому достаётся /preset в чате",
@@ -164,7 +164,7 @@
         "preset_for_sessions",
         "keep_preset_for_checks"
       ],
-      "answer": null
+      "answer": "preset_for_sessions"
     },
     "Q4": {
       "question": "Старая форма Start cycle",
@@ -173,7 +173,7 @@
         "remove",
         "keep_behind_setting"
       ],
-      "answer": null
+      "answer": "remove"
     },
     "Q5": {
       "question": "Набор иконок",
@@ -182,7 +182,7 @@
         "own_svg",
         "lucide_isc_exception"
       ],
-      "answer": null
+      "answer": "own_svg"
     },
     "Q6": {
       "question": "Выпуск после гейта",
@@ -191,7 +191,8 @@
         "ff_main_and_publish",
         "draft_only"
       ],
-      "answer": null
+      "answer": "ff_main_and_publish"
     }
-  }
+  },
+  "decided_by": "владелец: «По рекомендациям»"
 }
