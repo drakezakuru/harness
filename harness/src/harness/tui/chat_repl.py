@@ -277,7 +277,85 @@ def _mutating_command(cmd: str, args: list[str]) -> bool:
         return bool(args) and args[0] != "list"
     if cmd == "/resume":
         return bool(args) and args[0] != "save"
+    if cmd == "/preset":
+        return bool(args) and args[0].lower() == "load"
     return False
+
+
+PRESET_CHECKS_DEPRECATION = "предупреждение: /preset <проверка> устарело, используйте /checks <проверка>"
+PRESET_USAGE = "использование: /preset save [имя] | /preset load <имя> [--trust] [--overwrite] | /preset list; проверки — /checks"
+
+
+def _session_preset_command(state: ChatReplState, args: list[str], out_fn: Callable[[str], None]) -> None:
+    """W046-03: `/preset save|load|list` — пресеты сессий (`session_presets.py`)."""
+    from .. import session_presets as sp
+
+    sub = args[0].lower() if args else ""
+    rest = args[1:]
+    try:
+        if sub == "list":
+            items = sp.list_presets()
+            if not items:
+                out_fn("пресетов сессий нет; /preset save [имя] сохранит текущую сессию.")
+                return
+            for item in items:
+                if "error" in item:
+                    out_fn(sanitize_terminal_output(f"{item['slug']}  повреждён ({item['error']})"))
+                    continue
+                out_fn(sanitize_terminal_output(
+                    f"{item['slug']}  {item['name']}  {item['created_at']}  {item['trust']}"))
+            return
+        if sub == "save":
+            sid = state.active_session_id
+            if not sid or not SESSION_ID.fullmatch(sid):
+                out_fn("Нет активной сессии: сначала выполните задачу или /resume <session_id>.")
+                return
+            name = " ".join(rest).strip() or sid
+            manifest = sp.save_preset(sp.SaveRequest(
+                name=name, session_dir=Path(state.cfg.session.dir) / sid, cfg=state.cfg,
+                workspace=Path(state.cfg.workspace.root),
+                approval=state.approval_mode if state.approval_mode in ("careful", "smart", "ultra", "always") else None,
+                phase=state.phase if state.phase in (PHASE_PLAN, PHASE_BUILD) else None,
+                llm_profile=state.model_profile, force=False,
+            ))
+            out_fn(sanitize_terminal_output(
+                f"пресет сохранён: {manifest['slug']} (сессия {sid}, ход {manifest['source']['turn']})"))
+            return
+        if sub == "load":
+            flags = {item for item in rest if item.startswith("--")}
+            names = [item for item in rest if not item.startswith("--")]
+            if len(names) != 1 or flags - {"--trust", "--overwrite"}:
+                out_fn(PRESET_USAGE)
+                return
+            workspace = Path(state.cfg.workspace.root)
+            result = sp.apply_preset(
+                names[0], workspace, sessions_dir=Path(state.cfg.session.dir), workspace=workspace,
+                trust_imported="--trust" in flags, overwrite="--overwrite" in flags,
+            )
+            state.active_session_id, state.cycle_history = result.session_id, None
+            approval = result.settings.get("approval")
+            if approval in SELECTABLE_CHAT_MODES:
+                state.approval_mode = approval
+            if result.settings.get("phase") in (PHASE_PLAN, PHASE_BUILD):
+                state.phase = result.settings["phase"]
+            lines = [(f"пресет {result.slug} загружен: сессия {result.session_id} (сообщений {result.messages}); "
+                      f"продолжить: /resume {result.session_id}")]
+            profile = result.settings.get("llm_profile")
+            if profile:
+                lines.append(f"LLM-профиль пресета: {profile} (/model {profile})")
+            files = result.files
+            if files.get("mode") == "snapshot":
+                lines.append(f"файлы восстановлены: {len(files.get('restored') or [])}")
+            elif files.get("matches") is False:
+                lines.append(f"файлы расходятся с пресетом: нет {len(files.get('missing') or [])}, "
+                             f"изменено {len(files.get('changed') or [])}, лишних {len(files.get('extra') or [])}")
+            out_fn(sanitize_terminal_output("\n".join(lines)))
+            return
+        out_fn(PRESET_USAGE)
+    except sp.PresetError as exc:
+        out_fn(sanitize_terminal_output(f"ошибка /preset ({exc.code}): {redact(str(exc))}"))
+    except (OSError, SessionError) as exc:
+        out_fn(sanitize_terminal_output(f"ошибка /preset: {type(exc).__name__}: {redact(str(exc))}"))
 
 
 def _stdin_is_tty() -> bool:
@@ -879,7 +957,10 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             "  /goal-draft <objective> --check ... — карточка цели (read-only) с owner-gate\n"
             "  /agents [session_id]       — показать дерево субагентов (root, root.1...)\n"
             "  /steer <текст>             — отправить директиву активному воркеру (или /steer <agent> <текст> в --blocking-turn)\n"
-            "  /preset <имя>              — запустить серверный пресет (pytest, typecheck, test, build)\n"
+            "  /preset save [имя]         — сохранить текущую сессию как пресет (~/.sqwidix/presets)\n"
+            "  /preset load <имя> [--trust] [--overwrite] — новая сессия из пресета: разговор, инструкции, настройки\n"
+            "  /preset list               — пресеты сессий\n"
+            "  /checks <имя>              — запустить пресет проверок (pytest, typecheck, test, build)\n"
             "  /sync [staging_id]         — показать preview синхронизации рабочей папки\n"
             "  /memory inbox|import|export|search — локальная память и предложения\n"
             "  /resume save <tag>          — закладка текущей сессии\n"
@@ -1470,17 +1551,24 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         out_fn(f"steer отправлен агенту {res['agent']}: {res['text']}")
         return False, 0
 
-    if cmd == "/preset":
+    if cmd == "/checks" or (cmd == "/preset" and args and args[0] in ALLOWED_PRESETS):
+        # W046-03 (Q3): пресеты проверок живут в /checks; `/preset <проверка>` — одну версию с предупреждением.
+        if cmd == "/preset":
+            print(PRESET_CHECKS_DEPRECATION, file=sys.stderr)
         if not args or args[0] not in ALLOWED_PRESETS:
-            out_fn(f"доступные пресеты: {', '.join(sorted(ALLOWED_PRESETS))}")
+            out_fn(f"доступные пресеты проверок: {', '.join(sorted(ALLOWED_PRESETS))}")
             return False, 0
         srv = state.cfg.server.server_id if state.cfg.server else "local"
         try:
             res = state.client.run_check_preset(srv, args[0])
         except (RuntimeError, OSError) as exc:
-            out_fn(f"ошибка /preset: {redact(str(exc))}")
+            out_fn(f"ошибка {cmd}: {redact(str(exc))}")
             return False, 0
         out_fn(f"пресет {res['preset']} на сервере {res['server_id']}: {res['status']}")
+        return False, 0
+
+    if cmd == "/preset":
+        _session_preset_command(state, args, out_fn)
         return False, 0
 
     if cmd == "/sync":

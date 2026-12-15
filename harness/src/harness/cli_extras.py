@@ -11,6 +11,7 @@ from typing import Any
 
 from ._cycle_entry import add_cycle_parser, add_diagnostics_parser, run_artifact_command
 from .cli_plugins import CliContext, CliPlugin
+from .cli_presets import presets_plugin
 from .config import CYCLE_PROFILES, Config, ConfigError
 from .exit_codes import EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE
 from .project import resolve_config, session_state, session_views
@@ -1450,4 +1451,5 @@ PLUGINS: tuple[CliPlugin, ...] = (
     diagnostics_plugin,
     cron_plugin,
     hooks_plugin,
+    presets_plugin,
 )
