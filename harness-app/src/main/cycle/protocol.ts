@@ -217,11 +217,18 @@ export function encodeProtocolFrame(obj: Record<string, unknown>): string {
   return line;
 }
 
-export function deriveEngineApproval(permission: unknown, explicitApproval?: unknown): "careful" | "ultra" {
+/**
+ * Engine approval for a sidecar `start` (mirror of `sidecar.py::resolve_engine_approval`). Derived from `permission`,
+ * or an explicit compatible mode: `full` ↔ `ultra`; `ask` ↔ `careful` | `smart` | `always`; `read_only` ↔ `careful`.
+ */
+export function deriveEngineApproval(permission: unknown, explicitApproval?: unknown): "careful" | "smart" | "ultra" | "always" {
   if (permission !== "read_only" && permission !== "ask" && permission !== "full") {
     throw new ProtocolValidationError("invalid_request", `invalid permission: ${String(permission)}`);
   }
   const expected: "careful" | "ultra" = permission === "full" ? "ultra" : "careful";
+  if (permission === "ask" && (explicitApproval === "smart" || explicitApproval === "always")) {
+    return explicitApproval;
+  }
   if (explicitApproval !== undefined && explicitApproval !== null) {
     if ((explicitApproval !== "careful" && explicitApproval !== "ultra") || explicitApproval !== expected) {
       throw new ProtocolValidationError(

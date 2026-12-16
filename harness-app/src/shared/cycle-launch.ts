@@ -129,11 +129,19 @@ export function normalizeLaunchParams(params: Record<string, unknown>): Normaliz
  * Sidecar permission derived in main (never sent by the renderer):
  * - `phase=plan` reads and plans only → `read_only`;
  * - `ultra` → `full` (the hard safety floor stays in the core);
- * - `careful`, `smart`, `always` → `ask` (the sidecar start command knows only careful/ultra engine approval).
+ * - `careful`, `smart`, `always` → `ask`; the exact mode travels as `engine_approval` (`engineApprovalForLaunch`).
  */
 export function permissionForLaunch(launch: { approval: ApprovalMode; phase: CyclePhase }): PermissionMode {
   if (launch.phase === "plan") return "read_only";
   return launch.approval === "ultra" ? "full" : "ask";
+}
+
+/**
+ * Engine approval sent with the sidecar start command (`engine_approval`, like `--approval` in the CLI):
+ * the composer mode itself in build; `careful` in plan (read-only). Keeps smart and always distinct from careful.
+ */
+export function engineApprovalForLaunch(launch: { approval: ApprovalMode; phase: CyclePhase }): ApprovalMode {
+  return launch.phase === "plan" ? "careful" : launch.approval;
 }
 
 /** Sidecar `limits` for the start command: seconds and steps only (A20). */

@@ -260,6 +260,7 @@
         "goal": "Exercise host parity",
         "role": "lead",
         "permission": "ask",
+        "engine_approval": "careful",
         "network": "denied",
         "deadline": {
           "kind": "until_stop"
@@ -1309,7 +1310,7 @@
             "save",
             "--json"
           ],
-          "stdin": "{\"name\":\"reviewer\",\"title\":\"Ревьюер\",\"description\":\"Reviews diffs\",\"color\":\"violet\",\"model\":\"local-qwen\",\"tools\":[\"read\"],\"disallowed_tools\":[\"write_file\"],\"read_only\":true,\"inject_agents_md\":true,\"prompt\":\"Review café diffs.\"}\n",
+          "stdin": "{\"name\":\"reviewer\",\"title\":\"Ревьюер\",\"description\":\"Reviews diffs\",\"color\":\"violet\",\"model\":\"local-qwen\",\"tools\":[\"read\"],\"disallowed_tools\":[\"write_file\"],\"read_only\":true,\"inject_agents_md\":true,\"enabled\":true,\"prompt\":\"Review café diffs.\"}\n",
           "exit": 0,
           "frames": [
             {
