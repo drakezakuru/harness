@@ -124,6 +124,9 @@ class RoleSpec:
     color: str | None = None
     origin: str = "builtin"
     overrides_builtin: bool = False
+    # 0.1.4.6 I1: the Desktop toggle. A disabled template stays listed but is not spawnable
+    # (the model is not offered it and `spawn` refuses it).
+    enabled: bool = True
 
 
 def resolve_model(
@@ -266,13 +269,14 @@ def _role_from_meta(meta: dict[str, Any], prompt: str, *, source_path: str) -> R
     lic = meta.get("license")
     if lic != "MIT":
         raise RoleValidationError(f"{source_path}: role {name!r} must declare 'license: MIT' (got {lic!r})")
-    for bkey in ("read_only", "can_ask_user", "can_spawn", "spawnable"):
+    for bkey in ("read_only", "can_ask_user", "can_spawn", "spawnable", "enabled"):
         if bkey in meta and not isinstance(meta[bkey], bool):
             raise RoleValidationError(f"{source_path}: {bkey} must be boolean")
     read_only = bool(meta.get("read_only", True))
     can_ask_user = bool(meta.get("can_ask_user", False))
     can_spawn = bool(meta.get("can_spawn", False))
-    spawnable = bool(meta.get("spawnable", not can_spawn))
+    enabled = bool(meta.get("enabled", True))
+    spawnable = bool(meta.get("spawnable", not can_spawn)) and enabled
     if read_only and can_spawn:
         raise RoleValidationError(f"{source_path}: read_only role {name!r} cannot set can_spawn=true")
     output = str(meta.get("output", "findings" if read_only else "summary"))
@@ -361,6 +365,7 @@ def _role_from_meta(meta: dict[str, Any], prompt: str, *, source_path: str) -> R
         builtin=False,
         color=color,
         overrides_builtin=overrides_builtin,
+        enabled=enabled,
     )
 
 
@@ -734,7 +739,14 @@ NETWORK_TOOLS = frozenset({"web_search", "web_fetch", "browser_open", "browser_c
 
 
 class TemplateError(ValueError):
-    """A subagent template operation was refused (fail-closed)."""
+    """A subagent template operation was refused (fail-closed).
+
+    `code` is the typed Desktop error (`subagent_invalid`, `subagent_not_found`, `subagent_builtin_readonly`).
+    """
+
+    def __init__(self, message: str, code: str = "subagent_invalid") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def user_subagents_dir(environ: dict[str, str] | None = None) -> Path:
@@ -787,7 +799,8 @@ def _validate_template_spec(spec: RoleSpec, base: dict[str, RoleSpec], *, slug: 
     if spec.name != slug:
         raise TemplateError("template name must match its file name")
     if spec.name in PROTECTED_ROLES:
-        raise TemplateError(f"role {spec.name!r} is protected and cannot be replaced by a template")
+        raise TemplateError(f"role {spec.name!r} is protected and cannot be replaced by a template",
+                            "subagent_builtin_readonly")
     if spec.can_spawn:
         raise TemplateError("a subagent template cannot spawn children")
     unknown = sorted(set(spec.tools) - known_tools())
@@ -856,6 +869,8 @@ def render_role_markdown(spec: RoleSpec) -> str:
     lines.append(f"inject_agents_md: {'true' if spec.inject_agents_md else 'false'}")
     if spec.overrides_builtin:
         lines.append("overrides_builtin: true")
+    if not spec.enabled:
+        lines.append("enabled: false")
     lines.append("tags:")
     lines.extend(f"  - {tag}" for tag in spec.tags)
     lines.append("tools:")
@@ -873,6 +888,7 @@ def template_payload(spec: RoleSpec, *, with_prompt: bool = False) -> dict[str, 
     out: dict[str, Any] = {
         "slug": spec.name,
         "name": spec.title,
+        "title": spec.title,
         "description": spec.description,
         "source": source,
         "editable": source == "user",
@@ -882,7 +898,9 @@ def template_payload(spec: RoleSpec, *, with_prompt: bool = False) -> dict[str, 
         "read_only": spec.read_only,
         "spawnable": spec.spawnable,
         "overrides_builtin": spec.overrides_builtin,
+        "enabled": spec.enabled,
         "tools": [{"name": tool, "risk": tool_risk(tool)} for tool in sorted(spec.tools - ALWAYS)],
+        "disallowed_tools": sorted(spec.disallowed_tools),
     }
     if with_prompt:
         out["prompt"] = spec.prompt
@@ -912,12 +930,14 @@ def get_template(slug: str, *, user_dir: Path | None = None) -> dict[str, Any]:
     try:
         return template_payload(registry.get(slug), with_prompt=True)
     except RoleNotFoundError:
-        raise TemplateError(f"unknown subagent {slug!r}") from None
+        raise TemplateError(f"unknown subagent {slug!r}", "subagent_not_found") from None
 
 
 _TEMPLATE_FIELDS = frozenset({
     "slug", "name", "description", "prompt", "color", "model", "tools", "read_only",
     "inject_agents_md", "overrides_builtin", "max_turns", "output", "tags",
+    # 0.1.4.6 I1: Desktop editor form (`name` = slug when `title` is given), deny-list and the toggle.
+    "title", "disallowed_tools", "enabled",
 })
 
 
@@ -937,13 +957,19 @@ def save_template(data: Any, *, user_dir: Path | None = None) -> dict[str, Any]:
     extra = sorted(set(data) - _TEMPLATE_FIELDS)
     if extra:
         raise TemplateError("unknown template fields: " + ", ".join(extra))
+    if "slug" not in data and "title" in data:
+        # Desktop form (RoleSpec field names): `name` is the slug, `title` the display name.
+        data = {**{k: v for k, v in data.items() if k not in ("name", "title")}, "slug": data.get("name"),
+                "name": data.get("title")}
+    elif "title" in data:
+        data = {**{k: v for k, v in data.items() if k != "title"}, "name": data.get("title")}
     slug = data.get("slug")
     if not isinstance(slug, str) or not VALID_ROLE_SLUG.fullmatch(slug):
         raise TemplateError("invalid template slug")
     for key in ("name", "description", "prompt", "model", "output"):
         if key in data and data[key] is not None and not isinstance(data[key], str):
             raise TemplateError(f"{key} must be a string")
-    for key in ("read_only", "inject_agents_md", "overrides_builtin"):
+    for key in ("read_only", "inject_agents_md", "overrides_builtin", "enabled"):
         if key in data and type(data[key]) is not bool:
             raise TemplateError(f"{key} must be boolean")
     color = data.get("color")
@@ -955,6 +981,9 @@ def save_template(data: Any, *, user_dir: Path | None = None) -> dict[str, Any]:
     tools = data.get("tools")
     if tools is not None and (not isinstance(tools, list) or not all(isinstance(t, str) for t in tools)):
         raise TemplateError("tools must be a list of strings")
+    denied = data.get("disallowed_tools")
+    if denied is not None and (not isinstance(denied, list) or not all(isinstance(t, str) for t in denied)):
+        raise TemplateError("disallowed_tools must be a list of strings")
     tags = data.get("tags") or []
     if not isinstance(tags, list) or not all(isinstance(t, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", t)
                                              for t in tags):
@@ -975,7 +1004,10 @@ def save_template(data: Any, *, user_dir: Path | None = None) -> dict[str, Any]:
         "max_turns": max_turns, "model": model, "tags": list(tags),
         "inject_agents_md": bool(data.get("inject_agents_md", False)),
         "overrides_builtin": bool(data.get("overrides_builtin", False)),
+        "enabled": bool(data.get("enabled", True)),
     }
+    if denied:
+        meta["disallowed_tools"] = list(denied)
     if color is not None:
         meta["color"] = color
     if tools is not None:
@@ -992,7 +1024,8 @@ def save_template(data: Any, *, user_dir: Path | None = None) -> dict[str, Any]:
         raise TemplateError("template is too large")
     # The rendered file must read back to the same template before it replaces anything.
     reread = _role_from_meta(*parse_role_markdown(text, source_path=f"{slug}.md"), source_path=f"{slug}.md")
-    if reread.tools != spec.tools or reread.read_only != spec.read_only or reread.color != spec.color:
+    if (reread.tools != spec.tools or reread.read_only != spec.read_only or reread.color != spec.color
+            or reread.disallowed_tools != spec.disallowed_tools or reread.enabled != spec.enabled):
         raise TemplateError("template does not round-trip")
     _ensure_private_dir(rdir)
     path = rdir / f"{slug}.md"
@@ -1010,7 +1043,7 @@ def delete_template(slug: str, *, user_dir: Path | None = None) -> bool:
     path = rdir / f"{slug}.md"
     if not path.exists() and not path.is_symlink():
         if slug in _base_role_names(_package_roles()):
-            raise TemplateError(f"{slug!r} is a built-in role and cannot be deleted")
+            raise TemplateError(f"{slug!r} is a built-in role and cannot be deleted", "subagent_builtin_readonly")
         return False
     if rdir.is_symlink() or path.is_symlink() or not path.is_file():
         raise TemplateError("template path is not a regular file")

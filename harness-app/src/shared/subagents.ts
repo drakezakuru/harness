@@ -43,6 +43,8 @@ export interface SubagentSaveInput {
   disallowedTools?: string[];
   readOnly?: boolean;
   injectAgentsMd?: boolean;
+  /** The settings toggle: a disabled template is not offered to the model for spawn. */
+  enabled?: boolean;
   prompt: string;
 }
 
@@ -87,7 +89,7 @@ function flag(value: unknown, field: string, fallback: boolean): boolean {
 /** Strict editor payload check (fields, lengths, palette, model, tools). Unknown fields are refused. */
 export function parseSubagentSaveInput(raw: unknown): Required<SubagentSaveInput> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw bad("object expected");
-  const allowed = new Set(["slug", "title", "description", "color", "model", "tools", "disallowedTools", "readOnly", "injectAgentsMd", "prompt"]);
+  const allowed = new Set(["slug", "title", "description", "color", "model", "tools", "disallowedTools", "readOnly", "injectAgentsMd", "enabled", "prompt"]);
   for (const key of Object.keys(raw)) if (!allowed.has(key)) throw bad(`unknown field ${key}`);
   const row = raw as Record<string, unknown>;
   const slug = parseSubagentSlug(row["slug"]);
@@ -109,6 +111,7 @@ export function parseSubagentSaveInput(raw: unknown): Required<SubagentSaveInput
     disallowedTools: toolList(row["disallowedTools"], "disallowedTools"),
     readOnly: flag(row["readOnly"], "readOnly", true),
     injectAgentsMd: flag(row["injectAgentsMd"], "injectAgentsMd", false),
+    enabled: flag(row["enabled"], "enabled", true),
     prompt: prompt.trim(),
   };
 }
@@ -125,13 +128,20 @@ export function subagentToCoreJson(input: Required<SubagentSaveInput>): Record<s
     disallowed_tools: input.disallowedTools,
     read_only: input.readOnly,
     inject_agents_md: input.injectAgentsMd,
+    enabled: input.enabled,
     prompt: input.prompt,
   };
 }
 
 const s = (value: unknown, max = 4000): string => (typeof value === "string" ? value.slice(0, max) : "");
+/** Tool names from core JSON: plain strings or `{name, risk}` rows (`subagent_registry.template_payload`). */
 const list = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && SUBAGENT_TOOL_RE.test(v)).slice(0, 256) : [];
+  Array.isArray(value)
+    ? value
+        .map((v) => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>)["name"] : v))
+        .filter((v): v is string => typeof v === "string" && SUBAGENT_TOOL_RE.test(v))
+        .slice(0, 256)
+    : [];
 
 /** Whitelist one template from core JSON (`RoleSpec` fields, snake or camel case). */
 export function subagentFromWire(raw: unknown): SubagentTemplate | null {

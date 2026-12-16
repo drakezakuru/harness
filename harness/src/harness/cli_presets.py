@@ -62,6 +62,7 @@ def register_presets(sub: argparse._SubParsersAction) -> None:
     apply.add_argument("--trust", action="store_true", help="применить импортированный (чужой) пресет")
     apply.add_argument("--overwrite", action="store_true", help="восстановить снимок файлов в непустую папку")
     apply.add_argument("--task", metavar="TEXT", help="новая задача — последним сообщением после префикса")
+    apply.add_argument("--config", metavar="FILE", help="конфиг новой сессии (Desktop передаёт свой)")
     apply.add_argument("--json", action="store_true", help="один JSON-объект в stdout")
 
     exp = cmds.add_parser("export", help="выгрузить пресет в tar (с SHA256SUMS)")
@@ -183,7 +184,7 @@ def handle_presets(args: argparse.Namespace, ctx: CliContext) -> int:
             workdir = Path(args.workdir).expanduser() if args.workdir else Path.cwd()
             if not workdir.is_dir():
                 raise _Usage("workdir_missing", f"папка не найдена: {workdir}")
-            cfg = _resolve(ctx, args, workdir=str(workdir), config=None)
+            cfg = _resolve(ctx, args, workdir=str(workdir), config=args.config)
             result = sp.apply_preset(
                 args.name, workdir, sessions_dir=Path(cfg.session.dir), workspace=Path(cfg.workspace.root),
                 trust_imported=args.trust, overwrite=args.overwrite, task=args.task,
@@ -241,10 +242,20 @@ def handle_presets(args: argparse.Namespace, ctx: CliContext) -> int:
         return _fail(ctx, as_json, "error", f"{type(exc).__name__}: {exc}")
 
 
+# Typed Desktop error codes (`harness-app/src/shared/errors.ts::CORE_CLI_ERROR_CODES`) per core preset error.
+_DESKTOP_CODES = {
+    "not_found": "preset_not_found", "exists": "preset_exists",
+    "untrusted_preset": "preset_untrusted", "untrusted_workdir": "preset_untrusted",
+    "corrupt": "preset_invalid", "integrity": "preset_invalid", "unsafe_path": "preset_invalid",
+    "unsafe_archive": "preset_invalid", "invalid_name": "preset_invalid", "secret_detected": "preset_invalid",
+}
+
+
 def _fail(ctx: CliContext, as_json: bool, code: str, message: str) -> int:
     safe = sanitize_terminal_text(redact(message), allow_newlines=False)
     if as_json:
-        ctx.emit({"ok": False, "error": code, "message": safe}, ctx.stdout)
+        ctx.emit({"ok": False, "error": code, "code": _DESKTOP_CODES.get(code, "core_cli_usage"), "message": safe},
+                 ctx.stdout)
     print(f"ошибка presets ({code}): {safe}", file=ctx.stderr)
     return EXIT_CONFLICT if code in ("exists", "integrity") else EXIT_USAGE
 

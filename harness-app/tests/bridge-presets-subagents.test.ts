@@ -85,7 +85,7 @@ describe("presets.* / subagents.* contract", () => {
     expect(save.argv).toEqual(["subagents", "save", "--json"]);
     expect(JSON.parse(save.stdin!)).toEqual({
       name: "rev", title: "rev", description: "", color: "red", model: "inherit", tools: ["read"],
-      disallowed_tools: [], read_only: true, inject_agents_md: false, prompt: "P",
+      disallowed_tools: [], read_only: true, inject_agents_md: false, enabled: true, prompt: "P",
     });
   });
 });
