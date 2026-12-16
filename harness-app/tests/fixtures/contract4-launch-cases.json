@@ -1,0 +1,364 @@
+{
+ "_note": "Contract 4 launch cases shared by harness/tests/test_v0146_i1_contract4_parity.py and harness-app/tests/bridge-contract4-parity.test.ts. `ok` = accepted at the IPC boundary.",
+ "cases": [
+  {
+   "name": "minimal",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build"
+    }
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "full",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "always",
+     "phase": "build",
+     "budget": {
+      "seconds": 1800,
+      "steps": 200
+     },
+     "model": "local/fast"
+    }
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "plan-careful",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "careful",
+     "phase": "plan"
+    }
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "ultra-inherit",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "ultra",
+     "phase": "build",
+     "model": "inherit"
+    }
+   },
+   "expect": "ok"
+  },
+  {
+   "name": "never",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "never",
+     "phase": "build"
+    }
+   },
+   "expect": "unknown_permission"
+  },
+  {
+   "name": "old-permission-name",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "ask",
+     "phase": "build"
+    }
+   },
+   "expect": "unknown_permission"
+  },
+  {
+   "name": "approval-missing",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "x",
+     "phase": "build"
+    }
+   },
+   "expect": "unknown_permission"
+  },
+  {
+   "name": "bad-phase",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "review"
+    }
+   },
+   "expect": "invalid_param"
+  },
+  {
+   "name": "token-budget",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "budget": {
+      "max_tokens": 1000
+     }
+    }
+   },
+   "expect": "invalid_param"
+  },
+  {
+   "name": "tokens-budget",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "budget": {
+      "tokens": 1000
+     }
+    }
+   },
+   "expect": "invalid_param"
+  },
+  {
+   "name": "budget-too-big",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "budget": {
+      "seconds": 86401
+     }
+    }
+   },
+   "expect": "invalid_param"
+  },
+  {
+   "name": "budget-float",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "budget": {
+      "steps": 1.5
+     }
+    }
+   },
+   "expect": "invalid_param"
+  },
+  {
+   "name": "empty-text",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "  ",
+     "approval": "smart",
+     "phase": "build"
+    }
+   },
+   "expect": "invalid_param"
+  },
+  {
+   "name": "bad-model",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "model": "-rm -rf"
+    }
+   },
+   "expect": "invalid_param"
+  },
+  {
+   "name": "old-goal",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "goal": "x"
+    }
+   },
+   "expect": "unexpected_param"
+  },
+  {
+   "name": "old-role",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "role": "lead"
+    }
+   },
+   "expect": "unexpected_param"
+  },
+  {
+   "name": "old-preset",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "preset": "bugfix"
+    }
+   },
+   "expect": "unexpected_param"
+  },
+  {
+   "name": "old-permission-param",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "permission": "ask"
+    }
+   },
+   "expect": "unexpected_param"
+  },
+  {
+   "name": "top-max-tokens",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "max_tokens": 5
+    }
+   },
+   "expect": "unexpected_param"
+  },
+  {
+   "name": "ssh",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "ssh": true
+    }
+   },
+   "expect": "unexpected_param"
+  },
+  {
+   "name": "unknown-param",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build",
+     "foo": 1
+    }
+   },
+   "expect": "unexpected_param"
+  },
+  {
+   "name": "top-level-permission",
+   "request": {
+    "type": "invoke",
+    "op": "cycle.grant",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "text": "Fix the failing test",
+     "approval": "smart",
+     "phase": "build"
+    },
+    "permission": "ask"
+   },
+   "expect": "invalid_request"
+  },
+  {
+   "name": "start-no-folder-old-form",
+   "request": {
+    "type": "stream.start",
+    "op": "cycle.start",
+    "params": {
+     "goal": "x",
+     "permission": "ask"
+    }
+   },
+   "expect": "folder_required"
+  },
+  {
+   "name": "start-old-form",
+   "request": {
+    "type": "stream.start",
+    "op": "cycle.start",
+    "folderId": "00000000-0000-4000-8000-000000000001",
+    "params": {
+     "goal": "x",
+     "role": "lead"
+    }
+   },
+   "expect": "unexpected_param"
+  }
+ ]
+}
