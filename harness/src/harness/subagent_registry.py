@@ -791,6 +791,20 @@ def color_for_role(role: str) -> str:
     return SUBAGENT_COLORS[digest[0] % len(SUBAGENT_COLORS)]
 
 
+def template_profile_route(cfg: Any, model_id: str | None) -> Any | None:
+    """0.1.4.6 I1: a template `model` that names an LLM profile (`[profiles.<id>]`) selects that profile's route.
+
+    Returns the profile `ModelConfig`, or None for `inherit`, an empty value or a plain model id.
+    """
+    if not isinstance(model_id, str) or not model_id.strip() or model_id.strip() == MODEL_INHERIT:
+        return None
+    if model_id.strip() not in (getattr(cfg, "model_profiles", None) or {}):
+        return None
+    from .llm_profiles import resolve_profile
+
+    return resolve_profile(cfg, model_id.strip())
+
+
 def _base_role_names(roles: dict[str, RoleSpec]) -> frozenset[str]:
     return frozenset(roles) | frozenset({"reviewer", "arbiter"}) | frozenset(BUILTIN_CORE_TOOLS)
 

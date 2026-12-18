@@ -99,6 +99,7 @@ from harness.subagent_registry import (
     default_registry,
     resolve_model,
     role_schema_text,
+    template_profile_route,
     validate_role_result,
 )
 from harness.tools import BrowserDriver, LocalPort, WebClient, truncation_of, untrusted
@@ -106,6 +107,7 @@ from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
 from .model_orchestrator import Complexity, estimate_complexity
+from .llm_profiles import build_profile_model
 # Phase G modules are imported relatively: the reviewed legacy-identifier inventory of this
 # file (scripts/rename_guard.py) counts absolute `harness` imports.
 from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact, micro_compact_observations
@@ -880,7 +882,17 @@ class AgentLoop:
             main_model=None,
         )
         explicit_role_or_inv = per_invocation_model or shared.model_override or self.role_spec.model
-        if explicit_role_or_inv and chosen_model_id and shared.role_model_factory is not None:
+        # 0.1.4.6 I1: a template `model` naming an LLM profile (contract 3) runs on that profile's route.
+        # The profile is resolved before the model-id factory: `role_model_factory` only knows model ids
+        # and would silently fall back to the main model. A per-invocation model still wins over the template.
+        profile_name = (self.role_spec.model.strip() if isinstance(self.role_spec.model, str)
+                        and not (per_invocation_model or shared.model_override) else None)
+        profile_route = template_profile_route(shared.cfg, profile_name)
+        if profile_route is not None and shared.route_model_factory is not None:
+            self.model, self.model_config = shared.route_model_factory(profile_route)
+        elif profile_route is not None:
+            self.model, self.model_config = build_profile_model(profile_route), profile_route
+        elif explicit_role_or_inv and chosen_model_id and shared.role_model_factory is not None:
             self.model, self.model_config = shared.role_model_factory(chosen_model_id)
         elif depth > 0 and shared.mini_route is not None and not explicit_role_or_inv:
             complexity = estimate_complexity(goal)
@@ -889,6 +901,9 @@ class AgentLoop:
         # S135-07: plan -> architect route, act -> editor route; each falls back
         # to the main model, and an explicit role/invocation model always wins.
         self.model_route = "main"
+        if profile_route is not None:
+            # Same spelling as the interactive profile switch; session presets read it back.
+            self.model_route = f"profile:{profile_name}"
         if depth == 0 and not explicit_role_or_inv and shared.route_model_factory is not None:
             route = (shared.cfg.architect_model if self.phase == PHASE_PLAN
                      else shared.cfg.editor_model)
