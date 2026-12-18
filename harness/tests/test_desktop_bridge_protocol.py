@@ -443,8 +443,7 @@ def test_cycle_start_requires_grant():
                 "type": "stream.start",
                 "op": "cycle.start",
                 "folderId": ROOT,
-                "permission": "ask",
-                "params": {"goal": "Check", "permission": "ask", "role": "lead", "network": "denied"},
+                "params": {"text": "Check", "approval": "smart", "phase": "build", "budget": {"seconds": 1800}},
             }
         )
     assert exc.value.category == "forbidden"
@@ -457,7 +456,7 @@ def test_cycle_stop_wrong_folder():
     assert "does not belong to the requested folder" in bridge_ts
 
 
-@pytest.mark.parametrize("bad_perm", ["never", "smart", "always", "Local", "Локально", ""])
+@pytest.mark.parametrize("bad_perm", ["never", "ask", "full", "read_only", "Local", "Локально", ""])
 def test_unknown_permission_rejected(bad_perm: str):
     from sqwidix.desktop_contract import DesktopContractError, validate_rpc_request
 
@@ -467,8 +466,7 @@ def test_unknown_permission_rejected(bad_perm: str):
                 "type": "stream.start",
                 "op": "cycle.start",
                 "folderId": ROOT,
-                "permission": bad_perm,
-                "params": {"goal": "Check", "permission": bad_perm, "role": "lead", "network": "denied"},
+                "params": {"text": "Check", "approval": bad_perm, "phase": "build"},
             }
         )
     assert exc.value.category == "invalid_request"

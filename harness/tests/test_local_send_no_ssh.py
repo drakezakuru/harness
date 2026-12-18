@@ -47,12 +47,10 @@ def test_local_send_rejects_ssh_fields(bad_field: str):
                 "type": "stream.start",
                 "op": "cycle.start",
                 "folderId": "00000000-0000-4000-8000-000000000001",
-                "permission": "ask",
                 "params": {
-                    "goal": "Refactor local helper",
-                    "permission": "ask",
-                    "role": "lead",
-                    "network": "denied",
+                    "text": "Refactor local helper",
+                    "approval": "smart",
+                    "phase": "build",
                     bad_field: "evil-value",
                 },
             }

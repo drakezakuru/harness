@@ -75,6 +75,24 @@ from sqwidix.verification import (
 SIDECAR_VERSION = "0.0.2"
 DEFAULT_CAPABILITIES = ("steer", "permission", "follow")
 
+# 0.1.4.6 I1: Desktop sends the engine approval mode of the composer (`--approval` in the CLI). The sidecar
+# `permission` stays the coarse gate (back-compat); `engine_approval` refines it within that gate:
+# `full` ↔ `ultra`; `ask` ↔ `careful` | `smart` | `always`; `read_only` ↔ `careful`. `never` is never accepted.
+SIDECAR_ENGINE_APPROVALS = ("careful", "smart", "ultra", "always")
+_ENGINE_APPROVALS_FOR_PERMISSION = {"full": ("ultra",), "ask": ("careful", "smart", "always"), "read_only": ("careful",)}
+
+
+def resolve_engine_approval(permission: Any, requested: Any = None) -> str:
+    """Engine approval mode for a sidecar `start`: derived from `permission`, or the explicit compatible mode."""
+    if requested is None or requested in ("careful", "ultra"):
+        return derive_engine_approval(permission, requested)
+    if not isinstance(requested, str) or requested not in SIDECAR_ENGINE_APPROVALS:
+        raise ProtocolValidationError("invalid_request", f"invalid engine_approval: {str(requested)[:40]!r}")
+    if requested not in _ENGINE_APPROVALS_FOR_PERMISSION.get(str(permission), ()):
+        raise ProtocolValidationError(
+            "invalid_request", f"engine_approval {requested!r} conflicts with permission {str(permission)[:20]!r}")
+    return requested
+
 
 class _BudgetExhaustedError(RuntimeError):
     def __init__(self, limit_kind: str, detail: str) -> None:
@@ -1231,7 +1249,14 @@ class SidecarServer:
                 return
 
         try:
+            fine_approval = None
+            if obj.get("cmd") == "start" and obj.get("engine_approval") in ("smart", "always"):
+                # The shared protocol validator knows careful/ultra only; the finer mode is checked here.
+                fine_approval = resolve_engine_approval(obj.get("permission"), obj["engine_approval"])
+                obj = {k: v for k, v in obj.items() if k != "engine_approval"}
             validated = validate_command(obj, state=self.state, permission=self.permission_mode)
+            if fine_approval is not None:
+                validated = {**validated, "engine_approval": fine_approval}
         except ProtocolValidationError as exc:
             self._rpc_err(cmd_id or "unknown", cmd_name or "unknown", exc.code, str(exc))
             return
@@ -1308,7 +1333,7 @@ class SidecarServer:
                                    enabled=str(cmd.get("network") or "denied") == "gate",
                                    ask_fn=network_ask, clock=self._clock)
                 mcp_executor = build_mcp_executor(gate)
-            eng_app = derive_engine_approval(perm, cmd.get("engine_approval"))
+            eng_app = resolve_engine_approval(perm, cmd.get("engine_approval"))
             resume = bool(cmd.get("resume"))
             requested_sid = cmd.get("session")
             if resume and not requested_sid:

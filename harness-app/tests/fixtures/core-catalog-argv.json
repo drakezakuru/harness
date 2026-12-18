@@ -1,0 +1,436 @@
+{
+ "_note": "Core catalog argv exactly as harness-app/src/main/core-catalog.ts builds them (contract 4). Read by harness-app/tests/bridge-core-catalog-argv.test.ts (argv/stdin/normalization) and harness/tests/test_v0146_i1_cli_catalog.py (runs the real CLI in this order on a temporary HOME). Placeholders: {config} desktop config, {folderConfig} bound folder config, {workdir} bound folder path. `sample` is the minimal shape main reads; the real output must contain it.",
+ "sessionId": "20261215-120000-abc123",
+ "steps": [
+  {
+   "id": "subagents-list-empty",
+   "op": "subagents.list",
+   "params": {},
+   "argv": [
+    "subagents",
+    "list",
+    "--json"
+   ],
+   "exit": 0,
+   "sample": {
+    "subagents": [
+     {
+      "slug": "reviewer",
+      "name": "Reviewer",
+      "title": "Reviewer",
+      "source": "builtin",
+      "color": "teal",
+      "model": "inherit",
+      "read_only": true,
+      "inject_agents_md": false,
+      "overrides_builtin": false,
+      "enabled": true,
+      "tools": [
+       {
+        "name": "read",
+        "risk": null
+       }
+      ],
+      "disallowed_tools": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "subagents-save",
+   "op": "subagents.save",
+   "params": {
+    "subagentJson": "{\"slug\": \"rev\", \"title\": \"Ревьюер API\", \"description\": \"Смотрит API\", \"color\": \"violet\", \"model\": \"inherit\", \"tools\": [\"read\", \"grep\"], \"disallowedTools\": [\"grep\"], \"readOnly\": true, \"injectAgentsMd\": true, \"prompt\": \"Проверь API.\"}"
+   },
+   "argv": [
+    "subagents",
+    "save",
+    "--json"
+   ],
+   "stdin": {
+    "name": "rev",
+    "title": "Ревьюер API",
+    "description": "Смотрит API",
+    "color": "violet",
+    "model": "inherit",
+    "tools": [
+     "read",
+     "grep"
+    ],
+    "disallowed_tools": [
+     "grep"
+    ],
+    "read_only": true,
+    "inject_agents_md": true,
+    "enabled": true,
+    "prompt": "Проверь API."
+   },
+   "exit": 0,
+   "sample": {
+    "subagent": {
+     "slug": "rev",
+     "title": "Ревьюер API",
+     "color": "violet",
+     "model": "inherit",
+     "read_only": true,
+     "inject_agents_md": true,
+     "enabled": true,
+     "tools": [
+      {
+       "name": "read",
+       "risk": null
+      }
+     ],
+     "disallowed_tools": [
+      "grep"
+     ],
+     "prompt": "Проверь API."
+    }
+   },
+   "expectFrame": {
+    "slug": "rev",
+    "title": "Ревьюер API",
+    "color": "violet",
+    "tools": [
+     "read"
+    ],
+    "disallowedTools": [
+     "grep"
+    ],
+    "readOnly": true,
+    "injectAgentsMd": true,
+    "enabled": true
+   }
+  },
+  {
+   "id": "subagents-get",
+   "op": "subagents.get",
+   "params": {
+    "subagentSlug": "rev"
+   },
+   "argv": [
+    "subagents",
+    "show",
+    "rev",
+    "--json"
+   ],
+   "exit": 0,
+   "sample": {
+    "subagent": {
+     "slug": "rev",
+     "title": "Ревьюер API",
+     "source": "user",
+     "enabled": true,
+     "prompt": "Проверь API."
+    }
+   },
+   "expectFrame": {
+    "slug": "rev",
+    "builtin": false,
+    "enabled": true
+   }
+  },
+  {
+   "id": "subagents-save-disabled",
+   "op": "subagents.save",
+   "params": {
+    "subagentJson": "{\"slug\": \"rev\", \"title\": \"Ревьюер API\", \"description\": \"Смотрит API\", \"color\": \"violet\", \"model\": \"inherit\", \"tools\": [\"read\", \"grep\"], \"disallowedTools\": [\"grep\"], \"readOnly\": true, \"injectAgentsMd\": true, \"prompt\": \"Проверь API.\", \"enabled\": false}"
+   },
+   "argv": [
+    "subagents",
+    "save",
+    "--json"
+   ],
+   "stdin": {
+    "name": "rev",
+    "title": "Ревьюер API",
+    "description": "Смотрит API",
+    "color": "violet",
+    "model": "inherit",
+    "tools": [
+     "read",
+     "grep"
+    ],
+    "disallowed_tools": [
+     "grep"
+    ],
+    "read_only": true,
+    "inject_agents_md": true,
+    "enabled": false,
+    "prompt": "Проверь API."
+   },
+   "exit": 0,
+   "sample": {
+    "subagent": {
+     "slug": "rev",
+     "enabled": false,
+     "spawnable": false
+    }
+   },
+   "expectFrame": {
+    "slug": "rev",
+    "enabled": false
+   }
+  },
+  {
+   "id": "subagents-get-missing",
+   "op": "subagents.get",
+   "params": {
+    "subagentSlug": "nobody"
+   },
+   "argv": [
+    "subagents",
+    "show",
+    "nobody",
+    "--json"
+   ],
+   "exit": 2,
+   "errorCode": "subagent_not_found"
+  },
+  {
+   "id": "subagents-delete-builtin",
+   "op": "subagents.delete",
+   "params": {
+    "subagentSlug": "reviewer"
+   },
+   "argv": [
+    "subagents",
+    "delete",
+    "reviewer",
+    "--json"
+   ],
+   "exit": 2,
+   "errorCode": "subagent_builtin_readonly"
+  },
+  {
+   "id": "subagents-delete",
+   "op": "subagents.delete",
+   "params": {
+    "subagentSlug": "rev"
+   },
+   "argv": [
+    "subagents",
+    "delete",
+    "rev",
+    "--json"
+   ],
+   "exit": 0,
+   "sample": {
+    "slug": "rev",
+    "result": "removed"
+   }
+  },
+  {
+   "id": "subagents-delete-absent",
+   "op": "subagents.delete",
+   "params": {
+    "subagentSlug": "rev"
+   },
+   "argv": [
+    "subagents",
+    "delete",
+    "rev",
+    "--json"
+   ],
+   "exit": 2,
+   "errorCode": "subagent_not_found"
+  },
+  {
+   "id": "presets-save",
+   "op": "presets.save",
+   "params": {
+    "presetName": "base",
+    "sessionId": "20261215-120000-abc123",
+    "turn": 0,
+    "presetLayers": [
+     "conversation",
+     "settings"
+    ],
+    "presetFiles": "manifest"
+   },
+   "argv": [
+    "presets",
+    "save",
+    "base",
+    "--json",
+    "--config",
+    "{config}",
+    "--from",
+    "20261215-120000-abc123",
+    "--at",
+    "0",
+    "--layers",
+    "conversation,settings",
+    "--files",
+    "manifest"
+   ],
+   "exit": 0,
+   "sample": {
+    "ok": true,
+    "preset": {
+     "slug": "base",
+     "name": "base",
+     "created_at": "2026-12-15T12:00:00Z",
+     "source": {
+      "session_id": "20261215-120000-abc123",
+      "turn": 0
+     },
+     "layers": {
+      "conversation": {
+       "included": true,
+       "mode": "full"
+      }
+     }
+    }
+   },
+   "expectFrame": {
+    "slug": "base",
+    "source": {
+     "sessionId": "20261215-120000-abc123",
+     "turn": 0
+    }
+   }
+  },
+  {
+   "id": "presets-save-exists",
+   "op": "presets.save",
+   "params": {
+    "presetName": "base",
+    "sessionId": "20261215-120000-abc123"
+   },
+   "argv": [
+    "presets",
+    "save",
+    "base",
+    "--json",
+    "--config",
+    "{config}",
+    "--from",
+    "20261215-120000-abc123"
+   ],
+   "exit": 3,
+   "errorCode": "preset_exists"
+  },
+  {
+   "id": "presets-list",
+   "op": "presets.list",
+   "params": {},
+   "argv": [
+    "presets",
+    "list",
+    "--json"
+   ],
+   "exit": 0,
+   "sample": {
+    "presets": [
+     {
+      "slug": "base",
+      "name": "base",
+      "created_at": "2026-12-15T12:00:00Z",
+      "trust": "local",
+      "source": {
+       "session_id": "20261215-120000-abc123",
+       "turn": 0
+      },
+      "layers": {
+       "conversation": {
+        "included": true,
+        "mode": "full"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "presets-show",
+   "op": "presets.show",
+   "params": {
+    "presetSlug": "base"
+   },
+   "argv": [
+    "presets",
+    "show",
+    "base",
+    "--json"
+   ],
+   "exit": 0,
+   "sample": {
+    "slug": "base",
+    "name": "base",
+    "trust": "local",
+    "source": {
+     "session_id": "20261215-120000-abc123",
+     "turn": 0
+    },
+    "layers": {
+     "conversation": {
+      "included": true,
+      "mode": "full"
+     }
+    }
+   },
+   "expectFrame": {
+    "slug": "base",
+    "untrusted": false
+   }
+  },
+  {
+   "id": "presets-apply",
+   "op": "presets.apply",
+   "params": {
+    "presetSlug": "base"
+   },
+   "folder": true,
+   "argv": [
+    "presets",
+    "apply",
+    "base",
+    "--workdir",
+    "{workdir}",
+    "--json",
+    "--config",
+    "{folderConfig}"
+   ],
+   "exit": 0,
+   "sample": {
+    "ok": true,
+    "slug": "base",
+    "session_id": "20261216-101500-a1b2c3"
+   }
+  },
+  {
+   "id": "presets-show-missing",
+   "op": "presets.show",
+   "params": {
+    "presetSlug": "nope"
+   },
+   "argv": [
+    "presets",
+    "show",
+    "nope",
+    "--json"
+   ],
+   "exit": 2,
+   "errorCode": "preset_not_found"
+  },
+  {
+   "id": "presets-delete",
+   "op": "presets.delete",
+   "params": {
+    "presetSlug": "base"
+   },
+   "argv": [
+    "presets",
+    "delete",
+    "base",
+    "--json"
+   ],
+   "exit": 0,
+   "sample": {
+    "ok": true,
+    "deleted": "base"
+   }
+  }
+ ]
+}

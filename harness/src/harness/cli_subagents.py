@@ -104,14 +104,19 @@ def _handle(args: argparse.Namespace, ctx: CliContext) -> int:
             return EXIT_OK
         removed = delete_template(args.slug, user_dir=user_dir)
         if args.json:
-            ctx.emit({"slug": args.slug, "result": "removed" if removed else "absent"}, ctx.stdout)
+            payload: dict[str, Any] = {"slug": args.slug, "result": "removed" if removed else "absent"}
+            if not removed:
+                payload.update(error="subagent_template", code="subagent_not_found",
+                               message=f"no user template {args.slug!r}")
+            ctx.emit(payload, ctx.stdout)
         else:
             print(f"удалено: {args.slug}" if removed else f"шаблона нет: {args.slug}", file=ctx.stdout)
         return EXIT_OK if removed else EXIT_USAGE
     except (TemplateError, OSError) as exc:
         message = str(exc) if isinstance(exc, TemplateError) else f"ошибка записи: {type(exc).__name__}"
         if args.json:
-            ctx.emit({"error": "subagent_template", "message": message}, ctx.stdout)
+            code = getattr(exc, "code", None) if isinstance(exc, TemplateError) else "core_cli_failed"
+            ctx.emit({"error": "subagent_template", "code": code or "subagent_invalid", "message": message}, ctx.stdout)
         print(f"ошибка: {sanitize_terminal_text(message)}", file=ctx.stderr)
         return EXIT_USAGE
 

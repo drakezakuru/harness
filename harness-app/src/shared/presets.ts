@@ -123,6 +123,7 @@ export function presetFromWire(raw: unknown): PresetSummary | null {
     },
     layers,
     secretsPolicy: "refs_only",
-    untrusted: row["trusted"] === false || row["untrusted"] === true || row["read_only"] === true,
+    untrusted: row["trusted"] === false || row["untrusted"] === true || row["read_only"] === true ||
+      row["trust"] === "imported_untrusted",
   };
 }

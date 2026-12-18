@@ -9,6 +9,7 @@ import { PermissionBroker, type PermissionRisk } from "../permissions/broker";
 import {
   limitsForBudget,
   normalizeLaunchParams,
+  engineApprovalForLaunch,
   permissionForLaunch,
   type ApprovalMode,
   type CycleBudget,
@@ -429,6 +430,7 @@ export class CycleSupervisor {
       goal,
       role,
       permission,
+      engine_approval: engineApprovalForLaunch(launch),
       network,
       // A20: the budget is time/steps in `limits`; the deadline stays open until stop.
       deadline: { kind: "until_stop" },

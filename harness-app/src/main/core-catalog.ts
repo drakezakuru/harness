@@ -116,14 +116,17 @@ export function coreDocument(frames: readonly CliFrame[], text: string): unknown
   }
 }
 
-function errorOf(frames: readonly CliFrame[], text: string): { code?: unknown; message?: unknown } | undefined {
+export function coreErrorOf(frames: readonly CliFrame[], text: string): { code?: unknown; message?: unknown } | undefined {
   const frame = [...frames].reverse().find((f) => f.type === "error");
   if (frame) return frame;
   const doc = coreDocument([], text);
   if (!isObj(doc)) return undefined;
   if (doc["type"] === "error") return doc;
   if (isObj(doc["error"])) return doc["error"];
-  if (typeof doc["error"] === "string") return { code: doc["code"], message: doc["error"] };
+  // Core `--json` error documents: `{ok:false, error:<core code>, code:<typed Desktop code>, message}`.
+  if (typeof doc["error"] === "string") {
+    return { code: doc["code"] ?? doc["error"], message: typeof doc["message"] === "string" ? doc["message"] : doc["error"] };
+  }
   return undefined;
 }
 
@@ -189,7 +192,7 @@ export function normalizeCoreCatalogOutput(
     case "subagents.save": {
       const fromCore = subagentFromWire(itemOf(doc, ["subagent", "template", "role"]));
       const fallback: SubagentTemplate | null = saved
-        ? { ...saved, builtin: false, overridesBuiltin: false, enabled: true }
+        ? { ...saved, builtin: false, overridesBuiltin: false }
         : null;
       const subagent = fromCore && fromCore.slug === saved?.slug ? fromCore : fallback;
       return subagent ? { type: op, subagent } : badOutput(op);
@@ -225,7 +228,7 @@ export class CoreCatalog {
     });
     if (raw.cancelled) return fail(bridgeError("interrupted", "cancelled_local", "operation was cancelled", raw.code));
     if (raw.timedOut) return fail(bridgeError("unavailable", "core_cli_timeout", `${op}: the core CLI timed out`, raw.code));
-    if (raw.code !== 0) return fail(coreCliError(built.family, raw.code, errorOf(raw.frames, raw.text)));
+    if (raw.code !== 0) return fail(coreCliError(built.family, raw.code, coreErrorOf(raw.frames, raw.text)));
     const frame = normalizeCoreCatalogOutput(op, coreDocument(raw.frames, raw.text), params, built.saved);
     if (!isFrame(frame)) return fail(frame);
     return { ok: true, op, exitCode: 0, frames: [redactValue(frame)], text: "" };

@@ -127,7 +127,7 @@ describe("cycle.start contract 4 through the bridge and supervisor", () => {
     const ctx = setup();
     const cmd = await launch(ctx, { text: "Перенеси закладки в пресеты", approval: "smart", phase: "build", budget: { seconds: 1800, steps: 200 } }, "c-build");
     expect(cmd).toMatchObject({
-      cmd: "start", goal: "Перенеси закладки в пресеты", role: "lead", permission: "ask", network: "denied",
+      cmd: "start", goal: "Перенеси закладки в пресеты", role: "lead", permission: "ask", engine_approval: "smart", network: "denied",
       deadline: { kind: "until_stop" }, mode: "build", plan_before_edit: false, limits: { seconds: 1800, steps: 200 },
       workspace: ctx.work, resume: false,
     });
@@ -141,12 +141,17 @@ describe("cycle.start contract 4 through the bridge and supervisor", () => {
   it("plan phase runs read_only with mode plan; ultra runs full; model overrides only this folder config", async () => {
     const plan = setup();
     const planCmd = await launch(plan, { text: "Только план", approval: "ultra", phase: "plan" }, "c-plan");
-    expect(planCmd).toMatchObject({ permission: "read_only", mode: "plan" });
+    expect(planCmd).toMatchObject({ permission: "read_only", engine_approval: "careful", mode: "plan" });
     expect(planCmd).not.toHaveProperty("limits");
 
     const ultra = setup();
     const ultraCmd = await launch(ultra, { text: "Полный доступ", approval: "ultra", phase: "build", model: "local/qwen3-coder" }, "c-ultra");
-    expect(ultraCmd).toMatchObject({ permission: "full", mode: "build" });
+    expect(ultraCmd).toMatchObject({ permission: "full", engine_approval: "ultra", mode: "build" });
+
+    // smart and always stay distinct for the engine (the sidecar permission is `ask` for both).
+    const always = setup();
+    const alwaysCmd = await launch(always, { text: "Спрашивай всегда", approval: "always", phase: "build" }, "c-always");
+    expect(alwaysCmd).toMatchObject({ permission: "ask", engine_approval: "always", mode: "build" });
     const config = readFileSync(join(ultra.root, "sessions", "folders", `${ultra.folderId}.toml`), "utf8");
     expect(config).toContain('model = "local/qwen3-coder"');
     expect(ultra.spawned[0]).toContain("--cycle-profile");
