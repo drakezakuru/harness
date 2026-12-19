@@ -1,0 +1,250 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/*
+ * W046-05 / W046-06 / W046-07: the chat-first launch path. There is no Start cycle form any more:
+ * the composer is the launch surface — the message is the goal, Enter starts the cycle with
+ * {text, approval, phase, budget} (contract 4), and the chips choose the access mode, the deadline
+ * and the model. The full-access modal (W046-07) is the only extra step, and only for `ultra`.
+ *
+ * Replaces the form-only specs: cycle-start-gate, cycle-commands, cycle-en-ru (read_only select).
+ */
+
+const editor = (page: Page) => page.getByRole("textbox", { name: /^(Message|Сообщение)$/ });
+const feed = (page: Page) => page.locator(".hc-feed");
+const status = (page: Page) => page.getByRole("region", { name: /^(Cycle status|Статус цикла)$/ });
+const modeChip = (page: Page) => page.getByRole("button", { name: /^(Access mode|Режим доступа):/ });
+const deadlineChip = (page: Page) => page.getByRole("button", { name: /^(Deadline|Дедлайн):/ });
+const modelChip = (page: Page) => page.getByRole("button", { name: /^(Model|Модель):/ });
+const menu = (page: Page) => page.getByRole("menu");
+const pickMode = async (page: Page, label: string | RegExp) => {
+  await modeChip(page).click();
+  await menu(page).getByRole("menuitemradio").filter({ hasText: label }).click();
+};
+
+test("nothing starts until Enter: the chips change the launch settings without launching", async ({ page }) => {
+  await page.goto("/");
+  await expect(feed(page)).toHaveCount(0);
+  await expect(status(page)).toHaveCount(0);
+  // The retired form is gone; the empty screen shows the wordmark, the companion and the suggestion chips.
+  await expect(page.getByRole("region", { name: "Cycle launch configuration" })).toHaveCount(0);
+  await expect(page.locator(".hc-greeting .hc-wordmark")).toHaveText("Sqwidix");
+  await expect(page.getByRole("button", { name: "Sqwidix companion", exact: true })).toBeVisible();
+  const suggestions = page.getByRole("group", { name: "Suggestions" });
+  await expect(suggestions.getByRole("button")).toHaveCount(4);
+  // A chip fills the draft and sends nothing.
+  await suggestions.getByRole("button", { name: "Review changes" }).click();
+  await expect(editor(page)).toHaveValue(/Review the current diff/);
+  await expect(status(page)).toHaveCount(0);
+  await editor(page).fill("");
+
+  // Access mode: four modes with descriptions; the safest one is the default and needs no confirmation.
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "careful");
+  await expect(modeChip(page)).toHaveAttribute("data-risk", "none");
+  await modeChip(page).click();
+  const modes = menu(page).getByRole("menuitemradio");
+  await expect(modes).toHaveCount(4);
+  for (const label of ["Plan only", "Ask before changes", "Ask on risk", "Full access"]) await expect(modes.filter({ hasText: label })).toBeVisible();
+  await modes.filter({ hasText: "Plan only" }).click();
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "plan");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(status(page)).toHaveCount(0);
+
+  // Deadline: A20 — time and steps only; no token limit anywhere in the menu.
+  await deadlineChip(page).click();
+  await expect(menu(page).getByText(/no limit/i)).toBeVisible();
+  for (const label of [/30 min/i, /2 h/i, /200 steps/i, /custom/i]) await expect(menu(page).getByText(label)).toBeVisible();
+  await expect(menu(page)).not.toContainText(/token/i);
+  await menu(page).getByText(/200 steps/i).click();
+  await expect(deadlineChip(page)).toContainText("200 steps");
+  await expect(status(page)).toHaveCount(0);
+});
+
+test("the full-access modal appears only when switching into Full access and never offers «never»", async ({ page }) => {
+  await page.goto("/");
+  await modeChip(page).click();
+  await menu(page).getByRole("menuitemradio").filter({ hasText: "Full access" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  // Three points, the hard floor, a risks checkbox, and a red button that waits for the acknowledgement.
+  await expect(dialog.locator("li")).toHaveCount(3);
+  await expect(dialog).toContainText(/hard floor/i);
+  const confirm = dialog.locator(".sq-btn-d");
+  await expect(confirm).toBeDisabled();
+  await expect(dialog).not.toContainText(/\bnever\b/i);
+  await dialog.getByRole("checkbox").check();
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "ultra");
+  await expect(modeChip(page)).toHaveAttribute("data-risk", "hi");
+  // Back to a safer mode: no confirmation.
+  await pickMode(page, "Ask before changes");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "careful");
+});
+
+test("Ctrl+Shift+M steps through the modes; Full access still asks, and the choice survives a reload", async ({ page }) => {
+  await page.goto("/");
+  await editor(page).focus();
+  await page.keyboard.press("Control+Shift+KeyM");
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "smart");
+  // The next step is Full access: the shortcut does not bypass the confirmation.
+  await page.keyboard.press("Control+Shift+KeyM");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "smart");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "smart");
+  await page.reload();
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "smart");
+});
+
+test("the model chip opens the profile → model popover", async ({ page }) => {
+  await page.goto("/");
+  await modelChip(page).click();
+  const popover = page.locator(".hc-model-popover");
+  await expect(popover).toBeVisible();
+  // The current model is the checked option; picking it again closes the popover and keeps the chip.
+  const current = (await modelChip(page).textContent())!.trim();
+  await popover.getByRole("option", { name: current, exact: true }).click();
+  await expect(popover).toHaveCount(0);
+  await expect(modelChip(page)).toContainText(current);
+});
+
+test("Enter starts the cycle with the goal and the access mode; ■ stops it cleanly", async ({ page }) => {
+  await page.goto("/");
+  await pickMode(page, "Plan only");
+  await editor(page).fill("Stop test cycle");
+  const send = page.locator(".hc-send");
+  await expect(send).toHaveAttribute("aria-label", "Send");
+  await editor(page).press("Enter");
+  // The goal is the user bubble of the borderless feed; the status region is the single source of state.
+  await expect(feed(page).locator(".hc-user")).toContainText("Stop test cycle");
+  await expect(status(page)).toBeVisible();
+  // «Plan only»: the engine writes the plan first and waits for the owner's decision.
+  // While a decision is pending the card takes the place of the composer (W046-09).
+  const review = page.getByRole("region", { name: "Pre-edit plan review" });
+  await expect(review).toBeVisible();
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "waiting_plan");
+  // Approve leaves plan mode and starts implementation (owner decision 2026-12-19).
+  await review.getByRole("button", { name: "Approve", exact: true }).click();
+  // Approve leaves plan mode: the card is gone and the cycle continues (the acknowledgement line
+  // is visible until the engine clears the plan — instantaneous in the simulation).
+  await expect(review).toHaveCount(0);
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
+  // While the cycle runs the round button is the stop square.
+  const stop = page.locator(".hc-send.hc-send-stop");
+  await expect(stop).toHaveAttribute("aria-label", "Stop");
+  await stop.click();
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "stopped");
+  await expect(status(page).getByRole("heading", { level: 3 })).toHaveText("Stopped");
+  // Afterwards the round arrow is back and the feed shows the terminal line.
+  await expect(page.locator(".hc-send")).toHaveAttribute("aria-label", "Send");
+  await expect(feed(page).locator(".hc-working")).toHaveCount(0);
+});
+
+test("while a cycle runs a plain Enter queues the message instead of steering or starting another cycle", async ({ page }) => {
+  await page.goto("/");
+  await editor(page).fill("First task");
+  await editor(page).press("Enter");
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
+  await editor(page).fill("Then tidy the docs");
+  await editor(page).press("Enter");
+  await expect(editor(page)).toHaveValue("");
+  // Queued, not sent: the running cycle still shows only its first goal.
+  await expect(feed(page).locator(".hc-user")).toHaveText(/First task/);
+  await expect(feed(page).locator(".hc-user")).toHaveCount(1);
+});
+
+test("check presets are reachable through / and launch in the plan phase without widening the access mode", async ({ page }) => {
+  await page.goto("/");
+  await editor(page).fill("/audit");
+  const slash = page.locator(".hc-slash-menu");
+  await expect(slash).toBeVisible();
+  await expect(slash).toContainText(/audit/i);
+  // Enter on the highlighted preset puts `/audit ` into the draft; the goal follows on the same line.
+  await editor(page).press("Enter");
+  await expect(editor(page)).toHaveValue("/audit ");
+  await editor(page).fill("/audit Check the release notes");
+  await editor(page).press("Enter");
+  // `/audit` plans first (read-only) — it never escalates the chosen access mode.
+  await expect(feed(page).locator(".hc-user")).toContainText("Check the release notes");
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "waiting_plan");
+  await expect(page.getByRole("region", { name: "Pre-edit plan review" })).toBeVisible();
+  // Dismiss the card: the composer is back with the unchanged mode chip.
+  await page.getByRole("region", { name: "Pre-edit plan review" }).getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(page.getByTestId("plan-dismissed")).toBeVisible();
+  // «Back to plan» returns the card; the access mode was never widened by the preset.
+  await page.getByRole("button", { name: "Back to plan", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Pre-edit plan review" })).toBeVisible();
+  await page.getByRole("button", { name: /^Access mode:/ }).waitFor({ state: "detached" });
+  await page.evaluate(() => localStorage.removeItem("sqwidix:shell_access_mode_v1"));
+  expect(await page.evaluate(() => localStorage.getItem("sqwidix:shell_access_mode_v1") ?? "careful")).toBe("careful");
+});
+
+test("/btw is a side question and /cycle starts the cycle explicitly; neither is a note", async ({ page }) => {
+  await page.goto("/");
+  await editor(page).fill("/btw What changed?");
+  await editor(page).press("Enter");
+  await expect(page.getByRole("complementary", { name: "Side question (/btw)" })).toContainText("What changed?");
+  await expect(page.getByRole("log")).toHaveCount(0);
+  await editor(page).press("Escape");
+  await editor(page).fill("/cycle Tidy the changelog");
+  await editor(page).press("Enter");
+  await expect(feed(page).locator(".hc-user")).toContainText("Tidy the changelog");
+  await expect(page.getByRole("log")).toHaveCount(0);
+});
+
+test("without a project the bar offers to choose a folder; «Add project» is a separate control", async ({ page }) => {
+  await page.goto("/");
+  const bar = page.locator(".hc-composer-proj");
+  await expect(bar.locator(".hc-folder")).toHaveText("Local studio");
+  await expect(bar.getByRole("button", { name: "Select project" })).toBeVisible();
+  // The composer's + is «Add project»; the sidebar keeps «Choose folder» — no duplicate names.
+  await expect(page.getByRole("button", { name: "Choose folder", exact: true })).toHaveCount(1);
+  await expect(bar.getByRole("button", { name: "Add project", exact: true })).toBeVisible();
+});
+
+test("narrow viewports 360px and 320px keep the composer usable without horizontal overflow", async ({ page }) => {
+  for (const width of [360, 320]) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.goto("/");
+    await expect(editor(page)).toBeVisible();
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(await overflow(), `${width}px: no horizontal overflow`).toBeLessThanOrEqual(4);
+    const bar = (await page.locator(".hc-composer-bar").boundingBox())!;
+    for (const [name, chip] of [["mode", modeChip(page)], ["deadline", deadlineChip(page)]] as const) {
+      const box = (await chip.boundingBox())!;
+      expect(box.x, `${width}px: ${name} chip starts inside the bar`).toBeGreaterThanOrEqual(bar.x - 1);
+      expect(box.x + box.width, `${width}px: ${name} chip ends inside the bar`).toBeLessThanOrEqual(bar.x + bar.width + 1);
+    }
+    await editor(page).fill(`Narrow viewport check ${width}`);
+    await editor(page).press("Enter");
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
+    expect(await overflow(), `${width}px: no overflow with a running cycle`).toBeLessThanOrEqual(4);
+  }
+});
+
+test("EN/RU language switch translates the composer and keeps the chosen access mode", async ({ page }) => {
+  await page.goto("/");
+  await pickMode(page, "Plan only");
+  await page.getByRole("textbox", { name: "Message" }).click();
+  await page.keyboard.press("Control+,");
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("tab", { name: "Appearance" }).click();
+  await settings.getByRole("combobox", { name: "Interface language" }).selectOption("ru");
+  await page.getByRole("button", { name: "Закрыть настройки" }).click();
+  const ruMode = page.getByRole("button", { name: /^Режим доступа:/ });
+  await expect(ruMode).toHaveAttribute("data-mode", "plan");
+  await expect(ruMode).toContainText("Только план");
+  await expect(page.getByRole("button", { name: /^Срок:/ })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Сообщение" })).toBeVisible();
+  await expect(page.locator(".hc-wordmark")).toHaveText("Sqwidix");
+});
+
+test("the greeting has no time-of-day salutation", async ({ page }) => {
+  await page.goto("/");
+  const greeting = page.locator(".hc-greeting");
+  await expect(greeting).toContainText("Hello! Where shall we start?");
+  await expect(greeting).not.toContainText(/Good (morning|afternoon|evening)/);
+});

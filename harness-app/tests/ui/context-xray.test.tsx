@@ -6,21 +6,17 @@ import { CycleProvider } from "../../src/renderer/cycle/store";
 import ContextXray from "../../src/renderer/cycle/components/ContextXray";
 import { contextXrayFacts } from "../../src/renderer/cycle/context-xray";
 import { newRealRun, projectCycleEvent } from "../../src/renderer/cycle/reducer";
-import type { CycleDraft, CycleRunSnapshot } from "../../src/renderer/cycle/types";
+import type { CycleLaunch, CycleRunSnapshot } from "../../src/renderer/cycle/types";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
-const draft: CycleDraft = {
-  goal: "Inspect the docs and report gaps",
-  preset: "audit",
-  role: "critic-general",
-  permission: "read_only",
-  planBeforeEdit: true,
-  deadlineKind: "until_stop",
-  deadlineMinutes: 10,
-  network: "gate",
-  usageTracked: false,
-  overrideBadge: false,
+// Contract 4 launch: the message is the goal; a plan launch keeps the rights of its access mode.
+const launch: CycleLaunch = {
+  text: "Inspect the docs and report gaps",
+  approval: "careful",
+  phase: "plan",
+  budget: {},
+  project: null,
 };
 
 function event(snap: CycleRunSnapshot, seq: number, name: string, fields: Record<string, unknown> = {}) {
@@ -28,7 +24,7 @@ function event(snap: CycleRunSnapshot, seq: number, name: string, fields: Record
 }
 
 function sampleRun(): CycleRunSnapshot {
-  let snap = newRealRun("c-xray", "f-1", "repo", draft);
+  let snap = newRealRun("c-xray", "f-1", "repo", launch);
   snap = event(snap, 1, "step", { step: 1, action: "read", phase: "completed" });
   snap = event(snap, 2, "step", { step: 1, action: "write", phase: "completed" });
   snap = event(snap, 3, "stage.started", { stage_id: "docs", stage: { id: "docs", index: 1, total: 1, title: "Inspect docs" } });
@@ -51,9 +47,11 @@ describe("S134-28 Context X-Ray", () => {
     const facts = contextXrayFacts(sampleRun());
     expect(facts.goalChars).toBe("Inspect the docs and report gaps".length);
     expect(facts.goalWords).toBe(6);
-    expect(facts.role).toBe("critic-general");
-    expect(facts.permission).toBe("read_only");
-    expect(facts.network).toBe("gate");
+    expect(facts.role).toBe("lead");
+    expect(facts.preset).toBe("custom");
+    // A plan launch does not lower the permission (owner decision 2026-12-19): approve starts the build.
+    expect(facts.permission).toBe("ask");
+    expect(facts.network).toBe("denied");
     expect(facts.planBeforeEdit).toBe(true);
     expect(facts.turns).toBe(1);
     expect(facts.actions).toEqual([{ action: "read", count: 1 }, { action: "write", count: 1 }]);

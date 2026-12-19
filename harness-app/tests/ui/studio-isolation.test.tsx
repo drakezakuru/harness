@@ -35,7 +35,8 @@ it("takes a staged file from the real Diff tab through the inline permission car
   },onEvent(){throw new Error("no subscription expected");}};
   render(<App desktop={desktop}/>);
   await screen.findByRole("button",{name:"Fixture"});
-  fireEvent.click(screen.getByRole("button",{name:"Diff (0)"}));
+  fireEvent.click(screen.getByRole("button",{name:"Task menu"}));
+  fireEvent.click(screen.getByRole("button",{name:"View change preview"}));
   fireEvent.change(await screen.findByRole("textbox",{name:"Staging ID"}),{target:{value:"stage-a"}});
   fireEvent.click(screen.getByRole("button",{name:"Read staging"}));
   fireEvent.click(await screen.findByRole("checkbox",{name:"Select readme.txt"}));

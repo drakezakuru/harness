@@ -1,16 +1,15 @@
 import { expect, test } from "@playwright/test";
+import { openDiff, startCycle } from "./composer-launch";
 
 test("Diff hunk steer sends compact STEER_HEADER reference into active cycle", async ({ page }) => {
   await page.goto("/");
 
-  await page.getByRole("button", { name: "Cycle", exact: true }).click();
-  await page.getByLabel("Goal").fill("Review diff hunks");
-  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await startCycle(page, "Review diff hunks");
   await expect(page.getByRole("region", { name: "Cycle status" })).toContainText("running");
 
   await page.getByLabel("Local actions").click();
   await page.getByRole("button", { name: "Open example thread" }).click();
-  await page.getByRole("button", { name: /Diff \(/ }).click();
+  await openDiff(page);
 
   const hunkBtn = page.getByRole("button", { name: /^Comment / }).first();
   await expect(hunkBtn).toBeVisible();

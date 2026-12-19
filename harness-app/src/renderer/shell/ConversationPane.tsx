@@ -1,20 +1,30 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Activity, ArrowDown, CheckCheck, ChevronDown, ChevronRight, CircleDot, Clock3, Eye, FileDiff, Folder, ListTree, PanelRight, Quote, RotateCcw, Stethoscope, Terminal } from "lucide-react";
-import AgentFace from "../components/AgentFace";
+import Icon from "../components/icons";
+import { ArrowDown, Quote } from "lucide-react";
 import BtwPopover, { useOptionalBtw } from "../components/BtwPopover";
-import HarnessChibi from "../components/HarnessChibi";
 import LocalReplyCard from "../components/LocalReplyCard";
 import MarkdownErrorBoundary from "../components/MarkdownErrorBoundary";
 import PermissionCard from "../components/PermissionCard";
 import SuggestionChips from "../components/SuggestionChips";
 import CyclePanel from "../cycle/components/CyclePanel";
+import CyclePermissionCard from "../cycle/components/PermissionCard";
+import PlanCard from "../cycle/components/PlanCard";
+import QuestionCard from "../cycle/components/QuestionCard";
+import { plural, waitingForDecision } from "./feedModel";
+import type { CycleRunSnapshot } from "../cycle/types";
 import Composer from "./Composer";
 import FirstRunChecklist from "./FirstRunChecklist";
-import { useOptionalCycle } from "../cycle/store";
+import { PREVIEW_FOLDER, runForFolder, useOptionalCycle } from "../cycle/store";
 
 import { useStudio } from "../studio";
 import { useI18n, useMessage } from "../i18n";
 import { chatCount } from "./chatCounts";
+import CycleFeed from "./CycleFeed";
+import AgentFace from "../components/AgentFace";
+import HarnessChibi from "../components/HarnessChibi";
+import SquidAvatar from "../components/SquidAvatar";
+import TranscriptExport from "../components/transcriptExport";
+import { selectActiveSubagents, selectTaskProgress } from "../cycle/reducer";
 import { buildCheckpoints } from "./checkpoints";
 import type { FileClaimInfo } from "./fileClaims";
 import { appendQuoteToDraft, getSelectedTextWithin } from "./quoteSelection";
@@ -29,21 +39,30 @@ type Studio = ReturnType<typeof useStudio>;
 type Thread = NonNullable<Studio["thread"]>;
 type Message = Thread["messages"][number];
 
-function Greeting({ real }: { real: boolean }) {
-  // W045-13: no time-of-day salutation; W045-12: copy matches Send → Start cycle.
-  const message = useMessage();
+/** Empty screen (W046-12, mock-up `empty`): faint squid watermark + one greeting line; no Harness title or hint paragraphs. */
+function Greeting() {
+  const { t } = useI18n();
+  // W045-13: no time-of-day salutation. The offline companion (chibi) stays: it is an existing feature with its own suite.
   return <div className="hc-greeting">
     <HarnessChibi />
-    <h2 className="hc-wordmark">Sqwidix</h2><p className="hc-salutation">{message("greetingHello")}.</p>
-    <p className="hc-greeting-hint">{message(real ? "greetingRealHint" : "greetingFakeHint")}</p>
-    <p className="hc-greeting-hint">{message("greetingNoteHint")}</p>
+    <h2 className="hc-wordmark">Sqwidix</h2>
+    <p className="hc-salutation">{t("Hello! Where shall we start?", "Здравствуйте! С чего начнём?")}</p>
   </div>;
 }
-function QuickActions({ openTab }: Pick<Studio, "openTab">) {
+
+/** Four prompt chips under the empty composer (W046-12, mock-up `empty`). */
+const EMPTY_SUGGESTIONS = [
+  { icon: "search" as const, en: "Debug a failing test", ru: "Разобрать падающий тест", promptEn: "Reproduce the failing test, find the root cause and propose an atomic fix.", promptRu: "Воспроизведи падающий тест, найди причину и предложи атомарную правку." },
+  { icon: "file" as const, en: "Review changes", ru: "Ревью изменений", promptEn: "Review the current diff for bugs, secrets and edge cases without modifying files.", promptRu: "Проверь текущий diff на ошибки, секреты и крайние случаи без изменения файлов." },
+  { icon: "list" as const, en: "Plan from issue", ru: "План по issue", promptEn: "Explore the codebase and draft a step-by-step implementation plan before editing.", promptRu: "Изучи код и составь пошаговый план реализации до внесения правок." },
+  { icon: "clock" as const, en: "Overnight task", ru: "Задача на ночь", promptEn: "Run the scoped cleanup with a time budget and checkpoint progress.", promptRu: "Выполни аккуратную чистку в рамках лимита времени с контрольными точками." },
+];
+function QuickActions({ setDraft }: Pick<Studio, "setDraft">) {
   const { t } = useI18n();
-  return <div className="hc-quick" role="group" aria-label={t("Quick actions", "Быстрые действия")}>
-    <button type="button" onClick={() => openTab("diff")}><FileDiff size={14} />{t("Review changes", "Просмотреть изменения")}</button>
-    <button type="button" onClick={() => openTab("nodes")}><Stethoscope size={14} />{t("Diagnostics", "Диагностика")}</button>
+  return <div className="hc-quick hc-suggest" role="group" aria-label={t("Suggestions", "Подсказки")}>
+    {EMPTY_SUGGESTIONS.map((item) => <button key={item.en} type="button" className="hc-suggest-chip" onClick={() => setDraft(t(item.promptEn, item.promptRu))}>
+      <Icon name={item.icon} size={14} />{t(item.en, item.ru)}
+    </button>)}
   </div>;
 }
 function AssistantMessageRow({ text, id, selectedFragment, onQuote }: { text: string; id: string; selectedFragment: string; onQuote: (fragment: string) => void }) {
@@ -51,7 +70,6 @@ function AssistantMessageRow({ text, id, selectedFragment, onQuote }: { text: st
   return (
     <div className="hc-assistant" data-assistant-id={id}>
       <div className="hc-speaker">
-        <AgentFace name="Sqwidix" status="idle" size={18} />
         <strong>Sqwidix</strong>
         <span>{t("Local reply", "Локальный ответ")}</span>
         {selectedFragment && (
@@ -80,10 +98,9 @@ function MessageRow({ message, theme, submit, onQuote, selectedFragment }: { mes
   const duration = typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0 ? t(`${seconds.toLocaleString(language)}s`, `${seconds.toLocaleString(language)} с`) : "";
   switch (role) {
     case "user": return <div className="hc-user"><span className="hc-sr">{t("You: ", "Вы: ")}</span>{text}</div>;
-    case "thought": return <details className="hc-step hc-disclosure"><summary><ListTree size={15} /><span>{t("Explanatory step", "Описание шага")}</span>{duration && <small>{duration}</small>}<ChevronDown size={13} /></summary>
-      <div className="hc-step-detail"><small>{t("This describes a step in the simulation, not the model’s reasoning.", "Это описание шага симуляции, а не рассуждения модели.")}</small><p>{text}</p></div></details>;
-    case "tool": return <div className="hc-tool-group"><div className="hc-step"><Terminal size={15} /><span className="hc-step-name">{t("Activity", "Действие")}</span><span className="hc-tool-name">{text}</span></div>
-      {duration && <div className="hc-step"><Clock3 size={15} /><span>{t(`Duration: ${duration}`, `Длительность: ${duration}`)}</span></div>}</div>;
+    case "thought": return <details className="hc-step hc-disclosure"><summary><Icon name="brain" size={15} /><span>{duration ? t(`Thought ${duration}`, `Думал ${duration}`) : t("Thought", "Думал")}</span><Icon name="chev" size={14} /></summary>
+      <div className="hc-think"><p>{text}</p></div></details>;
+    case "tool": return <div className="hc-line"><Icon name="cmd" size={15} /><span className="hc-line-label">{t("Activity", "Действие")}</span><span className="hc-line-detail">{text}{duration ? ` · ${duration}` : ""}</span></div>;
     case "card": if (card) return <LocalReplyCard card={card} summary={text} theme={theme} onAction={submit} />;
       return <p className="hc-plain">{text}</p>;
     case "assistant": return <AssistantMessageRow text={text} id={message.id} selectedFragment={selectedFragment} onQuote={onQuote} />;
@@ -108,10 +125,7 @@ function ChangeSummary({ diffs, diffOrigin, rollbackId, openTab }: Pick<Studio, 
     return counted ? { plus, minus } : null;
   }, [changed]);
   if (!changed.length) return null;
-  return <div className="hc-change"><button type="button" onClick={() => openTab("diff")}>
-    <ChevronRight size={15} /><strong>{t(`${chatCount(language, changed.length, "file")} changed`, `Изменено: ${chatCount(language, changed.length, "file")}`)}</strong>
-    {totals && <><span className="hc-insert">+{totals.plus}</span><span className="hc-delete">−{totals.minus}</span></>}
-  </button><button type="button" disabled={!rollbackId} title={t("Review rollback in Diff", "Посмотреть откат во вкладке «Изменения»")} onClick={() => openTab("diff")}><RotateCcw size={13} />{t("Rollback review", "Посмотреть откат")}</button></div>;
+  return <div className="hc-changed"><button type="button" className="hc-changed-main" onClick={() => openTab("diff")}><Icon name="file" size={14} /><strong>{t(`${chatCount(language, changed.length, "file")} changed`, `${changed.length} ${plural(changed.length, "файл изменён", "файла изменены", "файлов изменено")}`)}</strong>{totals && <><span className="hc-insert">+{totals.plus}</span><span className="hc-delete">−{totals.minus}</span></>}</button><button type="button" className="sq-btn sq-btn-s hc-changed-undo" disabled={!rollbackId} title={t("Review rollback in Diff", "Посмотреть откат во вкладке «Изменения»")} onClick={() => openTab("diff")}><Icon name="undo" size={13} />{t("Undo", "Отменить")}</button></div>;
 }
 // scrollTop can be fractional even though scrollHeight and clientHeight are integers.
 const atLatest = (el: HTMLElement) => el.scrollHeight - el.clientHeight - el.scrollTop <= 1;
@@ -225,7 +239,7 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
         <div className="hc-thread-label"><span />{t("Thread history", "История треда")}<span /></div>
         <div className="hc-messages" role="log" onMouseUp={syncSelection} onKeyUp={syncSelection} aria-label={t("Conversation history", "История диалога")} aria-relevant="additions" aria-live="polite">
           {thread.messages.map(message => <MessageRow key={message.id} message={message} theme={studio.theme} submit={studio.submit} selectedFragment={selected?.id === message.id ? selected.text : ""} onQuote={handleQuote} />)}
-          {thread.running && <div className="hc-step hc-working"><Activity size={15} /><span>{t("Working locally…", "Идёт локальная симуляция…")}</span></div>}
+          {thread.running && <div className="hc-working" role="status"><span className="sq-dots" aria-hidden="true" />{t("Working…", "Работает…")}</div>}
         </div>
         {finishSuggestions && <SuggestionChips chips={finishSuggestions} onSelect={prompt => studio.submit(prompt, "external")} />}
         <ChangeSummary diffs={studio.diffs} diffOrigin={studio.diffOrigin} rollbackId={studio.rollbackId} openTab={studio.openTab} />
@@ -237,17 +251,62 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
     {thread.messages.length > 0 && <Suspense fallback={null}><CheckpointRail points={checkpoints} previewIndex={previewIndex} onPreview={setPreviewIndex} /></Suspense>}
   </div>;
 }
+/** Progress of the local example thread, in the same pill grammar as the cycle: «Задачи N/M» → plan, «Активно N» → swarm. */
 function ProgressPills({ thread, openTab }: { thread: Thread; openTab: Studio["openTab"] }) {
   const { t } = useI18n();
-  const active = thread.agents.filter(agent => agent.status === "running" || agent.status === "waiting");
+  const active = thread.agents.filter((agent) => agent.status === "running" || agent.status === "waiting");
+  if (!thread.total && !thread.agents.length) return null;
   return <div className="hc-pills" role="group" aria-label={t("Thread progress", "Ход работы")}>
-    <button type="button" onClick={() => openTab("plan")}><CheckCheck size={15} /><span>{t("Completed", "Выполнено")} <b>{thread.completed}/{thread.total}</b></span></button>
-    <button type="button" onClick={() => openTab("swarm")}>
-      {active.length ? <span className="hc-face-stack" aria-hidden="true">{active.slice(0, 3).map((agent, i) => <span key={`${agent.name}:${i}`}><AgentFace name={agent.name} status={agent.status} size={17} /></span>)}</span> : <CircleDot size={14} />}
-      <span>{t("Active", "Активных агентов:")} <b>{active.length}</b></span>
+    <button type="button" className="sq-chip hc-pill" onClick={() => openTab("plan")}><Icon name="check" size={14} />{t("Tasks", "Задачи")} <b>{thread.completed}/{thread.total}</b></button>
+    <button type="button" className="sq-chip hc-pill" onClick={() => openTab("swarm")} title={t("Active agents", "Активные агенты")}>
+      {active.length ? <span className="hc-face-stack" aria-hidden="true">{active.slice(0, 3).map((agent, i) => <span key={`${agent.name}:${i}`}><AgentFace name={agent.name} status={agent.status} size={17} /></span>)}</span> : <Icon name="dot" size={14} />}
+      {t("Active", "Активно")} <b>{active.length}</b>
     </button>
   </div>;
 }
+/** Floating pills above the composer (W046-10): «Задачи N/M» with the task list and «Активно N» with the avatar stack. */
+export function CyclePills({ run, language }: { run: CycleRunSnapshot; language: "en" | "ru" }) {
+  const { t } = useI18n();
+  const progress = selectTaskProgress(run);
+  const active = selectActiveSubagents(run);
+  const finished = run.subagents.length - active.length;
+  const [open, setOpen] = useState(false);
+  if (!progress && !run.subagents.length) return null;
+  return <div className="hc-pills" role="group" aria-label={t("Cycle progress", "Ход цикла")}>
+    {progress && <span className="hc-pill-anchor">
+      <button type="button" className="sq-chip hc-pill" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <Icon name="check" size={14} />{t("Tasks", "Задачи")} <b>{progress.done}/{progress.total}</b>
+      </button>
+      {open && <div className="sq-popover hc-popover-up hc-pill-popover" role="dialog" aria-label={t("Tasks", "Задачи")}>
+        <ul className="hc-task-list">{progress.items.map((item) => <li key={item.id} data-done={item.done || undefined} data-active={item.active || undefined}>
+          <Icon name={item.done ? "check" : item.active ? "clock" : "right"} size={13} /><span>{item.title}</span></li>)}</ul>
+        {/* The core has no todo event yet: the pill never passes subagents off as engine tasks. */}
+        <div className="sq-menu-hint">{progress.source === "subagents" ? t("Counted by subagents", "Считается по субагентам") : t("Engine task list", "Список задач движка")}</div>
+      </div>}
+    </span>}
+    {run.subagents.length > 0 && <span className="hc-pill hc-pill-static" title={active.length ? t("Active subagents", "Активные субагенты") : t("Finished subagents", "Завершённые субагенты")}>
+      <span className="hc-face-stack" aria-hidden="true">{(active.length ? active : run.subagents).slice(0, 3).map((child) => <span key={child.child_id}><SquidAvatar color={child.color} size={18} /></span>)}</span>
+      {active.length ? <>{t("Active", "Активно")} <b>{active.length}</b></> : <>{t("Finished", "Готово")} <b>{finished}</b></>}
+    </span>}
+  </div>;
+}
+
+/** The owner's decision cards take the place of the composer while the cycle waits (W046-09). */
+function DecisionSlot({ run }: { run: CycleRunSnapshot }) {
+  const { stopCycle } = useOptionalCycle() ?? { stopCycle: undefined };
+  const { t } = useI18n();
+  const { openTab } = useStudio();
+  return <div className="hc-decide-slot">
+    <PlanCard key={`plan:${run.cycle}:${run.pendingPlan?.plan_id ?? ""}`} />
+    <CyclePermissionCard key={`permission:${run.cycle}:${run.pendingPermission?.permission_id ?? ""}`} />
+    <QuestionCard key={`question:${run.cycle}:${run.pendingQuestions[0]?.question_id ?? ""}`} />
+    <div className="hc-decide-tools">
+      {run.pendingPlan && <button type="button" className="sq-chip" onClick={() => openTab("plan")}><Icon name="list" size={14} />{t("Open plan →", "Открыть план →")}</button>}
+      {stopCycle && <button type="button" className="sq-icon-btn" aria-label={t("Stop", "Остановить")} title={t("Stop the cycle", "Остановить цикл")} onClick={() => void stopCycle(run.cycle, "graceful")}><Icon name="stop" size={14} /></button>}
+    </div>
+  </div>;
+}
+
 function ApprovalSlot({ studio, permission }: { studio: Studio; permission?: ReactNode }) {
   const { approval, resolveApproval, submit } = studio;
   if (!approval) return null;
@@ -256,31 +315,87 @@ function ApprovalSlot({ studio, permission }: { studio: Studio; permission?: Rea
   if (approval.source !== "studio" || approval.localOnly !== true) return null;
   return <PermissionCard key={approval.id} approval={approval} decide={resolveApproval} steer={submit} />;
 }
-export default function ConversationPane({ permission, claims }: { permission?: ReactNode; claims?: readonly FileClaimInfo[] } = {}) {
-  const studio = useStudio(), { t } = useI18n();
-  const { thread, folderName, diffs, openTab, tab, togglePane } = studio;
+export default function ConversationPane({ permission, claims, presetCards, onSavePreset }: { permission?: ReactNode; claims?: readonly FileClaimInfo[]; presetCards?: ReactNode; onSavePreset?: () => void } = {}) {
+  const studio = useStudio(), { t, language } = useI18n();
+  const { thread, folderName, diffs, openTab, tab, togglePane, native } = studio;
+  // «Предпросмотр изменений» opens the Diff tab without issuing a surprise RPC; loading a snapshot
+  // (or example) stays an explicit action inside the Diff tab.
+  const openDiff = useCallback(() => { openTab("diff"); }, [openTab]);
   const cycle = useOptionalCycle();
   const btw = useOptionalBtw();
-  const current = cycle?.activeCycle?.folderId === studio.folderId ? cycle?.activeCycle : null;
+  // The run of this workspace: the folder's active cycle, or the preview run when no project is selected.
+  const current = runForFolder(cycle, studio.folderId);
+  const folderKey = studio.folderId ?? PREVIEW_FOLDER;
   const visibleClaims = claims ?? current?.claims;
-  const lastCycle = cycle?.runs.find(run => run.folderId === studio.folderId);
-  return <section className="hc-chat" aria-label={t("Local chat", "Локальный чат")}>
-    <header className="hc-header"><div className="hc-location"><h1 title={thread?.title}>{thread?.title || t("New task", "Новая задача")}</h1><span className="hc-folder" title={folderName}><Folder size={12} />{folderName || t("No folder", "Без папки")}</span>{visibleClaims && visibleClaims.length > 0 && <Suspense fallback={null}><FileClaimBadge claims={visibleClaims} tabId={thread?.id ?? "default"} /></Suspense>}</div>
-      <div className="hc-header-tools">{cycle?.engineMode === "real" ? <span className="hc-offline" role="status">{t("Real mode", "Реальный режим")}<span className="hc-offline-long"> · {cycle.statusLoading ? t("Checking engine…", "Проверка движка…") : cycle.statusUnavailable ? t("Engine unavailable", "Движок недоступен") : t("Local engine", "Локальный движок")}</span></span> : <span className="hc-offline" title={t("Replies are simulated locally. No model or commands are run.", "Ответы симулируются локально. Модель и команды не запускаются.")}>{t("Simulation", "Симуляция")}</span>}
-        <button type="button" aria-label={t("View local preview", "Открыть локальный предпросмотр")} title={t("View local preview", "Открыть локальный предпросмотр")} onClick={() => openTab("diff")}><Eye size={16} /></button>
-        <button type="button" aria-label={t(`Diff (${diffs.length})`, `Изменения (${diffs.length})`)} title={t("Open Diff", "Открыть вкладку «Изменения»")} onClick={() => openTab("diff")}><FileDiff size={16} /><small>{diffs.length}</small></button>
-        <button type="button" aria-label={tab !== null ? t("Close right pane", "Закрыть правую панель") : t("Open right pane", "Открыть правую панель")} aria-expanded={tab !== null} title={t("Toggle right pane", "Показать или скрыть правую панель")} onClick={togglePane}><PanelRight size={16} /></button>
-      </div>
+  const lastCycle = cycle?.runs.find(run => run.folderId === folderKey);
+  const live = current && !["stopped", "completed", "error", "crashed"].includes(current.state);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const taskMenu = useRef<HTMLDetailsElement>(null);
+  const { requestRollback, rollbackId } = studio;
+  const engineLabel = cycle?.engineMode === "real"
+    ? cycle.statusLoading ? t("Checking engine…", "Проверка движка…") : cycle.statusUnavailable ? t("Engine unavailable", "Движок недоступен")
+      : cycle.networkPolicy === "gate" ? t("Local core · network gated", "Локальное ядро · сеть по запросу") : t("Local core · network closed", "Локальное ядро · сеть закрыта")
+    : t("Local core · simulation", "Локальное ядро · симуляция");
+  const openSubagent = useCallback((child: { child_id: string; role: string; goal: string }) => {
+    openTab(`agent:${child.role || child.child_id}`);
+  }, [openTab]);
+
+  return <section className="hc-chat" aria-label={t("Task", "Задача")}>
+    <header className="hc-header" data-narrow={tab !== null || undefined}>
+      <Icon name="folder" className="hc-header-folder" />
+      <h1 title={thread?.title ?? current?.goal}>{thread?.title || current?.goal?.slice(0, 80) || t("New task", "Новая задача")}</h1>
+      <details className="hc-task-menu" ref={taskMenu} open={menuOpen}
+        onToggle={(e) => setMenuOpen(e.currentTarget.open)}
+        onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMenuOpen(false); }}
+        onKeyDown={(e) => { if (e.key === "Escape" && taskMenu.current?.open) { e.preventDefault(); e.stopPropagation(); setMenuOpen(false); taskMenu.current?.querySelector("summary")?.focus(); } }}>
+        <summary className="sq-icon-btn" role="button" aria-label={t("Task menu", "Меню задачи")} title={t("Task menu", "Меню задачи")}><Icon name="more" /></summary>
+        <div className="sq-popover hc-popover-down hc-menu" role="menu" aria-label={t("Task menu", "Меню задачи")}>
+          {/* The item disappears with the menu: park focus on the `···` button first, so a pane opened
+              from here (and closed later) returns focus to a control that still exists. */}
+          {(() => {
+            const run = (action: () => void) => () => { setMenuOpen(false); taskMenu.current?.querySelector("summary")?.focus({ preventScroll: true }); action(); };
+            return <>
+              <button type="button" onClick={run(openDiff)}><Icon name="file" size={15} />{t("View change preview", "Предпросмотр изменений")}</button>
+              {thread && <button type="button" onClick={run(() => openTab("plan"))}><Icon name="list" size={15} />{t("Thread plan", "План")}</button>}
+              {thread && onSavePreset && <button type="button" onClick={run(onSavePreset)}><Icon name="bookmark" size={15} />{t("Save as preset", "Сохранить как пресет")}</button>}
+            </>;
+          })()}
+        </div>
+      </details>
+      <span className="hc-header-r">
+        {visibleClaims && visibleClaims.length > 0 && <Suspense fallback={null}><FileClaimBadge claims={visibleClaims} tabId={thread?.id ?? "default"} /></Suspense>}
+        {/* A persistent label, not a live region: announcing it on every render would drown real status messages. */}
+        <span className="hc-status-pill" title={engineLabel}><i data-state={cycle?.statusUnavailable ? "bad" : "ok"} /><span>{engineLabel}</span></span>
+        {thread && thread.messages.length > 0 && <span className="hc-popover-anchor">
+          <button type="button" className="sq-icon-btn" aria-label={t("Share", "Поделиться")} title={t("Share transcript", "Поделиться перепиской")} aria-expanded={shareOpen} onClick={() => setShareOpen((v) => !v)}><Icon name="share" /></button>
+          {shareOpen && <div className="sq-popover hc-popover-down hc-menu" role="menu" aria-label={t("Share", "Поделиться")}>
+            <TranscriptExport key={thread.id} thread={thread} native={native} menuAction={(run) => { setShareOpen(false); run(); }} />
+          </div>}
+        </span>}
+        <button type="button" className="sq-icon-btn" aria-label={t("Open terminal", "Открыть терминал")} title={t("Terminal", "Терминал")} onClick={() => openTab("review")}><Icon name="term" /></button>
+        <button type="button" className="sq-icon-btn" aria-label={tab !== null ? t("Close right pane", "Закрыть правую панель") : t("Open right pane", "Открыть правую панель")} aria-expanded={tab !== null}
+          title={`${t("Toggle right pane", "Показать или скрыть правую панель")} (Ctrl+Alt+B)`} onClick={togglePane}><Icon name="pane" /></button>
+      </span>
     </header>
-    {thread && <ThreadLog key={thread.id} thread={thread} studio={studio} />}
-    <div className={thread ? "hc-dock" : "hc-empty"}><div className="hc-column">
-      {thread ? <ProgressPills thread={thread} openTab={openTab} /> : <><Greeting real={cycle?.engineMode === "real"} /><FirstRunChecklist /></>}
+    {thread && !current && <ThreadLog key={thread.id} thread={thread} studio={studio} />}
+    {current && <div className="hc-cycle-scroll"><div className="hc-column hc-thread">
+      <CycleFeed key={current.cycle} run={current} language={language} openSubagent={openSubagent} openFiles={openDiff}
+        onUndo={() => { void requestRollback(); }} canUndo={Boolean(rollbackId)} />
+    </div></div>}
+    <div className={thread || current ? "hc-dock" : "hc-empty"}><div className="hc-column">
+      {current && live ? <CyclePills run={current} language={language} /> : thread && !current ? <ProgressPills thread={thread} openTab={openTab} /> : null}
+      {!thread && !current && <><Greeting /><FirstRunChecklist /></>}
       {current?.idle === "stalled" && <p role="status">{t("Worker stalled", "Воркер простаивает")}</p>}
       {!!lastCycle?.suggestions?.length && !cycle?.midCycleLocked && <SuggestionChips chips={lastCycle.suggestions} onSelect={prompt => studio.setDraft(prompt)} />}
       {current?.checkpointStep !== undefined && <small>{t(`Durable checkpoint: step ${current.checkpointStep}`, `Сохранённая точка: шаг ${current.checkpointStep}`)}</small>}
-      <CyclePanel folderId={studio.folderId} folderName={folderName} threadId={thread?.id ?? "default"} currentPermission={studio.permissionMode} />
-      <Suspense fallback={null}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}<Composer />
-      {!thread && <QuickActions openTab={openTab} />}
+      <CyclePanel folderId={studio.folderId} folderName={folderName} threadId={thread?.id ?? "default"} />
+      <Suspense fallback={null}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}
+      {current && waitingForDecision(current) && !["starting", "recovering", "stopping"].includes(current.state)
+        ? <DecisionSlot run={current} />
+        : <Composer narrow={tab !== null} />}
+      {!thread && !current && <QuickActions setDraft={studio.setDraft} />}
+      {!thread && !current && presetCards}
     </div></div>
   </section>;
 }

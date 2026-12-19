@@ -1,11 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { startCycle } from "./composer-launch";
 
 test("FindingsCard triage and redacted diagnostics export trigger cleanly without network calls", async ({ page }) => {
   await page.goto("/");
 
-  await page.getByRole("button", { name: "Cycle", exact: true }).click();
-  await page.getByLabel("Goal").fill("Review findings & diagnostics");
-  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await startCycle(page, "Review findings & diagnostics");
 
   const findingsCard = page.getByRole("region", { name: "Review findings" });
   await expect(findingsCard).toBeVisible();

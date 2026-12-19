@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import { Command, PanelLeftOpen, Settings, X } from "lucide-react";
+import Icon from "../components/icons";
 import { useStudio } from "../studio";
 import { useI18n } from "../i18n";
 import { ModelSetupProvider } from "../settings/modelSetup";
@@ -97,7 +97,21 @@ function PaneFrame({ id, overlay, label, className, children, inactive = false }
     }}>{children}</div>;
 }
 
-function StudioShellInner() {
+/**
+ * Integration contract with Z5 (0.1.4.6): the shell owns the layout and renders the preset UI in
+ * three places. Z4 declares and renders these slots; the integrator wires them to `renderer/presets/*`
+ * after the zone merges — the shell never imports the preset components itself.
+ */
+export interface StudioShellProps {
+  /** Cards on the empty screen («continue with this context»). */
+  presetCards?: ReactNode;
+  /** Sidebar group «Пресеты». */
+  presetsGroup?: ReactNode;
+  /** The «Сохранить как пресет» action of the task `···` menu. Absent → the item is not offered. */
+  onSavePreset?: () => void;
+}
+
+function StudioShellInner({ presetCards, presetsGroup, onSavePreset }: StudioShellProps) {
   const s = useStudio(), { t } = useI18n();
   const width = useSyncExternalStore(watchSize, viewport, () => 1280);
   const [left, setLeft] = useState(defaultLeft), [right, setRight] = useState(defaultRight);
@@ -171,24 +185,24 @@ function StudioShellInner() {
   const vars = { "--st-left": `${left}px`, "--st-right": `${effectiveRight}px`, "--st-rail": `${railWidth}px`, "--st-split": `${splitPct}%` } as CSSProperties;
   return <ModelSetupProvider><div className="studio-shell" data-compact={compact || undefined} style={vars}>
     {(!showNav || compact) && <div className="st-rail" inert={hasOverlay}>
-      <button type="button" className="st-icon" aria-label={t("Open navigation", "Открыть навигацию")} aria-expanded={showNav} title={t("Open navigation (Ctrl+B)", "Открыть навигацию (Ctrl+B)")} onClick={toggleNav}><PanelLeftOpen /></button>
+      <button type="button" className="sq-icon-btn" aria-label={t("Open navigation", "Открыть навигацию")} aria-expanded={showNav} title={t("Open navigation (Ctrl+B)", "Открыть навигацию (Ctrl+B)")} onClick={toggleNav}><Icon name="sidebar" /></button>
       {compact && <span className="st-rail-label">Sqwidix</span>}
-      <button type="button" className="st-icon" aria-label={t("Search commands", "Поиск команд")} title={t("Command Palette (Ctrl+K)", "Палитра команд (Ctrl+K)")} onClick={() => s.setPalette(true)}><Command /></button>
-      <button type="button" className="st-icon st-rail-settings" aria-label={t("Settings", "Настройки")} title={t("Settings", "Настройки")} onClick={() => s.openSettings()}><Settings /></button>
+      <button type="button" className="sq-icon-btn" aria-label={t("Search commands", "Поиск команд")} title={t("Command Palette (Ctrl+K)", "Палитра команд (Ctrl+K)")} onClick={() => s.setPalette(true)}><Icon name="cmd" /></button>
+      <button type="button" className="sq-icon-btn st-rail-settings" aria-label={t("Settings", "Настройки")} title={t("Settings", "Настройки")} onClick={() => s.openSettings()}><Icon name="gear" /></button>
     </div>}
     {hasOverlay && <div className="st-scrim" aria-hidden="true" onClick={() => drawer ? closeDrawer() : s.hidePane()} />}
     {showNav && <PaneFrame id="studio-navigation" label={t("Navigation", "Навигация")} className="st-nav-frame" overlay={compact} inactive={inspectorOverlay && !drawer}>
-      <LeftSidebar onToggle={toggleNav} onNavigate={closeDrawer} />
+      <LeftSidebar onToggle={toggleNav} onNavigate={closeDrawer} presetsGroup={presetsGroup} />
     </PaneFrame>}
     {showNav && !compact && !inspectorOverlay && <Divider side="left" value={left} defaultValue={defaultLeft} min={220} max={360} change={setLeft} />}
-    <main className="st-canvas" inert={hasOverlay}><ConversationPane permission={<WorkspaceApproval />} /></main>
+    <main className="st-canvas" inert={hasOverlay}><ConversationPane permission={<WorkspaceApproval />} presetCards={presetCards} onSavePreset={onSavePreset} /></main>
     {showInspector && <>
       {!inspectorOverlay && <Divider side="right" value={effectiveRight} defaultValue={defaultRight} min={rightMin} max={rightMax} percent={splitPct} change={setRight} />}
       <PaneFrame id="studio-inspector" label={t("Inspector", "Инспектор")} className="st-inspector-frame" overlay={inspectorOverlay} inactive={compact && drawer}>
         <Suspense fallback={null}><RightTabbedPane /></Suspense>
       </PaneFrame>
     </>}
-    {s.notice && <div className="st-notice"><span role="status">{s.notice}</span><button className="st-icon" aria-label={t("Dismiss notification", "Закрыть уведомление")} onClick={s.clearNotice}><X /></button></div>}
+    {s.notice && <div className="st-notice"><span role="status">{s.notice}</span><button className="sq-icon-btn" aria-label={t("Dismiss notification", "Закрыть уведомление")} onClick={s.clearNotice}><Icon name="x" /></button></div>}
     {s.palette && <Suspense fallback={null}><CommandPalette onNavigate={revealCanvas => {
       closeDrawer();
       if (revealCanvas && inspectorOverlay) s.hidePane();
@@ -197,7 +211,7 @@ function StudioShellInner() {
   </div></ModelSetupProvider>;
 }
 
-export default function StudioShell() {
+export default function StudioShell(props: StudioShellProps) {
   const s = useStudio();
-  return <EscapeLayerProvider suspended={s.palette || s.settings !== null}><BtwProvider><StudioShellInner /></BtwProvider></EscapeLayerProvider>;
+  return <EscapeLayerProvider suspended={s.palette || s.settings !== null}><BtwProvider><StudioShellInner {...props} /></BtwProvider></EscapeLayerProvider>;
 }

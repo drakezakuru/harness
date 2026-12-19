@@ -33,7 +33,10 @@ export default function CommandPalette({ onNavigate }: { onNavigate?: (revealCan
     action("settings", ["Settings", "Настройки"], ["Preferences", "Параметры"], Settings, () => s.openSettings("general"), "appearance theme font language тема шрифт язык settings.general"),
     action("settings.subagents", ["Settings: Subagents", "Настройки: Субагенты"], ["settings.subagents", "settings.subagents"], Settings, () => s.openSettings("settings.subagents"), "roles subagents субагенты"),
     action("settings.mcp", ["Settings: MCP", "Настройки: MCP"], ["settings.mcp", "settings.mcp"], Settings, () => s.openSettings("settings.mcp"), "mcp network"),
-    action("cycle.start", ["Start cycle", "Запустить цикл"], ["Cycle", "Цикл"], ListChecks, () => cycle?.openStartCard({ currentPermission: s.permissionMode }), "cycle start цикл"),
+    action("cycle.start", ["New task", "Новая задача"], ["Focus composer", "К полю ввода"], ListChecks, () => {
+      s.newThread();
+      queueMicrotask(() => document.querySelector<HTMLTextAreaElement>(".hc-composer textarea")?.focus());
+    }, "cycle start задача цикл"),
     action("cycle.stopAll", ["Global stop", "Стоп всех циклов"], ["Stop all", "Стоп всех"], ListChecks, () => void cycle?.stopAllCycles(), "global stop цикл стоп"),
     action("inspector", ["Toggle inspector", "Переключить инспектор"], "Ctrl+J", PanelRight, s.togglePane, "panel панель"),
     action("review", ["Conversation materials", "Материалы разговора"], ["Materials", "Материалы"], Layers, () => s.openTab("review"), "files commits planner terminal browser usage project tasklist обзор вкладки"),

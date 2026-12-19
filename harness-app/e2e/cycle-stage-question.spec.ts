@@ -1,12 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { startCycle } from "./composer-launch";
 
 test("no-fake-stage when stages:[], and QuestionCard renders FIFO without auto-submit when triggered", async ({ page }) => {
   await page.goto("/");
 
   // 1) no-fake-stage check on default custom run
-  await page.getByRole("button", { name: "Cycle", exact: true }).click();
-  await page.getByLabel("Goal").fill("No fake stage test");
-  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await startCycle(page, "No fake stage test");
   await expect(page.getByRole("region", { name: "Cycle status" })).toBeVisible();
   await expect(page.getByTestId("cycle-stage-label")).toHaveCount(0);
 
@@ -20,16 +19,15 @@ test("no-fake-stage when stages:[], and QuestionCard renders FIFO without auto-s
     );
   });
   await page.reload();
-  await page.getByRole("button", { name: "Cycle", exact: true }).click();
-  await page.getByLabel("Goal").fill("Stage and question check");
-  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await startCycle(page, "Stage and question check");
 
   await expect(page.getByTestId("cycle-stage-label")).toContainText("Stage 1/2: Inspect workspace");
   const qCard = page.getByRole("region", { name: "Owner question" });
   await expect(qCard).toBeVisible();
   await expect(page.getByRole("region", { name: "Cycle status" })).toContainText("waiting_user");
 
-  await qCard.getByRole("button", { name: /localStorage/ }).click();
+  // W046-09: clicking an unselected option highlights it; clicking the highlighted option confirms.
+  await qCard.getByRole("radio", { name: /localStorage/ }).click();
   await expect(qCard).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Cycle status" })).toContainText("running");
 });

@@ -1,12 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openDiff } from "./composer-launch";
 import { saveNote } from "./composer-note";
 
 const sizes = [[320, 568], [360, 640], [800, 600], [1280, 800]] as const;
 const names = ["A", "B"].map(end => `Layout-${"Ж".repeat(54)}-${end}`);
 const threadTitle = `Layout-thread-${"Ш".repeat(66)}`;
 const copy = {
-  en: { nav: "Open navigation", settings: "Settings", close: "Close settings", palette: "Command Palette", folders: "General", diff: "Diff (0)", diffView: "Diff & Sync", active: /^Active\b/, filter: "Message filter", thought: "Thought", hide: "Hide inspector", message: "Message" },
-  ru: { nav: "Открыть навигацию", settings: "Настройки", close: "Закрыть настройки", palette: "Палитра команд", folders: "Общие", diff: "Изменения (0)", diffView: "Изменения и синхронизация", active: /^Активных агентов/, filter: "Фильтр сообщений", thought: "Размышления", hide: "Скрыть инспектор", message: "Сообщение" },
+  en: { nav: "Open navigation", settings: "Settings", close: "Close settings", palette: "Command Palette", folders: "General", diffView: "Diff & Sync", active: /^Active\b/, filter: "Message filter", thought: "Thought", hide: "Hide inspector", message: "Message" },
+  ru: { nav: "Открыть навигацию", settings: "Настройки", close: "Закрыть настройки", palette: "Палитра команд", folders: "Общие", diffView: "Изменения и синхронизация", active: /^Активно /, filter: "Фильтр сообщений", thought: "Размышления", hide: "Скрыть инспектор", message: "Сообщение" },
 } as const;
 type Lang = keyof typeof copy;
 
@@ -199,8 +200,9 @@ for (const [width, height] of sizes) for (const lang of ["en", "ru"] as const) {
 
   testLocal(`Inspector keeps selected tab, close and filters visible — ${title}`, async ({ page }, info) => {
     await openStudio(page, lang, width, height);
-    const diffLauncher = page.getByRole("button", { name: text.diff, exact: true });
-    await diffLauncher.click();
+    // W046-12: the Diff tab opens from the task menu; focus returns to the `···` button.
+    const diffLauncher = page.getByRole("button", { name: lang === "ru" ? "Меню задачи" : "Task menu", exact: true });
+    await openDiff(page, lang);
     const pane = page.locator("#studio-inspector");
     await expect(pane.getByRole("region", { name: text.diffView, exact: true })).toBeVisible();
     await fitsWidth(pane.getByRole("tabpanel"));

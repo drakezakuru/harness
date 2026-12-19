@@ -11,20 +11,9 @@ afterEach(cleanup);
 describe("Multiproject GlobalCycleRail isolation", () => {
   it("tracks independent cycles per folder and stops individual folder without stopping sibling", async () => {
     const transport = new FakeCycleTransport();
-    const base = {
-      goal: "Check project",
-      preset: "audit" as const,
-      role: "critic-general",
-      permission: "read_only" as const,
-      planBeforeEdit: false,
-      deadlineKind: "minutes" as const,
-      deadlineMinutes: 15,
-      network: "denied" as const,
-      usageTracked: false,
-      overrideBadge: false,
-    };
-    transport.startCycle({ cycleId: "c-p1", folderId: "folder-1", folderToken: "sha256:p1", folderName: "svc-auth", draft: base });
-    transport.startCycle({ cycleId: "c-p2", folderId: "folder-2", folderToken: "sha256:p2", folderName: "svc-web", draft: base });
+    const base = { text: "Check project", approval: "careful" as const, phase: "build" as const, budget: { seconds: 900 }, project: null };
+    transport.startCycle({ cycleId: "c-p1", folderId: "folder-1", folderToken: "sha256:p1", folderName: "svc-auth", launch: base });
+    transport.startCycle({ cycleId: "c-p2", folderId: "folder-2", folderToken: "sha256:p2", folderName: "svc-web", launch: base });
 
     render(
       <LanguageProvider>

@@ -11,20 +11,9 @@ afterEach(cleanup);
 describe("GlobalCycleRail", () => {
   it("lists active cycles across folders and stops one or all cleanly", async () => {
     const transport = new FakeCycleTransport();
-    const baseDraft = {
-      goal: "Run checks",
-      preset: "custom" as const,
-      role: "lead",
-      permission: "ask" as const,
-      planBeforeEdit: false,
-      deadlineKind: "minutes" as const,
-      deadlineMinutes: 10,
-      network: "denied" as const,
-      usageTracked: false,
-      overrideBadge: false,
-    };
-    transport.startCycle({ cycleId: "c-a", folderId: "f-a", folderToken: "sha256:aaa", folderName: "alpha", draft: baseDraft });
-    transport.startCycle({ cycleId: "c-b", folderId: "f-b", folderToken: "sha256:bbb", folderName: "beta", draft: baseDraft });
+    const baseLaunch = { text: "Run checks", approval: "careful" as const, phase: "build" as const, budget: { seconds: 600 }, project: null };
+    transport.startCycle({ cycleId: "c-a", folderId: "f-a", folderToken: "sha256:aaa", folderName: "alpha", launch: baseLaunch });
+    transport.startCycle({ cycleId: "c-b", folderId: "f-b", folderToken: "sha256:bbb", folderName: "beta", launch: baseLaunch });
 
     render(
       <LanguageProvider>

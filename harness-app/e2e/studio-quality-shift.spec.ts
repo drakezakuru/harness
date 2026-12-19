@@ -54,7 +54,7 @@ const test = base.extend({
 
 const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
 const button = (scope: Locator | Page, name: string) => scope.getByRole("button", { name, exact: true });
-const chat = (page: Page) => region(page, "Local chat");
+const chat = (page: Page) => region(page, "Task"); // W046-12: the conversation region follows the mock-up's «Задача»
 const proposal = (page: Page) => chat(page).getByRole("region", { name: "Start a local QA shift?", exact: true });
 const shift = (page: Page) => region(page, "Local QA shift");
 const editor = (page: Page, name = "Message") => page.getByRole("textbox", { name, exact: true });

@@ -1,39 +1,143 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, BookOpen, ChevronDown, FileDiff, Folder, Layers2, ListChecks, NotebookPen, Plus, ShieldCheck, Square } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useStudio } from "../studio";
 import { localModelLabel, useI18n, useMessage } from "../i18n";
-import { permissionLabel, PERMISSION_MODES, type PermissionMode } from "../../shared/permissions";
 import { parseBtwCommand, useOptionalBtw } from "../components/BtwPopover";
+import Icon, { type IconName } from "../components/icons";
 import TranscriptExport from "../components/transcriptExport";
+import { filterCheckPresets, matchCheckPresetCommand, resolvePresetMode } from "../cycle/presets";
 import { parseCycleTrigger, useOptionalCycle } from "../cycle/store";
+import type { CycleBudget } from "../cycle/types";
 import { useQualityShift } from "../quality/useQualityShift";
 import { chatCount } from "./chatCounts";
 import { useEscapeLayer } from "./escapeLayers";
+import FullAccessModal from "./FullAccessModal";
+import MenuPopover, { type MenuEntry } from "./MenuPopover";
+import {
+  DEADLINE_PRESETS,
+  budgetLabel,
+  customBudget,
+  launchForMode,
+  modeFromPermission,
+  modeRisk,
+  needsFullAccessConfirm,
+  nextMode,
+  permissionFromMode,
+  type AccessMode,
+  type DeadlineUnit,
+} from "./feedModel";
+import { readStoredBudget, readStoredMode, writeStoredBudget, writeStoredMode } from "./launchPrefs";
 
-export default function Composer() {
-  const { thread, draft, setDraft, submit, stop, model, models, setModel, permissionMode, setPermissionMode, folderName, folderId, openTab, openExample, native } = useStudio();
+type OpenPopover = "plus" | "mode" | "deadline" | "model" | "project" | "slash" | "at" | null;
+
+const MODE_ICON: Record<AccessMode, IconName> = {
+  plan: "bulb",
+  careful: "shield",
+  smart: "shieldok",
+  ultra: "shield",
+};
+
+const SLASH_BUILTINS = [
+  { slug: "cycle", en: "Start a cycle with explicit goal", ru: "Запустить цикл с явной целью" },
+  { slug: "btw", en: "Ask a side question without steering", ru: "Побочный вопрос без прерывания цикла" },
+] as const;
+
+export default function Composer({ narrow = false }: { narrow?: boolean }) {
+  const {
+    thread, draft, setDraft, submit, stop, model, models, setModel,
+    permissionMode, setPermissionMode, folderId, folderName, folders, selectFolder, chooseFolder,
+    openExample, openSettings, native, diffs, backends,
+  } = useStudio();
   const { language, t } = useI18n();
   const message = useMessage();
   const quality = useQualityShift();
   const cycle = useOptionalCycle();
   const btw = useOptionalBtw();
-  const input = useRef<HTMLTextAreaElement>(null), menu = useRef<HTMLDetailsElement>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const closeMenu = useCallback(() => {
-    if (menu.current) menu.current.open = false;
-    setMenuOpen(false);
-    menu.current?.querySelector("summary")?.focus();
-  }, []);
-  useEscapeLayer("composer-menu", menuOpen, closeMenu);
-  const running = !!thread?.running;
-  const realTarget = cycle?.engineMode === "real" && cycle.midCycleLocked && folderId && cycle.activeCycle?.folderId === folderId ? cycle.activeCycle : null;
-  const canSteer = realTarget && !["starting", "recovering", "stopping"].includes(realTarget.state);
+
+  // W046-06: access mode (`plan` / `careful` / `smart` / `ultra`) and A20 deadline budget.
+  const [accessMode, setAccessModeState] = useState<AccessMode>(() => readStoredMode() ?? modeFromPermission(permissionMode));
+  const [budget, setBudgetState] = useState<CycleBudget>(() => readStoredBudget());
+  const [fullAccessOpen, setFullAccessOpen] = useState(false);
+  const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [modelQuery, setModelQuery] = useState("");
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(() => backends?.activeBackendId ?? "local");
+  const [customAmount, setCustomAmount] = useState("");
+  const [customUnit, setCustomUnit] = useState<DeadlineUnit>("minutes");
+  const [customOpen, setCustomOpen] = useState(false);
+  // Why the last Enter did not launch (cleared as soon as the draft changes).
+  const [blocked, setBlocked] = useState<string | null>(null);
+
+  const input = useRef<HTMLTextAreaElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  const plusMenu = useRef<HTMLDetailsElement>(null);
+  const attachInput = useRef<HTMLInputElement>(null);
   const [steering, setSteering] = useState(false);
   const steeringRef = useRef(false);
+
+  // Another part of the UI (the follow-up queue) hands a text to the composer draft.
+  const requested = cycle?.composerRequest ?? null;
+  useEffect(() => {
+    if (requested === null) return;
+    setDraft(requested);
+    cycle?.clearComposerRequest();
+    input.current?.focus();
+  }, [requested, cycle, setDraft]);
+
+  const setAccessMode = useCallback((next: AccessMode) => {
+    setAccessModeState(next);
+    writeStoredMode(next);
+    setPermissionMode?.(permissionFromMode(next));
+  }, [setPermissionMode]);
+
+  const requestAccessMode = useCallback((next: AccessMode) => {
+    if (next === accessMode) { setOpenPopover(null); return; }
+    if (needsFullAccessConfirm(accessMode, next)) {
+      setOpenPopover(null);
+      setFullAccessOpen(true);
+      return;
+    }
+    setAccessMode(next);
+    setOpenPopover(null);
+  }, [accessMode, setAccessMode]);
+
+  const setBudget = useCallback((next: CycleBudget) => {
+    setBudgetState(next);
+    writeStoredBudget(next);
+  }, []);
+
+  // W046-06: Ctrl+Shift+M cycles the access mode; switching into `ultra` still asks confirmation.
+  useEffect(() => {
+    function onShortcut(e: globalThis.KeyboardEvent) {
+      if (e.isComposing || e.repeat || e.defaultPrevented) return;
+      if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey) return;
+      // `code` is layout-independent: a Cyrillic keyboard reports «М» for the same physical key.
+      if (e.code !== "KeyM") return;
+      e.preventDefault();
+      if (cycle?.midCycleLocked) return;
+      requestAccessMode(nextMode(accessMode));
+    }
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, [accessMode, cycle?.midCycleLocked, requestAccessMode]);
+
+  const closePopover = useCallback(() => {
+    setOpenPopover(null);
+    setCustomOpen(false);
+    setModelQuery("");
+  }, []);
+  useEscapeLayer("composer-menu", openPopover !== null && openPopover !== "plus" && openPopover !== "slash" && openPopover !== "at", closePopover);
+
+  const running = !!thread?.running;
+  const realTarget = cycle?.engineMode === "real" && cycle.midCycleLocked && folderId && cycle.activeCycle?.folderId === folderId ? cycle.activeCycle : null;
+  const fakeRunning = cycle?.engineMode === "fake" && cycle.midCycleLocked && cycle.activeCycle ? cycle.activeCycle : null;
+  const isActiveRun = Boolean(realTarget || fakeRunning || running);
+  const canSteer = Boolean(realTarget && !["starting", "recovering", "stopping"].includes(realTarget.state));
+
   const draftContext = `${folderId ?? ""}/${thread?.id ?? ""}`;
   const latestDraft = useRef({ text: draft, context: draftContext });
   latestDraft.current = { text: draft, context: draftContext };
-  const validation = useId(), value = draft.trim(), tooLong = value.length > 20000;
+  const validation = useId(), value = draft.trim(), tooLong = value.length > 20_000;
+
   useLayoutEffect(() => {
     const el = input.current; if (!el) return;
     const fit = () => { el.style.height = "auto"; el.style.height = `${el.scrollHeight}px`; };
@@ -43,11 +147,86 @@ export default function Composer() {
     const observer = new ResizeObserver(() => { if (width !== el.clientWidth) { width = el.clientWidth; fit(); } });
     observer.observe(el); return () => observer.disconnect();
   }, [draft]);
-  function send() {
-    if (!value || tooLong || steeringRef.current) return;
-    const btwQuestion = parseBtwCommand(value);
+
+  // Slash (`/`) check presets & commands menu (W046-05).
+  const slashQuery = useMemo(() => {
+    if (!draft.startsWith("/") || draft.includes("\n") || draft.includes(" ")) return null;
+    return draft.slice(1);
+  }, [draft]);
+
+  const slashEntries = useMemo<MenuEntry<string>[]>(() => {
+    if (slashQuery === null) return [];
+    const q = slashQuery.toLocaleLowerCase();
+    const presets = filterCheckPresets(slashQuery, language).map<MenuEntry<string>>((p) => ({
+      id: `preset:${p.id}`,
+      label: `/${p.slug}`,
+      tail: language === "ru" ? p.labelRu : p.labelEn,
+      description: language === "ru" ? p.descriptionRu : p.descriptionEn,
+      icon: <Icon name="list" />,
+    }));
+    const builtins = SLASH_BUILTINS.filter((c) => !q || c.slug.includes(q) || c.ru.toLowerCase().includes(q) || c.en.toLowerCase().includes(q)).map<MenuEntry<string>>((c) => ({
+      id: `cmd:${c.slug}`,
+      label: `/${c.slug}`,
+      description: language === "ru" ? c.ru : c.en,
+      icon: <Icon name="cmd" />,
+    }));
+    return [...presets, ...builtins];
+  }, [slashQuery, language]);
+
+  useEffect(() => { setSlashIndex(0); }, [slashQuery]);
+  const slashVisible = openPopover === "slash" || (openPopover === null && slashQuery !== null && slashEntries.length > 0);
+
+  // Context (`@`) file picker from current diffs / active cycle file changes.
+  const atQuery = useMemo(() => {
+    const m = /(?:^|\s)@([^\s@]*)$/.exec(draft);
+    return m ? m[1]!.toLocaleLowerCase() : null;
+  }, [draft]);
+  const atFiles = useMemo(() => {
+    if (atQuery === null) return [];
+    const fromDiffs = diffs.map((d) => d.path);
+    const fromCycle = (cycle?.activeCycle?.fileChanges ?? []).map((f) => f.path);
+    const all = [...new Set([...fromDiffs, ...fromCycle])];
+    return (atQuery ? all.filter((p) => p.toLocaleLowerCase().includes(atQuery)) : all).slice(0, 8);
+  }, [atQuery, diffs, cycle?.activeCycle?.fileChanges]);
+  const atVisible = openPopover === "at" && atQuery !== null && atFiles.length > 0;
+
+  function applySlashPick(entryId: string) {
+    if (entryId.startsWith("preset:")) {
+      const slug = entryId.slice("preset:".length);
+      setDraft(`/${slug} `);
+      setOpenPopover(null);
+      input.current?.focus();
+      return;
+    }
+    if (entryId.startsWith("cmd:")) {
+      const slug = entryId.slice("cmd:".length);
+      setDraft(`/${slug} `);
+      setOpenPopover(null);
+      input.current?.focus();
+    }
+  }
+
+  function applyAtPick(path: string) {
+    const next = draft.replace(/(^|\s)@[^\s@]*$/, `$1@${path} `);
+    setDraft(next);
+    setOpenPopover(null);
+    input.current?.focus();
+  }
+
+  // «Прикрепить файл…»: the picker is local; chosen files become @mentions in the draft.
+  function attachFiles(files: FileList | null) {
+    const names = Array.from(files ?? []).map((f) => f.name).filter(Boolean);
+    if (names.length) setDraft(`${draft.replace(/\s+$/, "")}${draft.trim() ? " " : ""}${names.map((n) => `@${n}`).join(" ")}`);
+    input.current?.focus();
+  }
+
+  function launchFromComposer(textOverride?: string) {
+    const raw = (textOverride ?? draft).trim();
+    if (!raw || raw.length > 20_000 || steeringRef.current) return;
+    const btwQuestion = parseBtwCommand(raw);
     if (btwQuestion !== null && btw) {
       setDraft("");
+      setOpenPopover(null);
       input.current?.focus();
       if (realTarget && cycle && btwQuestion.trim()) {
         void cycle.askBtw(realTarget.cycle, btwQuestion).then(
@@ -59,101 +238,555 @@ export default function Composer() {
       }
       return;
     }
-    if (realTarget) {
-      if (!canSteer || !cycle) return;
+
+    // W046-06: while a cycle runs in this folder (real or simulated), Enter queues the follow-up message.
+    const activeRun = realTarget ?? fakeRunning;
+    if (activeRun && cycle) {
+      if (cycle.enqueueFollowup(activeRun.folderToken, thread?.id ?? "default", raw)) {
+        setDraft("");
+        setOpenPopover(null);
+      }
+      input.current?.focus();
+      return;
+    }
+
+    if (quality.requestCommand(raw)) {
+      setDraft("");
+      setOpenPopover(null);
+      return;
+    }
+
+    // W046-05: Enter (or ↑) starts the cycle immediately — the message is the goal. This also holds
+    // while a local note thread is running: a thread is not a cycle, so it never swallows the goal.
+    if (cycle) {
+      if (realUnavailable) {
+        // Never a silent no-op: say what is missing.
+        setBlocked(!folderId ? t("Select a project folder to start a cycle.", "Выберите папку проекта, чтобы запустить цикл.")
+          : cycle.statusLoading ? t("Checking the engine — try again in a moment.", "Проверяю движок — попробуйте через мгновение.")
+          : t("The engine is unavailable. Check the connection in Settings.", "Движок недоступен. Проверьте подключение в настройках."));
+        setOpenPopover(null); input.current?.focus(); return;
+      }
+      const presetCmd = matchCheckPresetCommand(raw);
+      const explicitGoal = parseCycleTrigger(raw);
+      const goalText = explicitGoal !== null ? explicitGoal : (presetCmd?.goal ?? raw);
+      if (!goalText) {
+        // Bare `/bugfix` without goal text: keep the prefix in the input so the user types their goal.
+        setOpenPopover(null);
+        input.current?.focus();
+        return;
+      }
+      const resolved = presetCmd ? resolvePresetMode(presetCmd.preset.id, accessMode) : null;
+      const effectiveMode = resolved ? resolved.mode : accessMode;
+      const baseLaunch = launchForMode(effectiveMode);
+      const phase = resolved ? resolved.phase : baseLaunch.phase;
+      const approval = resolved && resolved.phase === "plan" && effectiveMode !== "ultra" ? baseLaunch.approval : baseLaunch.approval;
+      const launchModel = model && model !== "Local review" && model !== "Local notes" ? model : undefined;
+      const sentDraft = draft;
       steeringRef.current = true;
       setSteering(true);
-      const sentDraft = draft;
-      void cycle.steerCycle(realTarget.cycle, value).then(ok => {
-        if (ok && latestDraft.current.text === sentDraft && latestDraft.current.context === draftContext) setDraft("");
-      }).finally(() => { steeringRef.current = false; setSteering(false); });
+      void cycle.startCycle({
+        launch: {
+          text: goalText,
+          approval,
+          phase,
+          budget,
+          ...(launchModel ? { model: launchModel } : {}),
+          project: folderId,
+        },
+        folderName,
+      }).then((ok) => {
+        if (ok && latestDraft.current.text === sentDraft && latestDraft.current.context === draftContext) {
+          setDraft("");
+        }
+      }).finally(() => {
+        steeringRef.current = false;
+        setSteering(false);
+      });
+      setOpenPopover(null);
+      input.current?.focus();
       return;
     }
-    const cycleGoal = parseCycleTrigger(value);
-    if (cycle && (cycle.engineMode === "real" || cycleGoal !== null)) {
-      cycle.openStartCard({ goal: cycleGoal ?? value, currentPermission: permissionMode });
-      setDraft("");
-      return;
-    }
-    if (quality.requestCommand(value)) { setDraft(""); return; }
-    // W045-12 (Q3): Send with a task opens Start cycle with the goal filled in.
-    // A running local simulation keeps its steer semantics; notes live in the + menu.
-    if (cycle && !running) {
-      cycle.openStartCard({ goal: value, currentPermission: permissionMode });
-      setDraft("");
-      return;
-    }
-    submit(value, "composer"); input.current?.focus();
+
+    submit(raw, "composer");
+    setOpenPopover(null);
+    input.current?.focus();
   }
-  function saveNote() {
-    if (!value || tooLong) return;
-    submit(value, "composer"); input.current?.focus();
+
+  function steerNow() {
+    if (!realTarget || !cycle || !canSteer || !value || tooLong || steeringRef.current) return;
+    steeringRef.current = true;
+    setSteering(true);
+    const sentDraft = draft;
+    void cycle.steerCycle(realTarget.cycle, value).then(ok => {
+      if (ok && latestDraft.current.text === sentDraft && latestDraft.current.context === draftContext) setDraft("");
+    }).finally(() => { steeringRef.current = false; setSteering(false); });
   }
+
+  function stopActive() {
+    if (realTarget && cycle) {
+      void cycle.stopCycle(realTarget.cycle, "graceful");
+      return;
+    }
+    if (fakeRunning && cycle) {
+      void cycle.stopCycle(fakeRunning.cycle, "graceful");
+      return;
+    }
+    stop();
+  }
+
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-    e.preventDefault(); if (!e.repeat) send();
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    // Ctrl+Enter sends an immediate steer note while a real cycle is running.
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && realTarget && canSteer) {
+      e.preventDefault();
+      if (!e.repeat) steerNow();
+      return;
+    }
+    if (slashVisible && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setSlashIndex((i) => (i + 1) % slashEntries.length); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); setSlashIndex((i) => (i - 1 + slashEntries.length) % slashEntries.length); return; }
+      if ((e.key === "Enter" || e.key === "Tab") && slashEntries[slashIndex]) {
+        e.preventDefault();
+        if (!e.repeat) applySlashPick(slashEntries[slashIndex]!.id);
+        return;
+      }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpenPopover("plus"); closePopover(); return; }
+    }
+    if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    if (!e.repeat) launchFromComposer();
   }
+
+  /** Closes the + menu and returns focus to its summary, then runs the action (focus restoration contract). */
   function menuAction(action: () => void) {
-    if (menu.current) menu.current.open = false;
-    setMenuOpen(false);
-    menu.current?.querySelector("summary")?.focus(); action();
+    const details = plusMenu.current;
+    if (details) details.open = false;
+    setOpenPopover((p) => (p === "plus" ? null : p));
+    (details?.querySelector("summary") ?? input.current)?.focus();
+    action();
   }
+
+  const modeEntries: MenuEntry<AccessMode>[] = useMemo(() => [
+    { id: "plan", label: t("Plan only", "Только план"), description: t("Reads and drafts a plan; edits start after your approval", "Читает и пишет план; правки — после вашего одобрения"), icon: <Icon name="bulb" />, checked: accessMode === "plan" },
+    { id: "careful", label: t("Ask before changes", "Спрашивать перед правками"), description: t("Every file write and terminal command asks for your approval", "Каждая запись и команда — с вашим разрешением"), icon: <Icon name="shield" />, checked: accessMode === "careful" },
+    { id: "smart", label: t("Ask on risk", "Спрашивать при риске"), description: t("Routine edits in the workspace run without asking", "Рутина в рабочей папке — без вопросов"), icon: <Icon name="shieldok" />, risk: "mid", checked: accessMode === "smart" },
+    { id: "ultra", label: t("Full access", "Полный доступ"), description: t("Fewer confirmations. The hard floor (outside folder, secrets) stays", "Меньше подтверждений. Жёсткий пол (вне папки, секреты) остаётся"), icon: <Icon name="shield" />, risk: "hi", checked: accessMode === "ultra" },
+  ], [accessMode, t]);
+
+  const deadlineEntries: MenuEntry<string>[] = useMemo(() => {
+    const presetLabel = (id: string) => {
+      switch (id) {
+        case "none": return t("No limit", "Без лимита");
+        case "30m": return t("30 minutes", "30 минут");
+        case "2h": return t("2 hours", "2 часа");
+        case "200s": return t("200 steps", "200 шагов");
+        default: return id;
+      }
+    };
+    return DEADLINE_PRESETS.map((p) => {
+      const same = (p.budget.seconds ?? 0) === (budget.seconds ?? 0) && (p.budget.steps ?? 0) === (budget.steps ?? 0);
+      return { id: p.id, label: presetLabel(p.id), checked: same };
+    });
+  }, [budget, t]);
+
+  // Model popover: two-column «profile → model» over configured backends + studio models.
+  const profiles = useMemo(() => {
+    const list = backends?.profiles?.length ? backends.profiles : [{ id: "local", label: t("Default profile", "По умолчанию"), url: "", kind: "local" as const }];
+    return list;
+  }, [backends?.profiles, t]);
+
+  const activeProfile = profiles.find((p) => p.id === selectedProfileId) ?? profiles[0]!;
+  const profileModels = useMemo(() => {
+    const set = new Set<string>();
+    const scoped = backends?.scopes?.[activeProfile.id]?.llm?.model;
+    if (scoped) set.add(scoped);
+    if (activeProfile.id === (backends?.activeBackendId ?? "local")) {
+      for (const m of models) if (m) set.add(m);
+    }
+    return [...set];
+  }, [activeProfile.id, backends?.activeBackendId, backends?.scopes, models]);
+
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLocaleLowerCase();
+    return q ? profileModels.filter((m) => m.toLocaleLowerCase().includes(q)) : profileModels;
+  }, [profileModels, modelQuery]);
+
   const count = thread?.messages.length ?? 0, messages = chatCount(language, count, "message");
-  const extra = tooLong ? chatCount(language, value.length - 20000, "character") : "";
-  const sendLabel = running || realTarget ? t("Steer", "Уточнить") : t("Send", "Отправить");
-  const actionsLabel = t("Local actions", "Локальные действия");
-  return <div className="hc-composer">
-    <textarea ref={input} aria-label={t("Message", "Сообщение")} aria-invalid={tooLong || undefined} aria-describedby={tooLong ? validation : undefined} rows={2} value={draft} onKeyDown={onKey} onChange={e => setDraft(e.target.value)}
-      placeholder={realTarget ? t("Send guidance to this cycle…", "Уточните задачу для этого цикла…") : running ? t("Keep typing to steer this local run…", "Уточните задачу, пока идёт локальная симуляция…") : t("Describe a task, or ask a question…", "Опишите задачу или задайте вопрос…")} />
-    {tooLong && <p className="hc-validation" id={validation} role="status">{t(`Remove ${extra}. The limit is 20,000 characters.`, `Сократите сообщение на ${extra}. Максимум — 20 000 символов.`)}</p>}
-    <div className="hc-composer-bar">
-      <div className="hc-composer-tools">
-        <details className="hc-plus" ref={menu}
-          onToggle={e => setMenuOpen(e.currentTarget.open)}
-          onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) { e.currentTarget.open = false; setMenuOpen(false); } }}
-          onKeyDown={e => { if (e.key === "Escape" && menu.current?.open) { e.preventDefault(); e.stopPropagation(); menuAction(() => {}); } }}>
-          <summary aria-label={actionsLabel} title={actionsLabel}><Plus size={17} aria-hidden="true" /></summary>
-          <div className="hc-menu"><span className="hc-menu-folder"><Folder size={13} />{folderName || t("No folder selected", "Папка не выбрана")}</span>
-            <button type="button" disabled={!value || tooLong || Boolean(realTarget)} title={message("composerNoteTitle")} onClick={() => menuAction(saveNote)}><NotebookPen size={15} aria-hidden="true" />{message("composerNote")}</button>
-            <button type="button" onClick={() => menuAction(() => openTab("diff"))}><FileDiff size={15} />{t("View change preview", "Предпросмотр изменений")}</button>
-            <button type="button" onClick={() => menuAction(openExample)}><BookOpen size={15} />{t("Open example thread", "Открыть пример треда")}</button>
-            {thread && count > 0 && <TranscriptExport key={thread.id} thread={thread} native={native} menuAction={menuAction} />}
-            <button type="button" onClick={() => menuAction(quality.revealReview)}><ListChecks size={15} aria-hidden="true" />{t("Local QA review", "Локальная QA-проверка")}</button>
+  const extra = tooLong ? chatCount(language, value.length - 20_000, "character") : "";
+  const modeText = t(
+    accessMode === "plan" ? "Plan only" : accessMode === "careful" ? "Ask before changes" : accessMode === "smart" ? "Ask on risk" : "Full access",
+    accessMode === "plan" ? "Только план" : accessMode === "careful" ? "Спрашивать перед правками" : accessMode === "smart" ? "Спрашивать при риске" : "Полный доступ",
+  );
+  const placeholder = isActiveRun
+    ? t("Keep typing — message will be queued", "Пишите дальше — сообщение встанет в очередь")
+    : thread
+      ? t("Ask for follow-up changes…", "Что дальше? Уточните задачу…")
+      : t("Describe a task — @ to add a file, / for commands and presets", "Опишите задачу — @ добавить файл, / команды и пресеты");
+  const realUnavailable = Boolean(cycle && cycle.engineMode === "real" && (!folderId || cycle.statusLoading || cycle.statusUnavailable));
+  const sendDisabled = !value || tooLong || steering || Boolean(cycle?.busy) || realUnavailable;
+
+  return (
+    <div className="hc-composer-wrap">
+      {slashVisible && (
+        <div className="sq-popover hc-composer-popover hc-slash-menu" role="listbox" aria-label={t("Commands and presets", "Команды и пресеты")}>
+          <div className="hc-popover-head">{t("COMMANDS & PRESETS", "КОМАНДЫ И ПРЕСЕТЫ")}</div>
+          {slashEntries.map((entry, idx) => (
+            <button
+              key={entry.id}
+              type="button"
+              role="option"
+              aria-selected={idx === slashIndex}
+              className="sq-menu-item"
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => setSlashIndex(idx)}
+              onClick={() => applySlashPick(entry.id)}
+            >
+              {entry.icon}
+              <span>
+                <b>{entry.label}{entry.tail && <span className="sq-chip-lvl"> {entry.tail}</span>}</b>
+                {entry.description && <small>{entry.description}</small>}
+              </span>
+            </button>
+          ))}
+          <div className="sq-menu-hint">{t("Type to filter check presets and commands", "Введите текст для поиска пресетов проверок и команд")}</div>
+        </div>
+      )}
+
+      {atVisible && (
+        <div className="sq-popover hc-composer-popover hc-at-menu" role="listbox" aria-label={t("Workspace files", "Файлы рабочей папки")}>
+          <div className="hc-popover-head">{t("FILES", "ФАЙЛЫ")}</div>
+          {atFiles.map((path) => (
+            <button
+              key={path}
+              type="button"
+              role="option"
+              aria-selected={false}
+              className="sq-menu-item"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applyAtPick(path)}
+            >
+              <Icon name="file" />
+              <span><b>{path}</b></span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className={`hc-composer${!thread ? " hc-composer-empty" : ""}${narrow ? " hc-composer-narrow" : ""}`}>
+        {!thread && (
+          <div className="hc-composer-proj">
+            {/* Project picker (mock-up `empty`/`access`): the list of projects, «Добавить проект» as a separate + */}
+            {(folders?.length ?? 0) > 0 ? <span className="hc-popover-anchor">
+              <button
+                type="button"
+                className="hc-proj-pick"
+                aria-label={t("Select project", "Выбрать проект")}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "project"}
+                onClick={() => setOpenPopover((p) => (p === "project" ? null : "project"))}
+              >
+                <Icon name="folder" size={14} />
+                <span className="hc-folder" title={folderName}>{folderName || t("Choose folder", "Выбрать папку")}</span>
+                <Icon name="chev" size={13} />
+              </button>
+              {openPopover === "project" && <MenuPopover<string>
+                label={t("Projects", "Проекты")}
+                className="hc-popover-up hc-mode-menu"
+                entries={(folders ?? []).map((f) => ({ id: f.id, label: f.name, checked: f.id === folderId }))}
+                onPick={(id) => { selectFolder(id); setOpenPopover(null); }}
+                onClose={closePopover}
+              />}
+            </span> : <button
+              type="button"
+              className="hc-proj-pick"
+              aria-label={t("Select project", "Выбрать проект")}
+              onClick={() => void chooseFolder()}
+            >
+              <Icon name="folder" size={14} />
+              <span className="hc-folder" title={folderName}>{folderName || t("Choose folder", "Выбрать папку")}</span>
+              <Icon name="chev" size={13} />
+            </button>}
+            <button
+              type="button"
+              className="sq-icon-btn hc-proj-add"
+              aria-label={t("Add project", "Добавить проект")}
+              title={t("Add project", "Добавить проект")}
+              onClick={() => void chooseFolder()}
+            >
+              <Icon name="plus" size={14} />
+            </button>
           </div>
-        </details>
-        <span className="hc-tools-line" aria-hidden="true" />
-        <label className="hc-policy" title={t(`Permission mode: ${permissionLabel(permissionMode, language)}`, `Режим разрешений: ${permissionLabel(permissionMode, language)}`)}>
-          <ShieldCheck size={15} aria-hidden="true" />
-          <select aria-label={t("Permission mode", "Режим разрешений")} disabled={Boolean(cycle?.midCycleLocked)} value={permissionMode} onChange={e => setPermissionMode?.(e.target.value as PermissionMode)}>
-            {PERMISSION_MODES.map(m => <option key={m} value={m}>{permissionLabel(m, language)}</option>)}
-          </select>
-        </label>
-        <span className="hc-context" title={t(`Context: ${messages} in this thread`, `В контексте треда: ${messages}`)}><Layers2 size={14} aria-hidden="true" /><span aria-hidden="true">{count}</span><span className="hc-sr">{t(`${messages} in context`, `В контексте: ${messages}`)}</span></span>
-        <label className="hc-model" title={t("Local display model · no provider is contacted", "Локальная модель для примера. Запросы провайдеру не отправляются.")}><select aria-label={t("Local model", "Локальная модель")} value={model} onChange={e => setModel(e.target.value)}>
-          {(models.includes(model) ? models : [model, ...models]).map(name => <option value={name} key={name}>{name ? localModelLabel(name, t) : t("Local", "Локальная")}</option>)}
-        </select><ChevronDown size={12} aria-hidden="true" /></label>
-      </div>
-      <div className="hc-send-group">
-        {cycle && (
-          <button
-            type="button"
-            className="hc-cycle"
-            disabled={Boolean(realTarget)}
-            aria-label={t("Cycle", "Цикл")}
-            onClick={() => cycle.openStartCard({ goal: value, currentPermission: permissionMode })}
-          >
-            {t("Cycle", "Цикл")}
-          </button>
         )}
-        {realTarget && cycle && <button type="button" className="hc-cycle" disabled={!value || tooLong || cycle.followupsFor(realTarget.folderToken, thread?.id ?? "default").items.length >= 10}
-          onClick={() => { if (cycle.enqueueFollowup(realTarget.folderToken, thread?.id ?? "default", value)) setDraft(""); }}>
-          {t("Queue follow-up", "В очередь")}
-        </button>}
-        {running && <button type="button" className="hc-stop" onClick={stop} title={t("Stop local simulation", "Остановить локальную симуляцию")} aria-label={t("Stop", "Остановить")}><Square size={12} fill="currentColor" /><span>{t("Stop", "Остановить")}</span></button>}
-        <button type="button" className="hc-send" aria-label={sendLabel} disabled={!value || tooLong || steering || Boolean(realTarget && !canSteer)} onClick={send}>
-          <span>{sendLabel}</span><ArrowUp size={16} strokeWidth={2.5} aria-hidden="true" />
-        </button>
+
+        <textarea
+          ref={input}
+          aria-label={t("Message", "Сообщение")}
+          aria-invalid={tooLong || undefined}
+          aria-describedby={tooLong ? validation : undefined}
+          rows={thread ? 1 : 2}
+          value={draft}
+          onKeyDown={onKey}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft(v);
+            if (openPopover !== "slash" && v.startsWith("/") && !v.includes(" ") && !v.includes("\n")) {
+              setOpenPopover("slash");
+            } else if (openPopover === "slash" && (!v.startsWith("/") || v.includes(" "))) {
+              setOpenPopover(null);
+            } else if (/(?:^|\s)@[^\s@]*$/.test(v)) {
+              setOpenPopover("at");
+            } else if (openPopover === "at") {
+              setOpenPopover(null);
+            }
+          }}
+          placeholder={placeholder}
+        />
+
+        {blocked && (
+          <p className="hc-validation" role="status">{blocked}</p>
+        )}
+        {tooLong && (
+          <p className="hc-validation" id={validation} role="status">
+            {t(`Remove ${extra}. The limit is 20,000 characters.`, `Сократите сообщение на ${extra}. Максимум — 20 000 символов.`)}
+          </p>
+        )}
+
+        <div className="hc-composer-bar" ref={barRef}>
+          <div className="hc-composer-tools">
+            {/* + chip (files and context): a native disclosure keeps its tested keyboard and focus behaviour */}
+            <details className="hc-plus hc-popover-anchor" ref={plusMenu}
+              onToggle={(e) => { if (e.currentTarget.open && openPopover && openPopover !== "plus") closePopover(); setOpenPopover(e.currentTarget.open ? "plus" : null); }}
+              onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) { e.currentTarget.open = false; setOpenPopover(null); } }}
+              onKeyDown={(e) => { if (e.key === "Escape" && plusMenu.current?.open) { e.preventDefault(); e.stopPropagation(); menuAction(() => {}); } }}>
+              <summary className="sq-chip hc-chip-plus" data-testid="composer-plus" aria-label={t("Local actions", "Локальные действия")} title={t("Files and context", "Файлы и контекст")}>
+                <Icon name="plus" />
+              </summary>
+              <div className="sq-popover hc-popover-up hc-menu" role="menu" aria-label={t("Files and context", "Файлы и контекст")}>
+                <span className="hc-menu-folder"><Icon name="folder" size={13} />{folderName || t("No folder selected", "Папка не выбрана")}</span>
+                <button type="button" onClick={() => menuAction(() => void chooseFolder())}><Icon name="folder" size={15} />{t("Choose folder", "Выбрать папку")}</button>
+                <button type="button" onClick={() => menuAction(() => attachInput.current?.click())}><Icon name="file" size={15} />{t("Attach file…", "Прикрепить файл…")}</button>
+                <input hidden type="file" multiple ref={attachInput} aria-label={t("Attach local files", "Прикрепить локальные файлы")} onChange={(e) => { attachFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
+                {realTarget && canSteer && <button type="button" disabled={!value || tooLong} onClick={() => menuAction(steerNow)}><Icon name="up" size={15} />{t("Send guidance now (Ctrl+Enter)", "Уточнить сразу (Ctrl+Enter)")}</button>}
+                <button type="button" disabled={!value || tooLong || Boolean(realTarget)} title={message("composerNoteTitle")} onClick={() => menuAction(() => { if (value && !tooLong) { submit(value, "composer"); input.current?.focus(); } })}><Icon name="note" size={15} />{message("composerNote")}</button>
+                <button type="button" onClick={() => menuAction(openExample)}><Icon name="list" size={15} />{t("Open example thread", "Открыть пример треда")}</button>
+                {thread && count > 0 && <TranscriptExport key={thread.id} thread={thread} native={native} menuAction={menuAction} />}
+                <button type="button" onClick={() => menuAction(quality.revealReview)}><Icon name="check" size={15} />{t("Local QA review", "Локальная QA-проверка")}</button>
+              </div>
+            </details>
+
+            {/* Access mode chip (W046-06 / W046-07) */}
+            <div className="hc-popover-anchor">
+              <button
+                type="button"
+                className="sq-chip hc-chip-mode"
+                data-risk={modeRisk(accessMode)}
+                data-mode={accessMode}
+                aria-label={t(`Access mode: ${modeText}`, `Режим доступа: ${modeText}`)}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "mode"}
+                disabled={Boolean(cycle?.midCycleLocked)}
+                title={t(`${modeText} (Ctrl+Shift+M)`, `${modeText} (Ctrl+Shift+M)`)}
+                onClick={() => setOpenPopover((p) => (p === "mode" ? null : "mode"))}
+              >
+                <Icon name={MODE_ICON[accessMode]} />
+                {!narrow && <span className="hc-chip-text">{modeText}</span>}
+                <Icon name="chev" size={14} />
+              </button>
+              {openPopover === "mode" && (
+                <MenuPopover
+                  label={t("Access mode", "Режим доступа")}
+                  className="hc-popover-up hc-mode-menu"
+                  width={320}
+                  entries={modeEntries}
+                  onPick={(id) => requestAccessMode(id)}
+                  onClose={closePopover}
+                  footer={<><hr className="sq-menu-sep" /><div className="sq-menu-hint">{t("Ctrl+Shift+M — switch mode", "Ctrl+Shift+M — переключить режим")}</div></>}
+                />
+              )}
+            </div>
+
+            {/* Deadline chip (A20: time and steps only, never tokens) */}
+            <div className="hc-popover-anchor">
+              <button
+                type="button"
+                className="sq-chip hc-chip-deadline"
+                aria-label={t(`Deadline: ${budgetLabel(budget, language)}`, `Срок: ${budgetLabel(budget, language)}`)}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "deadline"}
+                title={t(`Deadline: ${budgetLabel(budget, language)}`, `Срок: ${budgetLabel(budget, language)}`)}
+                onClick={() => setOpenPopover((p) => (p === "deadline" ? null : "deadline"))}
+              >
+                <Icon name="clock" />
+                {!narrow && <span className="hc-chip-text">{budgetLabel(budget, language)}</span>}
+              </button>
+              {openPopover === "deadline" && (
+                <MenuPopover
+                  label={t("Deadline", "Срок")}
+                  className="hc-popover-up hc-deadline-menu"
+                  width={230}
+                  entries={deadlineEntries}
+                  onPick={(id) => {
+                    const found = DEADLINE_PRESETS.find((p) => p.id === id);
+                    if (found) { setBudget(found.budget); setCustomOpen(false); closePopover(); }
+                  }}
+                  onClose={closePopover}
+                  footer={
+                    <>
+                      <hr className="sq-menu-sep" />
+                      {!customOpen ? (
+                        <button type="button" className="sq-menu-item" onClick={() => setCustomOpen(true)}>
+                          <small>{t("Custom limit…", "Свой срок…")}</small>
+                        </button>
+                      ) : (
+                        <form
+                          className="hc-custom-deadline"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const next = customBudget(Number(customAmount), customUnit);
+                            if (next) { setBudget(next); setCustomAmount(""); setCustomOpen(false); closePopover(); }
+                          }}
+                        >
+                          <input
+                            type="number"
+                            min={1}
+                            max={customUnit === "steps" ? 10_000 : customUnit === "hours" ? 24 : 1440}
+                            aria-label={t("Custom limit value", "Значение срока")}
+                            placeholder="45"
+                            value={customAmount}
+                            onChange={(e) => setCustomAmount(e.target.value)}
+                          />
+                          <select aria-label={t("Custom limit unit", "Единица срока")} value={customUnit} onChange={(e) => setCustomUnit(e.target.value as DeadlineUnit)}>
+                            <option value="minutes">{t("min", "мин")}</option>
+                            <option value="hours">{t("h", "ч")}</option>
+                            <option value="steps">{t("steps", "шаги")}</option>
+                          </select>
+                          <button type="submit" className="sq-btn sq-btn-p hc-custom-apply" disabled={!customBudget(Number(customAmount), customUnit)}>
+                            {t("Apply", "Применить")}
+                          </button>
+                        </form>
+                      )}
+                    </>
+                  }
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="hc-send-group">
+            {/* Model chip with «profile → model» popover */}
+            <div className="hc-popover-anchor">
+              <button
+                type="button"
+                className="sq-chip hc-chip-model"
+                aria-label={t(`Model: ${model ? localModelLabel(model, t) : t("Default profile", "По умолчанию")}`, `Модель: ${model ? localModelLabel(model, t) : t("По умолчанию", "По умолчанию")}`)}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "model"}
+                title={t(`Model: ${model ? localModelLabel(model, t) : t("Default profile", "По умолчанию")}`, `Модель: ${model ? localModelLabel(model, t) : t("По умолчанию", "По умолчанию")}`)}
+                onClick={() => {
+                  setSelectedProfileId(backends?.activeBackendId ?? "local");
+                  setOpenPopover((p) => (p === "model" ? null : "model"));
+                }}
+              >
+                <span className="hc-chip-model-name">{model ? localModelLabel(model, t) : t("Default profile", "По умолчанию")}</span>
+                <Icon name="chev" size={14} />
+              </button>
+              {openPopover === "model" && (
+                <div className="sq-popover hc-popover-up hc-model-popover" role="dialog" aria-label={t("Select model", "Выбор модели")}>
+                  <div className="hc-model-cols">
+                    <div className="hc-model-profiles" role="listbox" aria-label={t("Profiles", "Профили")}>
+                      {profiles.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          role="option"
+                          aria-selected={p.id === activeProfile.id}
+                          className="sq-menu-item hc-model-profile-row"
+                          onClick={() => setSelectedProfileId(p.id)}
+                        >
+                          <Icon name="layers" />
+                          <span><b>{p.label}</b></span>
+                          <span className="sq-tag">{p.kind === "local" ? t("Local", "Локальный") : "API"}</span>
+                        </button>
+                      ))}
+                      <hr className="sq-menu-sep" />
+                      <button
+                        type="button"
+                        className="sq-menu-item hc-model-manage"
+                        onClick={() => menuAction(() => openSettings("model"))}
+                      >
+                        <Icon name="gear" />
+                        <span><small>{t("Manage models…", "Настроить модели…")}</small></span>
+                      </button>
+                    </div>
+                    <div className="hc-model-list-col">
+                      <div className="hc-model-search">
+                        <Icon name="search" size={14} />
+                        <input
+                          type="search"
+                          aria-label={t("Search models…", "Поиск моделей…")}
+                          placeholder={t("Search models…", "Поиск моделей…")}
+                          value={modelQuery}
+                          onChange={(e) => setModelQuery(e.target.value)}
+                        />
+                      </div>
+                      <div className="hc-model-items" role="listbox" aria-label={t("Models", "Модели")}>
+                        {filteredModels.map((name) => (
+                          <button
+                            key={name}
+                            type="button"
+                            role="option"
+                            aria-selected={name === model}
+                            className="sq-menu-item"
+                            onClick={() => { setModel(name); closePopover(); }}
+                          >
+                            <span><b>{localModelLabel(name, t)}</b></span>
+                            {name === model && <span className="sq-menu-check" aria-hidden="true"><Icon name="check" /></span>}
+                          </button>
+                        ))}
+                        {filteredModels.length === 0 && <p className="hc-model-empty">{t("No models found", "Модели не найдены")}</p>}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Round ↑ button that becomes ■ while running (W046-05 / W046-06) */}
+            {isActiveRun ? (
+              <button
+                type="button"
+                className="hc-send hc-send-stop"
+                onClick={stopActive}
+                disabled={Boolean(realTarget && ["starting", "stopping"].includes(realTarget.state))}
+                title={t("Stop", "Остановить")}
+                aria-label={t("Stop", "Остановить")}
+              >
+                <Icon name="stop" size={14} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`hc-send${!value ? " off" : ""}`}
+                aria-label={t("Send", "Отправить")}
+                title={t("Send (Enter)", "Отправить (Enter)")}
+                disabled={sendDisabled}
+                onClick={() => launchFromComposer()}
+              >
+                <Icon name="up" size={16} />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
+
+      <FullAccessModal
+        open={fullAccessOpen}
+        onConfirm={() => {
+          setAccessMode("ultra");
+          setFullAccessOpen(false);
+        }}
+        onCancel={() => setFullAccessOpen(false)}
+      />
     </div>
-  </div>;
+  );
 }

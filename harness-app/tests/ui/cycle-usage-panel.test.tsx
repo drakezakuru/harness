@@ -2,73 +2,40 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { LanguageProvider } from "../../src/renderer/i18n";
-import { FakeCycleTransport } from "../../src/renderer/cycle/fake-core";
+import { newRealRun, projectCycleEvent } from "../../src/renderer/cycle/reducer";
 import { CycleProvider } from "../../src/renderer/cycle/store";
 import StatusCard from "../../src/renderer/cycle/components/StatusCard";
+import type { CycleRunSnapshot } from "../../src/renderer/cycle/types";
 
 afterEach(cleanup);
 
-describe("Cycle usage panel truth", () => {
-  it("shows Fake prefix, cache hit: n/a, and distinguishes estimated USD vs Not tracked", () => {
-    const transport = new FakeCycleTransport();
-    transport.startCycle({
-      cycleId: "c-u1",
-      folderId: "f-u1",
-      folderToken: "sha256:u1",
-      folderName: "u1-repo",
-      draft: {
-        goal: "Tracked cost",
-        preset: "custom",
-        role: "lead",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: true,
-        overrideBadge: false,
-      },
-    });
+function runWithUsage(usage: Record<string, unknown>): CycleRunSnapshot {
+  const base = newRealRun("c-usage", "f-usage", "usage-repo", { text: "Tracked cost", approval: "careful", phase: "build", budget: {}, project: null });
+  return projectCycleEvent(base, { v: 1, event: "cycle.started", seq: 1, step: 1 });
+}
 
+describe("Cycle usage panel truth", () => {
+  it("shows Fake prefix, cache hit: n/a, and distinguishes estimated USD vs Not tracked", async () => {
     const first = render(
       <LanguageProvider>
-        <CycleProvider fakeTransport={transport} initialEngineMode="fake">
+        <CycleProvider initialEngineMode="fake" initialRuns={[projectCycleEvent(runWithUsage({}), { v: 1, event: "usage", seq: 2, step: 1, tokens_in: 420, tokens_out: 180, usd: 0.012, tracked: true })]}>
           <StatusCard />
         </CycleProvider>
       </LanguageProvider>,
     );
-    expect(screen.getByTestId("usage-summary").textContent).toContain("Fake ·");
-    expect(screen.getByTestId("usage-summary").textContent).toContain("(estimated)");
-    expect(screen.getByTestId("usage-summary").textContent).toContain("cache hit: n/a");
+    const summary = (await screen.findByTestId("usage-summary")).textContent ?? "";
+    expect(summary).toContain("Fake ·");
+    expect(summary).toContain("(estimated)");
+    expect(summary).toContain("cache hit: n/a");
     first.unmount();
-
-    const t2 = new FakeCycleTransport();
-    t2.startCycle({
-      cycleId: "c-u2",
-      folderId: "f-u2",
-      folderToken: "sha256:u2",
-      folderName: "u2-repo",
-      draft: {
-        goal: "Untracked cost",
-        preset: "custom",
-        role: "lead",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: false,
-        overrideBadge: false,
-      },
-    });
 
     render(
       <LanguageProvider>
-        <CycleProvider fakeTransport={t2} initialEngineMode="fake">
+        <CycleProvider initialEngineMode="fake" initialRuns={[runWithUsage({})]}>
           <StatusCard />
         </CycleProvider>
       </LanguageProvider>,
     );
-    expect(screen.getByTestId("usage-summary").textContent).toContain("Not tracked");
+    expect((await screen.findByTestId("usage-summary")).textContent).toContain("Not tracked");
   });
 });

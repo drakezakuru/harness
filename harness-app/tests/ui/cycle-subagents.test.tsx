@@ -18,18 +18,7 @@ describe("Cycle Subagent rows", () => {
       folderId: "f-sa",
       folderToken: "sha256:sa",
       folderName: "sa-repo",
-      draft: {
-        goal: "Check subagent row layout",
-        preset: "custom",
-        role: "qa-engineer",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: false,
-        overrideBadge: false,
-      },
+      launch: { text: "Check subagent row layout", approval: "careful", phase: "build", budget: { seconds: 600 }, project: null },
     });
 
     const { container } = render(

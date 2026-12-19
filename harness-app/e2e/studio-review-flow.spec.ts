@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openDiff } from "./composer-launch";
 
 // A real Git-style rename with context and a changed line. Deliberately keep all
 // paths and reviewer text local: the browser file input handles this fixture.
@@ -10,7 +11,7 @@ const rename = [
 test("keeps both sides of a rename review independent through layout changes and first submission", async ({ page }, info) => {
   const failures:string[]=[]; page.on("pageerror",error=>failures.push(error.message));
   await page.goto("/");
-  await page.getByRole("button",{name:"Diff (0)",exact:true}).click();
+  await openDiff(page);
   const panel=page.getByRole("tabpanel",{name:"Diff",exact:true});
   const picked=page.waitForEvent("filechooser");
   await panel.getByRole("button",{name:"Open patch",exact:true}).click();
@@ -25,7 +26,7 @@ test("keeps both sides of a rename review independent through layout changes and
   await panel.getByRole("button",{name:"Unified",exact:true}).click();
   await expect(panel.getByRole("textbox",{name:"Comment on new.md:2",exact:true})).toHaveValue("Keep final wording");
   await page.getByRole("button",{name:"Hide inspector",exact:true}).click();
-  await page.getByRole("button",{name:"Diff (1)",exact:true}).click();
+  await openDiff(page);
   await expect(panel.getByRole("textbox",{name:"Comment on new.md:2",exact:true})).toHaveValue("Keep final wording");
   await panel.getByRole("button",{name:"Add comment",exact:true}).click();
   await expect(page.getByRole("log")).toContainText("new.md:2 — Keep final wording");

@@ -1,6 +1,7 @@
 /**
  * Shared ru/en dictionary for the main screens (W045-13). Component-local copy keeps
  * using `t(en, ru)`; strings shared by several components or by tests live here.
+ * 0.1.4.6: Z4 owns the `shell.*` and `cycle.*` keys, Z5 the `settings.*` and `presets.*` ones.
  */
 export const messages = {
   greetingHello: { en: "Hello", ru: "Здравствуйте" },
@@ -22,6 +23,214 @@ export const messages = {
     ru: "Сохранить текст как заметку в этом треде. Агент не запускается.",
   },
   cycleHeading: { en: "Cycle", ru: "Цикл" },
+
+  // ---------- shell.* (W046-05..13, W046-15) ----------
+  "shell.greeting": { en: "Hello! Where shall we start?", ru: "Здравствуйте! С чего начнём?" },
+  "shell.newTask": { en: "New task", ru: "Новая задача" },
+  "shell.automations": { en: "Automations", ru: "Автоматизации" },
+  "shell.pluginsAndSkills": { en: "Plugins & skills", ru: "Плагины и скиллы" },
+  "shell.tasks": { en: "Tasks", ru: "Задачи" },
+  "shell.pinned": { en: "Pinned", ru: "Закреплённые" },
+  "shell.presets": { en: "Presets", ru: "Пресеты" },
+  "shell.sessionPresets": { en: "Session presets", ru: "Пресеты сессий" },
+  "shell.projects": { en: "Projects", ru: "Проекты" },
+  "shell.searchTasks": { en: "Search tasks", ru: "Поиск задач" },
+  "shell.filterTasks": { en: "Filter tasks", ru: "Фильтр задач" },
+  "shell.filterAll": { en: "All", ru: "Все" },
+  "shell.filterWaiting": { en: "Awaiting decision", ru: "Ждёт решения" },
+  "shell.filterRunning": { en: "Running", ru: "В работе" },
+  "shell.awaitingDecision": { en: "Awaiting decision", ru: "Ждёт решения" },
+  "shell.noTasksYet": { en: "No tasks yet", ru: "Задач пока нет" },
+  "shell.noTasksFound": { en: "No tasks found", ru: "Задачи не найдены" },
+  "shell.chooseFolder": { en: "Choose folder", ru: "Выбрать папку" },
+  "shell.noFolder": { en: "No folder", ru: "Без папки" },
+  "shell.coreNetworkLocal": { en: "Local core · network closed", ru: "Локальное ядро · сеть закрыта" },
+  "shell.coreNetworkReal": { en: "Local core · real mode", ru: "Локальное ядро · реальный режим" },
+  "shell.coreNetworkGate": { en: "Local core · network gated", ru: "Локальное ядро · сеть по запросу" },
+  "shell.coreChecking": { en: "Checking engine…", ru: "Проверка движка…" },
+  "shell.coreUnavailable": { en: "Engine unavailable", ru: "Движок недоступен" },
+  "shell.coreSimulation": { en: "Local core · simulation", ru: "Локальное ядро · симуляция" },
+  "shell.saveAsPreset": { en: "Save as preset", ru: "Сохранить как пресет" },
+  "shell.suggestDebugTest": { en: "Debug a failing test", ru: "Разобрать падающий тест" },
+  "shell.suggestDebugTestPrompt": {
+    en: "Reproduce the failing test, find the root cause and propose an atomic fix.",
+    ru: "Воспроизведи падающий тест, найди причину и предложи атомарную правку.",
+  },
+  "shell.suggestReviewChanges": { en: "Review changes", ru: "Ревью изменений" },
+  "shell.suggestReviewChangesPrompt": {
+    en: "Review the current diff for bugs, secrets and edge cases without modifying files.",
+    ru: "Проверь текущий diff на ошибки, секреты и крайние случаи без изменения файлов.",
+  },
+  "shell.suggestPlanIssue": { en: "Plan from issue", ru: "План по issue" },
+  "shell.suggestPlanIssuePrompt": {
+    en: "Explore the codebase and draft a step-by-step implementation plan before editing.",
+    ru: "Изучи код и составь пошаговый план реализации до внесения правок.",
+  },
+  "shell.suggestOvernight": { en: "Overnight task", ru: "Задача на ночь" },
+  "shell.suggestOvernightPrompt": {
+    en: "Run the scoped cleanup with a time budget and checkpoint progress.",
+    ru: "Выполни аккуратную чистку в рамках лимита времени с контрольными точками.",
+  },
+  "shell.taskMenu": { en: "Task menu", ru: "Меню задачи" },
+  "shell.share": { en: "Share", ru: "Поделиться" },
+  "shell.terminal": { en: "Terminal", ru: "Терминал" },
+  "shell.togglePane": { en: "Toggle right pane", ru: "Показать или скрыть правую панель" },
+
+  // ---------- composer & access mode (W046-06, W046-07) ----------
+  "shell.composerPlaceholderEmpty": {
+    en: "Describe a task — @ to add a file, / for commands and presets",
+    ru: "Опишите задачу — @ добавить файл, / команды и пресеты",
+  },
+  "shell.composerPlaceholderFollowup": { en: "Ask for follow-up changes…", ru: "Что дальше? Уточните задачу…" },
+  "shell.composerPlaceholderQueue": {
+    en: "Keep typing — message will be queued",
+    ru: "Пишите дальше — сообщение встанет в очередь",
+  },
+  "shell.composerSend": { en: "Send", ru: "Отправить" },
+  "shell.composerStop": { en: "Stop", ru: "Остановить" },
+  "shell.composerPlus": { en: "Files and context", ru: "Файлы и контекст" },
+  "shell.modeLabel": { en: "Access mode", ru: "Режим доступа" },
+  "shell.modeSwitchHint": { en: "Ctrl+Shift+M — switch mode", ru: "Ctrl+Shift+M — переключить режим" },
+  "shell.mode.plan": { en: "Plan only", ru: "Только план" },
+  "shell.mode.planDesc": {
+    en: "Reads and drafts a plan; edits start after your approval",
+    ru: "Читает и пишет план; правки — после вашего одобрения",
+  },
+  "shell.mode.careful": { en: "Ask before changes", ru: "Спрашивать перед правками" },
+  "shell.mode.carefulDesc": {
+    en: "Every file write and terminal command asks for your approval",
+    ru: "Каждая запись и команда — с вашим разрешением",
+  },
+  "shell.mode.smart": { en: "Ask on risk", ru: "Спрашивать при риске" },
+  "shell.mode.smartDesc": {
+    en: "Routine edits in the workspace run without asking",
+    ru: "Рутина в рабочей папке — без вопросов",
+  },
+  "shell.mode.ultra": { en: "Full access", ru: "Полный доступ" },
+  "shell.mode.ultraDesc": {
+    en: "Fewer confirmations. The hard floor (outside folder, secrets) stays",
+    ru: "Меньше подтверждений. Жёсткий пол (вне папки, секреты) остаётся",
+  },
+  "shell.fullAccessTitle": { en: "Enable full access?", ru: "Включить полный доступ?" },
+  "shell.fullAccessSub": {
+    en: "The agent will ask for confirmation less often in this task.",
+    ru: "Агент будет реже спрашивать подтверждение в этой задаче.",
+  },
+  "shell.fullAccessFiles": { en: "Workspace files", ru: "Файлы рабочей папки" },
+  "shell.fullAccessFilesDesc": {
+    en: "Create, edit and delete without asking",
+    ru: "Создание, правка и удаление без вопросов",
+  },
+  "shell.fullAccessTerm": { en: "Terminal commands", ru: "Команды терминала" },
+  "shell.fullAccessTermDesc": {
+    en: "Run commands inside the sandbox",
+    ru: "Запуск команд внутри песочницы",
+  },
+  "shell.fullAccessNet": { en: "Network", ru: "Сеть" },
+  "shell.fullAccessNetDesc": {
+    en: "Stays closed unless you open it separately",
+    ru: "Остаётся закрытой, пока вы не откроете её отдельно",
+  },
+  "shell.fullAccessFloor": {
+    en: "Writing outside the folder and to secrets stays forbidden — that hard floor cannot be turned off.",
+    ru: "Запись вне папки и в секреты по-прежнему запрещена — это жёсткий пол, его не снять.",
+  },
+  "shell.fullAccessAck": {
+    en: "I understand the risks for this task",
+    ru: "Понимаю риски для этой задачи",
+  },
+  "shell.fullAccessConfirm": { en: "Enable", ru: "Включить" },
+  "shell.deadlineLabel": { en: "Deadline", ru: "Срок" },
+  "shell.deadlineNone": { en: "No limit", ru: "Без лимита" },
+  "shell.deadline30m": { en: "30 minutes", ru: "30 минут" },
+  "shell.deadline2h": { en: "2 hours", ru: "2 часа" },
+  "shell.deadline200s": { en: "200 steps", ru: "200 шагов" },
+  "shell.deadlineCustom": { en: "Custom limit…", ru: "Свой срок…" },
+  "shell.deadlineApply": { en: "Apply", ru: "Применить" },
+  "shell.modelLabel": { en: "Model", ru: "Модель" },
+  "shell.modelManage": { en: "Manage models…", ru: "Настроить модели…" },
+  "shell.modelSearch": { en: "Search models…", ru: "Поиск моделей…" },
+  "shell.modelInherit": { en: "Default profile", ru: "По умолчанию" },
+  "shell.modelEffortHigh": { en: "high", ru: "высокое" },
+  "shell.modelEffortMedium": { en: "medium", ru: "среднее" },
+  "shell.modelEffortLow": { en: "low", ru: "низкое" },
+
+  // ---------- feed & right pane (W046-08, W046-10, W046-11) ----------
+  "shell.feedWorking": { en: "Working", ru: "Работает" },
+  "shell.feedWorkingFor": { en: "Working for", ru: "Работает уже" },
+  "shell.feedWorkedFor": { en: "Worked for", ru: "Работа заняла" },
+  "shell.feedAskingQuestions": { en: "Asking questions", ru: "Задаёт вопросы" },
+  "shell.feedNeedsPermission": { en: "Permission needed", ru: "Нужно разрешение" },
+  "shell.feedPlanReady": { en: "Plan", ru: "План" },
+  "shell.feedOpenPlan": { en: "Open plan →", ru: "Открыть план →" },
+  "shell.feedSubagentTask": { en: "Task", ru: "Задание" },
+  "shell.feedModelLine": { en: "Model", ru: "Модель" },
+  "shell.feedReadOnly": { en: "read-only", ru: "только чтение" },
+  "shell.feedDone": { en: "done", ru: "готово" },
+  "shell.feedFailed": { en: "failed", ru: "ошибка" },
+  "shell.feedStopped": { en: "stopped", ru: "остановлен" },
+  "shell.pillTasks": { en: "Tasks", ru: "Задачи" },
+  "shell.pillActive": { en: "Active", ru: "Активно" },
+  "shell.pillFinished": { en: "Finished", ru: "Готово" },
+  "shell.paneSearchTabs": { en: "Search tabs…", ru: "Поиск вкладок…" },
+  "shell.paneOpenTabs": { en: "Open tabs", ru: "Открытые вкладки" },
+  "shell.paneClosedTabs": { en: "Recently closed", ru: "Недавно закрытые" },
+  "shell.paneExpand": { en: "Expand pane", ru: "Развернуть панель" },
+  "shell.paneCollapse": { en: "Collapse pane", ru: "Свернуть панель" },
+  "shell.paneHide": { en: "Hide right pane", ru: "Скрыть правую панель" },
+  "shell.paneNoTabsMatch": { en: "No matching tabs", ru: "Вкладки не найдены" },
+
+  // ---------- cycle.* (W046-05, W046-08, W046-09, W046-11) ----------
+  "cycle.slashCommandsTitle": { en: "COMMANDS & PRESETS", ru: "КОМАНДЫ И ПРЕСЕТЫ" },
+  "cycle.slashHint": {
+    en: "Type to filter check presets and commands",
+    ru: "Введите текст для поиска пресетов проверок и команд",
+  },
+  "cycle.decideSkip": { en: "Dismiss", ru: "Пропустить" },
+  "cycle.decideContinue": { en: "Continue", ru: "Продолжить" },
+  "cycle.decideDeny": { en: "Deny", ru: "Запретить" },
+  "cycle.decideAllow": { en: "Allow", ru: "Разрешить" },
+  "cycle.decideAllowSession": {
+    en: "Allow edits in this folder for this session",
+    ru: "Разрешить правки в этой папке до конца сессии",
+  },
+  "cycle.decideDenyDesc": {
+    en: "The model will see the refusal and propose another way",
+    ru: "Модель получит отказ и предложит другой путь",
+  },
+  "cycle.decideInstead": {
+    en: "Tell the model what to do instead…",
+    ru: "Сказать, что сделать иначе…",
+  },
+  "cycle.decideCustomAnswer": { en: "Custom answer…", ru: "Свой ответ…" },
+  "cycle.decideNavHint": {
+    en: "Tab and arrow keys — choose, Enter — answer",
+    ru: "Tab и стрелки — выбор, Enter — ответить",
+  },
+  "cycle.decideEscHint": { en: "deny", ru: "запретить" },
+  "cycle.decidePermissionTag": { en: "Permission", ru: "Разрешение" },
+  "cycle.decidePlanTag": { en: "Permission required", ru: "Требуется разрешение" },
+  "cycle.decidePlanTitle": { en: "Implementation plan", ru: "План реализации" },
+  "cycle.decidePlanApprove": { en: "Approve", ru: "Одобрить" },
+  "cycle.decidePlanApproveDesc": {
+    en: "Exit plan mode and start implementation.",
+    ru: "Выйти из режима плана и начать реализацию.",
+  },
+  "cycle.decidePlanRevise": { en: "Revise plan", ru: "Доработать план" },
+  "cycle.decidePlanRevisePlaceholder": {
+    en: "Enter feedback to revise the plan…",
+    ru: "Уточните, что изменить в плане…",
+  },
+  "cycle.decidePlanApproved": {
+    en: "Plan approved — continuing to implementation",
+    ru: "План одобрен — перехожу к реализации",
+  },
+  "cycle.decidePlanRevised": {
+    en: "Revision requested — waiting for updated plan",
+    ru: "Запрошена доработка — жду обновлённый план",
+  },
+  "cycle.decidePlanDismissed": { en: "Plan dismissed", ru: "План отклонён" },
+  "cycle.filesChangedUndo": { en: "Undo", ru: "Отменить" },
 } as const satisfies Record<string, Readonly<Record<"en" | "ru", string>>>;
 
 export type MessageKey = keyof typeof messages;

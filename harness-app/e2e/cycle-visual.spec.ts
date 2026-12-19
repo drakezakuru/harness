@@ -1,8 +1,9 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 
 /*
- * W045-11 (R-05): the cycle panel is styled in all three states — Start, running and
- * finished with findings — in a dark and a light theme.
+ * W045-11 (R-05), rewritten for W046-05/08: the composer and the cycle feed are styled in all
+ * three states — empty (nothing launched), running and finished with findings — in a dark and a
+ * light theme. The Start cycle form no longer exists; its place is taken by the composer.
  *
  * CI runs on Ubuntu and development on SteamOS, so pixel baselines would never match
  * across platforms. The gate is computed styles and geometry; screenshots are only
@@ -69,6 +70,15 @@ async function expectButton(button: Locator, name: string) {
   expect.soft(b.height, `${name}: height`).toBeGreaterThanOrEqual(28);
   expect.soft(s.contrast, `${name}: label contrast`).toBeGreaterThanOrEqual(3);
 }
+/** A chip of the composer bar: 28–36px tall, a hairline or a plate, and a readable label. */
+async function expectChip(chip: Locator, name: string) {
+  const s = await look(chip), b = await box(chip);
+  expect.soft(b.height, `${name}: height`).toBeGreaterThanOrEqual(28);
+  expect.soft(b.height, `${name}: height`).toBeLessThanOrEqual(36);
+  expect.soft(s.background[3] > 0 || s.borderWidth > 0, `${name}: background or border`).toBe(true);
+  expect.soft(s.radius, `${name}: radius`).toBeGreaterThan(0);
+  expect.soft(s.contrast, `${name}: label contrast`).toBeGreaterThanOrEqual(4.5);
+}
 /** Neighbouring controls must not touch ("CancelStart", "StopInterrupt"). */
 async function expectApart(a: Locator, b: Locator, name: string) {
   const [x, y] = [await box(a), await box(b)];
@@ -76,20 +86,15 @@ async function expectApart(a: Locator, b: Locator, name: string) {
   const vertical = Math.max(y.y - (x.y + x.height), x.y - (y.y + y.height));
   expect.soft(Math.max(horizontal, vertical), `${name}: gap between controls`).toBeGreaterThanOrEqual(4);
 }
-/** A caption sits above its field with a gap, never glued on the same line. */
-async function expectStacked(label: Locator, field: Locator, name: string) {
-  const [l, f] = [await box(label), await box(field)];
-  expect.soft(f.y - (l.y + l.height), `${name}: caption above the field`).toBeGreaterThanOrEqual(2);
-}
 async function attach(page: Page, info: TestInfo, name: string) {
-  const panel = page.locator(".cy-panel");
+  const panel = page.locator(".hc-chat");
   const path = info.outputPath(`${name}.png`);
   await panel.screenshot({ path, animations: "disabled" });
   await info.attach(name, { path, contentType: "image/png" });
 }
 
 for (const theme of ["zai-dark", "light"] as const) {
-  test(`cycle panel is styled in Start, running and finished states (${theme})`, async ({ page }, info) => {
+  test(`composer and feed are styled in empty, running and finished states (${theme})`, async ({ page }, info) => {
     await page.addInitScript(value => localStorage.setItem("harness.studio.preferences.v1", JSON.stringify({ theme: value })), theme);
     await page.goto("/");
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -100,49 +105,43 @@ for (const theme of ["zai-dark", "light"] as const) {
     await expectApart(chips.nth(0), chips.nth(1), "engine/network chips");
     expect.soft((await look(chips.nth(0))).borderWidth, "chip border").toBeGreaterThan(0);
 
-    // 1. Start: Send with a task opens the launch form.
-    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Audit the configuration copy");
-    await page.getByRole("button", { name: "Send", exact: true }).click();
-    const start = page.getByRole("region", { name: "Cycle launch configuration" });
-    await expect(start.getByLabel("Goal")).toHaveValue("Audit the configuration copy");
-    await expectCard(start, "Start card");
-    const cancel = start.getByRole("button", { name: "Cancel", exact: true });
-    const launch = start.getByRole("button", { name: "Start", exact: true });
-    await expectButton(cancel, "Cancel");
-    await expectButton(launch, "Start");
-    await expectApart(cancel, launch, "Cancel/Start");
-    const primary = await look(launch);
-    expect.soft(primary.background[3], "Start is a filled primary button").toBe(1);
-    await expectStacked(start.locator("label[for=cy-preset]"), start.locator("#cy-preset"), "Preset");
-    await expectStacked(start.locator("label[for=cy-goal]"), start.locator("#cy-goal"), "Goal");
-    for (const [caption, field] of [["Permission mode", "Cycle permission mode"], ["Deadline", "Deadline mode"]] as const) {
-      await expectStacked(start.getByText(caption, { exact: true }), start.getByLabel(field, { exact: true }), caption);
-    }
-    const plan = start.getByRole("checkbox", { name: "Plan before edit (read-only first)" });
-    // The caption is a bare text node next to the checkbox: measure it with a Range.
-    const checkGap = await plan.evaluate(input => {
-      const text = [...input.parentElement!.childNodes].find(n => n.nodeType === Node.TEXT_NODE && n.textContent!.trim().length > 1)!;
-      const range = document.createRange(); range.selectNodeContents(text);
-      const r = [...range.getClientRects()].find(rect => rect.width > 4)!;
-      return r.left - input.getBoundingClientRect().right;
-    });
-    expect.soft(checkGap, "checkbox/caption gap").toBeGreaterThanOrEqual(4);
-    await expectApart(start.getByText("Plan before edit (read-only first)", { exact: true }), start.getByText("Deadline", { exact: true }), "checkbox caption/Deadline");
-    await attach(page, info, `start-${theme}`);
+    // 1. Empty: the composer is the launch surface. Container radius 16 (mock-up `empty`).
+    const composer = page.locator(".hc-composer");
+    const compStyle = await look(composer);
+    expect.soft(compStyle.background[3], "Composer: card background").toBeGreaterThan(0);
+    expect.soft(compStyle.borderWidth, "Composer: card border").toBeGreaterThan(0);
+    expect.soft(compStyle.radius, "Composer: radius 16").toBeGreaterThanOrEqual(16);
+    expect.soft((await look(composer)).radius, "composer radius 16").toBeGreaterThanOrEqual(16);
+    // The padding lives on the field and the bar inside the container; the container itself is a frame.
+    expect.soft((await look(page.locator(".hc-composer textarea"))).padding.reduce((a, b) => a + b, 0), "field padding").toBeGreaterThanOrEqual(24);
+    const mode = page.getByRole("button", { name: /^Access mode:/ }), deadline = page.getByRole("button", { name: /^Deadline:/ });
+    // Chips are text buttons of the bar: hairline or plate, readable, at least 28px tall.
+    for (const [name, chip] of [["Access mode chip", mode], ["Deadline chip", deadline]] as const) await expectChip(chip, name);
+    await expectApart(mode, deadline, "mode/deadline chips");
+    const send = page.locator(".hc-send");
+    await expect(send).toBeDisabled();
+    const sendBox = await box(send);
+    expect.soft(sendBox.width, "send is round").toBe(sendBox.height);
+    expect.soft(sendBox.width, "send is 32–40px").toBeGreaterThanOrEqual(30);
+    await attach(page, info, `empty-${theme}`);
 
-    // 2. Running: one status (no "running running"), Stop and Interrupt are separate buttons.
-    await launch.click();
+    // 2. Running: one status (no "running running"); the round button is now the stop square.
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Audit the configuration copy");
+    await page.getByRole("textbox", { name: "Message", exact: true }).press("Enter");
     const status = page.getByRole("region", { name: "Cycle status" });
     await expect(status.locator(".badge[data-state]")).toHaveText("running");
     await expect(status.getByRole("heading", { level: 3 })).toHaveText("Cycle");
     await expect(status).not.toContainText(/running\s*running/);
     await expectCard(status, "Status card");
     await expect(status.locator(".cy-folding ul"), "folded steps stay hidden").toBeHidden();
-    const stop = status.getByRole("button", { name: "Stop", exact: true });
-    const interrupt = status.getByRole("button", { name: "Interrupt", exact: true });
-    await expectButton(stop, "Stop");
-    await expectButton(interrupt, "Interrupt");
-    await expectApart(stop, interrupt, "Stop/Interrupt");
+    const stop = page.locator(".hc-send.hc-send-stop");
+    await expect(stop).toHaveAttribute("aria-label", "Stop");
+    // The square on a filled round button: at least 3:1 for its glyph, and never white-on-light-blue.
+    expect.soft((await look(stop)).contrast, "Stop: glyph contrast").toBeGreaterThanOrEqual(3);
+    expect.soft((await look(stop)).background[3], "Stop is a filled button").toBe(1);
+    const working = page.locator(".hc-feed .hc-working");
+    await expect(working).toBeVisible();
+    expect.soft((await look(working)).contrast, "«Работает N с» contrast").toBeGreaterThanOrEqual(4.5);
     const rail = page.getByRole("complementary", { name: "Active cycles across folders" });
     await expectCard(rail, "Cycles rail");
     await expectApart(rail.getByText("Cycles", { exact: true }), rail.getByRole("button", { name: "Stop all", exact: true }), "Cycles/Stop all");

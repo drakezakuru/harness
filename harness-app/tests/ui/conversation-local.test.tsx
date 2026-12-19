@@ -22,6 +22,7 @@ function fixture() {
     openTab: vi.fn(), approval: null as ReturnType<typeof useStudio>["approval"], resolveApproval: vi.fn(),
     diffs: [] as ReturnType<typeof useStudio>["diffs"], rollbackId: null as string | null,
     requestRollback: vi.fn(), preview: vi.fn(), chooseFolder: vi.fn(), folderName: "Design lab",
+    folderId: null as string | null, folders: [] as ReturnType<typeof useStudio>["folders"], selectFolder: vi.fn(),
     openSettings: vi.fn(), models: ["Studio", "Notebook"], model: "Studio", setModel: vi.fn(),
     permissionMode: "ask" as const, theme: "zai-dark", tab: null, togglePane: vi.fn(), openExample: vi.fn(),
     diffOrigin: "example" as ReturnType<typeof useStudio>["diffOrigin"],
@@ -35,11 +36,13 @@ describe("isolated local conversation", () => {
   it("labels the simulation, limits shortcuts to local actions, and controls the shared draft", () => {
     const { rerender } = render(<ConversationPane />);
     expect(markdownImports.count).toBe(0);
-    expect(screen.getByText("Simulation")).toBeTruthy();
-    const shortcuts = within(screen.getByRole("group", { name: /quick actions/i }));
-    expect(shortcuts.getAllByRole("button")).toHaveLength(2);
-    fireEvent.click(shortcuts.getByRole("button", { name: "Review changes" }));
-    expect(local.openTab).toHaveBeenCalledWith("diff");
+    expect(document.querySelector(".hc-status-pill")?.textContent).toBe("Local core · simulation");
+    // W046-12: the empty screen offers suggestion chips; a chip puts its prompt into the draft.
+    const suggestions = within(screen.getByRole("group", { name: "Suggestions" }));
+    expect(suggestions.getAllByRole("button")).toHaveLength(4);
+    fireEvent.click(suggestions.getByRole("button", { name: "Review changes" }));
+    expect(local.setDraft).toHaveBeenLastCalledWith("Review the current diff for bugs, secrets and edge cases without modifying files.");
+    expect(local.openTab).not.toHaveBeenCalled();
     const input = screen.getByRole("textbox", { name: /message/i });
     fireEvent.change(input, { target: { value: "A local question" } });
     expect(local.setDraft).toHaveBeenCalledWith("A local question");
@@ -50,7 +53,9 @@ describe("isolated local conversation", () => {
     expect(local.submit).not.toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(local.submit).toHaveBeenCalledExactlyOnceWith("A local question", "composer");
-    fireEvent.change(screen.getByRole("combobox", { name: /model/i }), { target: { value: "Notebook" } });
+    // W046-06: the model is a chip with a «profile → model» popover instead of a native select.
+    fireEvent.click(screen.getByRole("button", { name: /^Model:/i }));
+    fireEvent.click(screen.getByRole("option", { name: "Notebook" }));
     expect(local.setModel).toHaveBeenCalledWith("Notebook");
   });
 
@@ -63,22 +68,23 @@ describe("isolated local conversation", () => {
     local.draft = "Keep the width";
     local.diffs = [{ path: "layout.ts", status: "modified", unified_diff: "--- a/layout.ts\n+++ b/layout.ts\n@@ -1,1 +1,2 @@\n-old\n+new\n+another" }];
     render(<ConversationPane />);
-    expect(screen.getByText("Simulation")).toBeTruthy();
-    const step = screen.getByText(/explanatory step/i).closest("details");
+    expect(document.querySelector(".hc-status-pill")?.textContent).toBe("Local core · simulation");
+    const step = screen.getByText(/^(Thought|Думал)/i).closest("details");
     expect(step?.open).toBe(false);
     fireEvent.click(step!.querySelector("summary")!);
     expect(step?.open).toBe(true);
     expect(within(step!).getByText("Display the sample outline.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /^steer$/i }));
+    // W046-06: while a local run is going, Enter steers it and the round button is ■.
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /message/i }), { key: "Enter" });
     expect(local.submit).toHaveBeenCalledExactlyOnceWith("Keep the width", "composer");
     fireEvent.click(screen.getByRole("button", { name: /^stop$/i }));
     expect(local.stop).toHaveBeenCalledOnce();
-    for (const [name, tab] of [[/completed 1\/3/i, "plan"], [/active 1/i, "swarm"], [/1 file changed/i, "diff"]] as const) {
+    for (const [name, tab] of [[/^Tasks 1\/3/i, "plan"], [/^Active 1/i, "swarm"], [/1 file changed/i, "diff"]] as const) {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(local.openTab).toHaveBeenLastCalledWith(tab);
     }
     expect(screen.getByText("+2")).toBeTruthy(); expect(screen.getByText("−1")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /rollback/i }).hasAttribute("disabled")).toBe(true);
+    expect(screen.getByRole("button", { name: /^undo$/i }).hasAttribute("disabled")).toBe(true);
   });
 
   it("counts confirmed file changes, not preview candidates or unchanged rows", () => {
@@ -103,8 +109,8 @@ describe("isolated local conversation", () => {
       local.draft = "я".repeat(20000 + n);
       local.diffs = Array.from({ length: n }, (_, i) => ({ path: `${i}.ts`, status: "modified" }));
       view.rerender(<LanguageProvider><ConversationPane /></LanguageProvider>);
-      expect(screen.getByRole("status").textContent).toContain(`на ${n} ${chars}.`);
-      expect(screen.getByRole("button", { name: `Изменено: ${n} ${files}` })).toBeTruthy();
+      expect(document.querySelector('.hc-validation[role="status"]')?.textContent).toContain(`на ${n} ${chars}.`);
+      expect(screen.getByRole("button", { name: new RegExp(`^${n} ${files}`) })).toBeTruthy();
     }
   });
 
@@ -125,7 +131,7 @@ describe("isolated local conversation", () => {
     expect(screen.queryByText("Apply workspace changes")).toBeNull();
     rerender(<ConversationPane permission={<aside>Workspace-owned review</aside>} />);
     expect(screen.getByText("Workspace-owned review")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /rollback/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^undo$/i }));
     expect(local.openTab).toHaveBeenLastCalledWith("diff");
     expect(screen.queryByRole("button", { name: /allow/i })).toBeNull();
     expect(local.resolveApproval).not.toHaveBeenCalled(); expect(local.approval.inspect).not.toHaveBeenCalled();
@@ -153,11 +159,12 @@ describe("isolated local conversation", () => {
     expect(card.getByText(original)).toBeTruthy();
     expect(screen.getByRole("heading", { name: original })).toBeTruthy();
     expect(within(screen.getByRole("log", { name: "История диалога" })).getByText(original)).toBeTruthy();
-    expect(screen.getByTitle("В контексте треда: 1 сообщение")).toBeTruthy();
+    // W046-06: the context counter left the composer for the right pane.
+    expect(screen.queryByTitle("В контексте треда: 1 сообщение")).toBeNull();
     expect((screen.getByRole("textbox", { name: "Сообщение" }) as HTMLTextAreaElement).value).toBe(local.draft);
-    const select = screen.getByRole("combobox", { name: "Локальная модель" });
-    expect((within(select).getByRole("option", { name: "Локальные заметки" }) as HTMLOptionElement).value).toBe("Local notes");
-    fireEvent.change(select, { target: { value: "Local notes" } }); expect(local.setModel).toHaveBeenCalledWith("Local notes");
+    fireEvent.click(screen.getByRole("button", { name: /^Модель:/i }));
+    expect(screen.getByRole("option", { name: "Локальные заметки" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "Локальные заметки" })); expect(local.setModel).toHaveBeenCalledWith("Local notes");
     fireEvent.click(card.getByRole("button", { name: "Отправить свой вариант" }));
     expect(local.resolveApproval).toHaveBeenCalledExactlyOnceWith(false);
     expect(local.submit).toHaveBeenCalledExactlyOnceWith(original);

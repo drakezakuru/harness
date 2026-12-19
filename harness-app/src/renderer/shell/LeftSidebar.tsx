@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Command, Folder, FolderMinus, FolderOpen, FolderPlus, Layers, MessageSquare, MessageSquarePlus, Monitor, Network, PanelLeftClose, Pin, PinOff, Search, Settings, Square, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { useStudio } from "../studio";
@@ -40,7 +40,7 @@ function ThreadRow({ task, selected, pinned, now, select, pin, stop }: {
   </div>;
 }
 
-export default function LeftSidebar({ onToggle, onNavigate }: { onToggle: () => void; onNavigate: () => void }) {
+export default function LeftSidebar({ onToggle, onNavigate, presetsGroup }: { onToggle: () => void; onNavigate: () => void; presetsGroup?: ReactNode }) {
   const s = useStudio(), { t } = useI18n();
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState("");
@@ -75,6 +75,7 @@ export default function LeftSidebar({ onToggle, onNavigate }: { onToggle: () => 
       <button className="st-action" onClick={() => s.setPalette(true)}><Command /><span>{t("Command Palette", "Палитра команд")}</span><kbd>Ctrl+K</kbd></button>
     </nav>
     <div className="st-sidebar-scroll">
+      {presetsGroup}
       <section aria-label={t("Projects", "Проекты")} className="st-section">
         <header className="st-section-header"><h2>{t("Projects", "Проекты")}</h2>{s.folders.length > 0 && <button className="st-icon" title={choose} aria-label={choose} onClick={() => void s.chooseFolder()}><FolderPlus /></button>}</header>
         {s.folders.length === 0 && <button className="st-add-folder" onClick={() => void s.chooseFolder()}><FolderPlus />{choose}</button>}

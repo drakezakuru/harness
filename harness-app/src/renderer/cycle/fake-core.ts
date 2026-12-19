@@ -1,6 +1,5 @@
 import { permissionForLaunch } from "../../shared/cycle-launch";
 import type {
-  CycleDraft,
   CycleLaunch,
   CycleFinding,
   CycleSubagent,
@@ -177,22 +176,20 @@ export class FakeCycleTransport {
     folderToken: string;
     folderName: string;
     /** Contract 4 launch (chat-first). */
-    launch?: CycleLaunch;
-    /** @deprecated legacy form draft (still used by older UI tests). */
-    draft?: CycleDraft;
+    launch: CycleLaunch;
     scenario?: FakeScenarioHooks;
   }): CycleRunSnapshot {
-    const legacy = args.draft;
     const launch = args.launch;
+    const planFirst = launch.phase === "plan";
     const d = {
-      goal: launch?.text.trim() ?? legacy?.goal ?? "",
-      role: legacy?.role ?? "lead",
-      preset: legacy?.preset ?? "custom",
-      permission: launch ? permissionForLaunch(launch) : legacy?.permission ?? "ask",
-      network: legacy?.network ?? "denied",
-      planBeforeEdit: legacy?.planBeforeEdit ?? false,
-      usageTracked: legacy?.usageTracked ?? false,
-    } as const;
+      goal: launch.text.trim(),
+      role: "lead",
+      preset: "custom" as const,
+      permission: permissionForLaunch(launch),
+      network: "denied" as const,
+      planBeforeEdit: planFirst,
+      usageTracked: false,
+    };
     const existingActive = [...this.runs.values()].find(
       (r) =>
         r.folderId === args.folderId &&
@@ -307,7 +304,7 @@ export class FakeCycleTransport {
         { id: "last_checkpoint", labelEn: "Last checkpoint (step 1)", labelRu: "Последний checkpoint (шаг 1)", step: 1, kind: "last_checkpoint" },
       ],
       modelsUsed: ["fake/local-sim"],
-      ...(launch ? { launch, approval: launch.approval, phase: launch.phase, budget: launch.budget ?? {}, ...(launch.model ? { model: launch.model } : {}) } : {}),
+      launch, approval: launch.approval, phase: launch.phase, budget: launch.budget ?? {}, ...(launch.model ? { model: launch.model } : {}),
     };
 
     if (snapshot.pendingQuestions.length > 0 && !d.planBeforeEdit) {
@@ -337,7 +334,8 @@ export class FakeCycleTransport {
   approvePlan(cycleId: string, decision: "approve" | "revise", note?: string): CycleRunSnapshot {
     const r = this.runs.get(cycleId);
     if (!r) throw new Error("cycle_not_found");
-    if (r.permission === "read_only") throw new Error("forbidden: plan.approve forbidden in read_only");
+    // Owner decision (2026-12-19): Approve leaves plan mode and starts implementation — the plan phase
+    // keeps the rights of the chosen access mode, so no launch is refused as "read_only".
     if (r.state !== "waiting_plan") throw new Error("invalid_request: not waiting_plan");
     r.pendingPlan = null;
     r.state = "running";

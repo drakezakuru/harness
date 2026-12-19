@@ -16,7 +16,8 @@ test("Keyboard shortcuts Ctrl+, Ctrl+K Esc and focus restoration work in cycle S
   await page.keyboard.press("Control+k");
   const palette = page.getByRole("dialog", { name: "Command Palette" });
   await expect(palette).toBeVisible();
-  await expect(palette.getByRole("option", { name: /Start cycle/ })).toBeVisible();
+  // W046-05: «Start cycle» is now «New task» — it focuses the composer, the launch surface.
+  await expect(palette.getByRole("option", { name: /New task/ })).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(palette).toHaveCount(0);

@@ -1,4 +1,5 @@
 import { expect, test as base, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { openDiff } from "./composer-launch";
 import { saveNote } from "./composer-note";
 
 // Keep Playwright's per-test page/context. Install guards before the first
@@ -85,7 +86,7 @@ test.describe("Russian system locale", () => {
     await expect(page.locator("html")).toHaveAttribute("lang", "ru");
     await expect(page.getByRole("heading", { name: "Проекты", exact: true })).toBeVisible();
     await expect(button(page, "Отправить")).toBeVisible();
-    await expect(page.locator(".hc-greeting")).toContainText("Здравствуйте.");
+    await expect(page.locator(".hc-greeting")).toContainText("С чего начнём?");
     await expect(page.locator(".hc-greeting")).not.toContainText(/Доброе утро|Добрый день|Добрый вечер|Доброй ночи/);
   });
 });
@@ -126,7 +127,7 @@ test("live language changes preserve authored text, drafts and inspector input",
   await saveNote(page, authored);
   await expect(page.getByRole("log")).toContainText("No agent was started.");
   await message(page, "en").fill(draft);
-  await button(page, "Diff (0)").click();
+  await openDiff(page, "en");
   await page.getByRole("textbox", { name: ui.en.staging }).fill(staging); // Only type; never request staging.
   for (const [from, to] of [["en", "ru"], ["ru", "en"]] as const) {
     await openAppearance(page, from);
@@ -242,7 +243,7 @@ test("Diff opens a real file chooser, keeps imported patch read-only and posts a
   await page.goto("/");
   const draft = "Unsent composer draft";
   await message(page, "en").fill(draft);
-  await button(page, "Diff (0)").click();
+  await openDiff(page, "en");
   const diff = page.getByRole("tabpanel", { name: "Diff", exact: true });
   const chooserEvent = page.waitForEvent("filechooser");
   await button(diff, "Open patch").click();
@@ -290,7 +291,7 @@ for (const width of [1280, 390]) {
       await fitsScreen(page, page.getByRole("button").or(page.getByRole("combobox")).or(message(page, lang)));
       await evidence(page, info, `home-${lang}-${width}`);
     }
-    await button(page, "Изменения (0)").click();
+    await openDiff(page, "ru");
     const panel = page.getByRole("tabpanel", { name: "Изменения", exact: true });
     await expect(panel).toBeVisible();
     await expect(panel.getByRole("region", { name: "Изменения и синхронизация", exact: true })).toBeVisible();

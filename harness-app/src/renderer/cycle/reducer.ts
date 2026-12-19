@@ -1,7 +1,7 @@
 import { isPermissionMode } from "../../shared/permissions";
 import { isApprovalMode, isCyclePhase, permissionForLaunch } from "../../shared/cycle-launch";
 import { isSubagentColor } from "../../shared/subagents";
-import type { CycleDraft, CycleLaunch, CycleRunSnapshot, CycleState, CycleSubagent, CycleSubagentStep, CycleTaskItem } from "./types";
+import type { CycleLaunch, CycleRunSnapshot, CycleState, CycleSubagent, CycleSubagentStep, CycleTaskItem } from "./types";
 
 type Wire = Record<string, unknown>;
 export const isTerminalCycle = (state: CycleState) => ["stopped", "completed", "error", "crashed"].includes(state);
@@ -16,15 +16,12 @@ const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v i
 const objects = (value: unknown): Wire[] => Array.isArray(value) ? value.map(obj).filter((v): v is Wire => v !== null) : [];
 const upsert = <T,>(list: T[], value: T, same: (item: T) => boolean): T[] => list.some(same) ? list.map(item => same(item) ? value : item) : [...list, value];
 
-/** New projection for a launch (contract 4); a legacy `CycleDraft` is still accepted until the form code is gone. */
-export function newRealRun(cycle: string, folderId: string, folderName = "", start?: CycleLaunch | CycleDraft): CycleRunSnapshot {
-  const draft = start && "goal" in start ? start : undefined;
-  const launch = start && "text" in start ? start : undefined;
+/** New projection for a contract-4 launch (chat-first). */
+export function newRealRun(cycle: string, folderId: string, folderName = "", launch?: CycleLaunch): CycleRunSnapshot {
   return {
-    cycle, folderId, folderToken: folderId, folderName, goal: launch?.text.trim() ?? draft?.goal ?? "", role: draft?.role ?? "lead",
-    preset: draft?.preset ?? "custom", planBeforeEdit: draft?.planBeforeEdit,
-    permission: launch ? permissionForLaunch(launch) : draft?.permission ?? "ask", network: draft?.network ?? "denied",
-    ...(draft ? { launchDraft: draft } : {}),
+    cycle, folderId, folderToken: folderId, folderName, goal: launch?.text.trim() ?? "", role: "lead",
+    preset: "custom", planBeforeEdit: launch?.phase === "plan",
+    permission: launch ? permissionForLaunch(launch) : "ask", network: "denied",
     ...(launch ? { launch, approval: launch.approval, phase: launch.phase, budget: launch.budget ?? {}, ...(launch.model ? { model: launch.model } : {}) } : {}),
     state: "starting", partial: false, aborted: false, step: 0, lastSeq: 0, stages: [], activeStageId: null,
     steps: [], subagents: [], pendingPlan: null, pendingQuestions: [], pendingPermission: null,

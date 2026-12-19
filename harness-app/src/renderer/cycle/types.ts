@@ -25,36 +25,20 @@ export type CyclePresetId = "custom" | "bugfix" | "refactor" | "audit" | "migrat
 export type PermissionDecision = "allow_once" | "allow_session" | "allow_project" | "deny";
 export type VerificationChip = "pass" | "real_fail" | "timeout" | "infra" | "flaky";
 
+/** Check presets (`cycle/presets.ts`) — reached from the composer through `/`. */
 export interface CyclePreset {
   id: CyclePresetId;
+  /** Slash name of the preset (`/bugfix`); the same in both languages. */
+  slug: string;
   labelEn: string;
   labelRu: string;
   descriptionEn: string;
   descriptionRu: string;
+  /** Suggested access mode; never raised above the owner's current mode. */
   recommendedPermission: PermissionMode;
-  defaultRole: string;
+  /** The preset asks for a plan first: read-only plan, owner review, then implementation. */
   planBeforeEdit: boolean;
   network: "denied" | "gate";
-}
-
-/**
- * @deprecated 0.1.4.6 (Q4): the Start cycle form is removed; launches use `CycleLaunch` (contract 4).
- * Kept only so the legacy `StartCard` compiles until Z4 deletes it; `confirmStart` maps it onto `CycleLaunch`.
- */
-export interface CycleDraft {
-  goal: string;
-  preset: CyclePresetId;
-  role: string;
-  permission: PermissionMode;
-  planBeforeEdit: boolean;
-  deadlineKind: "minutes" | "until_stop";
-  deadlineMinutes: number;
-  network: "denied" | "gate";
-  usageTracked: boolean;
-  maxUsd?: number;
-  skill?: string;
-  slashCommand?: string;
-  overrideBadge: boolean;
 }
 
 export interface CycleStage {
@@ -229,6 +213,7 @@ export interface CycleRunSnapshot {
   folderToken: string;
   folderName: string;
   goal: string;
+  /** Role of the local simulation lead (display only; real launches have no role field). */
   role?: string;
   /** Contract 4 launch of this run (chat-first). */
   launch?: CycleLaunch;
@@ -236,8 +221,6 @@ export interface CycleRunSnapshot {
   phase?: CyclePhase;
   budget?: CycleBudget;
   model?: string;
-  /** @deprecated legacy form draft; see `CycleDraft`. */
-  launchDraft?: CycleDraft;
   planBeforeEdit?: boolean;
   preset: CyclePresetId;
   permission: PermissionMode;

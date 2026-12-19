@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeEvent, RpcRequest, RpcResponse } from "../src/shared/ipc";
 import { DesktopClient } from "../src/renderer/api/client";
 import { FakeCycleTransport } from "../src/renderer/cycle/fake-core";
-import { selectActiveSubagents, selectTaskProgress } from "../src/renderer/cycle/reducer";
-import { CycleProvider, launchFromDraft, useCycle } from "../src/renderer/cycle/store";
+import { newRealRun, selectActiveSubagents, selectTaskProgress } from "../src/renderer/cycle/reducer";
+import { CycleProvider, launchFromRun, useCycle } from "../src/renderer/cycle/store";
 
 const FOLDER = "a3557a15-d28c-40dc-9cef-0920afc35747";
 const frame = (op: string, fields: Record<string, unknown> = {}): RpcResponse =>
@@ -99,11 +99,14 @@ describe("CycleProvider.startCycle (contract 4)", () => {
     expect(selectTaskProgress(run)).toMatchObject({ done: 3, total: 5, source: "tasks" });
   });
 
-  it("maps a legacy form draft onto the launch (deprecated compatibility layer)", () => {
-    const base = { goal: " Fix ", preset: "custom", role: "lead", planBeforeEdit: false, network: "denied", usageTracked: false, overrideBadge: false } as const;
-    expect(launchFromDraft({ ...base, permission: "full", deadlineKind: "minutes", deadlineMinutes: 30 }, FOLDER))
-      .toEqual({ text: "Fix", approval: "ultra", phase: "build", budget: { seconds: 1800 }, project: FOLDER });
-    expect(launchFromDraft({ ...base, permission: "read_only", deadlineKind: "until_stop", deadlineMinutes: 30 }, null))
-      .toEqual({ text: "Fix", approval: "careful", phase: "plan", budget: {}, project: null });
+  it("rebuilds a contract-4 launch for a run restored from cycle.status (no form draft any more)", () => {
+    const base = newRealRun("c-old", FOLDER, "repo");
+    expect(launchFromRun({ ...base, goal: "Fix", permission: "full", phase: "build", budget: { steps: 200 }, model: "qwen3-coder" }))
+      .toEqual({ text: "Fix", approval: "ultra", phase: "build", budget: { steps: 200 }, model: "qwen3-coder" });
+    expect(launchFromRun({ ...base, goal: "Fix", permission: "ask", budget: { seconds: 1800 } }))
+      .toEqual({ text: "Fix", approval: "careful", phase: "build", budget: { seconds: 1800 } });
+    // A plan-phase run keeps the rights of its access mode (owner decision 2026-12-19).
+    expect(launchFromRun({ ...base, goal: "Fix", permission: "ask", phase: "plan" }))
+      .toEqual({ text: "Fix", approval: "careful", phase: "plan", budget: {} });
   });
 });
