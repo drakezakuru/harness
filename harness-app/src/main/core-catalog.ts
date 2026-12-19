@@ -155,6 +155,7 @@ export function normalizeCoreCatalogOutput(
   doc: unknown,
   params: Record<string, unknown>,
   saved?: Built["saved"],
+  trustWarnings: readonly string[] = [],
 ): CliFrame | BridgeError {
   switch (op) {
     case "presets.list": {
@@ -170,12 +171,13 @@ export function normalizeCoreCatalogOutput(
     case "presets.apply": {
       const row = isObj(doc) ? doc : {};
       const session = row["session"] ?? row["session_id"] ?? row["sessionId"];
-      const warnings = Array.isArray(row["warnings"]) ? row["warnings"].filter((w): w is string => typeof w === "string").slice(0, 20) : [];
+      const warnings = Array.isArray(row["warnings"]) ? row["warnings"].filter((w): w is string => typeof w === "string") : [];
       return {
         type: op,
         slug: String(params["presetSlug"]),
         session: typeof session === "string" && SESSION_ID_RE.test(session) ? session : null,
-        warnings: warnings.map((w) => w.slice(0, 500)),
+        // The folder-trust discovery notes come first: what the core found in the folder before trusting it.
+        warnings: [...trustWarnings, ...warnings].map((w) => w.slice(0, 500)).slice(0, 20),
       };
     }
     case "presets.delete":
@@ -210,18 +212,14 @@ export class CoreCatalog {
       desktopConfig: () => this.opts.configFor(),
       ...(folder ? { folder: { path: folder.path, config: () => this.opts.configFor(folder) } } : {}),
     });
-    const running = runCli(this.opts.cli, { argv: built.argv, stdin: built.stdin }, {
-      timeoutMs: declaredTimeout(op as OperationName, 15_000),
-      cwd: this.opts.sessionDir,
-      signal: this.opts.signal,
-    });
-    const untrack = this.opts.track?.(running);
-    let raw: Awaited<typeof running>;
-    try {
-      raw = await running;
-    } finally {
-      untrack?.();
+    // 0.1.4.6: the core refuses `presets apply` in a folder it does not trust (`untrusted_workdir`), and the
+    // Desktop has no trust operation of its own. The native confirmation was already consumed by the bridge
+    // for this request, so that confirmation is the owner's explicit approval to trust THIS folder.
+    let trustWarnings: string[] = [];
+    if (op === "presets.apply" && folder) {
+      trustWarnings = await this.trustFolder(folder.path);
     }
+    const raw = await this.exec(op, built.argv, built.stdin);
     const fail = (error: BridgeError): InvokeResult => ({
       ok: false, op, exitCode: raw.code, frames: [], text: "",
       error: { ...error, message: redactText(error.message) },
@@ -229,8 +227,41 @@ export class CoreCatalog {
     if (raw.cancelled) return fail(bridgeError("interrupted", "cancelled_local", "operation was cancelled", raw.code));
     if (raw.timedOut) return fail(bridgeError("unavailable", "core_cli_timeout", `${op}: the core CLI timed out`, raw.code));
     if (raw.code !== 0) return fail(coreCliError(built.family, raw.code, coreErrorOf(raw.frames, raw.text)));
-    const frame = normalizeCoreCatalogOutput(op, coreDocument(raw.frames, raw.text), params, built.saved);
+    const frame = normalizeCoreCatalogOutput(op, coreDocument(raw.frames, raw.text), params, built.saved, trustWarnings);
     if (!isFrame(frame)) return fail(frame);
     return { ok: true, op, exitCode: 0, frames: [redactValue(frame)], text: "" };
+  }
+
+  /** One fixed core CLI invocation; tracked for cancellation like any other run. */
+  private async exec(op: string, argv: string[], stdin?: string) {
+    const running = runCli(this.opts.cli, { argv, stdin }, {
+      timeoutMs: declaredTimeout(op as OperationName, 15_000),
+      cwd: this.opts.sessionDir,
+      signal: this.opts.signal,
+    });
+    const untrack = this.opts.track?.(running);
+    try {
+      return await running;
+    } finally {
+      untrack?.();
+    }
+  }
+
+  /**
+   * `sqwidix trust allow <folder> --approve --scope folder --json`: trusts exactly the bound folder, never its
+   * parent. Returns the core's discovery notes as warnings; a refusal (a dangerous hook or setting in the
+   * folder) stops the apply with the core's reason.
+   */
+  private async trustFolder(path: string): Promise<string[]> {
+    const raw = await this.exec("trust.allow", ["trust", "allow", path, "--approve", "--scope", "folder", "--json"]);
+    const doc = coreDocument(raw.frames, raw.text);
+    const record = isObj(doc) ? doc : {};
+    const discovery = typeof record["discovery"] === "string" ? record["discovery"].trim() : "";
+    if (raw.cancelled || raw.timedOut || raw.code !== 0 || record["allowed"] !== true) {
+      const reason = typeof record["reason"] === "string" && record["reason"].trim()
+        ? record["reason"].trim() : "the core did not trust the folder for the preset";
+      throw bridgeError("forbidden", "preset_untrusted", reason.slice(0, 500));
+    }
+    return discovery ? [discovery.slice(0, 500)] : [];
   }
 }

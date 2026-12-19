@@ -133,12 +133,14 @@ describe("presets/subagents through the bridge and a stand-in core CLI", () => {
     while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
   });
 
-  function setup(stdout: string, exit: number) {
+  function setup(stdout: string, exit: number, trustOut?: string) {
     const root = mkdtempSync(join(tmpdir(), "hd-catalog-"));
     dirs.push(root);
     const cli = join(root, "core.sh");
     writeFileSync(join(root, "out.txt"), stdout);
-    writeFileSync(cli, `#!/bin/sh\nd=$(dirname "$0")\nprintf '%s\\n' "$*" >> "$d/argv.txt"\ncat > "$d/stdin.txt"\ncat "$d/out.txt"\nexit ${exit}\n`);
+    // A stand-in that knows two answers: `trust …` answers with trust-out.txt when the test provides one.
+    if (trustOut !== undefined) writeFileSync(join(root, "trust-out.txt"), trustOut);
+    writeFileSync(cli, `#!/bin/sh\nd=$(dirname "$0")\nprintf '%s\\n' "$*" >> "$d/argv.txt"\ncat > "$d/stdin.txt"\ncase "$1" in trust) [ ! -f "$d/trust-out.txt" ] || cat "$d/trust-out.txt" ;; *) cat "$d/out.txt" ;; esac\nexit ${exit}\n`);
     chmodSync(cli, 0o700);
     const work = join(root, "work");
     mkdirSync(work);
@@ -162,12 +164,27 @@ describe("presets/subagents through the bridge and a stand-in core CLI", () => {
     expect(ctx.argv()).toEqual(["subagents list --json", "subagents save --json", "subagents delete rev --json"]);
   });
 
-  it("presets.apply runs in the bound folder only; a declined confirmation never reaches the CLI", async () => {
-    const ctx = setup(JSON.stringify({ session: "s-new" }), 0);
-    expect(await presets(ctx.client).apply("p1", ctx.folderId)).toEqual({ slug: "p1", session: "s-new", warnings: [] });
-    expect(ctx.argv()[0]).toMatch(/^presets apply p1 --workdir .*\/work --json --config .*\.toml$/);
+  it("presets.apply trusts the bound folder (after native confirmation) and runs in it; declined never reaches CLI", async () => {
+    const ctx = setup(JSON.stringify({ session: "s-new", warnings: ["2 files differ from the manifest"] }), 0,
+      JSON.stringify({ trusted: true, allowed: true, result: "allowed", discovery: "Локальные hooks не найдены." }));
+    // Trust discovery notes come first, then the core's own apply warnings.
+    expect(await presets(ctx.client).apply("p1", ctx.folderId))
+      .toEqual({ slug: "p1", session: "s-new", warnings: ["Локальные hooks не найдены.", "2 files differ from the manifest"] });
+    // The owner confirmed the native dialog, so main trusts that single folder before applying the preset.
+    expect(ctx.argv()[0]).toMatch(/^trust allow .*\/work --approve --scope folder --json$/);
+    expect(ctx.argv()[1]).toMatch(/^presets apply p1 --workdir .*\/work --json --config .*\.toml$/);
     const noFolder = await ctx.bridge.rpc(invoke("presets.apply", { presetSlug: "p1" }));
     expect(noFolder).toMatchObject({ ok: false, error: { code: "folder_required" } });
+
+    // If trust fails (for example a dangerous hook in the folder), apply does not run and the error is typed.
+    // `trust allow --approve` answers `allowed: false` with the reason and exit 2 when the folder is not trusted.
+    const denied = setup(JSON.stringify({ session: "should-not-run" }), 2, JSON.stringify({ allowed: false, trusted: false, result: "declined", reason: "dangerous hook: pre-commit" }));
+    // Without the native confirmation nothing reaches the CLI at all — no trust is ever granted silently.
+    const unconfirmed = await denied.bridge.rpc(invoke("presets.apply", { presetSlug: "p1" }, { folderId: denied.folderId }));
+    expect(unconfirmed).toMatchObject({ ok: false, error: { code: "confirmation_required" } });
+    expect(() => denied.argv()).toThrow();
+    await expect(presets(denied.client).apply("p1", denied.folderId)).rejects.toMatchObject({ info: { code: "preset_untrusted" }, message: "dangerous hook: pre-commit" });
+    expect(denied.argv()).toHaveLength(1);
 
     const declined = setup("{}", 0);
     const bridge = new LocalFolderBridge({
