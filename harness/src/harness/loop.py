@@ -1086,6 +1086,8 @@ class AgentLoop:
         self._evidence: list[dict[str, Any]] = []
         # S139-18: the written plan waits for the owner's review.
         self._pending_plan: PlanArtifact | None = None
+        # 0.1.4.6: the owner asked for a revision of a plan-phase `finish`; the run goes on.
+        self._finish_plan_revised = False
         # S133-10: acceptance criteria of the current plan; None means "no criteria".
         self._acceptance: AcceptanceBoard | None = None
         # H08-S10-02: one-shot completion-gate for tasks without a formal WORK checklist.
@@ -2807,6 +2809,11 @@ class AgentLoop:
             # artifact, so the owner can review it and switch to build.
             if self.phase == PHASE_PLAN and not final:
                 rich_rep = self._save_finish_plan(action, rich_rep)
+                # 0.1.4.6: under an owner gate a plan-phase finish is reviewed like `plan_write`.
+                # `None` from the helper means "revise": this finish is not the end of the run.
+                reviewed = self._review_finish_plan(action, label, rich_rep)
+                if reviewed is not None or self._finish_plan_revised:
+                    return reviewed
             # S137-01/S137-02: finish is accepted only after the independent
             # verifier finds a fresh tool proof for every goal check.
             if not final and self._goal is not None:
@@ -3515,6 +3522,47 @@ class AgentLoop:
         except (PlanModeError, OSError):
             return rich_rep
         return artifact.review_payload()
+
+    def _review_finish_plan(self, action: Action, label: str, rich_rep: str | dict[str, Any]) -> Report | None:
+        """0.1.4.6: under an owner gate (sidecar `mode: plan`) a plan-phase `finish` is reviewed like `plan_write`.
+
+        The chat-first Desktop start asks for `plan_write`, but a model may answer with a plain `finish`
+        carrying the plan in its report. Without this the run ended without `plan.ready` and the owner
+        never saw the plan. Returns the terminal report for approve/stop, or None when the run goes on
+        (no gate, or the owner asked for a revision). Without a gate (CLI `--phase plan`, headless) nothing changes.
+        """
+        gate = self.s.plan_gate
+        self._finish_plan_revised = False
+        if gate is None or not isinstance(rich_rep, dict) or "plan_id" not in rich_rep:
+            return None
+        payload = {key: rich_rep.get(key) for key in ("plan_id", "summary", "files_planned", "risks", "plan_path", "plan_content")}
+        self._set_activity("ожидаю ревью плана владельцем")
+        try:
+            decision = gate(payload)
+        except Exception:  # noqa: BLE001 — the gate must not crash the loop
+            return self._finish("verification_failed", "ревью плана не удалось", True,
+                                pause_reason=PAUSE_VERIFIER_FAILED)
+        verdict = str((decision or {}).get("decision") or "stop")
+        note = redact(str((decision or {}).get("note") or ""))[:2000]
+        if verdict == "approve":
+            self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "plan.approved",
+                                        "plan_id": payload["plan_id"], "decision": "approve"})
+            self._line(f"ревью плана: approve ({payload['plan_id']}); режим build — со следующего запуска")
+            return self._finish("finish", f"план одобрен владельцем: {payload['plan_path']}", False,
+                                rich_report={**rich_rep, "approved": True})
+        if verdict == "revise":
+            self._line(f"ревью плана: revise — {note or 'без комментария'}")
+            self._done_step(action, label, "plan revise",
+                            f"План {payload['plan_id']} записан. Владелец просит доработать: "
+                            + (note or "без комментария") + ". Скорректируй план и вызови plan_write или finish снова.")
+            # Tell the finish handler to continue the run instead of ending it, and let the
+            # next finish (or plan_write) write a new revision instead of reusing this one.
+            self._finish_plan_revised = True
+            self._pending_plan = None
+            return None
+        self._done_step(action, label, "plan stopped", f"План {payload['plan_id']} записан. Владелец не одобрил план.")
+        return self._finish("stopped", "ревью плана остановлено владельцем", True,
+                            rich_report=payload, pause_reason="interrupted")
 
     def _plan_write(self, action: Action, label: str) -> Report | None:
         """Write the only allowed Plan-phase file and hand it to the owner (S139-18)."""

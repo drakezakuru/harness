@@ -7,9 +7,12 @@ import re
 from pathlib import Path
 
 import pytest
-
 from sqwidix.desktop_contract import (
-    MODEL_ID_RE, DesktopContractError, load_rules, permission_for_launch, validate_rpc_request,
+    MODEL_ID_RE,
+    DesktopContractError,
+    load_rules,
+    permission_for_launch,
+    validate_rpc_request,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,7 +44,10 @@ def test_rules_enums_and_token_ban():
 
 
 def test_permission_for_launch_matches_ts():
-    assert permission_for_launch("careful", "plan") == "read_only"
-    assert permission_for_launch("ultra", "build") == "full"
-    for mode in ("careful", "smart", "always"):
-        assert permission_for_launch(mode, "build") == "ask"
+    # Owner decision 2026-12-19: approve → implementation. The phase does not lower the permission: a plan
+    # launch needs `plan.approve`, which the protocol refuses in read_only; the sidecar keeps the plan run
+    # itself read-only until approval.
+    for phase in ("plan", "build"):
+        for mode in ("careful", "smart", "always"):
+            assert permission_for_launch(mode, phase) == "ask"
+        assert permission_for_launch("ultra", phase) == "full"
