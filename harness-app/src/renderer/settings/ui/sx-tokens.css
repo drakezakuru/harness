@@ -1,0 +1,23 @@
+/* Z5 surface tokens. Roles follow the 0.1.4.6 mock-ups (--canvas, --card, --fg-2, --primary …).
+   TODO(merge): Z4 introduces these tokens in renderer/styles/tokens.css; until then each one falls back
+   to the current studio token. Declared on component roots so a themed ancestor wins. */
+.sx-settings, .sx-modal, .sx-preset-cards, .sx-preset-side {
+  --sx-sidebar: var(--sidebar, var(--bg-sidebar));
+  --sx-canvas: var(--canvas, var(--bg-canvas));
+  --sx-card: var(--card, var(--bg-card));
+  --sx-card-2: var(--card-2, color-mix(in srgb, var(--fg-primary) 5%, var(--bg-card)));
+  --sx-hover: var(--hover, color-mix(in srgb, var(--fg-primary) 6%, transparent));
+  --sx-sel: var(--sel, color-mix(in srgb, var(--fg-primary) 9%, transparent));
+  --sx-pick: var(--pick, color-mix(in srgb, var(--fg-primary) 16%, var(--bg-card)));
+  --sx-fg: var(--fg, var(--fg-primary));
+  --sx-fg-2: var(--fg-2, var(--fg-muted));
+  --sx-fg-3: var(--fg-3, color-mix(in srgb, var(--fg-muted) 72%, var(--bg-canvas)));
+  --sx-line: var(--line, var(--border));
+  --sx-primary: var(--primary, var(--fg-primary));
+  --sx-primary-fg: var(--primary-fg, var(--bg-canvas));
+  --sx-bad: var(--bad, var(--destructive));
+  --sx-warn: var(--warn, var(--warning));
+  --sx-scrim: var(--scrim, rgb(0 0 0 / 55%));
+  --sx-shadow: var(--shadow, 0 12px 40px rgb(0 0 0 / 35%));
+  --sx-mono: var(--font-mono, ui-monospace, monospace);
+}

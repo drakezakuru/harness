@@ -1,0 +1,22 @@
+@import "../settings/ui/sx-tokens.css";
+
+/* Preset cards on the empty screen (mock-up `empty`). */
+.sx-preset-cards { margin-block-start: 28px; inline-size: 100%; }
+.sx-preset-cards-head { display: flex; align-items: center; gap: 6px; color: var(--sx-fg-3); font-size: 12.5px; }
+.sx-preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin-block-start: 8px; }
+.sx-preset-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: start; padding: 11px 14px;
+  border: 0; border-radius: 12px; background: var(--sx-card); color: var(--sx-fg); font: inherit; cursor: pointer; }
+.sx-preset-card:hover { background: color-mix(in srgb, var(--sx-card) 88%, var(--sx-fg)); }
+.sx-preset-card span { color: var(--sx-fg-2); font-size: 12.5px; }
+.sx-preset-card:disabled { cursor: progress; }
+.sx-preset-error { color: var(--sx-bad); font-size: 12.5px; margin: 6px 0 0; }
+
+/* «Пресеты» group in the task sidebar. */
+.sx-preset-side { display: flex; flex-direction: column; gap: 2px; }
+.sx-preset-side-head { display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px; color: var(--sx-fg-3); font-size: 12.5px; }
+.sx-preset-side-row { display: flex; align-items: center; gap: 8px; block-size: 32px; padding: 0 10px 0 12px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--sx-fg); font: 13.5px/1.2 inherit; text-align: start; cursor: pointer; }
+.sx-preset-side-row:hover { background: var(--sx-hover); }
+.sx-preset-side-ico { inline-size: 12px; flex: none; display: grid; place-items: center; color: var(--sx-fg-2); }
+.sx-preset-side-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sx-preset-side-age { color: var(--sx-fg-3); font-size: 12px; }

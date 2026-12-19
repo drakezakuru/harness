@@ -1,0 +1,70 @@
+/* Shared Z5 controls: setting rows, toggles, buttons, fields, modal (mock-ups `subagents`, `editor`, `preset`). */
+.sx-group { background: var(--sx-card); border-radius: 12px; }
+.sx-group-title { font-size: 14px; font-weight: 600; color: var(--sx-fg); padding: 13px 16px 0; }
+.sx-group-title + .sx-row { border-top: 0; }
+.sx-row { display: flex; align-items: center; gap: 12px; padding: 13px 16px; border-top: 1px solid var(--sx-line); }
+.sx-row:first-child { border-top: 0; }
+.sx-row-text { flex: 1; min-width: 0; }
+.sx-row-title { font-weight: 600; color: var(--sx-fg); display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.sx-row-desc { color: var(--sx-fg-2); font-size: 13px; }
+.sx-row-control { display: flex; align-items: center; gap: 10px; flex: none; }
+.sx-layers .sx-row { padding: 11px 14px; }
+
+.sx-toggle { position: relative; inline-size: 34px; block-size: 20px; flex: none; border-radius: 99px; border: 0; padding: 0;
+  background: var(--sx-pick); cursor: pointer; }
+.sx-toggle::after { content: ""; position: absolute; inset-block-start: 3px; inset-inline-start: 3px; inline-size: 14px; block-size: 14px;
+  border-radius: 50%; background: var(--sx-fg-3); transition: inset-inline-start .12s; }
+.sx-toggle[data-on] { background: var(--sx-primary); }
+.sx-toggle[data-on]::after { inset-inline-start: 17px; background: var(--sx-primary-fg); }
+.sx-toggle:disabled { opacity: .45; cursor: not-allowed; }
+.sx-toggle:focus-visible, .sx-btn:focus-visible, .sx-input:focus-visible, .sx-icon-btn:focus-visible { outline: 2px solid var(--focus-ring, var(--sx-fg)); outline-offset: 2px; }
+
+.sx-btn { display: inline-flex; align-items: center; gap: 6px; block-size: 32px; padding: 0 14px; border-radius: 9px; font: 500 13.5px/1 inherit;
+  border: 1px solid transparent; background: transparent; color: var(--sx-fg); cursor: pointer; white-space: nowrap; }
+.sx-btn-p { background: var(--sx-primary); color: var(--sx-primary-fg); }
+.sx-btn-s { border-color: var(--sx-line); }
+.sx-btn-g { color: var(--sx-bad); }
+.sx-btn:disabled { opacity: .5; cursor: not-allowed; }
+.sx-icon-btn { display: inline-grid; place-items: center; inline-size: 28px; block-size: 28px; border-radius: 8px; border: 0; background: transparent;
+  color: var(--sx-fg-3); cursor: pointer; }
+.sx-icon-btn:hover { background: var(--sx-hover); color: var(--sx-fg); }
+
+.sx-field { margin-block-end: 16px; }
+.sx-field-tight { margin-block-end: 6px; }
+.sx-field > label, .sx-label { display: block; font-weight: 600; margin-block-end: 6px; color: var(--sx-fg); }
+.sx-field-hint { color: var(--sx-fg-2); font-size: 13px; margin: -2px 0 6px; }
+.sx-field-error { color: var(--sx-bad); font-size: 12.5px; margin: 6px 0 0; }
+.sx-input { box-sizing: border-box; inline-size: 100%; background: var(--sx-card); border: 1px solid var(--sx-line); border-radius: 10px;
+  padding: 9px 12px; color: var(--sx-fg); font: inherit; }
+textarea.sx-input { min-block-size: 96px; resize: vertical; font-size: 13px; line-height: 1.5; }
+.sx-select-wrap { position: relative; display: flex; align-items: center; }
+.sx-select { appearance: none; padding-inline-end: 34px; cursor: pointer; }
+.sx-select-chev { position: absolute; inset-inline-end: 12px; pointer-events: none; color: var(--sx-fg-2); }
+.sx-chip-select select { appearance: none; border: 0; background: transparent; color: var(--sx-fg-2); font: 12.5px/1 inherit; block-size: 26px;
+  padding: 0 22px 0 9px; border-radius: 8px; cursor: pointer; }
+.sx-chip-select select:hover { background: var(--sx-hover); }
+.sx-chip-select .sx-select-chev { inset-inline-end: 4px; }
+
+.sx-check { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--sx-fg); cursor: pointer; position: relative; }
+.sx-check input { position: absolute; opacity: 0; inline-size: 16px; block-size: 16px; margin: 0; cursor: pointer; }
+.sx-box { inline-size: 16px; block-size: 16px; border: 1.5px solid var(--sx-fg-3); border-radius: 4px; flex: none; position: relative; box-sizing: border-box; }
+.sx-check input:checked + .sx-box { background: var(--sx-primary); border-color: var(--sx-primary); }
+.sx-check input:checked + .sx-box::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px;
+  border: solid var(--sx-primary-fg); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.sx-check input:focus-visible + .sx-box { outline: 2px solid var(--focus-ring, var(--sx-fg)); outline-offset: 2px; }
+.sx-risk-dot { inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--sx-bad); flex: none; }
+
+.sx-mono { font-family: var(--sx-mono); }
+
+.sx-modal { box-sizing: border-box; inline-size: min(520px, calc(100vw - 32px)); max-block-size: calc(100dvh - 32px); padding: 0; margin: auto;
+  background: var(--sx-card); color: var(--sx-fg); border: 1px solid var(--sx-line); border-radius: 16px; box-shadow: var(--sx-shadow);
+  font: var(--ui-font-size, 14px)/1.45 var(--font-sans, system-ui, sans-serif); overflow: auto; }
+.sx-modal::backdrop { background: var(--scrim, rgb(0 0 0 / 55%)); backdrop-filter: blur(2px); }
+.sx-modal-body { padding: 22px; }
+.sx-modal h3 { margin: 0 0 6px; font-size: 17px; }
+.sx-modal-sub { color: var(--sx-fg-2); margin: 0 0 14px; }
+.sx-modal-acts { display: flex; justify-content: flex-end; gap: 8px; }
+.sx-modal .sx-input { background: var(--sx-canvas); }
+.sx-modal .sx-layers { background: transparent; }
+.sx-keys-note { display: flex; gap: 8px; align-items: center; background: var(--sx-card-2); color: var(--sx-fg-2); border-radius: 10px;
+  padding: 9px 12px; font-size: 13px; margin: 12px 0; }

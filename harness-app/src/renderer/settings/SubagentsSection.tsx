@@ -1,252 +1,163 @@
-import { useState } from "react";
+// Settings → Субагенты (mock-up `subagents`, W046-14): user and built-in templates through IPC `subagents.*`.
+// The editor (mock-up `editor`) is a lazy chunk. Project roles from 0.1.4.5 stay below the list.
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n";
-import { displayError, SettingsInventoryStatus, useSettingsItems, type NativeSettingsScope } from "./nativeSettings";
+import type { NativeSettingsScope } from "./nativeSettings";
+import { demoSubagents, nativeSubagents, toolsBadge, type SubagentSource, type SubagentTemplate } from "./subagentModel";
+import { Icon } from "./ui/icons";
+import { SquidAvatar } from "./ui/SquidAvatar";
+import { Toggle } from "./ui/controls";
+import WorkspaceRoles from "./WorkspaceRoles";
 
-export interface LocalRoleEntry {
-  name: string;
-  description: string;
-  model: string;
-  readOnly: boolean;
-  injectAgentsMd: boolean;
-  prompt: string;
+export type { LocalRoleEntry } from "./WorkspaceRoles";
+
+const SubagentEditor = lazy(() => import("./SubagentEditor"));
+
+let previewSource: SubagentSource | null = null;
+/** One in-memory demo list per window, so edits survive switching settings pages in the web preview. */
+function previewSubagents(): SubagentSource {
+  previewSource ??= demoSubagents();
+  return previewSource;
 }
+/** Test hook. */
+export function resetPreviewSubagents() { previewSource = null; }
 
-const DEFAULT_ROLES: LocalRoleEntry[] = [
-  {
-    name: "critic-general",
-    description: "General read-only quality reviewer",
-    model: "",
-    readOnly: true,
-    injectAgentsMd: true,
-    prompt: "ROLE (critic-general): Inspect changed code read-only and emit structured findings.",
-  },
-  {
-    name: "security-auditor",
-    description: "Read-only security & injection auditor",
-    model: "",
-    readOnly: true,
-    injectAgentsMd: true,
-    prompt: "ROLE (security-auditor): Check path traversal, secret leaks, and permissions read-only.",
-  },
-  {
-    name: "qa-engineer",
-    description: "Read-only test gap & edge-case checker",
-    model: "",
-    readOnly: true,
-    injectAgentsMd: true,
-    prompt: "ROLE (qa-engineer): Identify missing regression tests and race conditions.",
-  },
-];
+type Load = { status: "loading" | "ready" | "error"; items: SubagentTemplate[]; error: string | null };
 
-export default function SubagentsSection({
-  onSaveRole, scope,
-}: {
-  scope?: NativeSettingsScope;
-  onSaveRole?: (role: LocalRoleEntry) => Promise<void> | void;
-}) {
-  if (scope) return <NativeSubagents scope={scope} />;
-  return <DemoSubagents initialRoles={DEFAULT_ROLES} onSaveRole={onSaveRole} />;
-}
-
-function DemoSubagents({ initialRoles, onSaveRole }: { initialRoles: LocalRoleEntry[]; onSaveRole?: (role: LocalRoleEntry) => Promise<void> | void }) {
+export default function SubagentsSection({ scope }: { scope?: NativeSettingsScope }) {
   const { t } = useI18n();
-  const [roles, setRoles] = useState(initialRoles);
-  const [selectedName, setSelectedName] = useState<string>(DEFAULT_ROLES[0]!.name);
-  const current = roles.find((r) => r.name === selectedName) ?? roles[0]!;
-  const [draft, setDraft] = useState<LocalRoleEntry>(current);
-  const [status, setStatus] = useState<string | null>(null);
+  const client = scope?.client;
+  const source = useMemo(() => (client ? nativeSubagents(client) : previewSubagents()), [client]);
+  const [load, setLoad] = useState<Load>({ status: "loading", items: [], error: null });
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
 
-  function pickRole(name: string) {
-    setSelectedName(name);
-    const found = roles.find((r) => r.name === name);
-    if (found) setDraft(found);
-    setStatus(null);
+  const reload = useCallback(async () => {
+    setLoad((prev) => ({ ...prev, status: "loading", error: null }));
+    try {
+      setLoad({ status: "ready", items: await source.list(), error: null });
+    } catch (e) {
+      setLoad({ status: "error", items: [], error: e instanceof Error ? e.message : String(e) });
+    }
+  }, [source]);
+  useEffect(() => { void reload(); }, [reload]);
+
+  const q = query.trim().toLowerCase();
+  const visible = load.items.filter((row) => !q || [row.title, row.slug, row.description].some((s) => s.toLowerCase().includes(q)));
+  const own = visible.filter((row) => !row.builtin);
+  const builtin = visible.filter((row) => row.builtin);
+
+  async function toggle(row: SubagentTemplate, enabled: boolean) {
+    setPending(row.slug); setNotice(null);
+    try {
+      const saved = await source.save({
+        slug: row.slug, title: row.title, description: row.description, color: row.color ?? "blue", model: row.model,
+        tools: [...row.tools], readOnly: row.readOnly, injectAgentsMd: row.injectAgentsMd, prompt: row.prompt || row.title, enabled,
+      });
+      if (saved) setLoad((prev) => ({ ...prev, items: prev.items.map((r) => (r.slug === row.slug ? { ...r, enabled } : r)) }));
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPending(null);
+    }
   }
 
-  async function saveRole() {
-    if (!draft.name.trim()) return;
-    const cleaned: LocalRoleEntry = { ...draft, name: draft.name.trim() };
-    setRoles((prev) => {
-      const idx = prev.findIndex((r) => r.name === cleaned.name);
-      return idx >= 0 ? prev.map((r, i) => (i === idx ? cleaned : r)) : [...prev, cleaned];
-    });
-    setSelectedName(cleaned.name);
-    await onSaveRole?.(cleaned);
-    setStatus(t("Saved role configuration.", "Конфигурация роли сохранена."));
-  }
-
-  function deleteRole(name: string) {
-    setRoles((prev) => {
-      const next = prev.filter((r) => r.name !== name);
-      if (next.length > 0 && selectedName === name) {
-        setSelectedName(next[0]!.name);
-        setDraft(next[0]!);
+  async function remove(row: SubagentTemplate) {
+    setPending(row.slug); setNotice(null);
+    try {
+      if (await source.remove(row.slug)) {
+        setNotice(t(`Deleted ${row.title}.`, `Шаблон «${row.title}» удалён.`));
+        await reload();
       }
-      return next;
-    });
-    setStatus(t("Deleted role from local list.", "Роль удалена из локального списка."));
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPending(null);
+    }
   }
+
+  if (editing !== null) {
+    const template = editing === "" ? null : load.items.find((row) => row.slug === editing) ?? null;
+    return (
+      <Suspense fallback={<p className="sx-muted" role="status">{t("Loading the editor…", "Загрузка редактора…")}</p>}>
+        <SubagentEditor source={source} template={template} taken={new Set(load.items.map((r) => r.slug))}
+          onClose={(changed) => { setEditing(null); if (changed) void reload(); }} />
+      </Suspense>
+    );
+  }
+
+  const row = (item: SubagentTemplate) => {
+    const enabled = item.enabled !== false;
+    const modelBadge = item.model === "inherit" ? t("as the task", "как у задачи") : item.model;
+    // Built-in roles are read-only in the core; their toggle stays informational.
+    const canToggle = source.supportsEnabled && !item.builtin;
+    return (
+      <div className="sx-row sx-subagent" role="listitem" key={item.slug} data-slug={item.slug}>
+        <SquidAvatar color={item.color} />
+        <div className="sx-row-text">
+          <div className="sx-row-title">
+            <button type="button" className="sx-link" onClick={() => setEditing(item.slug)}
+              title={item.builtin ? t("View template", "Открыть шаблон") : t("Edit template", "Изменить шаблон")}>
+              {item.title}
+            </button>
+            <span className="sx-chiptag">{modelBadge}</span>
+            <span className="sx-chiptag">{toolsBadge(item, t)}</span>
+          </div>
+          {item.description && <div className="sx-row-desc">{item.description}</div>}
+        </div>
+        <div className="sx-row-control">
+          <Toggle checked={enabled} label={t(`Enabled: ${item.title}`, `Включён: ${item.title}`)} disabled={!canToggle || pending === item.slug}
+            onChange={(next) => void toggle(item, next)} />
+          {!item.builtin && (
+            <button type="button" className="sx-icon-btn" title={t("Delete", "Удалить")} aria-label={t(`Delete ${item.title}`, `Удалить ${item.title}`)}
+              disabled={pending === item.slug} onClick={() => void remove(item)}>
+              <Icon name="trash" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div className="ss-stack">
-      <div className="ss-row ss-card">
-        <label htmlFor="subagent-select">{t("Role", "Роль")}</label>
-        <select
-          id="subagent-select"
-          className="ss-input"
-          value={selectedName}
-          onChange={(e) => pickRole(e.currentTarget.value)}
-        >
-          {roles.map((r) => (
-            <option key={r.name} value={r.name}>
-              {r.name}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          className="ss-button"
-          onClick={() => {
-            const fresh: LocalRoleEntry = {
-              name: `custom-role-${roles.length + 1}`,
-              description: "Custom read-only subagent",
-              model: "",
-              readOnly: true,
-              injectAgentsMd: true,
-              prompt: "ROLE (custom): Inspect carefully without writing.",
-            };
-            setRoles((p) => [...p, fresh]);
-            setSelectedName(fresh.name);
-            setDraft(fresh);
-          }}
-        >
-          {t("New role", "Новая роль")}
-        </button>
-      </div>
-
-      <div className="ss-card ss-stack">
-        <label>
-          <span>{t("Name", "Имя")}</span>
-          <input
-            type="text"
-            className="ss-input"
-            aria-label={t("Role name", "Имя роли")}
-            value={draft.name}
-            onChange={(e) => setDraft({ ...draft, name: e.currentTarget.value })}
-          />
-        </label>
-        <label>
-          <span>{t("Model override", "Модель роли")}</span>
-          <input
-            type="text"
-            className="ss-input"
-            aria-label={t("Role model", "Модель роли")}
-            value={draft.model}
-            placeholder={t("Inherit project/main model", "Наследовать модель проекта/основную")}
-            onChange={(e) => setDraft({ ...draft, model: e.currentTarget.value })}
-          />
-        </label>
-        <label className="ss-check">
-          <input
-            type="checkbox"
-            checked={draft.readOnly}
-            onChange={(e) => setDraft({ ...draft, readOnly: e.currentTarget.checked })}
-          />
-          <span>{t("Read-only tools floor", "Только инструменты чтения (read-only)")}</span>
-        </label>
-        <label className="ss-check">
-          <input
-            type="checkbox"
-            checked={draft.injectAgentsMd}
-            onChange={(e) => setDraft({ ...draft, injectAgentsMd: e.currentTarget.checked })}
-          />
-          <span>{t("Inject AGENTS.md", "Подключать AGENTS.md")}</span>
-        </label>
-        <label>
-          <span>{t("Prompt", "Промпт")}</span>
-          <textarea
-            rows={4}
-            className="ss-input"
-            aria-label={t("Role prompt", "Промпт роли")}
-            value={draft.prompt}
-            onChange={(e) => setDraft({ ...draft, prompt: e.currentTarget.value })}
-          />
-        </label>
-        <div className="ss-row">
-          <button type="button" className="ss-button" onClick={() => void saveRole()}>
-            {t("Save role", "Сохранить роль")}
+    <div className="sx-subagents">
+      <h1 className="sx-h1">{t("Subagents", "Субагенты")}</h1>
+      <p className="sx-lead">{t("Helper templates the agent starts for parts of a task. A role is a name, tools and instructions.",
+        "Шаблоны помощников, которых агент запускает для частей задачи. Роль = имя, инструменты и инструкции.")}</p>
+      <div className="sx-tools">
+        <span className="sx-scope"><Icon name="folder" size={14} />{t("This computer · User", "Этот компьютер · Пользователь")}</span>
+        <span className="sx-tools-r">
+          <label className="sx-search sx-search-inline">
+            <Icon name="search" size={14} />
+            <input type="search" value={query} onChange={(e) => setQuery(e.currentTarget.value)} placeholder={t("Search", "Поиск")}
+              aria-label={t("Search subagents", "Поиск субагентов")} />
+          </label>
+          <button type="button" className="sx-icon-btn" title={t("Refresh", "Обновить")} aria-label={t("Refresh", "Обновить")} onClick={() => void reload()}>
+            <Icon name="refresh" />
           </button>
-          <button
-            type="button"
-            className="ss-button"
-            disabled={roles.length <= 1}
-            onClick={() => deleteRole(selectedName)}
-          >
-            {t("Delete role", "Удалить роль")}
-          </button>
-        </div>
-        {status && (
-          <p role="status" className="ss-detail">
-            {status}
-          </p>
-        )}
+          <button type="button" className="sx-btn sx-btn-p" onClick={() => setEditing("")}><Icon name="plus" size={14} />{t("New", "Новый")}</button>
+        </span>
       </div>
+      {load.status === "loading" && !load.items.length && <p className="sx-muted" role="status">{t("Loading templates…", "Загрузка шаблонов…")}</p>}
+      {load.error && <p className="sx-error" role="alert">{load.error}</p>}
+      {notice && <p className="sx-muted" role="status">{notice}</p>}
+      {load.status !== "error" && load.items.length > 0 && (
+        <>
+          <div className="sx-caption">{t(`Custom · ${own.length}`, `Свои · ${own.length}`)}</div>
+          {own.length ? <div className="sx-group" role="list" aria-label={t("Custom subagents", "Свои субагенты")}>{own.map(row)}</div>
+            : <div className="sx-group sx-empty-row">{q ? t("Nothing found.", "Ничего не найдено.") : t("No custom templates yet. Create one with «New».", "Своих шаблонов пока нет. Создайте первый кнопкой «Новый».")}</div>}
+          {builtin.length > 0 && <>
+            <div className="sx-caption sx-caption-gap">{t("Built-in", "Встроенные")}</div>
+            <div className="sx-group" role="list" aria-label={t("Built-in subagents", "Встроенные субагенты")}>{builtin.map(row)}</div>
+          </>}
+        </>
+      )}
+      {scope && <details className="sx-details">
+        <summary>{t("Project roles", "Роли проекта")}</summary>
+        <WorkspaceRoles scope={scope} />
+      </details>}
     </div>
   );
-}
-
-
-const NO_ROLES: LocalRoleEntry[] = [];
-function NativeSubagents({ scope }: { scope: NativeSettingsScope }) {
-  const { t } = useI18n();
-  const inventory = useSettingsItems(scope, "subagents", NO_ROLES);
-  const [selected, setSelected] = useState("");
-  const [savedNames, setSavedNames] = useState<string[]>([]);
-  const role = inventory.items.find(row => row.name === selected) ?? inventory.items[0];
-  const names = new Set([...inventory.items.map(row => row.name), ...savedNames]);
-  return <div className="ss-stack">
-    <SettingsInventoryStatus {...inventory} empty={!inventory.items.length} />
-    {role && <>
-      <label className="ss-row ss-card"><span>{t("Role", "Роль")}</span><select className="ss-input" value={role.name} onChange={e => setSelected(e.currentTarget.value)}>
-        {inventory.items.map(row => <option key={row.name}>{row.name}</option>)}
-      </select></label>
-    </>}
-    {scope.folderId && !inventory.loading && !inventory.error && <NativeRoleEditor key={role?.name ?? "new"} scope={scope} role={role} names={names} onSaved={name => setSavedNames(prev => [...prev, name])} />}
-  </div>;
-}
-
-// Workspace roles have metadata the inventory does not expose. Save a new, explicit workspace
-// override rather than silently rewriting the source role (and dropping unexposed fields).
-function NativeRoleEditor({ scope, role, names, onSaved }: { scope: NativeSettingsScope; role?: LocalRoleEntry; names: ReadonlySet<string>; onSaved: (name: string) => void }) {
-  const { t } = useI18n();
-  const [name, setName] = useState("");
-  const [prompt, setPrompt] = useState(role?.prompt ?? "");
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
-  const slug = name.trim();
-  const valid = /^[a-z0-9][a-z0-9-]{0,47}$/.test(slug) && !names.has(slug) && Boolean(prompt.trim());
-  async function save() {
-    if (!valid || !scope.folderId || busy) return;
-    setFeedback(null); setBusy(true);
-    try {
-      const roleMarkdown = ["---", `name: ${slug}`, "license: MIT", `description: ${JSON.stringify(role?.description ?? "")}`, "read_only: true",
-        "can_ask_user: false", "can_spawn: false", `model: ${role?.model ? JSON.stringify(role.model) : "null"}`, "---", prompt.trim(), ""].join("\n");
-      const frame = await scope.client.confirmedFrame("roles.save", { role: slug, roleMarkdown }, scope.folderId);
-      if (frame === null) return;
-      if (frame.saved !== true) throw new Error(t("The desktop did not confirm the role was saved.", "Приложение не подтвердило сохранение роли."));
-      onSaved(slug);
-      setName("");
-      setFeedback({ text: t("Workspace role saved. Reopen this section to refresh the list.", "Роль проекта сохранена. Откройте раздел заново, чтобы обновить список.") });
-    } catch (err) { setFeedback({ text: displayError(err), error: true }); }
-    finally { setBusy(false); }
-  }
-  return <div className="ss-card ss-stack">
-    {role && <><p className="ss-detail">{role.description}</p>
-    <p className="ss-detail">{role.readOnly ? t("Read-only", "Только чтение") : t("Allows edits", "Разрешает правки")} · {role.model || t("Inherits model", "Наследует модель")} · {role.injectAgentsMd ? t("Includes AGENTS.md", "Подключает AGENTS.md") : t("Does not include AGENTS.md", "Не подключает AGENTS.md")}</p></>}
-    <p className="ss-detail">{t("Use a new name to save a read-only workspace role.", "Укажите новое имя для роли проекта только для чтения.")}</p>
-    <label>{t("Workspace role name", "Имя роли проекта")} <input type="text" className="ss-input" value={name} disabled={busy} onChange={e => setName(e.currentTarget.value)} /></label>
-    <label>{t("Role prompt", "Промпт роли")} <textarea rows={4} className="ss-input" value={prompt} disabled={busy} onChange={e => setPrompt(e.currentTarget.value)} /></label>
-    <div className="ss-row"><button type="button" className="ss-button" disabled={busy || !valid} onClick={() => void save()}>{t("Save role", "Сохранить роль")}</button></div>
-    {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
-  </div>;
 }

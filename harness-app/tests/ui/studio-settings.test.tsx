@@ -55,7 +55,7 @@ describe("Settings & Ops", () => {
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     expect(dialog.contains(document.activeElement)).toBe(true);
     const tabs = within(dialog).getAllByRole("tab");
-    expect(tabs).toHaveLength(10);
+    expect(tabs).toHaveLength(13);
     tabs[0]!.focus();
     fireEvent.keyDown(tabs[0]!, { key: "ArrowDown" });
     const nextTab = screen.getByRole("tab", { name: /Appearance/ });
@@ -63,7 +63,7 @@ describe("Settings & Ops", () => {
     expect(nextTab.getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("tabpanel", { name: /Appearance/ })).toBeTruthy();
     fireEvent.keyDown(nextTab, { key: "End" });
-    expect(screen.getByRole("tab", { name: /Data/ }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Nodes and diagnostics" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
@@ -97,15 +97,15 @@ describe("Settings & Ops", () => {
     select.focus();
     fireEvent.change(select, { target: { value: "ru" } });
     expect(screen.getByRole("dialog", { name: "Настройки" })).toBe(dialog);
-    expect(screen.getByRole("tabpanel", { name: "Оформление" })).toBe(panel);
-    expect(screen.getByRole("tab", { name: "Оформление", selected: true })).toBe(tab);
+    expect(screen.getByRole("tabpanel", { name: "Внешний вид" })).toBe(panel);
+    expect(screen.getByRole("tab", { name: "Внешний вид", selected: true })).toBe(tab);
     expect(screen.getByRole("combobox", { name: "Язык интерфейса" })).toBe(select);
     expect(document.activeElement).toBe(select);
-    expect(tab.title).toBe("Оформление");
+    expect(tab.title).toBe("Внешний вид");
     expect(screen.getByRole("group", { name: "Тема" })).toBeTruthy();
     expect(screen.getByRole("slider", { name: "Шрифт интерфейса" }).getAttribute("aria-valuetext")).toBe("14 пикселей");
     expect(screen.getByRole("region", { name: "Образец шрифтов" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Закрыть настройки" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Назад к работе/ })).toBeTruthy();
     cleanup();
     setup();
     const restored = screen.getByRole("combobox", { name: "Язык интерфейса" }) as HTMLSelectElement;
@@ -116,21 +116,25 @@ describe("Settings & Ops", () => {
     expect(screen.getByRole("slider", { name: "Interface font size" }).getAttribute("aria-valuetext")).toBe("14 pixels");
   });
 
-  it("labels every Russian settings page and empty states without translating model IDs or folder names", () => {
+  it("labels every Russian settings page and empty states without translating model IDs or folder names", async () => {
     setup("appearance", { native: true, folders: [{ id: "f1", name: "UI.sketch" }], model: "unknown" });
     fireEvent.change(screen.getByRole("combobox", { name: "Interface language" }), { target: { value: "ru" } });
     const nav = within(screen.getByRole("tablist", { name: "Разделы настроек" }));
     const pages = [
       ["Общие", "Папки проектов"],
-      ["Оформление", "Типографика"],
-      ["Модель", "Выбор модели"],
+      ["Внешний вид", "Типографика"],
+      ["Модели", "Выбор модели"],
+      ["Клавиши", "Сочетания клавиш"],
+      ["Доступ и песочница", "Подтверждение в диалоге"],
+      ["Память", "Память проекта"],
       ["Субагенты", "Субагенты"],
-      ["Скиллы", "Скиллы"],
-      ["Команды", "Команды"],
-      ["Хуки", "Хуки"],
-      ["MCP", "MCP"],
-      ["Использование", "Локальные счётчики"],
-      ["Данные", "Память проекта"],
+      // These three pages are one list under the page heading (no inner section title).
+      ["Скиллы и плагины", "Скиллы и плагины"],
+      ["MCP-серверы", "MCP-серверы"],
+      ["Хуки и команды", "Хуки и команды"],
+      ["Пресеты сессий", "Пресеты сессий"],
+      ["Статистика", "Локальные счётчики"],
+      ["Узлы и диагностика", "Диагностика и экспорт"],
     ] as const;
     expect(nav.getAllByRole("tab")).toHaveLength(pages.length);
     for (const [name, detail] of pages) {
@@ -138,14 +142,18 @@ describe("Settings & Ops", () => {
       fireEvent.click(tab);
       expect(tab.title).toBe(name);
       const panel = within(screen.getByRole("tabpanel", { name }));
-      expect(panel.getByRole("heading", { name })).toBeTruthy();
+      expect(panel.getByRole("heading", { level: 1, name })).toBeTruthy();
       expect(panel.getByRole("heading", { name: detail })).toBeTruthy();
+      // The template list is loaded asynchronously, also in the web preview.
+      if (name === "Субагенты") expect(await screen.findByRole("list", { name: "Свои субагенты" })).toBeTruthy();
+      if (name === "Пресеты сессий") expect(panel.getByRole("list", { name: "Пресеты сессий" })).toBeTruthy();
+      if (name === "Узлы и диагностика") expect(panel.getByText("Источники не подключены")).toBeTruthy();
       if (name === "Общие") expect(panel.getByRole("button", { name: "Отвязать UI.sketch" }).title).toBe("Отвязать UI.sketch");
-      if (name === "Модель") {
+      if (name === "Модели") {
         expect(within(panel.getByLabelText("Модель")).getAllByRole("option").map(option => option.textContent)).toEqual(["Не выбрана", "Studio", "Local"]);
         expect(within(panel.getByLabelText("Режим разрешений")).getAllByRole("option").map(option => option.textContent)).toEqual(["только чтение (read-only)", "спрашивать", "полный доступ"]);
       }
-      if (name === "Использование") expect(panel.getByText(/Диалогов пока нет/)).toBeTruthy();
+      if (name === "Статистика") expect(panel.getByText(/Диалогов пока нет/)).toBeTruthy();
     }
   });
 
@@ -207,7 +215,7 @@ describe("Settings & Ops", () => {
   it("wraps Tab and Shift+Tab inside the dialog", () => {
     setup("appearance");
     const last = screen.getByRole("slider", { name: "Code font size" });
-    const first = screen.getByRole("button", { name: "Close settings" });
+    const first = screen.getByRole("button", { name: /Back to work/ });
     last.focus();
     fireEvent.keyDown(last, { key: "Tab" });
     expect(document.activeElement).toBe(first);
@@ -275,7 +283,7 @@ describe("Settings & Ops", () => {
       id: String(count), title: count === 1 ? "" : `Notes/${count}`, messages: Array(count).fill({}),
     })) });
     fireEvent.change(screen.getByRole("combobox", { name: "Interface language" }), { target: { value: "ru" } });
-    fireEvent.click(screen.getByRole("tab", { name: "Использование" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Статистика" }));
     const chart = within(screen.getByRole("list", { name: "Сообщения по диалогам" }));
     expect(chart.getAllByRole("listitem").map(row => row.textContent)).toEqual([
       "Notes/2121 сообщение", "Notes/1111 сообщений", "Notes/55 сообщений", "Notes/22 сообщения", "Без названия1 сообщение",
@@ -285,7 +293,7 @@ describe("Settings & Ops", () => {
   it("translates built-in mode labels without changing their values or names supplied by the user", () => {
     const actions = setup("appearance", {models:["Local notes", "my/модель"], model:"Local notes"});
     fireEvent.change(screen.getByRole("combobox", {name:"Interface language"}), {target:{value:"ru"}});
-    fireEvent.click(screen.getByRole("tab", {name:"Модель"}));
+    fireEvent.click(screen.getByRole("tab", {name:"Модели"}));
     expect((screen.getByRole("option", {name:"Локальные заметки"}) as HTMLOptionElement).value).toBe("Local notes");
     expect(screen.getByRole("option", {name:"my/модель"})).toBeTruthy();
     fireEvent.change(screen.getByRole("combobox", {name:"Модель"}), {target:{value:"my/модель"}});
@@ -296,7 +304,7 @@ describe("Settings & Ops", () => {
     const actions = setup("models");
     fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "Local" } });
     expect(actions.setModel).toHaveBeenCalledExactlyOnceWith("Local");
-    for (const name of [/^Appearance$/, /^Usage$/]) {
+    for (const name of [/^Appearance$/, /^Statistics$/]) {
       fireEvent.click(screen.getByRole("tab", { name }));
       const panel = within(screen.getByRole("tabpanel"));
       expect(panel.queryByRole("button")).toBeNull();

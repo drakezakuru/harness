@@ -37,7 +37,9 @@ function renderSettingsApp() {
     </LanguageProvider>,
   );
   fireEvent.click(screen.getByRole("button", { name: "Open settings" }));
-  return within(screen.getByRole("dialog", { name: "Settings" }));
+  const view = within(screen.getByRole("dialog", { name: "Settings" }));
+  fireEvent.click(view.getByText("Backends and API keys"));
+  return view;
 }
 
 beforeEach(() => {
@@ -234,11 +236,19 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Add automation" }));
     expect(dialog.getByText("Local Morning Check")).toBeTruthy();
 
-    fireEvent.click(dialog.getByRole("tab", { name: "Model" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Models" }));
+    // 0.1.4.6: the backend switcher is a collapsed block above every settings page.
+    if (!dialog.getByRole("combobox", { name: "Active backend" })) {
+      fireEvent.click(dialog.getByText("Backends and API keys"));
+    }
     fireEvent.change(dialog.getByRole("combobox", { name: "Permission mode" }), { target: { value: "read_only" } });
     fireEvent.change(dialog.getByRole("combobox", { name: "Model" }), { target: { value: "Local notes" } });
 
-    fireEvent.click(dialog.getByRole("tab", { name: "MCP" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "MCP servers" }));
+    // 0.1.4.6: the backend switcher is a collapsed block above every settings page.
+    if (!dialog.getByRole("combobox", { name: "Active backend" })) {
+      fireEvent.click(dialog.getByText("Backends and API keys"));
+    }
     fireEvent.click(dialog.getByRole("button", { name: "Enable" }));
     expect(dialog.getByRole("button", { name: "Enabled" })).toBeTruthy();
 
@@ -273,7 +283,7 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Add MCP server" }));
     expect(dialog.getByText("eu-mcp")).toBeTruthy();
 
-    fireEvent.click(dialog.getByRole("tab", { name: "Model" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Models" }));
     expect((dialog.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement).value).toBe("ask");
     fireEvent.change(dialog.getByRole("combobox", { name: "Permission mode" }), { target: { value: "full" } });
     fireEvent.change(dialog.getByRole("textbox", { name: "Scoped model ID" }), { target: { value: "eu-coder-v2" } });
@@ -282,6 +292,10 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Save LLM scope" }));
 
     fireEvent.click(dialog.getByRole("tab", { name: "General" }));
+    // 0.1.4.6: the backend switcher is a collapsed block above every settings page.
+    if (!dialog.getByRole("combobox", { name: "Active backend" })) {
+      fireEvent.click(dialog.getByText("Backends and API keys"));
+    }
     expect(dialog.queryByText("localOnlyFlag")).toBeNull();
     expect(dialog.queryByText("Local Morning Check")).toBeNull();
     fireEvent.change(dialog.getByRole("textbox", { name: "Flag name" }), { target: { value: "euRemoteFlag" } });
@@ -309,12 +323,12 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     expect(dialog.queryByText("euRemoteFlag")).toBeNull();
     expect(dialog.queryByText("EU Nightly")).toBeNull();
 
-    fireEvent.click(dialog.getByRole("tab", { name: "Model" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Models" }));
     expect((dialog.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement).value).toBe("read_only");
     expect((dialog.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("Local notes");
     expect((dialog.getByRole("textbox", { name: "LLM Base URL override" }) as HTMLInputElement).value).toBe("");
 
-    fireEvent.click(dialog.getByRole("tab", { name: "MCP" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "MCP servers" }));
     expect(dialog.getByRole("button", { name: "Enabled" })).toBeTruthy();
     expect(dialog.queryByText("eu-mcp")).toBeNull();
 
