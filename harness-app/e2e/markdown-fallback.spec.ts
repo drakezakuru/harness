@@ -61,7 +61,7 @@ test("a missing Markdown chunk leaves the local thread and unsent draft usable",
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Appearance" }).click();
   await page.getByRole("combobox", { name: "Interface language" }).selectOption("ru");
-  await page.getByRole("button", { name: "Закрыть настройки" }).click();
+  await page.getByRole("button", { name: /Назад к работе/ }).click();
   await expect(notice).toHaveText(/форматирован.*продолжать/i);
   await expect(editor).toHaveValue(draft);
   await saveNote(page);

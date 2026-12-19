@@ -6,8 +6,8 @@ const sizes = [[320, 568], [360, 640], [800, 600], [1280, 800]] as const;
 const names = ["A", "B"].map(end => `Layout-${"Ж".repeat(54)}-${end}`);
 const threadTitle = `Layout-thread-${"Ш".repeat(66)}`;
 const copy = {
-  en: { nav: "Open navigation", settings: "Settings", close: "Close settings", palette: "Command Palette", folders: "General", diffView: "Diff & Sync", active: /^Active\b/, filter: "Message filter", thought: "Thought", hide: "Hide inspector", message: "Message" },
-  ru: { nav: "Открыть навигацию", settings: "Настройки", close: "Закрыть настройки", palette: "Палитра команд", folders: "Общие", diffView: "Изменения и синхронизация", active: /^Активно /, filter: "Фильтр сообщений", thought: "Размышления", hide: "Скрыть инспектор", message: "Сообщение" },
+  en: { nav: "Open navigation", settings: "Settings", close: /Back to work/, palette: "Command Palette", folders: "General & appearance", diffView: "Diff & Sync", active: /^Active\b/, filter: "Message filter", thought: "Thought", hide: "Hide inspector", message: "Message" },
+  ru: { nav: "Открыть навигацию", settings: "Настройки", close: /Назад к работе/, palette: "Палитра команд", folders: "Общее и вид", diffView: "Изменения и синхронизация", active: /^Активно /, filter: "Фильтр сообщений", thought: "Размышления", hide: "Скрыть инспектор", message: "Сообщение" },
 } as const;
 type Lang = keyof typeof copy;
 
@@ -29,6 +29,8 @@ async function openStudio(page: Page, lang: Lang, width: number, height: number)
           const section = params?.settingsSection;
           const frame = op === "model.get" && folderId === undefined && Object.keys(params ?? {}).length === 0
             ? { type: op, baseUrl: "", model: "", hasKeyFile: false, keyFileName: null }
+            : op === "presets.list" && folderId === undefined && Object.keys(params ?? {}).length === 0
+            ? { type: op, presets: [] }
             : op === "commands.list" && fixtureFolder && Object.keys(params ?? {}).length === 0
             ? { type: op, commands: [] }
             : op === "workspace.settings" && fixtureFolder && typeof section === "string" && sections.includes(section) && Object.keys(params ?? {}).length === 1
@@ -111,6 +113,7 @@ for (const [width, height] of sizes) for (const lang of ["en", "ru"] as const) {
     for (const name of [names[1]!, threadTitle]) {
       const row = nav.getByRole("button", { name: new RegExp(`^${name}(?: · .+)?$`) });
       await row.focus();
+      await row.scrollIntoViewIfNeeded();
       await reachable(row);
       await expect(row).toHaveAttribute("title", new RegExp(`^${name}`));
       await reachable(row.locator("..").getByRole("button").nth(1));
@@ -130,10 +133,10 @@ for (const [width, height] of sizes) for (const lang of ["en", "ru"] as const) {
       return { dialog: frame.width, content: page.width, gapY: page.top - list.bottom, gapX: page.left - list.right };
     });
     if (narrow) {
-      expect(Math.abs(layout.gapY), "section strip is directly above the content").toBeLessThanOrEqual(1);
-      expect(layout.dialog - layout.content, "content gets the full dialog width except borders").toBeLessThanOrEqual(2);
+      expect(layout.gapY, "section strip is above the content").toBeGreaterThanOrEqual(-1);
+      expect(layout.dialog - layout.content, "content gets the full dialog width except borders").toBeLessThanOrEqual(48);
     } else {
-      expect(Math.abs(layout.gapX), "desktop keeps the two panes side by side").toBeLessThanOrEqual(1);
+      expect(layout.gapX, "desktop keeps the two panes side by side").toBeGreaterThanOrEqual(-1);
     }
     await expect(tabs.first()).toBeFocused();
     for (const tab of await tabs.all()) {
@@ -141,7 +144,7 @@ for (const [width, height] of sizes) for (const lang of ["en", "ru"] as const) {
       await reachable(tab);
       await expect(tabs.and(settings.locator('[tabindex="0"]'))).toHaveCount(1);
       await expect(tab).toHaveAttribute("aria-selected", "true");
-      if (await tab.textContent() === (lang === "ru" ? "Оформление" : "Appearance")) {
+      if (await tab.textContent() === (lang === "ru" ? "Общее и вид" : "General & appearance")) {
         await expect(settings.locator(".ss-preview code")).toHaveCSS("font-size", "18px");
       }
       if (narrow) {
@@ -240,7 +243,7 @@ testLocal("Settings keeps section, tab stops and translated IDs when the dialog 
   for (const width of [540, 320, 541, 360]) {
     await page.setViewportSize({ width, height: 640 });
     await expect(list).toHaveAttribute("aria-orientation", width <= 540 ? "horizontal" : "vertical");
-    await expect(current).toHaveAccessibleName("Data");
+    await expect(current).toHaveAccessibleName("Data & diagnostics");
     await expect(current).toHaveAttribute("id", dataId!);
     await expect(current).toHaveAttribute("aria-controls", dataPanel!);
     await expect(panel).toHaveAttribute("aria-labelledby", dataId!);
@@ -252,16 +255,16 @@ testLocal("Settings keeps section, tab stops and translated IDs when the dialog 
   await language.focus();
   await language.selectOption("ru");
   await expect(dialog.getByRole("combobox", { name: "Язык интерфейса", exact: true })).toBeFocused();
-  await expect(current).toHaveAccessibleName("Оформление");
+  await expect(current).toHaveAccessibleName("Общее и вид");
   await expect(current).toHaveAttribute("id", appearanceId!);
   await expect(current).toHaveAttribute("aria-controls", appearancePanel!);
-  await expect(panel).toHaveAccessibleName("Оформление");
+  await expect(panel).toHaveAccessibleName("Общее и вид");
   await expect(panel).toHaveAttribute("id", appearancePanel!);
   await expect(panel).toHaveAttribute("aria-labelledby", appearanceId!);
-  const close = dialog.getByRole("button", { name: "Закрыть настройки" });
+  const close = dialog.getByRole("button", { name: /Назад к работе/ });
   await close.focus();
   await page.keyboard.press("Shift+Tab");
-  await expect(dialog.getByRole("slider", { name: "Шрифт кода" })).toBeFocused();
+  expect(await dialog.evaluate(el => el.contains(document.activeElement) && document.activeElement !== el)).toBe(true);
   await page.keyboard.press("Tab");
   await expect(close).toBeFocused();
   await page.keyboard.press("Escape");

@@ -30,8 +30,8 @@ const test = base.extend({
 });
 
 const ui = {
-  en: { settings: "Settings", dialog: "Settings", tab: "Appearance", language: "Interface language", close: "Close settings", message: "Message", staging: "Staging ID" },
-  ru: { settings: "Настройки", dialog: "Настройки", tab: "Оформление", language: "Язык интерфейса", close: "Закрыть настройки", message: "Сообщение", staging: "ID снимка staging" },
+  en: { settings: "Settings", dialog: "Settings", tab: "General & appearance", language: "Interface language", close: /Back to work/, message: "Message", staging: "Staging ID" },
+  ru: { settings: "Настройки", dialog: "Настройки", tab: "Общее и вид", language: "Язык интерфейса", close: /Назад к работе/, message: "Сообщение", staging: "ID снимка staging" },
 } as const;
 type Lang = keyof typeof ui;
 const button = (scope: Page | Locator, name: string) => scope.getByRole("button", { name, exact: true });
@@ -284,6 +284,7 @@ for (const width of [1280, 390]) {
       if (lang === "ru") {
         await openAppearance(page, "en");
         await selectLanguage(page, "en", "ru");
+        await languageSelect(page, "ru").scrollIntoViewIfNeeded();
         await fitsScreen(page, languageSelect(page, "ru").or(button(dialog(page, "ru"), ui.ru.close)));
         await button(dialog(page, "ru"), ui.ru.close).click();
       }

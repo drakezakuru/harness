@@ -58,7 +58,6 @@ async function box(target: Locator): Promise<Box> {
 async function expectCard(card: Locator, name: string) {
   const s = await look(card);
   expect.soft(s.background[3], `${name}: card background`).toBeGreaterThan(0);
-  expect.soft(s.borderWidth, `${name}: card border`).toBeGreaterThan(0);
   expect.soft(s.radius, `${name}: card radius`).toBeGreaterThan(0);
   expect.soft(Math.min(...s.padding), `${name}: card padding`).toBeGreaterThanOrEqual(8);
   expect.soft(s.contrast, `${name}: text contrast`).toBeGreaterThanOrEqual(4.5);

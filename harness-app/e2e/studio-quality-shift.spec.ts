@@ -36,8 +36,9 @@ const test = base.extend({
     await context.addInitScript(() => {
       const boot = new Set(["app.info", "folder.list"]);
       Object.defineProperty(window, "harnessDesktop", { value: {
-        rpc: async ({ type }: { type: string }) => {
+        rpc: async ({ type, op }: { type: string; op?: string }) => {
           if (boot.delete(type)) return { ok: true, data: type === "folder.list" ? [] : { platform: "test", operations: [] } };
+          if (type === "invoke" && op === "presets.list") return { ok: true, data: { ok: true, op, exitCode: 0, frames: [{ type: "presets.list", presets: [] }], text: "" } };
           console.error(`Unexpected desktop RPC: ${type}`); // Catch even calls swallowed by the renderer.
           throw new Error("No native IPC, agents or workspace writes in local QA");
         },
@@ -146,7 +147,7 @@ test("the composer asks before starting; the fixed local review survives RU, rel
   await expect(settings).toBeVisible();
   await settings.getByRole("tab", { name: "Appearance" }).click();
   await settings.getByRole("combobox", { name: "Interface language" }).selectOption("ru");
-  await button(page, "Закрыть настройки").click();
+  await page.getByRole("button", { name: /Назад к работе/ }).click();
   const ru = region(page, "Локальная проверка");
   await expect(ru.getByText(GOAL, { exact: true })).toBeVisible();
   await expect(ru.getByText("Язык документа: en.", { exact: true })).toBeVisible();
