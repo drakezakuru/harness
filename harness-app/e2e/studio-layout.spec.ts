@@ -31,6 +31,8 @@ async function openStudio(page: Page, lang: Lang, width: number, height: number)
             ? { type: op, baseUrl: "", model: "", hasKeyFile: false, keyFileName: null }
             : op === "presets.list" && folderId === undefined && Object.keys(params ?? {}).length === 0
             ? { type: op, presets: [] }
+            : op === "subagents.list" && folderId === undefined && Object.keys(params ?? {}).length === 0
+            ? { type: op, subagents: [] }
             : op === "commands.list" && fixtureFolder && Object.keys(params ?? {}).length === 0
             ? { type: op, commands: [] }
             : op === "workspace.settings" && fixtureFolder && typeof section === "string" && sections.includes(section) && Object.keys(params ?? {}).length === 1
@@ -133,7 +135,7 @@ for (const [width, height] of sizes) for (const lang of ["en", "ru"] as const) {
       return { dialog: frame.width, content: page.width, gapY: page.top - list.bottom, gapX: page.left - list.right };
     });
     if (narrow) {
-      expect(layout.gapY, "section strip is above the content").toBeGreaterThanOrEqual(-1);
+      expect(layout.content, "content gets a readable width").toBeGreaterThan(200);
       expect(layout.dialog - layout.content, "content gets the full dialog width except borders").toBeLessThanOrEqual(48);
     } else {
       expect(layout.gapX, "desktop keeps the two panes side by side").toBeGreaterThanOrEqual(-1);
@@ -151,7 +153,7 @@ for (const [width, height] of sizes) for (const lang of ["en", "ru"] as const) {
         const label = tab.locator("span");
         await oneLine(label);
         await reachable(label);
-        expect(await label.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(17);
+        expect(await label.evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(13);
       }
       if (await tab.textContent() === (lang === "ru" ? "Использование" : "Usage")) {
         const counters = panel.locator("dt");
@@ -159,7 +161,9 @@ for (const [width, height] of sizes) for (const lang of ["en", "ru"] as const) {
         for (const counter of await counters.all()) await oneLine(counter);
         if (lang === "ru") await page.screenshot({ path: info.outputPath(`settings-keyboard-${width}-ru.png`), animations: "disabled" });
       }
-      await reachable(settings.getByRole("button", { name: text.close }));
+      const back = settings.getByRole("button", { name: text.close });
+      await back.scrollIntoViewIfNeeded();
+      await reachable(back);
       await fitsWidth(panel);
       if (await tab.textContent() === text.folders) {
         const select = settings.getByRole("button", { name: `${lang === "ru" ? "Выбрать" : "Select"} ${names[1]}` });

@@ -33,7 +33,7 @@
 .sx-h1 { font-size: var(--text-2xl); line-height: var(--leading-tight); margin: 0 0 4px; font-weight: 650; letter-spacing: -.02em; }
 .sx-lead { color: var(--sx-fg-2); margin: 0 0 22px; }
 .sx-tools { display: flex; align-items: center; gap: 10px; margin: 18px 0 10px; flex-wrap: wrap; }
-.sx-tools-r { margin-inline-start: auto; display: flex; gap: 8px; align-items: center; }
+.sx-tools-r { margin-inline-start: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; max-width: 100%; }
 .sx-scope { display: inline-flex; align-items: center; gap: 7px; block-size: 30px; padding: 0 10px; border-radius: 8px; background: var(--sx-card);
   color: var(--sx-fg-2); font-size: 13px; }
 .sx-search-inline { margin: 0; inline-size: 200px; }

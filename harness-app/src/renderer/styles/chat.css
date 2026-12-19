@@ -311,7 +311,7 @@
 
 /* ---------- W046-08 / W046-10 / W046-12: header, borderless feed, pills, empty screen ---------- */
 /* Header: folder icon, task title, ···; right: status pill, share, terminal, pane toggle. */
-.hc-chat .hc-header { gap: 8px; padding: 0 14px 0 20px; border-bottom: 0; }
+.hc-chat .hc-header { position: relative; z-index: 2; background: var(--canvas); gap: 8px; padding: 0 14px 0 20px; border-bottom: 0; }
 .hc-chat .hc-header > .hc-header-folder { color: var(--fg-2); }
 .hc-chat .hc-location { display: none; }
 .hc-chat .hc-header-r { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; color: var(--fg-2); }
@@ -397,7 +397,7 @@
 .hc-chat .hc-empty > .hc-column { margin-block: auto; width: min(100%, 760px); }
 .hc-chat .hc-empty .hc-greeting { margin: 0; text-align: center; }
 /* The wrapper only centres the squid and gives it the mock-up height; the squid itself keeps its own size. */
-.hc-chat .hc-empty .hc-watermark { display: flex; justify-content: center; height: 120px; margin: 0 0 -6px; color: var(--fg); opacity: .07; }
+.hc-chat .hc-empty .hc-watermark { display: flex; justify-content: center; height: 120px; margin: 0 0 -6px; color: var(--fg); opacity: .07; pointer-events: none; }
 .hc-chat .hc-empty .hc-watermark > .sq-squid { flex: none; }
 .hc-chat .hc-empty .hc-salutation { margin: 0 0 26px; color: var(--fg); font-size: clamp(1.25em, 2.6cqw, 1.7em); font-weight: 620; letter-spacing: -.02em; }
 .hc-chat .hc-quick { margin-top: 14px; gap: var(--space-2); justify-content: center; }
