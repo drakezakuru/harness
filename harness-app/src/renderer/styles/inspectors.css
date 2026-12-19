@@ -21,6 +21,7 @@
 .si-tab-close, .si-icon { display: inline-grid; place-items: center; padding: 0; border-radius: 6px; color: var(--fg-muted); }
 .si-tab-close { width: 22px; height: 26px; }
 .si-icon { min-width: 30px; height: 30px; }
+.si-context-count { display: inline-flex; align-items: center; gap: 4px; flex: none; margin-inline-end: 2px; padding: 0 6px; color: var(--fg-3); font: 500 var(--text-meta)/1.4 var(--font-sans); font-variant-numeric: tabular-nums; }
 .si-pane :is(.si-icon, .si-tab-close, .si-tab-group, .si-agent-row, .si-button, .si-file-toggle):hover:not(:disabled) { background: var(--bg-hover); color: var(--fg-primary); }
 .si-scroll { min-height: 0; min-width: 0; min-inline-size: 0; flex: 1; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; overscroll-behavior: contain; }
 .si-view { padding: 20px clamp(12px, 1.5vw, 22px) 25px; min-width: 0; min-inline-size: 0; }

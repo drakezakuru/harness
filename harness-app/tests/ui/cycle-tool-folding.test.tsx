@@ -16,18 +16,7 @@ describe("Turn Process Folding", () => {
       folderId: "f-fold",
       folderToken: "sha256:fold",
       folderName: "fold-repo",
-      draft: {
-        goal: "Fold steps",
-        preset: "custom",
-        role: "lead",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: false,
-        overrideBadge: false,
-      },
+      launch: { text: "Fold steps", approval: "careful", phase: "build", budget: { seconds: 600 }, project: null },
     });
 
     render(

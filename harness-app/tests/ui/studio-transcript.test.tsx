@@ -104,7 +104,7 @@ it("projects only the current thread, preserves source text and releases the bro
 
 it("offers explicit native copying in Russian without downloading, persisting or making an export RPC", async () => {
   const bridge = nativeBridge(), { create, click } = browserDownload(), write = vi.fn().mockResolvedValue(undefined);
-  clipboard(write); setup(bridge); await screen.findByText("private-folder");
+  clipboard(write); setup(bridge); expect((await screen.findAllByText("private-folder")).length).toBeGreaterThan(0);
   fireEvent.click(menuItem("Open example thread")); send(text);
   fireEvent.click(screen.getByText("RU"));
   const store = vi.spyOn(Storage.prototype, "setItem");
@@ -124,7 +124,7 @@ it("offers manual selection without permission and ignores duplicate or late cli
   let finish!: () => void;
   const pending = new Promise<void>(resolve => { finish = resolve; });
   const write = vi.fn(() => pending); clipboard(write);
-  setup(nativeBridge()); await screen.findByText("private-folder");
+  setup(nativeBridge()); expect((await screen.findAllByText("private-folder")).length).toBeGreaterThan(0);
   fireEvent.click(menuItem("Open example thread"));
   function open() { fireEvent.click(menuItem(enSave)); return within(screen.getByRole("dialog", { name: "Current transcript" })); }
   let dialog = open(); fireEvent.click(dialog.getByRole("button", { name: "Select text manually" }));
@@ -145,7 +145,7 @@ it("offers manual selection without permission and ignores duplicate or late cli
 it.each(["missing", "denied"])("allows manual selection with a %s clipboard and returns focus on close", async reason => {
   const bridge = nativeBridge(); browserDownload();
   clipboard(reason === "denied" ? async () => { throw new Error("private error details"); } : undefined);
-  setup(bridge); await screen.findByText("private-folder");
+  setup(bridge); expect((await screen.findAllByText("private-folder")).length).toBeGreaterThan(0);
   fireEvent.click(menuItem("Open example thread")); fireEvent.click(menuItem(enSave));
   const dialog = within(screen.getByRole("dialog", { name: "Current transcript" }));
   fireEvent.click(dialog.getByRole("button", { name: "Copy transcript" }));

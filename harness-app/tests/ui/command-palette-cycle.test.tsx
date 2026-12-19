@@ -25,7 +25,7 @@ describe("CommandPalette cycle integration & IME/Esc guard", () => {
     );
 
     const search = screen.getByRole("combobox", { name: /Search commands/ });
-    expect(screen.getByRole("option", { name: /Start cycle/ })).toBeTruthy();
+    expect(screen.getByRole("option", { name: /New task/ })).toBeTruthy();
     expect(screen.getByRole("option", { name: /Global stop/ })).toBeTruthy();
 
     // IME composition keyCode=229 must not pick/submit item

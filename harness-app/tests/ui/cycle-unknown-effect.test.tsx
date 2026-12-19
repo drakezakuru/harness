@@ -91,8 +91,8 @@ it("repeated resume clicks launch exactly one stream", async () => {
       </CycleProvider>
     </LanguageProvider>,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
-  const resume = await screen.findByRole<HTMLButtonElement>("button", { name: "Resume from checkpoint" });
+  // W046-05: Resume relaunches from the checkpoint directly — there is no form to confirm any more.
+  const resume = await screen.findByRole<HTMLButtonElement>("button", { name: "Resume" });
   await waitFor(() => expect(resume.disabled).toBe(false));
   fireEvent.click(resume);
   fireEvent.click(resume);

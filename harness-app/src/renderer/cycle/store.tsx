@@ -9,33 +9,18 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { PermissionMode } from "../../shared/permissions";
 import { DesktopClient, RpcError, newId } from "../api/client";
 import { launchParams } from "../api/cycle";
 import type { BridgeEvent } from "../../shared/ipc";
 import { UUID_RE, type OperationName } from "../../shared/contract";
 import { isTerminalCycle, newRealRun, realCycleReducer } from "./reducer";
 import type { FakeCycleTransport, FakeScenarioHooks } from "./fake-core";
-import { applyPresetWithMonotonicity } from "./presets";
 import type {
-  CycleDraft,
   CycleLaunch,
-  CyclePresetId,
   CycleRunSnapshot,
   FollowupTask,
   PermissionDecision,
 } from "./types";
-
-/** Legacy form draft → contract 4 launch (the form itself is removed in 0.1.4.6, Q4). */
-export function launchFromDraft(draft: CycleDraft, project: string | null): CycleLaunch {
-  return {
-    text: draft.goal.trim(),
-    approval: draft.permission === "full" ? "ultra" : "careful",
-    phase: draft.permission === "read_only" ? "plan" : "build",
-    budget: draft.deadlineKind === "minutes" ? { seconds: Math.max(1, Math.min(1440, draft.deadlineMinutes)) * 60 } : {},
-    project,
-  };
-}
 
 /** Rebuilds a launch for a run restored from `cycle.status` (no launch recorded in this window). */
 export function launchFromRun(run: CycleRunSnapshot): Omit<CycleLaunch, "project"> {
@@ -133,32 +118,19 @@ export interface CycleContextValue {
   statusUnavailable: boolean;
   retryStatus: () => void;
   error: string | null;
-  resumeCycle: (cycleId: string) => void;
+  /** Directly resume a stopped run from its checkpoint without a form (contract 4). */
+  resumeCycle: (cycleId: string) => Promise<boolean>;
   setEngineMode: (mode: "fake" | "real") => void;
   networkPolicy: "denied" | "gate";
   runs: CycleRunSnapshot[];
   activeCycle: CycleRunSnapshot | null;
-  draft: CycleDraft | null;
-  draftOpen: boolean;
-  resuming: boolean;
-  resumeFolderMismatch: boolean;
+  /** @deprecated Always undefined; kept typed only for read-only settings (`ModelsPolicySection`) owned by Z5. */
+  readonly draft?: { readonly planBeforeEdit?: boolean };
   midCycleLocked: boolean;
   /** Contract 4: start a cycle from a composer message (no form). */
   startCycle: (args: { launch: CycleLaunch; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks }) => Promise<boolean>;
   /** Resume a stopped run from its checkpoint directly with its recorded launch (no form). */
   relaunchCycle: (cycleId: string) => Promise<boolean>;
-  /** @deprecated legacy Start cycle form (removed by Q4); kept until the StartCard is deleted. */
-  openStartCard: (opts?: { goal?: string; preset?: CyclePresetId; currentPermission?: PermissionMode }) => void;
-  cancelStartCard: () => void;
-  selectPreset: (preset: CyclePresetId, currentPermission: PermissionMode) => void;
-  updateDraft: (patch: Partial<CycleDraft>) => void;
-  /** @deprecated legacy form submit; maps the draft onto `startCycle`. */
-  confirmStart: (args: {
-    folderId: string | null;
-    folderName: string;
-    folderToken?: string;
-    scenario?: FakeScenarioHooks;
-  }) => Promise<boolean>;
   approvePlan: (cycleId: string, decision: "approve" | "revise", note?: string) => Promise<void>;
   answerQuestion: (cycleId: string, questionId: string, ans: { optionId?: string; text?: string }) => Promise<boolean>;
   resolvePermission: (cycleId: string, permissionId: string, decision: PermissionDecision, note?: string) => Promise<boolean>;
@@ -171,7 +143,12 @@ export interface CycleContextValue {
   followupsFor: (folderToken: string, threadId: string) => { items: FollowupTask[]; frozen: boolean };
   enqueueFollowup: (folderToken: string, threadId: string, goal: string) => boolean;
   unfreezeFollowups: (folderToken: string, threadId: string) => void;
-  reviewNextFollowup: (folderToken: string, threadId: string, currentPermission: PermissionMode) => void;
+  /** Pops the next queued follow-up goal so the caller can place it in the composer or launch it. */
+  popNextFollowup: (folderToken: string, threadId: string) => string | null;
+  /** Text another part of the UI asks the composer to take into its draft (the follow-up queue). */
+  composerRequest: string | null;
+  requestComposerText: (text: string) => void;
+  clearComposerRequest: () => void;
 }
 
 const CycleContext = createContext<CycleContextValue | null>(null);
@@ -263,12 +240,9 @@ export function CycleProvider({
   }, []);
   const realRunsRef = useRef(realRuns);
   realRunsRef.current = realRuns;
-  const [resumeTarget, setResumeTarget] = useState<CycleRunSnapshot | null>(null);
-  const [draft, setDraft] = useState<CycleDraft | null>(null);
-  const [draftOpen, setDraftOpen] = useState(false);
   const [queues, setQueues] = useState<StoredQueueState>(loadQueues);
+  const [composerRequest, setComposerRequest] = useState<string | null>(null);
   const queuesRef = useRef(queues);
-  const queuedLaunch = useRef<{ key: string; id: string } | null>(null);
 
   useEffect(() => {
     setFakeRuns(fakeTransport?.listAll() ?? []);
@@ -293,10 +267,6 @@ export function CycleProvider({
   const setEngineMode = useCallback((mode: "fake" | "real") => {
     if (mode === engineMode || launchInProgress.current || (mode === "real" && !client) || (mode === "fake" && realRunsRef.current.some(r => !isTerminalCycle(r.state)))) return;
     setError(null);
-    setDraftOpen(false);
-    setDraft(null);
-    setResumeTarget(null);
-    queuedLaunch.current = null;
     setStatusUnavailable(false);
     setStatusLoading(mode === "real");
     setEngineModeState(mode);
@@ -311,10 +281,6 @@ export function CycleProvider({
     const nextMode = resolveScopedMode();
     if (nextMode === engineMode || launchInProgress.current) return;
     setError(null);
-    setDraftOpen(false);
-    setDraft(null);
-    setResumeTarget(null);
-    queuedLaunch.current = null;
     setStatusUnavailable(false);
     setStatusLoading(nextMode === "real");
     setEngineModeState(nextMode);
@@ -358,61 +324,13 @@ export function CycleProvider({
     }
   }, [activeCycle, updateQueues]);
 
-  const openStartCard = useCallback(
-    (opts?: { goal?: string; preset?: CyclePresetId; currentPermission?: PermissionMode }) => {
-      const nextDraft = applyPresetWithMonotonicity(
-        opts?.preset ?? "custom",
-        opts?.currentPermission ?? "ask",
-        { goal: opts?.goal ?? "" },
-      );
-      setError(null);
-      setResumeTarget(null);
-      queuedLaunch.current = null;
-      setDraft(nextDraft);
-      setDraftOpen(true);
-    },
-    [],
-  );
-
-  const cancelStartCard = useCallback(() => {
-    queuedLaunch.current = null;
-    setError(null);
-    setResumeTarget(null);
-    setDraftOpen(false);
-    setDraft(null);
-  }, []);
-
-  const selectPreset = useCallback((preset: CyclePresetId, currentPermission: PermissionMode) => {
-    setDraft((prev) => applyPresetWithMonotonicity(preset, currentPermission, prev ?? undefined));
-  }, []);
-
-  const updateDraft = useCallback((patch: Partial<CycleDraft>) => {
-    setDraft((prev) => {
-      if (!prev) return prev;
-      return { ...prev, ...patch };
-    });
-  }, []);
-
-  const resumeCycle = useCallback((cycleId: string) => {
-    const run = runs.find(r => r.cycle === cycleId);
-    if (engineMode !== "real" || !run?.isPausedWithCheckpoint || !isTerminalCycle(run.state) || run.state === "completed") return;
-    const d = run.launchDraft ?? { ...applyPresetWithMonotonicity(run.preset, run.permission, { goal: run.goal }),
-      permission: run.permission, network: run.network, role: run.role || "lead", planBeforeEdit: run.planBeforeEdit ?? false,
-      ...(run.budget?.seconds ? { deadlineKind: "minutes" as const, deadlineMinutes: Math.max(1, Math.round(run.budget.seconds / 60)) } : {}) };
-    queuedLaunch.current = null;
-    setResumeTarget(run);
-    setError(null);
-    setDraft(d);
-    setDraftOpen(true);
-  }, [engineMode, runs]);
-
   /**
    * Contract 4 launch (chat-first): the message text is the goal. Real engine → `cycle.grant` + `cycle.start`
    * with {text, approval, phase, budget, model} and the project as folderId; fake engine → FakeCycleTransport.
    */
   const launchCycle = useCallback(async (args: {
     launch: CycleLaunch; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks;
-    resume?: CycleRunSnapshot | null; legacyDraft?: CycleDraft;
+    resume?: CycleRunSnapshot | null;
   }): Promise<boolean> => {
     const { launch } = args;
     if (!launch.text.trim() || launchInProgress.current || (engineMode === "fake" && !fakeTransport)) return false;
@@ -428,7 +346,7 @@ export function CycleProvider({
       if (engineMode === "real" && client && targetFolder) {
         const params = launchParams(launch);
         const grant = await client.invokeFrame("cycle.grant", params, targetFolder);
-        const run = { ...newRealRun(cycleId, targetFolder, args.folderName, launch), ...(args.legacyDraft ? { launchDraft: args.legacyDraft } : {}),
+        const run = { ...newRealRun(cycleId, targetFolder, args.folderName, launch),
           folderToken: typeof grant.folderToken === "string" ? grant.folderToken : targetFolder };
         dispatch({ type: "launch", run: resume ? { ...run, state: "recovering", folderToken: resume.folderToken } : run });
         try {
@@ -455,7 +373,7 @@ export function CycleProvider({
         }
         const localFolder = targetFolder ?? "local-preview";
         fakeTransport.startCycle({ cycleId, folderId: localFolder, folderName: args.folderName,
-          folderToken: args.folderToken ?? previewFolderToken(localFolder), launch, ...(args.legacyDraft ? { draft: args.legacyDraft } : {}), scenario });
+          folderToken: args.folderToken ?? previewFolderToken(localFolder), launch, scenario });
       } else return false;
       return true;
     } catch (e) {
@@ -477,22 +395,6 @@ export function CycleProvider({
     const launch: CycleLaunch = run.launch ?? { ...launchFromRun(run), project: run.folderId };
     return launchCycle({ launch: { ...launch, project: run.folderId }, folderName: run.folderName, resume: run });
   }, [engineMode, runs, launchCycle]);
-
-  const confirmStart = useCallback(async (args: {
-    folderId: string | null; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks;
-  }): Promise<boolean> => {
-    if (!draft || !draft.goal.trim()) return false;
-    const queued = queuedLaunch.current;
-    const ok = await launchCycle({ launch: launchFromDraft(draft, args.folderId), folderName: args.folderName,
-      folderToken: args.folderToken, scenario: args.scenario, resume: resumeTarget, legacyDraft: draft });
-    if (!ok) return false;
-    if (queued) {
-      updateQueues(prev => ({ ...prev, items: { ...prev.items, [queued.key]: (prev.items[queued.key] ?? []).filter(item => item.id !== queued.id) } }));
-    }
-    queuedLaunch.current = null;
-    setDraftOpen(false); setDraft(null); setResumeTarget(null);
-    return true;
-  }, [draft, launchCycle, resumeTarget, updateQueues]);
 
   const runAction = useCallback(async (work: () => unknown | Promise<unknown>) => {
     setError(null);
@@ -541,7 +443,7 @@ export function CycleProvider({
     const target = targetFor(id);
     if (!target) return;
     // A20: budgets are time and steps, never tokens.
-    const baseMinutes = target.budget?.seconds ? Math.round(target.budget.seconds / 60) : target.launchDraft?.deadlineMinutes ?? 30;
+    const baseMinutes = target.budget?.seconds ? Math.round(target.budget.seconds / 60) : 30;
     const minutes = baseMinutes + extraMinutes;
     await runAction(() => engineMode === "real" ? command("cycle.limitsUpdate", id, { limitsJson: JSON.stringify({ minutes }) }) : fakeTransport?.updateLimits(id, extraMinutes));
   };
@@ -577,33 +479,25 @@ export function CycleProvider({
     updateQueues(prev => ({ ...prev, frozen: { ...prev.frozen, [key]: false } }));
   }, [updateQueues]);
 
-  const reviewNextFollowup = useCallback((folderToken: string, threadId: string, currentPermission: PermissionMode) => {
+  const popNextFollowup = useCallback((folderToken: string, threadId: string): string | null => {
     const key = `${folderToken}:${threadId}`, state = queuesRef.current;
     const next = state.items[key]?.[0];
-    if (!next || state.frozen[key] || midCycleLocked || draftOpen) return;
-    openStartCard({ goal: next.goal, currentPermission });
-    queuedLaunch.current = { key, id: next.id };
-  }, [draftOpen, midCycleLocked, openStartCard]);
+    if (!next || state.frozen[key] || midCycleLocked) return null;
+    updateQueues(prev => ({ ...prev, items: { ...prev.items, [key]: (prev.items[key] ?? []).filter(item => item.id !== next.id) } }));
+    return next.goal;
+  }, [midCycleLocked, updateQueues]);
 
   const value: CycleContextValue = {
     engineMode,
     client: client ?? null,
-    busy, error, resumeCycle, statusLoading, statusUnavailable, retryStatus,
+    busy, error, resumeCycle: relaunchCycle, statusLoading, statusUnavailable, retryStatus,
     simulatorReady: fakeTransport !== null,
     setEngineMode,
-    networkPolicy: draft?.network ?? activeCycle?.network ?? "denied",
+    networkPolicy: activeCycle?.network ?? "denied",
     runs,
     activeCycle,
-    draft,
-    draftOpen,
-    resuming: Boolean(resumeTarget),
-    resumeFolderMismatch: Boolean(resumeTarget && folderId !== undefined && resumeTarget.folderId !== folderId),
+    draft: undefined,
     midCycleLocked,
-    openStartCard,
-    cancelStartCard,
-    selectPreset,
-    updateDraft,
-    confirmStart,
     startCycle,
     relaunchCycle,
     approvePlan,
@@ -623,7 +517,10 @@ export function CycleProvider({
     followupsFor,
     enqueueFollowup,
     unfreezeFollowups,
-    reviewNextFollowup,
+    popNextFollowup,
+    composerRequest,
+    requestComposerText: setComposerRequest,
+    clearComposerRequest: () => setComposerRequest(null),
   };
 
   return <CycleContext.Provider value={value}>{children}</CycleContext.Provider>;

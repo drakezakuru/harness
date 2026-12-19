@@ -16,18 +16,7 @@ describe("Budget warning & hard fuse", () => {
       folderId: "f-bw",
       folderToken: "sha256:bw",
       folderName: "bw-repo",
-      draft: {
-        goal: "Test budget warning",
-        preset: "custom",
-        role: "lead",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: true,
-        overrideBadge: false,
-      },
+      launch: { text: "Test budget warning", approval: "careful", phase: "build", budget: { seconds: 600 }, project: null },
       scenario: { emitBudgetWarning: true },
     });
 
@@ -51,18 +40,7 @@ describe("Budget warning & hard fuse", () => {
       folderId: "f-bw2",
       folderToken: "sha256:bw2",
       folderName: "bw-repo-2",
-      draft: {
-        goal: "Fuse run",
-        preset: "custom",
-        role: "lead",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: true,
-        overrideBadge: false,
-      },
+      launch: { text: "Fuse run", approval: "careful", phase: "build", budget: { seconds: 600 }, project: null },
       scenario: { triggerBudgetFuse: true },
     });
     expect(transport.listAll()[1]?.stopReason).toBe("budget_exceeded");

@@ -31,18 +31,7 @@ describe("Followup queue", () => {
       folderId: "f-fu",
       folderToken: "sha256:fu123",
       folderName: "fu-repo",
-      draft: {
-        goal: "Primary run",
-        preset: "custom",
-        role: "lead",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "until_stop",
-        deadlineMinutes: 60,
-        network: "denied",
-        usageTracked: false,
-        overrideBadge: false,
-      },
+      launch: { text: "Primary run", approval: "careful", phase: "build", project: null },
     });
 
     const firstMount = render(

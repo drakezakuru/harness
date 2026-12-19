@@ -18,18 +18,7 @@ describe("RewindTimeline", () => {
       folderId: "f-rw",
       folderToken: "sha256:rw",
       folderName: "rw-repo",
-      draft: {
-        goal: "Test rewind",
-        preset: "custom",
-        role: "lead",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: false,
-        overrideBadge: false,
-      },
+      launch: { text: "Test rewind", approval: "careful", phase: "build", budget: { seconds: 600 }, project: null },
     });
     const onSelect = vi.fn();
 

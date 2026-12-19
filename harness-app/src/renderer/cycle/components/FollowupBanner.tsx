@@ -1,18 +1,13 @@
 import { useState } from "react";
 import { useI18n } from "../../i18n";
-import type { PermissionMode } from "../../../shared/permissions";
 import { useCycle } from "../store";
 
-export default function FollowupBanner({
-  folderToken,
-  threadId,
-  currentPermission = "ask",
-}: {
-  folderToken: string;
-  threadId: string;
-  currentPermission?: PermissionMode;
-}) {
-  const { followupsFor, unfreezeFollowups, reviewNextFollowup, midCycleLocked, draftOpen } = useCycle();
+/**
+ * Queued follow-ups of a task. «Next» hands the goal to the composer (W046-05: no form — Enter starts it).
+ * The banner stays studio-free; the composer consumes `composerRequest` into its draft.
+ */
+export default function FollowupBanner({ folderToken, threadId }: { folderToken: string; threadId: string }) {
+  const { followupsFor, unfreezeFollowups, popNextFollowup, requestComposerText, midCycleLocked } = useCycle();
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const { items, frozen } = followupsFor(folderToken, threadId);
@@ -29,7 +24,11 @@ export default function FollowupBanner({
         >
           {t(`Queued follow-ups (${items.length})`, `В очереди (${items.length})`)}
         </button>
-        {items.length > 0 && !frozen && !midCycleLocked && !draftOpen && <button type="button" onClick={() => reviewNextFollowup(folderToken, threadId, currentPermission)}>{t("Review next cycle", "Проверить следующий цикл")}</button>}
+        {items.length > 0 && !frozen && !midCycleLocked && (
+          <button type="button" onClick={() => { const next = popNextFollowup(folderToken, threadId); if (next !== null) requestComposerText(next); }}>
+            {t("Next in composer", "Следующий в поле ввода")}
+          </button>
+        )}
         {frozen && (
           <>
             <span className="badge" data-testid="followup-frozen-badge">

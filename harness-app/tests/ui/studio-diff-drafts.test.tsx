@@ -109,11 +109,10 @@ it("keeps a hidden line draft when the composer starts its thread in the same pa
 
 it.each([true, false])("keeps the visible preview's fold state and composer focus on the first send (folded: %s)", async folded => {
   render(<App />);
-  click("Review changes");
-  fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
+  click("Task menu"); click("View change preview");
   const file = "docs/welcome.md", draft = "Finish this comment later";
   const toggle = () => screen.getByRole("button", { name: file });
-  click(line(2, en.next, "Open a local review.", file)); write(editor(en, 2, file), draft);
+  fireEvent.click(await screen.findByRole("button", { name: line(2, en.next, "Open a local review.", file) })); write(editor(en, 2, file), draft);
   if (folded) fireEvent.click(toggle());
   const composer = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
   composer.focus(); saveNote("First message from the composer", composer);

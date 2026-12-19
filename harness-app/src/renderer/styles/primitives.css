@@ -130,6 +130,11 @@
   margin: 12px 0; padding: 9px 12px; border-radius: 10px; font-size: 13px;
   background: color-mix(in srgb, var(--warn) 12%, transparent); color: var(--warn);
 }
+.sq-modal-check {
+  display: flex; align-items: center; gap: 10px; margin: 12px 0 18px; color: var(--fg-2); cursor: pointer; font-size: 13.5px;
+}
+.sq-modal-check input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.sq-modal-check input:focus-visible + .sq-check { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .sq-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* Badge of a waiting task («Ждёт решения»): status colour on a tinted pill. */

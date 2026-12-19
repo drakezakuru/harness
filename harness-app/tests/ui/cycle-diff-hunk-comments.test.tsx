@@ -16,18 +16,7 @@ describe("DiffHunkComments", () => {
       folderId: "f-hunk",
       folderToken: "sha256:hunk",
       folderName: "hunk-repo",
-      draft: {
-        goal: "Inspect diff",
-        preset: "custom",
-        role: "reviewer",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: false,
-        overrideBadge: false,
-      },
+      launch: { text: "Inspect diff", approval: "careful", phase: "build", budget: { seconds: 600 }, project: null },
     });
     const onSteered = vi.fn();
 

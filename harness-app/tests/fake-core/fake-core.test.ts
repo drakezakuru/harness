@@ -1,19 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { FakeCycleTransport } from "../../src/renderer/cycle/fake-core";
-import type { CycleDraft } from "../../src/renderer/cycle/types";
+import type { CycleLaunch } from "../../src/renderer/cycle/types";
 
-function makeDraft(overrides: Partial<CycleDraft> = {}): CycleDraft {
+function makeLaunch(overrides: Partial<CycleLaunch> = {}): CycleLaunch {
   return {
-    goal: "Fix edge case cleanly",
-    preset: "bugfix",
-    role: "qa-engineer",
-    permission: "ask",
-    planBeforeEdit: false,
-    deadlineKind: "minutes",
-    deadlineMinutes: 15,
-    network: "denied",
-    usageTracked: true,
-    overrideBadge: false,
+    text: "Fix edge case cleanly",
+    approval: "careful",
+    phase: "build",
+    budget: { seconds: 900 },
+    project: null,
     ...overrides,
   };
 }
@@ -29,7 +24,7 @@ describe("FakeCycleTransport", () => {
       folderId: "f-1",
       folderToken: "sha256:11112222",
       folderName: "project-a",
-      draft: makeDraft({ planBeforeEdit: true }),
+      launch: makeLaunch({ phase: "plan" }),
       scenario: {
         emitStage: true,
         emitBudgetWarning: true,
@@ -48,7 +43,7 @@ describe("FakeCycleTransport", () => {
         folderId: "f-1",
         folderToken: "sha256:11112222",
         folderName: "project-a",
-        draft: makeDraft(),
+        launch: makeLaunch(),
       }),
     ).toThrow(/cycle_active/);
 
@@ -112,7 +107,7 @@ describe("FakeCycleTransport", () => {
       folderId: "f-fuse",
       folderToken: "sha256:fuse",
       folderName: "fuse-repo",
-      draft: makeDraft(),
+      launch: makeLaunch(),
       scenario: { triggerBudgetFuse: true },
     });
     expect(fuseRun.state).toBe("stopped");
@@ -124,7 +119,7 @@ describe("FakeCycleTransport", () => {
       folderId: "f-def",
       folderToken: "sha256:def",
       folderName: "def-repo",
-      draft: makeDraft(),
+      launch: makeLaunch(),
       scenario: { deferInterrupt: true },
     });
     expect(deferredRun.state).toBe("running");

@@ -2,6 +2,13 @@ import { lazy, Suspense, useId, useLayoutEffect, useRef, useState, type Keyboard
 import { Activity, ArrowUpRight, BookOpen, ChevronRight, CircleAlert, CircleCheck, ClipboardList, FileDiff, GitFork, Layers, ListChecks, Monitor, NotebookPen, PanelRightClose, ScanLine, SquareStack, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { useStudio, type StudioThread, type TabId } from "../studio";
+import Icon from "../components/icons";
+import { plural } from "./feedModel";
+
+/** «N сообщений» for the context counter of the right pane (moved out of the composer, W046-06). */
+function chatCount(t: Translate, count: number): string {
+  return `${count} ${t(count === 1 ? "message" : "messages", plural(count, "сообщение", "сообщения", "сообщений"))}`;
+}
 import AgentFace from "../components/AgentFace";
 import HiveGraph, { roleName } from "../components/HiveGraph";
 import { useParticipantNote } from "../studio/participantNotes";
@@ -185,7 +192,7 @@ export default function RightTabbedPane() {
           {id.startsWith("agent:") ? <AgentFace decorative name={name} size={16} /> : <Icon size={14} />}<span>{name}</span>
         </button><button className="si-tab-close" type="button" aria-label={t(`Close ${name}`, `Закрыть вкладку «${name}»`)} onClick={() => closeTab(id)}><X size={12} /></button>
       </div>;
-    })}</div><button type="button" className="si-icon" title={reviewLabel} aria-label={reviewLabel} aria-pressed={tab === "review"} onClick={() => openTab("review")}><Layers size={16} /></button><button type="button" className="si-icon" title={hideLabel} aria-label={hideLabel} onClick={() => hidePane()}><PanelRightClose size={17} /></button></header>
+    })}</div>{thread && thread.messages.length > 0 && <span className="si-context-count" title={t(`Context: ${chatCount(t, thread.messages.length)} in this thread`, `В контексте треда: ${chatCount(t, thread.messages.length)}`)}><Icon name="layers" size={13} />{chatCount(t, thread.messages.length)}</span>}<button type="button" className="si-icon" title={reviewLabel} aria-label={reviewLabel} aria-pressed={tab === "review"} onClick={() => openTab("review")}><Layers size={16} /></button><button type="button" className="si-icon" title={hideLabel} aria-label={hideLabel} onClick={() => hidePane()}><PanelRightClose size={17} /></button></header>
     <div className="si-scroll" role="tabpanel" id={`${prefix}-content`} aria-labelledby={`${prefix}-tab-${tabs.indexOf(tab)}`} tabIndex={0}>
       {tab === "diff" ? <Suspense fallback={<p role="status">{t("Loading diff…", "Загрузка изменений…")}</p>}><StudioDiffViewer /></Suspense> : tab === "nodes" ? <Nodes /> : tab === "swarm" ? <Swarm key={thread?.id} thread={thread} /> : tab === "plan" ? <LocalPlan thread={thread} /> : tab === "review" ? <Suspense fallback={<p role="status">{t("Loading materials…", "Загрузка материалов…")}</p>}><ConversationTabsPanel /></Suspense> : <LocalAgent key={`${thread?.id}:${tab}`} thread={thread} name={tab.slice(6)} />}
     </div>

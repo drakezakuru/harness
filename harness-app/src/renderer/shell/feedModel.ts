@@ -1,7 +1,7 @@
 // Pure logic of the chat-first shell (W046-06, W046-08): access modes ↔ contract 4 approval/phase,
 // A20 deadline chip (seconds|steps only), grouping of feed steps and compact durations.
 import type { PermissionMode } from "../../shared/permissions";
-import type { ApprovalMode, CycleBudget, CyclePhase, CycleRunSnapshot, CycleSubagentStepKind, CycleToolStep } from "../cycle/types";
+import type { ApprovalMode, CycleBudget, CyclePhase, CycleRunSnapshot, CycleSubagent, CycleSubagentStepKind, CycleToolStep } from "../cycle/types";
 import type { Language } from "../i18n";
 
 /* ---------- access mode (W046-06) ---------- */
@@ -201,4 +201,59 @@ export function roleTitle(role: string, language: Language): string {
   const known = ROLE_NAMES[role.toLowerCase()];
   if (known) return known[language === "ru" ? 1 : 0];
   return role ? role[0]!.toUpperCase() + role.slice(1) : role;
+}
+
+/* ---------- cycle feed rows (W046-08) ---------- */
+export type CycleFeedRow =
+  | { kind: "steps"; group: FeedGroup }
+  | { kind: "subagent"; child: CycleSubagent }
+  | { kind: "worked"; ms: number }
+  | { kind: "decision"; what: "question" | "permission" | "plan"; count: number };
+
+/**
+ * Rows of the borderless feed of a run, in order: tool steps grouped into one-liners
+ * («Думал 4 с», «Выполнил 3 команды», «Прочитал 4 файла», «Правит … +48»), then the subagents.
+ * Decision lines (`Задаёт вопросы N`, `Нужно разрешение`) are rendered by the caller from the pending state.
+ */
+export function buildCycleFeedRows(run: Pick<CycleRunSnapshot, "steps" | "subagents">): CycleFeedRow[] {
+  const rows: CycleFeedRow[] = groupSteps(run.steps).map((group) => ({ kind: "steps" as const, group }));
+  for (const child of run.subagents) rows.push({ kind: "subagent", child });
+  return rows;
+}
+
+/** Icon of a feed line. */
+export function feedIcon(kind: FeedKind): "brain" | "cmd" | "file" | "search" | "edit" | "list" {
+  switch (kind) {
+    case "thought": return "brain";
+    case "cmd": return "cmd";
+    case "read": return "file";
+    case "search": return "search";
+    case "edit": return "edit";
+    default: return "list";
+  }
+}
+
+/** `+48 −2` of a write step note (`path +48 -2`), or null when the note carries no numbers. */
+export function editDelta(note: string | undefined): { added: number; removed?: number } | null {
+  const stats = editStats(note?.trim() || "");
+  return stats.added !== undefined ? { added: stats.added, removed: stats.removed } : null;
+}
+
+/** State label of a subagent row (`готово`, `ошибка`, `остановлен`). */
+export function subagentState(child: Pick<CycleSubagent, "state">, language: Language): string {
+  const ru = language === "ru";
+  switch (child.state) {
+    case "failed": return ru ? "ошибка" : "failed";
+    case "stopped": return ru ? "остановлен" : "stopped";
+    case "partial": return ru ? "частично" : "partial";
+    case "completed": return ru ? "готово" : "done";
+    default: return ru ? "работает" : "running";
+  }
+}
+
+/** «N файлов изменено» with Russian plural forms. */
+export function filesChangedLabel(count: number, language: Language): string {
+  const ru = language === "ru";
+  if (ru) return `${count} ${plural(count, "файл изменён", "файла изменены", "файлов изменено")}`;
+  return `${count} ${count === 1 ? "file changed" : "files changed"}`;
 }

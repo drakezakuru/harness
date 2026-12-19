@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { ChevronDown, ChevronRight, Square } from "lucide-react";
+import Icon from "../../components/icons";
 import { useI18n } from "../../i18n";
 import { useCycle } from "../store";
 import { isTerminalCycle } from "../reducer";
@@ -114,7 +114,7 @@ export function formatTerminalHeadline(
 }
 
 export default function StatusCard() {
-  const { activeCycle, engineMode, stopCycle, updateLimits, resumeCycle, busy, draftOpen } = useCycle();
+  const { activeCycle, engineMode, stopCycle, updateLimits, relaunchCycle, busy } = useCycle();
   const { language, t } = useI18n();
   const [folded, setFolded] = useState(true);
   const stepsId = useId();
@@ -295,7 +295,7 @@ export default function StatusCard() {
           aria-controls={stepsId}
           onClick={() => setFolded((v) => !v)}
         >
-          {folded ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+          {folded ? <Icon name="right" size={14} /> : <Icon name="chev" size={14} />}
           {t(`Turn process (${activeCycle.steps.length})`, `Шаги хода (${activeCycle.steps.length})`)}
         </button>
         <ul id={stepsId} role="list" hidden={folded}>
@@ -307,12 +307,12 @@ export default function StatusCard() {
         </ul>
       </div>
 
-      {canResume && <div className="cy-actions"><button type="button" className="cy-primary" disabled={busy || draftOpen} onClick={() => resumeCycle(activeCycle.cycle)}>{t("Resume", "Возобновить")}</button></div>}
+      {canResume && <div className="cy-actions"><button type="button" className="cy-primary" disabled={busy} onClick={() => void relaunchCycle(activeCycle.cycle)}>{t("Resume", "Возобновить")}</button></div>}
       {real && isTerminal && <CycleArtifacts key={activeCycle.cycle} run={activeCycle} />}
       {!isTerminal && (
         <div className="cy-actions">
           <button type="button" className="cy-danger" disabled={real && ["starting", "recovering", "stopping"].includes(activeCycle.state)} onClick={() => void stopCycle(activeCycle.cycle, "graceful")}>
-            <Square size={12} aria-hidden="true" /> {pendingModel && !pendingModel.fallbackTo ? t("Cancel model wait", "Отменить ожидание модели") : t("Stop", "Стоп")}
+            <Icon name="stop" size={12} /> {pendingModel && !pendingModel.fallbackTo ? t("Cancel model wait", "Отменить ожидание модели") : t("Stop", "Стоп")}
           </button>
           <button type="button" disabled={real && ["starting", "recovering"].includes(activeCycle.state)} onClick={() => void stopCycle(activeCycle.cycle, "interrupt")}>
             {t("Interrupt", "Прервать")}

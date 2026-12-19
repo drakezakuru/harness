@@ -8,28 +8,19 @@ import FindingsCard from "../../src/renderer/cycle/components/FindingsCard";
 
 afterEach(cleanup);
 
-function makeFindingsTransport(permission: "read_only" | "ask", verified: boolean) {
+function makeFindingsTransport(phase: "plan" | "build", verified: boolean) {
   const transport = new FakeCycleTransport();
+  const id = `c-f-${phase}-${verified}`;
   transport.startCycle({
-    cycleId: `c-f-${permission}-${verified}`,
+    cycleId: id,
     folderId: "f-find",
     folderToken: "sha256:find",
     folderName: "find-repo",
-    draft: {
-      goal: "Review code",
-      preset: "audit",
-      role: "reviewer",
-      permission,
-      planBeforeEdit: false,
-      deadlineKind: "minutes",
-      deadlineMinutes: 10,
-      network: "denied",
-      usageTracked: false,
-      overrideBadge: false,
-    },
+    // A plan launch keeps the rights of its access mode (owner decision 2026-12-19): approve starts the build.
+    launch: { text: "Review code", approval: "careful", phase, budget: { seconds: 600 }, project: null },
   });
   if (!verified) {
-    transport.pushFinding(`c-f-${permission}-${verified}`, {
+    transport.pushFinding(id, {
       finding_id: "f-unverified",
       severity: "low",
       title: "Unverified location",
@@ -43,8 +34,8 @@ function makeFindingsTransport(permission: "read_only" | "ask", verified: boolea
 }
 
 describe("FindingsCard", () => {
-  it("disables Fix in read_only mode or on unverified findings", () => {
-    const ro = makeFindingsTransport("read_only", true);
+  it("disables Fix while the plan awaits approval or on unverified findings", () => {
+    const ro = makeFindingsTransport("plan", true);
     render(
       <LanguageProvider>
         <CycleProvider fakeTransport={ro} initialEngineMode="fake">
@@ -56,7 +47,7 @@ describe("FindingsCard", () => {
     expect((screen.getByRole("button", { name: "Dismiss" }) as HTMLButtonElement).disabled).toBe(false);
     cleanup();
 
-    const unv = makeFindingsTransport("ask", false);
+    const unv = makeFindingsTransport("build", false);
     render(
       <LanguageProvider>
         <CycleProvider fakeTransport={unv} initialEngineMode="fake">
@@ -70,7 +61,7 @@ describe("FindingsCard", () => {
   });
 
   it("triages findings via Fix / Dismiss / Clarify cleanly", async () => {
-    const t = makeFindingsTransport("ask", true);
+    const t = makeFindingsTransport("build", true);
     render(
       <LanguageProvider>
         <CycleProvider fakeTransport={t} initialEngineMode="fake">

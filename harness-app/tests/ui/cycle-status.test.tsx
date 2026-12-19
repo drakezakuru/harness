@@ -25,18 +25,7 @@ describe("Cycle StatusCard & stage rules", () => {
       folderId: "f-st",
       folderToken: "sha256:st",
       folderName: "st-repo",
-      draft: {
-        goal: "Status check",
-        preset: "custom",
-        role: "lead",
-        permission: "ask",
-        planBeforeEdit: false,
-        deadlineKind: "minutes",
-        deadlineMinutes: 10,
-        network: "denied",
-        usageTracked: false,
-        overrideBadge: false,
-      },
+      launch: { text: "Status check", approval: "careful", phase: "build", budget: { seconds: 600 }, project: null },
       scenario: { emitStage: false },
     });
 
