@@ -37,3 +37,13 @@
 - `npm run typecheck` → `exit 0`
 - `npx vitest run tests/ui/context-xray.test.tsx tests/ui/cycle-plan-before-edit.test.tsx tests/ui/cycle-right-pane.test.tsx tests/ui/cycle-tool-folding.test.tsx tests/ui/offline-degradation.test.tsx tests/ui/phase2-real-cycle.test.tsx` → `6 passed (14 tests)`
 - `npx playwright test --workers=1 e2e/mockups-visual.spec.ts -g "approve:|running:"` → `4 passed (10.2s)`
+
+## W3 — Пресеты и полировка
+
+- **W047-12** (`conversations.ts`, `App.tsx`): добавлен `studio.openSessionThread(sessionId, title, note)`; при `presets.apply` с непустым `result.session` окно теперь создаёт/выбирает тред `session:<id>` и переключается на него вместо пассивного уведомления «пока не переключается».
+- **W047-13**: **осознанно отложено** до контракта IPC 5 — `bridge-contract.json` (контракт 4) ограничивает поверхность `presets.list|show|save|apply|delete`; добавление `presets.import` (`--trust`) требует отдельного ревью безопасности и нативного диалога выбора файла.
+- **W047-16**: зафиксировано правило памяти для 14 GiB машин — Playwright web и Electron e2e всегда запускать с `--workers=1` и точечным фильтром (`-g "..."` / конкретный spec). Точечный прогон `mockups-visual.spec.ts -g "approve:|running:"` с `--workers=1` занял `10.2s` без всплесков памяти.
+
+### Точечные проверки W3
+- `npm run typecheck` → `exit 0`
+- `npx vitest run tests/ui/presets*.test.tsx tests/ui/cycle-presets.test.tsx` → `2 passed (10 tests)`

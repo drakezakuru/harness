@@ -157,6 +157,31 @@ export function useConversations(
     }
   }
 
+  /** W047-12: switch the window to a newly created session (e.g. from `presets.apply`). */
+  function openSessionThread(sessionId: string, title: string, note: string) {
+    const target = `session:${sessionId}`;
+    const existing = stored.find((v) => v.id === target);
+    if (existing) {
+      switchFolder(existing.folderId);
+      navigate(target, existing.folderId);
+      return;
+    }
+    const now = Date.now();
+    const created: StoredThread = {
+      id: target,
+      title: title.replace(/\s+/g, " ").trim().slice(0, 80) || sessionId,
+      updated: now,
+      folderId,
+      running: false,
+      messages: [message("tool", note)],
+      agents: [],
+      completed: 0,
+      total: 0,
+    };
+    setThreads((all) => [created, ...all.filter((item) => item.id !== target)]);
+    navigate(target, folderId);
+  }
+
   function travel(offset: number) {
     const at = history.at + offset,
       place = history.places[at];
@@ -324,6 +349,7 @@ export function useConversations(
     newThread: () => navigate(null),
     openFolderHome: (project: string | null) => navigate(null, project),
     selectThread,
+    openSessionThread,
     pinThread: (key: string) => setPinned((p) => (p.includes(key) ? p.filter((v) => v !== key) : [key, ...p])),
     canBack: history.at > 0,
     canForward: history.at < history.places.length - 1,

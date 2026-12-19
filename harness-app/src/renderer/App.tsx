@@ -13,12 +13,20 @@ function StudioComposition() {
   const [saveSource, setSaveSource] = useState<{ sessionId: string | null; turn?: number } | null>(null);
   const current = cycle?.activeCycle && !["stopped", "completed", "error", "crashed"].includes(cycle.activeCycle.state)
     ? cycle.activeCycle : null;
-  const onApply: PresetApplyHandler = (_preset, result) => {
+  const onApply: PresetApplyHandler = (preset, result) => {
     const session = result.session;
-    // Truthful, because the Desktop bridge cannot open the created core session yet (no `session.open` in
-    // contract 4): the core made the session, this window does not switch to it.
-    if (session) studio.announce({ en: `Preset applied. Session ${session} is created in the project folder; this window does not switch to it yet.`,
-      ru: `Пресет применён. Сессия ${session} создана в папке проекта; это окно пока не переключается на неё.` });
+    // W047-12: switch the window to a thread linked to the created core session.
+    if (session) {
+      studio.openSessionThread(
+        session,
+        preset.name,
+        `Session ${session} created from preset «${preset.name}».`,
+      );
+      studio.announce({
+        en: `Preset applied. Switched to session ${session}.`,
+        ru: `Пресет применён. Переключено на сессию ${session}.`,
+      });
+    }
     // The browser preview has no core: nothing was created, the cards only demonstrate the flow.
     else studio.announce({ en: "Preset selected. The web preview does not create sessions.", ru: "Пресет выбран. В веб-предпросмотре сессии не создаются." });
   };
