@@ -1088,6 +1088,8 @@ class AgentLoop:
         self._pending_plan: PlanArtifact | None = None
         # 0.1.4.6: the owner asked for a revision of a plan-phase `finish`; the run goes on.
         self._finish_plan_revised = False
+        # 0.1.4.6: the preset this session was created from (`session_presets.apply_preset`), if any.
+        self._preset: dict[str, Any] = {}
         # S133-10: acceptance criteria of the current plan; None means "no criteria".
         self._acceptance: AcceptanceBoard | None = None
         # H08-S10-02: one-shot completion-gate for tasks without a formal WORK checklist.
@@ -1398,6 +1400,8 @@ class AgentLoop:
                 **({"saved_approvals": self.s.saved_approvals.state()}
                    if self.is_root and getattr(self.s, "saved_approvals", None) is not None else {}),
                 **({"goal_spec": self._goal.to_dict()} if self._goal is not None else {}),
+                # 0.1.4.6: the preset this session was created from; the resume note depends on it.
+                **({"preset": dict(self._preset)} if self._preset else {}),
                 **({"pending_plan": self._pending_plan.checkpoint_payload()} if self._pending_plan is not None else {}),
                 **({"acceptance": self._acceptance.to_dict()} if self._acceptance is not None else {}),
                 "completion_gate": self._completion_gate.to_dict(),
@@ -1418,6 +1422,8 @@ class AgentLoop:
         self._unacked_steers = [str(x) for x in cp.get("unacked_steers", [])]
         self._write_seq = int(cp.get("write_seq") or 0)
         self._last_checkpoint_reason = str(cp.get("last_checkpoint_reason") or "cadence")
+        preset = cp.get("preset")
+        self._preset = dict(preset) if isinstance(preset, dict) else {}
         raw_stage = cp.get("stage")
         self._stage = dict(raw_stage) if isinstance(raw_stage, dict) else None
         raw_stages = cp.get("stages")
@@ -1491,6 +1497,13 @@ class AgentLoop:
             warns = self._write_journal.resume_warnings()
             if warns:
                 warn_extra = "\nПРЕДУПРЕЖДЕНИЕ О НЕЗАВЕРШЁННОЙ ЗАПИСИ:\n" + "\n".join(warns)
+        if self._preset:
+            # 0.1.4.6: a session created from a preset is a fresh run with restored context, not an interrupted one.
+            name = str(self._preset.get("name") or self._preset.get("slug") or "")
+            self.messages.append({"role": "user", "content": (
+                f"Контекст этой сессии восстановлен из пресета «{name}». Это новый запуск с сохранённым "
+                f"контекстом, а не прерванная работа: шагов после чекпоинта нет." + warn_extra)})
+            return
         self.messages.append({"role": "user", "content": (
             "Запуск был прерван и возобновлён с чекпоинта. Шаги после чекпоинта могли быть выполнены частично: "
             f"сверь состояние (файлы, страницы), прежде чем продолжать.{warn_extra}")})
