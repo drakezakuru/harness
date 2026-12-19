@@ -7,7 +7,8 @@ export type ConversationTabKey =
   | "usage"
   | "project"
   | "tasklist";
-export type TabId = "diff" | "swarm" | "nodes" | "plan" | "review" | `agent:${string}`;
+export type TabId = "diff" | "swarm" | "nodes" | "plan" | "cycle-status" | "cycle-plan" | "cycle-diff" | "cycle-rewind" | "review" | `agent:${string}` | `cycle-agent:${string}`
+  | `cycle-status:${string}` | `cycle-plan:${string}` | `cycle-diff:${string}` | `cycle-rewind:${string}`;
 export type Theme = "system" | "zai-dark" | "dark" | "light" | "zai-light";
 export type AgentStatus = "idle" | "running" | "waiting" | "done" | "failed" | "stopped";
 export interface StudioSuggestionChip {

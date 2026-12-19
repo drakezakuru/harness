@@ -41,6 +41,7 @@
   --ok: #46bf72;
   --warn: #ff8a30;
   --bad: #ff5c5c;
+  --bad-fg: #111111;
   --link: #7cb8ff;
   --diff-add-bg: #1f3523;
   --diff-del-bg: #3a2022;
@@ -96,6 +97,7 @@
   --ok: #00c950;
   --warn: #f0b100;
   --bad: #fb2c36;
+  --bad-fg: #111111;
   --link: #7cb8ff;
   --diff-add-bg: color-mix(in srgb, var(--ok) 14%, var(--canvas));
   --diff-del-bg: color-mix(in srgb, var(--bad) 14%, var(--canvas));
@@ -151,6 +153,7 @@
   --ok: #00a63e;
   --warn: #d08700;
   --bad: #e7000b;
+  --bad-fg: #ffffff;
   --link: #1d6fd6;
   --diff-add-bg: color-mix(in srgb, var(--ok) 13%, var(--canvas));
   --diff-del-bg: color-mix(in srgb, var(--bad) 13%, var(--canvas));
@@ -205,6 +208,7 @@
   --ok: #1f9d55;
   --warn: #d96a10;
   --bad: #d93636;
+  --bad-fg: #ffffff;
   --link: #1d6fd6;
   --diff-add-bg: #e3f5e6;
   --diff-del-bg: #fbe6e6;

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openCycleDetails } from "./composer-launch";
 
 /*
  * W046-05 / W046-06 / W046-07: the chat-first launch path. There is no Start cycle form any more:
@@ -25,10 +26,14 @@ test("nothing starts until Enter: the chips change the launch settings without l
   await page.goto("/");
   await expect(feed(page)).toHaveCount(0);
   await expect(status(page)).toHaveCount(0);
-  // The retired form is gone; the empty screen shows the wordmark, the companion and the suggestion chips.
+  // The retired form is gone. The empty screen is the approved mock-up (W046-12): one greeting line
+  // above a faint squid watermark — no «Harness» wordmark, no companion, no instruction paragraph.
   await expect(page.getByRole("region", { name: "Cycle launch configuration" })).toHaveCount(0);
-  await expect(page.locator(".hc-greeting .hc-wordmark")).toHaveText("Sqwidix");
-  await expect(page.getByRole("button", { name: "Sqwidix companion", exact: true })).toBeVisible();
+  await expect(page.locator(".hc-greeting .hc-wordmark")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Sqwidix companion", exact: true })).toHaveCount(0);
+  await expect(page.locator(".hc-greeting .hc-greeting-hint")).toHaveCount(0);
+  await expect(page.locator(".hc-empty .hc-watermark .sq-squid")).toBeVisible();
+  await expect(page.locator(".hc-salutation")).toHaveText("Hello! Where shall we start?");
   const suggestions = page.getByRole("group", { name: "Suggestions" });
   await expect(suggestions.getByRole("button")).toHaveCount(4);
   // A chip fills the draft and sends nothing.
@@ -118,8 +123,9 @@ test("Enter starts the cycle with the goal and the access mode; ■ stops it cle
   const send = page.locator(".hc-send");
   await expect(send).toHaveAttribute("aria-label", "Send");
   await editor(page).press("Enter");
-  // The goal is the user bubble of the borderless feed; the status region is the single source of state.
+  // The goal is the user bubble of the borderless feed; the status region lives in the right pane.
   await expect(feed(page).locator(".hc-user")).toContainText("Stop test cycle");
+  await openCycleDetails(page);
   await expect(status(page)).toBeVisible();
   // «Plan only»: the engine writes the plan first and waits for the owner's decision.
   // While a decision is pending the card takes the place of the composer (W046-09).
@@ -147,6 +153,8 @@ test("while a cycle runs a plain Enter queues the message instead of steering or
   await page.goto("/");
   await editor(page).fill("First task");
   await editor(page).press("Enter");
+  await expect(feed(page).locator(".hc-user")).toContainText("First task");
+  await openCycleDetails(page);
   await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
   await editor(page).fill("Then tidy the docs");
   await editor(page).press("Enter");
@@ -169,6 +177,7 @@ test("check presets are reachable through / and launch in the plan phase without
   await editor(page).press("Enter");
   // `/audit` plans first (read-only) — it never escalates the chosen access mode.
   await expect(feed(page).locator(".hc-user")).toContainText("Check the release notes");
+  await openCycleDetails(page);
   await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "waiting_plan");
   await expect(page.getByRole("region", { name: "Pre-edit plan review" })).toBeVisible();
   // Dismiss the card: the composer is back with the unchanged mode chip.
@@ -220,8 +229,10 @@ test("narrow viewports 360px and 320px keep the composer usable without horizont
     }
     await editor(page).fill(`Narrow viewport check ${width}`);
     await editor(page).press("Enter");
-    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
+    await expect(feed(page)).toBeVisible();
     expect(await overflow(), `${width}px: no overflow with a running cycle`).toBeLessThanOrEqual(4);
+    await openCycleDetails(page);
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
   }
 });
 
@@ -233,13 +244,16 @@ test("EN/RU language switch translates the composer and keeps the chosen access 
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("tab", { name: "Appearance" }).click();
   await settings.getByRole("combobox", { name: "Interface language" }).selectOption("ru");
-  await page.getByRole("button", { name: "Закрыть настройки" }).click();
+  // Settings are a window mode (W046-14): «← Назад к работе» is the way back to the canvas.
+  await page.getByRole("button", { name: /Назад к работе/ }).click();
   const ruMode = page.getByRole("button", { name: /^Режим доступа:/ });
   await expect(ruMode).toHaveAttribute("data-mode", "plan");
   await expect(ruMode).toContainText("Только план");
   await expect(page.getByRole("button", { name: /^Срок:/ })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Сообщение" })).toBeVisible();
-  await expect(page.locator(".hc-wordmark")).toHaveText("Sqwidix");
+  // The sidebar wordmark is the product name and stays as is; the greeting is the only brand line of the canvas.
+  await expect(page.locator(".st-wordmark")).toContainText("Sqwidix");
+  await expect(page.locator(".hc-salutation")).toHaveText("Здравствуйте! С чего начнём?");
 });
 
 test("the greeting has no time-of-day salutation", async ({ page }) => {

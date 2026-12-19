@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { openCycleDetails } from "./composer-launch";
 
 /*
  * W045-11 (R-05), rewritten for W046-05/08: the composer and the cycle feed are styled in all
@@ -99,11 +100,10 @@ for (const theme of ["zai-dark", "light"] as const) {
     await page.goto("/");
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 
-    // Chips: "Fake core" and "Network: denied" are separate pills, not glued text.
-    const chips = page.locator(".cy-badges .badge");
-    await expect(chips).toHaveCount(2);
-    await expectApart(chips.nth(0), chips.nth(1), "engine/network chips");
-    expect.soft((await look(chips.nth(0))).borderWidth, "chip border").toBeGreaterThan(0);
+    // W046-12: engine/network status is the single header pill (no .cy-badges strip above the composer).
+    const pill = page.locator(".hc-status-pill");
+    await expect(pill).toBeVisible();
+    await expect(page.locator(".cy-badges")).toHaveCount(0);
 
     // 1. Empty: the composer is the launch surface. Container radius 16 (mock-up `empty`).
     const composer = page.locator(".hc-composer");
@@ -128,6 +128,8 @@ for (const theme of ["zai-dark", "light"] as const) {
     // 2. Running: one status (no "running running"); the round button is now the stop square.
     await page.getByRole("textbox", { name: "Message", exact: true }).fill("Audit the configuration copy");
     await page.getByRole("textbox", { name: "Message", exact: true }).press("Enter");
+    await expect(page.locator(".hc-feed .hc-working")).toBeVisible();
+    await openCycleDetails(page);
     const status = page.getByRole("region", { name: "Cycle status" });
     await expect(status.locator(".badge[data-state]")).toHaveText("running");
     await expect(status.getByRole("heading", { level: 3 })).toHaveText("Cycle");

@@ -421,6 +421,13 @@ export class FakeCycleTransport {
     return { ...r };
   }
 
+  updateCycleDiff(cycleId: string, entries: CycleRunSnapshot["cycleDiff"]): void {
+    const run = this.runs.get(cycleId);
+    if (!run) return;
+    run.cycleDiff = entries;
+    this.notify();
+  }
+
   triageFinding(cycleId: string, findingId: string, action: "fix" | "dismiss" | "clarify", note?: string): CycleRunSnapshot {
     const r = this.runs.get(cycleId);
     if (!r) throw new Error("cycle_not_found");

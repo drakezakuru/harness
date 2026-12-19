@@ -3,13 +3,14 @@
 import { useState } from "react";
 import { useI18n, useMessage } from "../i18n";
 import { useStudio } from "../studio";
-import { Icon } from "../settings/ui/icons";
+import Icon from "../components/icons";
 import { describePreset, PresetFolderRequired, presetAge, usePresets, type PresetApplyResult, type PresetSummary } from "./store";
 
 export type PresetApplyHandler = (preset: PresetSummary, result: PresetApplyResult) => void;
 
 export interface PresetCardsProps {
-  /** Called after the core created a new session from the preset (the shell switches to it). */
+  /** Called after the apply call returns: with the created core session id natively, with `session: null` in the web preview.
+   *  The shell only reports the outcome — the Desktop bridge has no way to open that session yet. */
   onApply?: PresetApplyHandler;
   /** Most presets shown; default 4. */
   limit?: number;

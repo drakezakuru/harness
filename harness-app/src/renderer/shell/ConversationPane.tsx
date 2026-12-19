@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Icon from "../components/icons";
-import { ArrowDown, Quote } from "lucide-react";
+import { Quote } from "lucide-react";
 import BtwPopover, { useOptionalBtw } from "../components/BtwPopover";
 import LocalReplyCard from "../components/LocalReplyCard";
 import MarkdownErrorBoundary from "../components/MarkdownErrorBoundary";
@@ -13,7 +13,6 @@ import QuestionCard from "../cycle/components/QuestionCard";
 import { plural, waitingForDecision } from "./feedModel";
 import type { CycleRunSnapshot } from "../cycle/types";
 import Composer from "./Composer";
-import FirstRunChecklist from "./FirstRunChecklist";
 import { PREVIEW_FOLDER, runForFolder, useOptionalCycle } from "../cycle/store";
 
 import { useStudio } from "../studio";
@@ -21,13 +20,13 @@ import { useI18n, useMessage } from "../i18n";
 import { chatCount } from "./chatCounts";
 import CycleFeed from "./CycleFeed";
 import AgentFace from "../components/AgentFace";
-import HarnessChibi from "../components/HarnessChibi";
 import SquidAvatar from "../components/SquidAvatar";
 import TranscriptExport from "../components/transcriptExport";
 import { selectActiveSubagents, selectTaskProgress } from "../cycle/reducer";
 import { buildCheckpoints } from "./checkpoints";
 import type { FileClaimInfo } from "./fileClaims";
 import { appendQuoteToDraft, getSelectedTextWithin } from "./quoteSelection";
+import { cycleAgentTabId, cycleTabId } from "./cycleTabs";
 import "../styles/chat.css";
 
 const ShiftPanel = lazy(() => import("../quality/ShiftPanel"));
@@ -42,10 +41,8 @@ type Message = Thread["messages"][number];
 /** Empty screen (W046-12, mock-up `empty`): faint squid watermark + one greeting line; no Harness title or hint paragraphs. */
 function Greeting() {
   const { t } = useI18n();
-  // W045-13: no time-of-day salutation. The offline companion (chibi) stays: it is an existing feature with its own suite.
   return <div className="hc-greeting">
-    <HarnessChibi />
-    <h2 className="hc-wordmark">Sqwidix</h2>
+    <div className="hc-watermark" aria-hidden="true"><SquidAvatar mono size={120} /></div>
     <p className="hc-salutation">{t("Hello! Where shall we start?", "Здравствуйте! С чего начнём?")}</p>
   </div>;
 }
@@ -247,7 +244,7 @@ function ThreadLog({ thread, studio }: { thread: Thread; studio: Studio }) {
     </div>
     {away && <button type="button" className="hc-jump" aria-controls={transcriptId} onClick={() => {
       follow(true); sync(); scroll.current?.focus({ preventScroll: true });
-    }}><ArrowDown size={14} aria-hidden="true" />{t("Jump to latest", "К последним")}</button>}
+    }}><Icon name="down" size={14} />{t("Jump to latest", "К последним")}</button>}
     {thread.messages.length > 0 && <Suspense fallback={null}><CheckpointRail points={checkpoints} previewIndex={previewIndex} onPreview={setPreviewIndex} /></Suspense>}
   </div>;
 }
@@ -301,7 +298,7 @@ function DecisionSlot({ run }: { run: CycleRunSnapshot }) {
     <CyclePermissionCard key={`permission:${run.cycle}:${run.pendingPermission?.permission_id ?? ""}`} />
     <QuestionCard key={`question:${run.cycle}:${run.pendingQuestions[0]?.question_id ?? ""}`} />
     <div className="hc-decide-tools">
-      {run.pendingPlan && <button type="button" className="sq-chip" onClick={() => openTab("plan")}><Icon name="list" size={14} />{t("Open plan →", "Открыть план →")}</button>}
+      {run.pendingPlan && <button type="button" className="sq-chip" onClick={() => openTab(cycleTabId("cycle-plan", run.cycle))}><Icon name="list" size={14} />{t("Open plan →", "Открыть план →")}</button>}
       {stopCycle && <button type="button" className="sq-icon-btn" aria-label={t("Stop", "Остановить")} title={t("Stop the cycle", "Остановить цикл")} onClick={() => void stopCycle(run.cycle, "graceful")}><Icon name="stop" size={14} /></button>}
     </div>
   </div>;
@@ -333,13 +330,23 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
   const [shareOpen, setShareOpen] = useState(false);
   const taskMenu = useRef<HTMLDetailsElement>(null);
   const { requestRollback, rollbackId } = studio;
+  const activeRollbackRun = current && (cycle?.engineMode === "fake" ? current.rewindPoints.length > 0 : Boolean(cycle?.client && !live));
   const engineLabel = cycle?.engineMode === "real"
     ? cycle.statusLoading ? t("Checking engine…", "Проверка движка…") : cycle.statusUnavailable ? t("Engine unavailable", "Движок недоступен")
       : cycle.networkPolicy === "gate" ? t("Local core · network gated", "Локальное ядро · сеть по запросу") : t("Local core · network closed", "Локальное ядро · сеть закрыта")
     : t("Local core · simulation", "Локальное ядро · симуляция");
+  const openCycleStatus = useCallback(() => { if (current) openTab(cycleTabId("cycle-status", current.cycle)); }, [current, openTab]);
+  const openPlan = useCallback(() => { if (current) openTab(cycleTabId("cycle-plan", current.cycle)); }, [current, openTab]);
+  const openCycleDiff = useCallback(() => { if (current) openTab(cycleTabId("cycle-diff", current.cycle)); }, [current, openTab]);
+  const openCycleRewind = useCallback(() => { if (current) openTab(cycleTabId("cycle-rewind", current.cycle)); }, [current, openTab]);
   const openSubagent = useCallback((child: { child_id: string; role: string; goal: string }) => {
-    openTab(`agent:${child.role || child.child_id}`);
-  }, [openTab]);
+    if (current) openTab(cycleAgentTabId(current.cycle, child.child_id));
+  }, [current, openTab]);
+  const handleTogglePane = useCallback(() => {
+    if (tab !== null) togglePane();
+    else if (current) openCycleStatus();
+    else togglePane();
+  }, [tab, current, openCycleStatus, togglePane]);
 
   return <section className="hc-chat" aria-label={t("Task", "Задача")}>
     <header className="hc-header" data-narrow={tab !== null || undefined}>
@@ -356,6 +363,7 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
           {(() => {
             const run = (action: () => void) => () => { setMenuOpen(false); taskMenu.current?.querySelector("summary")?.focus({ preventScroll: true }); action(); };
             return <>
+              {current && <button type="button" onClick={run(openCycleStatus)}><Icon name="pulse" size={15} />{t("Cycle details", "Детали цикла")}</button>}
               <button type="button" onClick={run(openDiff)}><Icon name="file" size={15} />{t("View change preview", "Предпросмотр изменений")}</button>
               {thread && <button type="button" onClick={run(() => openTab("plan"))}><Icon name="list" size={15} />{t("Thread plan", "План")}</button>}
               {thread && onSavePreset && <button type="button" onClick={run(onSavePreset)}><Icon name="bookmark" size={15} />{t("Save as preset", "Сохранить как пресет")}</button>}
@@ -375,17 +383,17 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
         </span>}
         <button type="button" className="sq-icon-btn" aria-label={t("Open terminal", "Открыть терминал")} title={t("Terminal", "Терминал")} onClick={() => openTab("review")}><Icon name="term" /></button>
         <button type="button" className="sq-icon-btn" aria-label={tab !== null ? t("Close right pane", "Закрыть правую панель") : t("Open right pane", "Открыть правую панель")} aria-expanded={tab !== null}
-          title={`${t("Toggle right pane", "Показать или скрыть правую панель")} (Ctrl+Alt+B)`} onClick={togglePane}><Icon name="pane" /></button>
+          title={`${t("Toggle right pane", "Показать или скрыть правую панель")} (Ctrl+Alt+B)`} onClick={handleTogglePane}><Icon name="pane" /></button>
       </span>
     </header>
     {thread && !current && <ThreadLog key={thread.id} thread={thread} studio={studio} />}
     {current && <div className="hc-cycle-scroll"><div className="hc-column hc-thread">
-      <CycleFeed key={current.cycle} run={current} language={language} openSubagent={openSubagent} openFiles={openDiff}
-        onUndo={() => { void requestRollback(); }} canUndo={Boolean(rollbackId)} />
+      <CycleFeed key={current.cycle} run={current} language={language} openSubagent={openSubagent} openPlan={openPlan} openFiles={openCycleDiff}
+        onUndo={activeRollbackRun ? openCycleRewind : undefined} />
     </div></div>}
     <div className={thread || current ? "hc-dock" : "hc-empty"}><div className="hc-column">
+      {!thread && !current && <Greeting />}
       {current && live ? <CyclePills run={current} language={language} /> : thread && !current ? <ProgressPills thread={thread} openTab={openTab} /> : null}
-      {!thread && !current && <><Greeting /><FirstRunChecklist /></>}
       {current?.idle === "stalled" && <p role="status">{t("Worker stalled", "Воркер простаивает")}</p>}
       {!!lastCycle?.suggestions?.length && !cycle?.midCycleLocked && <SuggestionChips chips={lastCycle.suggestions} onSelect={prompt => studio.setDraft(prompt)} />}
       {current?.checkpointStep !== undefined && <small>{t(`Durable checkpoint: step ${current.checkpointStep}`, `Сохранённая точка: шаг ${current.checkpointStep}`)}</small>}

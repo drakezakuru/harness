@@ -1,5 +1,6 @@
 import { useState } from "react";
 import DecisionCard from "../../shell/DecisionCard";
+import DecisionDiff from "../../shell/DecisionDiff";
 import { useI18n } from "../../i18n";
 import { useCycle } from "../store";
 import type { PermissionDecision } from "../types";
@@ -24,6 +25,9 @@ export default function PermissionCard() {
   const changes = activeCycle.fileChanges?.filter((f) => req.files.includes(f.path)) ?? [];
   const added = changes.reduce((sum, f) => sum + f.added, 0), removed = changes.reduce((sum, f) => sum + f.removed, 0);
   const stat = changes.length ? `+${added} −${removed}` : "";
+  // The patch is shown only when the engine supplied one (the fake core does; `cycle.diff` of the real
+  // engine carries paths and statuses without line text — see the cycle «Diff» tab).
+  const withPatch = changes.filter((f) => f.unified_diff);
 
   async function decide(decision: PermissionDecision, note?: string) {
     if (busy || !activeCycle) return;
@@ -49,6 +53,7 @@ export default function PermissionCard() {
     tone="ok"
     title={title}
     stat={stat}
+    preview={withPatch.length ? <DecisionDiff changes={withPatch} /> : undefined}
     options={options}
     initial="allow_once"
     onPick={(id) => decide(id as PermissionDecision)}
@@ -62,9 +67,13 @@ export default function PermissionCard() {
 
 /** «Write harness/src/a.py» style title: the action in plain words and the first files it touches. */
 function describeRequest(action: string, files: string[], reason: string, t: (en: string, ru: string) => string): string {
-  if (reason.trim() && !/^[a-z_]+$/i.test(reason.trim())) return reason.trim();
   const verb = /write|edit|patch|create|delete|remove/i.test(action)
     ? t("Edit", "Правка") : /run|exec|command|shell|bash/i.test(action) ? t("Run", "Запуск") : t("Allow", "Разрешить");
   const target = files.length ? files[0]! + (files.length > 1 ? ` +${files.length - 1}` : "") : action;
+  const trimmed = reason.trim();
+  if (trimmed && !/^[a-z_]+$/i.test(trimmed)) {
+    const base = files[0]?.split(/[\\/]/).pop();
+    return base && !trimmed.includes(base) ? `${verb} ${target} (${trimmed})` : trimmed;
+  }
   return `${verb} ${target}`;
 }

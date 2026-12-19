@@ -6,7 +6,7 @@ import App from "../../src/renderer/App";
 import { DesktopClient } from "../../src/renderer/api/client";
 import { CycleProvider } from "../../src/renderer/cycle/store";
 import { FakeCycleTransport } from "../../src/renderer/cycle/fake-core";
-import CyclePanel from "../../src/renderer/cycle/components/CyclePanel";
+import { CycleInspectorPanel } from "../../src/renderer/cycle/components/CyclePanel";
 
 // W046-05: the Start cycle form is gone. The composer starts the cycle: Enter sends
 // {text, approval, phase, budget, model} (contract 4) and the message is the goal.
@@ -139,7 +139,7 @@ it("hydrates a resumable terminal cycle and resumes it directly with the same fo
   });
   const client = new DesktopClient(desktop), fake = new FakeCycleTransport();
   const fakeSubscribe = vi.spyOn(fake, "subscribe"), fakeStart = vi.spyOn(fake, "startCycle");
-  render(<CycleProvider client={client} folderId={folder.id} initialEngineMode="real" fakeTransport={fake}><CyclePanel folderId={folder.id} folderName={folder.name} /></CycleProvider>);
+  render(<CycleProvider client={client} folderId={folder.id} initialEngineMode="real" fakeTransport={fake}><CycleInspectorPanel /></CycleProvider>);
   const resume = await screen.findByRole<HTMLButtonElement>("button", { name: "Resume" });
   await waitFor(() => expect(resume.disabled).toBe(false));
   expect(desktop.rpc.mock.calls.some(([r]) => r.type === "stream.start")).toBe(false);
@@ -157,8 +157,12 @@ it("hydrates a resumable terminal cycle and resumes it directly with the same fo
 });
 
 it("does not request status in fake mode", async () => {
-  const desktop = mockDesktop(() => { throw new Error("No call expected"); });
+  const desktop = mockDesktop(r => {
+    if (r.type === "invoke" && r.op === "presets.list") return invokeFrame(r.op, { presets: [] });
+    throw new Error("No call expected");
+  });
   render(<App desktop={desktop} />);
   await screen.findByText(folder.name, { selector: ".hc-folder" });
-  expect(desktop.rpc.mock.calls.map(([r]) => r.type).sort()).toEqual(["app.info", "folder.list"]);
+  expect(desktop.rpc).toHaveBeenCalledWith(expect.objectContaining({ type: "invoke", op: "presets.list" }));
+  expect(desktop.rpc.mock.calls.some(([r]) => r.type === "invoke" && r.op === "cycle.status")).toBe(false);
 });

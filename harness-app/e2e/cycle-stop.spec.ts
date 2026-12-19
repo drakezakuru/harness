@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCycleDetails } from "./composer-launch";
 
 // W046-05: the Stop control is the composer's round button, which is ■ while the cycle runs.
 test("Stop button transitions running cycle to stopped cleanly", async ({ page }) => {
@@ -6,6 +7,7 @@ test("Stop button transitions running cycle to stopped cleanly", async ({ page }
   await page.getByRole("textbox", { name: "Message", exact: true }).fill("Stop test cycle");
   await page.getByRole("textbox", { name: "Message", exact: true }).press("Enter");
 
+  await openCycleDetails(page);
   const statusCard = page.getByRole("region", { name: "Cycle status" });
   await expect(statusCard).toContainText("running");
 

@@ -9,6 +9,7 @@ import ConversationPane from "./ConversationPane";
 import { EscapeLayerProvider, useEscapeLayer } from "./escapeLayers";
 import LeftSidebar from "./LeftSidebar";
 const RightTabbedPane = lazy(() => import("./RightTabbedPane"));
+const CycleRightPane = lazy(() => import("./CycleRightPane"));
 const CommandPalette = lazy(() => import("../components/CommandPalette"));
 
 const SettingsView = lazy(() => import("../settings/SettingsView"));
@@ -160,6 +161,9 @@ function StudioShellInner({ presetCards, presetsGroup, onSavePreset }: StudioShe
       }
       if (s.settings !== null) return;
       const key = e.key.toLowerCase();
+      if (e.altKey && !e.shiftKey && !e.getModifierState("AltGraph") && (e.ctrlKey !== e.metaKey) && (e.code === "KeyB" || key === "b")) {
+        e.preventDefault(); closeDrawer(); s.togglePane(); return;
+      }
       if (e.altKey || e.shiftKey) return;
       if ((e.ctrlKey || e.metaKey) && !(e.ctrlKey && e.metaKey)) {
         if (e.code === "Comma" || e.key === ",") {
@@ -199,7 +203,7 @@ function StudioShellInner({ presetCards, presetsGroup, onSavePreset }: StudioShe
     {showInspector && <>
       {!inspectorOverlay && <Divider side="right" value={effectiveRight} defaultValue={defaultRight} min={rightMin} max={rightMax} percent={splitPct} change={setRight} />}
       <PaneFrame id="studio-inspector" label={t("Inspector", "Инспектор")} className="st-inspector-frame" overlay={inspectorOverlay} inactive={compact && drawer}>
-        <Suspense fallback={null}><RightTabbedPane /></Suspense>
+        <Suspense fallback={null}>{s.tab?.startsWith("cycle-") ? <CycleRightPane /> : <RightTabbedPane />}</Suspense>
       </PaneFrame>
     </>}
     {s.notice && <div className="st-notice"><span role="status">{s.notice}</span><button className="sq-icon-btn" aria-label={t("Dismiss notification", "Закрыть уведомление")} onClick={s.clearNotice}><Icon name="x" /></button></div>}

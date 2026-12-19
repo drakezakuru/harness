@@ -23,8 +23,9 @@
 /* secondary — outline */
 .sq-btn-s { border-color: var(--line); color: var(--fg); }
 .sq-btn-s:hover:not(:disabled) { background: var(--hover); }
-/* destructive — filled red (the single red action of a modal) */
-.sq-btn-d { background: var(--bad); color: #fff; }
+/* destructive — filled red (the single red action of a modal). The label colour follows the theme token:
+   the status red is light in the dark themes (dark ink on it) and dark in the light ones (white on it). */
+.sq-btn-d { background: var(--bad); color: var(--bad-fg); }
 .sq-btn-d:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 86%, #000); }
 /* ghost-danger — red text without a fill (Delete) */
 .sq-btn-g { color: var(--bad); }

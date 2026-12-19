@@ -42,12 +42,18 @@ const finish = (summary: string, files?: string[]): Reply => ({
 });
 const question = (text: string): Reply => ({ action: "ask_user", params: { text } });
 
+const planWrite = (summary: string, files: string[], expects?: string): Reply => ({
+  action: "plan_write",
+  params: { plan: `# ${summary}\n\n- Update ${files.join(", ")}`, summary, files_planned: files, risks: [], checks: [] },
+  ...(expects ? { expects } : {}),
+});
+
 async function localModel() {
   const fakeKey = `fixture-model-${randomUUID()}`;
   const model = "native-fixture-model";
   const replies: Reply[] = [
-    { ...finish("Fixture initial plan", [file]), expects: "Read-only planning phase" },
-    { ...finish("Fixture revised plan", [file]), expects: revision },
+    planWrite("Fixture initial plan", [file], "PLAN MODE"),
+    planWrite("Fixture revised plan", [file], revision),
     { ...question("Which fixture wording should be used?"), expects: "Owner-approved plan" },
     { action: "write", params: { path: file, content: firstWrite }, expects: answer },
     { action: "write", params: { path: file, content: interim } },
@@ -218,11 +224,24 @@ async function chooseWorkspace(page: Page, workspace: string) {
   await expect(projects.getByRole("button", { name: basename(workspace), exact: true })).toHaveAttribute("aria-pressed", "true");
 }
 
+async function openCycleDetails(page: Page) {
+  if (await status(page).isVisible().catch(() => false)) return;
+  const openPane = page.getByRole("button", { name: "Open right pane", exact: true });
+  const headerBtn = page.getByRole("button", { name: "Open cycle details", exact: true });
+  if (await openPane.isVisible().catch(() => false)) await openPane.click();
+  else if (await headerBtn.isVisible().catch(() => false)) await headerBtn.click();
+  else {
+    await page.getByRole("button", { name: "Task menu", exact: true }).click();
+    await page.getByRole("menu", { name: "Task menu", exact: true }).getByRole("button", { name: "Cycle details", exact: true }).click();
+  }
+  await status(page).waitFor();
+}
+
 async function configure(page: Page, workspace: string, profile: Profile, waitWindowS?: string) {
   await chooseWorkspace(page, workspace);
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("tab", { name: "Model", exact: true }).click();
+  await settings.getByRole("tab", { name: "Models", exact: true }).click();
   await settings.getByLabel("Base URL", { exact: true }).fill(profile.baseUrl);
   await settings.getByLabel("Model ID", { exact: true }).fill(profile.model);
   if (waitWindowS) {
@@ -247,29 +266,31 @@ async function configure(page: Page, workspace: string, profile: Profile, waitWi
   await expect(settings.getByText("Model profile saved.")).toBeVisible();
   await settings.getByRole("tab", { name: "General", exact: true }).click();
   await settings.getByRole("checkbox", { name: "Use real cycles" }).check();
-  await settings.getByRole("button", { name: "Close settings" }).click();
+  await settings.getByRole("button", { name: /Back to work/ }).click();
 }
 
-async function start(page: Page, goal: string, plan: boolean, mode: "ask" | "read_only" = "ask", minutes = "1") {
-  await page.getByRole("button", { name: "Cycle", exact: true }).click();
-  const card = page.getByRole("region", { name: "Cycle launch configuration" });
-  await card.getByLabel("Goal", { exact: true }).fill(goal);
-  await card.getByRole("combobox", { name: "Cycle permission mode", exact: true }).selectOption(mode);
-  // The wrapped label also contains option text in Playwright's label matcher.
-  const network = card.getByRole("combobox", { name: /^Network policy\b/ });
-  await network.selectOption("denied");
-  await expect(network).toHaveValue("denied");
-  await card.getByLabel("Minutes (1..1440)", { exact: true }).fill(minutes);
-  await card.getByRole("checkbox", { name: "Plan before edit (read-only first)" }).setChecked(plan);
-  await card.getByRole("button", { name: "Start", exact: true }).click();
+async function start(page: Page, goal: string, plan: boolean, mode: "ask" | "read_only" = "ask", _minutes = "1", _extra?: string) {
+  const modeChip = page.getByRole("button", { name: /^Access mode:/ });
+  await modeChip.click();
+  const targetMode = plan || mode === "read_only" ? "Plan only" : "Ask before changes";
+  await page.getByRole("menu").getByRole("menuitemradio").filter({ hasText: targetMode }).click();
+  const editor = page.getByRole("textbox", { name: "Message", exact: true });
+  await editor.fill(goal);
+  await editor.press("Enter");
+  await expect(page.locator(".hc-feed")).toBeVisible();
 }
 
 async function observed(session: NativeSession, name: string, match: (e: Frame) => boolean = () => true, timeout = 12_000) {
   let found: Frame | undefined;
-  await expect.poll(async () => {
-    found = (await session.events()).find(e => e.event === name && match(e));
-    return found !== undefined;
-  }, { timeout, message: `Expected ${name} from native preload` }).toBe(true);
+  try {
+    await expect.poll(async () => {
+      found = (await session.events()).find(e => e.event === name && match(e));
+      return found !== undefined;
+    }, { timeout, message: `Expected ${name} from native preload` }).toBe(true);
+  } catch (err) {
+    const seen = (await session.events()).map(e => ({ event: e.event, reason: e.reason, stop_reason: e.stop_reason, state: e.state, message: e.message }));
+    throw new Error(`Expected ${name} from native preload; saw ${JSON.stringify(seen)}`, { cause: err });
+  }
   return found!;
 }
 
@@ -277,14 +298,14 @@ async function verifyFallbackAndChildren(native: NativeSession, mock: Awaited<Re
   const { page } = native;
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("tab", { name: "Model", exact: true }).click();
+  await settings.getByRole("tab", { name: "Models", exact: true }).click();
   await settings.getByText("Advanced / Reliability", { exact: true }).click();
   await settings.getByLabel("Wait window (s)", { exact: true }).fill("0");
   await settings.getByLabel("Fallback Base URL (optional)", { exact: true }).fill(mock.fallbackUrl);
   await settings.getByLabel("Fallback Model ID (optional)", { exact: true }).fill(mock.fallbackModel);
   await settings.getByRole("button", { name: "Save model", exact: true }).click();
   await expect(settings.getByText("Model profile saved.")).toBeVisible();
-  await settings.getByRole("button", { name: "Close settings" }).click();
+  await settings.getByRole("button", { name: /Back to work/ }).click();
   mock.failures.enabled = true;
   mock.replies.push(
     { action: "spawn", params: { role: "reviewer", goal: "Review the fixture wording." } },
@@ -298,11 +319,12 @@ async function verifyFallbackAndChildren(native: NativeSession, mock: Awaited<Re
   const fallback = await observed(native, "provider.fallback", e => !seen.has(e.cycle));
   expect(fallback.to_model).toBe(mock.fallbackModel);
   expect(fallback.reason).toBe("quota_exhausted");
-  await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
+  await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
   const child = await observed(native, "child.started", e => e.cycle === fallback.cycle);
   const childDone = await observed(native, "child.finished", e => e.cycle === fallback.cycle && e.child_id === child.child_id);
   expect(childDone.status).toBe("completed");
   expect((await observed(native, "finished", e => e.cycle === fallback.cycle)).stop_reason).toBe("finish");
+  await openCycleDetails(page);
   await expect(page.getByTestId("model-wait-banner")).toContainText(mock.fallbackModel);
   await expect(page.getByRole("list", { name: "Subagents" }).getByRole("listitem")).toContainText("Fixture reviewer finished");
 }
@@ -321,8 +343,8 @@ async function closePausedCycle(session: NativeSession, questionEvent: Frame) {
 async function resumePausedCycle(session: NativeSession, workspace: string, paused: Frame, timeout = 12_000) {
   const page = session.page;
   await page.getByRole("button", { name: basename(workspace), exact: true }).click();
+  await openCycleDetails(page);
   await status(page).getByRole("button", { name: "Resume", exact: true }).click();
-  await page.getByRole("button", { name: "Resume from checkpoint", exact: true }).click();
   await observed(session, "cycle.resumed", e => e.cycle === paused.cycle);
   const result = await observed(session, "finished", e => e.cycle === paused.cycle, timeout);
   expect(result.partial === false && result.stop_reason === "finish").toBe(true);
@@ -350,6 +372,7 @@ function parseArtifact(content: string): Frame {
 async function verifyArtifacts(session: NativeSession, target: string, cycle: unknown, fakeKey?: string) {
   const page = session.page;
   const sessionsDir = join(session.userData, "sessions");
+  await openCycleDetails(page);
   const runStatus = status(page);
   await runStatus.getByRole("button", { name: "View cycle diff", exact: true }).click();
   await expect(page.getByRole("region", { name: "Cycle file changes" }).getByText(file, { exact: true })).toBeVisible();
@@ -383,7 +406,7 @@ async function verifyArtifacts(session: NativeSession, target: string, cycle: un
 
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("tab", { name: "Data", exact: true }).click();
+  await settings.getByRole("tab", { name: "Nodes and diagnostics", exact: true }).click();
   await settings.getByRole("button", { name: "Create diagnostics bundle" }).click();
   await expect(settings.getByRole("status").filter({ hasText: "Redacted diagnostics bundle ready:" })).toBeVisible();
   const bundles = await textFiles(join(sessionsDir, "diagnostics"), ".json");
@@ -394,7 +417,7 @@ async function verifyArtifacts(session: NativeSession, target: string, cycle: un
     expect(parseArtifact(content).version).toBe(1);
     expect(/Authorization|(?:HARNESS|SQWIDIX)_API_KEY/.test(content) || (fakeKey && content.includes(fakeKey))).toBeFalsy();
   }
-  await settings.getByRole("button", { name: "Close settings" }).click();
+  await settings.getByRole("button", { name: /Back to work/ }).click();
 }
 
 test("Electron and the real sidecar: revise, approve, answer, edit, rollback, export, diagnose, close and resume", async () => {
@@ -422,27 +445,19 @@ test("Electron and the real sidecar: revise, approve, answer, edit, rollback, ex
     const first = await observed(native, "plan.ready");
     await expect(preEdit(page)).toContainText("Fixture initial plan");
     expect(await readFile(target, "utf8")).toBe(initial);
-    await preEdit(page).getByLabel("Revision note").fill(revision);
-    await preEdit(page).getByRole("button", { name: "Steer plan", exact: true }).click();
+    await preEdit(page).getByRole("textbox", { name: /revise the plan/i }).fill(revision);
+    await preEdit(page).getByRole("button", { name: "Revise plan", exact: true }).click();
     await observed(native, "plan.approved", e => e.plan_id === first.plan_id && e.decision === "revise");
     const revised = await observed(native, "plan.ready", e => e.cycle === first.cycle && e.plan_id !== first.plan_id);
     await expect(preEdit(page)).toContainText("Fixture revised plan");
     expect(await readFile(target, "utf8")).toBe(initial);
-    await preEdit(page).getByRole("button", { name: "Approve edits", exact: true }).click();
+    await preEdit(page).getByRole("button", { name: "Approve", exact: true }).click();
     await observed(native, "plan.approved", e => e.plan_id === revised.plan_id && e.decision === "approve");
 
     const asked = await observed(native, "question", e => e.cycle === first.cycle);
     await expect(ownerQuestion(page)).toContainText("Which fixture wording should be used?");
     expect(await readFile(target, "utf8")).toBe(initial);
-    const sideInput = page.getByRole("textbox", { name: "Message", exact: true });
-    await sideInput.fill("/btw Side fixture question?");
-    await sideInput.press("Enter");
-    const side = page.getByRole("complementary", { name: "Side question (/btw)" });
-    await expect(side).toContainText("Independent side fixture answer.");
-    await sideInput.press("Escape");
-    await expect(side).toHaveCount(0);
-    await expect(ownerQuestion(page)).toBeVisible();
-    await ownerQuestion(page).getByLabel("Custom answer").fill(answer);
+    await ownerQuestion(page).getByRole("textbox", { name: /Custom answer/i }).fill(answer);
     await ownerQuestion(page).getByRole("button", { name: "Send answer", exact: true }).click();
     await observed(native, "question.answered", e => e.question_id === asked.question_id && e.by === "owner");
     await expect(ownerQuestion(page)).toHaveCount(0);
@@ -450,19 +465,20 @@ test("Electron and the real sidecar: revise, approve, answer, edit, rollback, ex
     const request = await observed(native, "permission.request", e => e.cycle === first.cycle);
     await expect(permission(page)).toContainText(file);
     expect(await readFile(target, "utf8")).toBe(initial);
-    await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
+    await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
     await observed(native, "permission.resolved", e => e.permission_id === request.permission_id && e.decision === "allow_once");
     await expect.poll(() => readFile(target, "utf8")).toBe(firstWrite);
     for (const expected of [interim, updated]) {
       await expect(permission(page)).toBeVisible();
-      await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
+      await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
       await expect.poll(() => readFile(target, "utf8")).toBe(expected);
     }
     const finished = await observed(native, "finished", e => e.cycle === first.cycle);
     expect(finished.partial === false && finished.stop_reason === "finish").toBe(true);
+    await openCycleDetails(page);
     await expect(status(page).getByRole("heading", { name: "Cycle completed" })).toBeVisible();
     expect(await readFile(target, "utf8")).toBe(updated);
-    expect(mock.calls).toEqual(["finish", "finish", "ask_user", "write", "write", "write", "finish"]);
+    expect(mock.calls).toEqual(["plan_write", "plan_write", "ask_user", "write", "write", "write", "finish"]);
     await verifyArtifacts(native, target, first.cycle, mock.fakeKey);
 
     // Rollback is terminal-only. An independent bound workspace leaves one
@@ -581,6 +597,7 @@ test("Electron and the real sidecar: provider errors, confirmed quota and cancel
       // S138-07: 5xx is transient and retried; auth/quota/not-found are not.
       if (code >= 500) expect(mock.chatCalls()).toBeGreaterThan(1);
       else expect(mock.chatCalls()).toBe(1);
+      await openCycleDetails(native.page);
       await expect(native.page.locator(".cy-status-card h3")).toContainText(expectedText);
     } finally {
       if (native) {
@@ -601,6 +618,7 @@ test("Electron and the real sidecar: provider errors, confirmed quota and cancel
     const retry = await observed(native429, "provider.retry", () => true);
     expect(retry.reason).toBe("rate_limited");
     expect(retry.delay_ms).toBe(5000);
+    await openCycleDetails(native429.page);
     await expect(native429.page.getByTestId("model-wait-banner")).toContainText("Temporary rate limit");
     const cancel = status(native429.page).getByRole("button", { name: "Cancel model wait", exact: true });
     await cancel.click();
@@ -637,12 +655,12 @@ test("Electron opt-in provider smoke: bounded edit, artifacts, and read-only res
     const plan = await observed(native, "plan.ready", () => true, providerTimeout);
     expect(Array.isArray(plan.files_planned) && plan.files_planned.length === 1 && plan.files_planned[0] === file).toBe(true);
     expect(await readFile(target, "utf8")).toBe(initial);
-    await preEdit(page).getByRole("button", { name: "Approve edits", exact: true }).click();
+    await preEdit(page).getByRole("button", { name: "Approve", exact: true }).click();
     await observed(native, "plan.approved", e => e.plan_id === plan.plan_id && e.decision === "approve");
     const request = await observed(native, "permission.request", e => e.cycle === plan.cycle, providerTimeout);
     // Approve only this bounded local write, never arbitrary provider suggestions.
     expect(Array.isArray(request.files) && request.files.length === 1 && request.files[0] === file && /^write\b/.test(String(request.action))).toBe(true);
-    await permission(page).getByRole("button", { name: "Allow once", exact: true }).click();
+    await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
     const finished = await observed(native, "finished", e => e.cycle === plan.cycle, providerTimeout);
     expect(finished.stop_reason === "finish" && finished.partial === false).toBe(true);
     expect((await readFile(target, "utf8")) === updated).toBe(true);

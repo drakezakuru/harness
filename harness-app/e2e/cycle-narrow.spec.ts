@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openCycleDetails } from "./composer-launch";
 
 // W046-06: the composer is the launch surface; it must stay usable on a phone-sized window.
 test("Narrow viewports 360px and 320px keep Cycle UI usable without horizontal overflow", async ({ page }) => {
@@ -12,12 +13,13 @@ test("Narrow viewports 360px and 320px keep Cycle UI usable without horizontal o
 
     await editor.fill(`Narrow viewport check ${width}`);
     await editor.press("Enter");
-    const status = page.getByRole("region", { name: "Cycle status" });
-    await expect(status).toBeVisible();
-    await expect(status.locator(".badge[data-state]")).toHaveText("running");
+    await expect(page.locator(".hc-feed")).toBeVisible();
     expect(await overflow(), `${width}px with a running cycle`).toBeLessThanOrEqual(4);
     // Stop stays reachable at this width.
     await page.locator(".hc-send.hc-send-stop").click();
+    await openCycleDetails(page);
+    const status = page.getByRole("region", { name: "Cycle status" });
+    await expect(status).toBeVisible();
     await expect(status.locator(".badge[data-state]")).toHaveText("stopped");
   }
 });

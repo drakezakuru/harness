@@ -189,7 +189,7 @@ export default function ModelsPolicySection({ section }: { section: "models" | "
   const id = useId();
   const modeId = useId();
   if (section === "plan") {
-    const planRequired = cycle?.activeCycle?.planBeforeEdit ?? cycle?.draft?.planBeforeEdit ?? false;
+    const planRequired = cycle?.activeCycle?.planBeforeEdit ?? false;
     return <div className="ss-note"><ListTree size={19} aria-hidden="true" /><div>
       <h4>{planRequired ? t("Plan before edit enabled", "План перед правкой включён") : t("Direct edit mode", "Прямой режим правок")}</h4>
       <p>{planRequired

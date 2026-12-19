@@ -24,7 +24,8 @@ export default function PresetsSection() {
     try {
       if (action === "apply") {
         const result = await presets.apply(preset.slug, folderId);
-        if (result) setNotice({ text: [msg("presets.applied"), ...result.warnings].join(" ") });
+        // Truthful in both modes: the core creates the session natively; the web preview has no core.
+        if (result) setNotice({ text: [msg(result.session ? "presets.applied" : "presets.previewApplied"), ...result.warnings].join(" ") });
       } else if (await presets.remove(preset.slug)) {
         setNotice({ text: fill(msg("presets.deleted"), { name: preset.name }) });
       }

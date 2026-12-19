@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { startCycle } from "./composer-launch";
+import { openCycleDetails, startCycle } from "./composer-launch";
 
-test("Network denied badge is shown and fake/local cycle emits zero external requests", async ({ page, context, baseURL }) => {
+test("Header status pill is shown and fake/local cycle emits zero external requests", async ({ page, context, baseURL }) => {
   const origin = new URL(baseURL!).origin;
   const external: string[] = [];
 
@@ -17,9 +17,10 @@ test("Network denied badge is shown and fake/local cycle emits zero external req
   });
 
   await page.goto("/");
-  await expect(page.getByText("Network: denied")).toBeVisible();
+  await expect(page.locator(".hc-status-pill")).toBeVisible();
 
   await startCycle(page, "Verify zero network egress");
+  await openCycleDetails(page);
   await expect(page.getByRole("region", { name: "Cycle status" })).toContainText("running");
 
   expect(external).toEqual([]);

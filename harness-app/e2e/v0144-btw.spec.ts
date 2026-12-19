@@ -61,6 +61,7 @@ test("real-cycle bridge events show a stall, a file claim, and actionable sugges
     };
   });
   await page.goto("/");
+  await page.getByRole("button", { name: "Open right pane", exact: true }).click();
   await expect(page.getByRole("region", { name: "Cycle status" })).toContainText("running");
   await page.evaluate(() => {
     const bridge = window as unknown as { dispatchFixture: (event: string, seq: number, fields: object) => void };

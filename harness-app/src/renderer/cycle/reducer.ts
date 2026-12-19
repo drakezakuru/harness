@@ -20,11 +20,12 @@ const upsert = <T,>(list: T[], value: T, same: (item: T) => boolean): T[] => lis
 export function newRealRun(cycle: string, folderId: string, folderName = "", launch?: CycleLaunch): CycleRunSnapshot {
   return {
     cycle, folderId, folderToken: folderId, folderName, goal: launch?.text.trim() ?? "", role: "lead",
+    session: null,
     preset: "custom", planBeforeEdit: launch?.phase === "plan",
     permission: launch ? permissionForLaunch(launch) : "ask", network: "denied",
     ...(launch ? { launch, approval: launch.approval, phase: launch.phase, budget: launch.budget ?? {}, ...(launch.model ? { model: launch.model } : {}) } : {}),
     state: "starting", partial: false, aborted: false, step: 0, lastSeq: 0, stages: [], activeStageId: null,
-    steps: [], subagents: [], pendingPlan: null, pendingQuestions: [], pendingPermission: null,
+    steps: [], subagents: [], plan: null, pendingPlan: null, pendingQuestions: [], pendingPermission: null,
     findings: [], evidence: [], notChecked: [], usage: { tokens_in: 0, tokens_out: 0, usd: null, tracked: false },
     budgetWarning: null, rewindPoints: [], modelsUsed: [],
   };
@@ -91,12 +92,13 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
   switch (w.event) {
     case "cycle.started": case "cycle.resumed": case "cycle.recovered":
       r.state = "running"; r.goal = str(w.goal, r.goal);
+      if (str(w.session)) r.session = str(w.session);
       r.lastUserDecision = null;
       if (isPermissionMode(w.permission)) r.permission = w.permission;
       if (Array.isArray(w.stages)) r.stages = objects(w.stages).map(stage).filter(s => s.id);
       if (w.event === "cycle.recovered") r.recoveredWarning = str(w.warning) || null;
       break;
-    case "plan.ready": r.pendingPlan = plan(w); r.state = "waiting_plan"; break;
+    case "plan.ready": r.plan = plan(w); r.pendingPlan = r.plan; r.state = "waiting_plan"; break;
     case "plan.approved": {
       const applies = !w.plan_id || r.pendingPlan?.plan_id === w.plan_id;
       if (applies) {
@@ -254,6 +256,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
 
 type Action = { type: "launch"; run: CycleRunSnapshot }
   | { type: "launchFailed"; cycle: string; previous?: CycleRunSnapshot }
+  | { type: "cycleDiff"; cycle: string; entries: NonNullable<CycleRunSnapshot["cycleDiff"]> }
   | { type: "statuses"; rows: unknown[] }
   | { type: "event"; cycle: string; folderId?: string; envelope: Wire };
 
@@ -271,12 +274,14 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
       const findings = obj(w.findings);
       const updated = findings ? projectCycleEvent({ ...r, state: "running", lastSeq: -1 }, { ...findings, event: "findings", seq: 0 }) : r;
       const next: CycleRunSnapshot = { ...updated, state: w.state, lastSeq: seq, step: num(w.step), folderToken: str(w.folderToken, r.folderToken),
+        session: str(w.session, r.session ?? "") || null,
         goal: str(w.goal, r.goal), partial: w.partial === true, stopReason: str(w.stop_reason ?? w.stopReason) || r.stopReason,
         permission: isPermissionMode(w.permission) ? w.permission : r.permission, network: w.network === "gate" || w.network === "denied" ? w.network : r.network,
         role: str(w.role) || r.role, planBeforeEdit: typeof w.plan_before_edit === "boolean" ? w.plan_before_edit : r.planBeforeEdit,
         approval: isApprovalMode(w.approval) ? w.approval : r.approval, phase: isCyclePhase(w.phase) ? w.phase : r.phase,
         model: str(w.model) || r.model, pendingQuestions: objects(w.pending_questions).map(question).filter(q => q.question_id),
         pendingPermission: pending ? permission(pending) : null, pendingPlan: pendingPlan ? plan(pendingPlan) : null,
+        plan: pendingPlan ? plan(pendingPlan) : r.plan,
         summary: str(w.summary) || r.summary,
         limitations: Array.isArray(w.limitations) ? strings(w.limitations) : r.limitations,
         checkpointStep: typeof obj(w.last_checkpoint)?.step === "number" ? num(obj(w.last_checkpoint)?.step) : r.checkpointStep,
@@ -285,6 +290,7 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
     }, runs);
   }
   if (action.type === "launch") return [action.run, ...runs.filter(r => r.cycle !== action.run.cycle)];
+  if (action.type === "cycleDiff") return runs.map(run => run.cycle === action.cycle ? { ...run, cycleDiff: action.entries } : run);
   const p = runs.find(r => r.cycle === action.cycle);
   if (action.type === "launchFailed") {
     if (p && p.lastSeq > 0) return runs;

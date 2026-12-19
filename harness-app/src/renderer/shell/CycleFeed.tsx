@@ -4,6 +4,7 @@ import SquidAvatar from "../components/SquidAvatar";
 import MarkdownErrorBoundary from "../components/MarkdownErrorBoundary";
 import type { CycleRunSnapshot, CycleSubagent } from "../cycle/types";
 import { isTerminalCycle, subagentElapsedMs } from "../cycle/reducer";
+import { useOptionalCycle } from "../cycle/store";
 import { useI18n } from "../i18n";
 import { buildCycleFeedRows, editDelta, feedIcon, filesChangedLabel, formatDuration, groupLabel, roleTitle, subagentState, type FeedGroup } from "./feedModel";
 
@@ -82,11 +83,12 @@ export function SubagentRow({ child, language, open, active }: { child: CycleSub
  * bubble, the answer as plain markdown, service one-liners instead of `step-card`, subagent rows,
  * «Работа заняла …» with a divider, the files-changed line and the live «Работает N с».
  */
-export default function CycleFeed({ run, language, openSubagent, openFiles, onUndo, canUndo }: {
+export default function CycleFeed({ run, language, openSubagent, openPlan, openFiles, onUndo }: {
   run: CycleRunSnapshot; language: "en" | "ru";
-  openSubagent: (child: CycleSubagent) => void; openFiles: () => void; onUndo?: () => void; canUndo: boolean;
+  openSubagent: (child: CycleSubagent) => void; openPlan: () => void; openFiles: () => void; onUndo?: () => void;
 }) {
   const { t } = useI18n();
+  const cycle = useOptionalCycle();
   const [now, setNow] = useState(Date.now());
   const live = !isTerminalCycle(run.state);
   useEffect(() => {
@@ -95,11 +97,26 @@ export default function CycleFeed({ run, language, openSubagent, openFiles, onUn
     return () => window.clearInterval(id);
   }, [live]);
   // The run does not report wall time: the clock starts when this feed mounts for the run.
+  useEffect(() => {
+    if (cycle?.engineMode !== "real" || !cycle.client || live || run.cycleDiff) return;
+    let current = true;
+    void cycle.client.invokeFrame("cycle.diff", { cycle: run.cycle }, run.folderId).then(frame => {
+      const values = frame.entries;
+      if (frame.cycle !== run.cycle || !Array.isArray(values)) return;
+      const entries = values.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && !Array.isArray(item)))
+        .filter(item => typeof item.path === "string" && typeof item.status === "string")
+        .map(item => ({ path: item.path as string, status: item.status as string,
+          ...(typeof item.reason === "string" ? { reason: item.reason } : {}),
+          ...(typeof item.rollback_status === "string" ? { rollbackStatus: item.rollback_status } : {}) }));
+      if (current) cycle.updateCycleDiff(run.cycle, entries);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [cycle?.client, cycle?.engineMode, run.cycle, run.folderId, run.cycleDiff, live]);
   const started = useRef<number>(Date.now());
   const rows = buildCycleFeedRows(run);
   const elapsed = formatDuration(Math.max(0, now - started.current), language);
   const questions = run.pendingQuestions.length;
-  const changed = (run.fileChanges ?? []).length;
+  const changed = run.cycleDiff?.length ?? run.fileChanges?.length ?? 0;
   const terminalLine = run.state === "stopped" ? t("Stopped", "Остановлено") : run.state === "error" || run.state === "crashed" ? t("Failed", "Ошибка") : null;
 
   return <div className="hc-feed" data-feed={run.cycle}>
@@ -112,7 +129,7 @@ export default function CycleFeed({ run, language, openSubagent, openFiles, onUn
 
     {(questions > 0 || run.pendingPermission) && <FeedLine icon="q" label={questions > 0 ? `${t("Asking questions", "Задаёт вопросы")}${questions > 1 ? ` ${questions}` : ""}` : t("Permission needed", "Нужно разрешение")}
       detail={questions > 0 ? undefined : t("write in the workspace", "запись в рабочей папке")} />}
-    {run.pendingPlan && <button type="button" className="hc-plan-card" onClick={openFiles}>
+    {run.pendingPlan && <button type="button" className="hc-plan-card" onClick={openPlan}>
       <span className="hc-plan-card-title"><Icon name="list" />{t("Plan", "План")}</span>
       <span className="hc-plan-card-body">{run.pendingPlan.summary}</span>
       <span className="hc-plan-card-link">{t("Open plan →", "Открыть план →")}</span>
@@ -126,7 +143,7 @@ export default function CycleFeed({ run, language, openSubagent, openFiles, onUn
 
     {changed > 0 && <div className="hc-changed">
       <button type="button" className="hc-changed-main" onClick={openFiles}><Icon name="file" size={14} />{filesChangedLabel(changed, language)}</button>
-      <button type="button" className="sq-btn sq-btn-s hc-changed-undo" disabled={!canUndo} onClick={onUndo}><Icon name="undo" size={13} />{t("Undo", "Отменить")}</button>
+      <button type="button" className="sq-btn sq-btn-s hc-changed-undo" disabled={!onUndo} onClick={onUndo}><Icon name="undo" size={13} />{t("Undo", "Отменить")}</button>
     </div>}
 
     {live && <div className="hc-working" role="status"><span className="sq-dots" aria-hidden="true" />{t("Working", "Работает")} {elapsed}</div>}

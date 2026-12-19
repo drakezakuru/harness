@@ -28,7 +28,9 @@ function fixture() {
   };
 }
 let state: ReturnType<typeof fixture>;
+let cycleState: { runs: Array<{ cycle: string; folderId: string; state: string; pendingQuestions: unknown[]; pendingPermission: unknown; pendingPlan: unknown; goal: string }> } | null;
 vi.mock("../../src/renderer/studio", () => ({ useStudio: () => state }));
+vi.mock("../../src/renderer/cycle/store", () => ({ useOptionalCycle: () => cycleState }));
 vi.mock("../../src/renderer/shell/ConversationPane", () => ({ default: () => <textarea aria-label="Draft" /> }));
 vi.mock("../../src/renderer/shell/RightTabbedPane", () => ({ default: () => <section>Inspector tabs</section> }));
 vi.mock("../../src/renderer/settings/SettingsView", () => ({ default: () => <dialog open aria-label="Settings"><input aria-label="Preference" /></dialog> }));
@@ -37,29 +39,60 @@ function viewport(width: number) {
   Object.defineProperty(window, "innerWidth", { value: width, configurable: true });
   act(() => { window.dispatchEvent(new Event("resize")); });
 }
-beforeEach(() => { localStorage.clear(); state = fixture(); viewport(1280); });
+beforeEach(() => { localStorage.clear(); state = fixture(); cycleState = null; viewport(1280); });
 afterEach(cleanup);
 
 describe("Studio shell", () => {
   it("shows folder-filtered pinned and recent threads without losing project navigation", () => {
     render(<StudioShell />);
     const projects = within(screen.getByRole("region", { name: "Projects" }));
-    const threads = within(screen.getByRole("region", { name: "Threads" }));
+    expect(projects.getByRole("button", { name: /^Дизайн$/ }).querySelector(".st-count")?.textContent).toBe("2");
+    expect(projects.getByRole("button", { name: /^Прототипы$/ }).querySelector(".st-count")?.textContent).toBe("1");
+    const tasks = within(screen.getByRole("region", { name: "Tasks" }));
     fireEvent.click(projects.getByRole("button", { name: "Прототипы" }));
     expect(state.selectFolder).toHaveBeenCalledWith("f2");
-    expect(threads.getByText("Pinned")).toBeTruthy();
-    expect(threads.getByText("Recent")).toBeTruthy();
-    expect(threads.queryByText("Инспектор")).toBeNull();
-    fireEvent.click(threads.getByRole("button", { name: "Контраст" }));
+    expect(tasks.getByText("Pinned")).toBeTruthy();
+    expect(tasks.getByText("Recent")).toBeTruthy();
+    expect(tasks.queryByText("Инспектор")).toBeNull();
+    fireEvent.click(tasks.getByRole("button", { name: "Контраст" }));
     expect(state.selectThread).toHaveBeenCalledWith("t2");
-    fireEvent.click(threads.getByRole("button", { name: /Unpin.*Контраст/i }));
+    fireEvent.click(tasks.getByRole("button", { name: /Unpin.*Контраст/i }));
     expect(state.pinThread).toHaveBeenCalledWith("t2");
-    fireEvent.click(screen.getByRole("button", { name: "Search threads" }));
+    fireEvent.click(tasks.getByRole("button", { name: "Search tasks" }));
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "контр" } });
-    expect(threads.queryByText("Типографика")).toBeNull();
-    expect(threads.getByText("Контраст")).toBeTruthy();
+    expect(tasks.queryByText("Типографика")).toBeNull();
+    expect(tasks.getByText("Контраст")).toBeTruthy();
   });
 
+  it("routes Automations and Plugins & skills to existing settings sections and keeps palette off navigation", () => {
+    render(<StudioShell />);
+    const projects = within(screen.getByRole("region", { name: "Projects" }));
+    const tasks = within(screen.getByRole("region", { name: "Tasks" }));
+    const workspace = within(screen.getByRole("navigation", { name: "Workspace" }));
+    fireEvent.click(workspace.getByRole("button", { name: /Automations/ }));
+    expect(state.openSettings).toHaveBeenCalledWith("general");
+    fireEvent.click(workspace.getByRole("button", { name: /Plugins & skills/ }));
+    expect(state.openSettings).toHaveBeenCalledWith("skills");
+    expect(projects.getByRole("heading", { name: "Projects" })).toBeTruthy();
+    expect(tasks.getByRole("heading", { name: "Tasks" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Search commands" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Nodes/ })).toBeNull();
+  });
+
+  it("keeps cycle waiting status at project scope rather than assigning it to a local task", () => {
+    cycleState = { runs: [{ cycle: "cycle-waiting", folderId: "f2", state: "waiting_plan", pendingQuestions: [], pendingPermission: null,
+      pendingPlan: { plan_id: "p1" }, goal: "Review the prototype" }] };
+    state.folderId = "f2";
+    render(<LanguageProvider><SwitchLanguage /><StudioShell /></LanguageProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Switch language" }));
+    const projects = within(screen.getByRole("region", { name: "Проекты" }));
+    const row = projects.getByRole("button", { name: /^Прототипы$/ });
+    expect(row.textContent).toContain("1");
+    expect(projects.getByRole("status").textContent).toBe("Ждёт решения");
+    const tasks = within(screen.getByRole("region", { name: "Задачи" }));
+    expect(screen.getByRole("region", { name: "Задачи" }).querySelectorAll(".st-thread .st-waiting-badge")).toHaveLength(0);
+    expect(screen.getByText("Review the prototype")).toBeTruthy();
+  });
   it("keeps exactly one accessible folder chooser in either language, empty or populated", () => {
     const folders = state.folders; state.folders = [];
     const app = <LanguageProvider><SwitchLanguage /><StudioShell /></LanguageProvider>;
@@ -71,7 +104,7 @@ describe("Studio shell", () => {
     fireEvent.click(projects.getByRole("button", { name: "Выбрать папку" }));
     state.folders = folders; view.rerender(<LanguageProvider><SwitchLanguage /><StudioShell /></LanguageProvider>);
     fireEvent.click(projects.getByRole("button", { name: "Выбрать папку" }));
-    expect(projects.getByRole("button", { name: "Прототипы" })).toBeTruthy();
+    expect(projects.getByRole("button", { name: /^Прототипы$/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Switch language" }));
     fireEvent.click(screen.getByRole("button", { name: "Choose folder" }));
     expect(state.chooseFolder).toHaveBeenCalledTimes(4);
@@ -98,11 +131,11 @@ describe("Studio shell", () => {
     expect(dialog.getByRole("listbox", { name: "Результаты поиска" })).toBeTruthy();
   });
 
-  it("resolves only local palette entries, navigates by keyboard and restores focus", async () => {
+  it("opens command palette by Ctrl+K with focus restoration", async () => {
     const view = render(<StudioShell />);
-    const trigger = screen.getByRole("button", { name: /Command Palette/i });
+    const trigger = screen.getByRole("textbox", { name: "Draft" });
     trigger.focus();
-    fireEvent.click(trigger);
+    fireEvent.keyDown(trigger, { key: "k", ctrlKey: true, code: "KeyK" });
     expect(state.setPalette).toHaveBeenCalledWith(true);
     state.palette = true;
     view.rerender(<StudioShell />);
@@ -185,6 +218,13 @@ describe("Studio shell", () => {
     expect(state.closeSettings).not.toHaveBeenCalled(); // SettingsView owns its native dialog.
   });
 
+  it("keeps AltGraph from triggering the Ctrl+Alt+B pane shortcut", () => {
+    render(<StudioShell />);
+    const event = new KeyboardEvent("keydown", { key: "b", code: "KeyB", ctrlKey: true, altKey: true, bubbles: true });
+    Object.defineProperty(event, "getModifierState", { value: (name: string) => name === "AltGraph" });
+    fireEvent(document.body, event);
+    expect(state.togglePane).not.toHaveBeenCalled();
+  });
   it("resizes bounded panes from the keyboard and closes the inspector with Escape", () => {
     state.tab = "diff";
     state.tabs = ["diff"];

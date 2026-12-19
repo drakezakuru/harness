@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { startCycle } from "./composer-launch";
+import { openCycleDetails, startCycle } from "./composer-launch";
 
 test("no-fake-stage when stages:[], and QuestionCard renders FIFO without auto-submit when triggered", async ({ page }) => {
   await page.goto("/");
 
   // 1) no-fake-stage check on default custom run
   await startCycle(page, "No fake stage test");
+  await openCycleDetails(page);
   await expect(page.getByRole("region", { name: "Cycle status" })).toBeVisible();
   await expect(page.getByTestId("cycle-stage-label")).toHaveCount(0);
 
@@ -20,6 +21,7 @@ test("no-fake-stage when stages:[], and QuestionCard renders FIFO without auto-s
   });
   await page.reload();
   await startCycle(page, "Stage and question check");
+  await openCycleDetails(page);
 
   await expect(page.getByTestId("cycle-stage-label")).toContainText("Stage 1/2: Inspect workspace");
   const qCard = page.getByRole("region", { name: "Owner question" });

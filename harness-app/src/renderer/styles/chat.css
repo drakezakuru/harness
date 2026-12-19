@@ -87,7 +87,7 @@
 .hc-chat .hc-change strong { color: var(--fg-secondary); font-weight: 550; }
 .hc-chat .hc-insert, .hc-chat .hc-delete { font-family: var(--font-mono); }
 .hc-chat .hc-insert { color: var(--diff-add-fg); }.hc-chat .hc-delete { color: var(--diff-del-fg); }
-.hc-chat .hc-dock { flex: none; min-height: 0; max-height: 68%; padding: 6px var(--hc-gutter) 14px; overflow: auto; }
+.hc-chat .hc-dock { position: relative; z-index: 2; flex: none; min-height: 0; max-height: 68%; padding: 6px var(--hc-gutter) 14px; overflow: visible; }
 .hc-chat .hc-pills { margin: 0 0 9px; }
 .hc-chat .hc-pills button { background: var(--bg-sidepane); }
 .hc-chat .hc-pills b { color: var(--fg-primary); font-weight: 560; font-variant-numeric: tabular-nums; }
@@ -183,6 +183,22 @@
 .hc-chat .hc-opt-free input::placeholder { color: var(--fg-3); }
 .hc-chat .hc-decide-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--fg-3); font-size: 12px; min-width: 0; }
 .hc-chat .hc-decide-hint { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+/* Read-only patch of a permission card (mock-up `approve`): diff tones, a grey line number column, no frames. */
+.hc-chat .hc-diff { margin: 0 0 10px; border-radius: 10px; overflow: hidden; background: var(--card-2); max-height: 220px; display: grid; }
+.hc-chat .hc-diff-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; color: var(--fg-2); font: var(--text-meta)/1.4 var(--font-mono); border-bottom: 1px solid var(--line); }
+.hc-chat .hc-diff-head b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.hc-chat .hc-diff-head span { margin-left: auto; color: var(--ok); white-space: nowrap; }
+.hc-chat .hc-diff-body { margin: 0; padding: 4px 0; overflow: auto; font: var(--code-font-size)/1.65 var(--font-mono); scrollbar-width: thin; }
+.hc-chat .hc-diff-line { display: flex; padding: 0 10px 0 0; white-space: pre; }
+.hc-chat .hc-diff-line.add { background: var(--diff-add-bg); }
+.hc-chat .hc-diff-line.add .hc-diff-sign, .hc-chat .hc-diff-line.add .hc-diff-text { color: var(--diff-add-fg); }
+.hc-chat .hc-diff-line.del { background: var(--diff-del-bg); }
+.hc-chat .hc-diff-line.del .hc-diff-sign, .hc-chat .hc-diff-line.del .hc-diff-text { color: var(--diff-del-fg); }
+.hc-chat .hc-diff-line.meta, .hc-chat .hc-diff-line.hunk { color: var(--fg-3); }
+.hc-chat .hc-diff-n { flex: none; width: 3.2ch; padding-inline: 8px 4px; text-align: right; color: var(--fg-3); user-select: none; font-variant-numeric: tabular-nums; }
+.hc-chat .hc-diff-sign { flex: none; width: 1.4ch; text-align: center; user-select: none; }
+.hc-chat .hc-diff-text { min-width: 0; }
+.hc-chat .hc-diff-empty { margin: 0; padding: 8px 10px; color: var(--fg-3); font-size: var(--text-meta); }
 .hc-chat .hc-decide-actions { display: inline-flex; gap: 8px; margin-left: auto; flex: none; }
 .hc-chat .hc-plan-preview { display: grid; gap: 6px; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: var(--card-2); color: var(--fg-2); font-size: 13px; max-height: 180px; overflow: auto; scrollbar-width: thin; }
 .hc-chat .hc-plan-preview p { white-space: pre-wrap; }
@@ -368,11 +384,16 @@
 .hc-chat .hc-task-list li[data-done] .sq-icon { color: var(--ok); }
 .hc-chat .hc-task-list li[data-active] { background: var(--hover); }
 .hc-chat .hc-face-stack span { display: flex; outline: 0; border-radius: 0; }
-/* empty screen: watermark, one greeting, suggestion chips, preset cards */
-.hc-chat .hc-empty { padding-bottom: 60px; }
-.hc-chat .hc-greeting { margin: 0 auto 26px; text-align: center; }
-.hc-chat .hc-greeting .hc-salutation { margin: 10px auto 0; font-size: clamp(1.25em, 2.6cqw, 1.7em); font-weight: 620; letter-spacing: -.02em; color: var(--fg); }
-.hc-chat .hc-wordmark { color: var(--fg); }
+/* Empty screen (mock-up `empty`): ONE centred column — watermark, greeting, composer, suggestions, presets.
+   It is a flex column, not a scroll box, so the composer popovers that open upwards are never clipped. */
+.hc-chat .hc-empty { display: flex; flex-direction: column; justify-content: center; flex: 1; min-height: 0; overflow: visible; padding: 20px var(--hc-gutter) 40px; }
+.hc-chat .hc-empty > .hc-column { margin-block: auto; width: min(100%, 760px); }
+.hc-chat .hc-empty .hc-greeting { margin: 0; text-align: center; }
+/* The wrapper only centres the squid and gives it the mock-up height; the squid itself keeps its own size. */
+.hc-chat .hc-empty .hc-watermark { display: flex; justify-content: center; height: 120px; margin: 0 0 -6px; color: var(--fg); opacity: .07; }
+.hc-chat .hc-empty .hc-watermark > .sq-squid { flex: none; }
+.hc-chat .hc-empty .hc-salutation { margin: 0 0 26px; color: var(--fg); font-size: clamp(1.25em, 2.6cqw, 1.7em); font-weight: 620; letter-spacing: -.02em; }
+.hc-chat .hc-quick { margin-top: 14px; gap: 8px; justify-content: center; }
 .hc-chat .hc-quick { margin-top: 14px; gap: 8px; }
 .hc-chat .hc-suggest-chip { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--fg-2); font-size: 13px; white-space: nowrap; }
 .hc-chat .hc-suggest-chip:hover:not(:disabled) { background: var(--hover); color: var(--fg); }

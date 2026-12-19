@@ -5,7 +5,7 @@ import type { BridgeEvent, RpcRequest, RpcResponse } from "../../src/shared/ipc"
 import { LanguageProvider } from "../../src/renderer/i18n";
 import { DesktopClient } from "../../src/renderer/api/client";
 import { CycleProvider } from "../../src/renderer/cycle/store";
-import CyclePanel from "../../src/renderer/cycle/components/CyclePanel";
+import { CycleInspectorPanel } from "../../src/renderer/cycle/components/CyclePanel";
 
 const folder = { id: "a3557a15-d28c-40dc-9cef-0920afc35747", name: "Demo repo" };
 const token = "sha256:0123456789abcdef";
@@ -39,7 +39,7 @@ function renderStoppedCycle() {
   render(
     <LanguageProvider>
       <CycleProvider client={client} folderId={folder.id} initialEngineMode="real">
-        <CyclePanel folderId={folder.id} folderName={folder.name} />
+        <CycleInspectorPanel />
       </CycleProvider>
     </LanguageProvider>,
   );
@@ -87,7 +87,7 @@ it("repeated resume clicks launch exactly one stream", async () => {
   render(
     <LanguageProvider>
       <CycleProvider client={client} folderId={folder.id} initialEngineMode="real">
-        <CyclePanel folderId={folder.id} folderName={folder.name} />
+        <CycleInspectorPanel />
       </CycleProvider>
     </LanguageProvider>,
   );

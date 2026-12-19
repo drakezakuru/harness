@@ -4,8 +4,8 @@ import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react"
 import { MAX_PRESET_NAME_CHARS, parsePresetName, type PresetLayer } from "../../shared/presets";
 import { useMessage, type MessageKey } from "../i18n";
 import { useStudio } from "../studio";
-import { Icon } from "../settings/ui/icons";
-import { Toggle } from "../settings/ui/controls";
+import Icon from "../components/icons";
+import Toggle from "../components/Toggle";
 import { fill } from "../settings/ui/i18n";
 import { usePresets, type PresetSummary } from "./store";
 import "./presets.css";

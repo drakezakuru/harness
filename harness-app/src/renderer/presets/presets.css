@@ -4,10 +4,13 @@
 .sx-preset-cards { margin-block-start: 28px; inline-size: 100%; }
 .sx-preset-cards-head { display: flex; align-items: center; gap: 6px; color: var(--sx-fg-3); font-size: 12.5px; }
 .sx-preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; margin-block-start: 8px; }
-.sx-preset-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: start; padding: 11px 14px;
-  border: 0; border-radius: 12px; background: var(--sx-card); color: var(--sx-fg); font: inherit; cursor: pointer; }
+/* Cards of the mock-up `empty`: two lines of text that wrap inside the card (never spill past its edge). */
+.sx-preset-card { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; text-align: start; padding: 11px 14px;
+  border: 0; border-radius: 12px; background: var(--sx-card); color: var(--sx-fg); font: inherit; cursor: pointer; overflow: hidden; }
 .sx-preset-card:hover { background: color-mix(in srgb, var(--sx-card) 88%, var(--sx-fg)); }
-.sx-preset-card span { color: var(--sx-fg-2); font-size: 12.5px; }
+.sx-preset-card b, .sx-preset-card span { min-width: 0; overflow-wrap: anywhere; }
+.sx-preset-card b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.sx-preset-card span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--sx-fg-2); font-size: 12.5px; }
 .sx-preset-card:disabled { cursor: progress; }
 .sx-preset-error { color: var(--sx-bad); font-size: 12.5px; margin: 6px 0 0; }
 

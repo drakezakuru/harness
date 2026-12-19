@@ -215,6 +215,8 @@ export interface CycleRunSnapshot {
   goal: string;
   /** Role of the local simulation lead (display only; real launches have no role field). */
   role?: string;
+  /** Engine session id, learned from cycle.started/status; used by session preset save. */
+  session?: string | null;
   /** Contract 4 launch of this run (chat-first). */
   launch?: CycleLaunch;
   approval?: ApprovalMode;
@@ -237,6 +239,7 @@ export interface CycleRunSnapshot {
   activeStageId: string | null;
   steps: CycleToolStep[];
   subagents: CycleSubagent[];
+  plan?: PlanReadyInfo | null;
   pendingPlan: PlanReadyInfo | null;
   pendingQuestions: PendingQuestion[];
   pendingPermission: PendingPermissionRequest | null;
@@ -256,6 +259,15 @@ export interface CycleRunSnapshot {
   modelsUsed: string[];
   /** Task list behind the «Задачи N/M» pill when the engine reports one (fake-core); else derived from subagents. */
   tasks?: CycleTaskItem[];
-  /** File changes for the diff tab (fake-core / mock-ups). */
+  /** File changes for fake-core mock-up runs. */
   fileChanges?: CycleFileChange[];
+  /** File changes for real cycle.diff artifact, without line content. */
+  cycleDiff?: CycleDiffEntry[];
+}
+
+export interface CycleDiffEntry {
+  path: string;
+  status: string;
+  reason?: string;
+  rollbackStatus?: string;
 }

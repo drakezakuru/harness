@@ -139,8 +139,6 @@ export interface CycleContextValue {
   networkPolicy: "denied" | "gate";
   runs: CycleRunSnapshot[];
   activeCycle: CycleRunSnapshot | null;
-  /** @deprecated Always undefined; kept typed only for read-only settings (`ModelsPolicySection`) owned by Z5. */
-  readonly draft?: { readonly planBeforeEdit?: boolean };
   midCycleLocked: boolean;
   /** Contract 4: start a cycle from a composer message (no form). */
   startCycle: (args: { launch: CycleLaunch; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks }) => Promise<boolean>;
@@ -155,6 +153,7 @@ export interface CycleContextValue {
   updateLimits: (cycleId: string, extraMinutes: number) => Promise<void>;
   stopCycle: (cycleId: string, mode?: "graceful" | "interrupt") => Promise<void>;
   stopAllCycles: () => Promise<void>;
+  updateCycleDiff: (cycleId: string, entries: CycleRunSnapshot["cycleDiff"]) => void;
   followupsFor: (folderToken: string, threadId: string) => { items: FollowupTask[]; frozen: boolean };
   enqueueFollowup: (folderToken: string, threadId: string, goal: string) => boolean;
   unfreezeFollowups: (folderToken: string, threadId: string) => void;
@@ -469,6 +468,15 @@ export function CycleProvider({
     await runAction(() => engineMode === "real" ? client?.confirmedFrame("cycle.stopAll", { reason: "global_stop" }) : fakeTransport?.stopAll());
   };
 
+  const updateCycleDiff = useCallback((cycleId: string, entries: CycleRunSnapshot["cycleDiff"]) => {
+    if (engineMode === "real") {
+      dispatch({ type: "cycleDiff", cycle: cycleId, entries: entries ?? [] });
+      return;
+    }
+    if (!fakeTransport) return;
+    fakeTransport.updateCycleDiff(cycleId, entries ?? []);
+  }, [engineMode, fakeTransport]);
+
   const followupsFor = useCallback(
     (folderToken: string, threadId: string) => {
       const key = `${folderToken}:${threadId}`;
@@ -511,7 +519,6 @@ export function CycleProvider({
     networkPolicy: activeCycle?.network ?? "denied",
     runs,
     activeCycle,
-    draft: undefined,
     midCycleLocked,
     startCycle,
     relaunchCycle,
@@ -529,6 +536,7 @@ export function CycleProvider({
     updateLimits,
     stopCycle,
     stopAllCycles,
+    updateCycleDiff,
     followupsFor,
     enqueueFollowup,
     unfreezeFollowups,

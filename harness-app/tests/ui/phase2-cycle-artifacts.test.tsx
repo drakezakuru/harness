@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, it, vi } from "vitest";
 import { DesktopClient } from "../../src/renderer/api/client";
 import { CycleProvider } from "../../src/renderer/cycle/store";
-import CyclePanel from "../../src/renderer/cycle/components/CyclePanel";
+import { CycleInspectorPanel } from "../../src/renderer/cycle/components/CyclePanel";
 import type { CliFrame, RpcRequest, RpcResponse } from "../../src/shared/ipc";
 
 const folderId = "a3557a15-d28c-40dc-9cef-0920afc35747", cycle = "cycle-done";
@@ -31,7 +31,7 @@ it("loads a cycle diff and redacted export; rollback omits safe files from expli
     }
   });
   const client = new DesktopClient({ rpc, onEvent: () => () => {} });
-  render(<CycleProvider client={client} initialEngineMode="real"><CyclePanel folderId={folderId} folderName="Example" /></CycleProvider>);
+  render(<CycleProvider client={client} initialEngineMode="real"><CycleInspectorPanel /></CycleProvider>);
   fireEvent.click(await screen.findByRole("button", { name: "View cycle diff" }));
   expect(await screen.findByText("docs/edited.md")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Export cycle" }));

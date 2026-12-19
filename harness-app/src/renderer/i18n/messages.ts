@@ -359,6 +359,7 @@ export const messages = {
   "presets.apply": { en: "Apply", ru: "Применить" },
   "presets.applyTo": { en: "Start a new task with this context", ru: "Начать новую задачу с этим контекстом" },
   "presets.applied": { en: "Preset applied: a new session was created.", ru: "Пресет применён: создана новая сессия." },
+  "presets.previewApplied": { en: "Preset selected. The web preview does not create sessions.", ru: "Пресет выбран. В веб-предпросмотре сессии не создаются." },
   "presets.needFolder": { en: "Choose a project folder first.", ru: "Сначала выберите папку проекта." },
   "presets.untrusted": { en: "imported, needs trust", ru: "импортирован, нужно доверие" },
   "presets.layer.conversation": { en: "conversation", ru: "разговор" },

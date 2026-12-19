@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { startCycle } from "./composer-launch";
+import { openCycleDetails, startCycle } from "./composer-launch";
 
 test("Permission card: Deny with a refusal note, persistent scopes hidden for high risk", async ({ page }) => {
   await page.goto("/");
@@ -31,5 +31,6 @@ test("Permission card: Deny with a refusal note, persistent scopes hidden for hi
 
   await expect(permCard).toHaveCount(0);
   // The badge shows the presentation status ("Rejected by you"); data-state keeps the transport truth.
+  await openCycleDetails(page);
   await expect(page.getByRole("region", { name: "Cycle status" }).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
 });

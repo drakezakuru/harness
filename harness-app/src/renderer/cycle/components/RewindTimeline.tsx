@@ -3,7 +3,7 @@ import type { DesktopClient } from "../../api/client";
 import { useI18n } from "../../i18n";
 import { isTerminalCycle } from "../reducer";
 import { useCycle } from "../store";
-import type { RewindPoint } from "../types";
+import type { CycleRunSnapshot, RewindPoint } from "../types";
 
 type Entry = { path: string; status: string; reason?: string; base_sha256?: unknown; current_sha256?: unknown;
   expected_result_sha256?: unknown; requires_resolution?: boolean };
@@ -26,6 +26,7 @@ const asPoint = (value: unknown): RewindPoint | null => {
 
 type OnSelect = { onSelectPoint?: (point: RewindPoint) => void };
 type NativeScope = { client: DesktopClient; cycle: string; folder: string };
+type CycleScope = Pick<CycleRunSnapshot, "cycle" | "folderId" | "folderToken" | "state" | "rewindPoints">;
 
 function RewindControls({ onSelectPoint, points, native, onApplied }: OnSelect & {
   points: RewindPoint[]; native?: NativeScope; onApplied?: () => void;
@@ -170,12 +171,13 @@ function NativeRewindTimeline({ native, onSelectPoint }: OnSelect & { native: Na
   </>;
 }
 
-export default function RewindTimeline(props: OnSelect) {
-  const { activeCycle, engineMode, client } = useCycle();
-  if (!activeCycle) return null;
-  const { cycle, folderId, folderToken, state, rewindPoints } = activeCycle;
-  const key = JSON.stringify([cycle, folderId, folderToken]);
-  if (engineMode === "fake") return rewindPoints.length > 0 ? <RewindControls key={key} points={rewindPoints} {...props} /> : null;
-  if (!client || !isTerminalCycle(state)) return null;
-  return <NativeRewindTimeline key={key} native={{ client, cycle, folder: folderId }} {...props} />;
+export default function RewindTimeline({ scope, ...props }: OnSelect & { scope?: CycleScope }) {
+  const cycleContext = useCycle();
+  const { activeCycle, engineMode, client } = cycleContext;
+  const selected = scope ?? activeCycle;
+  if (!selected) return null;
+  const key = JSON.stringify([selected.cycle, selected.folderId, selected.folderToken]);
+  if (engineMode === "fake") return selected.rewindPoints.length > 0 ? <RewindControls key={key} points={selected.rewindPoints} {...props} /> : null;
+  if (!client || !isTerminalCycle(selected.state)) return null;
+  return <NativeRewindTimeline key={key} native={{ client, cycle: selected.cycle, folder: selected.folderId }} {...props} />;
 }

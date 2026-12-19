@@ -26,7 +26,7 @@ function useStudioState(client: DesktopClient | null) {
   currentFolder.current = folderId;
   const [sidebar,setSidebar] = useState(true);
   const [settings,setSettings] = useState<string|null>(null), [palette,setPalette] = useState(false);
-  const [tabs,setTabs] = useState<TabId[]>([]), [tab,setTab] = useState<TabId|null>(null);
+  const [tabs,setTabs] = useState<TabId[]>([]), [tab,setTab] = useState<TabId|null>(null), [closedTabs,setClosedTabs] = useState<TabId[]>([]);
   const [approval,setApproval] = useState<PendingApproval|null>(null);
   const pending = useRef<{id: string; work: () => void | Promise<void>} | null>(null);
   const dismiss = useCallback(() => { pending.current = null; setApproval(null); },[]);
@@ -43,8 +43,21 @@ function useStudioState(client: DesktopClient | null) {
     dismiss();
     if (allow) void Promise.resolve().then(request.work).catch(e => setNotice(errorCopy(e)));
   }
-  function openTab(id:TabId) { setTabs(ts=>ts.includes(id)?ts:[...ts,id]); setTab(id); setPalette(false); }
-  function closeTab(id:TabId) { const next=tabs.filter(v=>v!==id); setTabs(next); if (id===tab) setTab(next.at(-1)??null); }
+  function openTab(id:TabId) {
+    setTabs(ts=>ts.includes(id)?ts:[...ts,id]);
+    setClosedTabs(ts=>ts.filter(item=>item!==id));
+    setTab(id); setPalette(false);
+  }
+  function closeTab(id:TabId) {
+    const next=tabs.filter(v=>v!==id);
+    setTabs(next);
+    setClosedTabs(ts=>[id,...ts.filter(item=>item!==id)].slice(0,12));
+    if (id===tab) setTab(next.at(-1)??null);
+  }
+  function reopenTab(id:TabId) {
+    if (!closedTabs.includes(id)) return;
+    openTab(id);
+  }
   const review = useReview(client,folderId,()=>openTab("diff"),ask,dismiss,setNotice);
   function switchFolder(id:string|null) {
     if (currentFolder.current === id) return;
@@ -142,12 +155,14 @@ function useStudioState(client: DesktopClient | null) {
     if (target && !chat.thread) diffDrafts.attachToNewThread(target);
     return target;
   }
-  return { ...chat,model:activeModel,setModel,submit,...prefs,resources:activeResources,...review, diffDrafts,tabs,tab,openTab,closeTab,hidePane:()=>setTab(null),togglePane:()=>tab?setTab(null):openTab(tabs.at(-1)??"diff"),
+  const announce = useCallback((value: Copy) => setNotice(value), []);
+  return { ...chat,model:activeModel,setModel,submit,...prefs,resources:activeResources,...review, diffDrafts,tabs,tab,closedTabs,openTab,closeTab,reopenTab,hidePane:()=>setTab(null),togglePane:()=>tab?setTab(null):openTab(tabs.at(-1)??"diff"),
     client,native:!!client,info,folders:visibleFolders,folderId,folderName:visibleFolders.find(f=>f.id===folderId)?.name??t("Local studio","Локальная студия"),chooseFolder,forgetFolder,
     selectFolder:(id:string)=>{ if(id!==currentFolder.current && folders.some(f=>f.id===id)){ openFolderHome(id); switchFolder(id); } },sidebar,toggleSidebar:()=>setSidebar(s=>!s),
     settings,openSettings:(section="general")=>{setPalette(false);setSettings(section);},closeSettings:()=>setSettings(null),palette,setPalette,
     approval:visibleApproval,resolveApproval,permissionMode,setPermissionMode,notice:notice === null ? null : textFor(notice, language),clearNotice:()=>setNotice(null),loadResources,requestResources,requestStopThread,
     backends,
+    announce,
     openExample:()=>{exampleThread();review.openExample();} };
 }
 const StudioContext = createContext<ReturnType<typeof useStudioState>|null>(null);

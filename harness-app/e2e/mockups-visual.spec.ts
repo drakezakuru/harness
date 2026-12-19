@@ -74,16 +74,182 @@ async function openSettings(page: Page, tab: string) {
   return dialog;
 }
 
+/**
+ * Launches a deterministic mock-up state on fake-core through the composer: the scenario travels in
+ * `sessionStorage` exactly as it does in `cycle-*.spec.ts`, so nothing here depends on timing.
+ */
+async function launchMockup(page: Page, goal: string, scenario: Record<string, unknown>) {
+  await page.evaluate(hooks => {
+    window.sessionStorage.setItem("sqwidix:fake_scenario", JSON.stringify(hooks));
+  }, scenario);
+  await page.reload();
+  const editor = page.getByRole("textbox", { name: /^(Message|Сообщение)$/ });
+  await editor.fill(goal);
+  await editor.press("Enter");
+  await expect(page.locator(".hc-feed")).toBeVisible();
+}
+
+/** The destructive button is red in both themes and its label stands out of it (mock-up `full`, WCAG AA 4.5:1). */
+async function expectDanger(button: Locator) {
+  const [bg, fg] = [await color(button, "backgroundColor"), await color(button, "color")];
+  expect(bg[3], "danger fill").toBe(1);
+  expect(bg[0], "danger is red").toBeGreaterThan(bg[1] + 80);
+  expect(bg[0]).toBeGreaterThan(bg[2] + 80);
+  expect(contrast(bg, fg), "danger label contrast").toBeGreaterThanOrEqual(4.5);
+}
+
+const modeChip = (page: Page) => page.getByRole("button", { name: /^(Access mode|Режим доступа):/ });
+const composerMenu = (page: Page) => page.getByRole("menu");
+const pickMode = async (page: Page, label: string | RegExp) => {
+  await modeChip(page).click();
+  await composerMenu(page).getByRole("menuitemradio").filter({ hasText: label }).click();
+};
+
 for (const theme of ["dark", "light"] as const) {
   test.describe(`mock-ups · ${theme}`, () => {
-    // Shell states (Z4-DESKTOP-SHELL). Снимается при слиянии W2: the shell, composer, feed and dock are Z4's.
-    for (const state of ["empty", "running", "ask", "approve", "access", "full"] as const) {
-      test.fixme(`${state} (снимается при слиянии W2)`, async ({ page }, info) => {
-        await setup(page, theme);
-        await expect(page.locator(".step-card")).toHaveCount(0);
-        await snap(page, info, `${state}-${theme}`);
-      });
-    }
+    test("empty: faint squid watermark, one greeting, composer with project bar, 4 suggestions and preset cards", async ({ page }, info) => {
+      await setup(page, theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", THEMES[theme]);
+      // W046-12: no Harness wordmark, no instruction paragraphs and no «Fake core · Network» strip.
+      await expect(page.locator(".hc-greeting .hc-wordmark")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Sqwidix companion", exact: true })).toHaveCount(0);
+      await expect(page.getByText(/Fake core/i)).toHaveCount(0);
+      const watermark = page.locator(".hc-empty .hc-watermark");
+      const squid = watermark.locator(".sq-squid");
+      await expect(squid).toBeVisible();
+      // The squid is a watermark: ≤ 0.10 opacity, sized like the mock-up (≈ 120 px), centred above the greeting.
+      expect.soft(parseFloat(await watermark.evaluate(el => getComputedStyle(el).opacity)), "watermark opacity").toBeLessThanOrEqual(0.1);
+      const watermarkBox = await squid.boundingBox();
+      expect.soft(Math.abs(watermarkBox!.width - 120), "watermark width ≈ 120").toBeLessThanOrEqual(24);
+      await expect(page.locator(".hc-empty .hc-salutation")).toHaveCount(1);
+      await expect(page.locator(".hc-salutation")).toHaveText(/С чего начнём/);
+      // Composer radius 16, a round send button and four prompt chips under it.
+      const composer = page.locator(".hc-composer");
+      expect.soft(parseFloat(await composer.evaluate(el => getComputedStyle(el).borderTopLeftRadius)), "composer radius 16").toBeGreaterThanOrEqual(16);
+      const send = page.locator(".hc-send");
+      const sendBox = await send.boundingBox();
+      expect.soft(sendBox!.width, "send is round").toBe(sendBox!.height);
+      await expect(page.getByRole("group", { name: /^(Suggestions|Подсказки)$/ }).getByRole("button")).toHaveCount(4);
+      // Preset cards of the empty screen (W046-04) and the sidebar tone of the mock-up.
+      await expect(page.locator(".sx-preset-cards .sx-preset-card")).toHaveCount(2);
+      await expectCanvasTone(page.locator(".st-sidebar"), page.locator(".st-canvas"), theme);
+      await expect(page.locator(".step-card")).toHaveCount(0);
+      await snap(page, info, `empty-${theme}`);
+    });
+
+    test("running: borderless feed, two live subagent rows, task and active pills", async ({ page }, info) => {
+      await setup(page, theme);
+      await launchMockup(page, "Пресеты сессий: модель хранения", { mockup: "running" });
+      await expect(page.locator(".hc-feed .hc-user")).toContainText("Пресеты сессий: модель хранения");
+      await expect(page.locator(".step-card")).toHaveCount(0);
+      // Subagents are rows of the same feed: a role-coloured squid, name, goal and a spinner.
+      const rows = page.locator(".hc-feed .hc-agent");
+      await expect(rows).toHaveCount(2);
+      await expect(rows.nth(0)).toContainText("Разведчик");
+      await expect(rows.nth(1)).toContainText("Безопасность");
+      await expect(rows.nth(0).locator(".sq-spin")).toHaveCount(1);
+      await expect(rows.nth(0).locator("svg[data-color='teal']")).toHaveCount(1);
+      await expect(rows.nth(1).locator("svg[data-color='violet']")).toHaveCount(1);
+      // Service one-liners: icon + grey caption, never framed cards.
+      const lines = page.locator(".hc-feed .hc-line");
+      expect.soft(await lines.count(), "service one-liners").toBeGreaterThan(0);
+      expect.soft(await lines.first().evaluate(el => getComputedStyle(el).borderTopWidth), "one-liners have no frame").toBe("0px");
+      await expect(page.locator(".hc-feed .hc-working")).toBeVisible();
+      // Pills above the composer: «Задачи N/M» and «Активно N».
+      const pills = page.locator(".hc-pills");
+      await expect(pills).toContainText("3/5");
+      await expect(pills).toContainText(/Активно\s*2/);
+      await expect(page.locator(".hc-send.hc-send-stop")).toHaveAttribute("aria-label", /^(Stop|Остановить)$/);
+      await expectCanvasTone(page.locator(".st-sidebar"), page.locator(".st-canvas"), theme);
+      await snap(page, info, `running-${theme}`);
+      // W046-11: a subagent row opens its tab in the right pane.
+      await rows.nth(0).click();
+      const pane = page.locator(".si-pane");
+      await expect(pane).toBeVisible();
+      await expect(pane.locator("h2").first()).toHaveText("scout");
+      await snap(page, info, `running-tab-${theme}`);
+    });
+
+    test("ask: two-question decision card in place of the composer, inverse primary", async ({ page }, info) => {
+      await setup(page, theme);
+      await launchMockup(page, "Пресеты сессий: модель хранения", { mockup: "ask" });
+      const card = page.getByRole("region", { name: /^(Owner question|Вопрос владельцу)$/ });
+      await expect(card).toBeVisible();
+      await expect(page.locator(".hc-composer")).toHaveCount(0);
+      // Tag, numbered options with explanations, the free-answer row and the ‹1/2› pager.
+      await expect(card.locator(".sq-tag")).toHaveText("Файлы");
+      await expect(card.getByRole("radio")).toHaveCount(4);
+      await expect(card.locator(".hc-decide-pg")).toContainText("1/2");
+      await expect(card.getByRole("textbox")).toBeVisible();
+      // The card separates by tone: the options have no frame, the primary button is inverse.
+      expect.soft(await card.locator(".hc-opt").first().evaluate(el => getComputedStyle(el).borderTopWidth), "options have no frame").toBe("0px");
+      const primary = card.locator(".hc-decide-actions .sq-btn-p");
+      await expect(primary).toBeEnabled();
+      await expectInversePrimary(primary, page.locator(".st-canvas"), theme);
+      await snap(page, info, `ask-${theme}`);
+      // The pager moves to the second question; the tag follows it.
+      await card.getByRole("button", { name: /Следующий вопрос/ }).click();
+      await expect(card.locator(".hc-decide-pg")).toContainText("2/2");
+      await expect(card.locator(".sq-tag")).toHaveText("Хранение");
+    });
+
+    test("approve: write permission with its patch in place of the composer", async ({ page }, info) => {
+      await setup(page, theme);
+      await launchMockup(page, "Пресеты сессий: модель хранения", { mockup: "approve" });
+      const card = page.getByRole("region", { name: /^(Permission request|Запрос разрешения)$/ });
+      await expect(card).toBeVisible();
+      await expect(page.locator(".hc-composer")).toHaveCount(0);
+      await expect(card.locator(".sq-tag")).toHaveText("Разрешение");
+      await expect(card.locator(".hc-decide-stat")).toHaveText("+48 −0");
+      // The patch of the requested file is attached to the card (mock-up `approve`, W046-11).
+      const diff = card.locator(".hc-diff");
+      await expect(diff).toBeVisible();
+      await expect(diff.locator(".hc-diff-head")).toContainText("harness/src/harness/presets.py");
+      await expect(diff.locator(".hc-diff-line.add")).toHaveCount(15);
+      const added = await color(diff.locator(".hc-diff-line.add").first(), "backgroundColor");
+      expect(added[3], "added line is tinted").toBeGreaterThan(0);
+      // Medium risk: Allow once, the two persistent scopes, Deny and the free row — five options (mock-up `approve`).
+      await expect(card.locator(".hc-opt")).toHaveCount(5);
+      await expect(card.getByRole("radio", { name: /^1\. / })).toHaveAttribute("aria-checked", "true");
+      const secondary = card.locator(".hc-decide-actions .sq-btn-s");
+      expect.soft(parseFloat(await secondary.evaluate(el => getComputedStyle(el).borderTopWidth)) || 0, "Deny is an outline button").toBeGreaterThan(0);
+      await expectInversePrimary(card.locator(".hc-decide-actions .sq-btn-p"), page.locator(".st-canvas"), theme);
+      await snap(page, info, `approve-${theme}`);
+    });
+
+    test("access: mode menu with four modes, deadline menu with time and steps only", async ({ page }, info) => {
+      await setup(page, theme);
+      await modeChip(page).click();
+      const modes = composerMenu(page).getByRole("menuitemradio");
+      await expect(modes).toHaveCount(4);
+      for (const label of ["Только план", "Спрашивать перед правками", "Спрашивать при риске", "Полный доступ"]) await expect(modes.filter({ hasText: label })).toBeVisible();
+      await snap(page, info, `access-${theme}`);
+      await composerMenu(page).focus();
+      await page.keyboard.press("Escape");
+      await expect(composerMenu(page)).toHaveCount(0);
+      const deadline = page.getByRole("button", { name: /^(Deadline|Срок):/ });
+      await deadline.click();
+      for (const label of [/без лимита/i, /30 минут/i, /2 часа/i, /200 шагов/i, /свой/i]) await expect(composerMenu(page).getByText(label)).toBeVisible();
+      await expect(composerMenu(page)).not.toContainText(/токен/i);
+      await snap(page, info, `access-deadline-${theme}`);
+    });
+
+    test("full: the full-access modal waits for the acknowledgement and never offers «never»", async ({ page }, info) => {
+      await setup(page, theme);
+      await pickMode(page, "Полный доступ");
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("Включить полный доступ?");
+      await expect(dialog.locator("li")).toHaveCount(3);
+      await expect(dialog.getByRole("note")).toContainText("жёсткий пол");
+      const confirm = dialog.locator(".sq-btn-d");
+      await expect(confirm).toBeDisabled();
+      await expect(dialog).not.toContainText(/\bникогда\b/i);
+      await expectDanger(confirm);
+      await snap(page, info, `full-${theme}`);
+      await dialog.getByRole("checkbox").check();
+      await expect(confirm).toBeEnabled();
+    });
 
     test("subagents: settings window mode with custom and built-in templates", async ({ page }, info) => {
       await setup(page, theme);
