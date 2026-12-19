@@ -3,9 +3,9 @@
 Ветка: `v0.1.4.0-work`. База: `35868ef`.
 
 ## План волн
-- **W1 (выкинуть и слить дубли):** `W048-01..06` — **done**
-- **W2 (единая дизайн-система):** `W048-07..10` — next
-- **W3 (полный проход по экранам):** `W048-11..16` — pending
+- **W1 (выкинуть и слить дубли):** `W048-01..06` — **done** (`372ba91`)
+- **W2 (единая дизайн-система):** `W048-07..10` — **done**
+- **W3 (полный проход по экранам):** `W048-11..16` — next
 - **W4 (Empty/Loading/Error, клавиатура, визуальный аудит глазами):** `W048-17..19` — pending
 - **D1 (бамп `0.1.19`, docs, финальные проверки, push):** pending
 
@@ -18,3 +18,10 @@
 - `W048-04` + `W048-05`: удалён неиспользуемый legacy-слой (`LegacyWorkspace.tsx`, `core/Center.tsx`, `core/LeftDock.tsx`, `core/RightInspector.tsx`, `components/DiffViewer.tsx`, `tests/ui/workspace.test.tsx`); проверка безопасности `sanitizeCardHtml` сохранена в `tests/ui/design_ux.test.tsx`.
 - `W048-06`: `SettingsView.tsx` перегруппирован с 13 вкладок в **6 понятных разделов**: *Общее и вид*, *Модели и ключи*, *Субагенты и права*, *Пресеты*, *Инструменты*, *Данные и диагностика* с раскрываемыми блоками `<details className="sx-details">` для редких подразделов; `LEGACY_MAP` сохраняет все прежние deep links.
 - Проверки W1: `typecheck` ok, `build` ok, `unwired_guard.py` ok (211 modules, 0 errors), `check-docs` ok, Vitest 7 файлов / 45 тестов ok.
+
+### W2 — Unified Design System
+- `W048-07` (`styles/tokens.css`): введена типографическая шкала (`11/12/13/14/16/20/24 px`, `--leading-*`), сетка отступов (`4/8 px` → `--space-1..6`), 3 канонических радиуса (`--radius-control: 8px`, `--radius-card: 12px`, `--radius-dialog: 16px`).
+- `W048-08` (`styles/primitives.css`): `.sq-btn` нормализован под `--radius-control` и `--text-base`; добавлены единые примитивы `.sq-empty`, `.sq-loading`, `.sq-error-box` и тона `.sq-tag[data-tone="warn|bad"]`.
+- `W048-09`: удалены внешние рамки `.hc-chat` и `.si-pane` (разделение тоном относительно `--bg-shell`), двойные рамки карточек в `cycle.css` (`.cy-card`, `.ss-card`, `.cy-finding-row`), дублирующиеся правила в `app.css` и `chat.css`; `.hc-permission` переведён на спокойный стиль `hc-decide`; `details.sx-details` оформлены как аккуратные раскрывающиеся группы.
+- `W048-10`: усилен контраст `--fg-2`/`--fg-3` во всех 4 темах (`zai-dark`, `dark`, `light`, `zai-light`) до WCAG AA ≥ 4.5:1; смягчён `--focus-ring`.
+- Проверки W2: `typecheck` ok, `build` ok (639ms), `unwired_guard.py` ok, `check-docs` ok.

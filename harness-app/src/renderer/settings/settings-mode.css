@@ -30,7 +30,7 @@
 .sx-canvas { margin: 6px 6px 6px 0; background: var(--sx-canvas); border-radius: 14px; min-block-size: 0; overflow: hidden; display: flex; }
 .sx-page { flex: 1; overflow: auto; padding: 34px 0; scrollbar-width: thin; outline-offset: -3px; }
 .sx-col { max-inline-size: 820px; margin: 0 auto; padding: 0 44px; }
-.sx-h1 { font-size: 27px; margin: 0 0 4px; font-weight: 650; letter-spacing: -.01em; }
+.sx-h1 { font-size: var(--text-2xl); line-height: var(--leading-tight); margin: 0 0 4px; font-weight: 650; letter-spacing: -.02em; }
 .sx-lead { color: var(--sx-fg-2); margin: 0 0 22px; }
 .sx-tools { display: flex; align-items: center; gap: 10px; margin: 18px 0 10px; flex-wrap: wrap; }
 .sx-tools-r { margin-inline-start: auto; display: flex; gap: 8px; align-items: center; }
@@ -53,14 +53,28 @@
 .sx-row-ico { color: var(--sx-fg-2); display: grid; place-items: center; }
 .sx-kbd { font: 11.5px var(--sx-mono); padding: 2px 7px; border-radius: 5px; background: var(--sx-hover); color: var(--sx-fg-2); }
 .sx-squid { flex: none; }
-.sx-details { margin-block-start: 22px; }
+.sx-details { margin-block-start: var(--space-4); }
+.sx-details > summary {
+  list-style: none; display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; border-radius: var(--radius-control);
+  background: var(--sx-card); color: var(--sx-fg-2); font-size: var(--text-base); font-weight: 550;
+  cursor: pointer; transition: background-color 150ms ease, color 150ms ease;
+}
+.sx-details > summary::-webkit-details-marker { display: none; }
+.sx-details > summary::after {
+  content: ""; margin-inline-start: auto; width: 6px; height: 6px;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg); transition: transform 150ms ease; opacity: .7;
+}
+.sx-details[open] > summary { margin-block-end: 10px; color: var(--sx-fg); }
+.sx-details[open] > summary::after { transform: rotate(45deg); }
+.sx-details > summary:hover { background: var(--sx-hover); color: var(--sx-fg); }
 .sx-details .ss-stack { gap: 12px; }
 .sx-role-select { max-inline-size: 220px; }
 .sx-role-prompt-row { padding: 0 16px 13px; }
 .sx-role-prompt-row .sx-row-title { margin-block-end: 6px; }
-.sx-role-prompt { inline-size: 100%; min-block-size: 88px; resize: vertical; font-size: 13px; line-height: 1.5; background: var(--sx-canvas); border: 1px solid var(--sx-line); border-radius: 10px; padding: 9px 12px; color: var(--sx-fg); }
+.sx-role-prompt { inline-size: 100%; min-block-size: 88px; resize: vertical; font-size: var(--text-base); line-height: var(--leading-normal); background: var(--sx-canvas); border: 1px solid var(--sx-line); border-radius: var(--radius-control); padding: 9px 12px; color: var(--sx-fg); }
 .sx-role-editor > .sx-row:last-of-type { justify-content: flex-end; }
-.sx-details > summary { cursor: pointer; color: var(--sx-fg-2); font-size: 13px; margin-block-end: 10px; }
 
 /* Editor (mock-up `editor`). */
 .sx-crumbs { color: var(--sx-fg-2); margin-block-end: 16px; display: flex; gap: 8px; align-items: center; }

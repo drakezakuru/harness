@@ -87,7 +87,6 @@
 .st-cycle-row > span:not(.sq-spin) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-cycle-row .st-waiting-badge { flex: none; }
 .st-cycle-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.st-thread-search input::placeholder { color: var(--fg-muted); }
 .st-empty-note { padding: 3px 9px 9px; font-size: var(--text-meta); color: var(--fg-caption); }
 .st-sidebar-footer { display: flex; align-items: center; gap: 9px; margin-top: auto; padding: 10px 11px; min-height: 52px; border-top: 1px solid var(--border); }
 .st-device-icon { display: grid; place-items: center; width: 29px; height: 29px; flex: none; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-card); color: var(--fg-secondary); }

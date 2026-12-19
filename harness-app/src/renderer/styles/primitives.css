@@ -11,8 +11,8 @@
 /* Buttons: `sq-btn` + one kind. Ghost is the icon-only kind (an accessible name goes on the button). */
 .sq-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  height: 32px; padding: 0 14px; border: 1px solid transparent; border-radius: 9px;
-  font: 500 13.5px/1 var(--font-sans); white-space: nowrap; cursor: pointer;
+  height: 32px; padding: 0 14px; border: 1px solid transparent; border-radius: var(--radius-control);
+  font: 500 var(--text-base)/1 var(--font-sans); white-space: nowrap; cursor: pointer;
   color: var(--fg); background: transparent; transition: background-color 150ms ease, border-color 150ms ease;
 }
 .sq-btn:disabled { opacity: .45; cursor: not-allowed; }
@@ -145,9 +145,21 @@
   color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent);
 }
 .sq-tag {
-  font-size: 11.5px; padding: 2px 8px; border-radius: 6px; background: var(--card-2); color: var(--fg-2); white-space: nowrap;
+  font-size: var(--text-xs); padding: 2px 8px; border-radius: 6px; background: var(--card-2); color: var(--fg-2); white-space: nowrap;
 }
 .sq-tag[data-tone="ok"] { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.sq-tag[data-tone="warn"] { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.sq-tag[data-tone="bad"] { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+
+/* W048-08 / W048-17: unified empty, loading and error states (tone-separated, no nested borders). */
+.sq-empty, .sq-loading, .sq-error-box {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2);
+  padding: var(--space-6) var(--space-4); border-radius: var(--radius-card);
+  background: var(--card-2); color: var(--fg-2); text-align: center; font-size: var(--text-base);
+}
+.sq-empty h4, .sq-error-box h4 { margin: 0; color: var(--fg); font-size: var(--text-md); font-weight: 600; }
+.sq-empty p, .sq-loading p, .sq-error-box p { margin: 0; max-width: 44ch; line-height: var(--leading-normal); }
+.sq-error-box { background: color-mix(in srgb, var(--bad) 10%, var(--card-2)); color: color-mix(in srgb, var(--bad) 75%, var(--fg)); }
 
 @media (prefers-reduced-motion: reduce) {
   .sq-spin, .sq-dots::before { animation-duration: 2400ms; }

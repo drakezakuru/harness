@@ -41,19 +41,21 @@
 .cy-panel .badge:is([data-state="error"], [data-state="crashed"], [data-chip="real_fail"], [data-risk="high"]) { color: color-mix(in srgb, var(--destructive) 75%, var(--fg-primary)); border-color: color-mix(in srgb, var(--destructive) 45%, transparent); }
 .cy-panel .badge:is([data-status="rate_limited"], [data-status="user_rejected"], [data-risk="medium"]) { color: color-mix(in srgb, var(--warning) 75%, var(--fg-primary)); border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
 
-/* Cards. */
+/* Cards: tone separation without nested borders. */
 .cy-panel .cy-card,
 .cy-panel .cy-global-rail {
   display: grid;
   gap: 10px;
   min-width: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  background: var(--bg-card);
+  padding: 14px;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: var(--card);
   overflow-wrap: anywhere;
 }
-.cy-panel :is(.cy-plan-card, .cy-permission-card, .cy-question-card) { border-inline-start: 3px solid var(--warning); }
+.cy-panel :is(.cy-plan-card, .cy-permission-card, .cy-question-card) {
+  background: color-mix(in srgb, var(--warn) 6%, var(--card));
+}
 .cy-panel .cy-card-head,
 .cy-panel .cy-rail-head {
   display: flex;
@@ -71,7 +73,7 @@
 .cy-panel .ss-detail { margin: 4px 0 0; color: var(--fg-caption); font-size: var(--text-meta); }
 .cy-panel p[role="status"]:not([class]) { color: var(--fg-caption); font-size: var(--text-meta); }
 .cy-panel .ss-stack { display: grid; gap: 8px; }
-.cy-panel .ss-card { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-row); background: var(--bg-canvas); }
+.cy-panel .ss-card { display: grid; gap: 6px; padding: 10px 12px; border: 0; border-radius: var(--radius-control); background: var(--card-2); }
 
 /* Form grid: the caption sits above its control with a gap; never on one line. */
 .cy-panel .cy-field,
@@ -216,9 +218,9 @@
   display: grid;
   gap: 8px;
   padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-row);
-  background: var(--bg-canvas);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--card-2);
 }
 .cy-panel .cy-finding-row > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .cy-panel .cy-finding-row > div:first-child > .ss-detail { flex-basis: 100%; }

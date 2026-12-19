@@ -3,7 +3,7 @@
   --hc-gutter: clamp(12px, 3.5%, 32px);
   display: flex; flex: 1 1 0%; flex-direction: column; min-width: 0; min-height: 0; height: 100%;
   overflow: hidden; container: hc-chat / inline-size;
-  color: var(--fg-primary); background: var(--bg-canvas); border: 1px solid var(--border); border-radius: var(--radius-panel);
+  color: var(--fg-primary); background: var(--bg-canvas); border-radius: var(--radius-panel);
   font: var(--ui-font-size)/1.5 var(--font-sans); text-align: start; isolation: isolate;
 }
 .hc-chat :where(*, *::before, *::after) { box-sizing: border-box; }
@@ -161,7 +161,7 @@
 /* Decision cards in the composer area (W046-09, mock-ups `ask` / `approve`): radius 16 card, numbered options
    with a picked plate, free-text row, footer hint and two buttons. No hover border on the card itself. */
 .hc-chat .hc-decide { padding: 14px 14px 12px; border: 1px solid var(--line); border-radius: var(--radius-dialog); background: var(--card); overflow-wrap: anywhere; max-height: min(62vh, 520px); overflow-y: auto; scrollbar-width: thin; }
-.hc-chat .hc-decide:focus-visible { outline: 1.5px solid var(--fg-3); outline-offset: 2px; }
+.hc-chat .hc-decide:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .hc-chat .hc-decide-q { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; min-width: 0; }
 .hc-chat .hc-decide-q > b { min-width: 0; font-size: 14.5px; font-weight: 600; overflow-wrap: anywhere; }
 .hc-chat .hc-decide-stat { margin-left: auto; color: var(--fg-3); font: 12.5px/1.4 var(--font-mono); white-space: nowrap; }
@@ -244,10 +244,12 @@
 .hc-chat .hc-reply iframe { display: block; width: 100%; max-height: 145px; height: 96px; margin-block: 8px; border: 0; background: transparent; }
 .hc-chat .hc-reply-actions, .hc-chat .hc-permission-options { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .hc-chat .hc-reply-actions button, .hc-chat .hc-permission-options button { min-height: 30px; padding: 4px 9px; border: 1px solid var(--border-hover); font-size: var(--text-meta); white-space: normal; }
-.hc-chat .hc-permission { margin-bottom: 8px; border-inline-start: 2px solid var(--warning); }
-.hc-chat .hc-permission-heading { display: flex; align-items: center; gap: 8px; }.hc-chat .hc-permission-heading > svg { color: var(--warning); }
-.hc-chat .hc-permission-heading h3 { font-size: 1em; font-weight: 600; line-height: 1.3; }
-.hc-chat .hc-permission kbd { font: 10px/1.5 var(--font-mono); color: var(--fg-caption); }
+.hc-chat .hc-permission { margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius-dialog); background: var(--card); }
+.hc-chat .hc-permission-heading { display: flex; align-items: center; gap: 10px; }
+.hc-chat .hc-permission-heading > .sq-icon { color: var(--fg-2); }
+.hc-chat .hc-permission-heading > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.hc-chat .hc-permission-heading h3 { font-size: var(--text-md); font-weight: 600; line-height: 1.3; }
+.hc-chat .hc-permission kbd { font: var(--text-xs)/1.5 var(--font-mono); color: var(--fg-2); }
 .hc-chat .hc-instead { display: flex; align-items: center; gap: 7px; margin-top: 8px; padding: 1px 4px 1px 9px; border: 1px solid var(--border); border-radius: var(--radius-row); }
 .hc-chat .hc-instead:focus-within { border-color: var(--border-hover); }
 .hc-chat .hc-instead input { flex: 1; width: 0; min-width: 0; min-height: 28px; border: 0; background: transparent; font-size: var(--text-sidebar); }
@@ -397,7 +399,6 @@
 .hc-chat .hc-empty .hc-watermark > .sq-squid { flex: none; }
 .hc-chat .hc-empty .hc-salutation { margin: 0 0 26px; color: var(--fg); font-size: clamp(1.25em, 2.6cqw, 1.7em); font-weight: 620; letter-spacing: -.02em; }
 .hc-chat .hc-quick { margin-top: 14px; gap: 8px; justify-content: center; }
-.hc-chat .hc-quick { margin-top: 14px; gap: 8px; }
 .hc-chat .hc-suggest-chip { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--fg-2); font-size: 13px; white-space: nowrap; }
 .hc-chat .hc-suggest-chip:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
 .hc-chat .hc-empty > .hc-column > .hc-greeting + .hc-setup { text-align: start; }
