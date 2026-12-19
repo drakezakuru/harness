@@ -46,4 +46,13 @@
 
 ## W4 — Ревизия хвостов и подготовка к `0.1.5.0` (`W049-12..14`)
 
+- `W049-12`: ревизия `scripts/unwired-allowlist.json` (**39** записей):
+  - **15** `harness.distributed*` (`wire_by: "0.1.x"`): запускаются через `python -m harness.distributed`.
+  - **15** серверных/внешних (`wire_by: null`): `check_presets`, `live_provider`, `minimal`, `offline_worker`, `oss_manifest`, `persistent_worker`, `rust_profile`, `self_dev`, `steer`, `worker_adapter`, `self_install_worker`, `server_children`, `server_model`, `server_runtime`, `server_tools`.
+  - **9** кандидатов на подключение или удаление в `0.1.5.0`: `harness.role_router`, `harness.secret_manager`, `harness.skills_kb`, `harness.sqlite_store`, `harness.swarm_monitor`, `harness.tool_passport`, `harness.tool_registry`, `harness.ui_cards`, `harness_remote.remote_mode`.
+- `W049-13`: ревизия `docs/sqwidix-deferred/BACKLOG.md` (машинно-генерируемый файл, вручную не правился): из 28 отложенных пунктов 27 уже закрыты в `v0.1.4.0.1`–`v0.1.4.0.6`, остался только `S136-08` (SWE-bench-адаптер — включается только по явному запросу владельца).
+- `W049-14`: визуальный и регрессионный прогон `e2e/mockups-visual.spec.ts --workers=1` — **21/21 PASS (`25.4s`)**, включая dark/light, `360px`/`768px`, `FullAccessModal`, `PermissionCard`, `DecisionCard`, `subagents`, `editor`, `preset` и проверку RU-локали.
+
+## D1 — Бамп `0.1.20`, документация и push
+
 - В работе.
