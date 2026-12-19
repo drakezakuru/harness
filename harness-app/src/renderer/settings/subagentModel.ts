@@ -77,7 +77,9 @@ export function toolsOf(template: Pick<SubagentTemplate, "tools"> & { toolRisks?
 export function categoryRisk(category: ToolCategory, known?: Map<string, ToolRisk>): ToolRisk {
   let network = false;
   for (const tool of category.tools) {
-    const risk = known?.get(tool) ?? fallbackRisk(tool);
+    // A risk the core sent wins, including its explicit `null` ("no risk"); the fallback table is only for
+    // tools the core said nothing about. `??` would turn that `null` back into a guessed risk.
+    const risk = known?.has(tool) ? known.get(tool)! : fallbackRisk(tool);
     if (risk === "write") return "write";
     if (risk === "network") network = true;
   }

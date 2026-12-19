@@ -167,6 +167,7 @@ export const messages = {
   "presets.saveCurrent": { en: "Save current task", ru: "Сохранить текущую задачу" },
   "presets.loading": { en: "Loading presets…", ru: "Загрузка пресетов…" },
   "presets.deleted": { en: "Deleted {name}.", ru: "Пресет «{name}» удалён." },
+  "presets.exists": { en: "A preset with this name already exists. Choose another name.", ru: "Пресет с таким именем уже есть. Выберите другое имя." },
   "presets.empty": {
     en: "No presets yet. Save a task from its ··· menu or with the button above.",
     ru: "Пресетов пока нет. Сохраните задачу из её меню ··· или кнопкой выше.",

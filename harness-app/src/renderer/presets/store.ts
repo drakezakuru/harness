@@ -5,22 +5,36 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { presets as presetsApi, type PresetApplyResult, type PresetSaveRequest, type PresetSummary } from "../api/presets";
 import type { DesktopClient } from "../api/client";
 import { messages } from "../i18n/messages";
-import type { Language } from "../i18n";
+import { useI18n, type Language } from "../i18n";
 
 export type { PresetApplyResult, PresetSaveRequest, PresetSummary };
+
+/**
+ * The core's slug rule (`session_presets.slugify`), mirrored for the web preview only: lower case, every run
+ * of characters outside `[a-z0-9_-]` becomes `-`; a name without Latin letters or digits gets the stable
+ * `preset-<sha256[:10]>`. Native presets arrive with their slug from the core and never go through here.
+ */
+export function presetSlug(name: string): string {
+  const trimmed = name.trim();
+  const slug = trimmed.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 64);
+  if (slug && /^[a-z0-9][a-z0-9_-]*$/.test(slug)) return slug;
+  let hash = 0;
+  for (let i = 0; i < trimmed.length; i++) hash = (hash * 31 + trimmed.charCodeAt(i)) >>> 0;
+  return `preview-${hash.toString(16).padStart(8, "0")}`;
+}
 
 const demoPreset = (slug: string, name: string, createdAt: string, turn: number | null,
   layers: PresetSummary["layers"]): PresetSummary => ({
   slug, name, createdAt, source: { sessionId: null, turn }, layers, secretsPolicy: "refs_only", untrusted: false,
 });
 
-/** Web preview presets (mock-up `empty`): never written anywhere. */
+/** Web preview presets (mock-up `empty`): never written anywhere. Slugs follow `presetSlug`, as the core would. */
 export const DEMO_PRESETS: readonly PresetSummary[] = [
-  demoPreset("review-release", "Ревью релиза · полный контекст", "2026-12-13T10:00:00Z", 42, {
+  demoPreset(presetSlug("Ревью релиза · полный контекст"), "Ревью релиза · полный контекст", "2026-12-13T10:00:00Z", 42, {
     conversation: { included: true, mode: "full" }, instructions: { included: true }, settings: { included: true },
     files: { included: true, mode: "manifest" }, desktop: { included: true },
   }),
-  demoPreset("night-refactor", "Ночной рефакторинг", "2026-12-12T22:00:00Z", null, {
+  demoPreset(presetSlug("Ночной рефакторинг"), "Ночной рефакторинг", "2026-12-12T22:00:00Z", null, {
     conversation: { included: true, mode: "summary" }, instructions: { included: true }, settings: { included: true },
     files: { included: true, mode: "manifest" }, desktop: { included: false },
   }),
@@ -73,6 +87,7 @@ export class PresetFolderRequired extends Error {
 
 export function usePresets(client: DesktopClient | null) {
   const store = storeFor(client);
+  const { language } = useI18n();
   const state = useSyncExternalStore(
     (fn) => { store.listeners.add(fn); return () => store.listeners.delete(fn); },
     () => store.state,
@@ -84,20 +99,24 @@ export function usePresets(client: DesktopClient | null) {
 
   const save = useCallback(async (request: PresetSaveRequest): Promise<PresetSummary> => {
     if (!store.client) {
-      const slug = request.name.toLowerCase().replace(/[^a-z0-9а-яё]+/gi, "-").replace(/^-+|-+$/g, "") || "preset";
+      const slug = presetSlug(request.name);
       const layers: PresetSummary["layers"] = {};
       for (const layer of request.layers ?? ["conversation", "instructions", "settings", "files", "desktop"]) {
         layers[layer] = { included: true, ...(layer === "files" ? { mode: request.files ?? "manifest" } : {}) };
       }
-      const row = demoPreset(`demo-${slug}`.slice(0, 60), request.name, new Date().toISOString(), request.turn ?? null, layers);
-      demoItems = [row, ...demoItems.filter((p) => p.slug !== row.slug)];
+      const existing = demoItems.find((p) => p.slug === slug);
+      // As the core: the slug comes from the name, so saving over an existing slug needs `--force` — which the
+      // bridge does not offer. The preview refuses it the same way instead of silently overwriting.
+      if (existing) throw new Error(messages["presets.exists"][language]);
+      const row = demoPreset(slug, request.name, new Date().toISOString(), request.turn ?? null, layers);
+      demoItems = [row, ...demoItems];
       setState(store, { items: demoItems });
       return row;
     }
     const saved = await presetsApi(store.client).save(request);
     await reload(store);
     return saved;
-  }, [store]);
+  }, [store, language]);
 
   /** Applies a preset into the bound folder (native confirmation in main). Null when declined or in the preview. */
   const apply = useCallback(async (slug: string, folderId: string | null): Promise<PresetApplyResult | null> => {

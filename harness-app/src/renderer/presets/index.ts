@@ -10,7 +10,7 @@ import "./presets.css";
 
 export { PresetCards, PresetsSidebarGroup, type PresetApplyHandler, type PresetCardsProps, type PresetsSidebarGroupProps } from "./PresetList";
 export {
-  describePreset, presetAge, PresetFolderRequired, resetDemoPresets, usePresets,
+  describePreset, presetAge, PresetFolderRequired, presetSlug, resetDemoPresets, usePresets,
   type PresetApplyResult, type PresetSaveRequest, type PresetSummary,
 } from "./store";
 export type { SavePresetDialogProps };
