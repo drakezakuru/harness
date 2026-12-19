@@ -25,6 +25,7 @@ it("shows a real provider's picker error in the settings dialog, not in a toast 
   fireEvent.click(dialog.getByRole("button",{name:"Choose folder"}));
   await dialog.findByRole("button",{name:"Choose folder"});
   expect(dialog.queryByRole("alert")).toBeNull();
-  fireEvent.click(dialog.getByRole("button",{name:"Close settings"}));
+  // 0.1.4.6: the settings window closes with «Back to work» (the shell keeps the dialog's own name).
+  fireEvent.click(dialog.getByRole("button",{name:"Back to work"}));
   expect(screen.queryByText("Native picker not available")).toBeNull();
 });

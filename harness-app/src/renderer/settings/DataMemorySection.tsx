@@ -22,9 +22,11 @@ const INITIAL_FACTS: MemoryFact[] = [
 ];
 
 export default function DataMemorySection({
-  onExportDiagnostics, scope,
+  onExportDiagnostics, scope, part,
 }: {
   scope?: NativeSettingsScope;
+  /** 0.1.4.6 settings grid: «Память» shows facts, «Узлы и диагностика» shows the bundle and local diagnostics. */
+  part?: "memory" | "diagnostics";
   onExportDiagnostics?: () => Promise<void> | void;
 }) {
   const { t } = useI18n();
@@ -55,6 +57,7 @@ export default function DataMemorySection({
 
   return (
     <div className="ss-stack">
+      {part !== "diagnostics" && <>
       <h4 className="ss-subtitle">{t("Project Memory", "Память проекта")}</h4>
       <p className="ss-detail">
         {t(
@@ -84,7 +87,9 @@ export default function DataMemorySection({
           ))
         )}
       </div>
+      </>}
 
+      {part !== "memory" && <>
       <h4 className="ss-subtitle">{t("Diagnostics & Export", "Диагностика и экспорт")}</h4>
       <div className="ss-row ss-card">
         <button
@@ -100,6 +105,7 @@ export default function DataMemorySection({
       </div>
 
       <NodesOpsSection />
+      </>}
     </div>
   );
 }
