@@ -33,7 +33,9 @@ async function openSettings() {
 }
 afterEach(() => { cleanup(); localStorage.clear(); });
 
-it("loads all six native Settings views and uses confirmed host actions instead of demo state", async () => {
+// 0.1.4.6 window-mode settings (13 pages): Skills, Hooks and Commands share the agent group; the workspace
+// facts are on «Memory» and the diagnostics bundle on «Nodes and diagnostics».
+it("loads the native Settings views and uses confirmed host actions instead of demo state", async () => {
   const rpc = mockedApp(r => {
     if (r.type === "confirm.request") return { ok: true, data: { confirmed: true, confirmationId: "owner-confirmed" } };
     if (r.type !== "invoke") throw new Error(`unexpected request: ${r.type}`);
@@ -54,12 +56,13 @@ it("loads all six native Settings views and uses confirmed host actions instead 
   });
   const dialog = await openSettings();
   const tab = (name: string) => fireEvent.click(dialog.getByRole("tab", { name }));
-  tab("Skills");
+  tab("Skills and plugins");
   expect(await dialog.findByText("local-setup")).toBeTruthy();
   expect(dialog.queryByText("bugfix-triage")).toBeNull();
   expect(dialog.queryByRole("button", { name: "Trust sha256" })).toBeNull();
-  tab("Hooks"); expect(await dialog.findByText("SessionStart")).toBeTruthy();
-  tab("MCP"); expect(await dialog.findByText("internal-docs")).toBeTruthy();
+  // One page carries both sections of the agent group since 0.1.4.6.
+  tab("Hooks and commands"); expect(await dialog.findByText("SessionStart")).toBeTruthy();
+  tab("MCP servers"); expect(await dialog.findByText("internal-docs")).toBeTruthy();
   expect(dialog.queryByText("legacy-http-item")).toBeNull();
   expect(dialog.getByRole("heading", { name: "HTTP connectivity probes (probe only)" })).toBeTruthy();
   expect(dialog.getByText("remote-docs")).toBeTruthy();
@@ -67,7 +70,7 @@ it("loads all six native Settings views and uses confirmed host actions instead 
   fireEvent.click(dialog.getByRole("button", { name: "Probe connection: remote-docs" }));
   expect(await dialog.findByText(/remote-docs: initialize responded.*No MCP tools were run/)).toBeTruthy();
   expect(dialog.getByRole("status").textContent).not.toContain("connected");
-  tab("Commands"); expect(await dialog.findByText("/workspace-note")).toBeTruthy();
+  tab("Hooks and commands"); expect(await dialog.findByText("/workspace-note")).toBeTruthy();
   fireEvent.change(dialog.getByRole("textbox", { name: "Preview arguments" }), { target: { value: "docs" } });
   fireEvent.click(dialog.getByRole("button", { name: "Preview" }));
   expect(await dialog.findByText("Desk host expanded the preview")).toBeTruthy();
@@ -75,12 +78,20 @@ it("loads all six native Settings views and uses confirmed host actions instead 
   fireEvent.change(dialog.getByRole("textbox", { name: "Workspace role name" }), { target: { value: "workspace-new" } });
   fireEvent.click(dialog.getByRole("button", { name: "Save role" }));
   expect(await dialog.findByText(/Workspace role saved/)).toBeTruthy();
-  tab("Data"); expect(await dialog.findByText("workspace-style")).toBeTruthy();
+  tab("Memory"); expect(await dialog.findByText("workspace-style")).toBeTruthy();
   expect(dialog.queryByRole("button", { name: "Remove" })).toBeNull();
-  fireEvent.click(dialog.getByRole("button", { name: "Create diagnostics bundle" }));
+  tab("Nodes and diagnostics");
+  fireEvent.click(await dialog.findByRole("button", { name: "Create diagnostics bundle" }));
   expect(await dialog.findByText(/diag-local/)).toBeTruthy();
+  // Every section shown was asked for; hooks and commands are two sections of one page (commands arrive through
+  // `commands.list`), and «Memory» and «Nodes and diagnostics» both read the one `data-memory` inventory.
   const scoped = rpc.mock.calls.flatMap(([r]) => r.type === "invoke" && r.op === "workspace.settings" ? [r] : []);
-  expect(scoped.map(r => r.params?.settingsSection)).toEqual(["skills", "hooks", "mcp", "subagents", "data-memory"]);
+  const sections = scoped.map(r => r.params?.settingsSection);
+  expect(sections.slice(0, 2)).toEqual(["skills", "hooks"]);
+  for (const section of ["skills", "hooks", "mcp", "subagents", "data-memory"]) {
+    expect(sections, `workspace.settings was asked for ${section}`).toContain(section);
+  }
+  expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ type: "invoke", op: "commands.list", folderId: folder.id }));
   expect(scoped.every(r => r.folderId === folder.id)).toBe(true);
   for (const op of ["mcp.testConnection", "roles.save", "diagnostics.bundle"]) {
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ type: "confirm.request", op, folderId: folder.id }));
