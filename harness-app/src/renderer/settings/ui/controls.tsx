@@ -14,15 +14,15 @@ export function Toggle({ checked, onChange, label, disabled }: {
 }
 
 export function SettingRow({ title, description, children, leading, id }: {
-  title: ReactNode; description?: ReactNode; children?: ReactNode; leading?: ReactNode; id?: string;
+  title?: ReactNode; description?: ReactNode; children?: ReactNode; leading?: ReactNode; id?: string;
 }) {
   return (
     <div className="sx-row" id={id}>
       {leading}
-      <div className="sx-row-text">
-        <div className="sx-row-title">{title}</div>
+      {(title !== undefined || description !== undefined) && <div className="sx-row-text">
+        {title !== undefined && title !== "" && <div className="sx-row-title">{title}</div>}
         {description !== undefined && <div className="sx-row-desc">{description}</div>}
-      </div>
+      </div>}
       {children !== undefined && <div className="sx-row-control">{children}</div>}
     </div>
   );

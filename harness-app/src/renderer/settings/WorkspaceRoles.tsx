@@ -1,8 +1,10 @@
-// Project (workspace) roles kept from the 0.1.4.5 settings: list the folder's roles and save a new read-only
-// workspace override through `roles.save`. User templates live in «Субагенты» above (IPC `subagents.*`).
+// Project (workspace) roles kept from the 0.1.4.5 settings: the folder's role files (`roles/`, `.harness/roles/`)
+// and saving a new read-only workspace override through `roles.save`. They are files of the project, not the
+// launch form: contract 4 `cycle.start` has no role field. User templates live in «Субагенты» (IPC `subagents.*`).
 import { useState } from "react";
-import { useI18n } from "../i18n";
+import { useI18n, useMessage } from "../i18n";
 import { displayError, SettingsInventoryStatus, useSettingsItems, type NativeSettingsScope } from "./nativeSettings";
+import { SettingGroup, SettingRow } from "./ui/controls";
 
 export interface LocalRoleEntry {
   name: string;
@@ -16,6 +18,7 @@ export interface LocalRoleEntry {
 const NO_ROLES: LocalRoleEntry[] = [];
 export default function WorkspaceRoles({ scope }: { scope: NativeSettingsScope }) {
   const { t } = useI18n();
+  const msg = useMessage();
   const inventory = useSettingsItems(scope, "subagents", NO_ROLES);
   const [selected, setSelected] = useState("");
   const [savedNames, setSavedNames] = useState<string[]>([]);
@@ -23,11 +26,14 @@ export default function WorkspaceRoles({ scope }: { scope: NativeSettingsScope }
   const names = new Set([...inventory.items.map(row => row.name), ...savedNames]);
   return <div className="ss-stack">
     <SettingsInventoryStatus {...inventory} empty={!inventory.items.length} />
-    {role && <>
-      <label className="ss-row ss-card"><span>{t("Role", "Роль")}</span><select className="ss-input" value={role.name} onChange={e => setSelected(e.currentTarget.value)}>
-        {inventory.items.map(row => <option key={row.name}>{row.name}</option>)}
-      </select></label>
-    </>}
+    {role && <SettingGroup label={msg("settings.roles.files")}>
+      <SettingRow title={role.description || role.name}
+        description={`${role.readOnly ? t("Read-only", "Только чтение") : t("Allows edits", "Разрешает правки")} · ${role.model || t("Inherits model", "Наследует модель")} · ${role.injectAgentsMd ? t("Includes AGENTS.md", "Подключает AGENTS.md") : t("Does not include AGENTS.md", "Не подключает AGENTS.md")}`}>
+        <select className="ss-input sx-role-select" aria-label={msg("settings.roles.file")} value={role.name} onChange={e => setSelected(e.currentTarget.value)}>
+          {inventory.items.map(row => <option key={row.name}>{row.name}</option>)}
+        </select>
+      </SettingRow>
+    </SettingGroup>}
     {scope.folderId && !inventory.loading && !inventory.error && <NativeRoleEditor key={role?.name ?? "new"} scope={scope} role={role} names={names} onSaved={name => setSavedNames(prev => [...prev, name])} />}
   </div>;
 }
@@ -36,6 +42,7 @@ export default function WorkspaceRoles({ scope }: { scope: NativeSettingsScope }
 // override rather than silently rewriting the source role (and dropping unexposed fields).
 function NativeRoleEditor({ scope, role, names, onSaved }: { scope: NativeSettingsScope; role?: LocalRoleEntry; names: ReadonlySet<string>; onSaved: (name: string) => void }) {
   const { t } = useI18n();
+  const msg = useMessage();
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState(role?.prompt ?? "");
   const [busy, setBusy] = useState(false);
@@ -57,13 +64,17 @@ function NativeRoleEditor({ scope, role, names, onSaved }: { scope: NativeSettin
     } catch (err) { setFeedback({ text: displayError(err), error: true }); }
     finally { setBusy(false); }
   }
-  return <div className="ss-card ss-stack">
-    {role && <><p className="ss-detail">{role.description}</p>
-    <p className="ss-detail">{role.readOnly ? t("Read-only", "Только чтение") : t("Allows edits", "Разрешает правки")} · {role.model || t("Inherits model", "Наследует модель")} · {role.injectAgentsMd ? t("Includes AGENTS.md", "Подключает AGENTS.md") : t("Does not include AGENTS.md", "Не подключает AGENTS.md")}</p></>}
-    <p className="ss-detail">{t("Use a new name to save a read-only workspace role.", "Укажите новое имя для роли проекта только для чтения.")}</p>
-    <label>{t("Workspace role name", "Имя роли проекта")} <input type="text" className="ss-input" value={name} disabled={busy} onChange={e => setName(e.currentTarget.value)} /></label>
-    <label>{t("Role prompt", "Промпт роли")} <textarea rows={4} className="ss-input" value={prompt} disabled={busy} onChange={e => setPrompt(e.currentTarget.value)} /></label>
-    <div className="ss-row"><button type="button" className="ss-button" disabled={busy || !valid} onClick={() => void save()}>{t("Save role", "Сохранить роль")}</button></div>
-    {feedback && <p role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
-  </div>;
+  return <SettingGroup label={msg("settings.roles.new")} className="sx-role-editor">
+    <SettingRow title={msg("settings.roles.newTitle")} description={msg("settings.roles.newHint")}>
+      <input type="text" className="ss-input" aria-label={t("Workspace role name", "Имя роли проекта")} value={name} disabled={busy} onChange={e => setName(e.currentTarget.value)} />
+    </SettingRow>
+    <div className="sx-role-prompt-row">
+      <div className="sx-row-title">{t("Role prompt", "Промпт роли")}</div>
+      <textarea rows={4} className="ss-input sx-role-prompt" aria-label={t("Role prompt", "Промпт роли")} value={prompt} disabled={busy} onChange={e => setPrompt(e.currentTarget.value)} />
+    </div>
+    <SettingRow>
+      <button type="button" className="sx-btn sx-btn-s" disabled={busy || !valid} onClick={() => void save()}>{t("Save role", "Сохранить роль")}</button>
+    </SettingRow>
+    {feedback && <p className={feedback.error ? "sx-error" : "sx-muted"} role={feedback.error ? "alert" : "status"}>{feedback.text}</p>}
+  </SettingGroup>;
 }

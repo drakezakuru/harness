@@ -8,6 +8,19 @@ import { describePreset, PresetFolderRequired, presetAge, usePresets, type Prese
 
 export type PresetApplyHandler = (preset: PresetSummary, result: PresetApplyResult) => void;
 
+export interface PresetCardsProps {
+  /** Called after the core created a new session from the preset (the shell switches to it). */
+  onApply?: PresetApplyHandler;
+  /** Most presets shown; default 4. */
+  limit?: number;
+}
+
+export interface PresetsSidebarGroupProps {
+  onApply?: PresetApplyHandler;
+  /** Most presets shown; default 5. */
+  limit?: number;
+}
+
 function useApply(onApply?: PresetApplyHandler) {
   const { client, folderId } = useStudio();
   const list = usePresets(client);
@@ -29,7 +42,7 @@ function useApply(onApply?: PresetApplyHandler) {
   return { list, apply, busy, error };
 }
 
-export function PresetCards({ onApply, limit = 4 }: { onApply?: PresetApplyHandler; limit?: number }) {
+export function PresetCards({ onApply, limit = 4 }: PresetCardsProps) {
   const { language } = useI18n();
   const msg = useMessage();
   const { list, apply, busy, error } = useApply(onApply);
@@ -52,7 +65,7 @@ export function PresetCards({ onApply, limit = 4 }: { onApply?: PresetApplyHandl
   );
 }
 
-export function PresetsSidebarGroup({ onApply, limit = 5 }: { onApply?: PresetApplyHandler; limit?: number }) {
+export function PresetsSidebarGroup({ onApply, limit = 5 }: PresetsSidebarGroupProps) {
   const { language } = useI18n();
   const msg = useMessage();
   const { list, apply, busy, error } = useApply(onApply);

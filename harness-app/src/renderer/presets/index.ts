@@ -1,14 +1,24 @@
-// Session presets UI (W046-04). The shell mounts `PresetCards` (empty screen), `PresetsSidebarGroup` (sidebar)
-// and opens `SavePresetDialog` from the task menu «··· → Сохранить как пресет». The dialog is a lazy chunk (W046-18).
+// Session presets UI (W046-04). Slots for the shell (Z4 `StudioShell`):
+//   presetCards  → <PresetCards onApply={…} />         on the empty screen («продолжить с этим контекстом»)
+//   presetsGroup → <PresetsSidebarGroup onApply={…} /> the «Пресеты» group in the sidebar
+//   onSavePreset → () => setSavePreset({ sessionId, turn }) from the task menu «··· → Сохранить как пресет»,
+//                  then render <SavePresetDialog open sessionId turn onClose … />
+// Nothing here imports from renderer/shell/** or renderer/components/**. The save dialog is a lazy chunk (W046-18).
 import { createElement, lazy, Suspense } from "react";
 import type { SavePresetDialogProps } from "./SavePresetDialog";
 import "./presets.css";
 
-export { PresetCards, PresetsSidebarGroup, type PresetApplyHandler } from "./PresetList";
-export { describePreset, usePresets, type PresetApplyResult, type PresetSummary } from "./store";
+export { PresetCards, PresetsSidebarGroup, type PresetApplyHandler, type PresetCardsProps, type PresetsSidebarGroupProps } from "./PresetList";
+export {
+  describePreset, presetAge, PresetFolderRequired, resetDemoPresets, usePresets,
+  type PresetApplyResult, type PresetSaveRequest, type PresetSummary,
+} from "./store";
 export type { SavePresetDialogProps };
 
 const LazySavePresetDialog = lazy(() => import("./SavePresetDialog"));
+
+/** What the shell hands over when the user picks «Сохранить как пресет» for a task. */
+export type PresetSource = { sessionId: string | null; turn?: number };
 
 /** Renders nothing until opened; the dialog code loads on first open. */
 export function SavePresetDialog(props: SavePresetDialogProps) {

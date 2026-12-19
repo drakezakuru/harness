@@ -54,6 +54,12 @@
 .sx-kbd { font: 11.5px var(--sx-mono); padding: 2px 7px; border-radius: 5px; background: var(--sx-hover); color: var(--sx-fg-2); }
 .sx-squid { flex: none; }
 .sx-details { margin-block-start: 22px; }
+.sx-details .ss-stack { gap: 12px; }
+.sx-role-select { max-inline-size: 220px; }
+.sx-role-prompt-row { padding: 0 16px 13px; }
+.sx-role-prompt-row .sx-row-title { margin-block-end: 6px; }
+.sx-role-prompt { inline-size: 100%; min-block-size: 88px; resize: vertical; font-size: 13px; line-height: 1.5; background: var(--sx-canvas); border: 1px solid var(--sx-line); border-radius: 10px; padding: 9px 12px; color: var(--sx-fg); }
+.sx-role-editor > .sx-row:last-of-type { justify-content: flex-end; }
 .sx-details > summary { cursor: pointer; color: var(--sx-fg-2); font-size: 13px; margin-block-end: 10px; }
 
 /* Editor (mock-up `editor`). */
