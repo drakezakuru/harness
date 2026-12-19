@@ -48,27 +48,30 @@ export default function FullAccessModal({ open, onConfirm, onCancel }: {
           {t("The agent will ask for confirmation less often in this task.", "Агент будет реже спрашивать подтверждение в этой задаче.")}
         </p>
 
-        <div className="sq-modal-item">
-          <Icon name="folder" />
-          <div>
-            <b>{t("Workspace files", "Файлы рабочей папки")}</b>
-            <small>{t("Create, edit and delete without asking", "Создание, правка и удаление без вопросов")}</small>
-          </div>
-        </div>
-        <div className="sq-modal-item">
-          <Icon name="term" />
-          <div>
-            <b>{t("Terminal commands", "Команды терминала")}</b>
-            <small>{t("Run commands inside the sandbox", "Запуск команд внутри песочницы")}</small>
-          </div>
-        </div>
-        <div className="sq-modal-item">
-          <Icon name="net" />
-          <div>
-            <b>{t("Network", "Сеть")}</b>
-            <small>{t("Stays closed unless you open it separately", "Остаётся закрытой, пока вы не откроете её отдельно")}</small>
-          </div>
-        </div>
+        {/* The three points of the mock-up `full`: what changes, as a real list. */}
+        <ul className="sq-modal-list">
+          <li className="sq-modal-item">
+            <Icon name="folder" />
+            <div>
+              <b>{t("Workspace files", "Файлы рабочей папки")}</b>
+              <small>{t("Create, edit and delete without asking", "Создание, правка и удаление без вопросов")}</small>
+            </div>
+          </li>
+          <li className="sq-modal-item">
+            <Icon name="term" />
+            <div>
+              <b>{t("Terminal commands", "Команды терминала")}</b>
+              <small>{t("Run commands inside the sandbox", "Запуск команд внутри песочницы")}</small>
+            </div>
+          </li>
+          <li className="sq-modal-item">
+            <Icon name="net" />
+            <div>
+              <b>{t("Network", "Сеть")}</b>
+              <small>{t("Stays closed unless you open it separately", "Остаётся закрытой, пока вы не откроете её отдельно")}</small>
+            </div>
+          </li>
+        </ul>
 
         <div className="sq-warnbox" role="note">
           {t(

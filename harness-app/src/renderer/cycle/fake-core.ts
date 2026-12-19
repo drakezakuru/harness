@@ -334,7 +334,8 @@ export class FakeCycleTransport {
   approvePlan(cycleId: string, decision: "approve" | "revise", note?: string): CycleRunSnapshot {
     const r = this.runs.get(cycleId);
     if (!r) throw new Error("cycle_not_found");
-    if (r.permission === "read_only") throw new Error("forbidden: plan.approve forbidden in read_only");
+    // Owner decision (2026-12-19): Approve leaves plan mode and starts implementation — the plan phase
+    // keeps the rights of the chosen access mode, so no launch is refused as "read_only".
     if (r.state !== "waiting_plan") throw new Error("invalid_request: not waiting_plan");
     r.pendingPlan = null;
     r.state = "running";

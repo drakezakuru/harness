@@ -57,6 +57,21 @@ export function previewFolderToken(folderId: string) {
   return `sha256:${folderId.replace(/-/g, "").slice(0, 16).padEnd(16, "0")}`;
 }
 
+/** Folder token of a run started without a project (browser preview, fake engine). */
+export const PREVIEW_FOLDER = "local-preview";
+
+/**
+ * The run that belongs to the workspace shown in a conversation pane: the active cycle of that
+ * folder, or — when no project is selected — the preview run. Null when the active cycle is
+ * another folder's.
+ */
+export function runForFolder(cycle: { activeCycle: CycleRunSnapshot | null } | null | undefined, folderId: string | null): CycleRunSnapshot | null {
+  const run = cycle?.activeCycle ?? null;
+  if (!run) return null;
+  if (folderId) return run.folderId === folderId ? run : null;
+  return run.folderId === folderId || run.folderId === PREVIEW_FOLDER ? run : null;
+}
+
 function cycleError(error: unknown) {
   if (error instanceof RpcError) return `${error.info.code}: ${error.message}`;
   return error instanceof Error ? error.message : String(error);
@@ -371,7 +386,7 @@ export function CycleProvider({
             if (raw) scenario = JSON.parse(raw) as FakeScenarioHooks;
           } catch { /* ignore invalid optional scenario JSON */ }
         }
-        const localFolder = targetFolder ?? "local-preview";
+        const localFolder = targetFolder ?? PREVIEW_FOLDER;
         fakeTransport.startCycle({ cycleId, folderId: localFolder, folderName: args.folderName,
           folderToken: args.folderToken ?? previewFolderToken(localFolder), launch, scenario });
       } else return false;

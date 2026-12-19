@@ -133,7 +133,7 @@ for (const [lang, width, height] of [["en", 1280, 800], ["ru", 320, 568]] as con
       await page.screenshot({ path: info.outputPath("dragged-320-ru.png"), animations: "disabled" });
       // Actions can legitimately fall below the small viewport, but must remain
       // reachable by scrolling the chat (not by moving the entire document).
-      const actions = page.getByRole("group", { name: "Быстрые действия", exact: true });
+      const actions = page.getByRole("group", { name: "Подсказки", exact: true });
       await page.locator(".hc-empty").hover();
       await page.mouse.wheel(0, height);
       await expect(actions.getByRole("button").last()).toBeInViewport({ ratio: 0.99 });

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { startCycle } from "./composer-launch";
 
-test("4-scope PermissionCard supports Deny with refusal note and hides persistent scopes for high risk", async ({ page }) => {
+test("Permission card: Deny with a refusal note, persistent scopes hidden for high risk", async ({ page }) => {
   await page.goto("/");
 
   await page.evaluate(() => {
@@ -11,17 +12,22 @@ test("4-scope PermissionCard supports Deny with refusal note and hides persisten
   });
   await page.reload();
 
-  await page.getByRole("button", { name: "Cycle", exact: true }).click();
-  await page.getByLabel("Goal").fill("Permission check");
-  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await startCycle(page, "Permission check");
 
+  // W046-09: the request is a decision card — numbered options, «Запретить / Разрешить», Esc = deny.
   const permCard = page.getByRole("region", { name: "Permission request" });
   await expect(permCard).toBeVisible();
-  await expect(permCard.getByRole("button", { name: "Allow once" })).toBeVisible();
-  await expect(permCard.getByRole("button", { name: "Allow session" })).toHaveCount(0);
+  await expect(permCard.getByRole("radio", { name: /^1\. Allow$/ })).toBeVisible();
+  // Persistent scopes stay hidden for high-risk actions: only Allow and Deny are offered.
+  await expect(permCard.getByRole("radio")).toHaveCount(3); // Allow, Deny and the «what to do instead» row
+  await expect(permCard.getByRole("radio", { name: /session/i })).toHaveCount(0);
+  await expect(permCard.getByRole("radio", { name: /project/i })).toHaveCount(0);
+  // Esc is the refusal.
+  await expect(permCard.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
 
-  await permCard.getByLabel("Denial note").fill("Needs manual check first");
-  await permCard.getByRole("button", { name: "Deny", exact: true }).click();
+  // «What to do instead…» is a denial with the note — never an approval.
+  await permCard.getByRole("textbox", { name: /instead/i }).fill("Needs manual check first");
+  await permCard.getByRole("textbox", { name: /instead/i }).press("Enter");
 
   await expect(permCard).toHaveCount(0);
   // The badge shows the presentation status ("Rejected by you"); data-state keeps the transport truth.

@@ -116,6 +116,8 @@
 .hc-chat .hc-send-group { gap: 4px; margin-left: auto; flex: none; }
 .hc-chat .hc-popover-anchor { position: relative; flex: none; }
 .hc-chat .hc-chip-text { max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
+.hc-chat .hc-composer-bar .sq-chip { border-color: var(--line); background: var(--card); }
+.hc-chat .hc-composer-bar .sq-chip:hover:not(:disabled) { border-color: var(--border-hover); background: var(--hover); }
 .hc-chat .hc-chip-model { max-width: min(30cqw, 26ch); }
 .hc-chat .hc-chip-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); }
 .hc-chat .hc-popover-up { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 30; }
@@ -152,7 +154,8 @@
 .hc-chat .hc-send { width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0; margin-left: 4px; border: 0; border-radius: 50%; color: var(--primary-fg); background: var(--primary); }
 .hc-chat .hc-send:not(:disabled):hover { color: var(--primary-fg); background: color-mix(in srgb, var(--primary) 88%, var(--fg)); }
 .hc-chat .hc-send:disabled, .hc-chat .hc-send.off { background: var(--pick); color: var(--fg-3); opacity: 1; }
-.hc-chat .hc-send-stop { background: var(--primary); color: var(--primary-fg); }
+.hc-chat .hc-send-stop { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+.hc-chat .hc-send-stop:not(:disabled):hover { background: color-mix(in srgb, var(--primary) 88%, var(--fg)); color: var(--primary-fg); }
 .hc-chat .hc-send-stop:disabled { opacity: .55; }
 
 /* Decision cards in the composer area (W046-09, mock-ups `ask` / `approve`): radius 16 card, numbered options
@@ -242,6 +245,10 @@
   .hc-chat .hc-header-tools button { min-width: 28px; }.hc-chat .hc-policy > span, .hc-chat .hc-context, .hc-chat .hc-stop span { display: none; }
   .hc-chat .hc-model { max-width: 26cqw; }.hc-chat .hc-user { max-width: 92%; }.hc-chat .hc-greeting .hc-greeting-hint { max-width: 32ch; }
   .hc-chat .hc-quick { gap: 5px; }.hc-chat .hc-quick button { padding-inline: 8px; }
+  /* Narrow composer bar: hide chip labels (icons + aria-label stay) and allow wrapping so Stop never clips. */
+  .hc-chat .hc-chip-text, .hc-chat .hc-chip-model-name { display: none; }
+  .hc-chat .hc-chip-mode, .hc-chat .hc-chip-deadline, .hc-chat .hc-chip-model { padding-inline: 6px; gap: 3px; }
+  .hc-chat .hc-composer-bar { flex-wrap: wrap; row-gap: 6px; }
 }
 @media (max-height: 560px) {
   .hc-chat .hc-empty { padding-block: 14px; }.hc-chat .hc-greeting { margin-bottom: 14px; }
@@ -304,8 +311,9 @@
 .hc-chat .hc-messages { gap: 0; }
 .hc-chat .hc-user { align-self: flex-end; max-width: 78%; margin: 14px 0 18px; padding: 9px 14px; border: 0; border-radius: 14px; background: var(--bubble); white-space: pre-wrap; overflow-wrap: anywhere; }
 .hc-chat .hc-feed > .hc-user { margin-top: 4px; }
-.hc-chat .hc-assistant { margin: 10px 0 14px; }
-.hc-chat .hc-speaker { display: none; }
+/* Borderless applies to the cycle feed only: the local thread keeps its speaker row and the quote button in it. */
+.hc-chat .hc-feed .hc-assistant { margin: 10px 0 14px; }
+.hc-chat .hc-feed .hc-speaker { display: none; }
 .hc-chat .hc-markdown :not(pre) > code { background: var(--card); border-radius: 5px; padding: 1px 5px; font-size: 12.5px; }
 /* one-liners: icon + grey caption + muted detail */
 .hc-chat .hc-line { display: flex; align-items: center; gap: 8px; height: 28px; min-width: 0; color: var(--fg-2); font-size: 13.5px; white-space: nowrap; }
@@ -363,10 +371,8 @@
 /* empty screen: watermark, one greeting, suggestion chips, preset cards */
 .hc-chat .hc-empty { padding-bottom: 60px; }
 .hc-chat .hc-greeting { margin: 0 auto 26px; text-align: center; }
-.hc-chat .hc-watermark { display: flex; justify-content: center; margin-bottom: -6px; opacity: .07; }
-.hc-chat .hc-watermark .sq-squid { color: var(--fg); }
-.hc-chat .hc-salutation { margin: 0; font-size: 28px; font-weight: 400; line-height: 1.2; letter-spacing: -.01em; color: var(--fg); }
-.hc-chat .hc-wordmark, .hc-chat .hc-greeting-hint { display: none; }
+.hc-chat .hc-greeting .hc-salutation { margin: 10px auto 0; font-size: clamp(1.25em, 2.6cqw, 1.7em); font-weight: 620; letter-spacing: -.02em; color: var(--fg); }
+.hc-chat .hc-wordmark { color: var(--fg); }
 .hc-chat .hc-quick { margin-top: 14px; gap: 8px; }
 .hc-chat .hc-suggest-chip { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--fg-2); font-size: 13px; white-space: nowrap; }
 .hc-chat .hc-suggest-chip:hover:not(:disabled) { background: var(--hover); color: var(--fg); }

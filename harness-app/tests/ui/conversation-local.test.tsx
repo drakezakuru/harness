@@ -22,6 +22,7 @@ function fixture() {
     openTab: vi.fn(), approval: null as ReturnType<typeof useStudio>["approval"], resolveApproval: vi.fn(),
     diffs: [] as ReturnType<typeof useStudio>["diffs"], rollbackId: null as string | null,
     requestRollback: vi.fn(), preview: vi.fn(), chooseFolder: vi.fn(), folderName: "Design lab",
+    folderId: null as string | null, folders: [] as ReturnType<typeof useStudio>["folders"], selectFolder: vi.fn(),
     openSettings: vi.fn(), models: ["Studio", "Notebook"], model: "Studio", setModel: vi.fn(),
     permissionMode: "ask" as const, theme: "zai-dark", tab: null, togglePane: vi.fn(), openExample: vi.fn(),
     diffOrigin: "example" as ReturnType<typeof useStudio>["diffOrigin"],
@@ -35,7 +36,7 @@ describe("isolated local conversation", () => {
   it("labels the simulation, limits shortcuts to local actions, and controls the shared draft", () => {
     const { rerender } = render(<ConversationPane />);
     expect(markdownImports.count).toBe(0);
-    expect(screen.getByRole("status").textContent).toBe("Local core · simulation");
+    expect(document.querySelector(".hc-status-pill")?.textContent).toBe("Local core · simulation");
     // W046-12: the empty screen offers suggestion chips; a chip puts its prompt into the draft.
     const suggestions = within(screen.getByRole("group", { name: "Suggestions" }));
     expect(suggestions.getAllByRole("button")).toHaveLength(4);

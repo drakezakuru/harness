@@ -27,7 +27,7 @@ import {
 } from "./feedModel";
 import { readStoredBudget, readStoredMode, writeStoredBudget, writeStoredMode } from "./launchPrefs";
 
-type OpenPopover = "plus" | "mode" | "deadline" | "model" | "slash" | "at" | null;
+type OpenPopover = "plus" | "mode" | "deadline" | "model" | "project" | "slash" | "at" | null;
 
 const MODE_ICON: Record<AccessMode, IconName> = {
   plan: "bulb",
@@ -64,6 +64,8 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   const [customAmount, setCustomAmount] = useState("");
   const [customUnit, setCustomUnit] = useState<DeadlineUnit>("minutes");
   const [customOpen, setCustomOpen] = useState(false);
+  // Why the last Enter did not launch (cleared as soon as the draft changes).
+  const [blocked, setBlocked] = useState<string | null>(null);
 
   const input = useRef<HTMLTextAreaElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -254,17 +256,16 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
       return;
     }
 
-    // Local simulation thread already running keeps its steer semantics.
-    if (running && !fakeRunning) {
-      submit(raw, "composer");
-      setOpenPopover(null);
-      input.current?.focus();
-      return;
-    }
-
-    // W046-05: Enter (or ↑) starts the cycle immediately — the message is the goal.
+    // W046-05: Enter (or ↑) starts the cycle immediately — the message is the goal. This also holds
+    // while a local note thread is running: a thread is not a cycle, so it never swallows the goal.
     if (cycle) {
-      if (realUnavailable) { setOpenPopover(null); input.current?.focus(); return; }
+      if (realUnavailable) {
+        // Never a silent no-op: say what is missing.
+        setBlocked(!folderId ? t("Select a project folder to start a cycle.", "Выберите папку проекта, чтобы запустить цикл.")
+          : cycle.statusLoading ? t("Checking the engine — try again in a moment.", "Проверяю движок — попробуйте через мгновение.")
+          : t("The engine is unavailable. Check the connection in Settings.", "Движок недоступен. Проверьте подключение в настройках."));
+        setOpenPopover(null); input.current?.focus(); return;
+      }
       const presetCmd = matchCheckPresetCommand(raw);
       const explicitGoal = parseCycleTrigger(raw);
       const goalText = explicitGoal !== null ? explicitGoal : (presetCmd?.goal ?? raw);
@@ -474,29 +475,42 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
       <div className={`hc-composer${!thread ? " hc-composer-empty" : ""}${narrow ? " hc-composer-narrow" : ""}`}>
         {!thread && (
           <div className="hc-composer-proj">
-            <button
+            {/* Project picker (mock-up `empty`/`access`): the list of projects, «Добавить проект» as a separate + */}
+            {(folders?.length ?? 0) > 0 ? <span className="hc-popover-anchor">
+              <button
+                type="button"
+                className="hc-proj-pick"
+                aria-label={t("Select project", "Выбрать проект")}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "project"}
+                onClick={() => setOpenPopover((p) => (p === "project" ? null : "project"))}
+              >
+                <Icon name="folder" size={14} />
+                <span className="hc-folder" title={folderName}>{folderName || t("Choose folder", "Выбрать папку")}</span>
+                <Icon name="chev" size={13} />
+              </button>
+              {openPopover === "project" && <MenuPopover<string>
+                label={t("Projects", "Проекты")}
+                className="hc-popover-up hc-mode-menu"
+                entries={(folders ?? []).map((f) => ({ id: f.id, label: f.name, checked: f.id === folderId }))}
+                onPick={(id) => { selectFolder(id); setOpenPopover(null); }}
+                onClose={closePopover}
+              />}
+            </span> : <button
               type="button"
               className="hc-proj-pick"
               aria-label={t("Select project", "Выбрать проект")}
-              onClick={() => {
-                if (folders.length === 0) void chooseFolder();
-                else if (folders.length === 1) void chooseFolder();
-                else {
-                  const idx = folders.findIndex((f) => f.id === folderId);
-                  const next = folders[(idx + 1) % folders.length]!;
-                  selectFolder(next.id);
-                }
-              }}
+              onClick={() => void chooseFolder()}
             >
               <Icon name="folder" size={14} />
               <span className="hc-folder" title={folderName}>{folderName || t("Choose folder", "Выбрать папку")}</span>
               <Icon name="chev" size={13} />
-            </button>
+            </button>}
             <button
               type="button"
               className="sq-icon-btn hc-proj-add"
-              aria-label={t("Choose folder", "Выбрать папку")}
-              title={t("Choose folder", "Выбрать папку")}
+              aria-label={t("Add project", "Добавить проект")}
+              title={t("Add project", "Добавить проект")}
               onClick={() => void chooseFolder()}
             >
               <Icon name="plus" size={14} />
@@ -528,6 +542,9 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
           placeholder={placeholder}
         />
 
+        {blocked && (
+          <p className="hc-validation" role="status">{blocked}</p>
+        )}
         {tooLong && (
           <p className="hc-validation" id={validation} role="status">
             {t(`Remove ${extra}. The limit is 20,000 characters.`, `Сократите сообщение на ${extra}. Максимум — 20 000 символов.`)}

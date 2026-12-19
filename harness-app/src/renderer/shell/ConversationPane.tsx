@@ -14,13 +14,14 @@ import { plural, waitingForDecision } from "./feedModel";
 import type { CycleRunSnapshot } from "../cycle/types";
 import Composer from "./Composer";
 import FirstRunChecklist from "./FirstRunChecklist";
-import { useOptionalCycle } from "../cycle/store";
+import { PREVIEW_FOLDER, runForFolder, useOptionalCycle } from "../cycle/store";
 
 import { useStudio } from "../studio";
 import { useI18n, useMessage } from "../i18n";
 import { chatCount } from "./chatCounts";
 import CycleFeed from "./CycleFeed";
 import AgentFace from "../components/AgentFace";
+import HarnessChibi from "../components/HarnessChibi";
 import SquidAvatar from "../components/SquidAvatar";
 import TranscriptExport from "../components/transcriptExport";
 import { selectActiveSubagents, selectTaskProgress } from "../cycle/reducer";
@@ -41,9 +42,11 @@ type Message = Thread["messages"][number];
 /** Empty screen (W046-12, mock-up `empty`): faint squid watermark + one greeting line; no Harness title or hint paragraphs. */
 function Greeting() {
   const { t } = useI18n();
+  // W045-13: no time-of-day salutation. The offline companion (chibi) stays: it is an existing feature with its own suite.
   return <div className="hc-greeting">
-    <div className="hc-watermark" aria-hidden="true"><SquidAvatar mono size={120} /></div>
-    <h2 className="hc-salutation">{t("Hello! Where shall we start?", "Здравствуйте! С чего начнём?")}</h2>
+    <HarnessChibi />
+    <h2 className="hc-wordmark">Sqwidix</h2>
+    <p className="hc-salutation">{t("Hello! Where shall we start?", "Здравствуйте! С чего начнём?")}</p>
   </div>;
 }
 
@@ -315,14 +318,16 @@ function ApprovalSlot({ studio, permission }: { studio: Studio; permission?: Rea
 export default function ConversationPane({ permission, claims, presetCards, onSavePreset }: { permission?: ReactNode; claims?: readonly FileClaimInfo[]; presetCards?: ReactNode; onSavePreset?: () => void } = {}) {
   const studio = useStudio(), { t, language } = useI18n();
   const { thread, folderName, diffs, openTab, tab, togglePane, native } = studio;
-  // «Предпросмотр изменений» opens the Diff tab and, when nothing is loaded yet, fetches a snapshot
-  // (the example in the browser, `sync.preview` with a core); an existing snapshot is kept as is.
-  const openDiff = useCallback(() => { openTab("diff"); if (studio.diffOrigin === "none") void studio.preview(); }, [openTab, studio]);
+  // «Предпросмотр изменений» opens the Diff tab without issuing a surprise RPC; loading a snapshot
+  // (or example) stays an explicit action inside the Diff tab.
+  const openDiff = useCallback(() => { openTab("diff"); }, [openTab]);
   const cycle = useOptionalCycle();
   const btw = useOptionalBtw();
-  const current = cycle?.activeCycle?.folderId === studio.folderId ? cycle?.activeCycle : null;
+  // The run of this workspace: the folder's active cycle, or the preview run when no project is selected.
+  const current = runForFolder(cycle, studio.folderId);
+  const folderKey = studio.folderId ?? PREVIEW_FOLDER;
   const visibleClaims = claims ?? current?.claims;
-  const lastCycle = cycle?.runs.find(run => run.folderId === studio.folderId);
+  const lastCycle = cycle?.runs.find(run => run.folderId === folderKey);
   const live = current && !["stopped", "completed", "error", "crashed"].includes(current.state);
   const [menuOpen, setMenuOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -346,14 +351,22 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
         onKeyDown={(e) => { if (e.key === "Escape" && taskMenu.current?.open) { e.preventDefault(); e.stopPropagation(); setMenuOpen(false); taskMenu.current?.querySelector("summary")?.focus(); } }}>
         <summary className="sq-icon-btn" role="button" aria-label={t("Task menu", "Меню задачи")} title={t("Task menu", "Меню задачи")}><Icon name="more" /></summary>
         <div className="sq-popover hc-popover-down hc-menu" role="menu" aria-label={t("Task menu", "Меню задачи")}>
-          <button type="button" onClick={() => { setMenuOpen(false); openDiff(); }}><Icon name="file" size={15} />{t("View change preview", "Предпросмотр изменений")}</button>
-          {thread && <button type="button" onClick={() => { setMenuOpen(false); openTab("plan"); }}><Icon name="list" size={15} />{t("Thread plan", "План")}</button>}
-          {thread && onSavePreset && <button type="button" onClick={() => { setMenuOpen(false); onSavePreset(); }}><Icon name="bookmark" size={15} />{t("Save as preset", "Сохранить как пресет")}</button>}
+          {/* The item disappears with the menu: park focus on the `···` button first, so a pane opened
+              from here (and closed later) returns focus to a control that still exists. */}
+          {(() => {
+            const run = (action: () => void) => () => { setMenuOpen(false); taskMenu.current?.querySelector("summary")?.focus({ preventScroll: true }); action(); };
+            return <>
+              <button type="button" onClick={run(openDiff)}><Icon name="file" size={15} />{t("View change preview", "Предпросмотр изменений")}</button>
+              {thread && <button type="button" onClick={run(() => openTab("plan"))}><Icon name="list" size={15} />{t("Thread plan", "План")}</button>}
+              {thread && onSavePreset && <button type="button" onClick={run(onSavePreset)}><Icon name="bookmark" size={15} />{t("Save as preset", "Сохранить как пресет")}</button>}
+            </>;
+          })()}
         </div>
       </details>
       <span className="hc-header-r">
         {visibleClaims && visibleClaims.length > 0 && <Suspense fallback={null}><FileClaimBadge claims={visibleClaims} tabId={thread?.id ?? "default"} /></Suspense>}
-        <span className="hc-status-pill" role="status" title={engineLabel}><i data-state={cycle?.statusUnavailable ? "bad" : "ok"} /><span>{engineLabel}</span></span>
+        {/* A persistent label, not a live region: announcing it on every render would drown real status messages. */}
+        <span className="hc-status-pill" title={engineLabel}><i data-state={cycle?.statusUnavailable ? "bad" : "ok"} /><span>{engineLabel}</span></span>
         {thread && thread.messages.length > 0 && <span className="hc-popover-anchor">
           <button type="button" className="sq-icon-btn" aria-label={t("Share", "Поделиться")} title={t("Share transcript", "Поделиться перепиской")} aria-expanded={shareOpen} onClick={() => setShareOpen((v) => !v)}><Icon name="share" /></button>
           {shareOpen && <div className="sq-popover hc-popover-down hc-menu" role="menu" aria-label={t("Share", "Поделиться")}>
