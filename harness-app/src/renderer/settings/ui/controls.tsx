@@ -32,12 +32,12 @@ export function SettingGroup({ children, label, className }: { children: ReactNo
   return <div className={`sx-group${className ? ` ${className}` : ""}`} role={label ? "group" : undefined} aria-label={typeof label === "string" ? label : undefined}>{label ? <h4 className="sx-group-title">{label}</h4> : null}{children}</div>;
 }
 
-export function Checkbox({ checked, onChange, label, children, risk }: {
-  checked: boolean; onChange: (next: boolean) => void; label: string; children?: ReactNode; risk?: string;
+export function Checkbox({ checked, onChange, label, children, risk, disabled, title }: {
+  checked: boolean; onChange: (next: boolean) => void; label: string; children?: ReactNode; risk?: string; disabled?: boolean; title?: string;
 }) {
   return (
-    <label className="sx-check">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.currentTarget.checked)} aria-label={label} />
+    <label className="sx-check" title={title} data-disabled={disabled || undefined}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.currentTarget.checked)} aria-label={label} />
       <span className="sx-box" aria-hidden="true" />
       <span>{children ?? label}</span>
       {risk && <i className="sx-risk-dot" role="img" aria-label={risk} title={risk} />}

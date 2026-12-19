@@ -73,6 +73,9 @@ export const SETTINGS_PAGES: readonly Page[] = [
     description: ["Redacted diagnostics bundle and local environment facts.", "Очищенный пакет диагностики и сведения о локальной среде."] },
 ];
 
+/** Pages whose content is scoped by the active backend (flags, automations, LLM scope, MCP servers). */
+const BACKEND_PAGES: ReadonlySet<SectionId> = new Set<SectionId>(["general", "model", "mcp"]);
+
 const LEGACY_MAP: Record<string, SectionId> = {
   workspaces: "general", resources: "general", models: "model", plan: "access", approvals: "access",
   commands: "hooks", data: "memory", "data-memory": "memory", nodes: "diagnostics", intel: "diagnostics", catalog: "diagnostics",
@@ -208,7 +211,7 @@ function SettingsWindow({ page }: { page: Page }) {
   </>;
 
   return (
-    <dialog className="studio-settings sx-settings" data-escape-owner="settings" ref={dialogRef} aria-modal="true"
+    <dialog className="studio-settings sx-settings sx-root" data-escape-owner="settings" ref={dialogRef} aria-modal="true"
       aria-labelledby={`${uid}-title`} onKeyDown={onDialogKey}
       onCancel={(event) => { event.preventDefault(); if (event.target === dialogRef.current) closeSettings(); }}>
       <aside className="sx-sett-side">
@@ -251,7 +254,7 @@ function SettingsWindow({ page }: { page: Page }) {
       <div className="sx-canvas">
         <section id={`${uid}-panel`} role="tabpanel" tabIndex={0} aria-labelledby={`${uid}-tab-${page.id}`} className="sx-page" data-page={page.id}>
           <div className="sx-col">
-            {backends && <details className="sx-details sx-backends">
+            {backends && BACKEND_PAGES.has(page.id) && <details className="sx-details sx-backends">
               <summary><Icon name="server" size={14} />{msg("settings.backends")}</summary>
               <BackendSwitcher />
             </details>}

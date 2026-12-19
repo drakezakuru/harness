@@ -5,7 +5,7 @@ import { MAX_SUBAGENT_DESCRIPTION_CHARS, MAX_SUBAGENT_TITLE_CHARS, parseSubagent
 import { useI18n } from "../i18n";
 import { useStudio } from "../studio";
 import {
-  categoryRisk, isColor, slugFor, SUBAGENT_COLORS, TOOL_CATEGORIES, toolsOf,
+  categoryRisk, isColor, NEVER_GRANTABLE_TOOLS, slugFor, SUBAGENT_COLORS, TOOL_CATEGORIES, toolsOf,
   type SubagentColor, type SubagentSource, type SubagentTemplate,
 } from "./subagentModel";
 import { Icon } from "./ui/icons";
@@ -61,7 +61,8 @@ export default function SubagentEditor({ source, template, taken, onClose }: {
     try {
       const slug = template?.slug ?? slugFor(name, taken);
       const input = {
-        slug, title: name, description: description.trim(), color, model, tools: [...tools].sort(),
+        slug, title: name, description: description.trim(), color, model,
+        tools: [...tools].filter((tool) => !NEVER_GRANTABLE_TOOLS.includes(tool)).sort(),
         readOnly: !writes, injectAgentsMd, prompt,
       };
       parseSubagentSaveInput(input);
@@ -143,6 +144,8 @@ export default function SubagentEditor({ source, template, taken, onClose }: {
                   checked={cat.tools.some((tool) => tools.has(tool))} onChange={(on) => toggleCategory(cat.tools, on)} />
               );
             })}
+            <Checkbox label={t("Subagents", "Субагенты")} checked={false} disabled
+              onChange={() => {}} title={t("A custom template cannot start subagents", "Свой шаблон не может запускать субагентов")} />
           </div>
         </div>
         <div className="sx-field">

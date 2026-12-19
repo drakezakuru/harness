@@ -1,7 +1,9 @@
 /* Z5 surface tokens. Roles follow the 0.1.4.6 mock-ups (--canvas, --card, --fg-2, --primary …).
    TODO(merge): Z4 introduces these tokens in renderer/styles/tokens.css; until then each one falls back
    to the current studio token. Declared on component roots so a themed ancestor wins. */
-.sx-settings, .sx-modal, .sx-preset-cards, .sx-preset-side {
+/* Every Z5 root also carries `sx-root`: controls.css scopes its buttons/inputs under it so the legacy
+   `.studio-settings :where(button)` reset (styles/settings.css) cannot flatten the primary fill. */
+.sx-root {
   --sx-sidebar: var(--sidebar, var(--bg-sidebar));
   --sx-canvas: var(--canvas, var(--bg-canvas));
   --sx-card: var(--card, var(--bg-card));

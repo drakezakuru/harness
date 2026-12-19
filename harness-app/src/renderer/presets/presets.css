@@ -11,6 +11,10 @@
 .sx-preset-card:disabled { cursor: progress; }
 .sx-preset-error { color: var(--sx-bad); font-size: 12.5px; margin: 6px 0 0; }
 
+/* Save dialog, row «Разговор» (mock-up `preset`): the mode chip «полностью ⌄» sits right before the toggle
+   and sizes to its own text, so it never widens (and so never wraps) the description column. */
+.sx-root .sx-layers .sx-chip-select { flex: none; }
+.sx-root .sx-layers .sx-chip-select select { inline-size: auto; max-inline-size: 110px; white-space: nowrap; }
 /* «Пресеты» group in the task sidebar. */
 .sx-preset-side { display: flex; flex-direction: column; gap: 2px; }
 .sx-preset-side-head { display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px; color: var(--sx-fg-3); font-size: 12.5px; }

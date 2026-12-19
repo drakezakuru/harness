@@ -86,7 +86,7 @@ export default function SavePresetDialog({ sessionId, turn, open, onClose, defau
 
   const turns = current ? Array.from({ length: current }, (_, i) => current - i) : [];
   return (
-    <dialog ref={ref} className="sx-modal sx-preset-dialog" aria-labelledby={`${uid}-t`} aria-describedby={`${uid}-d`}
+    <dialog ref={ref} className="sx-modal sx-preset-dialog sx-root" aria-labelledby={`${uid}-t`} aria-describedby={`${uid}-d`}
       data-escape-owner="preset-dialog"
       onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}
       onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
@@ -128,7 +128,9 @@ export default function SavePresetDialog({ sessionId, turn, open, onClose, defau
                     <select aria-label={t("Conversation mode", "Режим разговора")} value={conversationMode} disabled={!layers.conversation}
                       onChange={(e) => setConversationMode(e.currentTarget.value === "summary" ? "summary" : "full")}>
                       <option value="full">{t("in full", "полностью")}</option>
-                      {/* The bridge does not pass `--conversation summary` yet (presets.save has no such field). */}
+                      {/* `--conversation summary` exists in the CLI, but contract 4 (`presets.save`) has no field for it
+                          yet (final report, "Needs change outside my ownership"). Offering it here would save "full"
+                          while the user chose "summary", so it stays disabled until the bridge carries it. */}
                       <option value="summary" disabled>{t("summary (not available yet)", "резюме (пока недоступно)")}</option>
                     </select>
                     <Icon name="chev" size={14} className="sx-select-chev" />

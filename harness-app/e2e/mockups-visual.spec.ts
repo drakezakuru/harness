@@ -107,23 +107,23 @@ for (const theme of ["dark", "light"] as const) {
       await expect(own.nth(0).locator("svg[data-color='teal']")).toHaveCount(1);
       await expect(own.nth(1).locator("svg[data-color='violet']")).toHaveCount(1);
       const canvas = dialog.locator(".sx-canvas");
-      await expectCanvasTone(dialog.locator(".sx-sett-side"), canvas, theme);
+      await expectCanvasTone(dialog, canvas, theme);
       await expectInversePrimary(dialog.getByRole("button", { name: "Новый" }), canvas, theme);
       // Selected nav row is a tone, not a frame.
       const selected = dialog.getByRole("tab", { name: "Субагенты" });
       expect((await color(selected, "backgroundColor"))[3]).toBeGreaterThan(0);
       expect(await selected.evaluate((el) => parseFloat(getComputedStyle(el).borderTopWidth) || 0)).toBe(0);
       await expect(page.locator(".step-card")).toHaveCount(0);
-      // Search filters the list.
+      await snap(page, info, `subagents-${theme}`);
+      // Search filters the list (after the canonical snapshot).
       await dialog.getByRole("searchbox", { name: "Поиск субагентов" }).fill("тест");
       await expect(own).toHaveCount(1);
-      await snap(page, info, `subagents-${theme}`);
     });
 
     test("editor: template fields, eight colours, risky tools marked red", async ({ page }, info) => {
       await setup(page, theme);
       const dialog = await openSettings(page, "Субагенты");
-      await dialog.getByRole("button", { name: "Безопасность" }).click();
+      await dialog.getByRole("list", { name: "Свои субагенты" }).getByRole("button", { name: "Безопасность", exact: true }).click();
       await expect(dialog.getByRole("navigation", { name: "Навигация" })).toContainText("Субагенты");
       await expect(dialog.getByRole("textbox", { name: "Имя" })).toHaveValue("Безопасность");
       await expect(dialog.getByRole("radiogroup", { name: "Цвет" }).getByRole("radio")).toHaveCount(8);
@@ -146,7 +146,7 @@ for (const theme of ["dark", "light"] as const) {
       await expect(dialog.getByRole("button", { name: "Удалить" })).toBeVisible();
       await expect(dialog.getByRole("button", { name: "Отмена" })).toBeVisible();
       const canvas = dialog.locator(".sx-canvas");
-      await expectCanvasTone(dialog.locator(".sx-sett-side"), canvas, theme);
+      await expectCanvasTone(dialog, canvas, theme);
       await expectInversePrimary(dialog.getByRole("button", { name: "Сохранить" }), canvas, theme);
       await snap(page, info, `editor-${theme}`);
     });
@@ -184,7 +184,12 @@ for (const theme of ["dark", "light"] as const) {
 
 /** W046-17: no English copy on the Z5 screens in Russian (identifiers, paths and model ids are verbatim). */
 test.describe("ru copy on settings, editor and preset dialog", () => {
-  const ALLOWED = /^(?:AGENTS\.md|SKILL\.md|MCP|MCP-серверы|env:NAME|sha256|Ctrl\+[A-Z,]|Esc|qwen3-coder|general|slash|~\/\.sqwidix\/presets|Sqwidix|SSH|LLM|URL|ID|API|JSON|Base|http:\/\/|https:\/\/|read-only|CLI|0600|facts\.json|\.harness\/commands\/\*\.md|untrusted_content)$/;
+  const ALLOWED = /^(?:MCP|Esc|qwen3-coder|general|slash|Sqwidix|SSH|LLM|URL|ID|API|JSON|Base|read-only|CLI|CI)$/;
+  /** Identifiers that contain punctuation: cut out whole, they are never UI copy (file names, paths, ids). */
+  const VERBATIM = [
+    "AGENTS.md", "SKILL.md", "MCP-серверы", "env:NAME", "sha256", "~/.sqwidix/presets", "untrusted_content", "facts.json",
+    ".harness/commands/*.md", "http://", "https://", "0600", "Ctrl+N", "Ctrl+K", "Ctrl+,", "Ctrl+B", "Ctrl+J", "Ctrl+Shift+M",
+  ];
   async function englishWords(scope: Locator): Promise<string[]> {
     const text = await scope.evaluate((root) => {
       const out: string[] = [];
@@ -200,7 +205,10 @@ test.describe("ru copy on settings, editor and preset dialog", () => {
       }
       return out.join(" ");
     });
-    return [...new Set(text.split(/[\s«»"(),.:;!?·—–]+/).filter((w) => /[A-Za-z]{2,}/.test(w) && !ALLOWED.test(w)))];
+    // Verbatim identifiers (file names, model ids, abbreviations) are removed whole before splitting on
+    // punctuation, otherwise `AGENTS.md` would be read as the two words "AGENTS" and "md".
+    const verbatim = VERBATIM.reduce((acc, token) => acc.split(token).join(" "), text);
+    return [...new Set(verbatim.split(/[\s«»"(),.:;!?·—–]+/).filter((w) => /[A-Za-z]{2,}/.test(w) && !ALLOWED.test(w)))];
   }
 
   test("subagents, editor and preset dialog have no English words", async ({ page }) => {
@@ -208,7 +216,7 @@ test.describe("ru copy on settings, editor and preset dialog", () => {
     const dialog = await openSettings(page, "Субагенты");
     expect(await englishWords(dialog.locator(".sx-sett-side"))).toEqual([]);
     expect(await englishWords(dialog.locator(".sx-canvas"))).toEqual([]);
-    await dialog.getByRole("button", { name: "Безопасность" }).click();
+    await dialog.getByRole("list", { name: "Свои субагенты" }).getByRole("button", { name: "Безопасность", exact: true }).click();
     await expect(dialog.getByRole("textbox", { name: "Имя" })).toBeVisible();
     expect(await englishWords(dialog.locator(".sx-canvas"))).toEqual([]);
     await dialog.getByRole("tab", { name: "Пресеты сессий" }).click();

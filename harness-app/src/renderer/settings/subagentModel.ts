@@ -29,7 +29,16 @@ export interface ToolCategory {
   tools: readonly string[];
 }
 
-/** Editor grid: one checkbox per category of core tools (names are `subagent_registry.known_tools()`). */
+/**
+ * Editor grid (mock-up `editor`, 3 columns): one checkbox per group of core tools (names are
+ * `subagent_registry.known_tools()`). The first nine cells follow the mock-up row by row — read, search,
+ * file list / skills, task list, write / commands, network, browser — and the core groups the mock-up
+ * does not show (MCP, plan edits) follow in a fourth row rather than being folded into another checkbox.
+ *
+ * The mock-up's «Субагенты» cell has no checkbox here on purpose: a user template is always saved with
+ * `can_spawn=false` and the core drops `spawn`/`wait_children` from its tools (`subagent_registry.py`),
+ * so such a switch could never take effect. Shown read-only in the editor as «Субагенты · нет».
+ */
 export const TOOL_CATEGORIES: readonly ToolCategory[] = [
   { id: "read", label: ["Read", "Чтение"], tools: ["read"] },
   { id: "search", label: ["Search", "Поиск"], tools: ["grep", "search_text", "code_search"] },
@@ -43,6 +52,9 @@ export const TOOL_CATEGORIES: readonly ToolCategory[] = [
   { id: "mcp", label: ["MCP tools", "Инструменты MCP"], tools: ["mcp_call"] },
   { id: "plan", label: ["Plan edits", "Правка плана"], tools: ["plan_write", "plan_run", "plan_split"] },
 ];
+
+/** Tools a user template can never be granted (see the comment above): never sent, never shown as allowed. */
+export const NEVER_GRANTABLE_TOOLS: readonly string[] = ["spawn", "wait_children"];
 
 /** Tool names and per-tool risk from a template row; accepts both `string[]` and `{name, risk}[]`. */
 export function toolsOf(template: Pick<SubagentTemplate, "tools"> & { toolRisks?: Record<string, ToolRisk> }): Map<string, ToolRisk> {
@@ -142,7 +154,7 @@ export const DEMO_SUBAGENTS: readonly SubagentTemplate[] = [
     tools: ["read", "grep", "search_text", "search_files"],
     description: "Ищет по коду и докам, ничего не меняет. Возвращает пути и короткие выводы.",
     prompt: "Найди в коде всё, что относится к задаче. Ничего не меняй — верни пути и короткие выводы." }),
-  demoRow({ slug: "security", title: "Безопасность", color: "violet", model: "qwen3-coder", readOnly: true, injectAgentsMd: true,
+  demoRow({ slug: "security", title: "Безопасность", color: "violet", model: "qwen3-coder", readOnly: false, injectAgentsMd: true,
     tools: ["read", "grep", "search_text", "code_search", "search_files"],
     description: "Проверяет изменения на секреты, права файлов и выход за рабочую папку.",
     prompt: "Ты проверяешь дифф перед коммитом. Ищи: ключи и токены, права 0644 у файлов сессии, пути вне рабочей папки, отключённые проверки. Ничего не исправляй — верни список находок с файлом и строкой." }),

@@ -36,7 +36,7 @@ export function PresetCards({ onApply, limit = 4 }: { onApply?: PresetApplyHandl
   const items = list.items.slice(0, limit);
   if (!items.length) return null;
   return (
-    <section className="sx-preset-cards" aria-label={msg("presets.title")}>
+    <section className="sx-preset-cards sx-root" aria-label={msg("presets.title")}>
       <div className="sx-preset-cards-head"><Icon name="bookmark" size={13} />{msg("presets.title")}</div>
       <div className="sx-preset-grid">
         {items.map((preset) => (
@@ -59,7 +59,7 @@ export function PresetsSidebarGroup({ onApply, limit = 5 }: { onApply?: PresetAp
   const items = list.items.slice(0, limit);
   if (!items.length) return null;
   return (
-    <div className="sx-preset-side" role="group" aria-label={msg("presets.sidebar")}>
+    <div className="sx-preset-side sx-root" role="group" aria-label={msg("presets.sidebar")}>
       <div className="sx-preset-side-head"><Icon name="bookmark" size={13} />{msg("presets.sidebar")}</div>
       {items.map((preset) => (
         <button key={preset.slug} type="button" className="sx-preset-side-row" title={`${msg("presets.applyTo")}: ${preset.name}`}
