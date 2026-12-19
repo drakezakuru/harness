@@ -351,7 +351,7 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
   return <section className="hc-chat" aria-label={t("Task", "Задача")}>
     <header className="hc-header" data-narrow={tab !== null || undefined}>
       <Icon name="folder" className="hc-header-folder" />
-      <h1 title={thread?.title ?? current?.goal}>{thread?.title || current?.goal?.slice(0, 80) || t("New task", "Новая задача")}</h1>
+      <h1 title={thread?.title ?? current?.goal}>{thread?.title || current?.goal || t("New task", "Новая задача")}</h1>
       <details className="hc-task-menu" ref={taskMenu} open={menuOpen}
         onToggle={(e) => setMenuOpen(e.currentTarget.open)}
         onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setMenuOpen(false); }}

@@ -19,3 +19,21 @@
 - `pytest -q tests/test_v0147_w1_limits.py tests/test_limits.py tests/test_v0145_z2_session_loop.py` → `49 passed in 2.20s`
 - `pytest -q tests/test_max_children_per_batch.py tests/test_protocol_contract.py tests/test_v0146_z2_children_events.py tests/test_sidecar_protocol.py` → `40 passed in 1.11s`
 - `npm run typecheck` (Desktop) → `exit 0`
+
+## W2 — Дизайн, обрезки и правая панель
+
+- **W047-06** (`CycleFeed.tsx`, `PlanCard.tsx`, `ContextXray.tsx`): заменены молчаливые обрезки списков (`.slice(0, 3)`, `.slice(0, 6)`, `.slice(0, 8)`) на явный счётчик `+N` и раскрытие полного списка по клику.
+- **W047-07** (`ConversationPane.tsx`): убрана обрезка заголовка `current?.goal?.slice(0, 80)` — полный текст рендерится с CSS ellipsis и `title`.
+- **W047-08** (`chat.css`): для `.hc-decide` добавлен внутренний скролл (`max-height: min(62vh, 520px); overflow-y: auto`), смягчена `:focus-visible` рамка (`1.5px solid var(--fg-3)`), зафиксировано левое выравнивание опций (`justify-content: flex-start`).
+- **W047-09** (`CycleRightPane.tsx`, `inspectors.css`): добавлен счётчик открытых находок (`status === "open"`) на кнопку цикла, компактный переключатель `<select>` между циклами папки при `folderRuns.length > 1`, `title` на контекст прогона, удалён дубликат сообщения «Вкладки не найдены».
+- **W047-10** (`mockups-visual.spec.ts`): точечный визуальный прогон `--workers=1 -g "approve:|running:"` (dark + light).
+- **W047-14** (`EngineBadge.tsx`): оставлен — используется в `tests/ui/offline-degradation.test.tsx`; записей в `unwired-allowlist.json` нет.
+
+### Пойманные баги на W2
+1. В `CycleRightPane.tsx` была дублирующая строка «Вкладки не найдены» (строки 123 и 133).
+2. Тип `run.findings` в `CycleRunSnapshot` — массив `CycleFinding[]` со статусом `"open"`, а не обёртка `{ findings }`.
+
+### Точечные проверки W2
+- `npm run typecheck` → `exit 0`
+- `npx vitest run tests/ui/context-xray.test.tsx tests/ui/cycle-plan-before-edit.test.tsx tests/ui/cycle-right-pane.test.tsx tests/ui/cycle-tool-folding.test.tsx tests/ui/offline-degradation.test.tsx tests/ui/phase2-real-cycle.test.tsx` → `6 passed (14 tests)`
+- `npx playwright test --workers=1 e2e/mockups-visual.spec.ts -g "approve:|running:"` → `4 passed (10.2s)`

@@ -44,8 +44,15 @@ function StepGroupLine({ group, language }: { group: FeedGroup; language: "en" |
     return <FeedLine icon="edit" label={label} detail={last.replace(/\s+\+\d+(\s+[-−]\d+)?\s*$/, "")} delta={stats} />;
   }
   const details = group.details.join(" · ");
-  return <FeedLine icon={feedIcon(group.kind)} label={label}
-    detail={group.count > 1 ? `${details.split(" · ").slice(0, 3).join(" · ")}${group.count > 3 ? " · …" : ""}` : details} />;
+  const parts = details.split(" · ").filter(Boolean);
+  const hasMore = parts.length > 3;
+  if (hasMore) {
+    const preview = `${parts.slice(0, 3).join(" · ")} (+${parts.length - 3})`;
+    return <FeedLine icon={feedIcon(group.kind)} label={`${label} · ${preview}`} expandable>
+      <ul className="hc-line-all">{parts.map((part, idx) => <li key={`${idx}:${part}`}>{part}</li>)}</ul>
+    </FeedLine>;
+  }
+  return <FeedLine icon={feedIcon(group.kind)} label={label} detail={details} />;
 }
 
 function thoughtLabel(group: FeedGroup, language: "en" | "ru"): string {

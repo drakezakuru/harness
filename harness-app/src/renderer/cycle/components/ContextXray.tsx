@@ -13,12 +13,14 @@ export default function ContextXray() {
   const { activeCycle, engineMode } = useCycle();
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const [showAllActions, setShowAllActions] = useState(false);
   const bodyId = useId();
   if (!activeCycle) return null;
 
   const facts = contextXrayFacts(activeCycle);
-  const actions = facts.actions.slice(0, 8).map((item) => `${item.action} ×${item.count}`).join(", ");
-  const more = facts.actions.length > 8 ? ` +${facts.actions.length - 8}` : "";
+  const shownActions = showAllActions ? facts.actions : facts.actions.slice(0, 8);
+  const actions = shownActions.map((item) => `${item.action} ×${item.count}`).join(", ");
+  const hiddenActions = Math.max(0, facts.actions.length - 8);
   const usage = facts.usageReported
     ? t(
         `latest request: ${facts.tokensIn} in / ${facts.tokensOut} out tokens`,
@@ -83,7 +85,17 @@ export default function ContextXray() {
           </div>
           <div>
             <dt>{t("Tool actions", "Действия инструментов")}</dt>
-            <dd>{actions ? actions + more : t("none yet", "пока нет")}</dd>
+            <dd>
+              {actions || t("none yet", "пока нет")}
+              {hiddenActions > 0 && (
+                <>
+                  {" "}
+                  <button type="button" className="sq-link-btn" onClick={() => setShowAllActions((v) => !v)}>
+                    {showAllActions ? t("Show fewer", "Свернуть") : `+${hiddenActions}`}
+                  </button>
+                </>
+              )}
+            </dd>
           </div>
           <div>
             <dt>{t("Stages", "Этапы")}</dt>

@@ -105,6 +105,7 @@ export default function CycleRightPane() {
   const liveCanRewind = cycle?.engineMode === "fake" ? run.rewindPoints.length > 0 : Boolean(cycle?.client && isTerminalCycle(run.state));
   const canRewind = liveCanRewind && !(cycle?.engineMode === "real" && !isTerminalCycle(run.state));
   const rewindLabel = t("Open cycle rewind", "Открыть откат цикла");
+  const openFindingsCount = run.findings.filter((f) => f.status === "open").length;
 
   return <aside className="si-pane" aria-label={t("Studio inspector", "Инспектор студии")}>
     <header className="si-tabs-head">
@@ -113,15 +114,28 @@ export default function CycleRightPane() {
         <button type="button" aria-current={tab === id ? "page" : undefined} title={label(id)} onClick={() => studio.openTab(id)}>{label(id)}</button>
         <button type="button" className="si-tab-close" aria-label={t(`Close ${label(id)}`, `Закрыть вкладку «${label(id)}»`)} onClick={() => studio.closeTab(id)}><Icon name="x" size={12} /></button>
       </span>)}</nav>
-      <button type="button" className="si-icon" aria-label={t("Open cycle details", "Открыть детали цикла")} title={t("Open cycle details", "Открыть детали цикла")} onClick={() => studio.openTab(cycleTabId("cycle-status", run.cycle))}><Icon name="pulse" size={15} /></button>
+      <button type="button" className="si-icon" aria-label={t("Open cycle details", "Открыть детали цикла")} title={openFindingsCount > 0 ? t(`Open cycle details (${openFindingsCount} findings)`, `Открыть детали цикла (${openFindingsCount} находок)`) : t("Open cycle details", "Открыть детали цикла")} onClick={() => studio.openTab(cycleTabId("cycle-status", run.cycle))}>
+        <Icon name="pulse" size={15} />
+        {openFindingsCount > 0 && <span className="si-count" aria-hidden="true">{openFindingsCount}</span>}
+      </button>
       <button type="button" className="si-icon" aria-label={rewindLabel} title={rewindLabel} disabled={!canRewind} onClick={() => studio.openTab(cycleTabId("cycle-rewind", run.cycle))}><Icon name="undo" size={15} /></button>
       <button type="button" className="si-icon" aria-label={t("Hide inspector", "Скрыть инспектор")} title={t("Hide inspector", "Скрыть инспектор")} onClick={studio.hidePane}><Icon name="x" size={15} /></button>
     </header>
+    {folderRuns.length > 1 && <div className="si-cycle-switch">
+      <label>
+        <span className="sr-only">{t("Switch cycle", "Переключить цикл")}</span>
+        <select value={run.cycle} onChange={event => studio.openTab(cycleTabId("cycle-status", event.currentTarget.value))}>
+          {folderRuns.map(item => <option key={item.cycle} value={item.cycle}>
+            {`${item.state} · ${item.goal.slice(0, 60)}${item.goal.length > 60 ? "…" : ""}`}
+          </option>)}
+        </select>
+      </label>
+    </div>}
     {closed.length > 0 && <details className="si-closed-tabs"><summary>{t("Recently closed", "Недавно закрытые")}</summary>
       {closed.map(id => <button key={id} type="button" onClick={() => studio.reopenTab(id)}>{label(id)}</button>)}
     </details>}
     {!selectedRunUnavailable && open.length === 0 && <p className="si-caption">{t("No matching tabs", "Вкладки не найдены")}</p>}
-    <p className="si-caption si-run-context">{t(`Cycle · ${run.folderName || run.folderId} · ${run.goal}`, `Цикл · ${run.folderName || run.folderId} · ${run.goal}`)}</p>
+    <p className="si-caption si-run-context" title={run.goal}>{t(`Cycle · ${run.folderName || run.folderId} · ${run.goal}`, `Цикл · ${run.folderName || run.folderId} · ${run.goal}`)}</p>
     {selectedRunUnavailable ? <p className="si-caption" role="status">{t("This cycle is no longer available in the current session.", "Этот цикл больше недоступен в текущей сессии.")}</p>
       : tab && tabCycle && tab.startsWith("cycle-status:") && tabKind(tab) === "cycle-status" ? <div className="si-scroll" role="region" aria-label={label(tab)}><section className="si-view si-cycle-view"><CycleInspectorPanel /></section></div>
       : tab && tabCycle && tab.startsWith("cycle-plan:") && tabKind(tab) === "cycle-plan" ? <div className="si-scroll" role="region" aria-label={label(tab)}><CyclePlanTab run={run} /></div>
@@ -130,7 +144,6 @@ export default function CycleRightPane() {
       : tab && parsedAgent?.cycleId && child ? <div className="si-scroll" role="region" aria-label={label(tab)}><CycleAgentTab key={`${run.cycle}:${child.child_id}`} child={child} run={run} /></div>
               : tab && !tabCycle && (tab === "cycle-status" || tab === "cycle-plan" || tab === "cycle-diff" || tab === "cycle-rewind" || (parsedAgent && !parsedAgent.cycleId)) ? <div className="si-scroll" role="region" aria-label={label(tab)}>{tab === "cycle-status" ? <section className="si-view si-cycle-view"><CycleInspectorPanel /></section> : tab === "cycle-plan" ? <CyclePlanTab run={run} /> : tab === "cycle-diff" ? <CycleDiffTab key={run.cycle} run={run} /> : tab === "cycle-rewind" ? <section className="si-view"><RewindTimeline scope={run} /></section> : child ? <CycleAgentTab key={child.child_id} child={child} run={run} /> : null}</div>
                 : tab ? <div className="si-scroll" role="region" aria-label={label(tab)}><p className="si-caption">{t("Select a cycle tab to inspect this run.", "Выберите вкладку цикла для просмотра запуска.")}</p></div> : null}
-      {open.length === 0 && <p className="si-caption">{t("No matching tabs", "Вкладки не найдены")}</p>}
   </aside>;
 }
 

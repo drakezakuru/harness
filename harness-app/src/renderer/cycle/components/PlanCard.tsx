@@ -29,6 +29,7 @@ export default function PlanCard() {
   const [approvedId, setApprovedId] = useState<string | null>(null);
   const [revisedId, setRevisedId] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const [showAllFiles, setShowAllFiles] = useState(false);
 
   const plan = activeCycle?.pendingPlan ?? null;
   const planId = plan?.plan_id ?? null;
@@ -89,7 +90,18 @@ export default function PlanCard() {
     free={{ placeholder: t("Enter feedback to revise the plan…", "Уточните, что изменить в плане…"), submit: (value) => decide("revise", value) }}
     preview={<div className="hc-plan-preview" data-testid="plan-preview">
       <p>{plan.summary}</p>
-      {plan.files_planned.length > 0 && <ul>{plan.files_planned.slice(0, 6).map((f) => <li key={f}><code>{f}</code></li>)}</ul>}
+      {plan.files_planned.length > 0 && <ul>
+        {(showAllFiles ? plan.files_planned : plan.files_planned.slice(0, 6)).map((f) => <li key={f}><code>{f}</code></li>)}
+        {plan.files_planned.length > 6 && (
+          <li>
+            <button type="button" className="sq-link-btn" onClick={() => setShowAllFiles((v) => !v)}>
+              {showAllFiles
+                ? t("Show fewer", "Свернуть")
+                : t(`+${plan.files_planned.length - 6} more`, `+${plan.files_planned.length - 6} ещё`)}
+            </button>
+          </li>
+        )}
+      </ul>}
       {plan.risks && plan.risks.length > 0 && <p className="hc-plan-risk"><Icon name="alert" size={13} /> {plan.risks.join(" · ")}</p>}
     </div>}
     hint={<><Icon name="bulb" size={13} /> {t("Read-only plan: nothing in the folder changes until you approve", "План только для чтения: пока вы не одобрите, в папке ничего не меняется")}</>}
