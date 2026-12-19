@@ -55,4 +55,7 @@
 
 ## D1 — Бамп `0.1.20`, документация и push
 
-- В работе.
+- Бамп внутренней версии `0.1.19` → `0.1.20` в `harness-app/package.json`, `harness/pyproject.toml`, `harness/src/harness/__init__.py`, `harness-remote/pyproject.toml`, `harness-remote/src/harness_remote/__init__.py`.
+- Обновлены `CHANGELOG.md`, `docs/PLAN-QUEUE.md`, добавлен `docs/sqwidix-v0.1.4.9/ACCEPTANCE-EVIDENCE.md`.
+- Финальные гейты: `npm run typecheck`, `npm run build`, `python3 scripts/unwired_guard.py`, `./scripts/check-docs` — OK.
+- Тег `v0.1.4.9`, публикация релиза и слияние в `main` НЕ выполнялись (ожидают подтверждения владельца).

@@ -1,5 +1,14 @@
 # Changelog Sqwidix
 
+## v0.1.4.9
+
+Внутренняя версия `0.1.20`.
+
+- **Производительность и модульность Desktop (W1, `W049-01..04`):** `CycleFeed` переведён на `React.memo`/`useMemo`, стабильные ключи и окно последних 20 шагов с раскрытием ранних (`+N`). `StudioDiffViewer` мемоизирован (`PatchBody`) с сохранением 120-строчного окна `usePageWindow` и кнопкой «Показать всё / Свернуть к странице». Монолит `Composer.tsx` разбит на `ComposerMenus.tsx`, `ComposerModelPopover.tsx` и `ComposerChips.tsx` без смены поведения и CSS-классов. Закрыты устаревшие `TODO(merge)` в `settings/ui/controls.tsx` и `settings/ui/sx-tokens.css`; `workspace.tsx` сохранён (активно используется в `screens/index.tsx`).
+- **Надёжность ядра и восстановление (W2, `W049-05..08`):** добавлены ограниченный экспоненциальный backoff (`reconnectBackoffMs`) и дедупликация событий по `seq` (`CycleSeqDeduper`) в `cycle/connection.ts` + сброс таймеров/`busy` в `cycle/store.tsx`. В `session.py` добавлены `fh.flush()` в `_append_jsonl`, `read_jsonl_diagnostics()` и `diagnose_session_journals()` (все записи уже используют `atomic_write_bytes(..., mode=0o600)`). В `children.py` гарантировано освобождение слотов `_live` и фиксация причины завершения при любом исключении в `_run_batch`, включая `cycles_exhausted`.
+- **IPC 5 и безопасный импорт пресетов (W3, `W049-09..11`):** расширен IPC-контракт операцией `presets.import` (`confirmation: native`, `boolean`-параметр `presetImportTrust`) и RPC `preset.chooseArchive` (нативный `dialog.showOpenDialog` с проверками расширения, обычного файла без симлинков, размера `1..20 MiB` и одноразового токена `archiveId` без передачи абсолютного пути в renderer). Добавлены ленивый диалог `ImportPresetDialog.tsx` (`3.95 kB`) с предупреждением о `--trust` и `refs_only`, кнопка `Импорт…` в `PresetsSection.tsx` и тесты безопасности `tests/bridge-presets-import.test.ts`.
+- **Ревизия хвостов (W4, `W049-12..14`):** зафиксирована разбивка `scripts/unwired-allowlist.json` (39: 15 `distributed*`, 15 серверных/внешних, 9 кандидатов на `0.1.5.0`) и аудит `BACKLOG.md` (остаётся только `S136-08` по явному запросу владельца). Визуальный прогон `mockups-visual.spec.ts --workers=1` — 21/21 PASS.
+
 ## v0.1.4.8
 
 Внутренняя версия `0.1.19`.
