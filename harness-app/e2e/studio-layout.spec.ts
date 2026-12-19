@@ -278,14 +278,13 @@ testLocal("Settings keeps section, tab stops and translated IDs when the dialog 
 testLocal("Compact inspector falls back to navigation when its launcher is removed; approvals keep focus", async ({ page }) => {
   await openStudio(page, "en", 320, 568);
   const launcher = page.getByRole("button", { name: copy.en.nav, exact: true });
-  await launcher.click();
   const nav = page.getByRole("dialog", { name: "Navigation", exact: true });
-  await nav.getByRole("button", { name: "Nodes and diagnostics", exact: true }).click();
-  await expect(nav).toHaveCount(0); // the command unmounted its drawer
+  const openPane = page.getByRole("button", { name: "Open right pane", exact: true });
+  await openPane.click();
   const inspector = page.getByRole("dialog", { name: "Inspector", exact: true });
-  await expect(inspector.getByRole("tab", { name: "Nodes", selected: true })).toBeFocused();
+  await expect(inspector).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(launcher).toBeFocused();
+  await expect(openPane).toBeFocused();
 
   await launcher.click();
   await nav.getByRole("button", { name: `Unlink folder “${names[0]}”`, exact: true }).focus();

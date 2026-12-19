@@ -242,6 +242,7 @@ test("nine actual five-minute callbacks sample changing DOM widths and compact o
     .toEqual(times.slice(-8).reverse().map(iso));
   const compacted = await checkpoint(page);
   await page.reload();
+  await expect(button(card, "Local QA Active")).toBeVisible({ timeout: 10_000 });
   await button(card, "Local QA Active").click();
   await expect(card.getByText("Earlier runs included in totals: 2.", { exact: true })).toBeVisible();
   expect(await checkpoint(page)).toEqual(compacted); // The bounded result restores as the very same review.
