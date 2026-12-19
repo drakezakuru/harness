@@ -138,9 +138,11 @@ def normalize_launch_params(params: dict[str, Any], rules: dict[str, Any] | None
 
 
 def permission_for_launch(approval: str, phase: str) -> str:
-    """Sidecar permission derived in main (`cycle-launch.ts::permissionForLaunch`)."""
-    if phase == "plan":
-        return "read_only"
+    """Sidecar permission derived in main (`cycle-launch.ts::permissionForLaunch`): the rights of the access mode.
+
+    The phase does not lower it: with `phase=plan` the sidecar plans read-only and opens the build run
+    only after the owner approves the plan (owner decision 2026-12-19: approve → implementation).
+    """
     return "full" if approval == "ultra" else "ask"
 
 

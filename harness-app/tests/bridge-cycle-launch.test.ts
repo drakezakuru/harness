@@ -65,13 +65,15 @@ describe("cycle.start contract 4 at the IPC boundary", () => {
     expect(codeOf(() => parseRequest(start({ approval: "careful", phase: "build" })))).toBe("invalid_param");
   });
 
-  it("derives the sidecar permission from approval + phase (never from the renderer)", () => {
-    expect(permissionForLaunch({ approval: "ultra", phase: "plan" })).toBe("read_only");
-    expect(permissionForLaunch({ approval: "careful", phase: "plan" })).toBe("read_only");
-    expect(permissionForLaunch({ approval: "careful", phase: "build" })).toBe("ask");
-    expect(permissionForLaunch({ approval: "smart", phase: "build" })).toBe("ask");
-    expect(permissionForLaunch({ approval: "always", phase: "build" })).toBe("ask");
-    expect(permissionForLaunch({ approval: "ultra", phase: "build" })).toBe("full");
+  it("derives the sidecar permission from the access mode (never from the renderer; the phase does not lower it)", () => {
+    // Owner decision 2026-12-19: approve → implementation. A plan launch needs `plan.approve`, which the
+    // protocol refuses in read_only; the sidecar keeps the plan run itself read-only until approval.
+    for (const phase of ["plan", "build"] as const) {
+      expect(permissionForLaunch({ approval: "careful", phase })).toBe("ask");
+      expect(permissionForLaunch({ approval: "smart", phase })).toBe("ask");
+      expect(permissionForLaunch({ approval: "always", phase })).toBe("ask");
+      expect(permissionForLaunch({ approval: "ultra", phase })).toBe("full");
+    }
     expect(normalizeLaunchParams({ text: "  go  ", approval: "smart", phase: "build", model: "inherit" }))
       .toEqual({ text: "go", approval: "smart", phase: "build", budget: {} });
     expect(launchParams({ text: "go", approval: "ultra", phase: "build", budget: {}, project: FOLDER }))
@@ -138,11 +140,23 @@ describe("cycle.start contract 4 through the bridge and supervisor", () => {
     expect(row).toMatchObject({ cycle: "c-build", approval: "smart", phase: "build", budget: { seconds: 1800, steps: 200 }, goal: "Перенеси закладки в пресеты" });
   });
 
-  it("plan phase runs read_only with mode plan; ultra runs full; model overrides only this folder config", async () => {
+  it("plan phase keeps the access-mode permission and plans carefully; ultra runs full; model overrides only this folder config", async () => {
+    // Owner decision 2026-12-19 (approve → implementation): the permission is the one the owner picked, so the
+    // sidecar can accept `plan.approve`; the plan run itself stays read-only (`mode: plan`, careful engine).
     const plan = setup();
     const planCmd = await launch(plan, { text: "Только план", approval: "ultra", phase: "plan" }, "c-plan");
-    expect(planCmd).toMatchObject({ permission: "read_only", engine_approval: "careful", mode: "plan" });
+    // The start command carries the owner's access mode as is; the sidecar keeps the plan run itself
+    // read-only and careful until approval, then the build run continues with this mode.
+    expect(planCmd).toMatchObject({ permission: "full", engine_approval: "ultra", mode: "plan", plan_before_edit: false });
     expect(planCmd).not.toHaveProperty("limits");
+
+    const carefulPlan = setup();
+    const carefulPlanCmd = await launch(carefulPlan, { text: "Только план", approval: "careful", phase: "plan" }, "c-plan-careful");
+    expect(carefulPlanCmd).toMatchObject({ permission: "ask", engine_approval: "careful", mode: "plan" });
+
+    const smartPlan = setup();
+    const smartPlanCmd = await launch(smartPlan, { text: "Только план", approval: "smart", phase: "plan" }, "c-plan-smart");
+    expect(smartPlanCmd).toMatchObject({ permission: "ask", engine_approval: "smart", mode: "plan" });
 
     const ultra = setup();
     const ultraCmd = await launch(ultra, { text: "Полный доступ", approval: "ultra", phase: "build", model: "local/qwen3-coder" }, "c-ultra");
