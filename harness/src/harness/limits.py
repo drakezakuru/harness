@@ -37,7 +37,8 @@ def finite_limit(value: object) -> bool:
 def bad_limit(limits: Limits) -> str | None:
     """Имя первого негодного лимита: nan/inf/bool/нечисло не отключают бюджет молча."""
     for name in ("steps", "minutes", "usd", "hard_usd", "max_children", "tokens", "seconds", "cycles",
-                 "protocol_errors", "repeated_actions", "no_progress_steps", "denied_in_row"):
+                 "protocol_errors", "repeated_actions", "repeated_actions_read_only",
+                 "no_progress_steps", "no_progress_read_only_steps", "denied_in_row"):
         value = getattr(limits, name)
         if value is not None and not finite_limit(value):
             return name
@@ -64,12 +65,33 @@ class Limits:
     protocol_errors: int = 5
     # S135-17: identical consecutive action.key() count that raises a protocol error.
     repeated_actions: int = 3
+    # W047-02: optional override for consecutive identical read-only actions.
+    repeated_actions_read_only: int | None = None
     # S139-11: consecutive steps without a file change or a new tool result.
     # These are cycle guards, not token budgets (A20).
     no_progress_steps: int = 8
+    # W047-02: optional override for read-only/plan cycles (None -> max(no_progress_steps * 2, 16)).
+    no_progress_read_only_steps: int | None = None
     # W045-05: --non-interactive — отказов жёсткого пола подряд до остановки `permission_required`
     # (меньше — отказ возвращается модели наблюдением `denied: …`, действие не исполняется).
     denied_in_row: int = 2
+
+
+def effective_no_progress_steps(limits: Limits, phase: str | None = None) -> int:
+    """W047-02: separate stagnation threshold for read-only/plan cycles vs build."""
+    base = max(1, int(limits.no_progress_steps))
+    if phase in ("plan", "read_only"):
+        if limits.no_progress_read_only_steps is not None:
+            return max(1, int(limits.no_progress_read_only_steps))
+        return max(base * 2, 16)
+    return base
+
+
+def effective_repeated_actions(limits: Limits, *, read_only: bool = False) -> int:
+    """W047-02: optional separate repeat threshold for read-only vs mutating calls."""
+    if read_only and limits.repeated_actions_read_only is not None:
+        return max(2, int(limits.repeated_actions_read_only))
+    return max(2, int(limits.repeated_actions))
 
 
 def parse_physical_limits(raw: object) -> Limits:
@@ -283,6 +305,8 @@ def child_limits(parent: Limits, child: Limits | None) -> Limits:
         cycles=_stricter(parent.cycles, child.cycles),
         protocol_errors=min(parent.protocol_errors, child.protocol_errors),
         repeated_actions=min(parent.repeated_actions, child.repeated_actions),
+        repeated_actions_read_only=_stricter(parent.repeated_actions_read_only, child.repeated_actions_read_only),
         no_progress_steps=min(parent.no_progress_steps, child.no_progress_steps),
+        no_progress_read_only_steps=_stricter(parent.no_progress_read_only_steps, child.no_progress_read_only_steps),
         denied_in_row=min(parent.denied_in_row, child.denied_in_row),
     )

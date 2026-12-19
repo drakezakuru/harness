@@ -327,10 +327,20 @@ def scope_network_config(
 
 
 @dataclass(frozen=True)
+class SubagentsConfig:
+    """W047-01: configurable subagent concurrency & tree limits (`[subagents]`)."""
+
+    max_parallel: int = 4
+    max_spawns_per_call: int = 6
+    max_live: int = 20
+
+
+@dataclass(frozen=True)
 class Config:
     model: ModelConfig = field(default_factory=ModelConfig)
     jev: JevConfig = field(default_factory=JevConfig)
     limits: Limits = field(default_factory=Limits)
+    subagents: SubagentsConfig = field(default_factory=SubagentsConfig)
     workspace: WorkspaceConfig = field(default_factory=WorkspaceConfig)
     session: SessionConfig = field(default_factory=SessionConfig)
     artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
@@ -618,7 +628,7 @@ def _network_section(data: dict[str, Any]) -> NetworkConfig:
 
 
 def parse(data: dict[str, Any]) -> Config:
-    unknown = set(data) - {"model", "jev", "limits", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "cycle", "profiles", "approvals", "permissions", "plan_split", "network"}
+    unknown = set(data) - {"model", "jev", "limits", "subagents", "workspace", "session", "artifacts", "notify", "heartbeat", "context", "skills", "web", "server", "owner", "verification", "instructions", "tools", "git", "cycle", "profiles", "approvals", "permissions", "plan_split", "network"}
     unknown.discard("memory")
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
@@ -671,16 +681,23 @@ def parse(data: dict[str, Any]) -> Config:
                           "ограничивают только время и число шагов — используйте [limits].seconds и [limits].steps")
     lim = _section(data, "limits", {"steps", "minutes", "usd", "hard_usd", "max_children", "max_depth",
                                     "seconds", "cycles", "protocol_errors", "repeated_actions",
-                                    "no_progress_steps", "denied_in_row"})
+                                    "repeated_actions_read_only", "no_progress_steps",
+                                    "no_progress_read_only_steps", "denied_in_row"})
     protocol_errors = lim.get("protocol_errors", Limits().protocol_errors)
     if type(protocol_errors) is not int or not 3 <= protocol_errors <= 10:
         raise ConfigError(f"[limits].protocol_errors: нужно целое 3..10, получено {protocol_errors!r}")
     repeated_actions = lim.get("repeated_actions", Limits().repeated_actions)
     if type(repeated_actions) is not int or not 2 <= repeated_actions <= 10:
         raise ConfigError(f"[limits].repeated_actions: нужно целое 2..10, получено {repeated_actions!r}")
+    repeated_actions_read_only = lim.get("repeated_actions_read_only")
+    if repeated_actions_read_only is not None and (type(repeated_actions_read_only) is not int or not 2 <= repeated_actions_read_only <= 20):
+        raise ConfigError(f"[limits].repeated_actions_read_only: нужно целое 2..20, получено {repeated_actions_read_only!r}")
     no_progress_steps = lim.get("no_progress_steps", Limits().no_progress_steps)
     if type(no_progress_steps) is not int or not 3 <= no_progress_steps <= 40:
         raise ConfigError(f"[limits].no_progress_steps: нужно целое 3..40, получено {no_progress_steps!r}")
+    no_progress_read_only_steps = lim.get("no_progress_read_only_steps")
+    if no_progress_read_only_steps is not None and (type(no_progress_read_only_steps) is not int or not 3 <= no_progress_read_only_steps <= 100):
+        raise ConfigError(f"[limits].no_progress_read_only_steps: нужно целое 3..100, получено {no_progress_read_only_steps!r}")
     denied_in_row = lim.get("denied_in_row", Limits().denied_in_row)
     if type(denied_in_row) is not int or not 1 <= denied_in_row <= 10:
         raise ConfigError(f"[limits].denied_in_row: нужно целое 1..10, получено {denied_in_row!r}")
@@ -695,9 +712,22 @@ def parse(data: dict[str, Any]) -> Config:
         cycles=_number("limits", "cycles", lim.get("cycles"), integer=True, allow_off=True),  # type: ignore[arg-type]
         protocol_errors=protocol_errors,
         repeated_actions=repeated_actions,
+        repeated_actions_read_only=repeated_actions_read_only,
         no_progress_steps=no_progress_steps,
+        no_progress_read_only_steps=no_progress_read_only_steps,
         denied_in_row=denied_in_row,
     )
+    sub_raw = _section(data, "subagents", {"max_parallel", "max_spawns_per_call", "max_live"})
+    sub_parallel = sub_raw.get("max_parallel", SubagentsConfig().max_parallel)
+    if type(sub_parallel) is not int or not 1 <= sub_parallel <= 32:
+        raise ConfigError(f"[subagents].max_parallel: нужно целое 1..32, получено {sub_parallel!r}")
+    sub_spawns = sub_raw.get("max_spawns_per_call", SubagentsConfig().max_spawns_per_call)
+    if type(sub_spawns) is not int or not 1 <= sub_spawns <= 64:
+        raise ConfigError(f"[subagents].max_spawns_per_call: нужно целое 1..64, получено {sub_spawns!r}")
+    sub_live = sub_raw.get("max_live", SubagentsConfig().max_live)
+    if type(sub_live) is not int or not 1 <= sub_live <= 100:
+        raise ConfigError(f"[subagents].max_live: нужно целое 1..100, получено {sub_live!r}")
+    subagents = SubagentsConfig(max_parallel=sub_parallel, max_spawns_per_call=sub_spawns, max_live=sub_live)
 
     w = _section(data, "workspace", {"root"})
     s = _section(data, "session", {"dir", "checkpoint_every"})
@@ -841,7 +871,7 @@ def parse(data: dict[str, Any]) -> Config:
         model=model, fallback_model=_optional_model_route(m, "fallback"), mini_model=_optional_model_route(m, "mini"),
         architect_model=_optional_model_route(m, "architect"), editor_model=_optional_model_route(m, "editor"),
         model_wait_window_s=model_wait_window_s,
-        jev=jev, limits=limits, workspace=WorkspaceConfig(**{k: w[k] for k in w}),
+        jev=jev, limits=limits, subagents=subagents, workspace=WorkspaceConfig(**{k: w[k] for k in w}),
         session=session, artifacts=artifacts, notify=notify, heartbeat=heartbeat,
         context=c, skills=skills, web=WebConfig(**{k: web[k] for k in web}),
         instructions=instructions,

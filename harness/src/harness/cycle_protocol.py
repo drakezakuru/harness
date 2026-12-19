@@ -129,6 +129,7 @@ EVENT_SPECIFIC_FIELDS: dict[str, frozenset[str]] = {
     "provider.fallback": frozenset({"from_model", "to_model", "reason", "owner_approved"}),
     "usage": frozenset({"tokens_in", "tokens_out", "usd", "tracked"}),
     "budget.warning": frozenset({"pct", "limit_kind", "threshold"}),
+    "todo.updated": frozenset({"items", "counts"}),
     "error": frozenset({"code", "message", "fatal", "step"}),
     "heartbeat": frozenset({"step", "elapsed_ms", "activity", "idle", "claims"}),
 }

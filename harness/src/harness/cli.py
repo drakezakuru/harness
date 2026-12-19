@@ -1893,8 +1893,13 @@ def _cmd_plan_run(env: _Env) -> int:
         session = Session(Path(cfg.session.dir), _sid).create()
         loop = _build(cfg, deps, session, role="lead")
         rights = default_registry(workspace).allowed_tools("lead", is_root=True)
-        manager = ChildManager(loop._run_child, cfg.limits, depth=0, parent_rights=rights,
-                               owner="root", workspace=workspace)
+        manager = ChildManager(
+            loop._run_child, cfg.limits, depth=0, parent_rights=rights,
+            owner="root", workspace=workspace,
+            max_parallel=cfg.subagents.max_parallel,
+            max_spawns_per_call=cfg.subagents.max_spawns_per_call,
+            max_live=cfg.subagents.max_live,
+        )
 
         def observer(name: str, payload: dict[str, Any]) -> None:
             session.append_step({"agent": "root", "kind": name, **payload})

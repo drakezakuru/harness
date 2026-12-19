@@ -63,7 +63,17 @@ from harness.jev import (
     StepRecord,
     write_summary,
 )
-from harness.limits import Budget, Limits, check, child_limits, decide, finite_limit, parse_physical_limits
+from harness.limits import (
+    Budget,
+    Limits,
+    check,
+    child_limits,
+    decide,
+    effective_no_progress_steps,
+    effective_repeated_actions,
+    finite_limit,
+    parse_physical_limits,
+)
 from harness.model import FallbackModel, Model, ModelDeadline, ModelError, ModelUnavailable, cost_usd
 from harness.notify import Notifier, NullNotifier, fatal_message
 from .plugins import PluginRegistry, ToolResult
@@ -1005,11 +1015,14 @@ class AgentLoop:
         self._pending_repeat_notice: str | None = None
         # W045-05: подряд идущие отказы жёсткого пола в --non-interactive.
         self._denied_in_row = 0
+        # W047-04: различать повторный отказ того же действия и разные заблокированные действия.
+        self._last_denied_key: str | None = None
         # W045-06: успешные записи (тип, путь) и проверки после них — для summary card.
         self._card_writes: list[tuple[str, str]] = []
         self._card_evidence: list[str] = []
         # S139-11: progress accounting for the root cycle.
         self._no_progress = 0
+        self._no_progress_warned = False
         self._seen_results: dict[str, int] = {}
         # S139-06: todo list lives in cycle state and survives resume.
         self._todos: list[dict[str, str]] = []
@@ -1161,11 +1174,15 @@ class AgentLoop:
                                owner=self.agent_id, budget=s.budget, breakage=s.breakage, registry=s.registry)
         elif "spawn" in self.allowed:
             recipe_dir = None if getattr(s.session, "ephemeral", False) else Path(s.session.dir) / "subagents"
+            sub_cfg = getattr(s.cfg, "subagents", None)
             children = ChildManager(self._run_child, self.limits, depth=self.depth, parent_rights=self.allowed,
                                     owner=self.agent_id, budget=s.budget, cancel=s.cancel,
                                     should_stop=self._stop_requested, registry=s.registry,
                                     recipe_dir=recipe_dir,
-                                    on_background_result=self._on_background_result)
+                                    on_background_result=self._on_background_result,
+                                    **({"max_parallel": sub_cfg.max_parallel,
+                                        "max_spawns_per_call": sub_cfg.max_spawns_per_call,
+                                        "max_live": sub_cfg.max_live} if sub_cfg is not None else {}))
         self.children = children
         inner = (s.port_factory(children) if s.port_factory is not None else
                  LocalPort(s.workspace, s.session, browser=s.browser, web=s.web, children=children,
@@ -2584,13 +2601,23 @@ class AgentLoop:
                     delay = self._goal_circuit_breaker.consume_pending_backoff_s()
                     if delay > 0:
                         (s.sleep or time.sleep)(delay)
-                # S139-11: root-only no-progress stop; the final turn still lets the
-                # model produce an honest finish partial (or the report is built without it).
-                if self.is_root and self._no_progress >= self.limits.no_progress_steps:
-                    detail = (f"{self._no_progress} шагов подряд без изменений файлов "
-                              "и без новых результатов инструментов")
-                    self._line(f"остановка: {detail}")
-                    return self._final_turn("no_progress", detail)
+                # S139-11 / W047-02: root-only no-progress stop with separate read-only/plan
+                # threshold and a soft warning before the final turn.
+                if self.is_root:
+                    np_limit = effective_no_progress_steps(self.limits, self.phase)
+                    if np_limit >= 4 and self._no_progress == np_limit - 2 and not self._no_progress_warned:
+                        self._no_progress_warned = True
+                        warn = (
+                            f"предупреждение о прогрессе: {self._no_progress}/{np_limit} шагов без изменений "
+                            "файлов и новых результатов; смени подход или заверши finish"
+                        )
+                        self._line(warn)
+                        self._observe(f"{SYSTEM_REMINDER_PREFIX} {warn}")
+                    if self._no_progress >= np_limit:
+                        detail = (f"{self._no_progress} шагов подряд без изменений файлов "
+                                  "и без новых результатов инструментов")
+                        self._line(f"остановка: {detail}")
+                        return self._final_turn("no_progress", detail)
                 if self._repeat_stop:
                     return self._finish("repeat_guard", "повтор действий без прогресса", True,
                                         pause_reason=PAUSE_NO_PROGRESS)
@@ -2889,6 +2916,18 @@ class AgentLoop:
                 self.s.session.append_step({
                     "agent": self.agent_id, "step": self.step, "kind": "todo_write",
                     "counts": counts, "items": len(self._todos),
+                })
+                # W047-11: emit todo.updated for Desktop task progress pill.
+                self._emit_child_event("todo.updated", {
+                    "items": [
+                        {
+                            "content": redact(str(item.get("content", ""))),
+                            "status": str(item.get("status", "pending")),
+                            "priority": str(item.get("priority", "medium")),
+                        }
+                        for item in self._todos
+                    ],
+                    "counts": counts,
                 })
             return self._done_step(action, label, "ok", self._render_todos())
         if action.type == PLAN_WRITE_ACTION:
@@ -3388,18 +3427,24 @@ class AgentLoop:
             reason = "secret_required" if secret else "permission_required"
             summary = redact(f"требуется участие владельца для {action.type}: {ask}")
             if getattr(ask, "source", None) == "safety_floor":
-                # W045-05: спросить некого, а пол не ослабляется — действие НЕ исполняется,
+                # W045-05 / W047-04: спросить некого, а пол не ослабляется — действие НЕ исполняется,
                 # модель получает отказ наблюдением и может выбрать другое действие.
+                # Различаем повторный отказ того же действия и разные заблокированные действия.
+                denied_key = action.key()
+                same_action = denied_key == self._last_denied_key
+                self._last_denied_key = denied_key
                 self._denied_in_row += 1
                 limit = max(1, int(getattr(self.limits, "denied_in_row", 2)))
                 self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "floor_denied",
                                             "action": action.type, "reason": reason,
+                                            "same_action": same_action,
                                             "count": self._denied_in_row, "limit": limit})
                 if self._denied_in_row < limit:
                     left = limit - self._denied_in_row
+                    kind_note = "повтор того же заблокированного действия" if same_action else "другое заблокированное действие"
                     return self._done_step(
                         action, label, FLOOR_DENIED_NOTE,
-                        redact(f"denied: {ask}. Действие не выполнено: в режиме без вопросов владельцу пол "
+                        redact(f"denied: {ask} ({kind_note}). Действие не выполнено: в режиме без вопросов владельцу пол "
                                f"безопасности не обходится. Выбери другое действие (внутри рабочей папки, без "
                                f"секретов); ещё {left} таких отказа подряд остановят сессию."))
                 summary = redact(f"{summary} ({self._denied_in_row} отказа пола безопасности подряд)")
@@ -3842,7 +3887,7 @@ class AgentLoop:
             self._repeated_actions += 1
         else:
             self._last_action_key, self._repeated_actions = key, 1
-        threshold = max(2, int(self.limits.repeated_actions))
+        threshold = effective_repeated_actions(self.limits, read_only=(action.type in READ_ONLY_TOOLS))
         stoppable = action.type not in REPEAT_STOP_EXEMPT
         # W045-07: N-е одинаковое действие подряд — предупреждение, N+1-е — остановка до исполнения.
         if stoppable and self._repeated_actions > threshold:
@@ -3877,7 +3922,11 @@ class AgentLoop:
         changed_file = action.type in MUTATING_ACTIONS and note.startswith("ok")
         tool_ran = note.startswith("ok") or note == "ошибка"
         new_result = tool_ran and self._remember_tool_result(action, observation)
-        self._no_progress = 0 if (changed_file or new_result) else self._no_progress + 1
+        if changed_file or new_result:
+            self._no_progress = 0
+            self._no_progress_warned = False
+        else:
+            self._no_progress += 1
 
     # --- S139-06: todo plan state ---
     def _render_todos(self) -> str:
@@ -4033,6 +4082,7 @@ class AgentLoop:
         self._track_progress(action, note, observation)
         if note != FLOOR_DENIED_NOTE:
             self._denied_in_row = 0  # W045-05: любой другой исход шага прерывает серию отказов
+            self._last_denied_key = None
         self._note_card_fact(action, label, note)
         # H08-S06-12 + H08-S10-08: RepeatGuard tracks shown + returned hashes; resets only on real tree move.
         if committed_file_change:

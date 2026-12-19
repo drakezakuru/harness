@@ -451,7 +451,10 @@ class ChildManager:
                  on_background_result: Callable[[ChildReport], None] | None = None,
                  workspace: Path | None = None,
                  on_child_event: Callable[[str, dict[str, Any]], None] | None = None,
-                 parent_mcp_config: Sequence[Any] | Mapping[str, Any] | None = None) -> None:
+                 parent_mcp_config: Sequence[Any] | Mapping[str, Any] | None = None,
+                 max_parallel: int = MAX_PARALLEL_CHILDREN,
+                 max_spawns_per_call: int = MAX_SPAWNS_PER_CALL,
+                 max_live: int = MAX_LIVE_CHILDREN) -> None:
         self._runner, self._limits, self._depth = runner, limits, depth
         self._rights, self._owner, self._budget = parent_rights, owner, budget
         self._cancel = cancel
@@ -464,6 +467,10 @@ class ChildManager:
         self._on_child_event = on_child_event
         # H08-S02-03: родительский MCP-конфиг; детские декларации всегда отбрасываются.
         self._parent_mcp_config = parent_mcp_config
+        # W047-01: configurable subagent concurrency & tree caps (defaults preserve legacy constants).
+        self._max_parallel = max(1, int(max_parallel))
+        self._max_spawns_per_call = max(1, int(max_spawns_per_call))
+        self._max_live = max(1, int(max_live))
         self._pending: list[tuple[str, str, str]] = []
         self._child_limits: dict[str, Limits] = {}
         self._child_models: dict[str, str] = {}
@@ -486,7 +493,7 @@ class ChildManager:
         # S133-04: background work; a result is reported to the parent exactly once.
         self._background_threads: dict[str, threading.Thread] = {}
         self._reported_background: set[str] = set()
-        self._background_slots = threading.BoundedSemaphore(MAX_PARALLEL_CHILDREN)
+        self._background_slots = threading.BoundedSemaphore(self._max_parallel)
         self._lock = threading.Lock()
 
     def _is_stopped(self, child_id: str | None = None) -> bool:
@@ -635,7 +642,10 @@ class ChildManager:
         # H08-S02-03: strict parent MCP inheritance; child_mcp_config is dropped, never merged.
         inherited_mcp = inherit_mcp_config(self._parent_mcp_config, child_mcp_config)
         if self._depth + 1 > self._limits.max_depth:
-            raise ToolError(f"лимит порождения: глубина вложенности {self._limits.max_depth} достигнута")
+            raise ToolError(
+                f"лимит порождения: глубина вложенности {self._limits.max_depth} достигнута "
+                "(настраивается в [limits].max_depth)"
+            )
         if not isinstance(background, bool):
             raise ToolError("background должен быть булевым значением")
         if task_id is not None and (not isinstance(task_id, str) or not TASK_ID_RE.fullmatch(task_id)):
@@ -706,12 +716,16 @@ class ChildManager:
         if brief is not None:
             goal = _brief_goal(goal, brief)
         with self._lock:
-            if self._spawns_since_wait >= MAX_SPAWNS_PER_CALL:
+            if self._spawns_since_wait >= self._max_spawns_per_call:
                 raise ToolError(
-                    f"лимит порождения: не более {MAX_SPAWNS_PER_CALL} порождений на вызов; сначала wait_children"
+                    f"лимит порождения: не более {self._max_spawns_per_call} порождений на вызов; сначала wait_children "
+                    "(настраивается в [subagents].max_spawns_per_call)"
                 )
-            if len(self._live) >= MAX_LIVE_CHILDREN:
-                raise ToolError(f"лимит порождения: живое дерево не более {MAX_LIVE_CHILDREN} детей")
+            if len(self._live) >= self._max_live:
+                raise ToolError(
+                    f"лимит порождения: живое дерево не более {self._max_live} детей "
+                    "(настраивается в [subagents].max_live)"
+                )
             # max_children limits a single concurrent batch (pending until wait_children).
             if self._limits.max_children is not None and len(self._pending) >= self._limits.max_children:
                 raise ToolError(f"лимит порождения: одновременно не более {self._limits.max_children} детей; сначала wait_children")
@@ -802,7 +816,10 @@ class ChildManager:
         if not repo.is_dir():
             raise ToolError("worktree_unavailable: каталог репозитория не найден")
         if self._depth + 1 > self._limits.max_depth:
-            raise ToolError(f"лимит порождения: глубина вложенности {self._limits.max_depth} достигнута")
+            raise ToolError(
+                f"лимит порождения: глубина вложенности {self._limits.max_depth} достигнута "
+                "(настраивается в [limits].max_depth)"
+            )
         if not self._runner_accepts_zone():
             raise ToolError("zone_runner_unsupported: runner не принимает zone-контекст")
         # Один base SHA для всех зон: разрешаем переданный SHA в полный коммит.
@@ -840,12 +857,16 @@ class ChildManager:
             )
             zone_limits = child_limits(self._limits, limits) if limits is not None else None
             with self._lock:
-                if self._spawns_since_wait >= MAX_SPAWNS_PER_CALL:
+                if self._spawns_since_wait >= self._max_spawns_per_call:
                     raise ToolError(
-                        f"лимит порождения: не более {MAX_SPAWNS_PER_CALL} порождений на вызов; сначала wait_zones"
+                        f"лимит порождения: не более {self._max_spawns_per_call} порождений на вызов; сначала wait_zones "
+                        "(настраивается в [subagents].max_spawns_per_call)"
                     )
-                if len(self._live) >= MAX_LIVE_CHILDREN:
-                    raise ToolError(f"лимит порождения: живое дерево не более {MAX_LIVE_CHILDREN} детей")
+                if len(self._live) >= self._max_live:
+                    raise ToolError(
+                        f"лимит порождения: живое дерево не более {self._max_live} детей "
+                        "(настраивается в [subagents].max_live)"
+                    )
                 if self._limits.max_children is not None and len(self._pending) >= self._limits.max_children:
                     raise ToolError(
                         f"лимит порождения: одновременно не более {self._limits.max_children} детей; сначала wait_zones"
@@ -1196,7 +1217,7 @@ class ChildManager:
         if not cycle_reserved and self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
             raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
         results: dict[str, ChildReport] = {}
-        slots = threading.BoundedSemaphore(MAX_PARALLEL_CHILDREN)
+        slots = threading.BoundedSemaphore(self._max_parallel)
 
         def work(child_id: str, role: str, goal: str) -> None:
             try:

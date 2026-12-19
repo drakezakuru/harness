@@ -329,7 +329,7 @@ class SidecarServer:
                 validate_event(ev)
                 persisted = dict(ev)
             if hasattr(self, "_idle") and event_name in {"step", "checkpoint", "usage", "child.started", "child.finished", "steer.applied",
-                                                                      "child_spawned", "child_step", "child_finished"}:
+                                                                      "child_spawned", "child_step", "child_finished", "todo.updated"}:
                 self._idle.record_progress()
             nxt_state, nxt_partial = reduce_cycle_state(self.state, persisted)
             self.state = nxt_state

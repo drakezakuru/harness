@@ -382,6 +382,12 @@ export function validateEventEnvelope(raw: unknown): Record<string, unknown> {
     validateQuestionPayload(raw);
   } else if (ev === "child_spawned" || ev === "child_step" || ev === "child_finished") {
     validateChildPayload(ev, raw);
+  } else if (ev === "todo.updated") {
+    const items = raw["items"];
+    if (!Array.isArray(items) || !items.every((it) => isPlainObject(it) && typeof it["content"] === "string" &&
+      (it["status"] === "pending" || it["status"] === "in_progress" || it["status"] === "completed"))) {
+      throw new ProtocolValidationError("invalid_request", "invalid todo.updated payload");
+    }
   } else if (ev === "question.answered") {
     if (typeof raw["question_id"] !== "string" || !raw["question_id"] ||
         (raw["by"] === "owner" ? typeof raw["answer"] !== "string" : raw["by"] !== "stop" || raw["answer"] !== null)) {

@@ -172,6 +172,18 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       break;
     }
     case "waiting_children": r.state = "waiting_children"; break;
+    case "todo.updated": {
+      const items = Array.isArray(w.items) ? w.items : [];
+      r.tasks = items.flatMap((raw, idx) => {
+        if (!raw || typeof raw !== "object") return [];
+        const rec = raw as Record<string, unknown>;
+        const title = str(rec.content);
+        if (!title) return [];
+        const status = str(rec.status);
+        return [{ id: `todo-${idx}`, title, done: status === "completed", active: status === "in_progress" }];
+      });
+      break;
+    }
     case "provider.retry":
       r.modelWait = {
         attempt: num(w.attempt),

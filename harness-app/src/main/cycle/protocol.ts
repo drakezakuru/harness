@@ -146,6 +146,7 @@ export const EVENT_SPECIFIC_FIELDS: Record<string, ReadonlySet<string>> = {
   "provider.fallback": new Set(["from_model", "to_model", "reason", "owner_approved"]),
   usage: new Set(["tokens_in", "tokens_out", "usd", "tracked"]),
   "budget.warning": new Set(["pct", "limit_kind", "threshold"]),
+  "todo.updated": new Set(["items", "counts"]),
   error: new Set(["code", "message", "fatal", "step"]),
   heartbeat: new Set(["step", "elapsed_ms", "activity", "idle", "claims"]),
 };
