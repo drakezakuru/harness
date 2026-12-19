@@ -1215,6 +1215,9 @@ class ChildManager:
         isolated: frozenset[str] | set[str] = frozenset(),
     ) -> str:
         if not cycle_reserved and self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
+            # W049-07: release live slots and record failure reason even when cycle budget rejects the batch.
+            for child_id, role, _ in batch:
+                self._finalize(child_id, ChildReport(child_id, role, "cycles_exhausted: нет свободного цикла review→fix", True, "cycles_exhausted", status="failed", reason="cycles_exhausted"))
             raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
         results: dict[str, ChildReport] = {}
         slots = threading.BoundedSemaphore(self._max_parallel)
@@ -1306,14 +1309,17 @@ class ChildManager:
             join_readers()
             if self._budget is not None:
                 self._budget.settle_cycle()
-        for child_id, role, _ in batch:
-            results.setdefault(child_id, ChildReport(child_id, role, "остановлено до запуска", True, "stopped"))
-        for child_id, report in list(results.items()):
-            zone = self._zone_children.get(child_id)
-            if zone is not None and report.status is None:
-                results[child_id] = self._finalize_zone(child_id, zone, report)
-        for child_id, report in results.items():
-            self._finalize(child_id, report)
+            # W049-07: guarantee every child in this batch leaves `_live` and has a recorded terminal report
+            # even if thread startup or dispatching raised an unexpected exception.
+            for child_id, role, _ in batch:
+                if child_id not in results:
+                    results[child_id] = ChildReport(child_id, role, "остановлено до запуска", True, "stopped")
+            for child_id, report in list(results.items()):
+                zone = self._zone_children.get(child_id)
+                if zone is not None and report.status is None:
+                    results[child_id] = self._finalize_zone(child_id, zone, report)
+            for child_id, report in results.items():
+                self._finalize(child_id, report)
         lines = []
         for child_id, _, _ in batch:
             r = self._results[child_id]

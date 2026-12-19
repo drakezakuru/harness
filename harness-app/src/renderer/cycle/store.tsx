@@ -14,6 +14,7 @@ import { launchParams } from "../api/cycle";
 import type { BridgeEvent } from "../../shared/ipc";
 import { UUID_RE, type OperationName } from "../../shared/contract";
 import { isTerminalCycle, newRealRun, realCycleReducer } from "./reducer";
+import { CycleSeqDeduper, reconnectBackoffMs } from "./connection";
 import type { FakeCycleTransport, FakeScenarioHooks } from "./fake-core";
 import type {
   CycleLaunch,
@@ -182,6 +183,7 @@ export function CycleProvider({
   folderId,
   fakeTransport: externalFake,
   backendScope,
+  autoReconnect = false,
 }: {
   children: ReactNode;
   client?: DesktopClient | null;
@@ -190,6 +192,8 @@ export function CycleProvider({
   folderId?: string | null;
   fakeTransport?: FakeCycleTransport;
   backendScope?: BackendCycleScope;
+  /** Enable automatic exponential backoff retries after `cycle.status` fails (W049-05). */
+  autoReconnect?: boolean;
 }) {
   const resolveScopedMode = useCallback((): "fake" | "real" => {
     if (initialEngineMode) return initialEngineMode;
@@ -239,6 +243,15 @@ export function CycleProvider({
   const launchInProgress = useRef(false);
   const launchStreams = useRef(new Map<string, { cycle: string; previous?: CycleRunSnapshot }>());
   const earlyStreamEnd = useRef(new Map<string, Extract<BridgeEvent, { kind: "state" }>>());
+  const seqDeduper = useRef(new CycleSeqDeduper());
+  const reconnectAttempt = useRef(0);
+  const reconnectTimer = useRef<number | null>(null);
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimer.current !== null) {
+      window.clearTimeout(reconnectTimer.current);
+      reconnectTimer.current = null;
+    }
+  }, []);
   const settleLaunch = useCallback((event: Extract<BridgeEvent, { kind: "state" }>) => {
     if (event.state !== "failed" && event.state !== "ended" && event.state !== "cancelled_local") return;
     const launch = launchStreams.current.get(event.streamId);
@@ -263,20 +276,62 @@ export function CycleProvider({
     return fakeTransport?.subscribe(setFakeRuns);
   }, [fakeTransport]);
   useEffect(() => {
-    if (engineMode !== "real" || !client) return;
+    if (engineMode !== "real" || !client) {
+      clearReconnectTimer();
+      reconnectAttempt.current = 0;
+      seqDeduper.current.reset();
+      return;
+    }
     let live = true;
+    clearReconnectTimer();
     setStatusLoading(true);
     // A retry must not pretend the engine is back before the status call succeeds.
     const unsubscribe = client.onEvent(event => {
-      if (event.kind === "cycle") dispatch({ type: "event", cycle: event.cycle, folderId: event.folderId, envelope: event.envelope });
+      if (event.kind === "cycle") {
+        const seq = (event.envelope as { seq?: unknown } | undefined)?.seq;
+        if (!seqDeduper.current.accept(event.cycle, seq)) return;
+        dispatch({ type: "event", cycle: event.cycle, folderId: event.folderId, envelope: event.envelope });
+      }
       if (event.kind === "state" && event.op === "cycle.start") settleLaunch(event);
     });
     void client.invokeFrame("cycle.status").then(frame => {
       if (!Array.isArray(frame.cycles)) throw new Error("Invalid cycle status response.");
-      if (live) { setStatusUnavailable(false); dispatch({ type: "statuses", rows: frame.cycles }); }
-    }).catch(e => { if (live) { setStatusUnavailable(true); setError(cycleError(e)); } }).finally(() => { if (live) setStatusLoading(false); });
-    return () => { live = false; unsubscribe(); };
-  }, [client, engineMode, settleLaunch, statusAttempt]);
+      if (live) {
+        reconnectAttempt.current = 0;
+        clearReconnectTimer();
+        setStatusUnavailable(false);
+        dispatch({ type: "statuses", rows: frame.cycles });
+      }
+    }).catch(e => {
+      if (live) {
+        setStatusUnavailable(true);
+        setError(cycleError(e));
+        if (autoReconnect) {
+          const delay = reconnectBackoffMs(reconnectAttempt.current);
+          reconnectAttempt.current += 1;
+          clearReconnectTimer();
+          reconnectTimer.current = window.setTimeout(() => {
+            reconnectTimer.current = null;
+            if (live) setStatusAttempt(n => n + 1);
+          }, delay);
+        }
+      }
+    }).finally(() => { if (live) setStatusLoading(false); });
+    return () => {
+      live = false;
+      clearReconnectTimer();
+      unsubscribe();
+    };
+  }, [client, engineMode, settleLaunch, statusAttempt, clearReconnectTimer, autoReconnect]);
+
+  // Ensure busy flags and timers are cleared cleanly if the provider unmounts mid-session (W049-05).
+  useEffect(() => () => {
+    clearReconnectTimer();
+    launchInProgress.current = false;
+    launchStreams.current.clear();
+    earlyStreamEnd.current.clear();
+    setBusy(false);
+  }, [clearReconnectTimer]);
 
   const setEngineMode = useCallback((mode: "fake" | "real") => {
     if (mode === engineMode || launchInProgress.current || (mode === "real" && !client) || (mode === "fake" && realRunsRef.current.some(r => !isTerminalCycle(r.state)))) return;

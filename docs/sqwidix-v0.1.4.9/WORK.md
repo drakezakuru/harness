@@ -20,4 +20,15 @@
 
 ## W2 — Надёжность ядра и восстановление после сбоев (`W049-05..08`)
 
+- `W049-05`: `cycle/connection.ts` — добавлены `reconnectBackoffMs` (ограниченный экспоненциальный backoff `1s → 2s → 4s → 8s → 15s`) и `CycleSeqDeduper` (дедупликация повторно доставленных событий по `seq`). `cycle/store.tsx` — интеграция дедупликации событий, опциональный `autoReconnect` (по умолчанию `false`, чтобы не ломать контракт одиночного автоповтора `S134-21`), гарантированный сброс таймеров, `launchInProgress`, `launchStreams`, `earlyStreamEnd` и `busy` при размонтировании/смене режима.
+- `W049-06`: `harness/src/harness/session.py` — проверены все записи (все уже используют `atomic_write_bytes(..., mode=0o600)`), добавлен `fh.flush()` в `_append_jsonl`, добавлены `read_jsonl_diagnostics()` и `diagnose_session_journals()` для аккуратной диагностики повреждённых/оборванных строк без падения `resume`.
+- `W049-07`: `harness/src/harness/children.py` — гарантированное освобождение слотов `_live` и фиксация причины завершения (`cycles_exhausted` / `stopped` / `crash`) внутри `_run_batch` при любом исключении, включая отказ `reserve_cycle` и сбои запуска потоков.
+- `W049-08`: `harness/src/harness/loop.py` — безрисковых правок протокола не требовалось; основной файл оставлен нетронутым во избежание регрессий перед `0.1.5.0`.
+- Проверки W2:
+  - Vitest `tests/ui/connection-recovery.test.tsx`: 5/5 OK
+  - pytest `tests/test_w049_reliability.py`: 4/4 OK; регрессия `test_stop_no_child_leak`, `test_max_children_per_batch`, `test_v0146_z2_children_events`, `test_v0145_z2_session_loop`: 50/50 OK
+  - `npm run typecheck`, `npm run build`, `unwired_guard.py`, `check-docs`: OK (0 errors)
+
+## W3 — Безопасный импорт пресетов (`presets.import --trust`) и IPC 5 (`W049-09..11`)
+
 - В работе.

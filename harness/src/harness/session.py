@@ -164,6 +164,7 @@ class Session:
         with self._journal_lock:
             with open_private_append(self.dir / name) as fh:
                 fh.write(line)
+                fh.flush()
             if name == "session.jsonl":
                 self._observed_seq += 1
             return self._observed_seq
@@ -638,6 +639,46 @@ def read_rewind_history(session_dir: Path) -> list[dict[str, Any]]:
 
 def read_rewind_seqs(session_dir: Path) -> set[int]:
     return {int(row["write_seq"]) for row in read_rewind_history(session_dir)}
+
+
+def read_jsonl_diagnostics(path: Path | str) -> tuple[list[dict[str, Any]], int]:
+    """Read valid JSON object rows from a JSONL file without raising on torn/corrupt lines (W049-06).
+
+    Returns ``(valid_rows, corrupt_line_count)`` so resume/diagnostics can report corruption cleanly.
+    """
+    rows: list[dict[str, Any]] = []
+    corrupt = 0
+    try:
+        raw = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return rows, corrupt
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            item = json.loads(stripped)
+        except ValueError:
+            corrupt += 1
+            continue
+        if isinstance(item, dict):
+            rows.append(item)
+        else:
+            corrupt += 1
+    return rows, corrupt
+
+
+def diagnose_session_journals(session_dir: Path | str) -> dict[str, int]:
+    """Count corrupt/torn JSONL lines across core session journals without failing resume (W049-06)."""
+    base = Path(session_dir)
+    report: dict[str, int] = {}
+    for name in ("session.jsonl", "transcript.jsonl", CHECKPOINT_HISTORY, QUERY_JOURNAL):
+        p = base / name
+        if p.is_file():
+            _, bad = read_jsonl_diagnostics(p)
+            if bad:
+                report[name] = bad
+    return report
 
 
 def _query_journal_lines(path: Path) -> tuple[int, bool]:

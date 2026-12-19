@@ -7,7 +7,7 @@ import { DesktopClient } from "../../src/renderer/api/client";
 import { CycleProvider } from "../../src/renderer/cycle/store";
 import CyclePanel from "../../src/renderer/cycle/components/CyclePanel";
 import { ConnectionRecoveryNotice } from "../../src/renderer/cycle/components/ConnectionRecoveryNotice";
-import { connectionPhase } from "../../src/renderer/cycle/connection";
+import { CycleSeqDeduper, connectionPhase, reconnectBackoffMs } from "../../src/renderer/cycle/connection";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear(); });
@@ -108,5 +108,42 @@ describe("S134-21 connection recovery notice", () => {
     await flush();
     expect(desktop.statusCalls()).toBe(3);
     expect(screen.queryByTestId("connection-recovery-notice")).toBeNull();
+  });
+
+  it("computes bounded exponential backoff and deduplicates replayed cycle seqs (W049-05)", () => {
+    expect(reconnectBackoffMs(0)).toBe(1_000);
+    expect(reconnectBackoffMs(1)).toBe(2_000);
+    expect(reconnectBackoffMs(2)).toBe(4_000);
+    expect(reconnectBackoffMs(3)).toBe(8_000);
+    expect(reconnectBackoffMs(4)).toBe(15_000);
+    expect(reconnectBackoffMs(50)).toBe(15_000);
+
+    const deduper = new CycleSeqDeduper();
+    expect(deduper.accept("c-1", 1)).toBe(true);
+    expect(deduper.accept("c-1", 1)).toBe(false);
+    expect(deduper.accept("c-1", 0)).toBe(false);
+    expect(deduper.accept("c-1", 2)).toBe(true);
+    expect(deduper.accept("c-2", 1)).toBe(true);
+    expect(deduper.accept("c-1", undefined)).toBe(true);
+    deduper.reset("c-1");
+    expect(deduper.accept("c-1", 1)).toBe(true);
+  });
+
+  it("retries with exponential backoff when autoReconnect is enabled (W049-05)", async () => {
+    const desktop = mockDesktop((call) => (call <= 2 ? failure() : success()));
+    const { unmount } = render(
+      <LanguageProvider>
+        <CycleProvider client={new DesktopClient(desktop)} initialEngineMode="real" folderId="f-1" autoReconnect>
+          <div />
+        </CycleProvider>
+      </LanguageProvider>,
+    );
+    await flush();
+    expect(desktop.statusCalls()).toBe(1);
+    await flush(1_000);
+    expect(desktop.statusCalls()).toBe(2);
+    await flush(2_000);
+    expect(desktop.statusCalls()).toBe(3);
+    unmount();
   });
 });
