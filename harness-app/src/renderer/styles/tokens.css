@@ -1,80 +1,238 @@
-/* Studio surfaces. The provider chooses the theme on documentElement. */
+/*
+ * Studio surfaces (W046-15). The provider resolves the theme on `documentElement`:
+ * `zai-dark` / `zai-light` are the monochrome pair of the 0.1.4.6 mock-ups (the default look, also
+ * what `system` resolves to); `dark` / `light` are the older accent variants kept for preferences.
+ *
+ * Roles (mock-ups):
+ *   canvas is darker than the sidebar; cards separate by tone only — shadows belong to popovers
+ *   and modals; `--primary` is the inverse button (white on dark, black on light); colour is used
+ *   only for statuses (ok / warn / bad), access modes and agent avatars.
+ */
 :root,
 :root[data-theme="zai-dark"],
 .ss-sample[data-theme="zai-dark"] {
   color-scheme: dark;
-  --bg-shell: #101010;
-  --bg-sidebar: #202020;
-  --bg-canvas: #161616;
-  --bg-sidepane: #1c1c1c;
-  --bg-card: #232323;
-  --bg-composer: #232323;
-  --fg-primary: #f5f5f5;
-  --fg-muted: #a3a3a3;
-  --brand: #fff;
-  --brand-fg: #111;
-  --border: rgb(255 255 255 / 10%);
-  --success: #46bf72;
-  --warning: #ff8a30;
-  --destructive: #ff5c5c;
+
+  /* shell chrome */
+  --shell: #232323;
+  --sidebar: #2a2a2a;
+  --canvas: #161616;
+  --pane: #161616;
+
+  /* surfaces */
+  --card: #2a2a2a;
+  --card-2: #212121;
+  --hover: rgb(255 255 255 / 6%);
+  --sel: rgb(255 255 255 / 9%);
+  --pick: #3d3d3d;
+  --bubble: #282828;
+  --line: rgb(255 255 255 / 10%);
+  --kbd-bg: rgb(255 255 255 / 8%);
+  --scrim: rgb(0 0 0 / 60%);
+
+  /* ink */
+  --fg: #f4f4f4;
+  --fg-2: #9a9a9a;
+  --fg-3: #6d6d6d;
+
+  /* actions and statuses */
+  --primary: #ffffff;
+  --primary-fg: #111;
+  --ok: #46bf72;
+  --warn: #ff8a30;
+  --bad: #ff5c5c;
+  --link: #7cb8ff;
+  --diff-add-bg: #1f3523;
+  --diff-del-bg: #3a2022;
+  --shadow-float: 0 12px 40px rgb(0 0 0 / 53%);
+
+  /* legacy names → the same roles (settings and older components still read these) */
+  --bg-shell: var(--shell);
+  --bg-sidebar: var(--sidebar);
+  --bg-canvas: var(--canvas);
+  --bg-sidepane: var(--pane);
+  --bg-card: var(--card);
+  --bg-composer: var(--card);
+  --bg-popover: #303030;
+  --fg-primary: var(--fg);
+  --fg-muted: var(--fg-2);
+  --brand: var(--primary);
+  --brand-fg: var(--primary-fg);
+  --border: var(--line);
+  --border-hover: rgb(255 255 255 / 22%);
+  --success: var(--ok);
+  --warning: var(--warn);
+  --destructive: var(--bad);
+  --backdrop: var(--scrim);
+  --scrollbar-thumb: rgb(255 255 255 / 15%);
+  --diff-add-fg: color-mix(in srgb, var(--ok) 78%, var(--fg));
+  --diff-del-fg: color-mix(in srgb, var(--bad) 78%, var(--fg));
 }
 :root[data-theme="dark"],
 .ss-sample[data-theme="dark"] {
   color-scheme: dark;
-  --bg-shell: #0a0a0a;
-  --bg-sidebar: #0a0a0a;
-  --bg-canvas: #171717;
-  --bg-sidepane: #1c1c1c;
-  --bg-card: #262626;
-  --bg-composer: #262626;
-  --fg-primary: #e5e5e5;
-  --fg-muted: #a3a3a3;
-  --brand: #00a6f4;
-  --brand-fg: #fff;
-  --border: rgb(250 250 250 / 10%);
-  --success: #00c950;
-  --warning: #f0b100;
-  --destructive: #fb2c36;
+
+  --shell: #1b1b1b;
+  --sidebar: #242424;
+  --canvas: #171717;
+  --pane: #171717;
+
+  --card: #262626;
+  --card-2: #1f1f1f;
+  --hover: rgb(255 255 255 / 6%);
+  --sel: rgb(0 166 244 / 16%);
+  --pick: #333333;
+  --bubble: #282828;
+  --line: rgb(250 250 250 / 10%);
+  --kbd-bg: rgb(255 255 255 / 8%);
+  --scrim: rgb(0 0 0 / 45%);
+
+  --fg: #e5e5e5;
+  --fg-2: #a3a3a3;
+  --fg-3: #777777;
+
+  --primary: #00a6f4;
+  --primary-fg: #ffffff;
+  --ok: #00c950;
+  --warn: #f0b100;
+  --bad: #fb2c36;
+  --link: #7cb8ff;
+  --diff-add-bg: color-mix(in srgb, var(--ok) 14%, var(--canvas));
+  --diff-del-bg: color-mix(in srgb, var(--bad) 14%, var(--canvas));
+  --shadow-float: 0 12px 44px rgb(0 0 0 / 24%), 0 2px 8px rgb(0 0 0 / 10%);
+
+  --bg-shell: var(--shell);
+  --bg-sidebar: var(--sidebar);
+  --bg-canvas: var(--canvas);
+  --bg-sidepane: var(--pane);
+  --bg-card: var(--card);
+  --bg-composer: var(--card);
+  --bg-popover: color-mix(in srgb, var(--pane) 95%, var(--fg));
+  --fg-primary: var(--fg);
+  --fg-muted: var(--fg-2);
+  --brand: var(--primary);
+  --brand-fg: var(--primary-fg);
+  --border: var(--line);
+  --border-hover: rgb(250 250 250 / 25%);
+  --success: var(--ok);
+  --warning: var(--warn);
+  --destructive: var(--bad);
+  --backdrop: var(--scrim);
+  --scrollbar-thumb: color-mix(in srgb, var(--fg-muted) 38%, transparent);
+  --diff-add-fg: color-mix(in srgb, var(--ok) 72%, var(--fg));
+  --diff-del-fg: color-mix(in srgb, var(--bad) 72%, var(--fg));
 }
 :root[data-theme="light"],
 .ss-sample[data-theme="light"] {
   color-scheme: light;
-  --bg-shell: #ebebeb;
-  --bg-sidebar: #f5f5f5;
-  --bg-canvas: #fafafa;
-  --bg-sidepane: #fff;
-  --bg-card: #fff;
-  --bg-composer: #fff;
-  --fg-primary: #171717;
-  --fg-muted: #737373;
-  --brand: #00bcff;
-  --brand-fg: #fff;
-  --border: rgb(10 10 10 / 10%);
-  --success: #00a63e;
-  --warning: #d08700;
-  --destructive: #e7000b;
+
+  --shell: #e8e8ea;
+  --sidebar: #f5f5f5;
+  --canvas: #fafafa;
+  --pane: #ffffff;
+
+  --card: #ffffff;
+  --card-2: #f1f1f2;
+  --hover: rgb(0 0 0 / 4%);
+  --sel: rgb(0 166 244 / 12%);
+  --pick: #e4e4e6;
+  --bubble: #ececec;
+  --line: rgb(10 10 10 / 10%);
+  --kbd-bg: rgb(0 0 0 / 5%);
+  --scrim: rgb(0 0 0 / 20%);
+
+  --fg: #171717;
+  --fg-2: #737373;
+  --fg-3: #a2a2a2;
+
+  --primary: #00bcff;
+  --primary-fg: #ffffff;
+  --ok: #00a63e;
+  --warn: #d08700;
+  --bad: #e7000b;
+  --link: #1d6fd6;
+  --diff-add-bg: color-mix(in srgb, var(--ok) 13%, var(--canvas));
+  --diff-del-bg: color-mix(in srgb, var(--bad) 13%, var(--canvas));
+  --shadow-float: 0 12px 44px rgb(0 0 0 / 24%), 0 2px 8px rgb(0 0 0 / 10%);
+
+  --bg-shell: var(--shell);
+  --bg-sidebar: var(--sidebar);
+  --bg-canvas: var(--canvas);
+  --bg-sidepane: var(--pane);
+  --bg-card: var(--card);
+  --bg-composer: var(--card);
+  --bg-popover: var(--card);
+  --fg-primary: var(--fg);
+  --fg-muted: var(--fg-2);
+  --brand: var(--primary);
+  --brand-fg: var(--primary-fg);
+  --border: var(--line);
+  --border-hover: rgb(10 10 10 / 25%);
+  --success: var(--ok);
+  --warning: var(--warn);
+  --destructive: var(--bad);
+  --backdrop: var(--scrim);
+  --scrollbar-thumb: color-mix(in srgb, var(--fg-muted) 38%, transparent);
+  --diff-add-fg: color-mix(in srgb, var(--ok) 72%, var(--fg));
+  --diff-del-fg: color-mix(in srgb, var(--bad) 72%, var(--fg));
 }
 :root[data-theme="zai-light"],
 .ss-sample[data-theme="zai-light"] {
   color-scheme: light;
-  --bg-shell: #ececec;
-  --bg-sidebar: #f0f0f0;
-  --bg-canvas: #f8f8f8;
-  --bg-sidepane: #fff;
-  --bg-card: #fff;
-  --bg-composer: #fff;
-  --fg-primary: #171717;
-  --fg-muted: #737373;
-  --brand: #000;
-  --brand-fg: #fff;
-  --border: rgb(13 13 13 / 10%);
-  --success: #1e8a3e;
-  --warning: #e07b00;
-  --destructive: #e03131;
+
+  --shell: #e6e6e8;
+  --sidebar: #ececee;
+  --canvas: #f8f8f8;
+  --pane: #f8f8f8;
+
+  --card: #ffffff;
+  --card-2: #f1f1f2;
+  --hover: rgb(0 0 0 / 4%);
+  --sel: rgb(0 0 0 / 7%);
+  --pick: #ececee;
+  --bubble: #ececec;
+  --line: rgb(0 0 0 / 10%);
+  --kbd-bg: rgb(0 0 0 / 5%);
+  --scrim: rgb(0 0 0 / 20%);
+
+  --fg: #171717;
+  --fg-2: #6f6f6f;
+  --fg-3: #a2a2a2;
+
+  --primary: #111;
+  --primary-fg: #ffffff;
+  --ok: #1f9d55;
+  --warn: #d96a10;
+  --bad: #d93636;
+  --link: #1d6fd6;
+  --diff-add-bg: #e3f5e6;
+  --diff-del-bg: #fbe6e6;
+  --shadow-float: 0 12px 40px rgb(0 0 0 / 13%);
+
+  --bg-shell: var(--shell);
+  --bg-sidebar: var(--sidebar);
+  --bg-canvas: var(--canvas);
+  --bg-sidepane: var(--pane);
+  --bg-card: var(--card);
+  --bg-composer: var(--card);
+  --bg-popover: var(--card);
+  --fg-primary: var(--fg);
+  --fg-muted: var(--fg-2);
+  --brand: var(--primary);
+  --brand-fg: var(--primary-fg);
+  --border: var(--line);
+  --border-hover: rgb(0 0 0 / 22%);
+  --success: var(--ok);
+  --warning: var(--warn);
+  --destructive: var(--bad);
+  --backdrop: var(--scrim);
+  --scrollbar-thumb: color-mix(in srgb, var(--fg-muted) 38%, transparent);
+  --diff-add-fg: color-mix(in srgb, var(--ok) 78%, var(--fg));
+  --diff-del-fg: color-mix(in srgb, var(--bad) 78%, var(--fg));
 }
 :root {
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-sans: "Inter", "Noto Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Noto Sans Mono", ui-monospace, Menlo, Consolas, monospace;
   --ui-font-size: 14px;
   --code-font-size: 13px;
   --text-sidebar: calc(var(--ui-font-size) - 1px);
@@ -83,21 +241,15 @@
   --radius-panel: 12px;
   --radius-dialog: 16px;
   --radius-pill: 999px;
+  --radius-canvas: 14px;
   --header-height: 48px;
-  --bg-hover: color-mix(in srgb, var(--fg-primary) 6%, transparent);
-  --bg-selected: color-mix(in srgb, var(--fg-primary) 11%, transparent);
-  --bg-popover: color-mix(in srgb, var(--bg-sidepane) 95%, var(--fg-primary));
-  --fg-secondary: color-mix(in srgb, var(--fg-primary) 75%, var(--fg-muted));
-  --fg-caption: color-mix(in srgb, var(--fg-muted) 84%, var(--fg-primary));
-  --border-hover: color-mix(in srgb, var(--fg-primary) 25%, transparent);
-  --focus-ring: color-mix(in srgb, var(--fg-primary) 75%, var(--brand));
-  --backdrop: rgb(0 0 0 / 40%);
-  --shadow-float: 0 12px 44px rgb(0 0 0 / 24%), 0 2px 8px rgb(0 0 0 / 10%);
-  --scrollbar-thumb: color-mix(in srgb, var(--fg-muted) 38%, transparent);
-  --diff-add-bg: color-mix(in srgb, var(--success) 13%, var(--bg-canvas));
-  --diff-del-bg: color-mix(in srgb, var(--destructive) 13%, var(--bg-canvas));
-  --diff-add-fg: color-mix(in srgb, var(--success) 72%, var(--fg-primary));
-  --diff-del-fg: color-mix(in srgb, var(--destructive) 72%, var(--fg-primary));
+  --bg-hover: var(--hover);
+  --bg-selected: var(--sel);
+  --fg-secondary: color-mix(in srgb, var(--fg) 75%, var(--fg-2));
+  --fg-caption: color-mix(in srgb, var(--fg-2) 84%, var(--fg));
+  --focus-ring: color-mix(in srgb, var(--fg) 75%, var(--primary));
+
+  /* the eight agent colours (avatars, role names); eyes and badge ink are theme-independent */
   --agent-0: #54b9a6;
   --agent-1: #f19d38;
   --agent-2: #6464ef;
@@ -109,4 +261,7 @@
   --agent-8: #ea4045;
   --agent-eye: #fff;
   --agent-badge-ink: #111;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; }
 }

@@ -1,3 +1,4 @@
+@import "./primitives.css";
 @layer theme, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source("../");
@@ -10,6 +11,7 @@
   font: var(--ui-font-size)/1.45 var(--font-sans); text-align: start;
 }
 .studio-shell *, .studio-shell *::before, .studio-shell *::after { box-sizing: border-box; }
+.studio-shell .lucide, :where(.st-sidebar, .st-palette, .st-rail, .st-notice) .lucide { flex: none; }
 :where(.st-sidebar, .st-palette, .st-rail, .st-notice) :where(button, input) {
   margin: 0; font: inherit; color: inherit; border: 0; background: transparent;
 }
@@ -17,7 +19,7 @@
 :where(.st-sidebar, .st-palette, .st-rail, .st-notice) :where(button, input):focus-visible,
 .st-divider:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 :where(.st-sidebar, .st-palette, .st-rail, .st-notice) :where(button:disabled) { opacity: .38; cursor: default; }
-:where(.st-sidebar, .st-palette, .st-rail, .st-notice) .lucide { width: 16px; height: 16px; flex: none; stroke-width: 1.65; }
+:where(.st-sidebar, .st-palette, .st-rail, .st-notice) .lucide { width: 16px; height: 16px; stroke-width: 1.65; }
 .st-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .st-nav-frame, .st-inspector-frame, .st-canvas { min-width: 0; min-inline-size: 0; min-height: 0; }
 .st-nav-frame { flex: 0 0 var(--st-left); }

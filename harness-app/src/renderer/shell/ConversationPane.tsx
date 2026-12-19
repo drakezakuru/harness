@@ -256,7 +256,7 @@ function ApprovalSlot({ studio, permission }: { studio: Studio; permission?: Rea
   if (approval.source !== "studio" || approval.localOnly !== true) return null;
   return <PermissionCard key={approval.id} approval={approval} decide={resolveApproval} steer={submit} />;
 }
-export default function ConversationPane({ permission, claims }: { permission?: ReactNode; claims?: readonly FileClaimInfo[] } = {}) {
+export default function ConversationPane({ permission, claims, presetCards, onSavePreset }: { permission?: ReactNode; claims?: readonly FileClaimInfo[]; presetCards?: ReactNode; onSavePreset?: () => void } = {}) {
   const studio = useStudio(), { t } = useI18n();
   const { thread, folderName, diffs, openTab, tab, togglePane } = studio;
   const cycle = useOptionalCycle();
@@ -281,6 +281,7 @@ export default function ConversationPane({ permission, claims }: { permission?: 
       <CyclePanel folderId={studio.folderId} folderName={folderName} threadId={thread?.id ?? "default"} currentPermission={studio.permissionMode} />
       <Suspense fallback={null}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}<Composer />
       {!thread && <QuickActions openTab={openTab} />}
+      {!thread && presetCards}
     </div></div>
   </section>;
 }
