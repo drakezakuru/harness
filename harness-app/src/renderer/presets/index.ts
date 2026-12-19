@@ -5,17 +5,19 @@
 //                  then render <SavePresetDialog open sessionId turn onClose … />
 // Nothing here imports from renderer/shell/** or renderer/components/**. The save dialog is a lazy chunk (W046-18).
 import { createElement, lazy, Suspense } from "react";
+import type { ImportPresetDialogProps } from "./ImportPresetDialog";
 import type { SavePresetDialogProps } from "./SavePresetDialog";
 import "./presets.css";
 
 export { PresetCards, PresetsSidebarGroup, type PresetApplyHandler, type PresetCardsProps, type PresetsSidebarGroupProps } from "./PresetList";
 export {
   describePreset, presetAge, PresetFolderRequired, presetSlug, resetDemoPresets, usePresets,
-  type PresetApplyResult, type PresetSaveRequest, type PresetSummary,
+  type PresetApplyResult, type PresetArchiveChoice, type PresetImportResult, type PresetSaveRequest, type PresetSummary,
 } from "./store";
-export type { SavePresetDialogProps };
+export type { ImportPresetDialogProps, SavePresetDialogProps };
 
 const LazySavePresetDialog = lazy(() => import("./SavePresetDialog"));
+const LazyImportPresetDialog = lazy(() => import("./ImportPresetDialog"));
 
 /** What the shell hands over when the user picks «Сохранить как пресет» for a task. */
 export type PresetSource = { sessionId: string | null; turn?: number };
@@ -24,4 +26,10 @@ export type PresetSource = { sessionId: string | null; turn?: number };
 export function SavePresetDialog(props: SavePresetDialogProps) {
   if (!props.open) return null;
   return createElement(Suspense, { fallback: null }, createElement(LazySavePresetDialog, props));
+}
+
+/** Lazy import dialog (IPC 5 `presets.import`, W049-10). */
+export function ImportPresetDialog(props: ImportPresetDialogProps) {
+  if (!props.open) return null;
+  return createElement(Suspense, { fallback: null }, createElement(LazyImportPresetDialog, props));
 }

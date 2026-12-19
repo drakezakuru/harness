@@ -11,7 +11,7 @@ import { redactText, redactValue } from "./redact";
 import { declaredTimeout, runCli } from "./runner";
 
 export const CORE_CATALOG_OPS = [
-  "presets.list", "presets.show", "presets.save", "presets.apply", "presets.delete",
+  "presets.list", "presets.show", "presets.save", "presets.apply", "presets.import", "presets.delete",
   "subagents.list", "subagents.get", "subagents.save", "subagents.delete",
 ] as const;
 export type CoreCatalogOp = (typeof CORE_CATALOG_OPS)[number];
@@ -25,6 +25,8 @@ export interface CoreCatalogOptions {
   sessionDir: string;
   /** Private main-generated TOML config (desktop scope without a folder). */
   configFor: (folder?: { id: string; path: string }) => string;
+  /** Resolves a main-only native file picker token for `presets.import` (never a raw renderer path). */
+  resolvePresetArchive?: (archiveId: string) => string | undefined;
   signal: AbortSignal;
   track?: (run: Promise<unknown>) => () => void;
 }
@@ -35,7 +37,11 @@ type Built = { argv: string[]; stdin?: string; family: "preset" | "subagent"; sa
 export function buildCoreCatalogCommand(
   op: CoreCatalogOp,
   params: Record<string, unknown>,
-  ctx: { desktopConfig: () => string; folder?: { path: string; config: () => string } },
+  ctx: {
+    desktopConfig: () => string;
+    folder?: { path: string; config: () => string };
+    resolvePresetArchive?: (archiveId: string) => string | undefined;
+  },
 ): Built {
   switch (op) {
     case "presets.list":
@@ -69,6 +75,20 @@ export function buildCoreCatalogCommand(
       return {
         family: "preset",
         argv: ["presets", "apply", parsePresetSlug(params["presetSlug"]), "--workdir", ctx.folder.path, "--json", "--config", ctx.folder.config()],
+      };
+    }
+    case "presets.import": {
+      const archiveId = params["archiveId"];
+      if (typeof archiveId !== "string" || !archiveId) {
+        throw bridgeError("invalid_request", "invalid_param", "archiveId: chosen archive token expected");
+      }
+      const archivePath = ctx.resolvePresetArchive?.(archiveId);
+      if (!archivePath) {
+        throw bridgeError("invalid_request", "unknown_archive", "presets.import: archive selection expired or unknown; choose the file again");
+      }
+      return {
+        family: "preset",
+        argv: ["presets", "import", archivePath, "--json"],
       };
     }
     case "subagents.list":
@@ -168,6 +188,18 @@ export function normalizeCoreCatalogOutput(
       const preset = presetFromWire(itemOf(doc, ["preset", "manifest"]));
       return preset ? { type: op, preset } : badOutput(op);
     }
+    case "presets.import": {
+      const row = isObj(doc) ? doc : {};
+      const preset = presetFromWire(itemOf(doc, ["preset", "manifest"]));
+      if (!preset) return badOutput(op);
+      const warnings = Array.isArray(row["warnings"]) ? row["warnings"].filter((w): w is string => typeof w === "string") : [];
+      return {
+        type: op,
+        preset,
+        trusted: params["presetImportTrust"] === true && !preset.untrusted,
+        warnings: warnings.map((w) => w.slice(0, 500)).slice(0, 20),
+      };
+    }
     case "presets.apply": {
       const row = isObj(doc) ? doc : {};
       const session = row["session"] ?? row["session_id"] ?? row["sessionId"];
@@ -211,6 +243,7 @@ export class CoreCatalog {
     const built = buildCoreCatalogCommand(op, params, {
       desktopConfig: () => this.opts.configFor(),
       ...(folder ? { folder: { path: folder.path, config: () => this.opts.configFor(folder) } } : {}),
+      resolvePresetArchive: this.opts.resolvePresetArchive,
     });
     // 0.1.4.6: the core refuses `presets apply` in a folder it does not trust (`untrusted_workdir`), and the
     // Desktop has no trust operation of its own. The native confirmation was already consumed by the bridge

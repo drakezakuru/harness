@@ -2,12 +2,12 @@
 // the settings page and the save dialog. Native data goes only through IPC (`renderer/api/presets.ts` → CLI);
 // the web preview (no Electron bridge) keeps an in-memory demo list from the approved mock-ups.
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { presets as presetsApi, type PresetApplyResult, type PresetSaveRequest, type PresetSummary } from "../api/presets";
+import { presets as presetsApi, type PresetApplyResult, type PresetArchiveChoice, type PresetImportResult, type PresetSaveRequest, type PresetSummary } from "../api/presets";
 import type { DesktopClient } from "../api/client";
 import { messages } from "../i18n/messages";
 import { useI18n, type Language } from "../i18n";
 
-export type { PresetApplyResult, PresetSaveRequest, PresetSummary };
+export type { PresetApplyResult, PresetArchiveChoice, PresetImportResult, PresetSaveRequest, PresetSummary };
 
 /**
  * The core's slug rule (`session_presets.slugify`), mirrored for the web preview only: lower case, every run
@@ -136,7 +136,19 @@ export function usePresets(client: DesktopClient | null) {
     return ok;
   }, [store]);
 
-  return { ...state, demo: !store.client, reload: () => reload(store), save, apply, remove };
+  const chooseArchive = useCallback(async (): Promise<PresetArchiveChoice | null> => {
+    if (!store.client) return null;
+    return presetsApi(store.client).chooseArchive();
+  }, [store]);
+
+  const importArchive = useCallback(async (archiveId: string, trust: boolean): Promise<PresetImportResult | null> => {
+    if (!store.client) return null;
+    const result = await presetsApi(store.client).importArchive(archiveId, trust);
+    if (result) await reload(store);
+    return result;
+  }, [store]);
+
+  return { ...state, demo: !store.client, reload: () => reload(store), save, apply, remove, chooseArchive, importArchive };
 }
 
 const m = (key: keyof typeof messages, language: Language) => messages[key][language];

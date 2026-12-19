@@ -229,6 +229,11 @@ app.whenReady().then(() => {
     picker: {
       selectDirectory: () => pickPath({ title: "Выберите рабочую папку проекта", properties: ["openDirectory"] }),
       selectModelKeyFile: () => pickPath({ title: "Choose a model API key file (0600)", properties: ["openFile", "noResolveAliases"] }),
+      selectPresetArchive: () => pickPath({
+        title: "Choose a preset archive (.tar.gz, .tgz, .tar)",
+        properties: ["openFile", "noResolveAliases"],
+        filters: [{ name: "Preset archives", extensions: ["tar", "gz", "tgz"] }],
+      }),
     },
     unlockPrompt: requestNativeUnlock,
     confirm: async ({ op, folderPath, summary }) => {

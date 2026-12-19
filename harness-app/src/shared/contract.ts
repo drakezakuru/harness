@@ -262,6 +262,12 @@ function checkRule(rule: ParamRule, name: string, value: unknown): string[] {
     }
     return [value];
   }
+  if (rule === "boolean") {
+    if (typeof value !== "boolean") {
+      throw new ContractError("invalid_request", "invalid_param", `${name}: boolean expected`);
+    }
+    return [value ? "true" : "false"];
+  }
   if (rule === "name") {
     if (typeof value !== "string" || utf8ByteLength(value) > contractRules.limits.maxNameBytes || !NAME_RE.test(value)) {
       throw new ContractError("invalid_request", "invalid_param", `${name}: identifier expected`);

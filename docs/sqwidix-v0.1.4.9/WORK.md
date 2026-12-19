@@ -31,4 +31,19 @@
 
 ## W3 — Безопасный импорт пресетов (`presets.import --trust`) и IPC 5 (`W049-09..11`)
 
+- `W049-09`: расширен контракт до **IPC 5** (без ломки `contract.version = 2`):
+  - `shared/contract.ts`: добавлена строгая проверка параметра типа `boolean`.
+  - `shared/bridge-contract.json`: добавлена операция `presets.import` (`transport: host`, `mutation: true`, `confirmation: native`, `params: ["archiveId"]`, `optionalParams: ["presetImportTrust"]`).
+  - `shared/ipc.ts`: добавлен RPC `preset.chooseArchive` (не принимает путь из renderer).
+  - `shared/presets.ts`: `MAX_PRESET_ARCHIVE_BYTES = 20 MiB`, `PRESET_ARCHIVE_EXT_RE`, типы `PresetArchiveChoice`/`PresetImportResult`.
+  - `main/bridge.ts` + `main/core-catalog.ts` + `main/index.ts`: нативный выбор файла через `dialog.showOpenDialog` с проверками расширения (`.tar.gz`/`.tgz`/`.tar`), обычного файла (без симлинков/директорий), размера (`1..20 MiB`), одноразовым токеном `archiveId` (без передачи абсолютного пути в renderer) и обязательным `confirm.request`.
+- `W049-10`: добавлен ленивый диалог `presets/ImportPresetDialog.tsx` (чанк `3.95 kB`) с предпросмотром имени/размера, предупреждением о `--trust` (по умолчанию read-only), напоминанием `refs_only` (ключи не импортируются) и кнопкой `Import…` / `Импорт…` в `settings/PresetsSection.tsx`.
+- `W049-11`: добавлен набор тестов безопасности и контракта `tests/bridge-presets-import.test.ts` (отказ на прямые пути/path traversal/лишние поля, расширение, пустой файл, симлинк, отказ без `confirmationId`, проверка текста подтверждения).
+- Проверки W3:
+  - `npm run typecheck`, `npm run build`, `unwired_guard.py`, `check-docs`: OK (0 errors)
+  - Vitest `bridge-presets-import`, `bridge-presets-subagents`, `presets-store`, `contract`: 26/26 OK
+  - Electron e2e (`playwright.electron.config.ts --workers=1`): живой сквозной цикл с пресетами/субагентами/правами/диффом (14/14 шагов) — PASS (`12.0s`), переоткрытие `v0.0.3` userData — PASS (`2.8s`). 2 теста в `cycle-real-sidecar.spec.ts` упали на старом селекторе `tab "Models"` (в `v0.1.4.8` вкладка переименована в `"Models & keys"` — предсуществующий дрифт селектора, не связанный с W3).
+
+## W4 — Ревизия хвостов и подготовка к `0.1.5.0` (`W049-12..14`)
+
 - В работе.

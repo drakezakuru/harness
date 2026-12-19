@@ -22,6 +22,7 @@ import {
   type RpcResponse,
   type StreamStopResult,
 } from "../shared/ipc";
+import { MAX_PRESET_ARCHIVE_BYTES, PRESET_ARCHIVE_EXT_RE, type PresetArchiveChoice } from "../shared/presets";
 import { ConfirmationBroker, type NativeConfirmHandler } from "./confirm";
 import { CoreCatalog, isCoreCatalogOp } from "./core-catalog";
 import { GrantLedger } from "./cycle/grants";
@@ -37,6 +38,7 @@ import { clearTaskCursor, modelTarget, ShellStore, writePrivateFile, type Folder
 export interface FolderPicker {
   selectDirectory(): Promise<string | null>;
   selectModelKeyFile?(): Promise<string | null>;
+  selectPresetArchive?(): Promise<string | null>;
 }
 
 export interface ServerProfile {
@@ -162,6 +164,7 @@ export class LocalFolderBridge {
   readonly confirmer: ConfirmationBroker;
   readonly supervisor: CycleSupervisor;
   private readonly catalog: CoreCatalog;
+  private readonly presetArchives = new Map<string, { path: string; fileName: string; sizeBytes: number }>();
 
   constructor(private readonly opts: DesktopBridgeOptions) {
     mkdirSync(opts.sessionDir, { recursive: true, mode: 0o700 });
@@ -182,6 +185,12 @@ export class LocalFolderBridge {
       cli: opts.cli,
       sessionDir: opts.sessionDir,
       configFor: (folder) => this.configFor(folder ? { id: folder.id, path: folder.path, name: folder.id } : undefined),
+      resolvePresetArchive: (archiveId) => {
+        const entry = this.presetArchives.get(archiveId);
+        if (!entry) return undefined;
+        this.presetArchives.delete(archiveId);
+        return entry.path;
+      },
       signal: this.lifetime.signal,
     });
   }
@@ -238,6 +247,39 @@ export class LocalFolderBridge {
     const real = assertBoundFolder(path);
     const folder = this.opts.store.addFolder(real, real.split(/[/\\]/).pop() || real);
     return { id: folder.id, name: folder.name };
+  }
+
+  /**
+   * IPC 5 (W049-09): native archive chooser for `presets.import`.
+   * Validates extension, non-symlink regular file, and size <= MAX_PRESET_ARCHIVE_BYTES in main.
+   * Returns only an opaque token, filename, and size — never the absolute path.
+   */
+  async choosePresetArchive(): Promise<PresetArchiveChoice | null> {
+    if (!this.opts.picker.selectPresetArchive) {
+      throw bridgeError("unavailable", "preset_picker_unavailable", "Native preset archive picker is unavailable");
+    }
+    const picked = await this.opts.picker.selectPresetArchive();
+    this.requireOpen();
+    if (!picked) return null;
+    const fileName = basename(picked);
+    if (!PRESET_ARCHIVE_EXT_RE.test(fileName)) {
+      throw bridgeError("invalid_request", "invalid_archive_extension", "Choose a .tar.gz, .tgz or .tar preset archive");
+    }
+    let st: Stats;
+    try {
+      st = lstatSync(picked);
+    } catch {
+      throw bridgeError("invalid_request", "archive_unreadable", "Preset archive could not be inspected");
+    }
+    if (!st.isFile() || st.isSymbolicLink()) {
+      throw bridgeError("forbidden", "unsafe_archive", "Preset archive must be a regular file (not a symlink or directory)");
+    }
+    if (st.size <= 0 || st.size > MAX_PRESET_ARCHIVE_BYTES) {
+      throw bridgeError("invalid_request", "archive_too_large", `Preset archive must be between 1 byte and ${Math.round(MAX_PRESET_ARCHIVE_BYTES / (1024 * 1024))} MiB`);
+    }
+    const archiveId = randomUUID();
+    this.presetArchives.set(archiveId, { path: picked, fileName, sizeBytes: st.size });
+    return { archiveId, fileName, sizeBytes: st.size };
   }
 
   listFolders(): FolderDto[] {
@@ -824,6 +866,8 @@ export class LocalFolderBridge {
         return this.appInfo();
       case "folder.choose":
         return this.selectDirectory();
+      case "preset.chooseArchive":
+        return this.choosePresetArchive();
       case "folder.list":
         return this.listFolders();
       case "folder.forget":
@@ -844,6 +888,13 @@ export class LocalFolderBridge {
           if (!folder) throw bridgeError("forbidden", "folder_required", "cycle.rollback: a bound folder is required");
           folderPath = assertBoundFolder(folder.path);
           summary = this.supervisor.rollbackConfirmationSummary(rollbackRequest(folder.id, folderPath, params));
+        } else if (request.op === "presets.import") {
+          const id = String(params["archiveId"] ?? "");
+          const entry = this.presetArchives.get(id);
+          if (!entry) throw bridgeError("invalid_request", "unknown_archive", "presets.import: archive selection expired or unknown; choose the file again");
+          const kb = Math.max(1, Math.round(entry.sizeBytes / 1024));
+          const trustNote = params["presetImportTrust"] === true ? " (owner requested --trust)" : " (imported untrusted/read-only)";
+          summary = `Import preset archive "${entry.fileName}" (${kb} KiB)${trustNote}. Secrets are never imported (refs_only).`;
         }
         return this.confirmer.requestConfirmation({ op: request.op, folderId: folder?.id, folderPath, params, summary });
       }

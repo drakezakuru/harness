@@ -95,6 +95,7 @@ export type FlowStartRequest =
 export type RpcRequest =
   | { type: "app.info" }
   | { type: "folder.choose" }
+  | { type: "preset.chooseArchive" }
   | { type: "folder.list" }
   | { type: "folder.forget"; folderId: string }
   | { type: "auth.requestUnlock" }
@@ -264,6 +265,7 @@ export function parseRequest(raw: unknown): RpcRequest {
   switch (raw.type) {
     case "app.info":
     case "folder.choose":
+    case "preset.chooseArchive":
     case "folder.list":
     case "auth.requestUnlock":
     case "auth.clear":

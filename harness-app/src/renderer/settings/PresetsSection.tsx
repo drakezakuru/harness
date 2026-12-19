@@ -5,16 +5,17 @@ import { useState } from "react";
 import { useI18n, useMessage } from "../i18n";
 import { useStudio } from "../studio";
 import { describePreset, PresetFolderRequired, usePresets, type PresetSummary } from "../presets/store";
-import { SavePresetDialog } from "../presets";
+import { ImportPresetDialog, SavePresetDialog } from "../presets";
 import Icon from "../components/icons";
 import { fill } from "./ui/i18n";
 
 export default function PresetsSection() {
-  const { language } = useI18n();
+  const { language, t } = useI18n();
   const msg = useMessage();
   const { client, folderId } = useStudio();
   const presets = usePresets(client);
   const [saving, setSaving] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
 
@@ -45,6 +46,9 @@ export default function PresetsSection() {
         <span className="sx-tools-r">
           <button type="button" className="sx-icon-btn" title={msg("settings.common.refresh")} aria-label={msg("settings.common.refresh")} onClick={() => void presets.reload()}>
             <Icon name="refresh" />
+          </button>
+          <button type="button" className="sx-btn sx-btn-s" onClick={() => setImporting(true)}>
+            <Icon name="folder" size={14} />{t("Import…", "Импорт…")}
           </button>
           <button type="button" className="sx-btn sx-btn-p" onClick={() => setSaving(true)}>
             <Icon name="bookmark" size={14} />{msg("presets.saveCurrent")}
@@ -78,6 +82,14 @@ export default function PresetsSection() {
         <div className="sx-group sx-empty-row">{msg("presets.empty")}</div>
       )}
       <SavePresetDialog open={saving} onClose={() => setSaving(false)} sessionId={null} />
+      <ImportPresetDialog
+        open={importing}
+        demo={presets.demo}
+        onClose={() => setImporting(false)}
+        onChooseArchive={presets.chooseArchive}
+        onImport={presets.importArchive}
+        onImported={(res) => setNotice({ text: t(`Imported ${res.preset.name}.`, `Импортирован «${res.preset.name}».`) })}
+      />
     </div>
   );
 }

@@ -1,9 +1,9 @@
 // Session presets (contract 1 manifest, contract 4 IPC). Only the typed bridge path: main runs
 // `sqwidix presets …` and returns whitelisted DTOs. Save requests have no key fields by construction.
-import type { PresetApplyResult, PresetSaveRequest, PresetSummary } from "../../shared/presets";
+import type { PresetApplyResult, PresetArchiveChoice, PresetImportResult, PresetSaveRequest, PresetSummary } from "../../shared/presets";
 import type { DesktopClient } from "./client";
 
-export type { PresetApplyResult, PresetLayer, PresetSaveRequest, PresetSummary } from "../../shared/presets";
+export type { PresetApplyResult, PresetArchiveChoice, PresetImportResult, PresetLayer, PresetSaveRequest, PresetSummary } from "../../shared/presets";
 export { PRESET_LAYERS, PRESET_FILE_MODES } from "../../shared/presets";
 
 export function presets(client: DesktopClient) {
@@ -36,6 +36,24 @@ export function presets(client: DesktopClient) {
     async delete(slug: string): Promise<boolean> {
       const frame = await client.confirmedFrame("presets.delete", { presetSlug: slug });
       return frame?.deleted === true;
+    },
+    /** IPC 5 (W049-09): opens native file picker in main and returns opaque token + metadata (no path). */
+    async chooseArchive(): Promise<PresetArchiveChoice | null> {
+      const data = await client.rpc<PresetArchiveChoice | null>({ type: "preset.chooseArchive" });
+      return data ?? null;
+    },
+    /** IPC 5 (W049-09): imports a previously chosen archive after native owner confirmation. Null when declined. */
+    async importArchive(archiveId: string, trust: boolean): Promise<PresetImportResult | null> {
+      const frame = await client.confirmedFrame("presets.import", {
+        archiveId,
+        ...(trust ? { presetImportTrust: true } : {}),
+      });
+      if (!frame) return null;
+      return {
+        preset: frame.preset as PresetSummary,
+        trusted: frame.trusted === true,
+        warnings: Array.isArray(frame.warnings) ? frame.warnings.filter((w): w is string => typeof w === "string") : [],
+      };
     },
   };
 }
