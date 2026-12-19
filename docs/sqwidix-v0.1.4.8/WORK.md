@@ -4,9 +4,9 @@
 
 ## План волн
 - **W1 (выкинуть и слить дубли):** `W048-01..06` — **done** (`372ba91`)
-- **W2 (единая дизайн-система):** `W048-07..10` — **done**
-- **W3 (полный проход по экранам):** `W048-11..16` — next
-- **W4 (Empty/Loading/Error, клавиатура, визуальный аудит глазами):** `W048-17..19` — pending
+- **W2 (единая дизайн-система):** `W048-07..10` — **done** (`2c4324f`)
+- **W3 (полный проход по экранам):** `W048-11..16` — **done**
+- **W4 (Empty/Loading/Error, клавиатура, визуальный аудит глазами):** `W048-17..19` — next
 - **D1 (бамп `0.1.19`, docs, финальные проверки, push):** pending
 
 ## Журнал
@@ -25,3 +25,10 @@
 - `W048-09`: удалены внешние рамки `.hc-chat` и `.si-pane` (разделение тоном относительно `--bg-shell`), двойные рамки карточек в `cycle.css` (`.cy-card`, `.ss-card`, `.cy-finding-row`), дублирующиеся правила в `app.css` и `chat.css`; `.hc-permission` переведён на спокойный стиль `hc-decide`; `details.sx-details` оформлены как аккуратные раскрывающиеся группы.
 - `W048-10`: усилен контраст `--fg-2`/`--fg-3` во всех 4 темах (`zai-dark`, `dark`, `light`, `zai-light`) до WCAG AA ≥ 4.5:1; смягчён `--focus-ring`.
 - Проверки W2: `typecheck` ok, `build` ok (639ms), `unwired_guard.py` ok, `check-docs` ok.
+
+### W3 — Screen Polish
+- `W048-11` (`presets/presets.css`, `styles/chat.css`): адаптивная сетка пресетов `minmax(min(240px, 100%), 1fr)`, плавный hover, перенос длинных подсказок на узких экранах.
+- `W048-12..13` (`styles/chat.css`): единая высота кнопок (`32px`) в карточках решений, единые токены радиусов/отступов.
+- `W048-14` (`styles/inspectors.css`): убраны лишние рамки `.si-empty`/`.si-feature`/`.si-progress`/`.si-detail` и `.si-file` (разделение тоном `--card` / `--card-2`).
+- `W048-15` (`shell/LeftSidebar.tsx`): исправлен пустой блок `.st-device-icon` в футере сайдбара (иконка `layers`/`server` по активному бэкенду), удалён неиспользуемый импорт `Monitor`.
+- Проверки W3: `typecheck` ok, `build` ok (768ms), Vitest `studio-shell` (13/13) + `studio-inspectors` (18/18) ok, `unwired_guard.py` ok, `check-docs` ok.

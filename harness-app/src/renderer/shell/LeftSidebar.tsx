@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Folder, FolderMinus, FolderOpen, FolderPlus, MessageSquare, Monitor, Pin, PinOff } from "lucide-react";
+import { Folder, FolderMinus, FolderOpen, FolderPlus, MessageSquare, Pin, PinOff } from "lucide-react";
 import { useI18n } from "../i18n";
 import { useStudio } from "../studio";
 import Icon from "../components/icons";
@@ -119,7 +119,7 @@ export default function LeftSidebar({ onToggle, onNavigate, presetsGroup }: { on
       </section>
     </div>
     <footer className="st-sidebar-footer">
-      <span className="st-device-icon" aria-hidden="true"></span>
+      <span className="st-device-icon" aria-hidden="true"><Icon name={s.backends && s.backends.activeBackendId !== "local" ? "server" : "layers"} size={14} /></span>
       <div className="st-device">
         {s.backends && s.backends.activeBackendId !== "local" ? (
           <>

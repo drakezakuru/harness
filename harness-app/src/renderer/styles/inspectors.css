@@ -71,8 +71,8 @@
 .si-segments { display: flex; flex-wrap: wrap; gap: 2px; width: fit-content; max-width: 100%; padding: 3px; border-radius: 9px; background: var(--bg-canvas); border: 1px solid var(--border); }
 .si-segments button { min-height: 28px; padding: 3px 10px; border-radius: 6px; font-size: var(--text-meta); color: var(--fg-muted); }
 .si-segments button[aria-pressed="true"] { background: var(--bg-selected); color: var(--fg-primary); font-weight: 600; }
-.si-empty, .si-feature, .si-progress, .si-detail { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-panel); }
-.si-empty { display: grid; gap: 6px; justify-items: center; padding: 22px 12px; text-align: center; }
+.si-empty, .si-feature, .si-progress, .si-detail { background: var(--bg-card); border: 0; border-radius: var(--radius-card); }
+.si-empty { display: grid; gap: 6px; justify-items: center; padding: var(--space-5) var(--space-3); text-align: center; }
 .si-empty svg { color: var(--fg-muted); width: 22px; margin-bottom: 4px; }
 .si-empty p, .si-feature > p { color: var(--fg-muted); font-size: var(--text-meta); }
 .si-feature { margin-top: 12px; padding: 14px; }
@@ -130,7 +130,7 @@
 .si-staging input, .si-note textarea { background: var(--bg-canvas); padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; min-width: 0; }
 .si-staging input { height: 32px; width: 100%; font: var(--text-meta)/1 var(--font-mono); }
 .si-files { display: grid; gap: 6px; }
-.si-file { border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: var(--bg-canvas); min-width: 0; }
+.si-file { border: 0; border-radius: var(--radius-control); overflow: hidden; background: var(--card-2); min-width: 0; }
 .si-file-head { display: flex; align-items: center; gap: 5px; padding: 4px 7px; min-height: 35px; background: var(--bg-card); }
 .si-file-head input { accent-color: var(--fg-primary); flex: 0 0 auto; margin: 0 1px 0 0; }
 .si-file-path, .si-file-toggle { display: flex; align-items: center; gap: 4px; padding: 3px 1px; text-align: left; font: var(--text-meta)/1.4 var(--font-mono); overflow-wrap: anywhere; min-width: 0; }
