@@ -1,5 +1,4 @@
-// Settings building blocks from the `subagents`/`editor`/`preset` mock-ups: one row = title + description ⟷ control.
-// TODO(merge): тумблер и кнопки могут переехать в renderer/components/* (Z4).
+// Canonical settings building blocks from the mock-ups: one row = title + description ⟷ control.
 import type { ReactNode } from "react";
 import "./sx-tokens.css";
 import "./controls.css";

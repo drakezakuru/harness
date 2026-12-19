@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Icon from "../components/icons";
 import SquidAvatar from "../components/SquidAvatar";
 import MarkdownErrorBoundary from "../components/MarkdownErrorBoundary";
@@ -9,9 +9,11 @@ import { useI18n } from "../i18n";
 import { buildCycleFeedRows, editDelta, feedIcon, filesChangedLabel, formatDuration, groupLabel, roleTitle, subagentState, type FeedGroup } from "./feedModel";
 
 const MarkdownView = lazy(() => import("../components/MarkdownView"));
+/** Maximum step-group rows shown by default; older groups fold behind an inline toggle (W049-01). */
+export const FEED_VISIBLE_WINDOW = 20;
 
 /** One service line: icon + grey caption + muted detail (`Думал 4 с ⌄`, `Выполнил 3 команды · …`). */
-export function FeedLine({ icon, label, detail, delta, expandable, children, separated }: {
+export const FeedLine = memo(function FeedLine({ icon, label, detail, delta, expandable, children, separated }: {
   icon: Parameters<typeof Icon>[0]["name"]; label: string; detail?: string; delta?: { added: number; removed?: number } | null;
   expandable?: boolean; children?: ReactNode; separated?: boolean;
 }) {
@@ -28,9 +30,9 @@ export function FeedLine({ icon, label, detail, delta, expandable, children, sep
     {detail && !disclosure && <span className="hc-line-detail">{detail}</span>}
     {disclosure && open && <div className="hc-think">{children}</div>}
   </div>;
-}
+});
 
-function StepGroupLine({ group, language }: { group: FeedGroup; language: "en" | "ru" }) {
+const StepGroupLine = memo(function StepGroupLine({ group, language }: { group: FeedGroup; language: "en" | "ru" }) {
   const label = groupLabel(group, language);
   const last = group.details.at(-1) ?? "";
   // «Думал 4 с ⌄» expands into the reasoning; tool groups list their details.
@@ -53,7 +55,7 @@ function StepGroupLine({ group, language }: { group: FeedGroup; language: "en" |
     </FeedLine>;
   }
   return <FeedLine icon={feedIcon(group.kind)} label={label} detail={details} />;
-}
+});
 
 function thoughtLabel(group: FeedGroup, language: "en" | "ru"): string {
   const ru = language === "ru";
@@ -63,7 +65,7 @@ function thoughtLabel(group: FeedGroup, language: "en" | "ru"): string {
 }
 
 /** Subagent row: role-coloured squid + name + goal + spinner/time/«готово»; a click opens its tab (W046-10). */
-export function SubagentRow({ child, language, open, active }: { child: CycleSubagent; language: "en" | "ru"; open: () => void; active?: boolean }) {
+export const SubagentRow = memo(function SubagentRow({ child, language, open, active }: { child: CycleSubagent; language: "en" | "ru"; open: () => void; active?: boolean }) {
   const running = child.state === "running";
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -83,7 +85,13 @@ export function SubagentRow({ child, language, open, active }: { child: CycleSub
       <span>{state}</span>
     </span>
   </button>;
-}
+});
+
+const SubagentRowItem = memo(function SubagentRowItem({ child, language, onOpen }: {
+  child: CycleSubagent; language: "en" | "ru"; onOpen: (child: CycleSubagent) => void;
+}) {
+  return <SubagentRow child={child} language={language} open={() => onOpen(child)} />;
+});
 
 /**
  * Borderless feed of a cycle run (W046-08 / W046-10, mock-up `running`): the user's goal as a right
@@ -120,7 +128,12 @@ export default function CycleFeed({ run, language, openSubagent, openPlan, openF
     return () => { current = false; };
   }, [cycle?.client, cycle?.engineMode, run.cycle, run.folderId, run.cycleDiff, live]);
   const started = useRef<number>(Date.now());
-  const rows = buildCycleFeedRows(run);
+  const [showEarlier, setShowEarlier] = useState(false);
+  const rows = useMemo(() => buildCycleFeedRows({ steps: run.steps, subagents: run.subagents }), [run.steps, run.subagents]);
+  const stepRows = useMemo(() => rows.filter((r): r is Extract<typeof r, { kind: "steps" }> => r.kind === "steps"), [rows]);
+  const subagentRows = useMemo(() => rows.filter((r): r is Extract<typeof r, { kind: "subagent" }> => r.kind === "subagent"), [rows]);
+  const hiddenSteps = showEarlier ? 0 : Math.max(0, stepRows.length - FEED_VISIBLE_WINDOW);
+  const visibleStepRows = hiddenSteps > 0 ? stepRows.slice(hiddenSteps) : stepRows;
   const elapsed = formatDuration(Math.max(0, now - started.current), language);
   const questions = run.pendingQuestions.length;
   const changed = run.cycleDiff?.length ?? run.fileChanges?.length ?? 0;
@@ -128,11 +141,20 @@ export default function CycleFeed({ run, language, openSubagent, openPlan, openF
 
   return <div className="hc-feed" data-feed={run.cycle}>
     <div className="hc-user"><span className="hc-sr">{t("You: ", "Вы: ")}</span>{run.goal}</div>
-    {rows.flatMap((row, i) => row.kind === "steps"
-      ? [<StepGroupLine key={`s${i}`} group={row.group} language={language} />]
-      : row.kind === "subagent"
-        ? [<SubagentRow key={row.child.child_id} child={row.child} language={language} open={() => openSubagent(row.child)} />]
-        : [])}
+    {hiddenSteps > 0 && (
+      <button type="button" className="hc-line hc-line-toggle hc-feed-more" onClick={() => setShowEarlier(true)}>
+        <Icon name="chev" size={14} className="chev" />
+        <span>{t(`Show earlier steps (+${hiddenSteps})`, `Показать более ранние шаги (+${hiddenSteps})`)}</span>
+      </button>
+    )}
+    {visibleStepRows.map((row, idx) => {
+      const absIdx = hiddenSteps + idx;
+      const firstDetail = row.group.details[0] ?? "";
+      return <StepGroupLine key={`s:${absIdx}:${row.group.kind}:${firstDetail}`} group={row.group} language={language} />;
+    })}
+    {subagentRows.map((row) => (
+      <SubagentRowItem key={row.child.child_id} child={row.child} language={language} onOpen={openSubagent} />
+    ))}
 
     {(questions > 0 || run.pendingPermission) && <FeedLine icon="q" label={questions > 0 ? `${t("Asking questions", "Задаёт вопросы")}${questions > 1 ? ` ${questions}` : ""}` : t("Permission needed", "Нужно разрешение")}
       detail={questions > 0 ? undefined : t("write in the workspace", "запись в рабочей папке")} />}

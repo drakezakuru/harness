@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { ChevronDown, ChevronRight, FileCode2, FileDiff, FilePlus2, FolderOpen, GitCompareArrows, History, Layers, MessageSquarePlus, ShieldCheck, X } from "lucide-react";
 import { useI18n } from "../i18n";
 import { useOptionalCycle } from "../cycle/store";
@@ -78,7 +78,7 @@ function Source({ text }: { text: string }) {
   return <code>{tokens.map((token, i) => i % 2 ? <span key={i} className={`si-token-${token.startsWith("//") ? "comment" : /^["']/.test(token) ? "string" : "word"}`}>{token}</span> : token)}</code>;
 }
 
-function PatchBody({ entry, patch, split, drafts, filterFocused }: { entry: DiffEntry; patch: string; split: boolean; drafts: StudioDiffDrafts; filterFocused: boolean }) {
+const PatchBody = memo(function PatchBody({ entry, patch, split, drafts, filterFocused }: { entry: DiffEntry; patch: string; split: boolean; drafts: StudioDiffDrafts; filterFocused: boolean }) {
   const { path } = entry;
   const { submit } = useStudio();
   const activeCycle = useOptionalCycle()?.activeCycle ?? null;
@@ -97,6 +97,11 @@ function PatchBody({ entry, patch, split, drafts, filterFocused }: { entry: Diff
   const activeRow = useMemo(() => sourceIndex === undefined ? -1 : rows.findIndex(row =>
     row.full?.sourceIndex === sourceIndex || row.left?.sourceIndex === sourceIndex || row.right?.sourceIndex === sourceIndex), [rows, sourceIndex]);
   const page = usePageWindow(rows.length, PAGE_LINES, activeRow);
+  const [showAll, setShowAll] = useState(false);
+  const renderStart = showAll ? 0 : page.start;
+  const renderEnd = showAll ? rows.length : page.end;
+  const remaining = Math.max(0, rows.length - renderEnd);
+  const nextChunk = Math.min(PAGE_LINES, remaining);
 
   const source = (line: Line, side: Side) => {
     const number = side === "old" ? line.old : line.next;
@@ -117,13 +122,13 @@ function PatchBody({ entry, patch, split, drafts, filterFocused }: { entry: Diff
   };
   return <div className="si-patch">
     {split && <div className="si-split-head"><span>{t("Before", "До")}</span><span>{t("After", "После")}</span></div>}
-    {page.start > 0 && <button type="button" className="si-more" onClick={() => page.move(-1)}>{t("Previous lines", "Предыдущие строки")} · {page.start + 1}–{page.end} / {rows.length}</button>}
-    {rows.slice(page.start, page.end).map((row, i) => <Fragment key={page.start + i}>
+    {renderStart > 0 && <button type="button" className="si-more" onClick={() => page.move(-1)}>{t("Previous lines", "Предыдущие строки")} · {renderStart + 1}–{renderEnd} / {rows.length}</button>}
+    {rows.slice(renderStart, renderEnd).map((row, i) => <Fragment key={renderStart + i}>
       {row.full ? source(row.full, row.full.kind === "del" ? "old" : "new") : <div className="si-split-row">
         {row.left ? source(row.left, "old") : <span className="si-spacer" />}
         {row.right ? source(row.right, "new") : <span className="si-spacer" />}
       </div>}
-      {active && activeRow === page.start + i && <form className="si-note" key={anchorKey(active)} onSubmit={e => {
+      {active && activeRow === renderStart + i && <form className="si-note" key={anchorKey(active)} onSubmit={e => {
         e.preventDefault();
         if (comment && !tooLong) {
           const target = submit(comment);
@@ -138,9 +143,13 @@ function PatchBody({ entry, patch, split, drafts, filterFocused }: { entry: Diff
         <button className="si-button" type="submit" disabled={!comment || tooLong}>{t("Add comment", "Добавить комментарий")}</button>
       </form>}
     </Fragment>)}
-    {page.end < rows.length && <button type="button" className="si-more" onClick={() => page.move(1)}>{t("Show more lines", "Показать ещё строки")} · {page.start + 1}–{page.end} / {rows.length}</button>}
+    {remaining > 0 && <div className="si-more-bar">
+      <button type="button" className="si-more" onClick={() => page.move(1)}>{t(`Show more lines (+${nextChunk})`, `Показать ещё ${nextChunk} строк`)} · {renderStart + 1}–{renderEnd} / {rows.length}</button>
+      {rows.length > PAGE_LINES && <button type="button" className="si-more" onClick={() => setShowAll(true)}>{t(`Show all (${rows.length})`, `Показать всё (${rows.length})`)}</button>}
+    </div>}
+    {showAll && rows.length > PAGE_LINES && <button type="button" className="si-more" onClick={() => setShowAll(false)}>{t("Collapse to page", "Свернуть к странице")}</button>}
   </div>;
-}
+});
 
 type Labels = readonly [en: string, ru: string];
 const origins: Record<DiffOrigin, Labels> = {

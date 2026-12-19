@@ -1,24 +1,24 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useStudio } from "../studio";
 import { localModelLabel, useI18n, useMessage } from "../i18n";
 import { parseBtwCommand, useOptionalBtw } from "../components/BtwPopover";
-import Icon, { type IconName } from "../components/icons";
+import Icon from "../components/icons";
 import TranscriptExport from "../components/transcriptExport";
 import { filterCheckPresets, matchCheckPresetCommand, resolvePresetMode } from "../cycle/presets";
 import { parseCycleTrigger, useOptionalCycle } from "../cycle/store";
 import type { CycleBudget } from "../cycle/types";
 import { useQualityShift } from "../quality/useQualityShift";
 import { chatCount } from "./chatCounts";
+import { AccessModeChip, DeadlineChip, ProjectPicker } from "./ComposerChips";
+import { AtFileMenu, SlashMenu } from "./ComposerMenus";
+import { ComposerModelPopover } from "./ComposerModelPopover";
 import { useEscapeLayer } from "./escapeLayers";
 import FullAccessModal from "./FullAccessModal";
-import MenuPopover, { type MenuEntry } from "./MenuPopover";
+import type { MenuEntry } from "./MenuPopover";
 import {
   DEADLINE_PRESETS,
-  budgetLabel,
-  customBudget,
   launchForMode,
   modeFromPermission,
-  modeRisk,
   needsFullAccessConfirm,
   nextMode,
   permissionFromMode,
@@ -28,13 +28,6 @@ import {
 import { readStoredBudget, readStoredMode, writeStoredBudget, writeStoredMode } from "./launchPrefs";
 
 type OpenPopover = "plus" | "mode" | "deadline" | "model" | "project" | "slash" | "at" | null;
-
-const MODE_ICON: Record<AccessMode, IconName> = {
-  plan: "bulb",
-  careful: "shield",
-  smart: "shieldok",
-  ultra: "shield",
-};
 
 const SLASH_BUILTINS = [
   { slug: "cycle", en: "Start a cycle with explicit goal", ru: "Запустить цикл с явной целью" },
@@ -411,7 +404,7 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
     return q ? profileModels.filter((m) => m.toLocaleLowerCase().includes(q)) : profileModels;
   }, [profileModels, modelQuery]);
 
-  const count = thread?.messages.length ?? 0, messages = chatCount(language, count, "message");
+  const count = thread?.messages.length ?? 0;
   const extra = tooLong ? chatCount(language, value.length - 20_000, "character") : "";
   const modeText = t(
     accessMode === "plan" ? "Plan only" : accessMode === "careful" ? "Ask before changes" : accessMode === "smart" ? "Ask on risk" : "Full access",
@@ -428,94 +421,30 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   return (
     <div className="hc-composer-wrap">
       {slashVisible && (
-        <div className="sq-popover hc-composer-popover hc-slash-menu" role="listbox" aria-label={t("Commands and presets", "Команды и пресеты")}>
-          <div className="hc-popover-head">{t("COMMANDS & PRESETS", "КОМАНДЫ И ПРЕСЕТЫ")}</div>
-          {slashEntries.map((entry, idx) => (
-            <button
-              key={entry.id}
-              type="button"
-              role="option"
-              aria-selected={idx === slashIndex}
-              className="sq-menu-item"
-              onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => setSlashIndex(idx)}
-              onClick={() => applySlashPick(entry.id)}
-            >
-              {entry.icon}
-              <span>
-                <b>{entry.label}{entry.tail && <span className="sq-chip-lvl"> {entry.tail}</span>}</b>
-                {entry.description && <small>{entry.description}</small>}
-              </span>
-            </button>
-          ))}
-          <div className="sq-menu-hint">{t("Type to filter check presets and commands", "Введите текст для поиска пресетов проверок и команд")}</div>
-        </div>
+        <SlashMenu
+          entries={slashEntries}
+          selectedIndex={slashIndex}
+          onHover={setSlashIndex}
+          onPick={applySlashPick}
+        />
       )}
 
       {atVisible && (
-        <div className="sq-popover hc-composer-popover hc-at-menu" role="listbox" aria-label={t("Workspace files", "Файлы рабочей папки")}>
-          <div className="hc-popover-head">{t("FILES", "ФАЙЛЫ")}</div>
-          {atFiles.map((path) => (
-            <button
-              key={path}
-              type="button"
-              role="option"
-              aria-selected={false}
-              className="sq-menu-item"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyAtPick(path)}
-            >
-              <Icon name="file" />
-              <span><b>{path}</b></span>
-            </button>
-          ))}
-        </div>
+        <AtFileMenu files={atFiles} onPick={applyAtPick} />
       )}
 
       <div className={`hc-composer${!thread ? " hc-composer-empty" : ""}${narrow ? " hc-composer-narrow" : ""}`}>
         {!thread && (
-          <div className="hc-composer-proj">
-            {/* Project picker (mock-up `empty`/`access`): the list of projects, «Добавить проект» as a separate + */}
-            {(folders?.length ?? 0) > 0 ? <span className="hc-popover-anchor">
-              <button
-                type="button"
-                className="hc-proj-pick"
-                aria-label={t("Select project", "Выбрать проект")}
-                aria-haspopup="menu"
-                aria-expanded={openPopover === "project"}
-                onClick={() => setOpenPopover((p) => (p === "project" ? null : "project"))}
-              >
-                <Icon name="folder" size={14} />
-                <span className="hc-folder" title={folderName}>{folderName || t("Choose folder", "Выбрать папку")}</span>
-                <Icon name="chev" size={13} />
-              </button>
-              {openPopover === "project" && <MenuPopover<string>
-                label={t("Projects", "Проекты")}
-                className="hc-popover-up hc-mode-menu"
-                entries={(folders ?? []).map((f) => ({ id: f.id, label: f.name, checked: f.id === folderId }))}
-                onPick={(id) => { selectFolder(id); setOpenPopover(null); }}
-                onClose={closePopover}
-              />}
-            </span> : <button
-              type="button"
-              className="hc-proj-pick"
-              aria-label={t("Select project", "Выбрать проект")}
-              onClick={() => void chooseFolder()}
-            >
-              <Icon name="folder" size={14} />
-              <span className="hc-folder" title={folderName}>{folderName || t("Choose folder", "Выбрать папку")}</span>
-              <Icon name="chev" size={13} />
-            </button>}
-            <button
-              type="button"
-              className="sq-icon-btn hc-proj-add"
-              aria-label={t("Add project", "Добавить проект")}
-              title={t("Add project", "Добавить проект")}
-              onClick={() => void chooseFolder()}
-            >
-              <Icon name="plus" size={14} />
-            </button>
-          </div>
+          <ProjectPicker
+            folders={folders ?? []}
+            folderId={folderId}
+            folderName={folderName}
+            open={openPopover === "project"}
+            onToggle={() => setOpenPopover((p) => (p === "project" ? null : "project"))}
+            onClose={closePopover}
+            onSelectFolder={(id) => { selectFolder(id); setOpenPopover(null); }}
+            onChooseFolder={() => void chooseFolder()}
+          />
         )}
 
         <textarea
@@ -574,102 +503,33 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
               </div>
             </details>
 
-            {/* Access mode chip (W046-06 / W046-07) */}
-            <div className="hc-popover-anchor">
-              <button
-                type="button"
-                className="sq-chip hc-chip-mode"
-                data-risk={modeRisk(accessMode)}
-                data-mode={accessMode}
-                aria-label={t(`Access mode: ${modeText}`, `Режим доступа: ${modeText}`)}
-                aria-haspopup="menu"
-                aria-expanded={openPopover === "mode"}
-                disabled={Boolean(cycle?.midCycleLocked)}
-                title={t(`${modeText} (Ctrl+Shift+M)`, `${modeText} (Ctrl+Shift+M)`)}
-                onClick={() => setOpenPopover((p) => (p === "mode" ? null : "mode"))}
-              >
-                <Icon name={MODE_ICON[accessMode]} />
-                {!narrow && <span className="hc-chip-text">{modeText}</span>}
-                <Icon name="chev" size={14} />
-              </button>
-              {openPopover === "mode" && (
-                <MenuPopover
-                  label={t("Access mode", "Режим доступа")}
-                  className="hc-popover-up hc-mode-menu"
-                  width={320}
-                  entries={modeEntries}
-                  onPick={(id) => requestAccessMode(id)}
-                  onClose={closePopover}
-                  footer={<><hr className="sq-menu-sep" /><div className="sq-menu-hint">{t("Ctrl+Shift+M — switch mode", "Ctrl+Shift+M — переключить режим")}</div></>}
-                />
-              )}
-            </div>
+            <AccessModeChip
+              accessMode={accessMode}
+              modeText={modeText}
+              narrow={narrow}
+              open={openPopover === "mode"}
+              disabled={Boolean(cycle?.midCycleLocked)}
+              entries={modeEntries}
+              onToggle={() => setOpenPopover((p) => (p === "mode" ? null : "mode"))}
+              onPick={requestAccessMode}
+              onClose={closePopover}
+            />
 
-            {/* Deadline chip (A20: time and steps only, never tokens) */}
-            <div className="hc-popover-anchor">
-              <button
-                type="button"
-                className="sq-chip hc-chip-deadline"
-                aria-label={t(`Deadline: ${budgetLabel(budget, language)}`, `Срок: ${budgetLabel(budget, language)}`)}
-                aria-haspopup="menu"
-                aria-expanded={openPopover === "deadline"}
-                title={t(`Deadline: ${budgetLabel(budget, language)}`, `Срок: ${budgetLabel(budget, language)}`)}
-                onClick={() => setOpenPopover((p) => (p === "deadline" ? null : "deadline"))}
-              >
-                <Icon name="clock" />
-                {!narrow && <span className="hc-chip-text">{budgetLabel(budget, language)}</span>}
-              </button>
-              {openPopover === "deadline" && (
-                <MenuPopover
-                  label={t("Deadline", "Срок")}
-                  className="hc-popover-up hc-deadline-menu"
-                  width={230}
-                  entries={deadlineEntries}
-                  onPick={(id) => {
-                    const found = DEADLINE_PRESETS.find((p) => p.id === id);
-                    if (found) { setBudget(found.budget); setCustomOpen(false); closePopover(); }
-                  }}
-                  onClose={closePopover}
-                  footer={
-                    <>
-                      <hr className="sq-menu-sep" />
-                      {!customOpen ? (
-                        <button type="button" className="sq-menu-item" onClick={() => setCustomOpen(true)}>
-                          <small>{t("Custom limit…", "Свой срок…")}</small>
-                        </button>
-                      ) : (
-                        <form
-                          className="hc-custom-deadline"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const next = customBudget(Number(customAmount), customUnit);
-                            if (next) { setBudget(next); setCustomAmount(""); setCustomOpen(false); closePopover(); }
-                          }}
-                        >
-                          <input
-                            type="number"
-                            min={1}
-                            max={customUnit === "steps" ? 10_000 : customUnit === "hours" ? 24 : 1440}
-                            aria-label={t("Custom limit value", "Значение срока")}
-                            placeholder="45"
-                            value={customAmount}
-                            onChange={(e) => setCustomAmount(e.target.value)}
-                          />
-                          <select aria-label={t("Custom limit unit", "Единица срока")} value={customUnit} onChange={(e) => setCustomUnit(e.target.value as DeadlineUnit)}>
-                            <option value="minutes">{t("min", "мин")}</option>
-                            <option value="hours">{t("h", "ч")}</option>
-                            <option value="steps">{t("steps", "шаги")}</option>
-                          </select>
-                          <button type="submit" className="sq-btn sq-btn-p hc-custom-apply" disabled={!customBudget(Number(customAmount), customUnit)}>
-                            {t("Apply", "Применить")}
-                          </button>
-                        </form>
-                      )}
-                    </>
-                  }
-                />
-              )}
-            </div>
+            <DeadlineChip
+              budget={budget}
+              narrow={narrow}
+              open={openPopover === "deadline"}
+              entries={deadlineEntries}
+              customOpen={customOpen}
+              customAmount={customAmount}
+              customUnit={customUnit}
+              onToggle={() => setOpenPopover((p) => (p === "deadline" ? null : "deadline"))}
+              onSetBudget={setBudget}
+              onClose={closePopover}
+              onSetCustomOpen={setCustomOpen}
+              onSetCustomAmount={setCustomAmount}
+              onSetCustomUnit={setCustomUnit}
+            />
           </div>
 
           <div className="hc-send-group">
@@ -691,63 +551,17 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
                 <Icon name="chev" size={14} />
               </button>
               {openPopover === "model" && (
-                <div className="sq-popover hc-popover-up hc-model-popover" role="dialog" aria-label={t("Select model", "Выбор модели")}>
-                  <div className="hc-model-cols">
-                    <div className="hc-model-profiles" role="listbox" aria-label={t("Profiles", "Профили")}>
-                      {profiles.map((p) => (
-                        <button
-                          key={p.id}
-                          type="button"
-                          role="option"
-                          aria-selected={p.id === activeProfile.id}
-                          className="sq-menu-item hc-model-profile-row"
-                          onClick={() => setSelectedProfileId(p.id)}
-                        >
-                          <Icon name="layers" />
-                          <span><b>{p.label}</b></span>
-                          <span className="sq-tag">{p.kind === "local" ? t("Local", "Локальный") : "API"}</span>
-                        </button>
-                      ))}
-                      <hr className="sq-menu-sep" />
-                      <button
-                        type="button"
-                        className="sq-menu-item hc-model-manage"
-                        onClick={() => menuAction(() => openSettings("model"))}
-                      >
-                        <Icon name="gear" />
-                        <span><small>{t("Manage models…", "Настроить модели…")}</small></span>
-                      </button>
-                    </div>
-                    <div className="hc-model-list-col">
-                      <div className="hc-model-search">
-                        <Icon name="search" size={14} />
-                        <input
-                          type="search"
-                          aria-label={t("Search models…", "Поиск моделей…")}
-                          placeholder={t("Search models…", "Поиск моделей…")}
-                          value={modelQuery}
-                          onChange={(e) => setModelQuery(e.target.value)}
-                        />
-                      </div>
-                      <div className="hc-model-items" role="listbox" aria-label={t("Models", "Модели")}>
-                        {filteredModels.map((name) => (
-                          <button
-                            key={name}
-                            type="button"
-                            role="option"
-                            aria-selected={name === model}
-                            className="sq-menu-item"
-                            onClick={() => { setModel(name); closePopover(); }}
-                          >
-                            <span><b>{localModelLabel(name, t)}</b></span>
-                            {name === model && <span className="sq-menu-check" aria-hidden="true"><Icon name="check" /></span>}
-                          </button>
-                        ))}
-                        {filteredModels.length === 0 && <p className="hc-model-empty">{t("No models found", "Модели не найдены")}</p>}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <ComposerModelPopover
+                  model={model}
+                  profiles={profiles}
+                  activeProfileId={activeProfile.id}
+                  filteredModels={filteredModels}
+                  modelQuery={modelQuery}
+                  onSelectProfile={setSelectedProfileId}
+                  onQueryChange={setModelQuery}
+                  onPickModel={(name) => { setModel(name); closePopover(); }}
+                  onManageModels={() => menuAction(() => openSettings("model"))}
+                />
               )}
             </div>
 
