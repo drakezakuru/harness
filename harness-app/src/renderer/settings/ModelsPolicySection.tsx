@@ -193,8 +193,8 @@ export default function ModelsPolicySection({ section }: { section: "models" | "
     return <div className="ss-note"><ListTree size={19} aria-hidden="true" /><div>
       <h4>{planRequired ? t("Plan before edit enabled", "План перед правкой включён") : t("Direct edit mode", "Прямой режим правок")}</h4>
       <p>{planRequired
-        ? t("The active cycle policy requires an approved plan before editing workspace files (planBeforeEdit = true).", "Политика активного цикла требует утверждения плана перед изменением файлов (planBeforeEdit = true).")
-        : t("Edits run without a separate pre-edit plan gate unless enabled in the cycle launch card (planBeforeEdit = false).", "Изменения выполняются без отдельного этапа утверждения плана, если он не включён в карточке запуска (planBeforeEdit = false).")}</p>
+        ? t("The active cycle policy requires an approved plan before editing workspace files.", "Политика активного цикла требует утверждения плана перед изменением файлов.")
+        : t("Edits run without a separate pre-edit plan gate unless enabled in the cycle launch card.", "Изменения выполняются без отдельного этапа утверждения плана, если он не включён в карточке запуска.")}</p>
     </div></div>;
   }
   if (section === "approvals") return <div className="ss-note"><ShieldCheck size={19} aria-hidden="true" /><div>

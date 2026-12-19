@@ -5,9 +5,9 @@
 ## План волн
 - **W1 (выкинуть и слить дубли):** `W048-01..06` — **done** (`372ba91`)
 - **W2 (единая дизайн-система):** `W048-07..10` — **done** (`2c4324f`)
-- **W3 (полный проход по экранам):** `W048-11..16` — **done**
-- **W4 (Empty/Loading/Error, клавиатура, визуальный аудит глазами):** `W048-17..19` — next
-- **D1 (бамп `0.1.19`, docs, финальные проверки, push):** pending
+- **W3 (полный проход по экранам):** `W048-11..16` — **done** (`5a74191`)
+- **W4 (Empty/Loading/Error, клавиатура, визуальный аудит глазами):** `W048-17..19` — **done**
+- **D1 (бамп `0.1.19`, docs, финальные проверки, push):** next
 
 ## Журнал
 
@@ -32,3 +32,14 @@
 - `W048-14` (`styles/inspectors.css`): убраны лишние рамки `.si-empty`/`.si-feature`/`.si-progress`/`.si-detail` и `.si-file` (разделение тоном `--card` / `--card-2`).
 - `W048-15` (`shell/LeftSidebar.tsx`): исправлен пустой блок `.st-device-icon` в футере сайдбара (иконка `layers`/`server` по активному бэкенду), удалён неиспользуемый импорт `Monitor`.
 - Проверки W3: `typecheck` ok, `build` ok (768ms), Vitest `studio-shell` (13/13) + `studio-inspectors` (18/18) ok, `unwired_guard.py` ok, `check-docs` ok.
+
+### W4 — Visual Audit & Polish
+- `W048-17..19`: расширен `e2e/mockups-visual.spec.ts` (новые 6 разделов настроек + тест узких окон `360px`/`768px` без горизонтального переполнения в `dark` и `light`).
+- Пойманы и исправлены **6 визуальных/копирайтных багов** при просмотре скриншотов глазами:
+  1. Гигантский `<h1>` в шапке (`Новая задача` переносилась в 2 строки на `360px`) → `14px` с ellipsis.
+  2. Иконки в `.hc-line-toggle` (`Думал 4 с`, `Прочитал 4 файла`) прилипали к тексту → `margin-inline-end: 8px`.
+  3. Подпись пресета обрезалась посреди буквы (`инструкции · н`) → аккуратный single-line ellipsis.
+  4. Резкая белая рамка `:focus-visible` вокруг всей карточки `DecisionCard` → тонкий `--border-hover`.
+  5. Внутренняя чёрная рамка у `textarea` внутри `.hc-composer` → `outline: none` (фокус показывает `.hc-composer:focus-within`).
+  6. Утечка `planBeforeEdit = true/false` в русском интерфейсе «Субагенты и права» → убран сырой идентификатор.
+- Проверки W4: `e2e/mockups-visual.spec.ts --workers=1` **21/21 passed** (25.4s), `typecheck` ok, `build` ok (644ms), `unwired_guard.py` ok, `check-docs` ok.

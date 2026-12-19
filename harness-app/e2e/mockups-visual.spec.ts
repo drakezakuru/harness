@@ -253,11 +253,11 @@ for (const theme of ["dark", "light"] as const) {
 
     test("subagents: settings window mode with custom and built-in templates", async ({ page }, info) => {
       await setup(page, theme);
-      const dialog = await openSettings(page, "Субагенты");
+      const dialog = await openSettings(page, "Субагенты и права");
       await expect(dialog.getByRole("button", { name: /Назад к работе/ })).toBeVisible();
       await expect(dialog.getByRole("searchbox", { name: "Поиск в настройках" })).toBeVisible();
       for (const group of ["Основное", "Агент", "Данные"]) await expect(dialog.locator(".sx-nav-label", { hasText: group })).toBeVisible();
-      await expect(dialog.getByRole("heading", { name: "Субагенты", level: 1 })).toBeVisible();
+      await expect(dialog.getByRole("heading", { name: "Субагенты и права", level: 1 })).toBeVisible();
       await expect(dialog.getByText("Этот компьютер · Пользователь")).toBeVisible();
       const own = dialog.getByRole("list", { name: "Свои субагенты" }).getByRole("listitem");
       await expect(own).toHaveCount(3);
@@ -276,7 +276,7 @@ for (const theme of ["dark", "light"] as const) {
       await expectCanvasTone(dialog, canvas, theme);
       await expectInversePrimary(dialog.getByRole("button", { name: "Новый" }), canvas, theme);
       // Selected nav row is a tone, not a frame.
-      const selected = dialog.getByRole("tab", { name: "Субагенты" });
+      const selected = dialog.getByRole("tab", { name: "Субагенты и права" });
       expect((await color(selected, "backgroundColor"))[3]).toBeGreaterThan(0);
       expect(await selected.evaluate((el) => parseFloat(getComputedStyle(el).borderTopWidth) || 0)).toBe(0);
       await expect(page.locator(".step-card")).toHaveCount(0);
@@ -288,9 +288,9 @@ for (const theme of ["dark", "light"] as const) {
 
     test("editor: template fields, eight colours, risky tools marked red", async ({ page }, info) => {
       await setup(page, theme);
-      const dialog = await openSettings(page, "Субагенты");
+      const dialog = await openSettings(page, "Субагенты и права");
       await dialog.getByRole("list", { name: "Свои субагенты" }).getByRole("button", { name: "Безопасность", exact: true }).click();
-      await expect(dialog.getByRole("navigation", { name: "Навигация" })).toContainText("Субагенты");
+      await expect(dialog.getByRole("navigation", { name: "Навигация" })).toContainText("Субагенты и права");
       await expect(dialog.getByRole("textbox", { name: "Имя" })).toHaveValue("Безопасность");
       await expect(dialog.getByRole("radiogroup", { name: "Цвет" }).getByRole("radio")).toHaveCount(8);
       await expect(dialog.getByRole("radio", { name: "Фиолетовый" })).toHaveAttribute("aria-checked", "true");
@@ -319,7 +319,7 @@ for (const theme of ["dark", "light"] as const) {
 
     test("preset: save dialog with layers, files off by default, keys note", async ({ page }, info) => {
       await setup(page, theme);
-      const settings = await openSettings(page, "Пресеты сессий");
+      const settings = await openSettings(page, "Пресеты");
       await expect(settings.getByRole("list", { name: "Пресеты сессий" }).getByRole("listitem")).toHaveCount(2);
       await settings.getByRole("button", { name: "Сохранить текущую задачу" }).click();
       const dialog = page.getByRole("dialog", { name: "Сохранить как пресет" });
@@ -344,6 +344,16 @@ for (const theme of ["dark", "light"] as const) {
       await save.click();
       await expect(dialog).toBeHidden();
       await expect(settings.getByRole("list", { name: "Пресеты сессий" }).getByRole("listitem")).toHaveCount(3);
+    });
+    test("narrow: 360px and 768px empty screen have no horizontal overflow", async ({ page }, info) => {
+      await setup(page, theme);
+      for (const width of [768, 360] as const) {
+        await page.setViewportSize({ width, height: 740 });
+        await expect(page.locator(".hc-composer")).toBeVisible();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect.soft(overflow, `no horizontal overflow at ${width}px`).toBeLessThanOrEqual(1);
+        await snap(page, info, `narrow-${width}-${theme}`);
+      }
     });
   });
 }
@@ -379,13 +389,13 @@ test.describe("ru copy on settings, editor and preset dialog", () => {
 
   test("subagents, editor and preset dialog have no English words", async ({ page }) => {
     await setup(page, "dark");
-    const dialog = await openSettings(page, "Субагенты");
+    const dialog = await openSettings(page, "Субагенты и права");
     expect(await englishWords(dialog.locator(".sx-sett-side"))).toEqual([]);
     expect(await englishWords(dialog.locator(".sx-canvas"))).toEqual([]);
     await dialog.getByRole("list", { name: "Свои субагенты" }).getByRole("button", { name: "Безопасность", exact: true }).click();
     await expect(dialog.getByRole("textbox", { name: "Имя" })).toBeVisible();
     expect(await englishWords(dialog.locator(".sx-canvas"))).toEqual([]);
-    await dialog.getByRole("tab", { name: "Пресеты сессий" }).click();
+    await dialog.getByRole("tab", { name: "Пресеты" }).click();
     expect(await englishWords(dialog.locator(".sx-canvas"))).toEqual([]);
     await dialog.getByRole("button", { name: "Сохранить текущую задачу" }).click();
     const preset = page.getByRole("dialog", { name: "Сохранить как пресет" });

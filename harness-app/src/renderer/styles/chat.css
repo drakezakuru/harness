@@ -23,6 +23,7 @@
 
 /* Header: the offline marker stays on screen in every thread and at narrow widths. */
 .hc-chat .hc-header { min-height: var(--header-height); flex: none; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 0 12px 0 18px; border-bottom: 1px solid var(--border); }
+.hc-chat .hc-header h1 { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); font-weight: 600; line-height: 1.3; letter-spacing: -.015em; }
 .hc-chat .hc-location, .hc-chat .hc-header-tools, .hc-chat .hc-folder { display: flex; align-items: center; min-width: 0; }
 .hc-chat .hc-location { flex: 1; gap: 10px; overflow: hidden; }
 .hc-chat .hc-location h1 { max-width: 100%; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1em; font-weight: 610; letter-spacing: -.025em; }
@@ -107,7 +108,7 @@
 .hc-chat .hc-proj-pick:hover { background: var(--hover); color: var(--fg); }
 .hc-chat .hc-composer textarea { display: block; width: 100%; min-height: 48px; max-height: min(22vh, 174px); padding: 14px 16px 6px; border: 0; border-radius: 0; background: transparent; resize: none; line-height: 1.5; scrollbar-width: thin; }
 .hc-chat .hc-composer-empty textarea { min-height: 64px; }
-.hc-chat .hc-composer textarea:focus-visible { outline-offset: -1px; outline-width: 1px; }
+.hc-chat .hc-composer textarea:focus-visible { outline: none; }
 .hc-chat .hc-composer textarea::placeholder, .hc-chat .hc-instead input::placeholder { color: var(--fg-3); opacity: 1; }
 .hc-chat .hc-validation { margin: 3px 16px 0; color: var(--diff-del-fg); font-size: var(--text-meta); }
 .hc-chat .hc-composer-bar, .hc-chat .hc-composer-tools, .hc-chat .hc-send-group { display: flex; align-items: center; }
@@ -161,7 +162,7 @@
 /* Decision cards in the composer area (W046-09, mock-ups `ask` / `approve`): radius 16 card, numbered options
    with a picked plate, free-text row, footer hint and two buttons. No hover border on the card itself. */
 .hc-chat .hc-decide { padding: 14px 14px 12px; border: 1px solid var(--line); border-radius: var(--radius-dialog); background: var(--card); overflow-wrap: anywhere; max-height: min(62vh, 520px); overflow-y: auto; scrollbar-width: thin; }
-.hc-chat .hc-decide:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.hc-chat .hc-decide:focus-visible { outline: 1px solid var(--border-hover); outline-offset: 0; }
 .hc-chat .hc-decide-q { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; min-width: 0; }
 .hc-chat .hc-decide-q > b { min-width: 0; font-size: 14.5px; font-weight: 600; overflow-wrap: anywhere; }
 .hc-chat .hc-decide-stat { margin-left: auto; color: var(--fg-3); font: 12.5px/1.4 var(--font-mono); white-space: nowrap; }
@@ -342,7 +343,7 @@
 .hc-chat .hc-line > .sq-icon { color: var(--fg-2); flex: none; }
 .hc-chat .hc-line.sep { height: 36px; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
 .hc-chat .hc-line-toggle { display: block; height: auto; }
-.hc-chat .hc-line-toggle > .sq-icon { float: left; margin-top: 6px; }
+.hc-chat .hc-line-toggle > .sq-icon { float: left; margin-top: 6px; margin-inline-end: 8px; }
 .hc-chat .hc-line-label { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 4px 0 0; border-radius: 6px; color: var(--fg-2); background: transparent; font: inherit; white-space: nowrap; }
 .hc-chat .hc-line-label:hover:not(:disabled) { color: var(--fg); background: transparent; }
 .hc-chat .hc-line-label:disabled { opacity: 1; cursor: default; }

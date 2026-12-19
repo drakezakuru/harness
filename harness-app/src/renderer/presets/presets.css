@@ -9,9 +9,9 @@
   border: 0; border-radius: var(--radius-card); background: var(--card); color: var(--fg); font: inherit; cursor: pointer; overflow: hidden;
   transition: background-color 150ms ease; }
 .sx-preset-card:hover { background: color-mix(in srgb, var(--card) 90%, var(--fg)); }
-.sx-preset-card b, .sx-preset-card span { min-width: 0; overflow-wrap: anywhere; }
-.sx-preset-card b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.sx-preset-card span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--sx-fg-2); font-size: 12.5px; }
+.sx-preset-card b, .sx-preset-card span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sx-preset-card b { font-size: var(--text-base); font-weight: 600; }
+.sx-preset-card span { color: var(--sx-fg-2); font-size: var(--text-sm); }
 .sx-preset-card:disabled { cursor: progress; }
 .sx-preset-error { color: var(--sx-bad); font-size: 12.5px; margin: 6px 0 0; }
 
