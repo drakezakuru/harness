@@ -17,17 +17,15 @@ import PresetsSection from "./PresetsSection";
 import SkillsSection from "./SkillsSection";
 import SubagentsSection from "./SubagentsSection";
 import UsageBudgetSection from "./UsageBudgetSection";
-import { Icon, type IconName } from "./ui/icons";
-import { SquidAvatar } from "./ui/SquidAvatar";
+import Icon, { type IconName } from "../components/icons";
+import SquidAvatar from "../components/SquidAvatar";
 import "../styles/settings.css";
 import "./ui/sx-tokens.css";
 import "./ui/controls.css";
 import "./settings-mode.css";
 
 export type SectionId =
-  | "general" | "appearance" | "model" | "keys"
-  | "access" | "memory" | "subagents" | "skills" | "mcp" | "hooks"
-  | "presets" | "usage" | "diagnostics";
+  | "general" | "model" | "subagents" | "presets" | "tools" | "diagnostics";
 
 type Group = "basics" | "agent" | "data";
 type TextPair = readonly [en: string, ru: string];
@@ -45,40 +43,29 @@ type Page = {
 const GROUPS: readonly Group[] = ["basics", "agent", "data"];
 
 export const SETTINGS_PAGES: readonly Page[] = [
-  { id: "general", group: "basics", icon: "gear", keywords: "folders projects backend resources папки проекты бэкенд ресурсы",
-    description: ["Project folders, execution mode and desktop resources.", "Папки проектов, режим запуска и ресурсы приложения."] },
-  { id: "appearance", group: "basics", icon: "layers", keywords: "theme language font тема язык шрифт",
-    description: ["Interface language, theme and font sizes.", "Язык интерфейса, тема и размеры шрифтов."] },
-  { id: "model", group: "basics", icon: "brain", keywords: "model provider key profile модель провайдер ключ профиль",
-    description: ["Model connection and the default permission mode.", "Подключение модели и режим разрешений по умолчанию."] },
-  { id: "keys", group: "basics", icon: "term", keywords: "keyboard shortcuts hotkeys сочетания горячие",
-    description: ["Keyboard shortcuts of the studio.", "Сочетания клавиш студии."] },
-  { id: "access", group: "agent", icon: "shield", keywords: "permissions approval plan sandbox разрешения подтверждение план",
-    description: ["When the agent asks before editing and how plans are approved.", "Когда агент спрашивает перед правками и как утверждается план."] },
-  { id: "memory", group: "agent", icon: "bookmark", keywords: "facts project memory факты память проекта",
-    description: ["Quote-verified project facts the agent sees at the start of a turn.", "Подтверждённые цитатой факты проекта, которые агент видит в начале хода."] },
-  { id: "subagents", group: "agent", icon: "squid", ownHeader: true, keywords: "roles templates helpers роли шаблоны помощники",
-    description: ["Helper templates the agent starts for parts of a task.", "Шаблоны помощников, которых агент запускает для частей задачи."] },
-  { id: "skills", group: "agent", icon: "puzzle", keywords: "skill trust sha256 скилл доверие плагины plugins",
-    description: ["SKILL.md index and local sha256 trust.", "Индекс SKILL.md и локальное доверие по sha256."] },
-  { id: "mcp", group: "agent", icon: "net", keywords: "mcp servers network серверы сеть",
-    description: ["Model Context Protocol servers: denied by default, probes only through the network gate.", "Серверы MCP: по умолчанию запрещены, проверка — только через сетевой шлюз."] },
-  { id: "hooks", group: "agent", icon: "cmd", keywords: "hooks commands slash хуки команды",
-    description: ["Lifecycle hooks with sha256 trust and project slash commands.", "Хуки жизненного цикла с доверием sha256 и slash-команды проекта."] },
-  { id: "presets", group: "data", icon: "bookmark", ownHeader: true, keywords: "presets context save apply пресеты контекст сохранить применить",
+  { id: "general", group: "basics", icon: "gear", keywords: "folders projects backend resources appearance theme language font keyboard shortcuts папки проекты бэкенд ресурсы тема язык шрифт клавиши сочетания",
+    description: ["Folders, interface theme, language and keyboard shortcuts.", "Папки проектов, тема, язык интерфейса и горячие клавиши."] },
+  { id: "model", group: "basics", icon: "brain", keywords: "model provider key profile usage tokens cost statistics модель провайдер ключ профиль использование токены стоимость",
+    description: ["Model connection, API keys, usage and limits.", "Подключение модели, ключи API, статистика и лимиты."] },
+  { id: "subagents", group: "agent", icon: "squid", ownHeader: true, keywords: "roles templates helpers permissions approval plan sandbox роли шаблоны помощники разрешения подтверждение план доступ",
+    description: ["Helper templates, permissions and plan approval rules.", "Шаблоны помощников, права доступа и утверждение плана."] },
+  { id: "presets", group: "agent", icon: "bookmark", ownHeader: true, keywords: "presets context save apply пресеты контекст сохранить применить",
     description: ["Saved task contexts.", "Сохранённые контексты задач."] },
-  { id: "usage", group: "data", icon: "clock", keywords: "usage tokens cost statistics использование токены стоимость",
-    description: ["Conversation activity, tokens, cost tracking and limits.", "Активность диалогов, токены, учёт стоимости и лимиты."] },
-  { id: "diagnostics", group: "data", icon: "pulse", keywords: "nodes diagnostics bundle version узлы диагностика пакет версия",
-    description: ["Redacted diagnostics bundle and local environment facts.", "Очищенный пакет диагностики и сведения о локальной среде."] },
+  { id: "tools", group: "agent", icon: "puzzle", keywords: "mcp servers network skills plugins hooks commands slash серверы сеть скиллы плагины хуки команды",
+    description: ["MCP servers, skills, lifecycle hooks and slash commands.", "Серверы MCP, скиллы, хуки жизненного цикла и slash-команды."] },
+  { id: "diagnostics", group: "data", icon: "pulse", keywords: "data memory facts nodes diagnostics bundle version intel catalog данные память факты узлы диагностика пакет версия",
+    description: ["Project memory, redacted diagnostics bundle and environment facts.", "Память проекта, очищенный пакет диагностики и сведения о среде."] },
 ];
 
 /** Pages whose content is scoped by the active backend (flags, automations, LLM scope, MCP servers). */
-const BACKEND_PAGES: ReadonlySet<SectionId> = new Set<SectionId>(["general", "model", "mcp"]);
+const BACKEND_PAGES: ReadonlySet<SectionId> = new Set<SectionId>(["general", "model", "tools"]);
 
 const LEGACY_MAP: Record<string, SectionId> = {
-  workspaces: "general", resources: "general", models: "model", plan: "access", approvals: "access",
-  commands: "hooks", data: "memory", "data-memory": "memory", nodes: "diagnostics", intel: "diagnostics", catalog: "diagnostics",
+  workspaces: "general", resources: "general", appearance: "general", keys: "general",
+  models: "model", usage: "model",
+  plan: "subagents", approvals: "subagents", access: "subagents",
+  skills: "tools", mcp: "tools", hooks: "tools", commands: "tools",
+  memory: "diagnostics", data: "diagnostics", "data-memory": "diagnostics", nodes: "diagnostics", intel: "diagnostics", catalog: "diagnostics",
 };
 
 export function resolveSettingsSection(raw: string | null): SectionId {
@@ -105,32 +92,69 @@ function SectionBody({ id }: { id: SectionId }) {
   const { t } = useI18n();
   const scope = client ? { client, folderId } : undefined;
   switch (id) {
-    case "general": return <GeneralSection />;
-    case "appearance": return <AppearanceSection />;
-    case "model": return <ModelsPolicySection section="models" />;
-    case "keys": return <KeysSection />;
-    case "access": return <div className="ss-stack"><ModelsPolicySection section="approvals" /><ModelsPolicySection section="plan" /></div>;
-    case "memory": return <DataMemorySection key={folderId} scope={scope} part="memory" />;
-    case "subagents": return <SubagentsSection key={client ? "native" : "preview"} scope={scope} />;
-    case "skills": return <SkillsSection key={folderId} scope={scope} />;
-    case "mcp": return <McpSection key={folderId} scope={scope} />;
-    case "hooks": return <div className="ss-stack">
-      <HooksSection key={`h-${folderId}`} scope={scope} />
-      <h4 className="ss-subtitle">{t("Commands", "Команды")}</h4>
-      <CommandsSection key={`c-${folderId}`} scope={scope} />
+    case "general": return <div className="ss-stack">
+      <GeneralSection />
+      <AppearanceSection />
+      <details className="sx-details">
+        <summary><Icon name="term" size={14} />{t("Keyboard shortcuts", "Горячие клавиши")}</summary>
+        <KeysSection />
+      </details>
+    </div>;
+    case "model": return <div className="ss-stack">
+      <ModelsPolicySection section="models" />
+      <details className="sx-details">
+        <summary><Icon name="clock" size={14} />{t("Usage & limits", "Статистика и лимиты")}</summary>
+        <UsageBudgetSection />
+      </details>
+    </div>;
+    case "subagents": return <div className="ss-stack">
+      <SubagentsSection key={client ? "native" : "preview"} scope={scope} />
+      <details className="sx-details">
+        <summary><Icon name="shield" size={14} />{t("Access, sandbox & plan approval", "Доступ, песочница и утверждение плана")}</summary>
+        <div className="ss-stack">
+          <ModelsPolicySection section="approvals" />
+          <ModelsPolicySection section="plan" />
+        </div>
+      </details>
     </div>;
     case "presets": return <PresetsSection />;
-    case "usage": return <UsageBudgetSection />;
-    case "diagnostics": return <>
-      <DataMemorySection key={folderId} scope={scope} part="diagnostics" />
-      <IntelCatalogSection section="intel" />
-      <IntelCatalogSection section="catalog" />
-    </>;
+    case "tools": return <div className="ss-stack">
+      <details className="sx-details" open>
+        <summary><Icon name="net" size={14} />{t("MCP servers", "MCP-серверы")}</summary>
+        <McpSection key={`m-${folderId}`} scope={scope} />
+      </details>
+      <details className="sx-details">
+        <summary><Icon name="puzzle" size={14} />{t("Skills & plugins", "Скиллы и плагины")}</summary>
+        <SkillsSection key={`s-${folderId}`} scope={scope} />
+      </details>
+      <details className="sx-details">
+        <summary><Icon name="cmd" size={14} />{t("Hooks & slash commands", "Хуки и slash-команды")}</summary>
+        <div className="ss-stack">
+          <HooksSection key={`h-${folderId}`} scope={scope} />
+          <h4 className="ss-subtitle">{t("Commands", "Команды")}</h4>
+          <CommandsSection key={`c-${folderId}`} scope={scope} />
+        </div>
+      </details>
+    </div>;
+    case "diagnostics": return <div className="ss-stack">
+      <DataMemorySection key={`d-${folderId}`} scope={scope} part="diagnostics" />
+      <details className="sx-details">
+        <summary><Icon name="bookmark" size={14} />{t("Project memory", "Память проекта")}</summary>
+        <DataMemorySection key={`mem-${folderId}`} scope={scope} part="memory" />
+      </details>
+      <details className="sx-details">
+        <summary><Icon name="book" size={14} />{t("Sources & catalog", "Источники и каталог")}</summary>
+        <div className="ss-stack">
+          <IntelCatalogSection section="intel" />
+          <IntelCatalogSection section="catalog" />
+        </div>
+      </details>
+    </div>;
   }
 }
 
 function PageIcon({ icon }: { icon: Page["icon"] }) {
-  return icon === "squid" ? <SquidAvatar color={null} size={16} className="sx-nav-squid" /> : <Icon name={icon} />;
+  return icon === "squid" ? <SquidAvatar mono size={16} className="sx-nav-squid" /> : <Icon name={icon} />;
 }
 
 function SettingsWindow({ page }: { page: Page }) {

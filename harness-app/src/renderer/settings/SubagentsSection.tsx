@@ -4,8 +4,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import { useI18n, useMessage } from "../i18n";
 import type { NativeSettingsScope } from "./nativeSettings";
 import { demoSubagents, nativeSubagents, toolsBadge, type SubagentSource, type SubagentTemplate } from "./subagentModel";
-import { Icon } from "./ui/icons";
-import { SquidAvatar } from "./ui/SquidAvatar";
+import Icon from "../components/icons";
+import SquidAvatar from "../components/SquidAvatar";
 import { Toggle } from "./ui/controls";
 import { fill } from "./ui/i18n";
 import WorkspaceRoles from "./WorkspaceRoles";

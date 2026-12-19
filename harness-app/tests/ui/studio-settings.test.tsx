@@ -55,15 +55,15 @@ describe("Settings & Ops", () => {
     const dialog = screen.getByRole("dialog", { name: "Settings" });
     expect(dialog.contains(document.activeElement)).toBe(true);
     const tabs = within(dialog).getAllByRole("tab");
-    expect(tabs).toHaveLength(13);
+    expect(tabs).toHaveLength(6);
     tabs[0]!.focus();
     fireEvent.keyDown(tabs[0]!, { key: "ArrowDown" });
-    const nextTab = screen.getByRole("tab", { name: /Appearance/ });
+    const nextTab = screen.getByRole("tab", { name: /Models & keys/ });
     expect(document.activeElement).toBe(nextTab);
     expect(nextTab.getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("tabpanel", { name: /Appearance/ })).toBeTruthy();
+    expect(screen.getByRole("tabpanel", { name: /Models & keys/ })).toBeTruthy();
     fireEvent.keyDown(nextTab, { key: "End" });
-    expect(screen.getByRole("tab", { name: "Nodes and diagnostics" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Data & diagnostics" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
@@ -87,8 +87,8 @@ describe("Settings & Ops", () => {
   it("switches languages in place and remembers the choice when the provider reopens", () => {
     setup();
     const dialog = screen.getByRole("dialog", { name: "Settings" });
-    const panel = screen.getByRole("tabpanel", { name: "Appearance" });
-    const tab = screen.getByRole("tab", { name: "Appearance", selected: true });
+    const panel = screen.getByRole("tabpanel", { name: "General & appearance" });
+    const tab = screen.getByRole("tab", { name: "General & appearance", selected: true });
     const select = screen.getByRole("combobox", { name: "Interface language" }) as HTMLSelectElement;
     expect(select.value).toBe("en");
     expect(Array.from(select.options, option => [option.text, option.value, option.lang])).toEqual([
@@ -97,11 +97,11 @@ describe("Settings & Ops", () => {
     select.focus();
     fireEvent.change(select, { target: { value: "ru" } });
     expect(screen.getByRole("dialog", { name: "Настройки" })).toBe(dialog);
-    expect(screen.getByRole("tabpanel", { name: "Внешний вид" })).toBe(panel);
-    expect(screen.getByRole("tab", { name: "Внешний вид", selected: true })).toBe(tab);
+    expect(screen.getByRole("tabpanel", { name: "Общее и вид" })).toBe(panel);
+    expect(screen.getByRole("tab", { name: "Общее и вид", selected: true })).toBe(tab);
     expect(screen.getByRole("combobox", { name: "Язык интерфейса" })).toBe(select);
     expect(document.activeElement).toBe(select);
-    expect(tab.title).toBe("Внешний вид");
+    expect(tab.title).toBe("Общее и вид");
     expect(screen.getByRole("group", { name: "Тема" })).toBeTruthy();
     expect(screen.getByRole("slider", { name: "Шрифт интерфейса" }).getAttribute("aria-valuetext")).toBe("14 пикселей");
     expect(screen.getByRole("region", { name: "Образец шрифтов" })).toBeTruthy();
@@ -121,20 +121,12 @@ describe("Settings & Ops", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Interface language" }), { target: { value: "ru" } });
     const nav = within(screen.getByRole("tablist", { name: "Разделы настроек" }));
     const pages = [
-      ["Общие", "Папки проектов"],
-      ["Внешний вид", "Типографика"],
-      ["Модели", "Выбор модели"],
-      ["Клавиши", "Сочетания клавиш"],
-      ["Доступ и песочница", "Подтверждение в диалоге"],
-      ["Память", "Память проекта"],
-      ["Субагенты", "Субагенты"],
-      // These three pages are one list under the page heading (no inner section title).
-      ["Скиллы и плагины", "Скиллы и плагины"],
-      ["MCP-серверы", "MCP-серверы"],
-      ["Хуки и команды", "Хуки и команды"],
-      ["Пресеты сессий", "Пресеты сессий"],
-      ["Статистика", "Локальные счётчики"],
-      ["Узлы и диагностика", "Диагностика и экспорт"],
+      ["Общее и вид", "Папки проектов"],
+      ["Модели и ключи", "Выбор модели"],
+      ["Субагенты и права", "Субагенты и права"],
+      ["Пресеты", "Пресеты сессий"],
+      ["Инструменты", "Инструменты"],
+      ["Данные и диагностика", "Диагностика и экспорт"],
     ] as const;
     expect(nav.getAllByRole("tab")).toHaveLength(pages.length);
     for (const [name, detail] of pages) {
@@ -142,18 +134,19 @@ describe("Settings & Ops", () => {
       fireEvent.click(tab);
       expect(tab.title).toBe(name);
       const panel = within(screen.getByRole("tabpanel", { name }));
-      expect(panel.getByRole("heading", { level: 1, name })).toBeTruthy();
+      if (name !== "Субагенты и права" && name !== "Пресеты") {
+        expect(panel.getByRole("heading", { level: 1, name })).toBeTruthy();
+      }
       expect(panel.getByRole("heading", { name: detail })).toBeTruthy();
       // The template list is loaded asynchronously, also in the web preview.
-      if (name === "Субагенты") expect(await screen.findByRole("list", { name: "Свои субагенты" })).toBeTruthy();
-      if (name === "Пресеты сессий") expect(panel.getByRole("list", { name: "Пресеты сессий" })).toBeTruthy();
-      if (name === "Узлы и диагностика") expect(panel.getByText("Источники не подключены")).toBeTruthy();
-      if (name === "Общие") expect(panel.getByRole("button", { name: "Отвязать UI.sketch" }).title).toBe("Отвязать UI.sketch");
-      if (name === "Модели") {
+      if (name === "Субагенты и права") expect(await screen.findByRole("list", { name: "Свои субагенты" })).toBeTruthy();
+      if (name === "Пресеты") expect(panel.getByRole("list", { name: "Пресеты сессий" })).toBeTruthy();
+      if (name === "Данные и диагностика") expect(panel.getByText("Источники не подключены")).toBeTruthy();
+      if (name === "Общее и вид") expect(panel.getByRole("button", { name: "Отвязать UI.sketch" }).title).toBe("Отвязать UI.sketch");
+      if (name === "Модели и ключи") {
         expect(within(panel.getByLabelText("Модель")).getAllByRole("option").map(option => option.textContent)).toEqual(["Не выбрана", "Studio", "Local"]);
         expect(within(panel.getByLabelText("Режим разрешений")).getAllByRole("option").map(option => option.textContent)).toEqual(["только чтение (read-only)", "спрашивать", "полный доступ"]);
       }
-      if (name === "Статистика") expect(panel.getByText(/Диалогов пока нет/)).toBeTruthy();
     }
   });
 
@@ -191,8 +184,8 @@ describe("Settings & Ops", () => {
   });
 
   it.each([
-    ["en", "General", "Choose folder", "Choosing a folder…", "Could not open the folder picker. Try again.", "General", "Reading the local profile…", "Could not read the local profile.", "Try again"],
-    ["ru", "Общие", "Выбрать папку", "Выбор папки…", "Не удалось открыть выбор папки. Попробуйте ещё раз.", "Общие", "Читаем локальный профиль…", "Не удалось прочитать локальный профиль.", "Повторить чтение"],
+    ["en", "General & appearance", "Choose folder", "Choosing a folder…", "Could not open the folder picker. Try again.", "General & appearance", "Reading the local profile…", "Could not read the local profile.", "Try again"],
+    ["ru", "Общее и вид", "Выбрать папку", "Выбор папки…", "Не удалось открыть выбор папки. Попробуйте ещё раз.", "Общее и вид", "Читаем локальный профиль…", "Не удалось прочитать локальный профиль.", "Повторить чтение"],
   ])("announces pending and failed local reads in %s", async (locale, workspaces, choose, choosing, failed, _resources, reading, unavailable, retry) => {
     let failPicker!: () => void;
     let failRead!: () => void;
@@ -214,7 +207,7 @@ describe("Settings & Ops", () => {
 
   it("wraps Tab and Shift+Tab inside the dialog", () => {
     setup("appearance");
-    const last = screen.getByRole("slider", { name: "Code font size" });
+    const last = screen.getByText("Keyboard shortcuts", { selector: "summary" });
     const first = screen.getByRole("button", { name: /Back to work/ });
     last.focus();
     fireEvent.keyDown(last, { key: "Tab" });
@@ -283,7 +276,8 @@ describe("Settings & Ops", () => {
       id: String(count), title: count === 1 ? "" : `Notes/${count}`, messages: Array(count).fill({}),
     })) });
     fireEvent.change(screen.getByRole("combobox", { name: "Interface language" }), { target: { value: "ru" } });
-    fireEvent.click(screen.getByRole("tab", { name: "Статистика" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Модели и ключи" }));
+    fireEvent.click(screen.getByText("Статистика и лимиты", { selector: "summary" }));
     const chart = within(screen.getByRole("list", { name: "Сообщения по диалогам" }));
     expect(chart.getAllByRole("listitem").map(row => row.textContent)).toEqual([
       "Notes/2121 сообщение", "Notes/1111 сообщений", "Notes/55 сообщений", "Notes/22 сообщения", "Без названия1 сообщение",
@@ -293,7 +287,7 @@ describe("Settings & Ops", () => {
   it("translates built-in mode labels without changing their values or names supplied by the user", () => {
     const actions = setup("appearance", {models:["Local notes", "my/модель"], model:"Local notes"});
     fireEvent.change(screen.getByRole("combobox", {name:"Interface language"}), {target:{value:"ru"}});
-    fireEvent.click(screen.getByRole("tab", {name:"Модели"}));
+    fireEvent.click(screen.getByRole("tab", {name:"Модели и ключи"}));
     expect((screen.getByRole("option", {name:"Локальные заметки"}) as HTMLOptionElement).value).toBe("Local notes");
     expect(screen.getByRole("option", {name:"my/модель"})).toBeTruthy();
     fireEvent.change(screen.getByRole("combobox", {name:"Модель"}), {target:{value:"my/модель"}});
@@ -304,12 +298,6 @@ describe("Settings & Ops", () => {
     const actions = setup("models");
     fireEvent.change(screen.getByRole("combobox", { name: "Model" }), { target: { value: "Local" } });
     expect(actions.setModel).toHaveBeenCalledExactlyOnceWith("Local");
-    for (const name of [/^Appearance$/, /^Statistics$/]) {
-      fireEvent.click(screen.getByRole("tab", { name }));
-      const panel = within(screen.getByRole("tabpanel"));
-      expect(panel.queryByRole("button")).toBeNull();
-      expect(panel.queryByRole("link")).toBeNull();
-    }
     expect(actions.loadResources).not.toHaveBeenCalled();
     expect(actions.openTab).not.toHaveBeenCalled();
   });

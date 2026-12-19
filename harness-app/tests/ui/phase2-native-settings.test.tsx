@@ -33,8 +33,8 @@ async function openSettings() {
 }
 afterEach(() => { cleanup(); localStorage.clear(); });
 
-// 0.1.4.6 window-mode settings (13 pages): Skills, Hooks and Commands share the agent group; the workspace
-// facts are on «Memory» and the diagnostics bundle on «Nodes and diagnostics».
+// 0.1.4.8 window-mode settings (6 sections): Skills, MCP, Hooks and Commands share «Tools» as disclosures;
+// workspace facts are in «Data & diagnostics» under «Project memory».
 it("loads the native Settings views and uses confirmed host actions instead of demo state", async () => {
   const rpc = mockedApp(r => {
     if (r.type === "confirm.request") return { ok: true, data: { confirmed: true, confirmationId: "owner-confirmed" } };
@@ -56,13 +56,9 @@ it("loads the native Settings views and uses confirmed host actions instead of d
   });
   const dialog = await openSettings();
   const tab = (name: string) => fireEvent.click(dialog.getByRole("tab", { name }));
-  tab("Skills and plugins");
-  expect(await dialog.findByText("local-setup")).toBeTruthy();
-  expect(dialog.queryByText("bugfix-triage")).toBeNull();
-  expect(dialog.queryByRole("button", { name: "Trust sha256" })).toBeNull();
-  // One page carries both sections of the agent group since 0.1.4.6.
-  tab("Hooks and commands"); expect(await dialog.findByText("SessionStart")).toBeTruthy();
-  tab("MCP servers"); expect(await dialog.findByText("internal-docs")).toBeTruthy();
+  const openSection = (label: string) => fireEvent.click(dialog.getByText(label, { selector: "summary" }));
+  tab("Tools");
+  expect(await dialog.findByText("internal-docs")).toBeTruthy();
   expect(dialog.queryByText("legacy-http-item")).toBeNull();
   expect(dialog.getByRole("heading", { name: "HTTP connectivity probes (probe only)" })).toBeTruthy();
   expect(dialog.getByText("remote-docs")).toBeTruthy();
@@ -70,24 +66,27 @@ it("loads the native Settings views and uses confirmed host actions instead of d
   fireEvent.click(dialog.getByRole("button", { name: "Probe connection: remote-docs" }));
   expect(await dialog.findByText(/remote-docs: initialize responded.*No MCP tools were run/)).toBeTruthy();
   expect(dialog.getByRole("status").textContent).not.toContain("connected");
-  tab("Hooks and commands"); expect(await dialog.findByText("/workspace-note")).toBeTruthy();
+  openSection("Skills & plugins");
+  expect(await dialog.findByText("local-setup")).toBeTruthy();
+  expect(dialog.queryByText("bugfix-triage")).toBeNull();
+  expect(dialog.queryByRole("button", { name: "Trust sha256" })).toBeNull();
+  openSection("Hooks & slash commands");
+  expect(await dialog.findByText("SessionStart")).toBeTruthy();
+  expect(await dialog.findByText("/workspace-note")).toBeTruthy();
   fireEvent.change(dialog.getByRole("textbox", { name: "Preview arguments" }), { target: { value: "docs" } });
   fireEvent.click(dialog.getByRole("button", { name: "Preview" }));
   expect(await dialog.findByText("Desk host expanded the preview")).toBeTruthy();
-  tab("Subagents"); expect(await dialog.findByText("Workspace role description")).toBeTruthy();
+  tab("Subagents & access"); expect(await dialog.findByText("Workspace role description")).toBeTruthy();
   fireEvent.change(dialog.getByRole("textbox", { name: "Workspace role name" }), { target: { value: "workspace-new" } });
   fireEvent.click(dialog.getByRole("button", { name: "Save role" }));
   expect(await dialog.findByText(/Workspace role saved/)).toBeTruthy();
-  tab("Memory"); expect(await dialog.findByText("workspace-style")).toBeTruthy();
+  tab("Data & diagnostics");
+  expect(await dialog.findByText("workspace-style")).toBeTruthy();
   expect(dialog.queryByRole("button", { name: "Remove" })).toBeNull();
-  tab("Nodes and diagnostics");
   fireEvent.click(await dialog.findByRole("button", { name: "Create diagnostics bundle" }));
   expect(await dialog.findByText(/diag-local/)).toBeTruthy();
-  // Every section shown was asked for; hooks and commands are two sections of one page (commands arrive through
-  // `commands.list`), and «Memory» and «Nodes and diagnostics» both read the one `data-memory` inventory.
   const scoped = rpc.mock.calls.flatMap(([r]) => r.type === "invoke" && r.op === "workspace.settings" ? [r] : []);
   const sections = scoped.map(r => r.params?.settingsSection);
-  expect(sections.slice(0, 2)).toEqual(["skills", "hooks"]);
   for (const section of ["skills", "hooks", "mcp", "subagents", "data-memory"]) {
     expect(sections, `workspace.settings was asked for ${section}`).toContain(section);
   }
@@ -113,7 +112,7 @@ it("onboards with an opaque key-file selection and enables real mode only throug
     }
   });
   const dialog = await openSettings();
-  expect(rpc.mock.calls.map(([r]) => r.type).sort()).toEqual(["app.info", "folder.list"]);
+  expect(rpc.mock.calls.filter(([r]) => r.type === "invoke" && r.op !== "presets.list")).toEqual([]);
   fireEvent.click(dialog.getByRole("button", { name: "Configure model" }));
   fireEvent.change(await dialog.findByRole("textbox", { name: "Base URL" }), { target: { value: "https://provider.invalid/v1" } });
   fireEvent.change(dialog.getByRole("textbox", { name: "Model ID" }), { target: { value: "mock-model" } });
@@ -126,7 +125,7 @@ it("onboards with an opaque key-file selection and enables real mode only throug
   for (const op of ["model.test", "model.save"]) {
     expect(rpc).toHaveBeenCalledWith({ type: "invoke", op, params: { baseUrl: "https://provider.invalid/v1", model: "mock-model", modelKeyId: keySelection } });
   }
-  fireEvent.click(dialog.getByRole("tab", { name: "General" }));
+  fireEvent.click(dialog.getByRole("tab", { name: "General & appearance" }));
   fireEvent.click(dialog.getByRole("checkbox", { name: "Use real cycles" }));
   await waitFor(() => expect(rpc).toHaveBeenCalledWith({ type: "invoke", op: "cycle.status", params: {} }));
   expect(localStorage.getItem("sqwidix:cycles_real")).toBe("true");

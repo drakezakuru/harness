@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowUp, Check, GitCompare, ShieldQuestion, X } from "lucide-react";
+import Icon from "./icons";
 import type { useStudio } from "../studio";
 import { useI18n } from "../i18n";
 import { useBeforeLeave } from "../studio/useBeforeLeave";
@@ -35,17 +35,23 @@ export function PermissionCard({ approval, decide, steer }: { approval: Approval
     }
   }
   return <section ref={group} className="hc-permission" role="group" aria-labelledby={heading} aria-describedby={hint} tabIndex={0} onKeyDown={shortcuts}>
-    <div className="hc-permission-heading"><ShieldQuestion size={19} aria-hidden="true" /><div><span className="hc-kicker">{t("Permission requested", "Требуется разрешение")}</span><h3 id={heading}>{approval.title}</h3></div></div>
+    <div className="hc-permission-heading">
+      <Icon name="shield" size={16} />
+      <div>
+        <span className="sq-tag" data-tone="ok">{t("Permission requested", "Требуется разрешение")}</span>
+        <h3 id={heading}>{approval.title}</h3>
+      </div>
+    </div>
     <p>{approval.detail}</p>
     <div className="hc-permission-options">
-      <button type="button" ref={allow} onClick={() => decide(true)}><kbd>1</kbd><Check size={14} />{t("Allow", "Разрешить")}</button>
-      <button type="button" ref={inspect} disabled={!approval.inspect} onClick={approval.inspect}><kbd>2</kbd><GitCompare size={14} />{t("Inspect Diff", "Посмотреть изменения")}</button>
-      <button type="button" ref={deny} onClick={() => decide(false)}><kbd>3</kbd><X size={14} />{t("Deny", "Отклонить")}</button>
+      <button type="button" ref={allow} onClick={() => decide(true)}><kbd className="sq-kbd">1</kbd><Icon name="check" size={14} />{t("Allow", "Разрешить")}</button>
+      <button type="button" ref={inspect} disabled={!approval.inspect} onClick={approval.inspect}><kbd className="sq-kbd">2</kbd><Icon name="eye" size={14} />{t("Inspect Diff", "Посмотреть изменения")}</button>
+      <button type="button" ref={deny} onClick={() => decide(false)}><kbd className="sq-kbd">3</kbd><Icon name="x" size={14} />{t("Deny", "Отклонить")}</button>
     </div>
-    <div className="hc-instead"><kbd aria-hidden="true">4</kbd><input ref={alternative} value={instead} onChange={e => setInstead(e.target.value)}
+    <div className="hc-instead"><kbd className="sq-kbd" aria-hidden="true">4</kbd><input ref={alternative} value={instead} onChange={e => setInstead(e.target.value)}
       aria-label={t("Tell the model what to do instead", "Что сделать вместо этого")} placeholder={t("Tell the model what to do instead…", "Предложите другое действие…")}
       onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.shiftKey) { e.preventDefault(); if (!e.repeat) sendAlternative(); } }} />
-      <button type="button" title={t("Send alternative", "Отправить свой вариант")} aria-label={t("Send alternative", "Отправить свой вариант")} disabled={!instead.trim() || alternativeTooLong} onClick={sendAlternative}><ArrowUp size={15} /></button>
+      <button type="button" className="sq-icon-btn" title={t("Send alternative", "Отправить свой вариант")} aria-label={t("Send alternative", "Отправить свой вариант")} disabled={!instead.trim() || alternativeTooLong} onClick={sendAlternative}><Icon name="up" size={14} /></button>
     </div>
     <small id={hint}>{alternativeTooLong ? t("Shorten the instruction to 20,000 characters.", "Сократите инструкцию до 20 000 символов.") : t("In this card: 1–4 to select · Enter to confirm", "В карточке: 1–4 — выбрать, Enter — подтвердить")}</small>
   </section>;

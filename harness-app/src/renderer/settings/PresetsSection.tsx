@@ -6,7 +6,7 @@ import { useI18n, useMessage } from "../i18n";
 import { useStudio } from "../studio";
 import { describePreset, PresetFolderRequired, usePresets, type PresetSummary } from "../presets/store";
 import { SavePresetDialog } from "../presets";
-import { Icon } from "./ui/icons";
+import Icon from "../components/icons";
 import { fill } from "./ui/i18n";
 
 export default function PresetsSection() {

@@ -8,8 +8,8 @@ import {
   categoryRisk, isColor, NEVER_GRANTABLE_TOOLS, slugFor, SUBAGENT_COLORS, TOOL_CATEGORIES, toolsOf,
   type SubagentColor, type SubagentSource, type SubagentTemplate,
 } from "./subagentModel";
-import { Icon } from "./ui/icons";
-import { SquidAvatar } from "./ui/SquidAvatar";
+import Icon from "../components/icons";
+import SquidAvatar from "../components/SquidAvatar";
 import { Checkbox, SettingGroup, SettingRow, Toggle } from "./ui/controls";
 
 const COLOR_KEYS: Record<SubagentColor, MessageKey> = {
