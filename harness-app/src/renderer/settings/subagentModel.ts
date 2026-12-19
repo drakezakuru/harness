@@ -3,6 +3,9 @@
 import { subagents as subagentsApi, type SubagentSaveInput, type SubagentTemplate } from "../api/subagents";
 import type { DesktopClient } from "../api/client";
 import { parseSubagentSaveInput, SUBAGENT_COLORS, SUBAGENT_SLUG_RE, type SubagentColor } from "../../shared/subagents";
+import { messages, type MessageKey } from "../i18n";
+import type { Language } from "../i18n";
+import { fill } from "./ui/i18n";
 
 export { SUBAGENT_COLORS };
 export type { SubagentColor, SubagentTemplate };
@@ -25,7 +28,7 @@ export function fallbackRisk(tool: string): ToolRisk {
 
 export interface ToolCategory {
   id: string;
-  label: readonly [en: string, ru: string];
+  labelKey: MessageKey;
   tools: readonly string[];
 }
 
@@ -37,20 +40,20 @@ export interface ToolCategory {
  *
  * The mock-up's «Субагенты» cell has no checkbox here on purpose: a user template is always saved with
  * `can_spawn=false` and the core drops `spawn`/`wait_children` from its tools (`subagent_registry.py`),
- * so such a switch could never take effect. Shown read-only in the editor as «Субагенты · нет».
+ * so such a switch could never take effect. Shown read-only in the editor as «Субагенты».
  */
 export const TOOL_CATEGORIES: readonly ToolCategory[] = [
-  { id: "read", label: ["Read", "Чтение"], tools: ["read"] },
-  { id: "search", label: ["Search", "Поиск"], tools: ["grep", "search_text", "code_search"] },
-  { id: "list", label: ["File list", "Список файлов"], tools: ["search_files", "code_map"] },
-  { id: "skills", label: ["Skills", "Скиллы"], tools: ["skill_view"] },
-  { id: "todo", label: ["Task list", "Список задач"], tools: ["todo_read", "todo_write"] },
-  { id: "write", label: ["Write", "Запись"], tools: ["write", "edit", "str_replace"] },
-  { id: "commands", label: ["Commands", "Команды"], tools: ["run_background", "stop_background"] },
-  { id: "network", label: ["Network", "Сеть"], tools: ["web_search", "web_fetch"] },
-  { id: "browser", label: ["Browser", "Браузер"], tools: ["browser_open", "browser_screenshot", "browser_click", "browser_type"] },
-  { id: "mcp", label: ["MCP tools", "Инструменты MCP"], tools: ["mcp_call"] },
-  { id: "plan", label: ["Plan edits", "Правка плана"], tools: ["plan_write", "plan_run", "plan_split"] },
+  { id: "read", labelKey: "settings.tool.read", tools: ["read"] },
+  { id: "search", labelKey: "settings.tool.search", tools: ["grep", "search_text", "code_search"] },
+  { id: "list", labelKey: "settings.tool.list", tools: ["search_files", "code_map"] },
+  { id: "skills", labelKey: "settings.tool.skills", tools: ["skill_view"] },
+  { id: "todo", labelKey: "settings.tool.todo", tools: ["todo_read", "todo_write"] },
+  { id: "write", labelKey: "settings.tool.write", tools: ["write", "edit", "str_replace"] },
+  { id: "commands", labelKey: "settings.tool.commands", tools: ["run_background", "stop_background"] },
+  { id: "network", labelKey: "settings.tool.network", tools: ["web_search", "web_fetch"] },
+  { id: "browser", labelKey: "settings.tool.browser", tools: ["browser_open", "browser_screenshot", "browser_click", "browser_type"] },
+  { id: "mcp", labelKey: "settings.tool.mcp", tools: ["mcp_call"] },
+  { id: "plan", labelKey: "settings.tool.plan", tools: ["plan_write", "plan_run", "plan_split"] },
 ];
 
 /** Tools a user template can never be granted (see the comment above): never sent, never shown as allowed. */
@@ -96,19 +99,26 @@ export function slugFor(name: string, taken: ReadonlySet<string> = new Set()): s
   return SUBAGENT_SLUG_RE.test(slug) ? slug : "subagent";
 }
 
-/** Badge text: tool count or "read only · N" / "all tools". */
-export function toolsBadge(template: SubagentTemplate, t: (en: string, ru: string) => string): string {
-  const n = toolsOf(template).size;
-  if (n === 0) return t("all tools", "все инструменты");
-  if (template.readOnly) return t(`read only · ${n}`, `только чтение · ${n}`);
-  return t(`${n} ${n === 1 ? "tool" : "tools"}`, `${n} ${ruPlural(n, "инструмент", "инструмента", "инструментов")}`);
+const m = (key: MessageKey, language: Language) => messages[key][language];
+
+/** Russian plural form index: 0 = one, 1 = few, 2 = many (как в «1 инструмент, 2 инструмента, 5 инструментов»). */
+export function ruPluralIndex(n: number): 0 | 1 | 2 {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return 0;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 1;
+  return 2;
 }
 
-export function ruPlural(n: number, one: string, few: string, many: string): string {
-  const m10 = n % 10, m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
+const TOOL_COUNT_KEYS: readonly MessageKey[] = ["settings.editor.toolCount_one", "settings.editor.toolCount_few", "settings.editor.toolCount_many"];
+
+/** Badge text: tool count or "read only · N" / "all tools". */
+export function toolsBadge(template: SubagentTemplate, language: Language): string {
+  const n = toolsOf(template).size;
+  if (n === 0) return m("settings.subagents.allTools", language);
+  if (template.readOnly) return fill(m("settings.editor.readOnlyCount", language), { n });
+  // English has two forms (one / other); the "few" key carries the English plural as well.
+  const key = language === "ru" ? TOOL_COUNT_KEYS[ruPluralIndex(n)] : (n === 1 ? TOOL_COUNT_KEYS[0] : TOOL_COUNT_KEYS[2]);
+  return fill(m(key!, language), { n });
 }
 
 export interface SubagentSource {

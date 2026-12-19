@@ -2,10 +2,11 @@
 // Saves through IPC `presets.save` → `sqwidix presets save`; key material is never part of the request.
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { MAX_PRESET_NAME_CHARS, parsePresetName, type PresetLayer } from "../../shared/presets";
-import { useI18n } from "../i18n";
+import { useMessage, type MessageKey } from "../i18n";
 import { useStudio } from "../studio";
 import { Icon } from "../settings/ui/icons";
 import { Toggle } from "../settings/ui/controls";
+import { fill } from "../settings/ui/i18n";
 import { usePresets, type PresetSummary } from "./store";
 import "./presets.css";
 
@@ -20,17 +21,17 @@ export interface SavePresetDialogProps {
   onSaved?: (preset: PresetSummary) => void;
 }
 
-type LayerRow = { id: PresetLayer; title: [string, string]; desc: [string, string] };
+type LayerRow = { id: PresetLayer; title: MessageKey; desc: MessageKey };
 const LAYER_ROWS: readonly LayerRow[] = [
-  { id: "conversation", title: ["Conversation", "Разговор"], desc: ["In full · or as a compact summary", "Полностью · или сжатым резюме"] },
-  { id: "instructions", title: ["Instructions", "Инструкции"], desc: ["Role, AGENTS.md, skills, project memory", "Роль, AGENTS.md, скиллы, память проекта"] },
-  { id: "settings", title: ["Settings", "Настройки"], desc: ["Model, access mode, time limit, MCP", "Модель, режим доступа, срок, MCP"] },
-  { id: "files", title: ["Files", "Файлы"], desc: ["Snapshot of the working folder", "Снимок рабочей папки"] },
-  { id: "desktop", title: ["View", "Вид"], desc: ["Theme, panels, language", "Тема, панели, язык"] },
+  { id: "conversation", title: "presets.layer.conversationTitle", desc: "presets.layer.conversationHint" },
+  { id: "instructions", title: "presets.layer.instructionsTitle", desc: "presets.layer.instructionsHint" },
+  { id: "settings", title: "presets.layer.settingsTitle", desc: "presets.layer.settingsHint" },
+  { id: "files", title: "presets.layer.filesTitle", desc: "presets.layer.filesHint" },
+  { id: "desktop", title: "presets.layer.desktopTitle", desc: "presets.layer.desktopHint" },
 ];
 
 export default function SavePresetDialog({ sessionId, turn, open, onClose, defaultName = "", onSaved }: SavePresetDialogProps) {
-  const { t } = useI18n();
+  const msg = useMessage();
   const { client } = useStudio();
   const presets = usePresets(client);
   const uid = useId();
@@ -56,9 +57,7 @@ export default function SavePresetDialog({ sessionId, turn, open, onClose, defau
   }, [open]);
 
   let nameError: string | null = null;
-  try { parsePresetName(name); } catch { nameError = name.trim() ? t(
-    `Up to ${MAX_PRESET_NAME_CHARS} characters, without slashes or a leading dot or dash.`,
-    `До ${MAX_PRESET_NAME_CHARS} символов, без косой черты и без точки или дефиса в начале.`) : null; }
+  try { parsePresetName(name); } catch { nameError = name.trim() ? fill(msg("presets.dialog.nameError"), { max: MAX_PRESET_NAME_CHARS }) : null; }
   const chosen = LAYER_ROWS.map((row) => row.id).filter((id) => layers[id]);
   const canSave = !busy && !nameError && name.trim() !== "" && chosen.length > 0;
 
@@ -91,52 +90,52 @@ export default function SavePresetDialog({ sessionId, turn, open, onClose, defau
       onCancel={(e) => { e.preventDefault(); if (!busy) onClose(); }}
       onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
       <form className="sx-modal-body" onSubmit={(e) => void submit(e)}>
-        <h3 id={`${uid}-t`}>{t("Save as preset", "Сохранить как пресет")}</h3>
-        <p className="sx-modal-sub" id={`${uid}-d`}>{t("A new task can start from this context in any folder.", "Новую задачу можно будет начать с этим контекстом в любой папке.")}</p>
+        <h3 id={`${uid}-t`}>{msg("presets.dialog.title")}</h3>
+        <p className="sx-modal-sub" id={`${uid}-d`}>{msg("presets.dialog.lead")}</p>
         <div className="sx-field">
-          <label htmlFor={`${uid}-name`}>{t("Name", "Название")}</label>
+          <label htmlFor={`${uid}-name`}>{msg("presets.dialog.name")}</label>
           <input id={`${uid}-name`} className="sx-input" value={name} maxLength={MAX_PRESET_NAME_CHARS + 10} autoFocus
             aria-invalid={nameError ? true : undefined} aria-describedby={nameError ? `${uid}-ne` : undefined}
             onChange={(e) => setName(e.currentTarget.value)} />
           {nameError && <p className="sx-field-error" id={`${uid}-ne`}>{nameError}</p>}
         </div>
         <div className="sx-field">
-          <label htmlFor={`${uid}-turn`}>{t("Up to which turn", "До какого хода")}</label>
+          <label htmlFor={`${uid}-turn`}>{msg("presets.dialog.turn")}</label>
           <div className="sx-select-wrap">
             <select id={`${uid}-turn`} className="sx-input sx-select" value={atTurn ?? "current"} disabled={!current}
               onChange={(e) => setAtTurn(e.currentTarget.value === "current" ? current : Number(e.currentTarget.value))}>
               {current ? turns.map((n) => (
                 <option key={n} value={n === current ? "current" : n}>
-                  {n === current ? t(`Current (turn ${n} of ${current})`, `Текущий (ход ${n} из ${current})`) : t(`Turn ${n}`, `Ход ${n}`)}
+                  {n === current ? fill(msg("presets.dialog.turnCurrent"), { n, total: current }) : fill(msg("presets.dialog.turnN"), { n })}
                 </option>
-              )) : <option value="current">{t("Current", "Текущий")}</option>}
+              )) : <option value="current">{msg("presets.dialog.turnCurrentOnly")}</option>}
             </select>
             <Icon name="chev" size={14} className="sx-select-chev" />
           </div>
         </div>
-        <div className="sx-field sx-field-tight"><span className="sx-label">{t("What to save", "Что сохранить")}</span></div>
-        <div className="sx-group sx-layers" role="group" aria-label={t("What to save", "Что сохранить")}>
+        <div className="sx-field sx-field-tight"><span className="sx-label">{msg("presets.dialog.what")}</span></div>
+        <div className="sx-group sx-layers" role="group" aria-label={msg("presets.dialog.what")}>
           {LAYER_ROWS.map((row) => (
             <div className="sx-row" key={row.id} data-layer={row.id}>
               <div className="sx-row-text">
-                <div className="sx-row-title">{t(...row.title)}</div>
-                <div className="sx-row-desc">{t(...row.desc)}</div>
+                <div className="sx-row-title">{msg(row.title)}</div>
+                <div className="sx-row-desc">{msg(row.desc)}</div>
               </div>
               <div className="sx-row-control">
                 {row.id === "conversation" && (
                   <div className="sx-select-wrap sx-chip-select">
-                    <select aria-label={t("Conversation mode", "Режим разговора")} value={conversationMode} disabled={!layers.conversation}
+                    <select aria-label={msg("presets.dialog.conversationMode")} value={conversationMode} disabled={!layers.conversation}
                       onChange={(e) => setConversationMode(e.currentTarget.value === "summary" ? "summary" : "full")}>
-                      <option value="full">{t("in full", "полностью")}</option>
+                      <option value="full">{msg("presets.dialog.inFull")}</option>
                       {/* `--conversation summary` exists in the CLI, but contract 4 (`presets.save`) has no field for it
                           yet (final report, "Needs change outside my ownership"). Offering it here would save "full"
                           while the user chose "summary", so it stays disabled until the bridge carries it. */}
-                      <option value="summary" disabled>{t("summary (not available yet)", "резюме (пока недоступно)")}</option>
+                      <option value="summary" disabled>{msg("presets.dialog.summaryUnavailable")}</option>
                     </select>
                     <Icon name="chev" size={14} className="sx-select-chev" />
                   </div>
                 )}
-                <Toggle checked={layers[row.id]} label={t(...row.title)}
+                <Toggle checked={layers[row.id]} label={msg(row.title)}
                   onChange={(next) => setLayers((prev) => ({ ...prev, [row.id]: next }))} />
               </div>
             </div>
@@ -144,12 +143,12 @@ export default function SavePresetDialog({ sessionId, turn, open, onClose, defau
         </div>
         <div className="sx-keys-note" role="note">
           <Icon name="shield" size={14} />
-          <span>{t("Keys and tokens are not saved — only references like ", "Ключи и токены не сохраняются — только ссылки вида ")}<span className="sx-mono">env:NAME</span>.</span>
+          <span>{msg("presets.dialog.keysNote")}<span className="sx-mono">env:NAME</span>.</span>
         </div>
         {error && <p className="sx-field-error" role="alert">{error}</p>}
         <div className="sx-modal-acts">
-          <button type="button" className="sx-btn sx-btn-s" onClick={onClose} disabled={busy}>{t("Cancel", "Отмена")}</button>
-          <button type="submit" className="sx-btn sx-btn-p" disabled={!canSave}>{t("Save preset", "Сохранить пресет")}</button>
+          <button type="button" className="sx-btn sx-btn-s" onClick={onClose} disabled={busy}>{msg("settings.common.cancel")}</button>
+          <button type="submit" className="sx-btn sx-btn-p" disabled={!canSave}>{msg("presets.dialog.save")}</button>
         </div>
       </form>
     </dialog>

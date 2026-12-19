@@ -2,7 +2,7 @@
 // (native confirmation in main, then `sqwidix subagents save --json` → subagent_registry.save_template).
 import { useId, useMemo, useState, type FormEvent } from "react";
 import { MAX_SUBAGENT_DESCRIPTION_CHARS, MAX_SUBAGENT_TITLE_CHARS, parseSubagentSaveInput, SUBAGENT_MODEL_RE } from "../../shared/subagents";
-import { useI18n } from "../i18n";
+import { useMessage, type MessageKey } from "../i18n";
 import { useStudio } from "../studio";
 import {
   categoryRisk, isColor, NEVER_GRANTABLE_TOOLS, slugFor, SUBAGENT_COLORS, TOOL_CATEGORIES, toolsOf,
@@ -12,9 +12,9 @@ import { Icon } from "./ui/icons";
 import { SquidAvatar } from "./ui/SquidAvatar";
 import { Checkbox, SettingGroup, SettingRow, Toggle } from "./ui/controls";
 
-const COLOR_NAMES: Record<SubagentColor, [string, string]> = {
-  teal: ["Teal", "Бирюзовый"], violet: ["Violet", "Фиолетовый"], orange: ["Orange", "Оранжевый"], blue: ["Blue", "Синий"],
-  pink: ["Pink", "Розовый"], green: ["Green", "Зелёный"], red: ["Red", "Красный"], yellow: ["Yellow", "Жёлтый"],
+const COLOR_KEYS: Record<SubagentColor, MessageKey> = {
+  teal: "settings.editor.color.teal", violet: "settings.editor.color.violet", orange: "settings.editor.color.orange", blue: "settings.editor.color.blue",
+  pink: "settings.editor.color.pink", green: "settings.editor.color.green", red: "settings.editor.color.red", yellow: "settings.editor.color.yellow",
 };
 const DEFAULT_TOOLS = ["read", "grep", "search_text", "code_search", "search_files", "code_map"];
 
@@ -24,7 +24,7 @@ export default function SubagentEditor({ source, template, taken, onClose }: {
   taken: ReadonlySet<string>;
   onClose: (changed: boolean) => void;
 }) {
-  const { t } = useI18n();
+  const msg = useMessage();
   const { models } = useStudio();
   const uid = useId();
   const readOnlyView = template?.builtin === true;
@@ -88,40 +88,39 @@ export default function SubagentEditor({ source, template, taken, onClose }: {
   }
 
   const riskLabel = (risk: "write" | "network" | null) =>
-    risk === "write" ? t("Writes files or runs commands", "Пишет файлы или запускает команды")
-      : risk === "network" ? t("Uses the network", "Ходит в сеть") : undefined;
+    risk === "write" ? msg("settings.editor.riskWrite") : risk === "network" ? msg("settings.editor.riskNetwork") : undefined;
 
   return (
     <form className="sx-editor" onSubmit={(e) => void save(e)} aria-labelledby={`${uid}-crumb`}>
-      <nav className="sx-crumbs" id={`${uid}-crumb`} aria-label={t("Breadcrumbs", "Навигация")}>
-        <button type="button" className="sx-link sx-crumb-back" onClick={() => onClose(false)}>{t("Subagents", "Субагенты")}</button>
+      <nav className="sx-crumbs" id={`${uid}-crumb`} aria-label={msg("settings.editor.breadcrumbs")}>
+        <button type="button" className="sx-link sx-crumb-back" onClick={() => onClose(false)}>{msg("settings.page.subagents")}</button>
         <Icon name="right" size={14} />
-        <b>{template ? template.title : t("New subagent", "Новый субагент")}</b>
+        <b>{template ? template.title : msg("settings.editor.newSubagent")}</b>
       </nav>
-      {readOnlyView && <p className="sx-muted" role="note">{t("Built-in template: view only.", "Встроенный шаблон: только просмотр.")}</p>}
+      {readOnlyView && <p className="sx-muted" role="note">{msg("settings.editor.builtinReadOnly")}</p>}
       <fieldset className="sx-editor-fields" disabled={readOnlyView || busy}>
         <div className="sx-editor-top">
           <div className="sx-field">
-            <label htmlFor={`${uid}-name`}>{t("Name", "Имя")}</label>
+            <label htmlFor={`${uid}-name`}>{msg("settings.editor.name")}</label>
             <input id={`${uid}-name`} className="sx-input" value={title} maxLength={MAX_SUBAGENT_TITLE_CHARS}
               onChange={(e) => setTitle(e.currentTarget.value)} />
           </div>
           <div className="sx-field">
-            <span className="sx-label" id={`${uid}-color`}>{t("Color", "Цвет")}</span>
+            <span className="sx-label" id={`${uid}-color`}>{msg("settings.editor.color")}</span>
             <div className="sx-colors" role="radiogroup" aria-labelledby={`${uid}-color`}>
               {SUBAGENT_COLORS.map((c) => (
-                <button key={c} type="button" role="radio" aria-checked={c === color} aria-label={t(...COLOR_NAMES[c])}
-                  title={t(...COLOR_NAMES[c])} className="sx-color" data-on={c === color || undefined} onClick={() => setColor(c)}>
+                <button key={c} type="button" role="radio" aria-checked={c === color} aria-label={msg(COLOR_KEYS[c])}
+                  title={msg(COLOR_KEYS[c])} className="sx-color" data-on={c === color || undefined} onClick={() => setColor(c)}>
                   <SquidAvatar color={c} size={24} />
                 </button>
               ))}
             </div>
           </div>
           <div className="sx-field">
-            <label htmlFor={`${uid}-model`}>{t("Model", "Модель")}</label>
+            <label htmlFor={`${uid}-model`}>{msg("settings.editor.model")}</label>
             <div className="sx-select-wrap">
               <select id={`${uid}-model`} className="sx-input sx-select" value={model} onChange={(e) => setModel(e.currentTarget.value)}>
-                <option value="inherit">{t("As the task", "Как у задачи")}</option>
+                <option value="inherit">{msg("settings.editor.modelInherit")}</option>
                 {modelOptions.map((m) => <option key={m} value={m}>{m}</option>)}
               </select>
               <Icon name="chev" size={14} className="sx-select-chev" />
@@ -129,44 +128,39 @@ export default function SubagentEditor({ source, template, taken, onClose }: {
           </div>
         </div>
         <div className="sx-field">
-          <label htmlFor={`${uid}-desc`}>{t("Description", "Описание")}</label>
-          <p className="sx-field-hint" id={`${uid}-desc-h`}>{t("The main agent uses it to decide when to call this helper", "По нему основной агент решает, когда звать этого помощника")}</p>
+          <label htmlFor={`${uid}-desc`}>{msg("settings.editor.description")}</label>
+          <p className="sx-field-hint" id={`${uid}-desc-h`}>{msg("settings.editor.descriptionHint")}</p>
           <input id={`${uid}-desc`} className="sx-input" value={description} maxLength={MAX_SUBAGENT_DESCRIPTION_CHARS}
             aria-describedby={`${uid}-desc-h`} onChange={(e) => setDescription(e.currentTarget.value)} />
         </div>
         <div className="sx-field">
-          <span className="sx-label" id={`${uid}-tools`}>{t("Allowed tools", "Разрешённые инструменты")}</span>
+          <span className="sx-label" id={`${uid}-tools`}>{msg("settings.editor.tools")}</span>
           <div className="sx-toolsgrid" role="group" aria-labelledby={`${uid}-tools`}>
-            {TOOL_CATEGORIES.map((cat) => {
-              const risk = categoryRisk(cat, known);
-              return (
-                <Checkbox key={cat.id} label={t(...cat.label)} risk={riskLabel(risk)}
-                  checked={cat.tools.some((tool) => tools.has(tool))} onChange={(on) => toggleCategory(cat.tools, on)} />
-              );
-            })}
-            <Checkbox label={t("Subagents", "Субагенты")} checked={false} disabled
-              onChange={() => {}} title={t("A custom template cannot start subagents", "Свой шаблон не может запускать субагентов")} />
+            {TOOL_CATEGORIES.map((cat) => (
+              <Checkbox key={cat.id} label={msg(cat.labelKey)} risk={riskLabel(categoryRisk(cat, known))}
+                checked={cat.tools.some((tool) => tools.has(tool))} onChange={(on) => toggleCategory(cat.tools, on)} />
+            ))}
+            <Checkbox label={msg("settings.tool.spawn")} checked={false} disabled onChange={() => {}} title={msg("settings.editor.noSpawnTitle")} />
           </div>
         </div>
         <div className="sx-field">
-          <label htmlFor={`${uid}-prompt`}>{t("System prompt", "Системный промпт")}</label>
+          <label htmlFor={`${uid}-prompt`}>{msg("settings.editor.prompt")}</label>
           <textarea id={`${uid}-prompt`} className="sx-input" rows={4} value={prompt} onChange={(e) => setPrompt(e.currentTarget.value)} />
         </div>
         <SettingGroup>
-          <SettingRow title={t("Include AGENTS.md", "Подмешивать AGENTS.md")}
-            description={t("Project rules go into the subagent's context", "Правила проекта попадут в контекст субагента")}>
-            <Toggle checked={injectAgentsMd} onChange={setInject} label={t("Include AGENTS.md", "Подмешивать AGENTS.md")} disabled={readOnlyView || busy} />
+          <SettingRow title={msg("settings.editor.injectAgentsMd")} description={msg("settings.editor.injectAgentsMdHint")}>
+            <Toggle checked={injectAgentsMd} onChange={setInject} label={msg("settings.editor.injectAgentsMd")} disabled={readOnlyView || busy} />
           </SettingRow>
         </SettingGroup>
       </fieldset>
       {error && <p className="sx-error" role="alert">{error}</p>}
       <div className="sx-editor-acts">
         {template && !readOnlyView && (
-          <button type="button" className="sx-btn sx-btn-g" onClick={() => void remove()} disabled={busy}><Icon name="trash" size={14} />{t("Delete", "Удалить")}</button>
+          <button type="button" className="sx-btn sx-btn-g" onClick={() => void remove()} disabled={busy}><Icon name="trash" size={14} />{msg("settings.common.delete")}</button>
         )}
         <span className="sx-editor-acts-r">
-          <button type="button" className="sx-btn sx-btn-s" onClick={() => onClose(false)} disabled={busy}>{t("Cancel", "Отмена")}</button>
-          {!readOnlyView && <button type="submit" className="sx-btn sx-btn-p" disabled={!canSave}>{t("Save", "Сохранить")}</button>}
+          <button type="button" className="sx-btn sx-btn-s" onClick={() => onClose(false)} disabled={busy}>{msg("settings.common.cancel")}</button>
+          {!readOnlyView && <button type="submit" className="sx-btn sx-btn-p" disabled={!canSave}>{msg("settings.common.save")}</button>}
         </span>
       </div>
     </form>

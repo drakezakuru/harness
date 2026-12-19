@@ -1,12 +1,13 @@
 // Settings → Субагенты (mock-up `subagents`, W046-14): user and built-in templates through IPC `subagents.*`.
 // The editor (mock-up `editor`) is a lazy chunk. Project roles from 0.1.4.5 stay below the list.
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { useI18n } from "../i18n";
+import { useI18n, useMessage } from "../i18n";
 import type { NativeSettingsScope } from "./nativeSettings";
 import { demoSubagents, nativeSubagents, toolsBadge, type SubagentSource, type SubagentTemplate } from "./subagentModel";
 import { Icon } from "./ui/icons";
 import { SquidAvatar } from "./ui/SquidAvatar";
 import { Toggle } from "./ui/controls";
+import { fill } from "./ui/i18n";
 import WorkspaceRoles from "./WorkspaceRoles";
 
 export type { LocalRoleEntry } from "./WorkspaceRoles";
@@ -25,7 +26,8 @@ export function resetPreviewSubagents() { previewSource = null; }
 type Load = { status: "loading" | "ready" | "error"; items: SubagentTemplate[]; error: string | null };
 
 export default function SubagentsSection({ scope }: { scope?: NativeSettingsScope }) {
-  const { t } = useI18n();
+  const { language } = useI18n();
+  const msg = useMessage();
   const client = scope?.client;
   const source = useMemo(() => (client ? nativeSubagents(client) : previewSubagents()), [client]);
   const [load, setLoad] = useState<Load>({ status: "loading", items: [], error: null });
@@ -68,7 +70,7 @@ export default function SubagentsSection({ scope }: { scope?: NativeSettingsScop
     setPending(row.slug); setNotice(null);
     try {
       if (await source.remove(row.slug)) {
-        setNotice(t(`Deleted ${row.title}.`, `Шаблон «${row.title}» удалён.`));
+        setNotice(fill(msg("settings.subagents.deleted"), { name: row.title }));
         await reload();
       }
     } catch (e) {
@@ -81,7 +83,7 @@ export default function SubagentsSection({ scope }: { scope?: NativeSettingsScop
   if (editing !== null) {
     const template = editing === "" ? null : load.items.find((row) => row.slug === editing) ?? null;
     return (
-      <Suspense fallback={<p className="sx-muted" role="status">{t("Loading the editor…", "Загрузка редактора…")}</p>}>
+      <Suspense fallback={<p className="sx-muted" role="status">{msg("settings.subagents.loadingEditor")}</p>}>
         <SubagentEditor source={source} template={template} taken={new Set(load.items.map((r) => r.slug))}
           onClose={(changed) => { setEditing(null); if (changed) void reload(); }} />
       </Suspense>
@@ -90,7 +92,7 @@ export default function SubagentsSection({ scope }: { scope?: NativeSettingsScop
 
   const row = (item: SubagentTemplate) => {
     const enabled = item.enabled !== false;
-    const modelBadge = item.model === "inherit" ? t("as the task", "как у задачи") : item.model;
+    const modelBadge = item.model === "inherit" ? msg("settings.subagents.modelInherit") : item.model;
     // Built-in roles are read-only in the core; their toggle stays informational.
     const canToggle = source.supportsEnabled && !item.builtin;
     return (
@@ -99,20 +101,20 @@ export default function SubagentsSection({ scope }: { scope?: NativeSettingsScop
         <div className="sx-row-text">
           <div className="sx-row-title">
             <button type="button" className="sx-link" onClick={() => setEditing(item.slug)}
-              title={item.builtin ? t("View template", "Открыть шаблон") : t("Edit template", "Изменить шаблон")}>
+              title={item.builtin ? msg("settings.subagents.view") : msg("settings.subagents.edit")}>
               {item.title}
             </button>
             <span className="sx-chiptag">{modelBadge}</span>
-            <span className="sx-chiptag">{toolsBadge(item, t)}</span>
+            <span className="sx-chiptag">{toolsBadge(item, language)}</span>
           </div>
           {item.description && <div className="sx-row-desc">{item.description}</div>}
         </div>
         <div className="sx-row-control">
-          <Toggle checked={enabled} label={t(`Enabled: ${item.title}`, `Включён: ${item.title}`)} disabled={!canToggle || pending === item.slug}
-            onChange={(next) => void toggle(item, next)} />
+          <Toggle checked={enabled} label={fill(msg("settings.subagents.enabled"), { name: item.title })}
+            disabled={!canToggle || pending === item.slug} onChange={(next) => void toggle(item, next)} />
           {!item.builtin && (
-            <button type="button" className="sx-icon-btn" title={t("Delete", "Удалить")} aria-label={t(`Delete ${item.title}`, `Удалить ${item.title}`)}
-              disabled={pending === item.slug} onClick={() => void remove(item)}>
+            <button type="button" className="sx-icon-btn" title={msg("settings.common.delete")}
+              aria-label={fill(msg("settings.common.deleteNamed"), { name: item.title })} disabled={pending === item.slug} onClick={() => void remove(item)}>
               <Icon name="trash" />
             </button>
           )}
@@ -123,39 +125,38 @@ export default function SubagentsSection({ scope }: { scope?: NativeSettingsScop
 
   return (
     <div className="sx-subagents">
-      <h1 className="sx-h1">{t("Subagents", "Субагенты")}</h1>
-      <p className="sx-lead">{t("Helper templates the agent starts for parts of a task. A role is a name, tools and instructions.",
-        "Шаблоны помощников, которых агент запускает для частей задачи. Роль = имя, инструменты и инструкции.")}</p>
+      <h1 className="sx-h1">{msg("settings.page.subagents")}</h1>
+      <p className="sx-lead">{msg("settings.subagents.lead")}</p>
       <div className="sx-tools">
-        <span className="sx-scope"><Icon name="folder" size={14} />{t("This computer · User", "Этот компьютер · Пользователь")}</span>
+        <span className="sx-scope"><Icon name="folder" size={14} />{msg("settings.common.thisComputer")}</span>
         <span className="sx-tools-r">
           <label className="sx-search sx-search-inline">
             <Icon name="search" size={14} />
-            <input type="search" value={query} onChange={(e) => setQuery(e.currentTarget.value)} placeholder={t("Search", "Поиск")}
-              aria-label={t("Search subagents", "Поиск субагентов")} />
+            <input type="search" value={query} onChange={(e) => setQuery(e.currentTarget.value)} placeholder={msg("settings.common.searchPlaceholder")}
+              aria-label={msg("settings.subagents.search")} />
           </label>
-          <button type="button" className="sx-icon-btn" title={t("Refresh", "Обновить")} aria-label={t("Refresh", "Обновить")} onClick={() => void reload()}>
+          <button type="button" className="sx-icon-btn" title={msg("settings.common.refresh")} aria-label={msg("settings.common.refresh")} onClick={() => void reload()}>
             <Icon name="refresh" />
           </button>
-          <button type="button" className="sx-btn sx-btn-p" onClick={() => setEditing("")}><Icon name="plus" size={14} />{t("New", "Новый")}</button>
+          <button type="button" className="sx-btn sx-btn-p" onClick={() => setEditing("")}><Icon name="plus" size={14} />{msg("settings.common.new")}</button>
         </span>
       </div>
-      {load.status === "loading" && !load.items.length && <p className="sx-muted" role="status">{t("Loading templates…", "Загрузка шаблонов…")}</p>}
+      {load.status === "loading" && !load.items.length && <p className="sx-muted" role="status">{msg("settings.subagents.loading")}</p>}
       {load.error && <p className="sx-error" role="alert">{load.error}</p>}
       {notice && <p className="sx-muted" role="status">{notice}</p>}
       {load.status !== "error" && load.items.length > 0 && (
         <>
-          <div className="sx-caption">{t(`Custom · ${own.length}`, `Свои · ${own.length}`)}</div>
-          {own.length ? <div className="sx-group" role="list" aria-label={t("Custom subagents", "Свои субагенты")}>{own.map(row)}</div>
-            : <div className="sx-group sx-empty-row">{q ? t("Nothing found.", "Ничего не найдено.") : t("No custom templates yet. Create one with «New».", "Своих шаблонов пока нет. Создайте первый кнопкой «Новый».")}</div>}
+          <div className="sx-caption">{msg("settings.subagents.custom")} · {own.length}</div>
+          {own.length ? <div className="sx-group" role="list" aria-label={msg("settings.subagents.customList")}>{own.map(row)}</div>
+            : <div className="sx-group sx-empty-row">{q ? msg("settings.subagents.nothingFound") : msg("settings.subagents.customEmpty")}</div>}
           {builtin.length > 0 && <>
-            <div className="sx-caption sx-caption-gap">{t("Built-in", "Встроенные")}</div>
-            <div className="sx-group" role="list" aria-label={t("Built-in subagents", "Встроенные субагенты")}>{builtin.map(row)}</div>
+            <div className="sx-caption sx-caption-gap">{msg("settings.subagents.builtin")}</div>
+            <div className="sx-group" role="list" aria-label={msg("settings.subagents.builtinList")}>{builtin.map(row)}</div>
           </>}
         </>
       )}
       {scope && <details className="sx-details">
-        <summary>{t("Project roles", "Роли проекта")}</summary>
+        <summary>{msg("settings.roles.summary")}</summary>
         <WorkspaceRoles scope={scope} />
       </details>}
     </div>
