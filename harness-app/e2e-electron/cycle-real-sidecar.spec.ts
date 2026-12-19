@@ -241,7 +241,7 @@ async function configure(page: Page, workspace: string, profile: Profile, waitWi
   await chooseWorkspace(page, workspace);
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("tab", { name: "Models", exact: true }).click();
+  await settings.getByRole("tab", { name: "Models & keys", exact: true }).click();
   await settings.getByLabel("Base URL", { exact: true }).fill(profile.baseUrl);
   await settings.getByLabel("Model ID", { exact: true }).fill(profile.model);
   if (waitWindowS) {
@@ -264,7 +264,7 @@ async function configure(page: Page, workspace: string, profile: Profile, waitWi
   }
   await settings.getByRole("button", { name: "Save model", exact: true }).click();
   await expect(settings.getByText("Model profile saved.")).toBeVisible();
-  await settings.getByRole("tab", { name: "General", exact: true }).click();
+  await settings.getByRole("tab", { name: "General & appearance", exact: true }).click();
   await settings.getByRole("checkbox", { name: "Use real cycles" }).check();
   await settings.getByRole("button", { name: /Back to work/ }).click();
 }
@@ -298,7 +298,7 @@ async function verifyFallbackAndChildren(native: NativeSession, mock: Awaited<Re
   const { page } = native;
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("tab", { name: "Models", exact: true }).click();
+  await settings.getByRole("tab", { name: "Models & keys", exact: true }).click();
   await settings.getByText("Advanced / Reliability", { exact: true }).click();
   await settings.getByLabel("Wait window (s)", { exact: true }).fill("0");
   await settings.getByLabel("Fallback Base URL (optional)", { exact: true }).fill(mock.fallbackUrl);
@@ -406,7 +406,7 @@ async function verifyArtifacts(session: NativeSession, target: string, cycle: un
 
   await page.keyboard.press("Control+Comma");
   const settings = page.getByRole("dialog", { name: "Settings" });
-  await settings.getByRole("tab", { name: "Nodes and diagnostics", exact: true }).click();
+  await settings.getByRole("tab", { name: "Data & diagnostics", exact: true }).click();
   await settings.getByRole("button", { name: "Create diagnostics bundle" }).click();
   await expect(settings.getByRole("status").filter({ hasText: "Redacted diagnostics bundle ready:" })).toBeVisible();
   const bundles = await textFiles(join(sessionsDir, "diagnostics"), ".json");

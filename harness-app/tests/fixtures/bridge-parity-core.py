@@ -50,6 +50,9 @@ def sidecar():
 
 def one_shot():
     stdin = sys.stdin.buffer.read().decode("utf-8")
+    if ARGV[:2] == ["trust", "allow"]:
+        send({"allowed": True})
+        return 0
     record("cli.jsonl", {"argv": ARGV, "stdin": stdin, "cwd": os.getcwd()})
     response = json.loads((ROOT / "response.json").read_text(encoding="utf-8"))
     if "exportBytes" in response and ARGV[:2] == ["cycle", "export"]:

@@ -19,7 +19,7 @@ it("shows a real provider's picker error in the settings dialog, not in a toast 
   render(<App desktop={desktop}/>);
   fireEvent.click(screen.getByRole("button",{name:"Settings"}));
   const dialog=within(await screen.findByRole("dialog",{name:"Settings"}));
-  fireEvent.click(dialog.getByRole("tab",{name:"General"}));
+  fireEvent.click(dialog.getByRole("tab",{name:"General & appearance"}));
   fireEvent.click(dialog.getByRole("button",{name:"Choose folder"}));
   expect((await dialog.findByRole("alert")).textContent).toContain("Native picker not available");
   fireEvent.click(dialog.getByRole("button",{name:"Choose folder"}));

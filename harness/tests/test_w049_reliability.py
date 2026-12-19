@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from harness.children import ChildManager, ChildReport
-from harness.limits import Budget, Limits
-from harness.port import ToolError
-from harness.session import diagnose_session_journals, read_jsonl_diagnostics
+from sqwidix.children import ChildManager, ChildReport
+from sqwidix.limits import Budget, Limits
+from sqwidix.port import ToolError
+from sqwidix.session import diagnose_session_journals, read_jsonl_diagnostics
 
 
 def test_read_jsonl_diagnostics_skips_corrupt_and_torn_lines(tmp_path: Path) -> None:

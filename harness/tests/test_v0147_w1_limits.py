@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import pytest
 
-from harness.children import ChildManager, ChildReport
-from harness.config import ConfigError, parse
-from harness.cycle_protocol import EVENT_SPECIFIC_FIELDS, validate_event
-from harness.limits import (
+from sqwidix.children import ChildManager, ChildReport
+from sqwidix.config import ConfigError, parse
+from sqwidix.cycle_protocol import EVENT_SPECIFIC_FIELDS, validate_event
+from sqwidix.limits import (
     Limits,
     child_limits,
     effective_no_progress_steps,
     effective_repeated_actions,
 )
-from harness.port import ToolError
+from sqwidix.port import ToolError
 
 
 def _dummy_runner(child_id, role, goal, depth, rights, **kwargs):

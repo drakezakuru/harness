@@ -1113,6 +1113,63 @@
         ]
       },
       {
+        "op": "presets.import",
+        "confirm": true,
+        "params": {
+          "archiveId": "@ARCHIVE_ID@"
+        },
+        "cli": {
+          "argv": [
+            "presets",
+            "import",
+            "@PRESET_ARCHIVE@",
+            "--json"
+          ],
+          "stdin": "",
+          "exit": 0,
+          "frames": [
+            {
+              "preset": {
+                "slug": "imported-preset",
+                "name": "Imported preset",
+                "created_at": "2026-12-19T12:00:00Z",
+                "source": {
+                  "session_id": null,
+                  "turn": null
+                },
+                "layers": {},
+                "secrets_policy": "refs_only",
+                "untrusted": true
+              },
+              "warnings": [
+                "imported untrusted"
+              ]
+            }
+          ]
+        },
+        "frames": [
+          {
+            "type": "presets.import",
+            "preset": {
+              "slug": "imported-preset",
+              "name": "Imported preset",
+              "createdAt": "2026-12-19T12:00:00Z",
+              "source": {
+                "sessionId": null,
+                "turn": null
+              },
+              "layers": {},
+              "secretsPolicy": "refs_only",
+              "untrusted": true
+            },
+            "trusted": false,
+            "warnings": [
+              "imported untrusted"
+            ]
+          }
+        ]
+      },
+      {
         "op": "presets.delete",
         "confirm": true,
         "params": {

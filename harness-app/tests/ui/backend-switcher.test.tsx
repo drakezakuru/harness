@@ -236,7 +236,7 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Add automation" }));
     expect(dialog.getByText("Local Morning Check")).toBeTruthy();
 
-    fireEvent.click(dialog.getByRole("tab", { name: "Models" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Models & keys" }));
     // 0.1.4.6: the backend switcher is a collapsed block above every settings page.
     if (!dialog.getByRole("combobox", { name: "Active backend" })) {
       fireEvent.click(dialog.getByText("Backends and API keys"));
@@ -244,7 +244,7 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     fireEvent.change(dialog.getByRole("combobox", { name: "Permission mode" }), { target: { value: "read_only" } });
     fireEvent.change(dialog.getByRole("combobox", { name: "Model" }), { target: { value: "Local notes" } });
 
-    fireEvent.click(dialog.getByRole("tab", { name: "MCP servers" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Tools" }));
     // 0.1.4.6: the backend switcher is a collapsed block above every settings page.
     if (!dialog.getByRole("combobox", { name: "Active backend" })) {
       fireEvent.click(dialog.getByText("Backends and API keys"));
@@ -283,7 +283,7 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Add MCP server" }));
     expect(dialog.getByText("eu-mcp")).toBeTruthy();
 
-    fireEvent.click(dialog.getByRole("tab", { name: "Models" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Models & keys" }));
     expect((dialog.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement).value).toBe("ask");
     fireEvent.change(dialog.getByRole("combobox", { name: "Permission mode" }), { target: { value: "full" } });
     fireEvent.change(dialog.getByRole("textbox", { name: "Scoped model ID" }), { target: { value: "eu-coder-v2" } });
@@ -291,7 +291,7 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     fireEvent.change(dialog.getByRole("combobox", { name: "LLM probe state" }), { target: { value: "reachable" } });
     fireEvent.click(dialog.getByRole("button", { name: "Save LLM scope" }));
 
-    fireEvent.click(dialog.getByRole("tab", { name: "General" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "General & appearance" }));
     // 0.1.4.6: the backend switcher is a collapsed block above every settings page.
     if (!dialog.getByRole("combobox", { name: "Active backend" })) {
       fireEvent.click(dialog.getByText("Backends and API keys"));
@@ -323,12 +323,12 @@ describe("S134-01 Backend switcher & per-backend scoping", () => {
     expect(dialog.queryByText("euRemoteFlag")).toBeNull();
     expect(dialog.queryByText("EU Nightly")).toBeNull();
 
-    fireEvent.click(dialog.getByRole("tab", { name: "Models" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Models & keys" }));
     expect((dialog.getByRole("combobox", { name: "Permission mode" }) as HTMLSelectElement).value).toBe("read_only");
     expect((dialog.getByRole("combobox", { name: "Model" }) as HTMLSelectElement).value).toBe("Local notes");
     expect((dialog.getByRole("textbox", { name: "LLM Base URL override" }) as HTMLInputElement).value).toBe("");
 
-    fireEvent.click(dialog.getByRole("tab", { name: "MCP servers" }));
+    fireEvent.click(dialog.getByRole("tab", { name: "Tools" }));
     expect(dialog.getByRole("button", { name: "Enabled" })).toBeTruthy();
     expect(dialog.queryByText("eu-mcp")).toBeNull();
 

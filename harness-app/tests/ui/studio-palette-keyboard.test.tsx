@@ -9,7 +9,8 @@ afterEach(() => { cleanup(); localStorage.clear(); });
 
 it("can dismiss the palette immediately while its chunk is loading", () => {
   render(<StudioProvider><StudioShell /></StudioProvider>);
-  const opener = screen.getByRole("button", { name: /Command Palette/ });
+  fireEvent.click(screen.getByRole("button", { name: "Hide navigation" }));
+  const opener = screen.getByRole("button", { name: /Search commands/ });
   opener.focus();
   fireEvent.click(opener);
   fireEvent.keyDown(document.activeElement ?? opener, { key: "Escape" });
@@ -21,9 +22,10 @@ function setup() {
   render(<StudioProvider><StudioShell /></StudioProvider>);
   const editor = screen.getByRole("textbox", { name: "Message" });
   saveNote("New thread notes", editor);
-  const threadRow = screen.getByRole("button", { name: /^New thread notes(?: · In progress)?$/ });
-  const opener = screen.getByRole("button", { name: /Command Palette/ });
+  const threadName = /^New thread notes(?: · In progress)?$/;
+  fireEvent.click(screen.getByRole("button", { name: "Hide navigation" }));
   async function open() {
+    const opener = screen.getByRole("button", { name: /Search commands/ });
     opener.focus();
     fireEvent.click(opener);
     const dialog = await screen.findByRole("dialog", { name: "Command Palette" });
@@ -33,10 +35,10 @@ function setup() {
     fireEvent.change(input, { target: { value: " nEw   THRead " } });
     const options = within(results);
     expect(options.getAllByRole("option")).toHaveLength(2);
-    return { dialog, input, command: options.getByRole("option", { name: /^New thread\s*Ctrl\+N$/ }),
+    return { opener, dialog, input, command: options.getByRole("option", { name: /^New thread\s*Ctrl\+N$/ }),
       thread: options.getByRole("option", { name: /^New thread notes\s*Thread$/ }) };
   }
-  return { open, opener, threadRow };
+  return { open, threadName };
 }
 
 function expectActive(input: HTMLElement, option: HTMLElement) {
@@ -46,15 +48,17 @@ function expectActive(input: HTMLElement, option: HTMLElement) {
 }
 
 it("filters commands and threads, wraps the active option, and runs only the chosen entry", async () => {
-  const { open, opener, threadRow } = setup();
+  const { open, threadName } = setup();
   const first = await open();
   expectActive(first.input, first.command);
   fireEvent.keyDown(first.input, { key: "Enter" });
   expect(first.dialog.isConnected).toBe(false);
-  expect(threadRow.getAttribute("aria-current")).toBeNull();
-  expect(document.activeElement).toBe(opener);
+  expect(document.activeElement).toBe(first.opener);
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+  expect(screen.getByRole("button", { name: threadName }).getAttribute("aria-current")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Hide navigation" }));
 
-  const { dialog, input, command, thread } = await open();
+  const { opener, dialog, input, command, thread } = await open();
   fireEvent.keyDown(input, { key: "ArrowUp" });
   expectActive(input, thread);
   fireEvent.keyDown(input, { key: "ArrowDown" });
@@ -63,22 +67,23 @@ it("filters commands and threads, wraps the active option, and runs only the cho
   expectActive(input, thread);
   fireEvent.keyDown(input, { key: "Enter" });
   expect(dialog.isConnected).toBe(false);
-  expect(threadRow.getAttribute("aria-current")).toBe("page");
   expect(document.activeElement).toBe(opener);
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+  expect(screen.getByRole("button", { name: threadName }).getAttribute("aria-current")).toBe("page");
 });
 
 it.each(["Enter", "Escape", "ArrowDown", "ArrowUp"])("leaves IME %s to the candidate picker", async key => {
-  const { open, opener, threadRow } = setup();
-  const { dialog, input, command } = await open();
+  const { open, threadName } = setup();
+  const { opener, dialog, input, command } = await open();
   for (const ime of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
     const unhandled = fireEvent.keyDown(input, { key, ...ime });
     expect(dialog.isConnected).toBe(true);
     expectActive(input, command);
-    expect(threadRow.getAttribute("aria-current")).toBe("page");
     expect(unhandled).toBe(true);
   }
   fireEvent.keyDown(input, { key: "Escape" });
   expect(dialog.isConnected).toBe(false);
   expect(document.activeElement).toBe(opener);
-  expect(threadRow.getAttribute("aria-current")).toBe("page");
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+  expect(screen.getByRole("button", { name: threadName }).getAttribute("aria-current")).toBe("page");
 });

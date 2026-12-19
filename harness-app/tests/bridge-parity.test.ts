@@ -90,11 +90,13 @@ describe("bridge corpus parity (Electron host)", () => {
     const sessions = join(root, "sessions");
     const cli = join(root, "parity-core");
     const key = join(root, host.keyFileName);
+    const presetArchive = join(root, "imported-preset.tar.gz");
     const store = join(root, "shell.json");
     mkdirSync(workspace);
     copyFileSync(join(fixtures, "bridge-parity-core.py"), cli);
     chmodSync(cli, 0o700);
     writeFileSync(key, `${["HARNESS", "API", "KEY"].join("_")}=${host.credential}\n`, { mode: 0o600 });
+    writeFileSync(presetArchive, "parity-preset-archive", { mode: 0o600 });
 
     const httpReceipts: Fields[] = [];
     const server = createServer((req, res) => {
@@ -106,7 +108,11 @@ describe("bridge corpus parity (Electron host)", () => {
     const events: BridgeEvent[] = [];
     const bridge = new LocalFolderBridge({
       cli, sessionDir: sessions, ownerApiBase: host.ownerApiBase, store: new ShellStore(store),
-      picker: { selectDirectory: async () => workspace, selectModelKeyFile: async () => { pickerCalls++; return key; } },
+      picker: {
+        selectDirectory: async () => workspace,
+        selectModelKeyFile: async () => { pickerCalls++; return key; },
+        selectPresetArchive: async () => presetArchive,
+      },
       confirm: async ({ op }) => { confirmations.push(op); return true; },
       emit: (event) => events.push(event),
     });
@@ -176,6 +182,11 @@ describe("bridge corpus parity (Electron host)", () => {
       expect(chosen.id).toMatch(UUID_RE);
       vars.FOLDER_ID = chosen.id;
       vars.CONFIG = join(sessions, "folders", `${chosen.id}.toml`);
+      const chosenArchive = await rpc<{ archiveId: string; fileName: string }>({ type: "preset.chooseArchive" });
+      expect(chosenArchive.fileName).toBe("imported-preset.tar.gz");
+      expect(chosenArchive.archiveId).toMatch(UUID_RE);
+      vars.ARCHIVE_ID = chosenArchive.archiveId;
+      vars.PRESET_ARCHIVE = presetArchive;
 
       for (const c of [...host.cases, host.cliFailure]) {
         const before = records(root, "cli.jsonl").length;

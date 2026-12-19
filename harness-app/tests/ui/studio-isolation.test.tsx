@@ -19,7 +19,7 @@ it("opens the desktop without starting remote jobs, subscribing to a swarm or lo
   };
   render(<App desktop={desktop} />);
   await waitFor(() => expect(calls).toContain("folder.list"));
-  expect([...new Set(calls)].sort()).toEqual(["app.info", "folder.list"]);
+  expect([...new Set(calls)].sort()).toEqual(["app.info", "folder.list", "presets.list"]);
 });
 
 it("takes a staged file from the real Diff tab through the inline permission card to Apply and Rollback", async () => {

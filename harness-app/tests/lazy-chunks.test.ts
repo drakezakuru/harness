@@ -68,10 +68,11 @@ describe("lazy chunks stay lazy (W046-18)", () => {
     expect(staticReach([resolve(renderer, "presets/index.ts")]).has(resolve(renderer, "presets/SavePresetDialog.tsx"))).toBe(false);
   });
 
-  it("the preset shell components do not import the shell or the shared components (zone boundary)", () => {
+  it("the preset shell components do not import the shell or non-icon shared components (zone boundary)", () => {
     for (const file of ["presets/index.ts", "presets/PresetList.tsx", "presets/store.ts"]) {
       const source = readFileSync(resolve(renderer, file), "utf8");
-      expect(source, file).not.toMatch(/from\s+["']\.\.\/(shell|components)\//);
+      expect(source, file).not.toMatch(/from\s+["']\.\.\/shell\//);
+      expect(source, file).not.toMatch(/from\s+["']\.\.\/components\/(?!icons["'])/);
     }
   });
 });

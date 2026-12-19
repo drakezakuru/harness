@@ -188,7 +188,7 @@ jobs:
           printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile sqwidix-electron-ci "%s" flags=(unconfined) {\n  userns,\n}\n' "$binary" > "$profile"
           sudo apparmor_parser -r "$profile"
           trap 'sudo apparmor_parser -R "$profile"; rm "$profile"' EXIT
-          SQWIDIX_E2E_ELECTRON="$binary" HARNESS_E2E_ELECTRON="$binary" HARNESS_CLI="$SQWIDIX_CLI" xvfb-run -a pnpm test:e2e:electron
+          SQWIDIX_E2E_PYTHON="$(command -v python3)" SQWIDIX_E2E_ELECTRON="$binary" HARNESS_E2E_ELECTRON="$binary" HARNESS_CLI="$SQWIDIX_CLI" xvfb-run -a pnpm test:e2e:electron
       - name: Hash renderer assets
         working-directory: harness-app
         run: |
