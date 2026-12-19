@@ -1,5 +1,14 @@
 # Changelog Sqwidix
 
+## v0.1.4.7
+
+Внутренняя версия `0.1.18`.
+
+- **Настраиваемые лимиты субагентов и цикла (`W047-01..05`):** добавлена секция `[subagents]` (`max_parallel`, `max_spawns_per_call`, `max_live`) с валидацией и пробросом в `ChildManager`; добавлены опциональные `no_progress_read_only_steps` и `repeated_actions_read_only` + мягкое предупреждение за 2 шага до стопа по стагнации; в `--non-interactive` журнал `floor_denied` различает повторный отказ того же действия и разные заблокированные действия (`same_action`).
+- **Событие протокола `todo.updated` (`W047-11`):** эмит из `todo_write` через `child_observer`, учёт в `_idle.record_progress()`, валидация в `cycle_protocol.py` / `protocol.ts` / `normalizer.ts` и заполнение `r.tasks` в Desktop reducer для реального счётчика «Задачи N/M».
+- **UX и правая панель (`W047-06..10, 14`):** раскрытие `+N` в `CycleFeed`, `PlanCard` и `ContextXray`; полный заголовок задачи с CSS ellipsis и `title`; внутренний скролл и мягкая `:focus-visible` рамка у `DecisionCard`; счётчик открытых `Findings` и переключатель циклов папки в `CycleRightPane`. `EngineBadge.tsx` сохранён (используется тестом `offline-degradation.test.tsx`).
+- **Пресеты (`W047-12`):** после `presets.apply` с созданной сессией окно переключается на тред `session:<id>`. Импорт `presets.import --trust` отложен до контракта IPC 5.
+
 ## v0.1.4.6
 
 Внутренняя версия `0.1.17`.

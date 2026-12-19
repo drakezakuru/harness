@@ -1,6 +1,6 @@
 [project]
 name = "sqwidix"
-version = "0.1.17"
+version = "0.1.18"
 description = "Агентское ядро, CLI и клиенты swarmdeck со встроенным JEV"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
@@ -13,7 +13,7 @@ dev = ["pytest>=8"]
 # No dependency on the unrelated public-index package named swarmdeck.
 backend-test = ["pytest>=8", "aiosqlite>=0.20"]
 browser = ["playwright"]
-remote = ["sqwidix-remote>=0.1.17"]
+remote = ["sqwidix-remote>=0.1.18"]
 
 [project.scripts]
 sqwidix = "sqwidix.cli:main"

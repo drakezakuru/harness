@@ -27,7 +27,7 @@ it("the web preview says that no session was created when a preset card is appli
   expect(notice()).not.toMatch(/создана/);
 });
 
-it("a native apply reports the created session id without claiming the window switched to it", async () => {
+it("a native apply switches the window to the created session thread and reports it", async () => {
   localStorage.setItem("harness.studio.language.v1", "ru");
   const calls: RpcRequest[] = [];
   const desktop = {
@@ -50,8 +50,8 @@ it("a native apply reports the created session id without claiming the window sw
   await waitFor(() => expect(notice()).toContain("sess-1"));
   // Contract 4 as is: a native confirmation, then the apply in the bound folder. No other operation.
   expect(calls.filter(c => "op" in c && c.op === "presets.apply").map(c => c.type)).toEqual(["confirm.request", "invoke"]);
-  // It names the created session and says plainly that this window did not switch to it.
+  // W047-12: the window switches to a session thread linked to the created session id.
   expect(notice()).toContain("sess-1");
-  expect(notice()).toContain("пока не переключается");
-  expect(notice()).not.toMatch(/готова|открыта/);
+  expect(notice()).toContain("Переключено на сессию sess-1");
+  expect(await screen.findByRole("heading", { name: preset.name })).toBeTruthy();
 });
