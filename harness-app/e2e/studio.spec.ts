@@ -34,7 +34,7 @@ const ui = {
   ru: { settings: "Настройки", dialog: "Настройки", tab: "Общее и вид", language: "Язык интерфейса", close: /Назад к работе/, message: "Сообщение", staging: "ID снимка staging" },
 } as const;
 type Lang = keyof typeof ui;
-const button = (scope: Page | Locator, name: string) => scope.getByRole("button", { name, exact: true });
+const button = (scope: Page | Locator, name: string | RegExp) => scope.getByRole("button", { name, exact: typeof name === "string" });
 const message = (page: Page, lang: Lang) => page.getByRole("textbox", { name: ui[lang].message, exact: true });
 const dialog = (page: Page, lang: Lang) => page.getByRole("dialog", { name: ui[lang].dialog, exact: true });
 const languageSelect = (page: Page, lang: Lang) => dialog(page, lang).getByRole("combobox", { name: ui[lang].language, exact: true });
