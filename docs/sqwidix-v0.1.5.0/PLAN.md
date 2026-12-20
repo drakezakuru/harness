@@ -97,6 +97,14 @@
     - **fail-closed `owned_paths`** до запуска параллельных воркеров (Anthropic Agent Teams);
     - **outbound domain allowlist** (блокировка `169.254.169.254` по умолчанию) + предупреждение `blocked_host` в `CycleFeed` (Copilot / E2B / Daytona).
   - *В очередь `v0.1.5.1+`*: DAG task lock-and-claim, scoped peer mailboxes (`0600`), session forking (CoW + worktree), inline diff comment → running agent, stacked diffs, post-session Knowledge Note proposals, MCP 2026 Elicitation (Form/URL) и stateless `resources/subscribe`, proxy-layer secret injection.
+- **Финальный заход ресёрча (Kiro, Replit Agent, Qwen Code, Crush, Harbor/Terminal-Bench, OTel GenAI, Letta/Mem0, Playwright MCP/Stagehand, Sentry/Linear — clean-room)**:
+  - *Одобрено в `v0.1.5.0`*:
+    - **Bugfix Spec Trio** (`Current` / `Expected` / `Unchanged Behavior`) → передаётся фоновому `Persistent` Reviewer'у (Kiro);
+    - **path-scoped steering rules (`fileMatch` globs)** — подгружать компактные правила только под `owned_paths` воркера (Kiro);
+    - **failure taxonomy + anti-reward-hacking audit** (`behavioral` / `environment` / `reward-hacking` — ловить ослабленные тесты и хардкод, Harbor/Terminal-Bench);
+    - **metadata-only trace capture by default (`0600`)** для безопасной выгрузки логов VPS/Desktop без промптов и секретов (OTel GenAI);
+    - **fingerprinted failure intake & dedup** по stack-trace, чтобы не плодить дублирующие воркеры на одну и ту же ошибку (Sentry/Linear).
+  - *В очередь `v0.1.5.1+`*: dependency-ordered wave scheduler (Kiro), isolated UI self-test subagent (`--workers=1`, Replit Agent), in-loop screenshot-diff + cached semantic targets (Playwright MCP / Stagehand), interactive terminal handover (`ctrl+t`) и LSP diagnostics adapter (Charm Crush), 2-candidate `Arena` worktree race (Qwen Code), local OTel GenAI latency waterfall, `failing-test-first` bug contract, tiered memory blocks (read-only pinned vs mutable) + conflict-superseding fact chains (Letta/Mem0).
 
 1. **Не раздувать монолит `harness/src/harness/loop.py` (`4 447` строк)**:
    - вынести интеграционные адаптеры для `secret_manager`, `swarm_monitor`, `ui_cards`, `todo`-слияния, `temporal`-контекста и `reviewer`-субагента в отдельные тонкие модули-хелперы;
