@@ -3527,9 +3527,12 @@ class AgentLoop:
     def _get_runtime(self) -> Any:
         if self._runtime_ctx is None:
             from .runtime_context import RuntimeContext
-            state_dir = getattr(self.s.session, "dir", None) or getattr(self.s.session, "path", None)
-            if state_dir is not None and str(state_dir).endswith(".jsonl"):
-                state_dir = Path(state_dir).parent
+            if getattr(self.s.session, "ephemeral", False):
+                state_dir = None
+            else:
+                state_dir = getattr(self.s.session, "dir", None) or getattr(self.s.session, "path", None)
+                if state_dir is not None and str(state_dir).endswith(".jsonl"):
+                    state_dir = Path(state_dir).parent
             secret_mgr = getattr(self.s, "secret_manager", None)
             work_profile = getattr(self.s.cfg, "work_profile", None)
             self._runtime_ctx = RuntimeContext(

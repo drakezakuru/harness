@@ -96,7 +96,7 @@ export default function LeftSidebar({ onToggle, onNavigate, presetsGroup }: { on
             <h2>{t("Projects", "Проекты")}</h2>
           </button>
           <span className="st-header-tools">
-            <button className="st-icon" title={t("New thread in project", "Новый тред в проекте")} aria-label={t("New thread in project", "Новый тред в проекте")} onClick={() => navigate(s.newThread)}><Icon name="plus" size={14} /></button>
+            <button className="st-icon" title={t("Quick start in project", "Быстрый старт в проекте")} aria-label={t("Quick start in project", "Быстрый старт в проекте")} onClick={() => navigate(s.newThread)}><Icon name="plus" size={14} /></button>
             {s.folders.length > 0 && <button className="st-icon" title={choose} aria-label={choose} onClick={() => void s.chooseFolder()}><FolderPlus /></button>}
           </span>
         </header>
