@@ -29,7 +29,7 @@
 .qs-card :is(input[aria-invalid="true"]) { border-color: var(--diff-del-fg); }
 .qs-card .qs-note { color: var(--diff-del-fg); }
 .qs-card .qs-consent { color: var(--fg-secondary); }
-.qs-card .qs-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 3px 4px; margin-inline-start: -4px; border-color: transparent; text-align: start; }
+.qs-card .qs-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 3px 4px; margin-inline-start: -4px; border-color: transparent; text-align: start; scroll-margin-top: 64px; }
 .qs-card .qs-toggle strong { font-size: var(--text-sidebar); font-weight: 600; }
 .qs-card .qs-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
 .qs-card .qs-state, .qs-card .qs-verdict { padding: 1px 6px; border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--fg-secondary); font-size: var(--text-meta); }
