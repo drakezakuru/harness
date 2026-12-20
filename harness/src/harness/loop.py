@@ -1028,6 +1028,7 @@ class AgentLoop:
         self._todos: list[dict[str, str]] = []
         self._todo_step = -1
         self._todo_reminded_step = -1
+        self._runtime_ctx: Any = None
         # S139-10: budget reminder bands already emitted in this run.
         self._reminded_budget: set[str] = set()
         # S135-02: consecutive failed `edit` actions; write is suggested after three.
@@ -1903,6 +1904,9 @@ class AgentLoop:
         b = self.s.budget
         tokens_in, tokens_out, unknown_calls = b.tokens_in, b.tokens_out, b.unknown_calls
         usage_known = (tokens_in > 0 or tokens_out > 0) and unknown_calls == 0
+        rt = self._get_runtime()
+        safe_exc_msg = rt.scrub_exc(exc)
+        rt.ingest_failure(type(exc).__name__, safe_exc_msg, worker_id=self.agent_id)
         report = Report(
             summary=f"агент завершился без штатного отчёта: {type(exc).__name__}",
             partial=True, stop_reason="died", steps=self.step, usd=b.usd,
@@ -1948,6 +1952,9 @@ class AgentLoop:
             self.s.session.append_step({
                 "agent": self.agent_id, "step": self.step, "kind": "background_complete", **event.as_dict(),
             })
+        rt = self._get_runtime()
+        summary = rt.scrub_text(summary)
+        rt.capture_trace({"event": "finish", "agent": self.agent_id, "step": self.step, "stop_reason": reason, "partial": bool(partial)})
         report = Report(summary, partial, reason, self.step, b.usd, self.s.session.id, limitations,
                         aborted=bool(aborted), abort_effect=abort_effect, aborted_step=aborted_step, report=rich_report,
                         tokens_in=tokens_in, tokens_out=tokens_out,
@@ -2908,7 +2915,7 @@ class AgentLoop:
             # S139-06: todo is plan state (no file/network effect), so it is handled
             # before approvals/JEV and never asks the owner for permission.
             if action.type == "todo_write":
-                self._todos = [dict(item) for item in action.params["items"]]
+                self._todos = self._get_runtime().merge_todo_items(self._todos, action.params["items"])
                 self._todo_step = self.step
                 self._todo_reminded_step = self.step
                 counts = {status: sum(1 for item in self._todos if item["status"] == status)
@@ -3512,9 +3519,25 @@ class AgentLoop:
         if hook is None:
             return
         try:
-            hook(name, payload)
+            safe_payload = self._get_runtime().scrub_event(payload)
+            hook(name, safe_payload)
         except Exception:  # noqa: BLE001 — лента Desktop не должна ронять исполнение
             LOGGER.warning("child event %s was not delivered", name)
+
+    def _get_runtime(self) -> Any:
+        if self._runtime_ctx is None:
+            from .runtime_context import RuntimeContext
+            state_dir = getattr(self.s.session, "dir", None) or getattr(self.s.session, "path", None)
+            if state_dir is not None and str(state_dir).endswith(".jsonl"):
+                state_dir = Path(state_dir).parent
+            secret_mgr = getattr(self.s, "secret_manager", None)
+            work_profile = getattr(self.s.cfg, "work_profile", None)
+            self._runtime_ctx = RuntimeContext(
+                state_dir=state_dir,
+                secret_manager=secret_mgr,
+                work_profile_id=work_profile,
+            )
+        return self._runtime_ctx
 
     def _child_step(self, phase: str, action: Action) -> None:
         """A child's step for the Desktop feed: `start` arms the timer, `done` reports it."""

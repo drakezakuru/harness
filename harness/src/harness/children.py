@@ -495,6 +495,29 @@ class ChildManager:
         self._reported_background: set[str] = set()
         self._background_slots = threading.BoundedSemaphore(self._max_parallel)
         self._lock = threading.Lock()
+        self._runtime_ctx: Any = None
+
+    def _get_runtime(self) -> Any:
+        if self._runtime_ctx is None:
+            from .runtime_context import RuntimeContext
+            state_dir = self._recipe_dir.parent if self._recipe_dir is not None else None
+            deadline_ts = getattr(self._budget, "deadline_ts", None)
+            self._runtime_ctx = RuntimeContext(state_dir=state_dir, task_deadline_ts=deadline_ts)
+        return self._runtime_ctx
+
+    def _refresh_swarm_view(self, headline: str = "Subagents active") -> None:
+        from .swarm_runtime import MemberState
+        with self._lock:
+            members = [
+                MemberState(name=cid, role=role, state="working")
+                for cid, role, _ in self._pending
+            ]
+            for cid, report in self._results.items():
+                members.append(MemberState(name=cid, role=report.role, state="stopped" if report.partial else "done"))
+        try:
+            self._get_runtime().update_swarm_view(headline=headline, members=members)
+        except Exception:  # noqa: BLE001 — monitoring never breaks execution
+            pass
 
     def _is_stopped(self, child_id: str | None = None) -> bool:
         if child_id is not None and child_id in self._cancelled_ids:
@@ -1052,7 +1075,14 @@ class ChildManager:
 
     def cancel_child(self, child_id: str) -> bool:
         cleanup = False
+        cancelled_tree: list[str] = []
+        try:
+            cancelled_tree = self._get_runtime().cancel_spawn_tree(child_id)
+        except Exception:  # noqa: BLE001
+            cancelled_tree = []
         with self._lock:
+            for desc_id in cancelled_tree:
+                self._cancelled_ids.add(desc_id)
             for idx, (cid, role, _) in enumerate(self._pending):
                 if cid == child_id:
                     self._pending.pop(idx)

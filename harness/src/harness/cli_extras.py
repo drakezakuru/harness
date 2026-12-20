@@ -27,6 +27,14 @@ def _add_cycle_profile_option(parser: argparse.ArgumentParser) -> None:
         help="профиль цикла на этот запуск: simple (снапшот на шаг, /undo,/redo) "
              "или advanced (реестр циклов, ledger, rollback/rewind/export)",
     )
+    parser.add_argument(
+        "--work-profile", choices=("flash", "cardinal", "persistent", "crash_test"), default=None,
+        help="профиль работы роя: flash, cardinal, persistent или crash_test",
+    )
+    parser.add_argument(
+        "--standalone", action="store_true", default=False,
+        help="запуск без сторонних плагинов (plugin_fallback standalone mode)",
+    )
 
 
 def _add_local_capability_options(parser: argparse.ArgumentParser) -> None:
