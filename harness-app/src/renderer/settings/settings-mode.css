@@ -106,9 +106,19 @@
 }
 @media (max-width: 420px) {
   .sx-page, .sx-settings [role="tabpanel"] { overflow-x: hidden; }
-  .sx-col { padding: 0 12px; min-width: 0; }
+  .sx-col { padding: 0 12px; min-width: 0; max-inline-size: 100%; box-sizing: border-box; }
   .sx-row { flex-wrap: wrap; }
+  .sx-row-control { flex-wrap: wrap; flex-shrink: 1; min-inline-size: 0; max-inline-size: 100%; }
+  .sx-chip-select { flex-shrink: 1; min-inline-size: 0; max-inline-size: 100%; }
+  .sx-root .sx-chip-select select { max-inline-size: 100%; white-space: normal; }
+  .sx-root .sx-btn { white-space: normal; block-size: auto; min-block-size: 32px; max-inline-size: 100%; }
+  .sx-scope { flex-wrap: wrap; block-size: auto; min-block-size: 30px; max-inline-size: 100%; }
+  .sx-role-select { max-inline-size: 100%; }
   .sx-search-inline { inline-size: 100%; }
   .sx-toolsgrid { grid-template-columns: 1fr; }
-  .sx-row-title, .sx-row-desc, .sx-lead { overflow-wrap: anywhere; }
+  .sx-row-title, .sx-row-desc, .sx-group-title, .sx-lead, .sx-details > summary, .sx-settings .ss-button { overflow-wrap: anywhere; }
+  .sx-settings .ss-button { max-inline-size: 100%; white-space: normal; }
+  .sx-settings .ss-row, .sx-settings .ss-range { flex-wrap: wrap; max-inline-size: 100%; }
+  .sx-settings .ss-range input { inline-size: 100%; max-inline-size: 100%; }
+  .sx-settings .ss-preview, .sx-settings .ss-preview code { max-inline-size: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
 }

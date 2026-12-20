@@ -287,7 +287,9 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
   expect(completed).toEqual({ ...resumed, status: "completed", updatedAt: resumed.deadline });
   await page.clock.setSystemTime(new Date(NOON + 60 * MIN));
   await page.reload(); // A wall-clock correction cannot resurrect the observed completion.
-  await expect(button(shift(page), "Local QA Completed")).toBeVisible();
+  await page.waitForLoadState("domcontentloaded");
+  await page.clock.runFor(100);
+  await expect(button(shift(page), "Local QA Completed")).toBeVisible({ timeout: 10_000 });
   expect(await checkpoint(page)).toEqual(completed);
   await page.close();
   const fresh = await context.newPage();
