@@ -170,7 +170,26 @@ export default function CycleFeed({ run, language, openSubagent, openPlan, openF
     {showStepDetails && visibleStepRows.map((row, idx) => {
       const absIdx = hiddenSteps + idx;
       const firstDetail = row.group.details[0] ?? "";
-      return <StepGroupLine key={`s:${absIdx}:${row.group.kind}:${firstDetail}`} group={row.group} language={language} />;
+      return (
+        <div key={`s:${absIdx}:${row.group.kind}:${firstDetail}`} className="hc-step-block" data-step-index={absIdx} data-step-kind={row.group.kind}>
+          <StepGroupLine group={row.group} language={language} />
+          {onUndo && !live && (
+            <button
+              type="button"
+              className="sq-btn sq-btn-s hc-step-rewind"
+              aria-label={t(`Rewind step ${absIdx + 1}`, `Откатить шаг ${absIdx + 1}`)}
+              onClick={() => {
+                if (typeof window !== "undefined" && !window.confirm(t(`Rewind to step ${absIdx + 1}? Other steps remain in history.`, `Откатить шаг ${absIdx + 1}? История остальных шагов сохранится.`))) {
+                  return;
+                }
+                onUndo();
+              }}
+            >
+              {t("Rewind", "Откат")}
+            </button>
+          )}
+        </div>
+      );
     })}
     {subagentRows.map((row) => (
       <SubagentRowItem key={row.child.child_id} child={row.child} language={language} onOpen={openSubagent} />

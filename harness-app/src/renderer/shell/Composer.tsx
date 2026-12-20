@@ -11,7 +11,8 @@ import { useQualityShift } from "../quality/useQualityShift";
 import { chatCount } from "./chatCounts";
 import { AccessModeChip, DeadlineChip, ProjectPicker } from "./ComposerChips";
 import { AtFileMenu, SlashMenu } from "./ComposerMenus";
-import { ComposerModelPopover } from "./ComposerModelPopover";
+import { ComposerModelPopover, type ReasoningEffort } from "./ComposerModelPopover";
+import { WORK_PROFILE_OPTIONS, shouldSendOnKeyDown, type SendShortcutMode, type WorkProfileId } from "./workProfiles";
 import { useEscapeLayer } from "./escapeLayers";
 import FullAccessModal from "./FullAccessModal";
 import type { MenuEntry } from "./MenuPopover";
@@ -49,6 +50,55 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   // W046-06: access mode (`plan` / `careful` / `smart` / `ultra`) and A20 deadline budget.
   const [accessMode, setAccessModeState] = useState<AccessMode>(() => readStoredMode() ?? modeFromPermission(permissionMode));
   const [budget, setBudgetState] = useState<CycleBudget>(() => readStoredBudget());
+  const [workProfile, setWorkProfileState] = useState<WorkProfileId>(() => {
+    try {
+      const saved = localStorage.getItem("sqwidix.workProfile") as WorkProfileId | null;
+      return saved && WORK_PROFILE_OPTIONS.some((o) => o.id === saved) ? saved : "persistent";
+    } catch { return "persistent"; }
+  });
+  const [sendShortcut, setSendShortcutState] = useState<SendShortcutMode>(() => {
+    try {
+      return localStorage.getItem("sqwidix.sendShortcut") === "mod_enter" ? "mod_enter" : "enter";
+    } catch { return "enter"; }
+  });
+  const [favModels, setFavModels] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("sqwidix.favModels");
+      return raw ? JSON.parse(raw) as string[] : [];
+    } catch { return []; }
+  });
+  const [recentModels, setRecentModels] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem("sqwidix.recentModels");
+      return raw ? JSON.parse(raw) as string[] : [];
+    } catch { return []; }
+  });
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>("medium");
+  const setWorkProfile = useCallback((next: WorkProfileId) => {
+    setWorkProfileState(next);
+    try { localStorage.setItem("sqwidix.workProfile", next); } catch { /* ignore */ }
+  }, []);
+  const toggleSendShortcut = useCallback(() => {
+    setSendShortcutState((prev) => {
+      const next: SendShortcutMode = prev === "enter" ? "mod_enter" : "enter";
+      try { localStorage.setItem("sqwidix.sendShortcut", next); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+  const toggleFavModel = useCallback((name: string) => {
+    setFavModels((prev) => {
+      const next = prev.includes(name) ? prev.filter((m) => m !== name) : [...prev, name];
+      try { localStorage.setItem("sqwidix.favModels", JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+  const recordRecentModel = useCallback((name: string) => {
+    setRecentModels((prev) => {
+      const next = [name, ...prev.filter((m) => m !== name)].slice(0, 5);
+      try { localStorage.setItem("sqwidix.recentModels", JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
   const [fullAccessOpen, setFullAccessOpen] = useState(false);
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [slashIndex, setSlashIndex] = useState(0);
@@ -345,7 +395,7 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
       }
       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpenPopover("plus"); closePopover(); return; }
     }
-    if (e.key !== "Enter" || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!shouldSendOnKeyDown(e, sendShortcut)) return;
     e.preventDefault();
     if (!e.repeat) launchFromComposer();
   }
@@ -557,13 +607,44 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
                   activeProfileId={activeProfile.id}
                   filteredModels={filteredModels}
                   modelQuery={modelQuery}
+                  favorites={favModels}
+                  recent={recentModels}
+                  reasoningEffort={reasoningEffort}
+                  onToggleFavorite={toggleFavModel}
+                  onChangeEffort={setReasoningEffort}
                   onSelectProfile={setSelectedProfileId}
                   onQueryChange={setModelQuery}
-                  onPickModel={(name) => { setModel(name); closePopover(); }}
+                  onPickModel={(name) => { recordRecentModel(name); setModel(name); closePopover(); }}
                   onManageModels={() => menuAction(() => openSettings("model"))}
                 />
               )}
             </div>
+
+            {/* Work profile switcher (`Flash`/`Cardinal`/`Persistent`/`Crash Test`) & send shortcut */}
+            <label className="hc-work-profile-wrap" aria-label={t("Work profile", "Профиль работы")}>
+              <select
+                className="sq-chip hc-work-profile-select"
+                aria-label={t("Work profile", "Профиль работы")}
+                value={workProfile}
+                onChange={(e) => setWorkProfile(e.currentTarget.value as WorkProfileId)}
+              >
+                {WORK_PROFILE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} title={language === "ru" ? opt.hintRu : opt.hintEn}>
+                    {language === "ru" ? opt.labelRu : opt.labelEn}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="sq-chip hc-send-shortcut-toggle"
+              aria-pressed={sendShortcut === "mod_enter"}
+              aria-label={sendShortcut === "mod_enter" ? t("Send shortcut: Mod+Enter", "Отправка: Mod+Enter") : t("Send shortcut: Enter", "Отправка: Enter")}
+              title={t("Toggle Enter vs Ctrl/Cmd+Enter send shortcut", "Переключить Enter / Ctrl+Enter")}
+              onClick={toggleSendShortcut}
+            >
+              {sendShortcut === "mod_enter" ? "Mod+↵" : "↵"}
+            </button>
 
             {/* Round ↑ button that becomes ■ while running (W046-05 / W046-06) */}
             {isActiveRun ? (

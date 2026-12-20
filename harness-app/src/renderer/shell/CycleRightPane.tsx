@@ -9,6 +9,8 @@ import RewindTimeline from "../cycle/components/RewindTimeline";
 import { useStudio } from "../studio";
 import { cycleAgentFromTab, cycleIdFromTab, cycleTabId } from "./cycleTabs";
 import SwarmMonitorCard from "./SwarmMonitorCard";
+import CodeReviewPanel from "./CodeReviewPanel";
+import { notifyAttention, shouldNotifyTransition } from "./attentionNotify";
 import "../styles/inspectors.css";
 
 function asEntries(value: unknown): CycleDiffEntry[] {
@@ -85,6 +87,8 @@ export default function CycleRightPane() {
   const [search, setSearch] = useState("");
   const [fullWidth, setFullWidth] = useState(false);
   const [followAgent, setFollowAgent] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [prevAttentionState, setPrevAttentionState] = useState<string | null>(null);
   const tabCycle = tab ? cycleIdFromTab(tab, "cycle-status") ?? cycleIdFromTab(tab, "cycle-plan") ?? cycleIdFromTab(tab, "cycle-diff") ?? cycleIdFromTab(tab, "cycle-rewind") ?? cycleAgentFromTab(tab)?.cycleId ?? null : null;
   const legacyAgent = tab ? cycleAgentFromTab(tab) : null;
   const folderRuns = cycle?.runs.filter(item => !studio.folderId || item.folderId === studio.folderId) ?? [];
@@ -109,6 +113,22 @@ export default function CycleRightPane() {
   const canRewind = liveCanRewind && !(cycle?.engineMode === "real" && !isTerminalCycle(run.state));
   const rewindLabel = t("Open cycle rewind", "Открыть откат цикла");
   const openFindingsCount = run.findings.filter((f) => f.status === "open").length;
+  const attentionNow = run
+    ? run.pendingPermission
+      ? "permission_ask"
+      : run.state === "crashed"
+        ? "crash_recovery"
+        : isTerminalCycle(run.state)
+          ? "done"
+          : run.state
+    : null;
+  useEffect(() => {
+    if (!run || !attentionNow || prevAttentionState === attentionNow) return;
+    if (shouldNotifyTransition(prevAttentionState, attentionNow)) {
+      notifyAttention(attentionNow, run.goal, () => studio.openTab(cycleTabId("cycle-status", run.cycle)));
+    }
+    setPrevAttentionState(attentionNow);
+  }, [attentionNow, prevAttentionState, run, studio]);
 
   return <aside className={`si-pane${fullWidth ? " si-pane-full" : ""}`} aria-label={t("Studio inspector", "Инспектор студии")} onWheel={() => { if (followAgent) setFollowAgent(false); }}>
     <header className="si-tabs-head">
@@ -120,6 +140,9 @@ export default function CycleRightPane() {
       <button type="button" className="si-icon" aria-pressed={fullWidth} aria-label={fullWidth ? t("Exit full width", "Свернуть ширину") : t("Expand full width", "Развернуть на всю ширину")} title={fullWidth ? t("Exit full width", "Свернуть ширину") : t("Expand full width", "Развернуть на всю ширину")} onClick={() => setFullWidth(v => !v)}>
         <Icon name="layers" size={15} />
       </button>
+      <button type="button" className="si-icon" aria-pressed={reviewOpen} aria-label={t("Code review", "Код-ревью")} title={t("Code review", "Код-ревью")} onClick={() => setReviewOpen(v => !v)}>
+        <Icon name="check" size={15} />
+      </button>
       <button type="button" className="si-icon" aria-label={t("Open cycle details", "Открыть детали цикла")} title={openFindingsCount > 0 ? t(`Open cycle details (${openFindingsCount} findings)`, `Открыть детали цикла (${openFindingsCount} находок)`) : t("Open cycle details", "Открыть детали цикла")} onClick={() => studio.openTab(cycleTabId("cycle-status", run.cycle))}>
         <Icon name="pulse" size={15} />
         {openFindingsCount > 0 && <span className="si-count" aria-hidden="true">{openFindingsCount}</span>}
@@ -127,6 +150,19 @@ export default function CycleRightPane() {
       <button type="button" className="si-icon" aria-label={rewindLabel} title={rewindLabel} disabled={!canRewind} onClick={() => studio.openTab(cycleTabId("cycle-rewind", run.cycle))}><Icon name="undo" size={15} /></button>
       <button type="button" className="si-icon" aria-label={t("Hide inspector", "Скрыть инспектор")} title={t("Hide inspector", "Скрыть инспектор")} onClick={studio.hidePane}><Icon name="x" size={15} /></button>
     </header>
+    {reviewOpen && (
+      <CodeReviewPanel
+        findings={run.findings.map((f) => ({
+          id: f.finding_id,
+          tag: f.severity === "high" || f.severity === "critical" ? "security" : "bug",
+          path: f.file ?? undefined,
+          message: f.title,
+        }))}
+        onFixSelected={(_selected, prompt) => {
+          studio.setDraft(prompt);
+        }}
+      />
+    )}
     {run.subagents.length > 0 && (
       <SwarmMonitorCard
         headline={run.goal}

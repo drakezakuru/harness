@@ -49,6 +49,9 @@ export default function LeftSidebar({ onToggle, onNavigate, presetsGroup }: { on
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState("");
   const [now, setNow] = useState(Date.now);
+  const [projectsOpen, setProjectsOpen] = useState(true);
+  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const [readIds, setReadIds] = useState<Set<string>>(() => new Set());
   const searchRef = useRef<HTMLInputElement>(null);
   const searchToggle = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (search) searchRef.current?.focus(); }, [search]);
@@ -60,8 +63,9 @@ export default function LeftSidebar({ onToggle, onNavigate, presetsGroup }: { on
     .sort((a, b) => b.updated - a.updated);
   const groups = [
     { id: "running", label: t("Running", "В работе"), threads: visible.filter(thread => thread.running) },
+    { id: "unread", label: t("Unread", "Непрочитанные"), threads: visible.filter(thread => !thread.running && !s.pinned.includes(thread.id) && (thread as { unread?: boolean }).unread && !readIds.has(thread.id)) },
     { id: "pinned", label: t("Pinned", "Закреплённые"), threads: visible.filter(thread => !thread.running && s.pinned.includes(thread.id)) },
-    { id: "recent", label: t("Recent", "Недавние"), threads: visible.filter(thread => !thread.running && !s.pinned.includes(thread.id)) },
+    { id: "recent", label: t("Recent", "Недавние"), threads: visible.filter(thread => !thread.running && !s.pinned.includes(thread.id) && !((thread as { unread?: boolean }).unread && !readIds.has(thread.id))) },
   ];
   const cycleRuns = cycle?.runs ?? [];
   const cycleForFolder = s.folderId ? cycleRuns.find(run => run.folderId === s.folderId && !isTerminalCycle(run.state)) ?? cycleRuns.find(run => run.folderId === s.folderId) ?? null : null;
@@ -87,9 +91,17 @@ export default function LeftSidebar({ onToggle, onNavigate, presetsGroup }: { on
     <div className="st-sidebar-scroll">
       {presetsGroup}
       <section aria-label={t("Projects", "Проекты")} className="st-section">
-        <header className="st-section-header"><h2>{t("Projects", "Проекты")}</h2>{s.folders.length > 0 && <button className="st-icon" title={choose} aria-label={choose} onClick={() => void s.chooseFolder()}><FolderPlus /></button>}</header>
-        {s.folders.length === 0 && <button className="st-add-folder" onClick={() => void s.chooseFolder()}><FolderPlus />{choose}</button>}
-        {s.folders.map(f => {
+        <header className="st-section-header">
+          <button type="button" className="st-section-toggle" aria-expanded={projectsOpen} onClick={() => setProjectsOpen(v => !v)}>
+            <h2>{t("Projects", "Проекты")}</h2>
+          </button>
+          <span className="st-header-tools">
+            <button className="st-icon" title={t("New thread in project", "Новый тред в проекте")} aria-label={t("New thread in project", "Новый тред в проекте")} onClick={() => navigate(s.newThread)}><Icon name="plus" size={14} /></button>
+            {s.folders.length > 0 && <button className="st-icon" title={choose} aria-label={choose} onClick={() => void s.chooseFolder()}><FolderPlus /></button>}
+          </span>
+        </header>
+        {projectsOpen && s.folders.length === 0 && <button className="st-add-folder" onClick={() => void s.chooseFolder()}><FolderPlus />{choose}</button>}
+        {projectsOpen && s.folders.map(f => {
           const forget = t(`Unlink folder “${f.name}”`, `Отвязать папку «${f.name}»`);
           const count = s.threads.filter(thread => thread.folderId === f.id).length;
           const projectCycle = cycleRuns.find(run => run.folderId === f.id && !isTerminalCycle(run.state)) ?? cycleRuns.find(run => run.folderId === f.id) ?? null;
@@ -114,11 +126,24 @@ export default function LeftSidebar({ onToggle, onNavigate, presetsGroup }: { on
           {waitingForCycle && <span className="st-waiting-badge">{t("Awaiting decision", "Ждёт решения")}</span>}
         </div>}
         {search && <div className="st-thread-search"><Icon name="search" /><input ref={searchRef} type="search" aria-label={t("Filter tasks", "Фильтр задач")} placeholder={t("Find a task…", "Найти задачу…")} value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key.toLowerCase() === "escape") { e.preventDefault(); e.stopPropagation(); stopSearch(); } }} /><button className="st-icon" onClick={stopSearch} aria-label={t("Close search", "Закрыть поиск")}><Icon name="x" /></button></div>}
-        {groups.filter(g => g.threads.length > 0).map(g => <div className="st-thread-group" key={g.id}>
-          <h3>{g.label}</h3>
-          {g.threads.map(thread => <ThreadRow key={thread.id} task={thread} selected={s.thread?.id === thread.id} pinned={s.pinned.includes(thread.id)} now={now}
-            select={() => navigate(() => s.selectThread(thread.id))} pin={() => s.pinThread(thread.id)} stop={() => navigate(() => s.requestStopThread(thread.id))} />)}
-        </div>)}
+        {groups.filter(g => g.threads.length > 0).map(g => (
+          <div className="st-thread-group" key={g.id}>
+            {g.id === "pinned" ? (
+              <button type="button" className="st-section-toggle" aria-expanded={pinnedOpen} onClick={() => setPinnedOpen(v => !v)}>
+                <h3>{g.label}</h3>
+              </button>
+            ) : g.id === "unread" ? (
+              <div className="st-section-header">
+                <h3>{g.label}</h3>
+                <button type="button" className="st-icon" title={t("Mark all read", "Отметить все прочитанными")} aria-label={t("Mark all read", "Отметить все прочитанными")} onClick={() => setReadIds(new Set(g.threads.map(th => th.id)))}><Icon name="check" size={12} /></button>
+              </div>
+            ) : (
+              <h3>{g.label}</h3>
+            )}
+            {(g.id !== "pinned" || pinnedOpen) && g.threads.map(thread => <ThreadRow key={thread.id} task={thread} selected={s.thread?.id === thread.id} pinned={s.pinned.includes(thread.id)} now={now}
+              select={() => navigate(() => s.selectThread(thread.id))} pin={() => s.pinThread(thread.id)} stop={() => navigate(() => s.requestStopThread(thread.id))} />)}
+          </div>
+        ))}
         {visible.length === 0 && !cycleForFolder && <p className="st-empty-note">{query ? t("No tasks found", "Задачи не найдены") : t("No tasks yet", "Задач пока нет")}</p>}
       </section>
     </div>
