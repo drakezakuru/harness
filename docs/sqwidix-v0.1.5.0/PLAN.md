@@ -65,8 +65,28 @@
   - жёсткие timeout + abort-handling для внешних вызовов;
   - Command Center-вид в правой панели (pin задач, автоархив завершённых фоновых джобов, параллельные треки роя) и быстрый шорткат отклонения заблокированной команды.
 - **Отложено / отклонено (чтобы не раздувать релиз)**:
-  - Remote steering через Telegram (`Approve`/`Stop` с телефона) → кандидат в `v0.1.5.1`;
-  - полноценная Kanban-доска (flecten), DSPy/GEPA self-evolution, in-process LLM, 64 параллельных субагента (на 14 GiB RAM держим текущие лимиты `[subagents]`).
+  - `v0.1.5.1+` (сильные, но отдельные): `Mission Contract` (`mission.md`/`validation-contract.md`, Factory), `/handoff` (Amp), VPS env snapshot + SSH `Takeover` (Cursor), одноразовые `pair`-ссылки (OpenCode), `Architect/Editor` split и Tree-sitter repo map (Aider), read-only `Librarian` (Amp), API key rotation pool (`mini-swe-agent`), синхронный Adversary Mode и Idle-time очередь / Recipes (Goose/ZCode), Remote steering через Telegram.
+  - Не берём: `harness/src/harness/distributed/*` (заморожен до реальной 2-й ноды), USD/token-лимиты SwarmDeck (`roy_budget.py` — нарушает A20), Kanban-доска (flecten), DSPy/GEPA self-evolution, in-process LLM, 64 параллельных субагента (на 14 GiB RAM держим текущие лимиты `[subagents]`), Cline/Roo/Kilo.
+
+### Одобрено по результатам ресёрча SwarmDeck и топ-харнесов (3 сабагента)
+
+- **Из нашего SwarmDeck (`backend/swarmdeck/`, проверено по коду)**:
+  - `swarm_monitor.py:274-276`: перевести `SwarmNarrator.write_view_atomic` на `0600` + `O_NOFOLLOW` + `fsync`;
+  - `zone_merge.py`: добавить **diff secret scan (`blocked_secret`)** и подтверждение **`protected_confirmed`** перед слиянием worktree субагента (`roy_integrator.py`);
+  - `hung` ≠ `timeout` (`watchdog.py`): субагенты в `waiting`/`paused`/`permission_ask` никогда не помечаются `hung`;
+  - **очистка осиротевших групп процессов + finish marker** (`roy_scope_reaper.py`, лог `0600`) — защита 14 GiB RAM;
+  - **идемпотентный `(parent_id, spawn_key)`** и **cancel-tree** (`harness_children.py`, `orchestrator.py`) — повторы не плодят дубликаты, дети не переживают родителя;
+  - **`SecretScope(host_id, zones)`** для `remote_mode` (`roy_node_secrets.py`);
+  - **курсор `(task_id, seq)` (`after=seq`)** для переподключения к live-событиям субагентов (`agent_events.py`).
+- **Из топ-харнесов (Hermes, Claude Code, Codex CLI, OpenCode, Aider, `mini-swe-agent`, OpenHands — clean-room)**:
+  - **mid-flight steering субагента** и ранняя остановка с сохранением частичного результата (Hermes Pantheon);
+  - **durable delivery ledger (`0600`)** с ACK и `recovered`-меткой для отчётов после crash-recovery (Hermes);
+  - **skip LLM when unchanged** — хэш файлов/вывода в повторяющихся проверках (Hermes, A20);
+  - **content-hash trust gating** для проектных хуков и строгая повторная валидация `updatedInput` (Codex CLI / Claude Code; локальные хуки не могут неявно auto-approve);
+  - **auto-lint / auto-test gate** внутри worktree воркера + атомарные step-коммиты до передачи Reviewer'у (Aider);
+  - **stateless subprocess bash mode** + лёгкий **Trajectory Inspector** для отладки упавших VPS/headless-запусков (`mini-swe-agent`);
+  - **init-failure fallback** для плагинов + `--standalone` режим (OpenCode v2.x);
+  - **Overview-метрики** в Command Center/Home: количество запусков, принятые патчи, время и шаги — строго A20 (OpenHands v1.57).
 
 1. **Не раздувать монолит `harness/src/harness/loop.py` (`4 447` строк)**:
    - вынести интеграционные адаптеры для `secret_manager`, `swarm_monitor`, `ui_cards`, `todo`-слияния, `temporal`-контекста и `reviewer`-субагента в отдельные тонкие модули-хелперы;
