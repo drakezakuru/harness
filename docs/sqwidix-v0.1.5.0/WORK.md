@@ -1,0 +1,22 @@
+# Sqwidix v0.1.5.0 — Журнал работ (`WORK.md`)
+
+Ветка: `v0.1.5.0-work` (база: `18a7ba7`)  
+Внутренняя версия пакета: `0.1.50`  
+План: [PLAN.md](./PLAN.md)
+
+## Статус волн
+
+- [x] **W1** — Чистка allowlist (`sqlite_store`, `tool_registry`, `role_router` удалены), подключены `secret_manager` (`secret_bridge.py`) и `swarm_monitor` (`swarm_runtime.py`: `0600` + `O_NOFOLLOW` + `fsync`, разделение `hung` ≠ `timeout`), тонкие stdlib-хелперы через `swarm_helpers.py` (`todo_merge`, `promise_guard`, `temporal`, `spawn_idempotency`, `proc_reaper`, `delivery_ledger`, `unchanged_skip`, `trace_capture`, `failure_intake`, `bugfix_spec`, `scoped_steering`, `hook_trust`). `loop.py` не увеличен (`4447` строк).
+- [ ] **W2** — `harness_remote.remote_mode` (fail-closed, `SecretScope`, outbound allowlist, `.env` proxy/TLS filter, timeout+abort), профили работы, фоновый Reviewer / Diff Critic (`delta_review` + failure taxonomy), `zone_merge.py` (`blocked_secret` + `protected_confirmed` + fail-closed `owned_paths`), `plan_gate`, `midflight_steer`, `worktree_gate`, `trajectory_inspector`, `edit_memory`, `plugin_fallback`, `manifest_lock`.
+- [ ] **W3** — `harness.ui_cards` + `sanitizeCardHtml` + CSP, редизайн `CycleFeed`, профили у `Composer`, `Enter` vs `Mod+Enter`, Model Picker, правая панель (`swarm_monitor`, Reviewer, Command Center, Overview A20, full-width, `Follow Agent`), сайдбар, «Код-ревью», attention-transition OS-уведомления и crash-recovery.
+- [ ] **W4** — Удаление legacy `.ss-*` CSS в настройках (единый `.sx-*` слой), упрощение пустого/первого экрана Desktop, визуальный прогон (`mockups-visual.spec.ts` + `studio-layout.spec.ts`, `--workers=1`).
+- [ ] **W5** — Расширение `scripts/check-docs` на `docs/sqwidix-v0.1.4.6+` и pre-tag проверка `ACCEPTANCE-EVIDENCE.md` + `USER-GUIDE.md`; сверка статусов `0.1.4.6`–`0.1.4.8` в `docs/PLAN-QUEUE.md`.
+- [ ] **D1** — Бамп `0.1.20` → `0.1.50`, `CHANGELOG.md`, `ACCEPTANCE-EVIDENCE.md`, `USER-GUIDE.md`, CI `Sqwidix Acceptance Gate` **5/5**, аннотированный тег `v0.1.5.0`, Draft Release и независимая проверка вложений.
+
+## Результаты проверок по волнам
+
+### W1
+- `pytest -q harness/tests/test_v0150_w1.py harness/tests/test_hermes_port.py`: **13 passed**.
+- `python3 scripts/unwired_guard.py`: **OK** (223 модуля, 189 reachable, 34 allowlisted — убрано 5 из 7 запланированных в W1; `remote_mode` в W2, `ui_cards` в W3).
+- `python3 scripts/rename_guard.py`: **OK** (исправлены относительные импорты в `secret_bridge.py` и `swarm_runtime.py`).
+- `./scripts/check-docs`: **OK**.

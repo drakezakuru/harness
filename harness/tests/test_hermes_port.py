@@ -5,7 +5,6 @@ from types import SimpleNamespace
 
 from sqwidix.config import Config
 from sqwidix.skills_kb import PromptTiers, attach_skills
-from sqwidix.tool_registry import ToolRegistry
 
 
 def test_prompt_tiers_and_attach_skills_preserves_stable_prefix(tmp_path: Path) -> None:
@@ -34,28 +33,3 @@ def test_prompt_tiers_and_attach_skills_preserves_stable_prefix(tmp_path: Path) 
     assert out[1]["role"] == "system"
     assert "async-debug" in out[1]["content"]
     assert out[2] == base_messages[1]
-
-
-def test_tool_registry_check_fn_gating_and_grace_window() -> None:
-    now = [100.0]
-    reg = ToolRegistry(clock=lambda: now[0])
-    healthy = [True]
-
-    reg.register(
-        "probe_tool",
-        toolset="custom",
-        description="Test tool",
-        check_fn=lambda: healthy[0],
-    )
-    assert reg.is_available("probe_tool") is True
-    assert [d["function"]["name"] for d in reg.get_definitions()] == ["probe_tool"]
-
-    # Транзиентный сбой в пределах 60s grace window не отключает тул сразу
-    healthy[0] = False
-    now[0] = 140.0  # TTL (30s) истёк, но < 60s grace от t=100
-    assert reg.is_available("probe_tool") is True
-
-    # После 60s grace window тул отключается
-    now[0] = 170.0
-    assert reg.is_available("probe_tool") is False
-    assert reg.get_definitions() == []

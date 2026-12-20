@@ -1387,9 +1387,6 @@
     "harness/src/harness/rewind.py": {
       "import:from harness": 5
     },
-    "harness/src/harness/role_router.py": {
-      "import:from harness": 2
-    },
     "harness/src/harness/rollback.py": {
       "import:from harness": 4
     },
@@ -1453,9 +1450,6 @@
     },
     "harness/src/harness/snapshot.py": {
       "import:from harness": 3
-    },
-    "harness/src/harness/sqlite_store.py": {
-      "import:from harness": 2
     },
     "harness/src/harness/steer.py": {
       "import:from harness": 1

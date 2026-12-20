@@ -104,20 +104,10 @@
     "since": "0.1.4.5",
     "wire_by": null
   },
-  "harness.role_router": {
-    "reason": "Deterministic local role router (ROL-07); covered by tests but no CLI/chat path routes roles through it yet.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
   "harness.rust_profile": {
     "reason": "H-RUST-PROFILE benchmark tool, run as `python -m harness.rust_profile`; CI covers it via test_rust_profile_supervisor.",
     "since": "0.1.4.5",
     "wire_by": null
-  },
-  "harness.secret_manager": {
-    "reason": "Clean-room per-session SecretManager (H08-S09-08) with opaque placeholders; tests only, not wired into the loop.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
   },
   "harness.self_dev": {
     "reason": "Self-development cycle (H-SELF-DEV); driven by checks/self_dev_scenario.py, no CLI command.",
@@ -129,28 +119,13 @@
     "since": "0.1.4.5",
     "wire_by": "0.1.x"
   },
-  "harness.sqlite_store": {
-    "reason": "Pure SQLite runtime store for the OSS harness; tests only, the CLI keeps JSONL sessions.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
   "harness.steer": {
     "reason": "Public re-export of steer_store symbols for external callers (ENGINE-PLAN §5); internal code imports harness.steer_store directly.",
     "since": "0.1.4.5",
     "wire_by": null
   },
-  "harness.swarm_monitor": {
-    "reason": "Swarm stall watchdog and view.json narrator; tests only, no CLI or sidecar caller.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
   "harness.tool_passport": {
     "reason": "Host-side ToolPassport and batch barrier scheduler (SID-11); tests only.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.tool_registry": {
-    "reason": "Import-time tool registry with check_fn availability (Hermes port); tests only.",
     "since": "0.1.4.5",
     "wire_by": "0.1.x"
   },

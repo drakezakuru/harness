@@ -35,7 +35,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import plan_ingest
+from . import plan_ingest, swarm_helpers
 from ._env import getenv
 from .atomic_write import atomic_write_text
 from .cli_parser import APPROVAL_CHOICES
@@ -235,9 +235,10 @@ def _resolve_ssh_inputs(
     return key_resolver, known_hosts_lines
 
 
-def _emit(obj: object, stdout=None) -> None:
+def _emit(obj: object, stdout=None, *, secret_manager=None) -> None:
     out = stdout or sys.stdout
-    out.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+    safe_obj = swarm_helpers.scrub_event_payload(secret_manager, obj) if isinstance(obj, Mapping) else obj
+    out.write(json.dumps(safe_obj, ensure_ascii=False, separators=(",", ":")) + "\n")
     out.flush()
 
 

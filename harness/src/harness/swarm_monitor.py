@@ -27,13 +27,18 @@ _MENTION_RE = re.compile(r"@([a-z0-9][a-z0-9_-]{0,31})", re.IGNORECASE)
 class MemberState:
     name: str
     role: str = "worker"  # coordinator | worker | narrator | monitor
-    state: str = "waiting"  # waiting | working | stopped | killed
+    state: str = "waiting"  # waiting | paused | permission_ask | working | stopped | killed
     wake_mode: str = "mentions"  # mentions | anything | working
     last_read_seq: int = 0
     last_post_seq: int = 0
     last_nudged_seq: int = 0
     last_activity_ts: float = 0.0
+    started_ts: float = 0.0
+    timeout_s: float | None = None
     model: str = ""
+
+
+_NON_HUNG_STATES = frozenset({"waiting", "paused", "permission_ask", "stopped", "killed"})
 
 
 @dataclass(frozen=True)
@@ -96,8 +101,32 @@ class SwarmMonitor:
             self._reset_stall()
             return None
 
-        # 1. Проверка зависшего working-воркера (превышен stuck_threshold_s без активности)
+        # 1. Разделение hung ≠ timeout:
+        #    - waiting / paused / permission_ask НИКОГДА не помечаются hung.
+        #    - Если задан timeout_s и он превышен от started_ts — worker_timeout.
+        #    - Иначе если state == working и нет прогресса > stuck_threshold_s — worker_stuck (hung).
         for m in live:
+            if m.state in _NON_HUNG_STATES:
+                continue
+            if (
+                m.state == "working"
+                and m.timeout_s is not None
+                and m.timeout_s > 0
+                and m.started_ts > 0
+                and (ts - m.started_ts) > m.timeout_s
+            ):
+                fp = f"timeout:{m.name}:{int(m.started_ts)}"
+                return self._emit_with_backoff(
+                    StallAlert(
+                        kind="worker_timeout",
+                        target=m.name,
+                        message=f"@coordinator [timeout] @{m.name} превысил таймаут {int(m.timeout_s)}с; рекомендуется отмена/перезапуск.",
+                        seq_refs=(cur_head,) if cur_head > 0 else (),
+                        action="restart",
+                        fingerprint=fp,
+                    ),
+                    cur_head,
+                )
             if m.state == "working" and m.last_activity_ts > 0 and (ts - m.last_activity_ts) > self.stuck_threshold_s:
                 fp = f"stuck:{m.name}:{int(m.last_activity_ts)}"
                 return self._emit_with_backoff(
@@ -271,7 +300,32 @@ class SwarmNarrator:
         encoded = payload.encode("utf-8")
         if len(encoded) > VIEW_MAX_BYTES:
             raise ValueError(f"view.json превысил лимит {VIEW_MAX_BYTES} байт ({len(encoded)} байт)")
-        tmp = dest.with_name(f".{dest.name}.tmp.{os.getpid()}")
-        tmp.write_bytes(encoded)
-        os.replace(tmp, dest)
+        if dest.is_symlink():
+            raise ValueError(f"view.json не может быть symlink: {dest}")
+        tmp_name = f".{dest.name}.tmp.{os.getpid()}.{time.time_ns()}"
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        write_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        dir_fd = os.open(str(dest.parent), dir_flags)
+        try:
+            fd = os.open(tmp_name, write_flags, 0o600, dir_fd=dir_fd)
+            try:
+                os.fchmod(fd, 0o600)
+                view_buf = memoryview(encoded)
+                written = 0
+                while written < len(view_buf):
+                    written += os.write(fd, view_buf[written:])
+                os.fsync(fd)
+            except BaseException:
+                os.close(fd)
+                try:
+                    os.unlink(tmp_name, dir_fd=dir_fd)
+                except OSError:
+                    pass
+                raise
+            else:
+                os.close(fd)
+            os.replace(tmp_name, dest.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
         return dest
