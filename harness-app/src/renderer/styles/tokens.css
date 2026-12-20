@@ -10,7 +10,7 @@
  */
 :root,
 :root[data-theme="zai-dark"],
-.ss-sample[data-theme="zai-dark"] {
+.sx-sample[data-theme="zai-dark"] {
   color-scheme: dark;
 
   /* shell chrome */
@@ -70,7 +70,7 @@
   --diff-del-fg: color-mix(in srgb, var(--bad) 78%, var(--fg));
 }
 :root[data-theme="dark"],
-.ss-sample[data-theme="dark"] {
+.sx-sample[data-theme="dark"] {
   color-scheme: dark;
 
   --shell: #1b1b1b;
@@ -125,7 +125,7 @@
   --diff-del-fg: color-mix(in srgb, var(--bad) 72%, var(--fg));
 }
 :root[data-theme="light"],
-.ss-sample[data-theme="light"] {
+.sx-sample[data-theme="light"] {
   color-scheme: light;
 
   --shell: #e8e8ea;
@@ -181,7 +181,7 @@
   --diff-del-fg: color-mix(in srgb, var(--bad) 72%, var(--fg));
 }
 :root[data-theme="zai-light"],
-.ss-sample[data-theme="zai-light"] {
+.sx-sample[data-theme="zai-light"] {
   color-scheme: light;
 
   --shell: #e6e6e8;

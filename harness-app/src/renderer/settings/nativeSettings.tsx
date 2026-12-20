@@ -43,8 +43,8 @@ export function useSettingsItems<T>(scope: NativeSettingsScope | undefined, sect
 
 export function SettingsInventoryStatus({ loading, error, missingFolder, empty }: { loading: boolean; error?: string; missingFolder: boolean; empty: boolean }) {
   const { t } = useI18n();
-  if (error) return <p className="ss-detail" role="alert">{error}</p>;
-  if (loading) return <p className="ss-detail" role="status">{t("Loading workspace settings…", "Загрузка настроек проекта…")}</p>;
-  if (missingFolder) return <p className="ss-detail">{t("Choose a workspace folder to see its settings.", "Выберите рабочую папку, чтобы увидеть её настройки.")}</p>;
-  return empty ? <p className="ss-detail">{t("No entries in this workspace.", "В этом проекте нет записей.")}</p> : null;
+  if (error) return <p className="sx-detail" role="alert">{error}</p>;
+  if (loading) return <p className="sx-detail" role="status">{t("Loading workspace settings…", "Загрузка настроек проекта…")}</p>;
+  if (missingFolder) return <p className="sx-detail">{t("Choose a workspace folder to see its settings.", "Выберите рабочую папку, чтобы увидеть её настройки.")}</p>;
+  return empty ? <p className="sx-detail">{t("No entries in this workspace.", "В этом проекте нет записей.")}</p> : null;
 }

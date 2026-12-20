@@ -35,7 +35,7 @@ export default function FindingsCard() {
                     {f.line_start ? `:${f.line_start}` : ""}
                   </small>
                 )}
-                <p className="ss-detail">{f.reason}</p>
+                <p className="sx-detail">{f.reason}</p>
               </div>
               <div className="cy-actions">
                 <button

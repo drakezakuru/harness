@@ -92,7 +92,7 @@ function SectionBody({ id }: { id: SectionId }) {
   const { t } = useI18n();
   const scope = client ? { client, folderId } : undefined;
   switch (id) {
-    case "general": return <div className="ss-stack">
+    case "general": return <div className="sx-stack">
       <GeneralSection />
       <AppearanceSection />
       <details className="sx-details">
@@ -100,25 +100,25 @@ function SectionBody({ id }: { id: SectionId }) {
         <KeysSection />
       </details>
     </div>;
-    case "model": return <div className="ss-stack">
+    case "model": return <div className="sx-stack">
       <ModelsPolicySection section="models" />
       <details className="sx-details">
         <summary><Icon name="clock" size={14} />{t("Usage & limits", "Статистика и лимиты")}</summary>
         <UsageBudgetSection />
       </details>
     </div>;
-    case "subagents": return <div className="ss-stack">
+    case "subagents": return <div className="sx-stack">
       <SubagentsSection key={client ? "native" : "preview"} scope={scope} />
       <details className="sx-details">
         <summary><Icon name="shield" size={14} />{t("Access, sandbox & plan approval", "Доступ, песочница и утверждение плана")}</summary>
-        <div className="ss-stack">
+        <div className="sx-stack">
           <ModelsPolicySection section="approvals" />
           <ModelsPolicySection section="plan" />
         </div>
       </details>
     </div>;
     case "presets": return <PresetsSection />;
-    case "tools": return <div className="ss-stack">
+    case "tools": return <div className="sx-stack">
       <details className="sx-details" open>
         <summary><Icon name="net" size={14} />{t("MCP servers", "MCP-серверы")}</summary>
         <McpSection key={`m-${folderId}`} scope={scope} />
@@ -129,14 +129,14 @@ function SectionBody({ id }: { id: SectionId }) {
       </details>
       <details className="sx-details">
         <summary><Icon name="cmd" size={14} />{t("Hooks & slash commands", "Хуки и slash-команды")}</summary>
-        <div className="ss-stack">
+        <div className="sx-stack">
           <HooksSection key={`h-${folderId}`} scope={scope} />
-          <h4 className="ss-subtitle">{t("Commands", "Команды")}</h4>
+          <h4 className="sx-subtitle">{t("Commands", "Команды")}</h4>
           <CommandsSection key={`c-${folderId}`} scope={scope} />
         </div>
       </details>
     </div>;
-    case "diagnostics": return <div className="ss-stack">
+    case "diagnostics": return <div className="sx-stack">
       <DataMemorySection key={`d-${folderId}`} scope={scope} part="diagnostics" />
       <details className="sx-details">
         <summary><Icon name="bookmark" size={14} />{t("Project memory", "Память проекта")}</summary>
@@ -144,7 +144,7 @@ function SectionBody({ id }: { id: SectionId }) {
       </details>
       <details className="sx-details">
         <summary><Icon name="book" size={14} />{t("Sources & catalog", "Источники и каталог")}</summary>
-        <div className="ss-stack">
+        <div className="sx-stack">
           <IntelCatalogSection section="intel" />
           <IntelCatalogSection section="catalog" />
         </div>

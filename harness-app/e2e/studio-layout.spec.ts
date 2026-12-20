@@ -147,7 +147,7 @@ for (const [width, height] of sizes) for (const lang of ["en", "ru"] as const) {
       await expect(tabs.and(settings.locator('[tabindex="0"]'))).toHaveCount(1);
       await expect(tab).toHaveAttribute("aria-selected", "true");
       if (await tab.textContent() === (lang === "ru" ? "Общее и вид" : "General & appearance")) {
-        await expect(settings.locator(".ss-preview code")).toHaveCSS("font-size", "18px");
+        await expect(settings.locator(".sx-preview code")).toHaveCSS("font-size", "18px");
       }
       if (narrow) {
         const label = tab.locator("span");

@@ -24,12 +24,12 @@ export default function WorkspaceRoles({ scope }: { scope: NativeSettingsScope }
   const [savedNames, setSavedNames] = useState<string[]>([]);
   const role = inventory.items.find(row => row.name === selected) ?? inventory.items[0];
   const names = new Set([...inventory.items.map(row => row.name), ...savedNames]);
-  return <div className="ss-stack">
+  return <div className="sx-stack">
     <SettingsInventoryStatus {...inventory} empty={!inventory.items.length} />
     {role && <SettingGroup label={msg("settings.roles.files")}>
       <SettingRow title={role.description || role.name}
         description={`${role.readOnly ? t("Read-only", "Только чтение") : t("Allows edits", "Разрешает правки")} · ${role.model || t("Inherits model", "Наследует модель")} · ${role.injectAgentsMd ? t("Includes AGENTS.md", "Подключает AGENTS.md") : t("Does not include AGENTS.md", "Не подключает AGENTS.md")}`}>
-        <select className="ss-input sx-role-select" aria-label={msg("settings.roles.file")} value={role.name} onChange={e => setSelected(e.currentTarget.value)}>
+        <select className="sx-s-input sx-role-select" aria-label={msg("settings.roles.file")} value={role.name} onChange={e => setSelected(e.currentTarget.value)}>
           {inventory.items.map(row => <option key={row.name}>{row.name}</option>)}
         </select>
       </SettingRow>
@@ -66,11 +66,11 @@ function NativeRoleEditor({ scope, role, names, onSaved }: { scope: NativeSettin
   }
   return <SettingGroup label={msg("settings.roles.new")} className="sx-role-editor">
     <SettingRow title={msg("settings.roles.newTitle")} description={msg("settings.roles.newHint")}>
-      <input type="text" className="ss-input" aria-label={t("Workspace role name", "Имя роли проекта")} value={name} disabled={busy} onChange={e => setName(e.currentTarget.value)} />
+      <input type="text" className="sx-s-input" aria-label={t("Workspace role name", "Имя роли проекта")} value={name} disabled={busy} onChange={e => setName(e.currentTarget.value)} />
     </SettingRow>
     <div className="sx-role-prompt-row">
       <div className="sx-row-title">{t("Role prompt", "Промпт роли")}</div>
-      <textarea rows={4} className="ss-input sx-role-prompt" aria-label={t("Role prompt", "Промпт роли")} value={prompt} disabled={busy} onChange={e => setPrompt(e.currentTarget.value)} />
+      <textarea rows={4} className="sx-s-input sx-role-prompt" aria-label={t("Role prompt", "Промпт роли")} value={prompt} disabled={busy} onChange={e => setPrompt(e.currentTarget.value)} />
     </div>
     <SettingRow>
       <button type="button" className="sx-btn sx-btn-s" disabled={busy || !valid} onClick={() => void save()}>{t("Save role", "Сохранить роль")}</button>

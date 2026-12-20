@@ -47,7 +47,7 @@
 .sx-details > summary { display: flex; align-items: center; gap: 8px; }
 .sx-details.sx-backends { margin: 0 0 4px; }
 .sx-backends[open] { margin-block-end: 22px; }
-.sx-settings .ss-backend-bar { border: 0; border-radius: 12px; background: var(--sx-card); padding: 14px 16px; }
+.sx-settings .sx-backend-bar { border: 0; border-radius: 12px; background: var(--sx-card); padding: 14px 16px; }
 .sx-muted { color: var(--sx-fg-2); font-size: 13px; margin: 6px 2px; }
 .sx-error { color: var(--sx-bad); font-size: 13px; margin: 6px 2px; }
 .sx-row-ico { color: var(--sx-fg-2); display: grid; place-items: center; }
@@ -69,7 +69,7 @@
 .sx-details[open] > summary { margin-block-end: 10px; color: var(--sx-fg); }
 .sx-details[open] > summary::after { transform: rotate(45deg); }
 .sx-details > summary:hover { background: var(--sx-hover); color: var(--sx-fg); }
-.sx-details .ss-stack { gap: 12px; }
+.sx-details .sx-stack { gap: 12px; }
 .sx-role-select { max-inline-size: 220px; }
 .sx-role-prompt-row { padding: 0 16px 13px; }
 .sx-role-prompt-row .sx-row-title { margin-block-end: 6px; }
@@ -91,10 +91,10 @@
 .sx-settings .sx-input { background: var(--sx-card); }
 
 /* Existing sections inside the new grid: rows keep the same «title ⟷ control» rhythm, cards use the tone, not a frame. */
-.sx-settings .ss-card, .sx-settings .ss-preview, .sx-settings .ss-empty { background: var(--sx-card); border-color: transparent; border-radius: 12px; }
-.sx-settings .ss-row + .ss-row { border-top: 1px solid var(--sx-line); }
-.sx-settings .ss-subtitle { color: var(--sx-fg-2); font-size: 12.5px; font-weight: 500; text-transform: none; letter-spacing: 0; margin: 18px 2px 8px; }
-.sx-settings .ss-button.ss-primary { background: var(--sx-primary); color: var(--sx-primary-fg); border-color: var(--sx-primary); }
+.sx-settings .sx-card, .sx-settings .sx-preview, .sx-settings .sx-empty { background: var(--sx-card); border-color: transparent; border-radius: 12px; }
+.sx-settings .sx-s-row + .sx-s-row { border-top: 1px solid var(--sx-line); }
+.sx-settings .sx-subtitle { color: var(--sx-fg-2); font-size: 12.5px; font-weight: 500; text-transform: none; letter-spacing: 0; margin: 18px 2px 8px; }
+.sx-settings .sx-button.sx-primary { background: var(--sx-primary); color: var(--sx-primary-fg); border-color: var(--sx-primary); }
 
 @media (max-width: 760px) {
   .studio-settings.sx-settings[open] { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
@@ -116,9 +116,9 @@
   .sx-role-select { max-inline-size: 100%; }
   .sx-search-inline { inline-size: 100%; }
   .sx-toolsgrid { grid-template-columns: 1fr; }
-  .sx-row-title, .sx-row-desc, .sx-group-title, .sx-lead, .sx-details > summary, .sx-settings .ss-button { overflow-wrap: anywhere; }
-  .sx-settings .ss-button { max-inline-size: 100%; white-space: normal; }
-  .sx-settings .ss-row, .sx-settings .ss-range { flex-wrap: wrap; max-inline-size: 100%; }
-  .sx-settings .ss-range input { inline-size: 100%; max-inline-size: 100%; }
-  .sx-settings .ss-preview, .sx-settings .ss-preview code { max-inline-size: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .sx-row-title, .sx-row-desc, .sx-group-title, .sx-lead, .sx-details > summary, .sx-settings .sx-button { overflow-wrap: anywhere; }
+  .sx-settings .sx-button { max-inline-size: 100%; white-space: normal; }
+  .sx-settings .sx-s-row, .sx-settings .sx-range { flex-wrap: wrap; max-inline-size: 100%; }
+  .sx-settings .sx-range input { inline-size: 100%; max-inline-size: 100%; }
+  .sx-settings .sx-preview, .sx-settings .sx-preview code { max-inline-size: 100%; overflow-wrap: anywhere; white-space: pre-wrap; }
 }

@@ -50,30 +50,30 @@ export default function GeneralSection() {
 
   return (
     <>
-      <h4 className="ss-subtitle">{t("Project folders", "Папки проектов")}</h4>
+      <h4 className="sx-subtitle">{t("Project folders", "Папки проектов")}</h4>
       <WorkspacesSection />
       {client && cycle && <>
-        <h4 className="ss-subtitle">{t("Cycle engine", "Движок циклов")}</h4>
-        <div className="ss-row ss-card">
-          <div><label className="ss-check"><input type="checkbox" checked={cycle.engineMode === "real"} disabled={cycle.busy || (cycle.engineMode === "real" && cycle.runs.some(run => !isTerminalCycle(run.state)))} onChange={e => cycle.setEngineMode(e.currentTarget.checked ? "real" : "fake")} />
+        <h4 className="sx-subtitle">{t("Cycle engine", "Движок циклов")}</h4>
+        <div className="sx-s-row sx-card">
+          <div><label className="sx-s-check"><input type="checkbox" checked={cycle.engineMode === "real"} disabled={cycle.busy || (cycle.engineMode === "real" && cycle.runs.some(run => !isTerminalCycle(run.state)))} onChange={e => cycle.setEngineMode(e.currentTarget.checked ? "real" : "fake")} />
             <span>{t("Use real cycles", "Использовать реальные циклы")}</span></label>
-            <p className="ss-detail">{t("Simulation does not call a model or run project commands. Real mode uses the local agent engine and your provider; it may change files after approval.", "Симуляция не вызывает модель и не запускает команды проекта. Реальный режим использует локальный движок и вашего провайдера; после разрешения файлы могут измениться.")}</p></div>
-          <button type="button" className="ss-button" onClick={() => openSettings("model")}>{t("Configure model", "Настроить модель")}</button>
+            <p className="sx-detail">{t("Simulation does not call a model or run project commands. Real mode uses the local agent engine and your provider; it may change files after approval.", "Симуляция не вызывает модель и не запускает команды проекта. Реальный режим использует локальный движок и вашего провайдера; после разрешения файлы могут измениться.")}</p></div>
+          <button type="button" className="sx-button" onClick={() => openSettings("model")}>{t("Configure model", "Настроить модель")}</button>
         </div>
       </>}
-      <h4 className="ss-subtitle">{t("Desktop Resources", "Ресурсы приложения")}</h4>
+      <h4 className="sx-subtitle">{t("Desktop Resources", "Ресурсы приложения")}</h4>
       <ResourcesSection />
       {backends && (
         <section aria-label={t("Backend custom flags", "Флаги бэкенда")}>
-          <h4 className="ss-subtitle">
+          <h4 className="sx-subtitle">
             {t("Backend flags", "Флаги бэкенда")} · {backends.activeBackend.id}
           </h4>
-          <div className="ss-card ss-stack">
-            <form className="ss-row ss-inline-form" onSubmit={handleAddFlag}>
+          <div className="sx-card sx-stack">
+            <form className="sx-s-row sx-inline-form" onSubmit={handleAddFlag}>
               <input
                 type="text"
                 aria-label={t("Flag name", "Имя флага")}
-                className="ss-input"
+                className="sx-s-input"
                 placeholder={t("Flag name (e.g. strictSandbox)", "Имя флага (напр. strictSandbox)")}
                 value={flagName}
                 onChange={(e) => setFlagName(e.currentTarget.value)}
@@ -81,32 +81,32 @@ export default function GeneralSection() {
               <input
                 type="text"
                 aria-label={t("Flag value", "Значение флага")}
-                className="ss-input"
+                className="sx-s-input"
                 placeholder="true"
                 value={flagValue}
                 onChange={(e) => setFlagValue(e.currentTarget.value)}
               />
-              <button type="submit" className="ss-button">
+              <button type="submit" className="sx-button">
                 <Plus size={14} aria-hidden="true" />
                 {t("Set flag", "Задать флаг")}
               </button>
             </form>
             {customFlags.length === 0 ? (
-              <p className="ss-detail ss-row-pad">
+              <p className="sx-detail sx-row-pad">
                 {t("No custom flags set for this backend.", "Для этого бэкенда пользовательские флаги не заданы.")}
               </p>
             ) : (
               customFlags.map(([name, value]) => (
-                <div key={name} className="ss-row">
+                <div key={name} className="sx-s-row">
                   <div>
                     <strong>{name}</strong>
-                    <span className="ss-tag">{String(value)}</span>
+                    <span className="sx-tag">{String(value)}</span>
                   </div>
-                  <div className="ss-row">
+                  <div className="sx-s-row">
                     {typeof value === "boolean" && (
                       <button
                         type="button"
-                        className="ss-button"
+                        className="sx-button"
                         onClick={() => backends.setCustomFlag(name, !value)}
                       >
                         {value ? t("Disable flag", "Выключить") : t("Enable flag", "Включить")}
@@ -114,7 +114,7 @@ export default function GeneralSection() {
                     )}
                     <button
                       type="button"
-                      className="ss-button ss-icon-button"
+                      className="sx-button sx-icon-button"
                       aria-label={t(`Remove flag ${name}`, `Удалить флаг ${name}`)}
                       onClick={() => backends.setCustomFlag(name, undefined)}
                     >
@@ -129,71 +129,71 @@ export default function GeneralSection() {
       )}
       {backends && (
         <section aria-label={t("Backend automations", "Автоматизации бэкенда")}>
-          <h4 className="ss-subtitle">
+          <h4 className="sx-subtitle">
             {t("Backend automations", "Автоматизации бэкенда")} · {backends.activeBackend.id}
           </h4>
-          <div className="ss-card ss-stack">
-            <form className="ss-automation-form" onSubmit={handleAddAutomation}>
-              <div className="ss-backend-form-grid">
-                <label className="ss-backend-field" htmlFor={`${uid}-auto-name`}>
+          <div className="sx-card sx-stack">
+            <form className="sx-automation-form" onSubmit={handleAddAutomation}>
+              <div className="sx-backend-form-grid">
+                <label className="sx-backend-field" htmlFor={`${uid}-auto-name`}>
                   <span>{t("Automation name", "Название автоматизации")}</span>
                   <input
                     id={`${uid}-auto-name`}
                     type="text"
                     aria-label={t("Automation name", "Название автоматизации")}
-                    className="ss-input"
+                    className="sx-s-input"
                     placeholder={t("Nightly review", "Ночной обзор")}
                     value={autoName}
                     onChange={(e) => setAutoName(e.currentTarget.value)}
                   />
                 </label>
-                <label className="ss-backend-field" htmlFor={`${uid}-auto-schedule`}>
+                <label className="sx-backend-field" htmlFor={`${uid}-auto-schedule`}>
                   <span>{t("Automation schedule", "Расписание автоматизации")}</span>
                   <input
                     id={`${uid}-auto-schedule`}
                     type="text"
                     aria-label={t("Automation schedule", "Расписание автоматизации")}
-                    className="ss-input"
+                    className="sx-s-input"
                     placeholder="0 9 * * 1-5"
                     value={autoSchedule}
                     onChange={(e) => setAutoSchedule(e.currentTarget.value)}
                   />
                 </label>
-                <label className="ss-backend-field" htmlFor={`${uid}-auto-prompt`}>
+                <label className="sx-backend-field" htmlFor={`${uid}-auto-prompt`}>
                   <span>{t("Automation prompt", "Промпт автоматизации")}</span>
                   <input
                     id={`${uid}-auto-prompt`}
                     type="text"
                     aria-label={t("Automation prompt", "Промпт автоматизации")}
-                    className="ss-input"
+                    className="sx-s-input"
                     placeholder={t("Summarize pending diffs", "Подвести итог изменений")}
                     value={autoPrompt}
                     onChange={(e) => setAutoPrompt(e.currentTarget.value)}
                   />
                 </label>
               </div>
-              <div className="ss-actions">
-                <button type="submit" className="ss-button">
+              <div className="sx-actions">
+                <button type="submit" className="sx-button">
                   <Plus size={14} aria-hidden="true" />
                   {t("Add automation", "Добавить автоматизацию")}
                 </button>
               </div>
             </form>
             {automations.length === 0 ? (
-              <p className="ss-detail ss-row-pad">
+              <p className="sx-detail sx-row-pad">
                 {t("No automations configured for this backend.", "Для этого бэкенда автоматизации не настроены.")}
               </p>
             ) : (
               automations.map((rule) => (
-                <div key={rule.id} className="ss-row">
+                <div key={rule.id} className="sx-s-row">
                   <div>
-                    <strong>{rule.name}</strong> <span className="ss-tag">{rule.schedule}</span>
-                    {rule.prompt && <p className="ss-detail">{rule.prompt}</p>}
+                    <strong>{rule.name}</strong> <span className="sx-tag">{rule.schedule}</span>
+                    {rule.prompt && <p className="sx-detail">{rule.prompt}</p>}
                   </div>
-                  <div className="ss-row">
+                  <div className="sx-s-row">
                     <button
                       type="button"
-                      className="ss-button"
+                      className="sx-button"
                       aria-pressed={rule.enabled}
                       onClick={() => backends.toggleScopedAutomation(rule.id)}
                     >
@@ -201,7 +201,7 @@ export default function GeneralSection() {
                     </button>
                     <button
                       type="button"
-                      className="ss-button ss-icon-button"
+                      className="sx-button sx-icon-button"
                       aria-label={t(`Remove automation ${rule.name}`, `Удалить автоматизацию ${rule.name}`)}
                       onClick={() => backends.removeScopedAutomation(rule.id)}
                     >

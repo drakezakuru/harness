@@ -48,24 +48,24 @@ export default function HooksSection({ scope }: { scope?: NativeSettingsScope })
   }
 
   return (
-    <div className="ss-stack">
-      <p className="ss-detail">
+    <div className="sx-stack">
+      <p className="sx-detail">
         {t(
           "12 lifecycle hook events with sha256 trust confirmation, fail-closed timeout/error blocking, and cleaned env.",
           "12 событий хуков с подтверждением доверия по sha256, fail-closed блокировкой ошибок и очищенным env.",
         )}
       </p>
-      <div className="ss-card ss-stack">
+      <div className="sx-card sx-stack">
         {scope && <SettingsInventoryStatus {...inventory} empty={!hooks.length} />}
         {hooks.map((h) => (
-          <div key={h.id} className="ss-row">
+          <div key={h.id} className="sx-s-row">
             <div>
               <strong>{h.event}</strong> ({h.matcher})
-              <p className="ss-detail">
+              <p className="sx-detail">
                 onError: {h.onError} · sha256: {h.sha256}
               </p>
             </div>
-            {scope ? <span className="ss-tag">{h.trusted ? t("Trusted hook", "Хук доверен") : t("Not trusted", "Нет доверия")}</span> : <button type="button" className="ss-button" onClick={() => toggleTrust(h.id)}>
+            {scope ? <span className="sx-tag">{h.trusted ? t("Trusted hook", "Хук доверен") : t("Not trusted", "Нет доверия")}</span> : <button type="button" className="sx-button" onClick={() => toggleTrust(h.id)}>
               {h.trusted ? t("Trusted hook", "Хук доверен") : t("Trust sha256", "Доверять sha256")}
             </button>}
           </div>

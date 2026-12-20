@@ -67,7 +67,7 @@ function RewindControls({ onSelectPoint, points, native, onApplied }: OnSelect &
         {language === "ru" ? pt.labelRu : pt.labelEn}{rolledBackAfterId === pt.id ? ` · ${t("Restored", "Восстановлено")}` : verifiedRollbackSeq !== null && pt.targetWriteSeq !== undefined && pt.targetWriteSeq > verifiedRollbackSeq ? ` · ${t("Rolled back", "Откачено")}` : ""}
       </button>)}
     </div>
-    {point && <p role="status" className="ss-detail">{t(
+    {point && <p role="status" className="sx-detail">{t(
       `Selected ${point.labelEn} (step ${point.step}) — preview rollback before applying.`,
       `Выбрано: ${point.labelRu} (шаг ${point.step}) — проверьте откат перед применением.`,
     )}</p>}
@@ -82,10 +82,10 @@ function RewindControls({ onSelectPoint, points, native, onApplied }: OnSelect &
       if (data.length !== frame.entries.length) throw new Error(t("Invalid rollback entries.", "Некорректные записи отката."));
       setPreview({ entries: data, token: frame.previewToken });
     })}>{t("Preview rollback", "Предпросмотр отката")}</button>}
-    {entries && <div className="ss-stack" role="region" aria-label={t("Three-way rollback preview", "Трёхсторонний предпросмотр отката")}>
-      <p className="ss-detail">{t("Rollback applies only to workspace files. It cannot undo external effects.", "Откат действует только на файлы проекта. Внешние действия не отменяются.")}</p>
+    {entries && <div className="sx-stack" role="region" aria-label={t("Three-way rollback preview", "Трёхсторонний предпросмотр отката")}>
+      <p className="sx-detail">{t("Rollback applies only to workspace files. It cannot undo external effects.", "Откат действует только на файлы проекта. Внешние действия не отменяются.")}</p>
       {!entries.length && <p>{t("No changes to roll back.", "Нет изменений для отката.")}</p>}
-      {entries.map((item, index) => <div className="ss-card" key={item.path}>
+      {entries.map((item, index) => <div className="sx-card" key={item.path}>
         <strong><code>{item.path}</code></strong> · <span className="badge">{item.status}</span> {item.reason && <small>{item.reason}</small>}
         <dl>
           <div><dt>{t("Selected version", "Выбранная версия")}</dt><dd>{digest(item.base_sha256)}</dd></div>

@@ -32,27 +32,27 @@ export default function SkillsSection({ scope }: { scope?: NativeSettingsScope }
   const active = skills.find((s) => s.name === selected);
 
   return (
-    <div className="ss-stack">
-      <p className="ss-detail">
+    <div className="sx-stack">
+      <p className="sx-detail">
         {t(
           "Progressive SKILL.md disclosure: index is loaded upfront; body opens via read-only skill_view inside <untrusted_content>. Remote skills.search is disabled offline.",
           "Прогрессивное раскрытие SKILL.md: в контекст попадает только индекс; тело читается через skill_view в <untrusted_content>. Удалённый поиск отключён офлайн.",
         )}
       </p>
-      <div className="ss-card ss-stack">
+      <div className="sx-card sx-stack">
         {scope && <SettingsInventoryStatus {...inventory} empty={!skills.length} />}
         {skills.map((sk) => (
-          <div key={sk.name} className="ss-row">
+          <div key={sk.name} className="sx-s-row">
             <div>
               <strong>{sk.name}</strong>
-              <p className="ss-detail">{sk.description}</p>
+              <p className="sx-detail">{sk.description}</p>
               <small>sha256: {sk.sha256.slice(0, 12)}…</small>
             </div>
-            <div className="ss-row">
-              <button type="button" className="ss-button" onClick={() => setSelected(sk.name)}>
+            <div className="sx-s-row">
+              <button type="button" className="sx-button" onClick={() => setSelected(sk.name)}>
                 {t("Inspect", "Просмотреть")}
               </button>
-              {scope ? <span className="ss-tag">{sk.trusted ? t("Trusted", "Доверен") : t("Not trusted", "Нет доверия")}</span> : <button type="button" className="ss-button" onClick={() => toggleTrust(sk.name)}>
+              {scope ? <span className="sx-tag">{sk.trusted ? t("Trusted", "Доверен") : t("Not trusted", "Нет доверия")}</span> : <button type="button" className="sx-button" onClick={() => toggleTrust(sk.name)}>
                 {sk.trusted ? t("Trusted", "Доверен") : t("Trust sha256", "Доверять sha256")}
               </button>}
             </div>
@@ -60,7 +60,7 @@ export default function SkillsSection({ scope }: { scope?: NativeSettingsScope }
         ))}
       </div>
       {active && (
-        <div className="ss-card" role="region" aria-label={t("Skill preview", "Просмотр скилла")}>
+        <div className="sx-card" role="region" aria-label={t("Skill preview", "Просмотр скилла")}>
           <strong>{active.name}</strong>
           <p>{active.description}</p>
         </div>

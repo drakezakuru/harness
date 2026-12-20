@@ -69,17 +69,17 @@
 .cy-panel .cy-card > h4 { font-size: 1em; font-weight: 600; line-height: 1.3; letter-spacing: -.01em; }
 .cy-panel .cy-card > h4 { font-size: var(--text-sidebar); }
 .cy-panel .cy-card-head small { color: var(--fg-muted); font-size: var(--text-meta); }
-.cy-panel :is(.ss-detail, .cy-summary) { color: var(--fg-secondary); }
-.cy-panel .ss-detail { margin: 4px 0 0; color: var(--fg-caption); font-size: var(--text-meta); }
+.cy-panel :is(.sx-detail, .cy-summary) { color: var(--fg-secondary); }
+.cy-panel .sx-detail { margin: 4px 0 0; color: var(--fg-caption); font-size: var(--text-meta); }
 .cy-panel p[role="status"]:not([class]) { color: var(--fg-caption); font-size: var(--text-meta); }
-.cy-panel .ss-stack { display: grid; gap: 8px; }
-.cy-panel .ss-card { display: grid; gap: 6px; padding: 10px 12px; border: 0; border-radius: var(--radius-control); background: var(--card-2); }
+.cy-panel .sx-stack { display: grid; gap: 8px; }
+.cy-panel .sx-card { display: grid; gap: 6px; padding: 10px 12px; border: 0; border-radius: var(--radius-control); background: var(--card-2); }
 
 /* Form grid: the caption sits above its control with a gap; never on one line. */
 .cy-panel .cy-field,
 .cy-panel .cy-row > label:not(.cy-check),
 .cy-panel .cy-card > label:not(.cy-check),
-.cy-panel .ss-stack label {
+.cy-panel .sx-stack label {
   display: grid;
   gap: 5px;
   min-width: 0;
@@ -87,7 +87,7 @@
 .cy-panel .cy-field > label,
 .cy-panel .cy-field > span,
 .cy-panel .cy-row > label > span,
-.cy-panel .ss-stack label { color: var(--fg-caption); font-size: var(--text-meta); font-weight: 560; }
+.cy-panel .sx-stack label { color: var(--fg-caption); font-size: var(--text-meta); font-weight: 560; }
 .cy-panel .cy-field > .badge { justify-self: start; }
 .cy-panel .cy-row,
 .cy-hunk-comment .cy-row {
@@ -223,7 +223,7 @@
   background: var(--card-2);
 }
 .cy-panel .cy-finding-row > div:first-child { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.cy-panel .cy-finding-row > div:first-child > .ss-detail { flex-basis: 100%; }
+.cy-panel .cy-finding-row > div:first-child > .sx-detail { flex-basis: 100%; }
 .cy-panel .cy-finding-row small { color: var(--fg-muted); font: var(--text-meta)/1.4 var(--font-mono); }
 .cy-panel .cy-finding-row:not([data-status="open"]) { opacity: .72; }
 .cy-panel .cy-finding-row .cy-actions { justify-content: flex-start; }

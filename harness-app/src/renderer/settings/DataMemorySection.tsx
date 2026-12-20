@@ -56,29 +56,29 @@ export default function DataMemorySection({
   }
 
   return (
-    <div className="ss-stack">
+    <div className="sx-stack">
       {part !== "diagnostics" && <>
-      <h4 className="ss-subtitle">{t("Project Memory", "Память проекта")}</h4>
-      <p className="ss-detail">
+      <h4 className="sx-subtitle">{t("Project Memory", "Память проекта")}</h4>
+      <p className="sx-detail">
         {t(
           "Quote-verified facts from facts.json (0600), frozen at turn start inside <untrusted_content>.",
           "Подтверждённые цитатой факты из facts.json (0600), замороженные на ход в <untrusted_content>.",
         )}
       </p>
-      <div className="ss-card ss-stack">
+      <div className="sx-card sx-stack">
         {scope && <SettingsInventoryStatus {...inventory} empty={!facts.length} />}
         {!scope && facts.length === 0 ? (
-          <p className="ss-detail">{t("No project memory facts saved.", "Фактов памяти проекта пока нет.")}</p>
+          <p className="sx-detail">{t("No project memory facts saved.", "Фактов памяти проекта пока нет.")}</p>
         ) : (
           facts.map((fact) => (
-            <div key={fact.id} className="ss-row">
+            <div key={fact.id} className="sx-s-row">
               <div>
                 <strong>{fact.key}</strong> · <small>{fact.sourcePath}</small>
-                <p className="ss-detail">{fact.value}</p>
+                <p className="sx-detail">{fact.value}</p>
               </div>
               {!scope && <button
                 type="button"
-                className="ss-button"
+                className="sx-button"
                 onClick={() => setFacts((prev) => prev.filter((f) => f.id !== fact.id))}
               >
                 {t("Remove", "Удалить")}
@@ -90,11 +90,11 @@ export default function DataMemorySection({
       </>}
 
       {part !== "memory" && <>
-      <h4 className="ss-subtitle">{t("Diagnostics & Export", "Диагностика и экспорт")}</h4>
-      <div className="ss-row ss-card">
+      <h4 className="sx-subtitle">{t("Diagnostics & Export", "Диагностика и экспорт")}</h4>
+      <div className="sx-s-row sx-card">
         <button
           type="button"
-          className="ss-button"
+          className="sx-button"
           onClick={() => void exportDiagnostics()}
           disabled={busy}
         >

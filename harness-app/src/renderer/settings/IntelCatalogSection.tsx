@@ -10,8 +10,8 @@ export default function IntelCatalogSection({ section }: { section: "intel" | "c
   const title: MessageKey = catalog ? "settings.intel.catalogTitle" : "settings.intel.sourcesTitle";
   const text: MessageKey = catalog ? "settings.intel.catalogText" : "settings.intel.sourcesText";
   return (
-    <div className="ss-empty sx-empty-state" data-section={section}>
-      <span className="ss-empty-icon" aria-hidden="true"><Icon name={catalog ? "book" : "layers"} size={22} /></span>
+    <div className="sx-empty sx-empty-state" data-section={section}>
+      <span className="sx-empty-icon" aria-hidden="true"><Icon name={catalog ? "book" : "layers"} size={22} /></span>
       <h4>{msg(title)}</h4>
       <p>{msg(text)}</p>
     </div>

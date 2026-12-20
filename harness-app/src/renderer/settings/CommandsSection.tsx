@@ -36,33 +36,33 @@ export default function CommandsSection({ scope }: { scope?: NativeSettingsScope
   }
 
   return (
-    <div className="ss-stack">
-      <p className="ss-detail">
+    <div className="sx-stack">
+      <p className="sx-detail">
         {t(
           "Project slash-commands from .harness/commands/*.md: single-pass substitution rendered inside <untrusted_content> without inline shell execution.",
           "Проектные slash-команды из .harness/commands/*.md: однопроходная подстановка в <untrusted_content> без inline-shell.",
         )}
       </p>
-      <label className="ss-row ss-card">
+      <label className="sx-s-row sx-card">
         <span>{t("Preview arguments", "Аргументы предпросмотра")}</span>
         <input
           type="text"
-          className="ss-input"
+          className="sx-s-input"
           value={argsText}
           onChange={(e) => setArgsText(e.currentTarget.value)}
         />
       </label>
-      <div className="ss-card ss-stack">
+      <div className="sx-card sx-stack">
         {scope && <SettingsInventoryStatus {...inventory} empty={!commands.length} />}
         {commands.map((c) => (
-          <div key={c.name} className="ss-row">
+          <div key={c.name} className="sx-s-row">
             <div>
               <strong>/{c.name}</strong>
               {c.maxPermission && <small> · max: {c.maxPermission}</small>}
             </div>
             <button
               type="button"
-              className="ss-button"
+              className="sx-button"
               disabled={busy}
               onClick={() => void showPreview(c)}
             >
@@ -73,7 +73,7 @@ export default function CommandsSection({ scope }: { scope?: NativeSettingsScope
       </div>
       {error && <p role="alert">{error}</p>}
       {previewOut !== null && (
-        <pre className="ss-card" role="status">
+        <pre className="sx-card" role="status">
           {previewOut}
         </pre>
       )}

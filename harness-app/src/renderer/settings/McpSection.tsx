@@ -95,32 +95,32 @@ export default function McpSection({
   }
 
   return (
-    <div className="ss-stack">
-      <p className="ss-detail">
+    <div className="sx-stack">
+      <p className="sx-detail">
         {t(
           "Only stdio can run MCP tools; HTTP checks connectivity only. MCP tools are blocked in read-only mode and while waiting for plan approval.",
           "Инструменты MCP работают только через stdio; HTTP используется только для проверки подключения. В режиме чтения и до утверждения плана инструменты заблокированы.",
         )}
       </p>
       {useBackendScope && backends && (
-        <form className="ss-card ss-stack ss-mcp-form" onSubmit={handleAddServer}>
-          <div className="ss-backend-form-grid">
-            <label className="ss-backend-field">
+        <form className="sx-card sx-stack sx-mcp-form" onSubmit={handleAddServer}>
+          <div className="sx-backend-form-grid">
+            <label className="sx-backend-field">
               <span>{t("MCP server name", "Имя MCP-сервера")}</span>
               <input
                 type="text"
                 aria-label={t("MCP server name", "Имя MCP-сервера")}
-                className="ss-input"
+                className="sx-s-input"
                 placeholder="eu-docs"
                 value={newName}
                 onChange={(event) => setNewName(event.currentTarget.value)}
               />
             </label>
-            <label className="ss-backend-field">
+            <label className="sx-backend-field">
               <span>{t("MCP transport", "Транспорт MCP")}</span>
               <select
                 aria-label={t("MCP transport", "Транспорт MCP")}
-                className="ss-input"
+                className="sx-s-input"
                 value={newTransport}
                 onChange={(event) => setNewTransport(event.currentTarget.value === "http" ? "http" : "stdio")}
               >
@@ -128,41 +128,41 @@ export default function McpSection({
                 <option value="http">http</option>
               </select>
             </label>
-            <label className="ss-backend-field">
+            <label className="sx-backend-field">
               <span>{t("MCP endpoint", "Адрес или команда MCP")}</span>
               <input
                 type="text"
                 aria-label={t("MCP endpoint", "Адрес или команда MCP")}
-                className="ss-input"
+                className="sx-s-input"
                 placeholder="remote-mcp-docs"
                 value={newEndpoint}
                 onChange={(event) => setNewEndpoint(event.currentTarget.value)}
               />
             </label>
           </div>
-          <div className="ss-actions">
-            <button type="submit" className="ss-button">
+          <div className="sx-actions">
+            <button type="submit" className="sx-button">
               <Plus size={14} aria-hidden="true" />
               {t("Add MCP server", "Добавить MCP-сервер")}
             </button>
           </div>
         </form>
       )}
-      <div className="ss-card ss-stack">
+      <div className="sx-card sx-stack">
         {!useBackendScope && scope && <SettingsInventoryStatus {...inventory} empty={!servers.length} />}
         {servers.map((srv) => (
-          <div key={srv.name} className="ss-row">
+          <div key={srv.name} className="sx-s-row">
             <div>
               <strong>{srv.name}</strong> ({srv.transport})
-              <p className="ss-detail">{srv.endpoint}</p>
+              <p className="sx-detail">{srv.endpoint}</p>
             </div>
-            <div className="ss-row">
+            <div className="sx-s-row">
               {!useBackendScope && scope ? (
-                <span className="ss-tag">{srv.trusted ? t("Trusted", "Доверен") : t("Not trusted", "Нет доверия")}</span>
+                <span className="sx-tag">{srv.trusted ? t("Trusted", "Доверен") : t("Not trusted", "Нет доверия")}</span>
               ) : (
                 <button
                   type="button"
-                  className="ss-button"
+                  className="sx-button"
                   onClick={() => toggleTrusted(srv.name)}
                 >
                   {srv.trusted ? t("Enabled", "Включён") : t("Enable", "Включить")}
@@ -171,14 +171,14 @@ export default function McpSection({
               {useBackendScope && backends && srv.name !== "docs-local" && (
                 <button
                   type="button"
-                  className="ss-button ss-icon-button"
+                  className="sx-button sx-icon-button"
                   aria-label={t(`Remove MCP ${srv.name}`, `Удалить MCP ${srv.name}`)}
                   onClick={() => backends.removeScopedMcpServer(srv.name)}
                 >
                   <Trash2 size={14} aria-hidden="true" />
                 </button>
               )}
-              {!scope && onTestConnection && <button type="button" className="ss-button" disabled={busy} onClick={() => void testServer(srv.name)}>
+              {!scope && onTestConnection && <button type="button" className="sx-button" disabled={busy} onClick={() => void testServer(srv.name)}>
                 {t("Test connection", "Проверить подключение")}
               </button>}
             </div>
@@ -186,18 +186,18 @@ export default function McpSection({
         ))}
       </div>
       {scopedHttp.length > 0 && (
-        <div className="ss-card ss-stack">
-          <h4 className="ss-subtitle">{t("Scoped HTTP MCP endpoints", "HTTP MCP эндпоинты бэкенда")}</h4>
+        <div className="sx-card sx-stack">
+          <h4 className="sx-subtitle">{t("Scoped HTTP MCP endpoints", "HTTP MCP эндпоинты бэкенда")}</h4>
           {scopedHttp.map((srv) => (
-            <div key={srv.name} className="ss-row">
+            <div key={srv.name} className="sx-s-row">
               <div>
                 <strong>{srv.name}</strong> ({srv.transport})
-                <p className="ss-detail">{srv.endpoint}</p>
+                <p className="sx-detail">{srv.endpoint}</p>
               </div>
-              <div className="ss-row">
+              <div className="sx-s-row">
                 <button
                   type="button"
-                  className="ss-button"
+                  className="sx-button"
                   onClick={() => toggleTrusted(srv.name)}
                 >
                   {srv.trusted ? t("Enabled", "Включён") : t("Enable", "Включить")}
@@ -205,7 +205,7 @@ export default function McpSection({
                 {backends && (
                   <button
                     type="button"
-                    className="ss-button ss-icon-button"
+                    className="sx-button sx-icon-button"
                     aria-label={t(`Remove MCP ${srv.name}`, `Удалить MCP ${srv.name}`)}
                     onClick={() => backends.removeScopedMcpServer(srv.name)}
                   >
@@ -217,18 +217,18 @@ export default function McpSection({
           ))}
         </div>
       )}
-      {probes.length > 0 && <div className="ss-card ss-stack">
-        <h4 className="ss-subtitle">{t("HTTP connectivity probes (probe only)", "HTTP: только проверка подключения")}</h4>
-        {probes.map(probe => <div key={probe.name} className="ss-row">
-          <div><strong>{probe.name}</strong><p className="ss-detail">{probe.endpoint}</p></div>
-          <button type="button" className="ss-button" disabled={busy} onClick={() => void testServer(probe.name)}>
+      {probes.length > 0 && <div className="sx-card sx-stack">
+        <h4 className="sx-subtitle">{t("HTTP connectivity probes (probe only)", "HTTP: только проверка подключения")}</h4>
+        {probes.map(probe => <div key={probe.name} className="sx-s-row">
+          <div><strong>{probe.name}</strong><p className="sx-detail">{probe.endpoint}</p></div>
+          <button type="button" className="sx-button" disabled={busy} onClick={() => void testServer(probe.name)}>
             {t(`Probe connection: ${probe.name}`, `Проверить доступность: ${probe.name}`)}
           </button>
         </div>)}
       </div>}
       {error && <p role="alert">{error}</p>}
       {status && (
-        <p role="status" className="ss-detail">
+        <p role="status" className="sx-detail">
           {status}
         </p>
       )}

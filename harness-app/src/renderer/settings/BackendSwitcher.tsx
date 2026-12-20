@@ -70,17 +70,17 @@ export default function BackendSwitcher() {
   }
 
   return (
-    <section className="ss-backend-bar" aria-label={t("Backend switcher", "Переключатель бэкендов")}>
-      <div className="ss-backend-bar-main">
-        <div className="ss-backend-select-group">
-          <label className="ss-backend-label" htmlFor={`${uid}-backend-select`}>
+    <section className="sx-backend-bar" aria-label={t("Backend switcher", "Переключатель бэкендов")}>
+      <div className="sx-backend-bar-main">
+        <div className="sx-backend-select-group">
+          <label className="sx-backend-label" htmlFor={`${uid}-backend-select`}>
             <Server size={14} aria-hidden="true" />
             <span>{t("Active backend", "Активный бэкенд")}</span>
           </label>
           <select
             id={`${uid}-backend-select`}
             aria-label={t("Active backend", "Активный бэкенд")}
-            className="ss-input"
+            className="sx-s-input"
             value={activeBackend.id}
             onChange={(event) => backends.selectBackend(event.currentTarget.value)}
           >
@@ -90,13 +90,13 @@ export default function BackendSwitcher() {
               </option>
             ))}
           </select>
-          <span className="ss-tag" data-backend-kind={activeBackend.kind}>
+          <span className="sx-tag" data-backend-kind={activeBackend.kind}>
             {activeBackend.kind === "local" ? t("local", "локальный") : t("remote", "удалённый")}
           </span>
         </div>
 
-        <div className="ss-backend-key-group">
-          <label className="ss-backend-label" htmlFor={`${uid}-backend-key`}>
+        <div className="sx-backend-key-group">
+          <label className="sx-backend-label" htmlFor={`${uid}-backend-key`}>
             <KeyRound size={14} aria-hidden="true" />
             <span>{t("API key", "Ключ API")}</span>
           </label>
@@ -106,17 +106,17 @@ export default function BackendSwitcher() {
             aria-label={t("Backend API key", "Ключ API бэкенда")}
             autoComplete="new-password"
             spellCheck={false}
-            className="ss-input ss-backend-key-input"
+            className="sx-s-input sx-backend-key-input"
             placeholder={t("In-memory only", "Только в памяти")}
             value={activeKey}
             onChange={(event) => backends.setBackendKey(event.currentTarget.value, activeBackend.id)}
           />
-          <span className="ss-tag">
+          <span className="sx-tag">
             {hasKey ? t("Key in memory", "Ключ в памяти") : t("No key", "Нет ключа")}
           </span>
           <button
             type="button"
-            className="ss-button"
+            className="sx-button"
             disabled={!hasKey}
             onClick={() => backends.clearBackendKey(activeBackend.id)}
           >
@@ -124,10 +124,10 @@ export default function BackendSwitcher() {
           </button>
         </div>
 
-        <div className="ss-backend-actions">
+        <div className="sx-backend-actions">
           <button
             type="button"
-            className="ss-button"
+            className="sx-button"
             aria-expanded={adding}
             onClick={() => {
               setFormError(null);
@@ -140,7 +140,7 @@ export default function BackendSwitcher() {
           {activeBackend.id !== "local" && (
             <button
               type="button"
-              className="ss-button"
+              className="sx-button"
               onClick={() => backends.removeBackend(activeBackend.id)}
             >
               <Trash2 size={14} aria-hidden="true" />
@@ -151,46 +151,46 @@ export default function BackendSwitcher() {
       </div>
 
       {adding && (
-        <form className="ss-backend-form" autoComplete="off" onSubmit={handleAddSubmit}>
-          <div className="ss-backend-form-grid">
-            <label className="ss-backend-field">
+        <form className="sx-backend-form" autoComplete="off" onSubmit={handleAddSubmit}>
+          <div className="sx-backend-form-grid">
+            <label className="sx-backend-field">
               <span>{t("Backend ID", "ID бэкенда")}</span>
               <input
                 type="text"
                 aria-label={t("Backend ID", "ID бэкенда")}
-                className="ss-input"
+                className="sx-s-input"
                 placeholder="remote-eu"
                 value={idInput}
                 onChange={(event) => setIdInput(event.currentTarget.value)}
               />
             </label>
-            <label className="ss-backend-field">
+            <label className="sx-backend-field">
               <span>{t("Backend label", "Название бэкенда")}</span>
               <input
                 type="text"
                 aria-label={t("Backend label", "Название бэкенда")}
-                className="ss-input"
+                className="sx-s-input"
                 placeholder={t("Remote EU", "Удалённый EU")}
                 value={labelInput}
                 onChange={(event) => setLabelInput(event.currentTarget.value)}
               />
             </label>
-            <label className="ss-backend-field">
+            <label className="sx-backend-field">
               <span>{t("Backend URL", "URL бэкенда")}</span>
               <input
                 type="text"
                 aria-label={t("Backend URL", "URL бэкенда")}
-                className="ss-input"
+                className="sx-s-input"
                 placeholder="https://eu.sqwidix.example"
                 value={urlInput}
                 onChange={(event) => setUrlInput(event.currentTarget.value)}
               />
             </label>
-            <label className="ss-backend-field">
+            <label className="sx-backend-field">
               <span>{t("Backend kind", "Тип бэкенда")}</span>
               <select
                 aria-label={t("Backend kind", "Тип бэкенда")}
-                className="ss-input"
+                className="sx-s-input"
                 value={kindInput}
                 onChange={(event) => setKindInput(event.currentTarget.value === "local" ? "local" : "remote")}
               >
@@ -200,14 +200,14 @@ export default function BackendSwitcher() {
             </label>
           </div>
           {formError && (
-            <p role="alert" className="ss-detail ss-backend-error">
+            <p role="alert" className="sx-detail sx-backend-error">
               {formError}
             </p>
           )}
-          <div className="ss-actions">
+          <div className="sx-actions">
             <button
               type="button"
-              className="ss-button"
+              className="sx-button"
               onClick={() => {
                 setFormError(null);
                 setAdding(false);
@@ -215,7 +215,7 @@ export default function BackendSwitcher() {
             >
               {t("Cancel", "Отмена")}
             </button>
-            <button type="submit" className="ss-button ss-primary">
+            <button type="submit" className="sx-button sx-primary">
               {t("Save backend", "Сохранить бэкенд")}
             </button>
           </div>

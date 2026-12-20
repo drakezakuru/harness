@@ -197,16 +197,16 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
   const keyLabel = pendingKey ? pendingKey.name ?? t("Pasted key ready to save", "Вставленный ключ готов к сохранению") : !clearKey && keyFile.present
     ? keyFile.name ?? t("Private API key saved by Sqwidix", "Sqwidix сохранил приватный ключ API") : t("No key selected", "Ключ не выбран");
   const failed = feedback?.kind === "error" || (feedback?.kind === "test" && !feedback.result.reachable);
-  return <div className="ss-stack ss-model-connection">
-    <h4 className="ss-subtitle">{t("Provider connection", "Подключение провайдера")}</h4>
-    <p className="ss-detail">{t("This profile is used for real cycles. Test checks the provider’s model list without sending project files or a prompt. Save does not contact the provider.", "Этот профиль используется в реальных циклах. Проверка запрашивает список моделей без отправки файлов проекта или запроса к модели. Сохранение не обращается к провайдеру.")}</p>
+  return <div className="sx-stack sx-model-connection">
+    <h4 className="sx-subtitle">{t("Provider connection", "Подключение провайдера")}</h4>
+    <p className="sx-detail">{t("This profile is used for real cycles. Test checks the provider’s model list without sending project files or a prompt. Save does not contact the provider.", "Этот профиль используется в реальных циклах. Проверка запрашивает список моделей без отправки файлов проекта или запроса к модели. Сохранение не обращается к провайдеру.")}</p>
     {loading && <p role="status">{t("Loading model profile…", "Загрузка профиля модели…")}</p>}
-    {loadFailed && <div><button type="button" className="ss-button" onClick={() => setLoadAttempt(n => n + 1)}>{t("Retry loading profile", "Повторить загрузку профиля")}</button></div>}
-    {!loading && !loadFailed && <form autoComplete="off" className="ss-card ss-stack" onSubmit={event => {
+    {loadFailed && <div><button type="button" className="sx-button" onClick={() => setLoadAttempt(n => n + 1)}>{t("Retry loading profile", "Повторить загрузку профиля")}</button></div>}
+    {!loading && !loadFailed && <form autoComplete="off" className="sx-card sx-stack" onSubmit={event => {
       event.preventDefault(); if (valid) void perform(() => connection(true));
     }}>
-      <p className="ss-detail">{configured ? t("Model configured", "Модель настроена") : t("No saved model yet", "Профиль модели ещё не сохранён")}</p>
-      <div className="ss-row"><label htmlFor={`${id}-provider`}>{t("Provider preset", "Шаблон провайдера")}</label><select id={`${id}-provider`} className="ss-input" disabled={busy} value={PROVIDERS.find(p => p.baseUrl === url)?.baseUrl ?? ""} onChange={e => {
+      <p className="sx-detail">{configured ? t("Model configured", "Модель настроена") : t("No saved model yet", "Профиль модели ещё не сохранён")}</p>
+      <div className="sx-s-row"><label htmlFor={`${id}-provider`}>{t("Provider preset", "Шаблон провайдера")}</label><select id={`${id}-provider`} className="sx-s-input" disabled={busy} value={PROVIDERS.find(p => p.baseUrl === url)?.baseUrl ?? ""} onChange={e => {
         const preset = e.currentTarget.value;
         setBaseUrl(preset);
         setModel("");
@@ -218,14 +218,14 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
         <option value="">{t("Custom", "Свой адрес")}</option>
         {PROVIDERS.map(provider => <option key={provider.baseUrl} value={provider.baseUrl}>{provider.name}</option>)}
       </select></div>
-      <div className="ss-row"><label htmlFor={`${id}-url`}>{t("Base URL", "Базовый URL")}</label><input id={`${id}-url`} type="url" autoComplete="off" required maxLength={2048} className="ss-input" disabled={busy} aria-invalid={Boolean(baseUrl && !url) || undefined} value={baseUrl} onChange={e => { setBaseUrl(e.currentTarget.value); dropDraftTest(); }} /></div>
-      {baseUrl && !url && <p className="ss-detail">{t("Use an HTTPS API URL, or HTTP for a provider running on this device. Do not include credentials or a query string.", "Используйте URL API с HTTPS или HTTP для провайдера на этом устройстве. Не включайте ключи и параметры запроса в URL.")}</p>}
-      <div className="ss-row"><label htmlFor={`${id}-model`}>{t("Model ID", "ID модели")}</label><input id={`${id}-model`} type="text" autoComplete="off" required maxLength={256} className="ss-input" disabled={busy} value={model} onChange={e => { setModel(e.currentTarget.value); dropDraftTest(); }} /></div>
-      {supportsPaste && <><div className="ss-row"><label htmlFor={`${id}-key`}>{t("Paste API key", "Вставить ключ API")}</label><input id={`${id}-key`} type="password" autoComplete="new-password" spellCheck={false} maxLength={8192} className="ss-input" disabled={busy} ref={pastedKey} onInput={dropDraftTest} aria-describedby={`${id}-key-hint`} /></div>
-        <p id={`${id}-key-hint`} className="ss-detail">{t("Get a key from your provider. Sqwidix creates a private file only when you save and approve. Leave this blank if your provider needs no key.", "Получите ключ у провайдера. Sqwidix создаст приватный файл только после подтверждения сохранения. Если ключ не нужен, оставьте поле пустым.")}</p></>}
-      <div className="ss-row">
-        <div><span>{t("API key", "Ключ API")}</span><p className="ss-detail">{keyLabel}</p></div>
-        <button type="button" className="ss-button" disabled={busy} onClick={() => void perform(async () => {
+      <div className="sx-s-row"><label htmlFor={`${id}-url`}>{t("Base URL", "Базовый URL")}</label><input id={`${id}-url`} type="url" autoComplete="off" required maxLength={2048} className="sx-s-input" disabled={busy} aria-invalid={Boolean(baseUrl && !url) || undefined} value={baseUrl} onChange={e => { setBaseUrl(e.currentTarget.value); dropDraftTest(); }} /></div>
+      {baseUrl && !url && <p className="sx-detail">{t("Use an HTTPS API URL, or HTTP for a provider running on this device. Do not include credentials or a query string.", "Используйте URL API с HTTPS или HTTP для провайдера на этом устройстве. Не включайте ключи и параметры запроса в URL.")}</p>}
+      <div className="sx-s-row"><label htmlFor={`${id}-model`}>{t("Model ID", "ID модели")}</label><input id={`${id}-model`} type="text" autoComplete="off" required maxLength={256} className="sx-s-input" disabled={busy} value={model} onChange={e => { setModel(e.currentTarget.value); dropDraftTest(); }} /></div>
+      {supportsPaste && <><div className="sx-s-row"><label htmlFor={`${id}-key`}>{t("Paste API key", "Вставить ключ API")}</label><input id={`${id}-key`} type="password" autoComplete="new-password" spellCheck={false} maxLength={8192} className="sx-s-input" disabled={busy} ref={pastedKey} onInput={dropDraftTest} aria-describedby={`${id}-key-hint`} /></div>
+        <p id={`${id}-key-hint`} className="sx-detail">{t("Get a key from your provider. Sqwidix creates a private file only when you save and approve. Leave this blank if your provider needs no key.", "Получите ключ у провайдера. Sqwidix создаст приватный файл только после подтверждения сохранения. Если ключ не нужен, оставьте поле пустым.")}</p></>}
+      <div className="sx-s-row">
+        <div><span>{t("API key", "Ключ API")}</span><p className="sx-detail">{keyLabel}</p></div>
+        <button type="button" className="sx-button" disabled={busy} onClick={() => void perform(async () => {
           const picked = await client.invokeFrame("model.pickKey");
           if (typeof picked.modelKeyId === "string") {
             if (pastedKey.current) pastedKey.current.value = "";
@@ -234,23 +234,23 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
             setClearKey(false);
           }
         })}>{t("Choose key file", "Выбрать файл ключа")}</button>
-        {(!clearKey && (keyFile.present || pendingKey)) && <button type="button" className="ss-button" disabled={busy} onClick={() => {
+        {(!clearKey && (keyFile.present || pendingKey)) && <button type="button" className="sx-button" disabled={busy} onClick={() => {
           if (pastedKey.current) pastedKey.current.value = "";
           setPendingKey(null); setClearKey(keyFile.present); dropDraftTest();
         }}>{t("Remove key from profile", "Убрать ключ из профиля")}</button>}
-        {clearKey && <button type="button" className="ss-button" disabled={busy} onClick={() => { setClearKey(false); dropDraftTest(); }}>{t("Keep saved key", "Оставить сохранённый ключ")}</button>}
+        {clearKey && <button type="button" className="sx-button" disabled={busy} onClick={() => { setClearKey(false); dropDraftTest(); }}>{t("Keep saved key", "Оставить сохранённый ключ")}</button>}
       </div>
-      <details className="ss-stack">
+      <details className="sx-stack">
         <summary>{t("Advanced / Reliability", "Дополнительно / Надёжность")}</summary>
-      <div className="ss-row"><label htmlFor={`${id}-wait`}>{t("Wait window (s)", "Окно ожидания (сек)")}</label><input id={`${id}-wait`} type="number" min={0} max={600} step={1} className="ss-input" disabled={busy} value={waitWindowS} placeholder="0" onChange={e => { setWaitWindowS(e.currentTarget.value); dropDraftTest(); }} /></div>
-      <div className="ss-row"><label htmlFor={`${id}-fb-url`}>{t("Fallback Base URL (optional)", "Резервный Base URL (опционально)")}</label><input id={`${id}-fb-url`} type="url" autoComplete="off" maxLength={2048} className="ss-input" disabled={busy} value={fallbackBaseUrl} onChange={e => { setFallbackBaseUrl(e.currentTarget.value); setFallbackSelection(null); dropDraftTest(); }} /></div>
-      <div className="ss-row"><label htmlFor={`${id}-fb-model`}>{t("Fallback Model ID (optional)", "Резервный ID модели (опционально)")}</label><input id={`${id}-fb-model`} type="text" autoComplete="off" maxLength={256} className="ss-input" disabled={busy} value={fallbackModel} onChange={e => { setFallbackModel(e.currentTarget.value); setFallbackSelection(null); dropDraftTest(); }} /></div>
-        <div className="ss-row">
-          <div><span>{t("Fallback API key", "Резервный ключ API")}</span><p className="ss-detail">{
+      <div className="sx-s-row"><label htmlFor={`${id}-wait`}>{t("Wait window (s)", "Окно ожидания (сек)")}</label><input id={`${id}-wait`} type="number" min={0} max={600} step={1} className="sx-s-input" disabled={busy} value={waitWindowS} placeholder="0" onChange={e => { setWaitWindowS(e.currentTarget.value); dropDraftTest(); }} /></div>
+      <div className="sx-s-row"><label htmlFor={`${id}-fb-url`}>{t("Fallback Base URL (optional)", "Резервный Base URL (опционально)")}</label><input id={`${id}-fb-url`} type="url" autoComplete="off" maxLength={2048} className="sx-s-input" disabled={busy} value={fallbackBaseUrl} onChange={e => { setFallbackBaseUrl(e.currentTarget.value); setFallbackSelection(null); dropDraftTest(); }} /></div>
+      <div className="sx-s-row"><label htmlFor={`${id}-fb-model`}>{t("Fallback Model ID (optional)", "Резервный ID модели (опционально)")}</label><input id={`${id}-fb-model`} type="text" autoComplete="off" maxLength={256} className="sx-s-input" disabled={busy} value={fallbackModel} onChange={e => { setFallbackModel(e.currentTarget.value); setFallbackSelection(null); dropDraftTest(); }} /></div>
+        <div className="sx-s-row">
+          <div><span>{t("Fallback API key", "Резервный ключ API")}</span><p className="sx-detail">{
             fallbackSelection?.name ?? (!clearFallbackKey && hasFallbackKeyFile
               ? t("Fallback key saved", "Резервный ключ сохранён") : t("No key selected", "Ключ не выбран"))
           }</p></div>
-          <button type="button" className="ss-button" disabled={busy || !fbTarget} onClick={() => void perform(async () => {
+          <button type="button" className="sx-button" disabled={busy || !fbTarget} onClick={() => void perform(async () => {
             const picked = await client.invokeFrame("model.pickKey", { pickFallbackKey: true });
             if (typeof picked.modelKeyId === "string") {
               setFallbackSelection({ id: picked.modelKeyId, name: typeof picked.keyFileName === "string" ? picked.keyFileName : null });
@@ -258,14 +258,14 @@ export default function ModelConnectionForm({ client, supportsPaste = true }: { 
               setFeedback(null);
             }
           })}>{t("Choose fallback key file", "Выбрать файл резервного ключа")}</button>
-          {!clearFallbackKey && (hasFallbackKeyFile || fallbackSelection) && <button type="button" className="ss-button" disabled={busy} onClick={() => {
+          {!clearFallbackKey && (hasFallbackKeyFile || fallbackSelection) && <button type="button" className="sx-button" disabled={busy} onClick={() => {
             setFallbackSelection(null); setClearFallbackKey(hasFallbackKeyFile); setFeedback(null);
           }}>{t("Remove fallback key", "Убрать резервный ключ")}</button>}
         </div>
       </details>
-      <div className="ss-row">
-        <button type="button" className="ss-button" disabled={busy || !valid} onClick={() => void perform(() => connection(false))}>{t("Test model", "Проверить модель")}</button>
-        <button type="submit" className="ss-button ss-primary" disabled={busy || !valid}>{t("Save model", "Сохранить модель")}</button>
+      <div className="sx-s-row">
+        <button type="button" className="sx-button" disabled={busy || !valid} onClick={() => void perform(() => connection(false))}>{t("Test model", "Проверить модель")}</button>
+        <button type="submit" className="sx-button sx-primary" disabled={busy || !valid}>{t("Save model", "Сохранить модель")}</button>
       </div>
     </form>}
     {busy && <p role="status">{t("Working…", "Выполнение…")}</p>}
