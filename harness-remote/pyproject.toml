@@ -1,6 +1,6 @@
 [project]
 name = "sqwidix-remote"
-version = "0.1.50"
+version = "0.1.51"
 description = "Remote, server, SSH/rsync, desktop, sidecar, parity, and handoff plane for Sqwidix CLI"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]

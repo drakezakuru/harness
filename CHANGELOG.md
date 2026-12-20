@@ -1,5 +1,16 @@
 # Changelog Sqwidix
 
+## v0.1.5.1
+
+Внутренняя версия `0.1.51`.
+
+- **W1 — Реальное подключение хелперов `v0.1.5.0` в runtime и CLI:** добавлен `harness.runtime_context.RuntimeContext` (чистый stdlib, `PRODUCT_MODULES`). `loop.py` получил тонкие вызовы для `todo_merge`, `secret_bridge` (события/исключения/summary), `failure_intake` и metadata-only `trace_capture` (`0600`); `ChildManager` — `_get_runtime()`, `_refresh_swarm_view()` (`view.json` `0600`) и каскадный `cancel_spawn_tree`; `cli_extras.py` — `--work-profile` и `--standalone`.
+- **W2 — Интеграция Desktop UX:** `Composer.tsx` (переключатель `Flash`/`Cardinal`/`Persistent`/`Crash Test` + настраиваемый шорткат `Enter` vs `Mod+Enter`), `ComposerModelPopover.tsx` (Favorites/Recent/Catalog + reasoning effort), `CodeReviewPanel.tsx` (срез/линзы + «Fix selected» в 1 клик), `CycleRightPane.tsx` (`attentionNotify` click-to-focus + переключатель ревью), `CycleFeed.tsx` (`Rewind` шага с подтверждением), `LeftSidebar.tsx` (`Unread` с bulk `Mark all read`, сворачиваемые `Projects`/`Pinned`, `+`).
+- **W3 — Полная миграция legacy `.ss-*` → `.sx-*`:** все оставшиеся `.ss-*` селекторы в `settings.css`, `settings-mode.css`, `tokens.css`, `cycle.css`, 20 TSX-файлах и `e2e/studio-layout.spec.ts` переведены на `.sx-*` (7 коллизий вынесены в `.sx-s-*`, **0** `.ss-*` осталось). `studio-layout.spec.ts --workers=1` **18/18**, `mockups-visual.spec.ts --workers=1` **21/21**.
+- **W4 — Ядро роя `v0.1.5.1`:** `mission_contract.py` (`mission.md`/`validation-contract.md` `0600` + `FailingTestFirstContract`), `wave_scheduler.py` (DAG wave scheduler + thread-safe `DagLockRegistry`), `peer_mailbox.py` (`0600` изоляция), `arena_race.py` (CoW worktree fork + 2-candidate Arena A20), `stacked_diffs.py` (inline diff comments → `midflight_steer`).
+- **W5 — Память, диагностика, провайдеры и MCP:** `tiered_memory.py` (pinned read-only vs mutable + superseding fact chains + Knowledge Note), `session_transfer.py` (`/handoff`), `architect_editor.py` (`ArchitectPlan` + read-only `Librarian`), `lsp_adapter.py` (LSP diagnostics + stdlib repo map fallback), `key_rotation.py` (opaque IDs + cooldown, без логирования ключей), `mcp_elicitation.py` (Form/URL через `confirm.request` + stateless `resources/subscribe`), `otel_waterfall.py` (metadata-only `0600`).
+- **W6 — Автономное UI-тестирование и удалённые сценарии:** `ui_selftest.py` (`--workers=1` + screenshot-diff), `host_takeover.py` (VPS snapshot, fail-closed SSH `Takeover` `ctrl+t`, одноразовые TTL `pair`-ссылки с отзывом), `adversary_idle.py` (Adversary Mode + Idle queue), `telegram_steering.py` (strict opt-in, allowlist, `0600`, запрет обхода `PermissionCard`).
+
 ## v0.1.5.0
 
 Внутренняя версия `0.1.50`.
