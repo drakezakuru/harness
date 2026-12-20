@@ -1,6 +1,6 @@
 # Sqwidix v0.1.5.0 — подробный план релиза
 
-Внутренняя версия пакета: `0.1.21` (после `0.1.4.9` / `0.1.20`).  
+Внутренняя версия пакета: `0.1.50` (после `0.1.4.9` / `0.1.20`; рабочая ветка `v0.1.5.0-work`).  
 База: `main` / `v0.1.4.0-work` (тег `v0.1.4.9` стоит на `844145f`).
 
 ## 1. Инварианты и ограничения (обязательно для всех волн)
@@ -205,8 +205,8 @@
 - Исправить битые ссылки, если появятся в `v0.1.4.6`–`v0.1.4.9`.
 - Сверить строки `0.1.4.6`–`0.1.4.8` в `docs/PLAN-QUEUE.md` и обновить их статус на фактический.
 
-### D1 — Релиз `0.1.5.0` (внутр. `0.1.21`)
-- Бамп версий `0.1.20` → `0.1.21` (`harness-app/package.json`, `harness/pyproject.toml`, `harness/src/harness/__init__.py`, `harness-remote/pyproject.toml`, `harness-remote/src/harness_remote/__init__.py`).
+### D1 — Релиз `0.1.5.0` (внутр. `0.1.50`)
+- Бамп версий `0.1.20` → `0.1.50` (`harness-app/package.json`, `harness/pyproject.toml`, `harness/src/harness/__init__.py`, `harness-remote/pyproject.toml`, `harness-remote/src/harness_remote/__init__.py`).
 - Обновить `CHANGELOG.md`, `docs/sqwidix-v0.1.5.0/WORK.md`, `docs/sqwidix-v0.1.5.0/ACCEPTANCE-EVIDENCE.md` и `docs/sqwidix-v0.1.5.0/USER-GUIDE.md`.
 - Запушить ветку и дождаться **`Sqwidix Acceptance Gate` 5/5 success**.
 - Выставить аннотированный тег `v0.1.5.0`, дождаться сборки Draft Release и независимо проверить:
