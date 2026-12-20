@@ -139,11 +139,6 @@
     "since": "0.1.4.5",
     "wire_by": null
   },
-  "harness_remote.remote_mode": {
-    "reason": "Opt-in remote/local host mode (LATE-02); no module imports it.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
   "harness_remote.self_install_worker": {
     "reason": "Run on the SSH host through a `python -c` code string built in harness_remote.self_install; a static import graph cannot see that call.",
     "since": "0.1.4.5",

@@ -7,7 +7,7 @@
 ## Статус волн
 
 - [x] **W1** — Чистка allowlist (`sqlite_store`, `tool_registry`, `role_router` удалены), подключены `secret_manager` (`secret_bridge.py`) и `swarm_monitor` (`swarm_runtime.py`: `0600` + `O_NOFOLLOW` + `fsync`, разделение `hung` ≠ `timeout`), тонкие stdlib-хелперы через `swarm_helpers.py` (`todo_merge`, `promise_guard`, `temporal`, `spawn_idempotency`, `proc_reaper`, `delivery_ledger`, `unchanged_skip`, `trace_capture`, `failure_intake`, `bugfix_spec`, `scoped_steering`, `hook_trust`). `loop.py` не увеличен (`4447` строк).
-- [ ] **W2** — `harness_remote.remote_mode` (fail-closed, `SecretScope`, outbound allowlist, `.env` proxy/TLS filter, timeout+abort), профили работы, фоновый Reviewer / Diff Critic (`delta_review` + failure taxonomy), `zone_merge.py` (`blocked_secret` + `protected_confirmed` + fail-closed `owned_paths`), `plan_gate`, `midflight_steer`, `worktree_gate`, `trajectory_inspector`, `edit_memory`, `plugin_fallback`, `manifest_lock`.
+- [x] **W2** — `harness_remote.remote_mode` (fail-closed, `SecretScope`, outbound allowlist, `.env` proxy/TLS filter, timeout+abort, подключён через `remote_host.py`), профили работы (`work_profiles.py`), фоновый Reviewer / Diff Critic (`delta_review.py` + failure taxonomy), `zone_merge.py` (`blocked_secret` + `protected_confirmed` + fail-closed `owned_paths` с двусторонней проверкой перекрытий), `plan_gate.py`, `midflight_steer.py`, `worktree_gate.py`, `trajectory_inspector.py`, `edit_memory.py`, `plugin_fallback.py`, `manifest_lock.py`.
 - [ ] **W3** — `harness.ui_cards` + `sanitizeCardHtml` + CSP, редизайн `CycleFeed`, профили у `Composer`, `Enter` vs `Mod+Enter`, Model Picker, правая панель (`swarm_monitor`, Reviewer, Command Center, Overview A20, full-width, `Follow Agent`), сайдбар, «Код-ревью», attention-transition OS-уведомления и crash-recovery.
 - [ ] **W4** — Удаление legacy `.ss-*` CSS в настройках (единый `.sx-*` слой), упрощение пустого/первого экрана Desktop, визуальный прогон (`mockups-visual.spec.ts` + `studio-layout.spec.ts`, `--workers=1`).
 - [ ] **W5** — Расширение `scripts/check-docs` на `docs/sqwidix-v0.1.4.6+` и pre-tag проверка `ACCEPTANCE-EVIDENCE.md` + `USER-GUIDE.md`; сверка статусов `0.1.4.6`–`0.1.4.8` в `docs/PLAN-QUEUE.md`.
@@ -19,4 +19,10 @@
 - `pytest -q harness/tests/test_v0150_w1.py harness/tests/test_hermes_port.py`: **13 passed**.
 - `python3 scripts/unwired_guard.py`: **OK** (223 модуля, 189 reachable, 34 allowlisted — убрано 5 из 7 запланированных в W1; `remote_mode` в W2, `ui_cards` в W3).
 - `python3 scripts/rename_guard.py`: **OK** (исправлены относительные импорты в `secret_bridge.py` и `swarm_runtime.py`).
+- `./scripts/check-docs`: **OK**.
+
+### W2
+- `pytest -q harness/tests/test_v0150_w2.py`: **5 passed**.
+- `python3 scripts/unwired_guard.py`: **OK** (233 модуля, 200 reachable, 33 allowlisted — `harness_remote.remote_mode` убран из allowlist).
+- `python3 scripts/rename_guard.py`: **OK**.
 - `./scripts/check-docs`: **OK**.

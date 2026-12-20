@@ -25,7 +25,66 @@ from .zone_plan import Zone, normalize_ownership_path, ownership_covers
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 _REF_RE = re.compile(r"^[A-Za-z0-9._/@+-]+$")
 _FORBIDDEN_REF_PARTS = ("..", "@{", "//", "\\")
-_MERGE_REASONS = frozenset({"merge_conflict", "check_failed", "acceptance_open", "merge_failed"})
+_MERGE_REASONS = frozenset({
+    "merge_conflict",
+    "check_failed",
+    "acceptance_open",
+    "merge_failed",
+    "blocked_secret",
+    "protected_unconfirmed",
+})
+_DIFF_SECRET_PATTERNS = (
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\bghp_[A-Za-z0-9]{30,}\b"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
+)
+
+
+def scan_diff_for_secrets(diff_text: str) -> tuple[bool, str | None]:
+    """Scan added lines in a unified diff for likely leaked secrets."""
+    for line in (diff_text or "").splitlines():
+        if not line.startswith("+") or line.startswith("+++"):
+            continue
+        for pat in _DIFF_SECRET_PATTERNS:
+            if pat.search(line):
+                return (False, "blocked_secret")
+    return (True, None)
+
+
+def validate_owned_paths_fail_closed(
+    zones_owned: Sequence[Sequence[str]],
+) -> tuple[bool, str | None]:
+    """Fail-closed check before launching parallel workers: non-empty, valid, non-overlapping."""
+    seen: list[str] = []
+    for idx, paths in enumerate(zones_owned):
+        if not paths:
+            return (False, f"zone_{idx}_empty_owned_paths")
+        normed: list[str] = []
+        for raw in paths:
+            norm = normalize_ownership_path(raw)
+            if norm is None:
+                return (False, f"zone_{idx}_invalid_owned_path:{raw}")
+            if ownership_covers(norm, seen) or any(ownership_covers(prev, (norm,)) for prev in seen):
+                return (False, f"zone_{idx}_overlapping_owned_path:{norm}")
+            normed.append(norm)
+        seen.extend(normed)
+    return (True, None)
+
+
+def check_merge_gates(
+    *,
+    diff_text: str,
+    touches_protected: bool = False,
+    protected_confirmed: bool = False,
+) -> tuple[bool, str | None]:
+    """Pre-merge safety gate: diff secret scan (`blocked_secret`) + `protected_confirmed`."""
+    ok, reason = scan_diff_for_secrets(diff_text)
+    if not ok:
+        return (False, reason)
+    if touches_protected and not protected_confirmed:
+        return (False, "protected_unconfirmed")
+    return (True, None)
 
 
 class ZoneMergeError(ValueError):

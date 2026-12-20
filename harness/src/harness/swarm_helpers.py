@@ -9,7 +9,16 @@ bugfix spec trio, path-scoped steering, and hook trust gating.
 from __future__ import annotations
 
 from .bugfix_spec import BugfixSpec, build_bugfix_spec
+from .delta_review import (
+    FAILURE_TAXONOMY,
+    REVIEW_TAGS,
+    DeltaReviewFinding,
+    DeltaReviewTracker,
+    build_reviewer_context,
+    classify_failure,
+)
 from .delivery_ledger import DeliveryLedger
+from .edit_memory import MIN_DISTINCT_CHATS, EditPattern, OwnerEditMemory
 from .failure_intake import FailureDeduplicator, FailureRecord, fingerprint_failure
 from .hook_trust import (
     InputValidationResult,
@@ -17,8 +26,17 @@ from .hook_trust import (
     is_hook_trusted,
     revalidate_updated_input,
 )
+from .manifest_lock import locked_manifest, update_manifest_atomic
+from .midflight_steer import MidFlightSteerQueue, PartialResult, SteeringNote
+from .plan_gate import EditablePlanGate
+from .plugin_fallback import PluginLoadReport, load_plugins_safe
 from .proc_reaper import reap_process_group, write_finish_marker
 from .promise_guard import PromiseVerdict, detect_unfulfilled_promise
+from .remote_host import (
+    check_remote_outbound_host,
+    load_remote_mode_module,
+    strip_sensitive_remote_env,
+)
 from .scoped_steering import ScopedRule, match_steering_rules, render_scoped_rules
 from .secret_bridge import (
     scrub_event_payload,
@@ -32,7 +50,10 @@ from .swarm_runtime import BoardPost, MemberState, StallAlert, SwarmRuntime
 from .temporal import TemporalContext, build_temporal_context, remaining_time_for_subagent
 from .todo_merge import dropped_open_items, merge_todos
 from .trace_capture import TraceCapture, filter_trace_metadata
+from .trajectory_inspector import BashStep, TrajectoryInspector, run_stateless_bash
 from .unchanged_skip import UnchangedCache
+from .work_profiles import WORK_PROFILES, WorkProfile, resolve_work_profile
+from .worktree_gate import GateStepResult, build_step_commit_argv, evaluate_worktree_gate
 
 __all__ = [
     "BoardPost",
