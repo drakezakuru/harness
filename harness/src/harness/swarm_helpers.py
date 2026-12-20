@@ -55,6 +55,23 @@ from .ui_cards_bridge import CardAction, InteractiveCard, build_validated_card
 from .unchanged_skip import UnchangedCache
 from .work_profiles import WORK_PROFILES, WorkProfile, resolve_work_profile
 from .worktree_gate import GateStepResult, build_step_commit_argv, evaluate_worktree_gate
+# v0.1.5.1 W4/W5/W6 clean-room modules
+from .adversary_idle import AdversaryFinding, IdleTaskItem, IdleTaskQueue, run_adversary_check
+from .architect_editor import LIBRARIAN_SPEC, ArchitectPlan
+from .arena_race import ArenaCandidate, ArenaVerdict, SessionFork, evaluate_arena_race, plan_session_fork
+from .session_transfer import HandoffBundle, build_handoff_bundle
+from .key_rotation import ApiKeyRotationPool, KeySlotStatus
+from .lsp_adapter import DiagnosticItem, build_repo_map_stdlib, parse_lsp_diagnostics
+from .mcp_elicitation import ElicitationRequest, StatelessResourceSubscriptions, validate_elicitation
+from .mission_contract import FailingTestFirstContract, MissionContract
+from .otel_waterfall import OTelLatencyWaterfall
+from .peer_mailbox import MailboxAccessError, PeerMailbox
+from .host_takeover import PairLinkRecord, PairLinkRegistry, VpsEnvSnapshot, build_takeover_command, capture_env_snapshot, plan_ssh_takeover
+from .stacked_diffs import DiffStackEntry, InlineDiffComment, StackedDiffs, deliver_inline_comment
+from .telegram_steering import TelegramAccessError, TelegramSteeringConfig, authorize_telegram_command
+from .tiered_memory import FactChain, FactEntry, KnowledgeNoteProposal, MemoryBlock, TieredMemory, build_knowledge_note
+from .ui_selftest import SemanticTargetCache, UiSelfTestConfig
+from .wave_scheduler import CyclicDependencyError, DagLockRegistry, DagTask, schedule_waves
 
 __all__ = [
     "BoardPost",
