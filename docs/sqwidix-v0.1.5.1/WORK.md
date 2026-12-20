@@ -12,7 +12,7 @@
 - [x] **W4** — Новое ядро роя `v0.1.5.1` (`Mission Contract`, wave scheduler + DAG lock-and-claim, peer mailboxes `0600`, forking/Arena, stacked diffs/inline comments).
 - [x] **W5** — Память, диагностика, провайдеры и MCP (`tiered memory`, `/handoff`, `Architect/Editor`, LSP/stdlib map, `Librarian`, key rotation, MCP 2026, OTel waterfall).
 - [x] **W6** — Автономное UX/UI-тестирование и удалённые сценарии (UI self-test, `ctrl+t`, SSH `Takeover` + `pair`, Adversary/Idle queue, Telegram steering).
-- [x] **D1 (до тега)** — Бамп `0.1.50` → `0.1.51`, `CHANGELOG.md`, `ACCEPTANCE-EVIDENCE.md`, `USER-GUIDE.md`, `check-docs --release-docs v0.1.5.1`.
+- [x] **D1** — Бамп `0.1.50` → `0.1.51`, `CHANGELOG.md`, `ACCEPTANCE-EVIDENCE.md`, `USER-GUIDE.md`, `check-docs --release-docs v0.1.5.1`, CI `Sqwidix Acceptance Gate` **5/5** (`50647869763`, `e6f3361`), аннотированный тег `v0.1.5.1`.
 
 ## Результаты проверок по волнам
 

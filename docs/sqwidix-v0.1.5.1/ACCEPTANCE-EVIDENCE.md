@@ -21,3 +21,7 @@
 - Ядро `sqwidix`: чистый Python stdlib, wheel-контракт `test_minimal_cli_wheel.py` соблюдён (модули `session_transfer.py` и `host_takeover.py` названы без запрещённых префиксов `handoff_`/`ssh_`/`remote_`).
 - Legacy `.ss-*` полностью удалён (`0` совпадений в `harness-app/src/renderer/`).
 - Публикация Draft Release и слияние в `main` — только по явному подтверждению владельца.
+
+## Гейт
+
+- Гейт-SHA: `e6f3361`. `Sqwidix Acceptance Gate` run `50647869763`: **5/5 success** (`server-and-pg` 5m35s после rerun, `desktop-renderer` 4m19s, `core-and-wheels` 9m50s, `desktop-native` 1m56s, `docs-and-guards` 32s).
