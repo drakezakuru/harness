@@ -123,9 +123,8 @@
 .hc-work-profile-select { max-width: 96px; font-size: 12px; padding-inline: 4px; }
 .hc-send-shortcut-toggle { font-size: 12px; padding-inline: 5px; }
 @media (max-width: 520px) {
-  .hc-work-profile-select { max-width: 68px; font-size: 11px; padding-inline: 2px; }
+  .hc-work-profile-select { max-width: 64px; font-size: 11px; padding-inline: 2px; }
   .hc-send-shortcut-toggle { padding-inline: 3px; font-size: 11px; }
-  .hc-chat .hc-composer-bar { flex-wrap: nowrap; overflow-x: auto; }
 }
 .hc-chat .hc-chip-model { max-width: min(30cqw, 26ch); }
 .hc-chat .hc-chip-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); }
