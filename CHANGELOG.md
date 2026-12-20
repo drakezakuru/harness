@@ -1,5 +1,15 @@
 # Changelog Sqwidix
 
+## v0.1.5.0
+
+Внутренняя версия `0.1.50`.
+
+- **W1 — Чистка allowlist, `secret_manager`, `swarm_monitor` и роевые хелперы:** удалены `harness.sqlite_store`, `harness.tool_registry`, `harness.role_router` (+ прямые тесты); подключены `secret_manager` (`secret_bridge.py`) и `swarm_monitor` (`swarm_runtime.py`: `write_view_atomic` `0600` + `O_NOFOLLOW` + `fsync`, разделение `hung` ≠ `timeout`). Добавлены тонкие stdlib-хелперы через `swarm_helpers.py` (`todo_merge`, `promise_guard`, `temporal` A20, `spawn_idempotency`, `proc_reaper`, `delivery_ledger` `0600`, `unchanged_skip`, `trace_capture` `0600`, `failure_intake`, `bugfix_spec`, `scoped_steering`, `hook_trust`). `loop.py` не увеличен (`4 447` строк).
+- **W2 — Remote mode, профили, Reviewer и worktree-ворота:** усилен и подключён `harness_remote.remote_mode` (`SecretScope`, outbound domain allowlist с блокировкой `169.254.169.254` / `metadata.google.internal`, фильтр proxy/TLS переменных из `.env`, ограниченный `timeout_s`, fail-closed через `remote_host.py`). Добавлены `work_profiles.py` (`Flash`/`Cardinal`/`Persistent`/`Crash Test`), `delta_review.py` (теги `bug`/`security`/`architecture`/`fyi`, taxonomy `behavioral`/`environment`/`reward-hacking`), `zone_merge.py` (`blocked_secret`, `protected_confirmed`, двусторонний fail-closed `owned_paths`), `plan_gate.py`, `midflight_steer.py`, `worktree_gate.py`, `trajectory_inspector.py`, `edit_memory.py` (≥ 2 чатов), `plugin_fallback.py` (`--standalone`) и `manifest_lock.py`.
+- **W3 — `ui_cards`, `CycleFeed`, `SwarmMonitorCard` и UX Desktop:** подключён `harness.ui_cards` (`ui_cards_bridge.py`, `uiCardSchema.ts`, `UiCardBlock.tsx` строго через `sanitizeCardHtml`; все **7/7** запланированных записей allowlist закрыты). В `CycleFeed`: свёрнутый по умолчанию прогресс завершённых шагов; в `CycleRightPane`: full-width toggle и `SwarmMonitorCard` (воркеры, замечания Reviewer, Overview A20, `Follow agent` с автопаузой при прокрутке); в `LeftSidebar`: `Running`/`Pinned`/`Recent`; добавлены `workProfiles.ts`, `attentionNotify.ts` и `fileLinks.ts`.
+- **W4 — Визуальный и адаптивный аудит:** `studio-layout.spec.ts --workers=1` (**18/18 passed** на `320×568`–`1280×800`, EN/RU, 18px).
+- **W5 — Документация и CI:** `scripts/check-docs` расширен на авто-обнаружение `docs/sqwidix-v0.1.4.6+` и pre-tag проверку `--release-docs vX.Y.Z` (`ACCEPTANCE-EVIDENCE.md` + `USER-GUIDE.md`); актуализированы статусы `0.1.4.6`–`0.1.4.8` в `docs/PLAN-QUEUE.md`.
+
 ## v0.1.4.9
 
 Внутренняя версия `0.1.20`.

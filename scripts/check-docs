@@ -213,7 +213,7 @@ def check_directory(directory: Path) -> tuple[int, list[str]]:
         if unclosed is not None:
             errors.append(f"{path.relative_to(REPO_ROOT)}:{unclosed}: unbalanced code fence (not closed)")
         errors.extend(check_links(path, lines))
-    extra_rules = DOC_RULES[directory.name]
+    extra_rules = DOC_RULES.get(directory.name)
     if extra_rules is not None:
         errors.extend(extra_rules(directory, docs))
     return len(md_files), errors
@@ -235,7 +235,54 @@ def check_entry_docs() -> tuple[int, list[str]]:
     return len(ENTRY_DOCS), errors
 
 
+def check_release_docs(version_tag: str) -> list[str]:
+    """Verify ACCEPTANCE-EVIDENCE.md and USER-GUIDE.md exist and are non-empty for a release tag."""
+    norm = version_tag.strip()
+    if not norm.startswith("v"):
+        norm = f"v{norm}"
+    directory = REPO_ROOT / "docs" / f"sqwidix-{norm}"
+    if not directory.is_dir():
+        return [f"docs/sqwidix-{norm}: release documentation directory missing"]
+    errors: list[str] = []
+    for required in ("ACCEPTANCE-EVIDENCE.md", "USER-GUIDE.md"):
+        doc = directory / required
+        if not doc.is_file() or doc.stat().st_size == 0:
+            errors.append(f"docs/sqwidix-{norm}/{required}: missing or empty (required before tagging)")
+    return errors
+
+
+def _discovered_doc_rules() -> dict[str, Callable[[Path, dict[Path, str]], list[str]] | None]:
+    rules = dict(DOC_RULES)
+    docs_root = REPO_ROOT / "docs"
+    for entry in sorted(docs_root.iterdir()):
+        if not entry.is_dir() or not entry.name.startswith("sqwidix-v0."):
+            continue
+        if entry.name in rules:
+            continue
+        # Only auto-include v0.1.4.6+ and newer (historical study/archive dirs excluded)
+        suffix = entry.name.removeprefix("sqwidix-v")
+        parts = suffix.split(".")
+        try:
+            nums = [int(p) for p in parts[:4]]
+        except ValueError:
+            continue
+        if len(nums) < 3 or tuple(nums[:3]) < (0, 1, 4):
+            continue
+        if tuple(nums[:3]) == (0, 1, 4) and (len(nums) < 4 or nums[3] < 6):
+            continue
+        rules[entry.name] = None
+    return rules
+
+
 def main() -> int:
+    args = sys.argv[1:]
+    release_version: str | None = None
+    if len(args) >= 2 and args[0] == "--release-docs":
+        release_version = args[1]
+    elif args:
+        print(f"Usage: {sys.argv[0]} [--release-docs v0.x.y]", file=sys.stderr)
+        return 2
+
     failed = False
     count, errors = check_entry_docs()
     for error in errors:
@@ -244,7 +291,7 @@ def main() -> int:
         failed = True
     else:
         print(f"OK: checked {count} entry markdown files ({', '.join(ENTRY_DOCS)}); 0 errors.")
-    for name in DOC_RULES:
+    for name in _discovered_doc_rules():
         directory = REPO_ROOT / "docs" / name
         count, errors = check_directory(directory)
         if errors:
@@ -253,6 +300,14 @@ def main() -> int:
                 print(f"FAIL: {error}", file=sys.stderr)
         else:
             print(f"OK: checked {count} markdown files in {directory}; 0 errors.")
+    if release_version is not None:
+        rel_errors = check_release_docs(release_version)
+        if rel_errors:
+            failed = True
+            for error in rel_errors:
+                print(f"FAIL: {error}", file=sys.stderr)
+        else:
+            print(f"OK: release docs present for {release_version} (ACCEPTANCE-EVIDENCE.md, USER-GUIDE.md).")
     return int(failed)
 
 
