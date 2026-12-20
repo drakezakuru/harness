@@ -129,11 +129,6 @@
     "since": "0.1.4.5",
     "wire_by": "0.1.x"
   },
-  "harness.ui_cards": {
-    "reason": "Interactive tool-result UI cards (MCP Apps pattern); one test only, no renderer path.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
   "harness.worker_adapter": {
     "reason": "Server worker adapter (backend queue -> harness runtime -> backend contract); server plane, covered by test_server_worker*.",
     "since": "0.1.4.5",

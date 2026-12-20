@@ -58,7 +58,11 @@ export default function LeftSidebar({ onToggle, onNavigate, presetsGroup }: { on
   }, []);
   const visible = s.threads.filter(thread => (!s.folderId || thread.folderId === s.folderId) && thread.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((a, b) => b.updated - a.updated);
-  const groups = [{ id: "pinned", label: t("Pinned", "Закреплённые"), threads: visible.filter(thread => s.pinned.includes(thread.id)) }, { id: "recent", label: t("Recent", "Недавние"), threads: visible.filter(thread => !s.pinned.includes(thread.id)) }];
+  const groups = [
+    { id: "running", label: t("Running", "В работе"), threads: visible.filter(thread => thread.running) },
+    { id: "pinned", label: t("Pinned", "Закреплённые"), threads: visible.filter(thread => !thread.running && s.pinned.includes(thread.id)) },
+    { id: "recent", label: t("Recent", "Недавние"), threads: visible.filter(thread => !thread.running && !s.pinned.includes(thread.id)) },
+  ];
   const cycleRuns = cycle?.runs ?? [];
   const cycleForFolder = s.folderId ? cycleRuns.find(run => run.folderId === s.folderId && !isTerminalCycle(run.state)) ?? cycleRuns.find(run => run.folderId === s.folderId) ?? null : null;
   const waitingForCycle = Boolean(cycleForFolder && (cycleForFolder.pendingQuestions.length || cycleForFolder.pendingPermission || cycleForFolder.pendingPlan));

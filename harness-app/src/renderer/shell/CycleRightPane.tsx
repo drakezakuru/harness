@@ -8,6 +8,7 @@ import { CycleInspectorPanel } from "../cycle/components/CyclePanel";
 import RewindTimeline from "../cycle/components/RewindTimeline";
 import { useStudio } from "../studio";
 import { cycleAgentFromTab, cycleIdFromTab, cycleTabId } from "./cycleTabs";
+import SwarmMonitorCard from "./SwarmMonitorCard";
 import "../styles/inspectors.css";
 
 function asEntries(value: unknown): CycleDiffEntry[] {
@@ -82,6 +83,8 @@ export default function CycleRightPane() {
   const { t } = useI18n();
   const tab = studio.tab;
   const [search, setSearch] = useState("");
+  const [fullWidth, setFullWidth] = useState(false);
+  const [followAgent, setFollowAgent] = useState(false);
   const tabCycle = tab ? cycleIdFromTab(tab, "cycle-status") ?? cycleIdFromTab(tab, "cycle-plan") ?? cycleIdFromTab(tab, "cycle-diff") ?? cycleIdFromTab(tab, "cycle-rewind") ?? cycleAgentFromTab(tab)?.cycleId ?? null : null;
   const legacyAgent = tab ? cycleAgentFromTab(tab) : null;
   const folderRuns = cycle?.runs.filter(item => !studio.folderId || item.folderId === studio.folderId) ?? [];
@@ -107,13 +110,16 @@ export default function CycleRightPane() {
   const rewindLabel = t("Open cycle rewind", "Открыть откат цикла");
   const openFindingsCount = run.findings.filter((f) => f.status === "open").length;
 
-  return <aside className="si-pane" aria-label={t("Studio inspector", "Инспектор студии")}>
+  return <aside className={`si-pane${fullWidth ? " si-pane-full" : ""}`} aria-label={t("Studio inspector", "Инспектор студии")} onWheel={() => { if (followAgent) setFollowAgent(false); }}>
     <header className="si-tabs-head">
       <label className="si-tab-search"><Icon name="search" size={14} /><input type="search" value={search} onChange={event => setSearch(event.currentTarget.value)} placeholder={t("Search tabs…", "Поиск вкладок…")} aria-label={t("Search tabs", "Поиск вкладок")} /></label>
       <nav className="si-tabs" aria-label={t("Open tabs", "Открытые вкладки")}>{open.map(id => <span className={`si-tab-group${tab === id ? " si-active" : ""}`} key={id}>
         <button type="button" aria-current={tab === id ? "page" : undefined} title={label(id)} onClick={() => studio.openTab(id)}>{label(id)}</button>
         <button type="button" className="si-tab-close" aria-label={t(`Close ${label(id)}`, `Закрыть вкладку «${label(id)}»`)} onClick={() => studio.closeTab(id)}><Icon name="x" size={12} /></button>
       </span>)}</nav>
+      <button type="button" className="si-icon" aria-pressed={fullWidth} aria-label={fullWidth ? t("Exit full width", "Свернуть ширину") : t("Expand full width", "Развернуть на всю ширину")} title={fullWidth ? t("Exit full width", "Свернуть ширину") : t("Expand full width", "Развернуть на всю ширину")} onClick={() => setFullWidth(v => !v)}>
+        <Icon name="layers" size={15} />
+      </button>
       <button type="button" className="si-icon" aria-label={t("Open cycle details", "Открыть детали цикла")} title={openFindingsCount > 0 ? t(`Open cycle details (${openFindingsCount} findings)`, `Открыть детали цикла (${openFindingsCount} находок)`) : t("Open cycle details", "Открыть детали цикла")} onClick={() => studio.openTab(cycleTabId("cycle-status", run.cycle))}>
         <Icon name="pulse" size={15} />
         {openFindingsCount > 0 && <span className="si-count" aria-hidden="true">{openFindingsCount}</span>}
@@ -121,6 +127,20 @@ export default function CycleRightPane() {
       <button type="button" className="si-icon" aria-label={rewindLabel} title={rewindLabel} disabled={!canRewind} onClick={() => studio.openTab(cycleTabId("cycle-rewind", run.cycle))}><Icon name="undo" size={15} /></button>
       <button type="button" className="si-icon" aria-label={t("Hide inspector", "Скрыть инспектор")} title={t("Hide inspector", "Скрыть инспектор")} onClick={studio.hidePane}><Icon name="x" size={15} /></button>
     </header>
+    {run.subagents.length > 0 && (
+      <SwarmMonitorCard
+        headline={run.goal}
+        workers={run.subagents.map((c) => ({ name: c.role, state: c.state }))}
+        metrics={{
+          runs: folderRuns.length,
+          acceptedPatches: run.cycleDiff?.length ?? run.fileChanges?.length ?? 0,
+          elapsedSec: 0,
+          steps: run.steps.length,
+        }}
+        followAgent={followAgent}
+        onToggleFollow={() => setFollowAgent((v) => !v)}
+      />
+    )}
     {folderRuns.length > 1 && <div className="si-cycle-switch">
       <label>
         <span className="sr-only">{t("Switch cycle", "Переключить цикл")}</span>

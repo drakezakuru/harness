@@ -129,6 +129,7 @@ export default function CycleFeed({ run, language, openSubagent, openPlan, openF
   }, [cycle?.client, cycle?.engineMode, run.cycle, run.folderId, run.cycleDiff, live]);
   const started = useRef<number>(Date.now());
   const [showEarlier, setShowEarlier] = useState(false);
+  const [stepsExpanded, setStepsExpanded] = useState(false);
   const rows = useMemo(() => buildCycleFeedRows({ steps: run.steps, subagents: run.subagents }), [run.steps, run.subagents]);
   const stepRows = useMemo(() => rows.filter((r): r is Extract<typeof r, { kind: "steps" }> => r.kind === "steps"), [rows]);
   const subagentRows = useMemo(() => rows.filter((r): r is Extract<typeof r, { kind: "subagent" }> => r.kind === "subagent"), [rows]);
@@ -138,16 +139,35 @@ export default function CycleFeed({ run, language, openSubagent, openPlan, openF
   const questions = run.pendingQuestions.length;
   const changed = run.cycleDiff?.length ?? run.fileChanges?.length ?? 0;
   const terminalLine = run.state === "stopped" ? t("Stopped", "Остановлено") : run.state === "error" || run.state === "crashed" ? t("Failed", "Ошибка") : null;
+  const totalSteps = run.steps.length;
+  const shouldCollapseSteps = !live && totalSteps > 1;
+  const showStepDetails = !shouldCollapseSteps || stepsExpanded;
 
   return <div className="hc-feed" data-feed={run.cycle}>
     <div className="hc-user"><span className="hc-sr">{t("You: ", "Вы: ")}</span>{run.goal}</div>
-    {hiddenSteps > 0 && (
+    {shouldCollapseSteps && (
+      <button
+        type="button"
+        className="hc-line hc-line-toggle hc-steps-summary"
+        aria-expanded={stepsExpanded}
+        onClick={() => setStepsExpanded((v) => !v)}
+      >
+        <Icon name="chev" size={14} className="chev" />
+        <span>
+          {t(
+            `Completed ${totalSteps} steps · ${changed} files changed`,
+            `Выполнено ${totalSteps} шагов · изменено ${changed} файлов`,
+          )}
+        </span>
+      </button>
+    )}
+    {showStepDetails && hiddenSteps > 0 && (
       <button type="button" className="hc-line hc-line-toggle hc-feed-more" onClick={() => setShowEarlier(true)}>
         <Icon name="chev" size={14} className="chev" />
         <span>{t(`Show earlier steps (+${hiddenSteps})`, `Показать более ранние шаги (+${hiddenSteps})`)}</span>
       </button>
     )}
-    {visibleStepRows.map((row, idx) => {
+    {showStepDetails && visibleStepRows.map((row, idx) => {
       const absIdx = hiddenSteps + idx;
       const firstDetail = row.group.details[0] ?? "";
       return <StepGroupLine key={`s:${absIdx}:${row.group.kind}:${firstDetail}`} group={row.group} language={language} />;

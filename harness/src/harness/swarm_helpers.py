@@ -51,6 +51,7 @@ from .temporal import TemporalContext, build_temporal_context, remaining_time_fo
 from .todo_merge import dropped_open_items, merge_todos
 from .trace_capture import TraceCapture, filter_trace_metadata
 from .trajectory_inspector import BashStep, TrajectoryInspector, run_stateless_bash
+from .ui_cards_bridge import CardAction, InteractiveCard, build_validated_card
 from .unchanged_skip import UnchangedCache
 from .work_profiles import WORK_PROFILES, WorkProfile, resolve_work_profile
 from .worktree_gate import GateStepResult, build_step_commit_argv, evaluate_worktree_gate
