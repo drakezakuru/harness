@@ -80,13 +80,23 @@
   - **курсор `(task_id, seq)` (`after=seq`)** для переподключения к live-событиям субагентов (`agent_events.py`).
 - **Из топ-харнесов (Hermes, Claude Code, Codex CLI, OpenCode, Aider, `mini-swe-agent`, OpenHands — clean-room)**:
   - **mid-flight steering субагента** и ранняя остановка с сохранением частичного результата (Hermes Pantheon);
-  - **durable delivery ledger (`0600`)** с ACK и `recovered`-меткой для отчётов после crash-recovery (Hermes);
+  - **durable delivery ledger (`0600`)** с ACK и `recovered`-меткой для отчётов после краша (Hermes);
   - **skip LLM when unchanged** — хэш файлов/вывода в повторяющихся проверках (Hermes, A20);
   - **content-hash trust gating** для проектных хуков и строгая повторная валидация `updatedInput` (Codex CLI / Claude Code; локальные хуки не могут неявно auto-approve);
   - **auto-lint / auto-test gate** внутри worktree воркера + атомарные step-коммиты до передачи Reviewer'у (Aider);
   - **stateless subprocess bash mode** + лёгкий **Trajectory Inspector** для отладки упавших VPS/headless-запусков (`mini-swe-agent`);
   - **init-failure fallback** для плагинов + `--standalone` режим (OpenCode v2.x);
   - **Overview-метрики** в Command Center/Home: количество запусков, принятые патчи, время и шаги — строго A20 (OpenHands v1.57).
+- **Волна 2 ресёрча (Devin, Windsurf, Copilot, Jules, Warp, Anthropic Agent Teams, Zed, MCP 2026, E2B/Daytona — clean-room)**:
+  - *Одобрено в `v0.1.5.0`*:
+    - **addressable action blocks** в `CycleFeed` (`exit code` + `duration` + `worker ID`, Warp);
+    - **attention-transition OS-уведомления** только на `permission_ask`/`blocked_host`/`hung`/`done` с click-to-focus (Warp);
+    - **incremental delta review** для фонового `Persistent` Reviewer'а (теги `bug`/`security`/`architecture`/`fyi`, Devin Review 2.0);
+    - **opt-in `Follow Agent`** в правой панели diff с мгновенной паузой при действии пользователя (Zed);
+    - **pre-mutation editable plan gate** до мультифайловой записи / fan-out роя (Anthropic Agent Teams / Jules);
+    - **fail-closed `owned_paths`** до запуска параллельных воркеров (Anthropic Agent Teams);
+    - **outbound domain allowlist** (блокировка `169.254.169.254` по умолчанию) + предупреждение `blocked_host` в `CycleFeed` (Copilot / E2B / Daytona).
+  - *В очередь `v0.1.5.1+`*: DAG task lock-and-claim, scoped peer mailboxes (`0600`), session forking (CoW + worktree), inline diff comment → running agent, stacked diffs, post-session Knowledge Note proposals, MCP 2026 Elicitation (Form/URL) и stateless `resources/subscribe`, proxy-layer secret injection.
 
 1. **Не раздувать монолит `harness/src/harness/loop.py` (`4 447` строк)**:
    - вынести интеграционные адаптеры для `secret_manager`, `swarm_monitor`, `ui_cards`, `todo`-слияния, `temporal`-контекста и `reviewer`-субагента в отдельные тонкие модули-хелперы;
