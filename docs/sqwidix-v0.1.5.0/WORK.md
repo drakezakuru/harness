@@ -11,7 +11,7 @@
 - [x] **W3** — `harness.ui_cards` подключён (`ui_cards_bridge.py` + `uiCardSchema.ts` + `UiCardBlock.tsx` + `sanitizeCardHtml`, убран из allowlist — 7/7!), `CycleFeed` (свёрнутый прогресс шагов `Completed N steps · M files changed`), `workProfiles.ts` (`Flash`/`Cardinal`/`Persistent`/`Crash Test` + `Enter` vs `Mod+Enter`), `SwarmMonitorCard.tsx` (статус воркеров, замечания Reviewer с тегами, Overview A20, `Follow agent` с автопаузой при колесе/действии), `CycleRightPane` (full-width toggle + `SwarmMonitorCard`), `LeftSidebar` (`Running`/`Pinned`/`Recent`), `attentionNotify.ts` (attention-transition OS уведомления + `crash_recovery`), `fileLinks.ts` (безопасные ссылки `file:line`).
 - [x] **W4** — Прогон `studio-layout.spec.ts --workers=1` (**18/18 passed**) и `mockups-visual.spec.ts --workers=1` (**21/21 passed**), `320×568`/`360×640`/`800×600`/`1280×800`, EN/RU, светлая/тёмная темы, 18px. (Полная миграция оставшихся 149 селекторов `.ss-*` в `settings.css` и 16 TSX-файлах вынесена в отдельный безопасный проход во избежание регрессии.)
 - [x] **W5** — `scripts/check-docs` расширен на авто-обнаружение `docs/sqwidix-v0.1.4.6+` и pre-tag проверку `--release-docs vX.Y.Z` (`ACCEPTANCE-EVIDENCE.md` + `USER-GUIDE.md`); статусы `0.1.4.6`–`0.1.4.8` в `docs/PLAN-QUEUE.md` актуализированы (`done`, вошло в `v0.1.4.9`).
-- [ ] **D1** — Бамп `0.1.20` → `0.1.50`, `CHANGELOG.md`, `ACCEPTANCE-EVIDENCE.md`, `USER-GUIDE.md`, CI `Sqwidix Acceptance Gate` **5/5**, аннотированный тег `v0.1.5.0`, Draft Release и независимая проверка вложений.
+- [x] **D1 (до тега)** — Бамп `0.1.20` → `0.1.50`, `CHANGELOG.md`, `ACCEPTANCE-EVIDENCE.md`, `USER-GUIDE.md`, CI `Sqwidix Acceptance Gate` **5/5**, аннотированный тег `v0.1.5.0`, Draft Release и независимая проверка вложений.
 
 ## Результаты проверок по волнам
 
@@ -38,3 +38,6 @@
 - `playwright test e2e/studio-layout.spec.ts --workers=1`: **18 passed (41.9s)**.
 - `playwright test e2e/mockups-visual.spec.ts --workers=1`: **21 passed (26.1s)**.
 - `./scripts/check-docs --release-docs v0.1.5.0`: **OK** (0 errors по `v0.0.2`–`v0.1.5.0`).
+
+### Остаток, перенесённый за пределы 0.1.5.0
+См. раздел «Не выполнено» в ACCEPTANCE-EVIDENCE.md (W4 миграция `.ss-*`, часть W3 UI, интеграция хелперов в `loop.py`).
