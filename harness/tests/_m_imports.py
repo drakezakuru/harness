@@ -19,7 +19,7 @@ PRODUCT_MODULES = frozenset({
     "client_session", "owner_client", "parity_client", "sync_transport", "upload_client", "worker_adapter",
     "offline_worker", "persistent_worker", "self_install", "self_install_worker",
     # локальные/продуктовые сценарии
-    "local_mode", "project", "project_intake", "plan_ingest", "intake", "ideas", "surfaces", "swarm_monitor",
+    "local_mode", "project", "project_intake", "plan_ingest", "intake", "ideas", "surfaces", "swarm_monitor", "swarm_runtime", "swarm_helpers",
     "self_dev", "self_review", "execution_policy", "execution_base", "review", "reviewer",
     # пакеты-плоскости
     "tui", "distributed", "sidecar",

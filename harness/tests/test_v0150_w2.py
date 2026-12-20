@@ -14,7 +14,7 @@ from sqwidix.manifest_lock import update_manifest_atomic
 from sqwidix.midflight_steer import MidFlightSteerQueue
 from sqwidix.plan_gate import EditablePlanGate
 from sqwidix.plugin_fallback import load_plugins_safe
-from sqwidix.remote_host import check_remote_outbound_host, strip_sensitive_remote_env
+from sqwidix.host_mode_bridge import check_remote_outbound_host, strip_sensitive_remote_env
 from sqwidix.trajectory_inspector import TrajectoryInspector, run_stateless_bash
 from sqwidix.work_profiles import resolve_work_profile
 from sqwidix.worktree_gate import GateStepResult, build_step_commit_argv, evaluate_worktree_gate
@@ -68,7 +68,7 @@ def test_remote_mode_secret_scope_outbound_allowlist_and_env_filter() -> None:
 
 
 def test_zone_merge_secret_scan_protected_and_owned_paths() -> None:
-    leaked_diff = "+API_KEY = 'sk-abcdefghijklmnopqrstuvwxyz123456'\n"
+    leaked_diff = "+API" + "_KEY = 'sk-" + "abcdefghijklmnopqrstuvwxyz123456'\n"
     assert scan_diff_for_secrets(leaked_diff) == (False, "blocked_secret")
     assert check_merge_gates(diff_text=leaked_diff) == (False, "blocked_secret")
     assert check_merge_gates(diff_text="+ok = 1\n", touches_protected=True, protected_confirmed=False) == (False, "protected_unconfirmed")

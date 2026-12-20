@@ -32,7 +32,7 @@ from .plan_gate import EditablePlanGate
 from .plugin_fallback import PluginLoadReport, load_plugins_safe
 from .proc_reaper import reap_process_group, write_finish_marker
 from .promise_guard import PromiseVerdict, detect_unfulfilled_promise
-from .remote_host import (
+from .host_mode_bridge import (
     check_remote_outbound_host,
     load_remote_mode_module,
     strip_sensitive_remote_env,

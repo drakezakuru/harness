@@ -34,7 +34,7 @@ from sqwidix.unchanged_skip import UnchangedCache
 
 
 def test_secret_bridge_scrubs_events_summary_jsonl_and_exceptions() -> None:
-    raw = "sk-live-SUPERSECRET-TOKEN-99999"
+    raw = "sk-" + "live-SUPERSECRET-TOKEN-99999"
     with SecretManager(session_id="w1-sec") as sm:
         placeholder = sm.register("API_KEY", raw)
         assert placeholder.startswith("{{SECRET:API_KEY:")

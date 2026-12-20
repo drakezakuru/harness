@@ -52,7 +52,7 @@ describe("Studio shell", () => {
     fireEvent.click(projects.getByRole("button", { name: "Прототипы" }));
     expect(state.selectFolder).toHaveBeenCalledWith("f2");
     expect(tasks.getByText("Pinned")).toBeTruthy();
-    expect(tasks.getByText("Recent")).toBeTruthy();
+    expect(tasks.getByText("Running")).toBeTruthy();
     expect(tasks.queryByText("Инспектор")).toBeNull();
     fireEvent.click(tasks.getByRole("button", { name: "Контраст" }));
     expect(state.selectThread).toHaveBeenCalledWith("t2");
