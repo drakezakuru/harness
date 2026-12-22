@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "intent.schema.json",
+  "title": "NextGenSqX POST-Phase4 owner-gap backlog INTENT — documentation, not execution",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "$schema", "id", "kind", "recordStatus", "acceptanceMeaning", "temporalScope", "plan", "observedAtCommit", "sourceCommitRole", "phase0CandidateReview", "currentPhasesStatus", "execution", "ownerSources", "ownerPriorities", "constraints", "comparison", "gaps", "reviewProtocols", "silentClaimProhibited"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "$schema": {"const": "intent.schema.json"},
+    "id": {"const": "nextgensqx.post_phase4_gap_backlog.v1"},
+    "kind": {"const": "post_phase4_gap_backlog_intent"},
+    "recordStatus": {"const": "accepted"},
+    "acceptanceMeaning": {"const": "owner_direction_only_not_executable_phase_registry_or_validation_acceptance"},
+    "temporalScope": {"const": "intent"},
+    "plan": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "approvedBodyRevision", "relationship"],
+      "properties": {
+        "id": {"const": "322626b6-b49d-4713-8e7c-c855e450d77a"},
+        "approvedBodyRevision": {"type": "integer", "minimum": 4},
+        "relationship": {"type": "string", "minLength": 1, "maxLength": 500}
+      }
+    },
+    "observedAtCommit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "sourceCommitRole": {"type": "string", "minLength": 1, "maxLength": 500},
+    "phase0CandidateReview": {"type": "string", "minLength": 1, "maxLength": 500},
+    "currentPhasesStatus": {
+      "type": "object", "additionalProperties": false,
+      "required": ["phase0", "phase1", "phase2", "phase3", "phase4"],
+      "properties": {
+        "phase0": {"const": "not_validated"},
+        "phase1": {"const": "not_validated"},
+        "phase2": {"const": "not_validated"},
+        "phase3": {"const": "not_validated"},
+        "phase4": {"const": "not_validated"}
+      }
+    },
+    "execution": {
+      "type": "object", "additionalProperties": false,
+      "required": ["state", "gate", "currentPhasePreconditionsUnchanged", "expansionStartedByThisRecord", "versionQueueCreated", "executableQueueEntries", "registryAcceptanceEntriesAdded", "existingIntakeRegistry", "integrationCeiling", "mergeMain", "deployment"],
+      "properties": {
+        "state": {"const": "post_phase4_provisional"},
+        "gate": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "currentPhasePreconditionsUnchanged": {"const": true},
+        "expansionStartedByThisRecord": {"const": false},
+        "versionQueueCreated": {"const": false},
+        "executableQueueEntries": {"const": 0},
+        "registryAcceptanceEntriesAdded": {"const": 0},
+        "existingIntakeRegistry": {"const": "../registry.json"},
+        "integrationCeiling": {"const": "non_default_integration_and_verified_pr"},
+        "mergeMain": {"const": false},
+        "deployment": {"const": false}
+      }
+    },
+    "ownerSources": {
+      "type": "array", "minItems": 4, "maxItems": 4,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "kind", "thread", "item"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^owner\\.[a-z0-9._-]+$"},
+          "kind": {"enum": ["owner_instruction", "owner_decision"]},
+          "thread": {"type": "string", "pattern": "^[0-9a-f-]{36}$"},
+          "item": {"type": "string", "pattern": "^[0-9a-f-]{36}$"},
+          "at": {"type": "string", "pattern": "^20[0-9]{2}-[0-9T:.+-]+Z$"},
+          "verbatim": {"type": "string", "minLength": 1, "maxLength": 4000},
+          "verbatimAnswer": {"type": "string", "minLength": 1, "maxLength": 4000},
+          "questionText": {"type": "string", "minLength": 1, "maxLength": 500},
+          "interpretation": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "interpretationStatus": {"const": "accepted"},
+          "sourceStatus": {"const": "linked_captain_request"},
+          "authorizedScope": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "authorizationStatus": {"const": "accepted"},
+          "selectedOption": {"type": "string", "minLength": 1, "maxLength": 500},
+          "selectedOptions": {"type": "array", "maxItems": 1, "items": {"type": "string", "maxLength": 500}},
+          "selectedOptionWasSilentlyInferred": {"const": false},
+          "secretAccessScopeExpandedByThisRecord": {"const": false},
+          "unlimitedProgramClaimed": {"const": false},
+          "overwritesCurrentPhases": {"const": false},
+          "existingScopeOnly": {"const": true},
+          "defaultMainMerge": {"const": false},
+          "productionOrDeploy": {"const": false},
+          "publicationOrThirdPartyMessages": {"const": false}
+        }
+      }
+    },
+    "ownerPriorities": {
+      "type": "array", "minItems": 4, "uniqueItems": true,
+      "items": {"enum": ["core", "durable_autonomy", "user_visible_sqwidix", "electron_design"]}
+    },
+    "constraints": {
+      "type": "array", "minItems": 4,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "status", "rule"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9._-]+$"},
+          "status": {"const": "accepted"},
+          "rule": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "sourceId": {"type": "string", "pattern": "^owner\\.[a-z0-9._-]+$"},
+          "sourceOfTechnicalBoundary": {"type": "string", "minLength": 1, "maxLength": 500},
+          "hermesSourceInspectedByThisRecord": {"const": false},
+          "agplanSourceInspectedByThisRecord": {"const": false},
+          "codeCopiedByThisRecord": {"const": false}
+        }
+      }
+    },
+    "comparison": {
+      "type": "object", "additionalProperties": false,
+      "required": ["claimStatus", "target", "references", "measuredWorkloadResults", "completedReviews", "requiredForAnyFutureClaim", "notes"],
+      "properties": {
+        "claimStatus": {"const": "not_claimed"},
+        "target": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "references": {"const": ["Hermes", "AGPlan"]},
+        "measuredWorkloadResults": {"const": []},
+        "completedReviews": {"const": []},
+        "requiredForAnyFutureClaim": {
+          "type": "object", "additionalProperties": false,
+          "required": ["namedWorkload", "currentAndReferenceBaselineReadings", "immutableCandidateSha", "environmentAndCommands", "limitations", "independentReviewCountMinimum", "actualFallbackAndModelIdentities"],
+          "properties": {
+            "namedWorkload": {"const": "required"},
+            "currentAndReferenceBaselineReadings": {"const": "required"},
+            "immutableCandidateSha": {"const": "required"},
+            "environmentAndCommands": {"const": "required"},
+            "limitations": {"const": "required"},
+            "independentReviewCountMinimum": {"const": 2},
+            "actualFallbackAndModelIdentities": {"const": "required_when_provider_backed"}
+          }
+        },
+        "notes": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 2000}}
+      }
+    },
+    "gaps": {
+      "type": "array", "minItems": 5,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "priority", "ownerAreas", "status", "temporalScope", "executable", "ownerSourceIds", "startsAfter", "hypothesisNotVerifiedGap", "observableAcceptance", "proposedChecks", "reviewProtocolId"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^gap\\.[0-9]{3}\\.[a-z0-9_]+$"},
+          "priority": {"type": "integer", "minimum": 1},
+          "ownerAreas": {
+            "type": "array", "minItems": 1, "uniqueItems": true,
+            "items": {"enum": ["core", "durable_autonomy", "user_visible_sqwidix", "electron_design"]}
+          },
+          "status": {"const": "provisional"},
+          "temporalScope": {"const": "intent"},
+          "executable": {"const": false},
+          "ownerSourceIds": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^owner\\.[a-z0-9._-]+$"}},
+          "startsAfter": {"type": "string", "pattern": "^current_phase_acceptance_and_explicit_item_scope"},
+          "hypothesisNotVerifiedGap": {"type": "string", "minLength": 1, "maxLength": 2000},
+          "observableAcceptance": {"type": "string", "minLength": 1, "maxLength": 3000},
+          "proposedChecks": {
+            "type": "array", "minItems": 1,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["id", "executionStatus", "evidence"],
+              "properties": {
+                "id": {"type": "string", "pattern": "^planned\\.[a-z0-9._-]+$"},
+                "executionStatus": {"const": "planned"},
+                "evidence": {"type": "array", "maxItems": 0}
+              }
+            }
+          },
+          "reviewProtocolId": {"type": "string", "pattern": "^[a-z0-9._-]+$"}
+        }
+      }
+    },
+    "reviewProtocols": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "status", "independentReviewerMinimum", "independentFromImplementer", "requiredIdentityEvidence", "requiredCandidateBinding", "requiredCheckBinding", "requiredVerdicts", "outboxContract", "thisRecordReviewVerdicts"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9._-]+$"},
+          "status": {"const": "provisional"},
+          "independentReviewerMinimum": {"const": 2},
+          "independentFromImplementer": {"const": true},
+          "requiredIdentityEvidence": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+          "requiredCandidateBinding": {"const": "immutable_candidate_sha_and_changed_files"},
+          "requiredCheckBinding": {"const": "executed_check_id_command_exit_evidence"},
+          "requiredVerdicts": {"const": ["accepted", "accepted"]},
+          "outboxContract": {"type": "string", "minLength": 1, "maxLength": 1000},
+          "thisRecordReviewVerdicts": {"type": "array", "maxItems": 0}
+        }
+      }
+    },
+    "silentClaimProhibited": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 500}}
+  }
+}

@@ -1,0 +1,254 @@
+{
+  "schemaVersion": 1,
+  "$schema": "intent.schema.json",
+  "id": "nextgensqx.post_phase4_gap_backlog.v1",
+  "kind": "post_phase4_gap_backlog_intent",
+  "recordStatus": "accepted",
+  "acceptanceMeaning": "owner_direction_only_not_executable_phase_registry_or_validation_acceptance",
+  "temporalScope": "intent",
+  "plan": {
+    "id": "322626b6-b49d-4713-8e7c-c855e450d77a",
+    "approvedBodyRevision": 4,
+    "relationship": "additive_post_phase4_direction_without_replacing_approved_phase_preconditions"
+  },
+  "observedAtCommit": "c0597c933b4adc5cb40a0ba9389a22c8a178ac5a",
+  "sourceCommitRole": "phase0_candidate_pending_independent_review_not_base_or_acceptance_evidence",
+  "phase0CandidateReview": "read_only_by_other_thread_no_original_files_patched_here",
+  "currentPhasesStatus": {
+    "phase0": "not_validated",
+    "phase1": "not_validated",
+    "phase2": "not_validated",
+    "phase3": "not_validated",
+    "phase4": "not_validated"
+  },
+  "execution": {
+    "state": "post_phase4_provisional",
+    "gate": "Explicitly verify the current phases and accept each narrowly sourced gap item before implementation. Do not turn this backlog directly into an unattended queue.",
+    "currentPhasePreconditionsUnchanged": true,
+    "expansionStartedByThisRecord": false,
+    "versionQueueCreated": false,
+    "executableQueueEntries": 0,
+    "registryAcceptanceEntriesAdded": 0,
+    "existingIntakeRegistry": "../registry.json",
+    "integrationCeiling": "non_default_integration_and_verified_pr",
+    "mergeMain": false,
+    "deployment": false
+  },
+  "ownerSources": [
+    {
+      "id": "owner.expanded.direction",
+      "kind": "owner_instruction",
+      "thread": "cff7c078-f546-4bd3-8598-91aad47f9797",
+      "item": "b7344cdf-7ac4-4fa8-ad17-ab0806769565",
+      "at": "2026-12-22T02:57:21.770Z",
+      "verbatim": "работай дальше да код харнес все дал что угодно дизайн там что бы харнесс был не хуже хермеса короче или даже лучше",
+      "interpretation": "Prioritize core, durable autonomy, user-visible Sqwidix, and Electron design improvement. Hermes is a desired comparison target, not evidence of parity or a license to copy code.",
+      "interpretationStatus": "accepted",
+      "sourceStatus": "linked_captain_request",
+      "overwritesCurrentPhases": false
+    },
+    {
+      "id": "owner.provider.ordinary_tasks",
+      "kind": "owner_decision",
+      "thread": "cff7c078-f546-4bd3-8598-91aad47f9797",
+      "item": "ef2ac42d-f3d4-490b-b91c-80e2428e416e",
+      "at": "2026-12-22T02:14:35.365Z",
+      "questionText": "Какие live-запросы разрешаешь этому провайдеру?",
+      "selectedOptions": [],
+      "verbatimAnswer": "все можешь юзать",
+      "authorizedScope": "Ordinary provider-backed Sqwidix work for the approved NextGenSqX scope. Retain actual routed identity, bounded execution and applicable secret/redaction/infrastructure boundaries.",
+      "authorizationStatus": "accepted",
+      "selectedOptionWasSilentlyInferred": false,
+      "secretAccessScopeExpandedByThisRecord": false,
+      "unlimitedProgramClaimed": false
+    },
+    {
+      "id": "owner.build",
+      "kind": "owner_decision",
+      "thread": "cff7c078-f546-4bd3-8598-91aad47f9797",
+      "item": "ba349014-2d02-4563-be1e-96250a9db4ed",
+      "selectedOption": "Build NextGenSqX по плану Deck",
+      "authorizationStatus": "accepted",
+      "existingScopeOnly": true
+    },
+    {
+      "id": "owner.integration.ceiling",
+      "kind": "owner_decision",
+      "thread": "4383c6e0-b151-4cdc-be0a-468171e1db75",
+      "item": "d357a681-dcb8-4247-8c5a-e8b34e02b053",
+      "selectedOption": "Non-default + PR",
+      "authorizationStatus": "accepted",
+      "defaultMainMerge": false,
+      "productionOrDeploy": false,
+      "publicationOrThirdPartyMessages": false
+    }
+  ],
+  "ownerPriorities": [
+    "core",
+    "durable_autonomy",
+    "user_visible_sqwidix",
+    "electron_design"
+  ],
+  "constraints": [
+    {
+      "id": "clean_room_restricted_behavior",
+      "status": "accepted",
+      "sourceId": "owner.expanded.direction",
+      "sourceOfTechnicalBoundary": "AGENTS.md and dontdo/ХАРДОГРАНЬ-ЛИЦЕНЗИИ",
+      "rule": "Study permitted behavior only. Never copy AGPL/FSL Hermes/AGPlan code, restricted source patches, or derived code into MIT harness or harness-remote. Additional tools and skills stay outside the core minimal package and require approved wiring before execution.",
+      "hermesSourceInspectedByThisRecord": false,
+      "agplanSourceInspectedByThisRecord": false,
+      "codeCopiedByThisRecord": false
+    },
+    {
+      "id": "electron_only_license_unchanged",
+      "status": "accepted",
+      "sourceOfTechnicalBoundary": "AGENTS.md",
+      "rule": "Use the existing Electron-only product and its fixed matrix and chunk-limit constraints. Keep harness-app under its existing AGPL license; this record does not propose a license conversion."
+    },
+    {
+      "id": "time_and_step_budgets_only",
+      "status": "accepted",
+      "sourceOfTechnicalBoundary": "AGENTS.md A20",
+      "rule": "Use explicit seconds and steps/cycles with bounded retry; never introduce token or USD ceilings."
+    },
+    {
+      "id": "no_secret_admissions",
+      "status": "accepted",
+      "sourceOfTechnicalBoundary": "AGENTS.md secrets rule",
+      "rule": "Do not serialize secret values, disclose protected configuration, inspect unrelated credentials, or record admission of secret material. Secret absence is checked here without reading a credential."
+    }
+  ],
+  "comparison": {
+    "claimStatus": "not_claimed",
+    "target": "No-worse-than-Hermes-or-better is owner direction, not a current Sqwidix capability claim.",
+    "references": ["Hermes", "AGPlan"],
+    "measuredWorkloadResults": [],
+    "completedReviews": [],
+    "requiredForAnyFutureClaim": {
+      "namedWorkload": "required",
+      "currentAndReferenceBaselineReadings": "required",
+      "immutableCandidateSha": "required",
+      "environmentAndCommands": "required",
+      "limitations": "required",
+      "independentReviewCountMinimum": 2,
+      "actualFallbackAndModelIdentities": "required_when_provider_backed"
+    },
+    "notes": [
+      "No current benchmark, user study, screenshots, design parity, stability parity, or provider task-quality comparison has been measured by this record.",
+      "A named reference or proposal does not establish its current behavior, an available measurement environment, or Sqwidix superiority.",
+      "Current-Sqwidix observations must precede attribution of any gap to a competitor; unfounded comparative claims are not acceptance evidence."
+    ]
+  },
+  "gaps": [
+    {
+      "id": "gap.010.core_durable_execution",
+      "priority": 10,
+      "ownerAreas": ["core", "user_visible_sqwidix"],
+      "status": "provisional",
+      "temporalScope": "intent",
+      "executable": false,
+      "ownerSourceIds": ["owner.expanded.direction", "owner.build"],
+      "startsAfter": "current_phase_acceptance_and_explicit_item_scope",
+      "hypothesisNotVerifiedGap": "Determine whether concrete CLI, tool, and work persistence paths lose owner-visible effects or task continuity across terminal, daemon, crash, timeout, and restart boundaries.",
+      "observableAcceptance": "A reproducible bounded task has persistent outcome and retained work after the named interruption; scans, cancellation, bounded retries, and redacted checkpoints are reconciled through one observable authority. Cause and recovery are shown instead of claiming survival from the planner.",
+      "proposedChecks": [
+        {"id": "planned.core.interrupt_resume_e2e", "executionStatus": "planned", "evidence": []},
+        {"id": "planned.core.public_cli_addon_redaction", "executionStatus": "planned", "evidence": []}
+      ],
+      "reviewProtocolId": "candidate_bound_dual_review"
+    },
+    {
+      "id": "gap.020.durable_autonomy_boundaries",
+      "priority": 20,
+      "ownerAreas": ["durable_autonomy", "core"],
+      "status": "provisional",
+      "temporalScope": "intent",
+      "executable": false,
+      "ownerSourceIds": ["owner.expanded.direction", "owner.build"],
+      "startsAfter": "current_phase_acceptance_and_explicit_item_scope",
+      "hypothesisNotVerifiedGap": "Specify and measure durable accepted intent, deadlines, reminders, lease ownership, cancellation, recovery, and single-active delivery using only granted scheduling facilities and provider budget.",
+      "observableAcceptance": "Persisted preconditions survive restart; blocked timely work reschedules a permitted follow-up; duplicate active delivery is rejected; lease expiry, resource exhaustion, and authority revocation do not erase evidence or bypass owner boundaries.",
+      "proposedChecks": [
+        {"id": "planned.autonomy.expiry_cancel_resume", "executionStatus": "planned", "evidence": []},
+        {"id": "planned.autonomy.restart_no_duplicate_side_effect", "executionStatus": "planned", "evidence": []}
+      ],
+      "reviewProtocolId": "candidate_bound_dual_review"
+    },
+    {
+      "id": "gap.030.user_visible_state",
+      "priority": 30,
+      "ownerAreas": ["user_visible_sqwidix", "core"],
+      "status": "provisional",
+      "temporalScope": "intent",
+      "executable": false,
+      "ownerSourceIds": ["owner.expanded.direction", "owner.provider.ordinary_tasks"],
+      "startsAfter": "current_phase_acceptance_and_explicit_item_scope",
+      "hypothesisNotVerifiedGap": "Public task status, provider identity, recovery, and last-check evidence may be too difficult to inspect or may disagree across CLI, daemon, and sessions.",
+      "observableAcceptance": "From public CLI and supported user surfaces, a task exposes immutable candidate identity, requested/actual provider identity, bounded execution/progress, last checks, persisted outcome, redacted blocker, and exact recovery without exposing config defaults as completed actions.",
+      "proposedChecks": [
+        {"id": "planned.user.task_public_authority", "executionStatus": "planned", "evidence": []},
+        {"id": "planned.user.config_and_fallback_observability", "executionStatus": "planned", "evidence": []}
+      ],
+      "reviewProtocolId": "candidate_bound_dual_review"
+    },
+    {
+      "id": "gap.040.electron_visible_workflow",
+      "priority": 40,
+      "ownerAreas": ["electron_design", "user_visible_sqwidix"],
+      "status": "provisional",
+      "temporalScope": "intent",
+      "executable": false,
+      "ownerSourceIds": ["owner.expanded.direction"],
+      "startsAfter": "current_phase_acceptance_and_explicit_item_scope_and_named_harness_app_zone",
+      "hypothesisNotVerifiedGap": "Measure whether setup, goal review, run state, recovery, and information hierarchy cause observable user friction or unreadable narrow Electron surfaces.",
+      "observableAcceptance": "Named keyboard and pointer workflows for setup → configure → run → review → restart/recover are usable at defined viewport sizes, with readable state and clear blocked/pending distinctions, existing Electron invariants retained and evidence tied to the tested build.",
+      "proposedChecks": [
+        {"id": "planned.electron.workflow_and_viewport_evidence", "executionStatus": "planned", "evidence": []},
+        {"id": "planned.electron.keyboard_and_recovery", "executionStatus": "planned", "evidence": []}
+      ],
+      "reviewProtocolId": "candidate_bound_dual_review"
+    },
+    {
+      "id": "gap.050.clean_room_comparison_workloads",
+      "priority": 50,
+      "ownerAreas": ["core", "durable_autonomy", "user_visible_sqwidix", "electron_design"],
+      "status": "provisional",
+      "temporalScope": "intent",
+      "executable": false,
+      "ownerSourceIds": ["owner.expanded.direction"],
+      "startsAfter": "current_phase_acceptance_and_explicit_item_scope",
+      "hypothesisNotVerifiedGap": "There may be user-relevant Hermes or AGPlan behaviors that current Sqwidix lacks or performs worse; no such comparative gap is established here.",
+      "observableAcceptance": "Define a reproducible user workflow with current Sqwidix and permitted reference baselines, expected behavior, environment, measurements, and limitations. Implement any selected missing behavior cleanly and accept only candidate-bound checks plus two independent reviews; no parity claim without those results.",
+      "proposedChecks": [
+        {"id": "planned.comparison.reproducible_workload", "executionStatus": "planned", "evidence": []},
+        {"id": "planned.comparison.license_and_source_review", "executionStatus": "planned", "evidence": []}
+      ],
+      "reviewProtocolId": "candidate_bound_dual_review"
+    }
+  ],
+  "reviewProtocols": [
+    {
+      "id": "candidate_bound_dual_review",
+      "status": "provisional",
+      "independentReviewerMinimum": 2,
+      "independentFromImplementer": true,
+      "requiredIdentityEvidence": ["requestedProfile", "actualModel", "provider", "contextHash", "bodyAndTailHashes"],
+      "requiredCandidateBinding": "immutable_candidate_sha_and_changed_files",
+      "requiredCheckBinding": "executed_check_id_command_exit_evidence",
+      "requiredVerdicts": ["accepted", "accepted"],
+      "outboxContract": "Pending or unknown effects remain unresolved evidence, never silently accepted.",
+      "thisRecordReviewVerdicts": []
+    }
+  ],
+  "silentClaimProhibited": [
+    "validated_phase0_to_4",
+    "autonomous_supervisor_deployed_or_running",
+    "task_survival_without_host_experiment",
+    "provider_model_quality_without_workload",
+    "hermes_parity_or_superiority_without_measured_reviewed_workload",
+    "agplan_capabilities_without_inspection",
+    "default_merge_release_or_deployment",
+    "fixtures_passed_or_negative_controls_imply_product_correction"
+  ]
+}

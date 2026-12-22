@@ -1,0 +1,86 @@
+{
+  "schema_version": 2,
+  "record_kind": "experiment_fixture",
+  "record_status": "provisional",
+  "program_id": "nextgensqx",
+  "entries": [
+    {
+      "entry_id": "outbox.fixture.pending",
+      "attempt_id": "attempt.fixture.root",
+      "operation": "report_attempt_state",
+      "idempotency_key": "fixture-pending-idempotency",
+      "delivery_state": "pending",
+      "delivery_attempted": false,
+      "delivery_attempt_count": 0,
+      "acknowledged": null,
+      "receiver_acknowledgement": null,
+      "evidence": [
+        {
+          "kind": "process_local_pending_buffer",
+          "observation_status": "declared_fixture",
+          "program_id": "nextgensqx",
+          "attempt_id": "attempt.fixture.root",
+          "entry_id": "outbox.fixture.pending",
+          "sequence": 1,
+          "previous_event_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "description": "Declared non-delivery fixture; no external observation occurred.",
+          "artifact": {"reference": "synthetic://outbox-pending", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false}
+        }
+      ],
+      "event_ledger": {"reference": "synthetic://outbox-pending-ledger", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false},
+      "evidence_status": "unverified",
+      "reconciliation_required": false,
+      "note": "SCHEMA SHAPE ONLY; no network, receiver, durable delivery or actual attempt occurred."
+    },
+    {
+      "entry_id": "outbox.fixture.unknown",
+      "attempt_id": "attempt.fixture.retry",
+      "operation": "report_attempt_state",
+      "idempotency_key": "fixture-unknown-idempotency",
+      "delivery_state": "unknown",
+      "delivery_attempted": true,
+      "delivery_attempt_count": 1,
+      "acknowledged": null,
+      "receiver_acknowledgement": null,
+      "evidence": [
+        {
+          "kind": "process_local_pending_buffer",
+          "observation_status": "declared_fixture",
+          "program_id": "nextgensqx",
+          "attempt_id": "attempt.fixture.retry",
+          "entry_id": "outbox.fixture.unknown",
+          "sequence": 1,
+          "previous_event_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "description": "Declared initial local buffer only; no persistent pending buffer is claimed.",
+          "artifact": {"reference": "synthetic://outbox-unknown-pending", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false}
+        },
+        {
+          "kind": "send_started",
+          "observation_status": "declared_fixture",
+          "program_id": "nextgensqx",
+          "attempt_id": "attempt.fixture.retry",
+          "entry_id": "outbox.fixture.unknown",
+          "sequence": 2,
+          "previous_event_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "description": "Declared send observation only; this is not delivery.",
+          "artifact": {"reference": "synthetic://outbox-unknown-send", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false}
+        },
+        {
+          "kind": "transport_error",
+          "observation_status": "declared_fixture",
+          "program_id": "nextgensqx",
+          "attempt_id": "attempt.fixture.retry",
+          "entry_id": "outbox.fixture.unknown",
+          "sequence": 3,
+          "previous_event_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "description": "Declared non-delivery fixture; no external observation occurred.",
+          "artifact": {"reference": "synthetic://outbox-unknown", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false}
+        }
+      ],
+      "event_ledger": {"reference": "synthetic://outbox-unknown-ledger", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false},
+      "evidence_status": "unverified",
+      "reconciliation_required": true,
+      "note": "SCHEMA SHAPE ONLY; no network, receiver, durable delivery or actual attempt occurred."
+    }
+  ]
+}
