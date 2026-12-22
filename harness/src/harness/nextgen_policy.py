@@ -541,10 +541,17 @@ class FixtureConfig:
     policy: NextGenPolicy
     tasks: tuple[WorkIntent, ...]
     config_digest: str
+    # Old positional callers retain deterministic-fixture-v1. Composition is a
+    # separate explicit choice, never inferred from a root or a task path.
+    fixture_mode: str = FIXTURE_MODE
+
+    def __post_init__(self) -> None:
+        if self.fixture_mode not in {FIXTURE_MODE, "deterministic-composition-v1"}:
+            raise PolicyError("fixture:mode")
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "mode": FIXTURE_MODE,
+            "mode": self.fixture_mode,
             "fixture": True,
             "config_digest": self.config_digest,
             "binding": self.binding.to_dict(),
@@ -554,23 +561,33 @@ class FixtureConfig:
 
 
 def load_fixture_config(config_path: str | Path, binding: RootBinding) -> FixtureConfig:
-    """Load only the documented deterministic fixture schema, from inside its root."""
+    """Load the deterministic schema; composition may pin private external intake.
+
+    Legacy fixture intake remains root-confined. A detached candidate's config
+    contains its parent SHA and therefore cannot be committed inside that same
+    parent without creating a fixed-point or a dirty source. Explicit
+    composition alone may use a canonical owner-owned file outside the root.
+    """
 
     if not binding.fixture:
         raise PolicyError("fixture:binding_required")
     config = Path(config_path)
-    if not config.is_absolute() or config.resolve(strict=False) != config or binding.path not in config.parents:
+    if not config.is_absolute() or config.resolve(strict=False) != config:
         raise PolicyError("fixture:config_outside_root")
-    _safe_read(config)  # validates regular file before use
-    config_binding = dataclasses.replace(binding, fixture=False)
-    safe_rooted_path(config_binding, str(config.relative_to(binding.path)).replace(os.sep, "/"),
-                     allow_hardlinked_read=True, must_exist=True)
     raw = load_json_object(_safe_read(config))
+    inside = binding.path in config.parents
+    if not inside and raw.get("mode") != "deterministic-composition-v1":
+        raise PolicyError("fixture:config_outside_root")
+    if inside:
+        config_binding = dataclasses.replace(binding, fixture=False)
+        safe_rooted_path(config_binding, str(config.relative_to(binding.path)).replace(os.sep, "/"),
+                         allow_hardlinked_read=True, must_exist=True)
     reject_budget_aliases(raw)
     expected = {"schema_version", "mode", "fixture", "program_id", "grant", "tasks"}
     if set(raw) != expected or raw["schema_version"] != SCHEMA_VERSION:
         raise PolicyError("fixture:schema")
-    if raw["mode"] != FIXTURE_MODE or raw["fixture"] is not True or raw["program_id"] != binding.program_id:
+    if raw["mode"] not in {FIXTURE_MODE, "deterministic-composition-v1"} \
+            or raw["fixture"] is not True or raw["program_id"] != binding.program_id:
         raise PolicyError("fixture:mode")
     grant = OwnerGrant.from_dict(raw["grant"])
     if grant.program_id != binding.program_id or grant.decision_ref != "fixture:out-of-band-owner-approval":
@@ -596,7 +613,7 @@ def load_fixture_config(config_path: str | Path, binding: RootBinding) -> Fixtur
     policy = NextGenPolicy(grant, max_pending_candidates=1)
     for intent in tasks:
         policy.validate_intent(intent)
-    return FixtureConfig(binding, policy, tuple(tasks), digest_json(raw))
+    return FixtureConfig(binding, policy, tuple(tasks), digest_json(raw), raw["mode"])
 
 
 __all__ = [

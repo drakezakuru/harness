@@ -23,7 +23,7 @@ from typing import Mapping, Protocol
 
 from .cli_plugins import CliPlugin
 from .nextgen_policy import (
-    FixtureConfig, NextGenPolicy, PolicyError, RootBinding, bind_fixture_root,
+    FixtureConfig, NextGenPolicy, PolicyError, RootBinding, FIXTURE_MODE, bind_fixture_root,
     load_fixture_config, safe_rooted_path,
 )
 from .nextgen_store import Claim, NextGenStore, StoreError
@@ -521,17 +521,34 @@ class _Unavailable:
 class ProgramRunner:
     """An explicitly configured program, never a service or implicit owner grant."""
 
-    def __init__(self, binding, policy, intents, config_digest, *, executor=None, reviewer=None, store):
+    def __init__(self, binding, policy, intents, config_digest, *, executor=None, reviewer=None, store,
+                 program_adapter=None):
         if not isinstance(binding, RootBinding) or not isinstance(policy, NextGenPolicy):
             raise SupervisorError("supervisor:prebound_root_required")
         if not isinstance(store, NextGenStore):
             raise SupervisorError("supervisor:durable_store_required")
+        if program_adapter is not None:
+            # A trusted constructor selects this concrete local adapter. No
+            # import path, provider factory or authority comes from intake JSON.
+            from .nextgen_program_adapter import NextGenProgramAdapter
+            if type(program_adapter) is not NextGenProgramAdapter or executor is not None or reviewer is not None:
+                raise SupervisorError("program:trusted_adapter_required")
+        self.program_adapter = program_adapter
         self.binding, self.policy, self.intents, self.config_digest = binding, policy, intents, config_digest
         self.store, self.executor, self.reviewer = store, executor, reviewer
         self._run_group = None
         self._cleanup_state = None
         self.processes = ProcessIdentityPort()
         self._run = None
+
+    @classmethod
+    def trusted_fixture(cls, binding, policy, intents, config_digest, *, store):
+        """One concrete fixture composition; no caller-supplied executable/factory."""
+        if not isinstance(store, NextGenStore):
+            raise SupervisorError("supervisor:durable_store_required")
+        from .nextgen_program_adapter import NextGenProgramAdapter
+        adapter = NextGenProgramAdapter(binding, state_root=store.directory / "composition")
+        return cls(binding, policy, intents, config_digest, store=store, program_adapter=adapter)
 
     def start(self, *, resume=False):
         if type(resume) is not bool:
@@ -586,6 +603,8 @@ class ProgramRunner:
         return self._run
 
     def _review_candidate(self, claim, port):
+        if self.program_adapter is not None:
+            return self._review_generation(claim)
         task = self.store.task(claim.lease.task_id)
         attempt = self.store.attempts(claim.lease.task_id)[-1]
         if (task.status is not TaskStatus.REVIEW_WAIT or attempt.result_json is None
@@ -644,6 +663,47 @@ class ProgramRunner:
             self._review_failure(claim, reason, digest_json({
                 "review": reason, "candidate": current.candidate_digest}))
 
+    def _review_generation(self, claim):
+        """Continue only the fenced detached candidate; never manufacture parent edits."""
+        from .nextgen_program_store import ProgramReview
+        task = self.store.task(claim.lease.task_id)
+        attempt = self.store.attempts(claim.lease.task_id)[-1]
+        if (task.status is not TaskStatus.REVIEW_WAIT or attempt.attempt_id != claim.lease.attempt_id
+                or task.active_attempt_id != attempt.attempt_id
+                or (task.run_id, task.run_epoch) != (claim.lease.run_id, claim.lease.run_epoch)):
+            raise SupervisorError("program:review_lineage")
+        transmission = self.store.review_pending(claim.lease)
+        try:
+            candidate = self.store.generation_candidate(claim.lease)
+            self.store.checkpoint(claim.lease)
+            observed = self.program_adapter.review(self, claim, candidate,
+                                                   correlation_id=transmission.correlation_id)
+            if not isinstance(observed, ProgramReview):
+                raise SupervisorError("program:typed_review_required")
+            # The store admits only the one-use capability carried by this
+            # invocation; persisted verdict text is not positive authority.
+            self.store.record_generation_review(claim.lease, observed)
+        except Exception as exc:
+            if isinstance(exc, StoreError) and str(exc) == "program:run_stopping":
+                raise
+            if isinstance(exc, StoreError) and not str(exc).startswith(("program:", "evidence:")):
+                raise
+            current = self.store.task(claim.lease.task_id)
+            if (current.status is not TaskStatus.REVIEW_WAIT
+                    or current.active_attempt_id != claim.lease.attempt_id
+                    or current.lease_epoch != claim.lease.epoch
+                    or current.run_epoch != claim.lease.run_epoch):
+                raise
+            try:
+                interrupted = self.program_adapter.interrupt()
+            except (WorkError, OSError):
+                interrupted = False
+            reason = _component_reason("program.review_unavailable", exc)
+            if not interrupted:
+                reason = "program.process_cleanup_unknown"
+            self.store.fail_generation_review(claim.lease, reason, fingerprint=digest_json({
+                "review": reason, "candidate": current.candidate_digest}))
+
     def _review_failure(self, claim, reason, fingerprint):
         verdict = ReviewVerdict("inconclusive", self.store.task(claim.lease.task_id).candidate_digest,
             "review-transport", "unavailable", "sha256:" + "0" * 64,
@@ -666,7 +726,8 @@ class ProgramRunner:
         port = FileObservationPort(self.binding, processes=self.processes,
             worker_observed=lambda identity: self.store.record_worker(claim.lease, identity))
         stage, before = "claim", {}
-        if claim.task.status is TaskStatus.REVIEW_WAIT and claim.attempt.result_json is not None:
+        if claim.task.status is TaskStatus.REVIEW_WAIT and (
+                self.program_adapter is not None or claim.attempt.result_json is not None):
             stage = "review"
             self._review_candidate(claim, port)
             return True
@@ -681,18 +742,32 @@ class ProgramRunner:
             request = ExecutionRequest(claim.lease, claim.attempt, claim.task.intent, self.binding,
                                        execution_number=claim.task.attempts)
             self.store.checkpoint(claim.lease)
-            result = self.executor.execute(request, port=port) if self.executor is not None else _Unavailable().execute(request, port=port)
-            if not isinstance(result, ExecutionResult):
-                raise SupervisorError("executor:typed_result_required")
-            if not self._cleanup_attempt(claim.lease):
-                raise SupervisorError("process:cleanup_unknown")
-            if result.evidence is not None:
-                self.store.record_worker(claim.lease, result.evidence.identity)
-            current = {effect.path: port.observation(effect.path, effect.before_sha256)
-                       for effect in (result.evidence.edits if result.evidence else ())}
-            self.store.observe_execution(claim.lease, result, before=before, current=current)
+            if self.program_adapter is not None:
+                from .nextgen_program_store import GenerationExecution, GenerationNonpass
+                execution = self.program_adapter.generate(self, claim)
+                if isinstance(execution, GenerationNonpass):
+                    self.store.record_generation_nonpass(claim.lease, execution)
+                    return True
+                if not isinstance(execution, GenerationExecution):
+                    raise SupervisorError("program:typed_candidate_required")
+                candidate = self.store.generation_candidate(claim.lease)
+                if candidate != execution.candidate:
+                    raise SupervisorError("program:candidate_observation_mismatch")
+                result = None
+            else:
+                result = self.executor.execute(request, port=port) if self.executor is not None else _Unavailable().execute(request, port=port)
+            if self.program_adapter is None:
+                if not isinstance(result, ExecutionResult):
+                    raise SupervisorError("executor:typed_result_required")
+                if not self._cleanup_attempt(claim.lease):
+                    raise SupervisorError("process:cleanup_unknown")
+                if result.evidence is not None:
+                    self.store.record_worker(claim.lease, result.evidence.identity)
+                current = {effect.path: port.observation(effect.path, effect.before_sha256)
+                           for effect in (result.evidence.edits if result.evidence else ())}
+                self.store.observe_execution(claim.lease, result, before=before, current=current)
             stage = "review"
-            if result.status == "candidate_ready":
+            if self.program_adapter is not None or result.status == "candidate_ready":
                 self._review_candidate(claim, port)
         except StoreError as exc:
             if str(exc).startswith(("store:", "run:", "attempt:stale", "attempt:owner",
@@ -707,6 +782,9 @@ class ProgramRunner:
                     raise SupervisorError("process:cleanup_unknown") from exc
         except (SupervisorError, PolicyError, WorkError, OSError, TypeError) as exc:
             try:
+                interrupted = self.program_adapter.interrupt() if self.program_adapter is not None else True
+                if not interrupted:
+                    raise SupervisorError("program:process_cleanup_unknown")
                 self._execution_failure(claim, run, stage, before, exc)
             finally:
                 if stage == "execute" and not self._cleanup_attempt(claim.lease):
@@ -717,6 +795,9 @@ class ProgramRunner:
         if stage == "review":
             raise exc
         reason = _component_reason("attempt.component_unavailable", exc)
+        if self.program_adapter is not None:
+            self.store.fail_generation(claim.lease, reason)
+            return
         fingerprint = digest_json({"component": reason, "intent": claim.task.intent.intent_digest})
         attempt = self.store.attempts(claim.lease.task_id)[-1]
         if attempt.attempt_id != claim.lease.attempt_id:
@@ -743,6 +824,10 @@ class ProgramRunner:
     def stop(self):
         targets = self.store.cleanup_targets()
         self.store.control(self.binding.program_id, "stop", command_id="cli.stop")
+        if self.program_adapter is not None:
+            # Wake the in-process owner as well as killing durably registered
+            # child groups. A separate CLI stop uses the latter path.
+            self.program_adapter.cancel.request("interrupt", reason="parent_stop")
         registry = self.store.introspect()["run"]
         # A live local owner is never signalled as part of this process's group;
         # without verified external ownership its disposition remains UNKNOWN.
@@ -798,6 +883,7 @@ class Parser(argparse.ArgumentParser):
 
 def _parser(existing=None):
     parser = existing if existing is not None else Parser(prog="nextgen")
+    parser.set_defaults(program_adapter=None)
     root = parser.add_mutually_exclusive_group(required=True)
     root.add_argument("--fixture-root")
     root.add_argument("--root")
@@ -806,10 +892,16 @@ def _parser(existing=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("start")
     commands.add_parser("status")
-    commands.add_parser("stop")
+    stop = commands.add_parser("stop")
+    stop.set_defaults(program_adapter=None)
+    stop.add_argument("--program-adapter", choices=("local-deterministic-program",),
+                      help="explicit local fixture; no provider discovery or root authority")
     run = commands.add_parser("run-once")
+    run.set_defaults(program_adapter=None)
     run.add_argument("--cycles", type=int, default=1)
     run.add_argument("--resume", action="store_true")
+    run.add_argument("--program-adapter", choices=("local-deterministic-program",),
+                     help="explicit local fixture; no provider discovery or root authority")
     return parser
 
 
@@ -828,6 +920,8 @@ def _flatten(args):
         argv.extend(("--cycles", str(args.cycles)))
         if args.resume:
             argv.append("--resume")
+    if args.command in ("run-once", "stop") and args.program_adapter is not None:
+        argv.extend(("--program-adapter", args.program_adapter))
     return argv
 
 
@@ -842,6 +936,11 @@ def _dispatch(args, environ):
         raise PolicyError("root:prebound_adapter_required")
     binding = bind_fixture_root(args.fixture_root, environ=environ)
     config = load_fixture_config(args.config, binding)
+    if args.program_adapter is None:
+        if config.fixture_mode != FIXTURE_MODE:
+            raise PolicyError("program:explicit_adapter_required")
+    elif config.fixture_mode != "deterministic-composition-v1":
+        raise PolicyError("program:explicit_fixture_mode_required")
     state = Path(args.state_dir)
     if not state.is_absolute() or state.exists() and not state.is_dir():
         raise PolicyError("state:invalid_directory")
@@ -863,9 +962,13 @@ def _dispatch(args, environ):
                     "stopped": disposition == "confirmed", "cleanup": disposition, "status": store.status()}
         if args.command == "status":
             return {"command": "status", "status": store.status()}
-        runner = ProgramRunner(binding, config.policy, config.tasks, config.config_digest,
-            executor=DeterministicFixtureExecutor(environ=environ),
-            reviewer=DeterministicFixtureReviewer(), store=store)
+        if args.program_adapter is None:
+            runner = ProgramRunner(binding, config.policy, config.tasks, config.config_digest,
+                executor=DeterministicFixtureExecutor(environ=environ),
+                reviewer=DeterministicFixtureReviewer(), store=store)
+        else:
+            runner = ProgramRunner.trusted_fixture(binding, config.policy, config.tasks,
+                                                config.config_digest, store=store)
         # The runner owns intake replay so explicit resume alone can continue
         # after validating the exact durable expiry fence.
         if args.command == "start":
@@ -874,7 +977,8 @@ def _dispatch(args, environ):
             return {"command": "start", "durable_started": True, "persistent_service": False,
                     "executor": "not-started", "status": store.status()}
         result = runner.run_bounds(args.cycles, resume=args.resume)
-        return {"command": "run-once", "mode": "deterministic-fixture-v1", **result}
+        return {"command": "run-once", "mode": config.fixture_mode, **result}
+
 
 
 def nextgen_cli(argv, cwd=None, environ=None, stdout=None, stderr=None):

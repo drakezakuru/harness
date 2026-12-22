@@ -1,0 +1,368 @@
+"""Fencing and immutable-evidence tests recommendations for detached composition."""
+import json
+import os
+import sqlite3
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from sqwidix.nextgen_program_adapter import FixtureReviewerGateway
+from sqwidix.nextgen_program_store import (
+    COMPOSITION_VERSION, CandidateRef, ComponentObservation, GenerationReview,
+    ProgramStoreError,
+)
+from sqwidix.nextgen_store import StoreError
+from sqwidix.nextgen_work import ProcessIdentity, TaskStatus, canonical_json
+from test_nextgen_program_adapter import IsolatedProgram
+
+
+class _NeedsInfoGateway(FixtureReviewerGateway):
+    """A structured reviewer opinion that yields an inconclusive pipeline."""
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        from sqwidix.model import ModelReply
+
+        observed = super().complete(profile, messages, remaining_seconds=remaining_seconds)
+        decision = json.loads(observed.reply.text)
+        decision["verdict"] = "needs-info"
+        return replace(observed, reply=ModelReply(json.dumps(decision)))
+
+
+class ProgramStoreTest(IsolatedProgram):
+    def generated(self):
+        self.prepare()
+        return self.adapter.generate(self.runner, self.claim)
+
+    def reviewed(self):
+        execution = self.generated()
+        transmission = self.store.review_pending(self.claim.lease)
+        observed = self.adapter.review(self.runner, self.claim, execution.candidate,
+                                       correlation_id=transmission.correlation_id)
+        self.assertEqual(observed.review.verdict, "accepted", observed.review.reason)
+        return observed
+
+    def test_old_metadata_and_additive_process_table_coexist(self):
+        def inspect(conn):
+            names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertIn("metadata", names)
+            self.assertIn("component_processes", names)
+            conn.execute("INSERT INTO metadata VALUES('existing-owner-state','{}')")
+        self.store._execute(inspect, write=True)
+        self.assertEqual(self.store.cleanup_targets()["workspace"] if "workspace" in self.store.cleanup_targets()
+                         else self.store.cleanup_targets()["workers"], [])
+        self.assertEqual(self.store._execute(lambda conn: conn.execute(
+            "SELECT value FROM metadata WHERE key='existing-owner-state'").fetchone()[0]), '{}')
+
+    def test_sidecar_chain_detects_modification_and_rejects_duplicate(self):
+        execution = self.generated()
+        sidecar = self.store.program()
+        saved = sidecar.records(self.claim.lease)
+        self.assertEqual(saved[-1]["kind"], "candidate")
+        self.assertEqual(saved[-1]["record"]["candidate"], execution.candidate.to_dict())
+        with self.assertRaises(ProgramStoreError):
+            sidecar.append(self.claim.lease, "candidate", execution)
+        conn = sidecar._connect()
+        try:
+            conn.execute("UPDATE records SET record_json=replace(record_json,'candidate','tampered') WHERE sequence>=2")
+            conn.commit()
+        finally:
+            sidecar._root.close_connection(conn)
+        with self.assertRaisesRegex(ProgramStoreError, "chain|lineage"):
+            sidecar.records(self.claim.lease)
+
+    def test_generation_rejects_different_sha_and_symlink_artifact(self):
+        execution = self.generated()
+        forged = replace(execution, candidate=replace(execution.candidate, artifact_sha256="0" * 64))
+        with self.assertRaises(StoreError):
+            self.store.observe_generation(self.claim.lease, forged)
+        artifact = Path(execution.candidate.artifact_path)
+        original = artifact.with_name("original-artifact.json")
+        artifact.rename(original)
+        artifact.symlink_to(original)
+        with self.assertRaises(StoreError):
+            self.store.observe_generation(self.claim.lease, execution)
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertFalse(self.store.outbox())
+
+    def test_stale_lease_cannot_append_or_accept_candidate(self):
+        execution = self.generated()
+        stale = replace(self.claim.lease, epoch=self.claim.lease.epoch + 1)
+        with self.assertRaises(Exception) as captured:
+            self.store.program().append(stale, "candidate", execution)
+        self.assertTrue(str(captured.exception).startswith(("attempt:", "run:")))
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+
+    def test_fresh_review_refuses_existing_result_replay(self):
+        execution = self.generated()
+        transmission = self.store.review_pending(self.claim.lease)
+        first = self.adapter.review(self.runner, self.claim, execution.candidate,
+                                    correlation_id=transmission.correlation_id)
+        self.assertEqual(first.review.verdict, "accepted")
+        with self.assertRaisesRegex(Exception, "review_replay|stale|fence"):
+            self.adapter.review(self.runner, self.claim, execution.candidate,
+                                correlation_id=transmission.correlation_id)
+        self.assertFalse(self.store.outbox())
+
+    def test_receipt_tampering_does_not_publish_reviewed_handoff(self):
+        observed = self.reviewed()
+        result = json.loads(Path(observed.review.result_path).read_text())
+        receipt = Path(result["attempts"][0]["verification_receipt"])
+        # A verifier seals these directories read-only. The focused tamper test
+        # first reopens only its local fixture directories, just as its owner can.
+        receipt.parent.parent.chmod(0o700)
+        receipt.parent.chmod(0o700)
+        proof = json.loads(receipt.read_text())
+        proof["outcomes"][0]["status"] = "infra"
+        receipt.write_text(json.dumps(proof, sort_keys=True))
+        with self.assertRaises(StoreError):
+            self.store.record_generation_review(self.claim.lease, observed)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEW_WAIT)
+        self.assertFalse(self.store.outbox())
+
+    def test_body_tail_and_session_claims_refer_to_one_attempt(self):
+        observed = self.reviewed()
+        forged = replace(observed, review=replace(observed.review,
+                                                 technical_session_id=observed.review.client_session_id))
+        with self.assertRaises(StoreError):
+            self.store.record_generation_review(self.claim.lease, forged)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEW_WAIT)
+
+    def test_dead_parent_restart_reviews_same_candidate(self):
+        execution = self.generated()
+        candidate_sha = execution.candidate.candidate_sha
+        # Release this owner without altering liveness checks. Recovery owns a
+        # same-pinned binding rather than deriving authority from an old result.
+        self.runner.close()
+        from sqwidix.nextgen_supervisor import ProgramRunner
+        self.runner = ProgramRunner.trusted_fixture(self.binding, self.policy, (self.intent,),
+            "sha256:" + "a" * 64, store=self.store)
+        self.assertTrue(self.runner.execute_once(self.runner._run))
+        reviewed = GenerationReview.from_dict(next(item["record"] for item in reversed(
+            self.store.program().records(self.claim.lease)) if item["kind"] == "reviewed"))
+        self.assertEqual(reviewed.candidate.candidate_sha, candidate_sha)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEWED)
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        builders = [item for item in self.store.program().records(self.claim.lease)
+                    if item["kind"] == "candidate"]
+        self.assertEqual(len(builders), 1)
+
+    def test_stale_review_lease_cannot_publish_saved_result(self):
+        observed = self.reviewed()
+        stale = replace(self.claim.lease, epoch=self.claim.lease.epoch + 1)
+        with self.assertRaises(StoreError):
+            self.store.record_generation_review(stale, observed)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEW_WAIT)
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+    def test_body_tail_mismatch_cannot_publish_review(self):
+        for name in ("whole_body_sha256", "tail_sha256"):
+            with self.subTest(field=name):
+                self.fresh_attempt()
+                observed = self.reviewed()
+                forged = replace(observed, verdict=replace(observed.verdict, **{name: "sha256:" + "0" * 64}))
+                with self.assertRaisesRegex(StoreError, "body_tail"):
+                    self.store.record_generation_review(self.claim.lease, forged)
+                self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEW_WAIT)
+                self.assertFalse(self.store.outbox())
+
+    def test_component_requires_real_dedicated_group_identity(self):
+        identity = ProcessIdentity(999999, "1")
+        with self.assertRaises(ProgramStoreError):
+            ComponentObservation(COMPOSITION_VERSION, "generation", "builder", "gen-test", "test",
+                                 identity, identity.pid + 1, "a" * 64, 1.0, 1.0)
+
+    def assert_rejected(self, observed, pattern=None):
+        context = self.assertRaisesRegex(StoreError, pattern) if pattern else self.assertRaises(StoreError)
+        with context:
+            self.store.record_generation_review(self.claim.lease, observed)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEW_WAIT)
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+    def test_accepted_receipt_without_live_parent_capability_cannot_publish(self):
+        observed = self.reviewed()
+        restored = replace(observed, admission=None)
+        self.assertIsNone(restored.admission)
+        self.assert_rejected(restored, "parent_admission_required")
+
+    def test_nonpass_review_cannot_retain_positive_admission(self):
+        observed = self.reviewed()
+        with self.assertRaisesRegex(ProgramStoreError, "review_contract"):
+            forged = replace(observed, review=replace(observed.review, verdict="repair_required"))
+            self.store.record_generation_review(self.claim.lease, forged)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEW_WAIT)
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+
+    def test_forged_verdict_and_body_tail_claims_cannot_publish(self):
+        for field_name, value in (
+                ("status", "repair_required"),
+                ("whole_body_sha256", "sha256:" + "0" * 64),
+                ("tail_sha256", "sha256:" + "0" * 64)):
+            with self.subTest(field=field_name):
+                self.fresh_attempt()
+                observed = self.reviewed()
+                forged = replace(observed, verdict=replace(observed.verdict, **{field_name: value}))
+                self.assert_rejected(forged)
+
+    def test_reused_or_foreign_admission_cannot_publish_twice(self):
+        observed = self.reviewed()
+        self.store.record_generation_review(self.claim.lease, observed)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEWED)
+        first_delivery = self.store.outbox()[0]
+        with self.assertRaises(StoreError):
+            self.store.record_generation_review(self.claim.lease, observed)
+        self.assertEqual(self.store.outbox(), [first_delivery])
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+
+    def test_pinned_raw_request_and_response_body_mutations_fail_closed(self):
+        for role, name in (("technical", "child-result.json"),
+                           ("client", "request.json")):
+            with self.subTest(role=role, file=name):
+                self.fresh_attempt()
+                observed = self.reviewed()
+                session = getattr(observed.review, role + "_session_id")
+                spec = observed.review.pipeline_spec(Path(observed.review.result_path).parent.parent)
+                directory = spec.state_root / spec.request_id / "processes" / session
+                path = directory / name
+                for current in (directory, directory.parent, spec.state_root / spec.request_id):
+                    if not current.is_symlink() and current.is_dir():
+                        current.chmod(0o700)
+                if name == "child-result.json":
+                    result = json.loads(path.read_bytes())
+                    result["value"]["decision"]["verdict"] = "fail"
+                else:
+                    result = json.loads(path.read_bytes())
+                    whole = result["whole_input"]
+                    review_input = json.loads(whole["input"])
+                    review_input["body_sha256"] = "0" * 64
+                    whole["input"] = json.dumps(review_input, sort_keys=True, separators=(",", ":"))
+                path.write_bytes(canonical_json(result).encode())
+                self.assert_rejected(observed)
+
+    def test_self_consistent_acceptance_derived_from_negative_raw_decisions_fails_closed(self):
+        from sqwidix.review_pipeline import ReviewProcess
+
+        for mode, gateway, original_verdict in (
+                ("rejected", FixtureReviewerGateway({"technical": "reject", "client": "reject"}), "fail"),
+                ("inconclusive", _NeedsInfoGateway(), "needs-info")):
+            with self.subTest(rejected_raw=mode):
+                self.fresh_attempt()
+                self.prepare()
+                execution = self.adapter.generate(self.runner, self.claim)
+                self.adapter.gateway_factory = lambda _modes, gateway=gateway: gateway
+                original_call = ReviewProcess.call
+
+                def synthesize_acceptance(process, request, directory, deadline, cancel):
+                    # Only the in-memory child return changes. The actual raw
+                    # negative child decision remains sealed below the review
+                    # root; no accepted ParentReviewAdmission is hand-built.
+                    output = original_call(process, request, directory, deadline, cancel)
+                    self.assertEqual(output["decision"]["verdict"], original_verdict)
+                    claim = json.loads(json.dumps(output))
+                    claim["decision"]["verdict"] = "pass"
+                    claim["decision"]["findings"] = []
+                    return claim
+
+                ReviewProcess.call = synthesize_acceptance
+                try:
+                    transmission = self.store.review_pending(self.claim.lease)
+                    with self.assertRaisesRegex(Exception, "parent_response_(verdict|mismatch)"):
+                        self.adapter.review(self.runner, self.claim, execution.candidate,
+                                            correlation_id=transmission.correlation_id)
+                finally:
+                    ReviewProcess.call = original_call
+                self.assertFalse(self.store.outbox())
+                self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEW_WAIT)
+                review_roots = list((Path(self.temp.name) / "state" / "composition" / "review").glob("*/processes/*/child-result.json"))
+                self.assertEqual(len(review_roots), 2)
+                for path in review_roots:
+                    raw = json.loads(path.read_bytes())
+                    self.assertEqual(raw["value"]["decision"]["verdict"], original_verdict)
+                self.assertFalse(any(item["kind"] == "reviewed" and item["record"].get("verdict") == "accepted"
+                                     for item in self.store.program().records(self.claim.lease)))
+                self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+
+    def test_literal_technical_client_raw_result_substitution_fails_closed(self):
+        for recipient in ("technical", "client"):
+            with self.subTest(recipient=recipient):
+                self.fresh_attempt()
+                observed = self.reviewed()
+                spec = observed.review.pipeline_spec(Path(observed.review.result_path).parent.parent)
+                sessions = {role: getattr(observed.review, role + "_session_id")
+                            for role in ("technical", "client")}
+                processes = spec.state_root / spec.request_id / "processes"
+                paths = {role: processes / session / "child-result.json"
+                         for role, session in sessions.items()}
+                self.assertEqual(len({path.parent for path in paths.values()}), 2)
+                originals = {role: path.read_bytes() for role, path in paths.items()}
+                self.assertNotEqual(originals["technical"], originals["client"])
+                for directory in paths.values():
+                    directory.parent.chmod(0o700)
+                (spec.state_root / spec.request_id).chmod(0o700)
+                processes.chmod(0o700)
+                donor = "client" if recipient == "technical" else "technical"
+                # Transfer the literal valid raw response bytes, rather than
+                # editing their view/session fields to make a plausible forgery.
+                paths[recipient].write_bytes(originals[donor])
+                self.assert_rejected(observed)
+
+    def test_review_evidence_replacement_spec_variants_fuse_closed(self):
+        for variant in ("symlink", "oversized", "world-readable", "absolute-foreign-path"):
+            with self.subTest(variant=variant):
+                self.fresh_attempt()
+                observed = self.reviewed()
+                spec = observed.review.pipeline_spec(Path(observed.review.result_path).parent.parent)
+                saved = json.loads(Path(observed.review.result_path).read_bytes())
+                receipt = Path(saved["attempts"][0]["verification_receipt"])
+                for current in (receipt.parent, receipt.parent.parent):
+                    current.chmod(0o700)
+                if variant == "symlink":
+                    replacement = receipt.with_name("replacement.json")
+                    receipt.rename(replacement)
+                    receipt.symlink_to(replacement)
+                elif variant == "oversized":
+                    receipt.write_bytes(b" " * (1024 * 1024 + 1))
+                elif variant == "world-readable":
+                    receipt.chmod(0o644)
+                else:
+                    foreign = Path(self.temp.name) / "foreign.json"
+                    foreign.write_bytes(receipt.read_bytes())
+                    foreign.chmod(0o600)
+                    saved["attempts"][0]["verification_receipt"] = str(foreign)
+                    Path(observed.review.result_path).write_bytes(canonical_json(saved).encode())
+                self.assert_rejected(observed)
+
+    def test_stop_after_review_reaped_before_final_acceptance_blocks_handoff_and_outbox(self):
+        observed = self.reviewed()
+        reviewer_components = [item for item in observed.execution.processes
+                               if item.observation.component in {"technical", "client"}]
+        self.assertEqual(len(reviewer_components), 2)
+        self.assertTrue(all(item.evidence.waiter_observed_exit and item.evidence.group_reaped
+                            for item in reviewer_components))
+        self.assertFalse(any(self.runner.processes.alive(identity)
+                             for identity in self.store.component_processes(self.claim.lease.attempt_id)))
+        original_execute = self.store._execute
+        stopped = []
+        def stop_at_closing_transaction(func, *, write=False):
+            if write and getattr(func, "__qualname__", "").endswith(
+                    "record_generation_review.<locals>.finish"):
+                self.store.control(self.binding.program_id, "stop", command_id="test-stop-after-review")
+                stopped.append(self.store.introspect())
+            return original_execute(func, write=write)
+        self.store._execute = stop_at_closing_transaction
+        with self.assertRaises(StoreError):
+            self.store.record_generation_review(self.claim.lease, observed)
+        self.store._execute = original_execute
+        self.assertEqual(len(stopped), 1)
+        self.assertEqual(stopped[0]["control_action"], "stop")
+        self.assertNotEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEWED)
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

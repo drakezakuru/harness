@@ -6,6 +6,7 @@ no implicit stop recovery and no success transition based solely on exit code.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -51,6 +52,11 @@ class ProgramSnapshot:
 
 _SQL = """
 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS component_processes (
+    attempt_id TEXT NOT NULL, identity_json TEXT NOT NULL,
+    component TEXT NOT NULL, correlation_id TEXT NOT NULL,
+    observed_wall_seconds REAL NOT NULL,
+    PRIMARY KEY(attempt_id, identity_json));
 CREATE TABLE IF NOT EXISTS programs (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), program_id TEXT NOT NULL UNIQUE,
     binding_json TEXT NOT NULL, policy_json TEXT NOT NULL, config_digest TEXT NOT NULL,
@@ -134,6 +140,38 @@ def _outbox_row(row):
         raise StoreError("outbox:idempotency_key")
     return OutboxDelivery(**{key: row[key] for key in OutboxDelivery.__dataclass_fields__ if key != "payload" and not key.isupper()},
                           payload=load_json_object(row["payload_json"]))
+
+
+def find_generation_result(execution, root):
+    """Reopen only the known-relative private result, without trusting its path."""
+    from .nextgen_program_store import read_composition_file
+    path = Path(execution.result_path)
+    try:
+        relative = path.relative_to(root)
+    except ValueError as exc:
+        raise StoreError("program:private_result_required") from exc
+    if not path.is_absolute() or path != root / relative:
+        raise StoreError("program:private_result_required")
+    try:
+        raw, _digest, _info = read_composition_file(root, relative)
+        if raw.rstrip(b"\n") != path.read_bytes().rstrip(b"\n"):
+            raise StoreError("program:result_changed_while_reading")
+        result = load_json_object(raw)
+    except (OSError, ValueError, TypeError, WorkError) as exc:
+        if isinstance(exc, StoreError):
+            raise
+        raise StoreError("program:private_result_required") from exc
+    if hashlib.sha256(canonical_json(result).encode()).hexdigest() != execution.result_sha256:
+        raise StoreError("program:result_digest")
+    if result.get("format") == "nextgen.execution-result.v1" and result.get("execution_result_path") != str(path):
+        raise StoreError("program:result_identity")
+    return result
+
+
+def read_result_digest(read):
+    """Bind detached artifact body/tail without inventing parent file hashes."""
+    return digest_json({"candidate": read.candidate.candidate_sha, "input_sha256": read.input_sha256,
+                        "body_sha256": read.body_sha256, "tail_sha256": read.tail_sha256})
 
 
 class NextGenStore:
@@ -476,6 +514,11 @@ class NextGenStore:
                 if worker not in seen:
                     seen.add(worker)
                     workers.append(worker)
+            for row in conn.execute("SELECT identity_json FROM component_processes ORDER BY attempt_id,rowid"):
+                worker = ProcessIdentity.from_dict(self._strict_object(row[0]))
+                if worker not in seen:
+                    seen.add(worker)
+                    workers.append(worker)
             return {"owner": owner, "workers": workers}
         return self._execute(targets)
 
@@ -529,7 +572,8 @@ class NextGenStore:
             raise StoreError("run:invalid_owner")
         if not resume:
             try:
-                identity = open(f"/proc/{owner.pid}/stat", encoding="ascii").read().split()
+                with open(f"/proc/{owner.pid}/stat", encoding="ascii") as stream:
+                    identity = stream.read().split()
                 if len(identity) < 22 or str(identity[21]) != owner.start_identity or identity[2] == "Z":
                     raise StoreError("run:start_identity")
             except (OSError, IndexError) as exc:
@@ -640,12 +684,14 @@ class NextGenStore:
             for row in rows:
                 task = self.task_from_row(conn, row)
                 attempt = self._typed_attempt(conn, task.active_attempt_id)
+                candidate = (self._candidate_pending(conn, task, attempt)
+                             if task.status is TaskStatus.REVIEW_WAIT and attempt.result_json is None else None)
                 if task.status is TaskStatus.RUNNING and attempt.result_json is None:
                     if self.pid_alive(attempt.owner) and self._remaining(conn, task):
                         return None
                     self._interrupt_attempt(conn, task, "recovery.interrupted")
                     continue
-                if attempt.result_json is None and task.status is not TaskStatus.PAUSED:
+                if attempt.result_json is None and candidate is None and task.status is not TaskStatus.PAUSED:
                     raise StoreError("attempt:invalid_active_attempt")
                 if row["status"] not in ("review_wait", "paused"):
                     raise StoreError("attempt:phase_requires_result")
@@ -733,6 +779,29 @@ class NextGenStore:
             raise WorkError("attempt:not_found")
         return self.attempt_from_row(row)
 
+    def record_component_process(self, lease: AttemptLease, identity: ProcessIdentity, *,
+                                 component: str, correlation_id: str) -> None:
+        """Additive mapping for every real builder/reviewer child."""
+        if type(identity) is not ProcessIdentity or component not in {
+            "builder", "technical", "client", "repair-builder", "scanner", "check"
+        }:
+            raise StoreError("program:process_identity")
+        if not isinstance(correlation_id, str) or len(correlation_id) > 256 or any(ord(c) < 32 for c in correlation_id):
+            raise StoreError("program:process_correlation")
+        def observe(conn):
+            self._fence_attempt(conn, lease)
+            conn.execute("INSERT INTO component_processes VALUES(?,?,?,?,?)",
+                (lease.attempt_id, canonical_json(identity.to_dict()), component, correlation_id, self.clock()))
+        self._execute(observe, write=True)
+
+    def component_processes(self, attempt_id: str) -> list[ProcessIdentity]:
+        conn = self._connection()
+        try:
+            return [ProcessIdentity.from_dict(load_json_object(row[0])) for row in conn.execute(
+                "SELECT identity_json FROM component_processes WHERE attempt_id=? ORDER BY rowid", (attempt_id,))]
+        finally:
+            self._close_connection(conn)
+
     def record_worker(self, lease: AttemptLease, identity: ProcessIdentity) -> None:
         if not isinstance(identity, ProcessIdentity):
             raise StoreError("worker:identity")
@@ -774,20 +843,56 @@ class NextGenStore:
             raise StoreError("attempt:invalid_lease")
         self._execute(lambda conn: self._fence_attempt(conn, lease), write=True)
 
+    def _candidate_pending(self, conn, task: TaskRecord, attempt: AttemptRecord):
+        """Validate only the additive detached-candidate pending representation."""
+        from .nextgen_program_store import CandidateRef
+        row = conn.execute("SELECT pending_json FROM attempts WHERE attempt_id=?", (attempt.attempt_id,)).fetchone()
+        if row is None or row[0] is None:
+            return None
+        value = load_json_object(row[0])
+        if set(value) != {"schema_version", "attempt_id", "candidate_digest", "tail_sha256",
+                         "observations", "candidate_ref"} or value["schema_version"] != 1:
+            raise StoreError("program:candidate_pending_schema")
+        candidate = CandidateRef.from_dict(value["candidate_ref"])
+        if (value["attempt_id"], value["candidate_digest"]) != (attempt.attempt_id, candidate.candidate_digest) \
+                or task.candidate_digest != candidate.candidate_digest \
+                or (candidate.task_id, candidate.attempt_id, candidate.lease_epoch,
+                    candidate.run_id, candidate.run_epoch) != (
+                    task.task_id, attempt.attempt_id, attempt.lease_epoch, attempt.run_id, attempt.run_epoch) \
+                or candidate.intent_digest != task.intent.intent_digest \
+                or not isinstance(value["tail_sha256"], str) or not value["tail_sha256"].startswith("sha256:") \
+                or not isinstance(value["observations"], dict):
+            raise StoreError("program:candidate_pending_lineage")
+        return candidate
+
+    def generation_candidate(self, lease: AttemptLease):
+        """Read the exact detached candidate under the current review claim."""
+        def read(conn):
+            attempt = self._typed_attempt(conn, lease.attempt_id)
+            task = self._typed_task(conn, lease.task_id)
+            candidate = self._candidate_pending(conn, task, attempt)
+            if candidate is None or task.status is not TaskStatus.REVIEW_WAIT:
+                raise StoreError("program:no_detached_candidate")
+            return self._generation_execution(lease).candidate
+        return self._execute(read)
+
     def review_pending(self, lease: AttemptLease) -> ReviewTransmission:
         """Persist a pending transmission and return its correlation identity."""
         def pending(conn):
             attempt = self._fence_attempt(conn, lease)
             task = self._typed_task(conn, lease.task_id)
-            if task.status is not TaskStatus.REVIEW_WAIT or attempt.result_json is None:
+            candidate = self._candidate_pending(conn, task, attempt)
+            if task.status is not TaskStatus.REVIEW_WAIT or (attempt.result_json is None and candidate is None):
                 raise StoreError("review:no_candidate")
-            result = ExecutionResult.from_dict(load_json_object(attempt.result_json))
-            if result.attempt_id != lease.attempt_id or result.run_id != attempt.run_id or result.lease_epoch != attempt.lease_epoch:
-                raise StoreError("review:result_lineage")
+            if candidate is None:
+                result = ExecutionResult.from_dict(load_json_object(attempt.result_json))
+                if result.attempt_id != lease.attempt_id or result.run_id != attempt.run_id or result.lease_epoch != attempt.lease_epoch:
+                    raise StoreError("review:result_lineage")
             correlation = digest_json({"attempt": lease.attempt_id, "run": lease.run_id,
                 "epoch": lease.epoch, "task": lease.task_id})
             transmission = ReviewTransmission(lease.attempt_id, correlation, task.candidate_digest,
-                attempt.run_id, attempt.run_epoch, lease.epoch)
+                lease.run_id if candidate is not None else attempt.run_id,
+                lease.run_epoch if candidate is not None else attempt.run_epoch, lease.epoch)
             if attempt.review_json is not None:
                 saved = ReviewTransmission.from_dict(load_json_object(attempt.review_json))
                 expected = digest_json({"attempt": saved.attempt_id, "run": saved.run_id,
@@ -795,10 +900,25 @@ class NextGenStore:
                 if saved != ReviewTransmission(lease.attempt_id, expected, task.candidate_digest,
                         saved.run_id, saved.run_epoch, saved.lease_epoch):
                     raise StoreError("review:duplicate_request")
-                return saved
-            conn.execute("UPDATE attempts SET review_json=?,phase='whole_body_review' "
-                         "WHERE attempt_id=? AND result_json=?",
-                         (dump(transmission), lease.attempt_id, attempt.result_json))
+                if saved == transmission or candidate is None:
+                    return saved
+                # A recovered detached candidate has a new admission. Its old
+                # builder lease is immutable, while reviewer correlation must
+                # belong to the currently fenced owner, not the fenced old run.
+                conn.execute("UPDATE attempts SET review_json=?,phase='whole_body_review' "
+                             "WHERE attempt_id=? AND result_json IS NULL",
+                             (dump(transmission), lease.attempt_id))
+                if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                    raise StoreError("review:duplicate_request")
+                return transmission
+            if candidate is None:
+                conn.execute("UPDATE attempts SET review_json=?,phase='whole_body_review' "
+                             "WHERE attempt_id=? AND result_json=?",
+                             (dump(transmission), lease.attempt_id, attempt.result_json))
+            else:
+                conn.execute("UPDATE attempts SET review_json=?,phase='whole_body_review' "
+                             "WHERE attempt_id=? AND result_json IS NULL",
+                             (dump(transmission), lease.attempt_id))
             if conn.execute("SELECT changes()").fetchone()[0] != 1:
                 raise StoreError("review:duplicate_request")
             return transmission
@@ -909,6 +1029,466 @@ class NextGenStore:
         conn.execute("UPDATE tasks SET status='blocked',reason=?,active_attempt_id=NULL,lease_epoch=0," \
                      "revision=revision+1,wait_kind='none',not_before_wall_seconds=0 WHERE task_id=?", (reason, task.task_id))
         self._event(conn, task.task_id, "task.blocked", {"reason": reason})
+
+    def observe_generation(self, lease: AttemptLease, execution: Any) -> None:
+        """Persist a detached candidate without manufacturing parent FileEffects."""
+        from .nextgen_program_store import CandidateRef, GenerationExecution
+        from .nextgen_review_artifact import ReviewArtifact
+        if type(execution) is not GenerationExecution or not isinstance(execution.candidate, CandidateRef):
+            raise StoreError("program:candidate_contract")
+        candidate = execution.candidate
+        intent = self._typed_intent_for_lease(lease)
+        if not candidate.same_lineage(lease, intent.intent_digest, candidate.parent_base_sha):
+            raise StoreError("program:candidate_lineage")
+        reopened, review_result = self._reopen_generation(execution)
+        builder = [item for item in execution.processes if item.observation.component == "builder"]
+        if len(builder) != 1 or builder[0].observation.identity.pid <= 1:
+            raise StoreError("program:builder_evidence")
+        if any(item.pid <= 1 for item in self.component_processes(lease.attempt_id)) \
+                or builder[0].observation.identity not in self.component_processes(lease.attempt_id):
+            raise StoreError("program:unobserved_builder")
+        def candidate_ready(conn):
+            self._fence_attempt(conn, lease)
+            attempt = self._typed_attempt(conn, lease.attempt_id)
+            task = self._typed_task(conn, lease.task_id)
+            if task.status is TaskStatus.REVIEW_WAIT and self._candidate_pending(conn, task, attempt) is not None:
+                old = self._candidate_pending(conn, task, attempt)
+                if reopened.candidate.candidate_sha == old.candidate_sha \
+                        or reopened.candidate.parent_sha != old.candidate_sha:
+                    raise StoreError("program:repair_lineage")
+            elif task.status is not TaskStatus.RUNNING:
+                raise StoreError("program:unexpected_candidate_phase")
+            pending = {"schema_version": 1, "attempt_id": lease.attempt_id,
+                       "candidate_digest": candidate.candidate_digest,
+                       "tail_sha256": read_result_digest(reopened),
+                       "observations": {"detached:" + item["path"]: item["blob_oid"] for item in reopened.candidate.files},
+                       "candidate_ref": candidate.to_dict()}
+            conn.execute("UPDATE attempts SET status='whole_body_review',pending_json=?,"
+                         "ended_wall_seconds=NULL,phase='whole_body_review',review_json=NULL "
+                         "WHERE attempt_id=? AND active=1 AND lease_epoch=? AND result_json IS NULL",
+                (canonical_json(pending), lease.attempt_id, lease.epoch))
+            if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                raise StoreError("program:stale_candidate_lease")
+            conn.execute("UPDATE tasks SET status='review_wait',wait_kind='review',not_before_wall_seconds=0,"
+                         "candidate_digest=?,repeated_fingerprint=NULL,repeated_count=0,reason=NULL,"
+                         "updated_wall_seconds=?,revision=revision+1 WHERE task_id=?",
+                         (candidate.candidate_digest, self.clock(), lease.task_id))
+            if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                raise StoreError("program:stale_candidate_task")
+            candidate_row = conn.execute("SELECT candidate_digest FROM tasks WHERE task_id=?", (lease.task_id,)).fetchone()
+            if candidate_row is None or candidate_row[0] != candidate.candidate_digest:
+                raise StoreError("program:stale_candidate_task")
+            self._event(conn, lease.task_id, "work.candidate_ready", {
+                "candidate": candidate.candidate_digest, "detached": True,
+                "parent_effects": "not-applicable-detached-generation"}, attempt_id=lease.attempt_id)
+        # This private sidecar is written under the exact same fence before the
+        # parent publishes the corresponding review-wait state. On a crash it is
+        # an orphan/nonpass record, never an automatically accepted candidate.
+        self.program(lease).append(lease, "candidate", execution, fence=self.checkpoint)
+        self._execute(candidate_ready, write=True)
+
+    def _generation_identity(self, lease: AttemptLease) -> str:
+        intent = self._typed_intent_for_lease(lease)
+        return digest_json({"run_id": lease.run_id, "run_epoch": lease.run_epoch,
+            "attempt_id": lease.attempt_id, "lease_epoch": lease.epoch, "task_id": lease.task_id,
+            "intent_digest": intent.intent_digest, "parent_base_sha": intent.parent_base_sha})
+
+    def record_generation_nonpass(self, lease: AttemptLease, nonpass: Any) -> None:
+        """Record a real builder non-pass without adding a legacy result row."""
+        from .nextgen_program_store import GenerationNonpass
+        if type(nonpass) is not GenerationNonpass \
+                or nonpass.generation_id != self._generation_identity(lease):
+            raise StoreError("program:nonpass_lineage")
+        if nonpass.result_path:
+            result = find_generation_result(nonpass, (self.directory / "composition").resolve(strict=True))
+            if result.get("format") != "nextgen.execution-result.v1" \
+                    or result.get("request_id") != "gen-" + lease.attempt_id \
+                    or result.get("status") not in {"rejected", "cancelled", "inconclusive"} \
+                    or result.get("candidate_sha") or result.get("artifact_path") \
+                    or nonpass.status == "rejected" and result.get("status") != "rejected" \
+                    or nonpass.status == "cancelled" and result.get("status") != "cancelled" \
+                    or nonpass.status == "unknown" and result.get("status") == "candidate_ready":
+                raise StoreError("program:nonpass_result_identity")
+        if nonpass.processes:
+            registered = self.component_processes(lease.attempt_id)
+            evidence = nonpass.processes[0]
+            if evidence.observation.request_id != "gen-" + lease.attempt_id \
+                    or evidence.observation.identity not in registered:
+                raise StoreError("program:nonpass_process_identity")
+        self.program().records(lease)
+        def finish(conn):
+            self._fence_attempt(conn, lease)
+            task = self._typed_task(conn, lease.task_id)
+            if task.status is not TaskStatus.RUNNING:
+                raise StoreError("program:nonpass_phase")
+            self._retry_or_block(conn, task, "inconclusive" if nonpass.status == "cancelled"
+                                 else "unknown", None, nonpass.reason or "program.nonpass")
+        # generate() has already committed the exact non-pass sidecar record.
+        # Recovery/exception paths use fail_generation below instead of replaying
+        # an identical record under a new lease.
+        self._execute(finish, write=True)
+
+    def fail_generation(self, lease: AttemptLease, reason: str) -> None:
+        """UNKNOWN for a dispatched unavailable component; never a candidate."""
+        if not isinstance(reason, str) or not reason or len(reason) > 160:
+            reason = "program.unknown"
+        diagnostic = {"schema_version": 1, "verdict": "inconclusive",
+                      "generation_id": self._generation_identity(lease), "reason": reason,
+                      "detail": "adapter-generation-unavailable-or-invalid"}
+        self.program().append(lease, "nonpass", diagnostic, fence=self.checkpoint)
+        def fail(conn):
+            self._fence_attempt(conn, lease)
+            task = self._typed_task(conn, lease.task_id)
+            if task.status is not TaskStatus.RUNNING:
+                raise StoreError("program:generation_failure_phase")
+            self._retry_or_block(conn, task, "unknown", None, reason)
+        self._execute(fail, write=True)
+
+    def _generation_execution(self, lease: AttemptLease):
+        """Reopen the sole immutable candidate chain for this exact attempt."""
+        from .nextgen_work import AttemptLease
+        from .nextgen_program_store import GenerationExecution
+        intent = self._typed_intent_for_lease(lease)
+        generations = []
+        for item in self.program().records(lease):
+            if item["kind"] != "candidate":
+                continue
+            execution = GenerationExecution.from_dict(item["record"])
+            original = AttemptLease(**{
+                name: item["lease"][name] for name in AttemptLease.__dataclass_fields__})
+            if not execution.candidate.same_lineage(original, intent.intent_digest,
+                                                    intent.parent_base_sha):
+                raise StoreError("program:generation_record_lineage")
+            generations.append(execution)
+        if len(generations) != 1 or (generations[0].candidate.task_id, generations[0].candidate.attempt_id) != (
+                lease.task_id, lease.attempt_id):
+            raise StoreError("program:generation_result_identity")
+        self._reopen_generation(generations[0])
+        return generations[0]
+
+    def _typed_intent_for_lease(self, lease: AttemptLease):
+        if not isinstance(lease, AttemptLease):
+            raise StoreError("program:lease")
+        conn = self._connection()
+        try:
+            return self._typed_task(conn, lease.task_id).intent
+        finally:
+            self._close_connection(conn)
+
+    def program(self, lease: AttemptLease | None = None):
+        """One explicitly constructed sidecar for this private supervisor state."""
+        from .nextgen_program_store import ProgramGenerationStore
+        if getattr(self, "_program_store", None) is None:
+            self._program_store = ProgramGenerationStore(self.directory / "composition", clock=self.clock,
+                fence=lambda lease: self._execute(lambda conn: self._fence_attempt(conn, lease)))
+        return self._program_store
+
+    def _reopen_generation(self, execution: Any):
+        from .nextgen_program_store import GenerationExecution
+        from .nextgen_review_artifact import ReviewArtifact
+        import hashlib
+        import stat
+        if type(execution) is not GenerationExecution:
+            raise StoreError("program:execution_contract")
+        try:
+            candidate = execution.candidate
+            root = (self.directory / "composition").resolve(strict=True)
+            artifact_path = Path(candidate.artifact_path)
+            if not artifact_path.is_absolute():
+                raise StoreError("program:unowned_artifact")
+            try:
+                artifact_relative = artifact_path.relative_to(root)
+            except ValueError as exc:
+                raise StoreError("program:unowned_artifact") from exc
+            if artifact_path != root / artifact_relative:
+                raise StoreError("program:unowned_artifact")
+            artifact = ReviewArtifact(artifact_path)
+            read = artifact.validated_read()
+            from .nextgen_program_store import read_composition_file
+            raw, _digest, _info = read_composition_file(root, artifact_relative)
+            if read.candidate.candidate_sha != candidate.candidate_sha \
+                    or read.candidate.parent_sha != candidate.parent_base_sha \
+                    or hashlib.sha256(raw.rstrip(b"\n")).hexdigest() != candidate.artifact_sha256 \
+                    or (read.body_sha256, read.tail_sha256, read.input_sha256) != (
+                        candidate.body_sha256, candidate.tail_sha256, candidate.input_sha256):
+                raise StoreError("program:artifact_binding")
+            process_commits = {item.evidence.candidate_sha for item in execution.processes}
+            if process_commits - {candidate.candidate_sha, candidate.parent_base_sha} \
+                    or candidate.parent_base_sha not in process_commits:
+                raise StoreError("program:candidate_process_commit")
+            result = find_generation_result(execution, root)
+            expected_result = root / "executor" / ("gen-" + candidate.attempt_id) / "results" / (
+                "gen-" + candidate.attempt_id + ".json")
+            if Path(execution.result_path) != expected_result:
+                raise StoreError("program:execution_result_identity")
+            if result.get("format") == "nextgen.execution-result.v1" and result.get("status") != "candidate_ready":
+                raise StoreError("program:execution_nonpass")
+            if result.get("format") == "nextgen.review-pipeline.v1" and result.get("status") != "accepted":
+                raise StoreError("program:repair_nonpass")
+            if hashlib.sha256(canonical_json(result).encode("utf-8")).hexdigest() != execution.result_sha256:
+                raise StoreError("program:result_digest")
+            return read, result
+        except (OSError, ValueError, TypeError, KeyError, WorkError) as exc:
+            if isinstance(exc, StoreError):
+                raise
+            raise StoreError("program:artifact_reopen_failed") from exc
+
+    def record_generation_review(self, lease: AttemptLease, observed: Any) -> None:
+        """Keep all parent-evidence rejection failures in the store's type domain."""
+        try:
+            self._record_generation_review(lease, observed)
+        except StoreError:
+            raise
+        except WorkError as exc:
+            raise StoreError("program:parent_evidence_rejected") from exc
+
+    def _record_generation_review(self, lease: AttemptLease, observed: Any) -> None:
+        """A reviewed candidate is an immutable hand-off, not parent integration."""
+        from .nextgen_program_store import GenerationReview, ProgramReview
+        if type(observed) is not ProgramReview or type(observed.review) is not GenerationReview:
+            raise StoreError("program:review_contract")
+        intent = self._typed_intent_for_lease(lease)
+        ref = observed.review.candidate
+        current_candidate = self.generation_candidate(lease)
+        if current_candidate != ref or (ref.task_id, ref.attempt_id, ref.intent_digest) != (
+                lease.task_id, lease.attempt_id, intent.intent_digest):
+            raise StoreError("program:review_candidate_lineage")
+        pending_transmission = self.review_pending(lease)
+        fresh_id = observed.review.review_spec["request_id"].removeprefix("review-" + ref.attempt_id + "-")
+        if observed.review.review_spec["parent_correlation_id"] != pending_transmission.correlation_id \
+                or len(fresh_id) != 32 or any(char not in "0123456789abcdef" for char in fresh_id) \
+                or observed.review.review_spec["request_id"] != "review-" + ref.attempt_id + "-" + fresh_id:
+            raise StoreError("program:review_admission_identity")
+        original = self._generation_execution(lease)
+        evidence = observed.execution.processes if observed.execution is not None else ()
+        reviewer_processes = tuple(item for item in evidence if item.observation.component != "builder")
+        expected_execution = type(original)(ref, original.processes + reviewer_processes,
+                                           original.result_sha256, original.result_path)
+        if observed.execution is None or observed.execution != expected_execution:
+            raise StoreError("program:execution_evidence_rebind")
+        accepted = observed.review.verdict == "accepted"
+        if observed.verdict.status != observed.review.verdict:
+            raise StoreError("program:review_verdict_binding")
+        admission = None
+        if accepted:
+            from .nextgen_program_adapter import (
+                NextGenProgramAdapter, ParentReviewAdmission,
+                _read_parent_response, fixture_composition_spec,
+            )
+            from .review_pipeline import _review_spec_binding
+            if type(observed.admission) is not ParentReviewAdmission:
+                raise StoreError("program:parent_admission_required")
+            admission = observed.admission
+            expected_spec = fixture_composition_spec(intent, admission.spec.get("request_id", ""),
+                                                     pending_transmission.correlation_id,
+                                                     (self.directory / "composition") / "review")
+            if type(admission._owner) is not NextGenProgramAdapter \
+                    or admission._owner.admission(observed) is not admission \
+                    or admission.lease != lease or admission.candidate != ref \
+                    or admission.correlation_id != pending_transmission.correlation_id \
+                    or admission.spec != observed.review.review_spec \
+                    or admission.spec != _review_spec_binding(expected_spec) \
+                    or admission.processes != reviewer_processes \
+                    or len(admission.processes) != 2 \
+                    or {item.observation.component for item in admission.processes} != {"technical", "client"} \
+                    or any(item.observation.correlation_id != pending_transmission.correlation_id
+                           for item in admission.processes) \
+                    or admission.result_sha256 != observed.review.result_sha256:
+                raise StoreError("program:parent_admission_mismatch")
+            if any(not item.evidence.waiter_observed_exit or not item.evidence.group_reaped
+                   or item.evidence.exit_code != 0 for item in evidence):
+                raise StoreError("program:unconfirmed_process")
+            registered = self.component_processes(lease.attempt_id)
+            for component in ("builder", "technical", "client"):
+                matches = [item for item in evidence if item.observation.component == component
+                           and (component == "builder" or item.observation.request_id == getattr(
+                               observed.review, component + "_session_id"))]
+                if len(matches) != 1 or matches[0].observation.generation_id != ref.generation_id:
+                    raise StoreError("program:review_process_binding")
+            if observed.review.technical_session_id == observed.review.client_session_id \
+                    or len({item.observation.identity for item in evidence}) != len(evidence) \
+                    or {item.observation.component for item in evidence} != {"builder", "technical", "client"} \
+                    or any(item.observation.identity not in registered for item in evidence):
+                raise StoreError("program:reviewer_freshness")
+        result, spec, artifact_read = self._reopen_review(
+            lease, observed.review, admission=admission, intent=intent)
+        if accepted:
+            attempt = result.attempts[-1]
+            if len(result.attempts) != 1 or attempt.verification_receipt_sha256 != admission.verification_sha256:
+                raise StoreError("program:parent_verification_binding")
+            for component in admission.processes:
+                role = component.observation.component
+                response = next(item for item in admission.responses if item.observation.component == role)
+                _read_parent_response(spec, artifact_read, component.observation, response)
+        def finish(conn):
+            attempt = self._fence_attempt(conn, lease)
+            task = self._typed_task(conn, lease.task_id)
+            program = self._program(conn)
+            run = conn.execute("SELECT epoch,status FROM runs WHERE singleton=1").fetchone()
+            if program["status"] != "active" or program["control_action"] == "stop" \
+                    or run["status"] != "active" or run["epoch"] != lease.run_epoch:
+                raise StoreError("program:run_stopping")
+            if task.status is not TaskStatus.REVIEW_WAIT or task.candidate_digest != ref.candidate_digest:
+                raise StoreError("program:review_candidate_mismatch")
+            pending = conn.execute("SELECT pending_json FROM attempts WHERE attempt_id=? AND active=1",
+                (lease.attempt_id,)).fetchone()
+            if pending is None or pending[0] is None:
+                raise StoreError("program:missing_candidate_tail")
+            tail = load_json_object(pending[0])
+            if set(tail) != {"schema_version", "attempt_id", "candidate_digest", "tail_sha256",
+                             "observations", "candidate_ref"} or tail["schema_version"] != 1 \
+                    or tail["attempt_id"] != lease.attempt_id or tail["candidate_ref"] != ref.to_dict() \
+                    or observed.verdict.whole_body_sha256.removeprefix("sha256:") != ref.input_sha256 \
+                    or observed.verdict.tail_sha256 != tail["tail_sha256"] \
+                    or observed.verdict.reviewed_candidate_digest != ref.candidate_digest:
+                raise StoreError("program:review_body_tail_binding")
+            if observed.verdict.reviewer_id in {"", task.intent.owner_id} \
+                    or not observed.verdict.provider_identity.strip():
+                raise StoreError("program:review_independence")
+            conn.execute("UPDATE attempts SET review_json=NULL,pending_json=NULL,phase='tail_rereview' "
+                         "WHERE attempt_id=? AND active=1", (lease.attempt_id,))
+            if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                raise StoreError("program:review_fencing")
+            if accepted:
+                if observed.execution is None:
+                    raise StoreError("program:execution_evidence_missing")
+                if result.candidate_sha != ref.candidate_sha or result.status != "accepted":
+                    raise StoreError("program:repair_or_result_not_admissible")
+                conn.execute("UPDATE attempts SET active=0,status='reviewed',phase='next' WHERE attempt_id=?", (lease.attempt_id,))
+                conn.execute("UPDATE tasks SET status='reviewed',active_attempt_id=NULL,lease_epoch=0,"
+                             "wait_kind='integration',run_id=NULL,run_epoch=NULL,reason=NULL,"
+                             "updated_wall_seconds=?,revision=revision+1 WHERE task_id=?",
+                             (self.clock(), lease.task_id))
+                delivery_id = "generation:" + lease.attempt_id
+                payload = {"task_id": lease.task_id, "attempt_id": lease.attempt_id, "status": "reviewed",
+                    "candidate_ref": ref.to_dict(), "detached": True, "parent_effects": "not-applicable-detached-generation",
+                    "fixture": task.intent.fixture, "integration": "pending-separate-integrator"}
+                conn.execute("INSERT INTO outbox VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (delivery_id, "nextgen:" + delivery_id, lease.task_id, lease.attempt_id, "candidate",
+                     canonical_json(payload), digest_json(payload), "pending", 0, self.clock(), None))
+                self._event(conn, lease.task_id, "work.reviewed", {"terminal": "reviewed",
+                    "detached": True, "integrated": False}, attempt_id=lease.attempt_id)
+            if not accepted:
+                self._retry_or_block(conn, task, "inconclusive" if observed.review.verdict == "cancelled"
+                    else "unknown" if observed.review.verdict == "inconclusive" else observed.review.verdict,
+                    None, observed.review.reason or "program.nonpass")
+                conn.execute("UPDATE attempts SET active=0,status='blocked' WHERE attempt_id=?", (lease.attempt_id,))
+                conn.execute("UPDATE tasks SET active_attempt_id=NULL,lease_epoch=0,run_id=NULL,run_epoch=NULL "
+                             "WHERE task_id=? AND active_attempt_id=?", (lease.task_id, lease.attempt_id))
+            if accepted:
+                admission._owner.consume_admission(admission, observed)
+        self.program().append(lease, "reviewed", observed.review, fence=self.checkpoint)
+        self._execute(finish, write=True)
+
+    def fail_generation_review(self, lease: AttemptLease, reason: str, *, fingerprint=None) -> None:
+        """An adapter/transport failure has no result that can be presented as a verdict."""
+        if not isinstance(reason, str) or not reason or len(reason) > 160:
+            raise StoreError("program:review_failure_reason")
+        def fail(conn):
+            self._fence_attempt(conn, lease)
+            attempt = self._typed_attempt(conn, lease.attempt_id)
+            task = self._typed_task(conn, lease.task_id)
+            candidate = self._candidate_pending(conn, task, attempt)
+            if candidate is None or task.status is not TaskStatus.REVIEW_WAIT:
+                raise StoreError("program:review_candidate_mismatch")
+            diagnostic = {"schema_version": 1, "candidate_ref": candidate.to_dict(),
+                          "verdict": "inconclusive", "reason": reason,
+                          "detail": "adapter-result-unavailable-or-invalid"}
+            self.program(lease).append(lease, "nonpass", diagnostic)
+            # A failed adapter has no verdict to leave pending. The immutable
+            # sidecar candidate remains reviewable evidence, not a live phase.
+            conn.execute("UPDATE attempts SET review_json=NULL,pending_json=NULL "
+                         "WHERE attempt_id=? AND active=1", (lease.attempt_id,))
+            self._retry_or_block(conn, task, "unknown", fingerprint, reason)
+        self._execute(fail, write=True)
+
+    def _generation_processes(self, lease: AttemptLease):
+        return self._generation_execution(lease).processes
+
+    def _reopen_review(self, lease: AttemptLease, review: Any, *, admission=None, intent=None):
+        from .nextgen_program_adapter import _ParentReviewPipeline
+        from .nextgen_program_store import read_composition_file
+        from .nextgen_review_artifact import ReviewArtifact
+        from .nextgen_review_models import PipelineResult, read_result
+        try:
+            root = (self.directory / "composition").resolve(strict=True)
+            review_root = root / "review"
+            path = Path(review.result_path)
+            spec = review.pipeline_spec(review_root)
+            expected = spec.state_root / spec.request_id / (spec.request_id + ".json")
+            if not path.is_absolute() or path != expected:
+                raise StoreError("program:unowned_review_result")
+            try:
+                relative = path.relative_to(root)
+            except ValueError as exc:
+                raise StoreError("program:unowned_review_result") from exc
+            raw, _digest, _info = read_composition_file(root, relative)
+            if hashlib.sha256(raw.rstrip(b"\n")).hexdigest() != review.result_sha256 \
+                    or canonical_json(load_json_object(raw)).encode() != raw.rstrip(b"\n"):
+                raise StoreError("program:review_result_digest")
+            artifact_path = Path(review.candidate.artifact_path)
+            try:
+                artifact_relative = artifact_path.relative_to(root)
+            except ValueError as exc:
+                raise StoreError("program:unowned_artifact") from exc
+            raw_artifact, _digest, _info = read_composition_file(root, artifact_relative)
+            artifact = ReviewArtifact(artifact_path)
+            view = artifact.validated_read()
+            if hashlib.sha256(raw_artifact.rstrip(b"\n")).hexdigest() != review.artifact_sha256 \
+                    or view.candidate.candidate_sha != review.reviewed_candidate_sha \
+                    or view.input_sha256 != review.candidate.input_sha256:
+                raise StoreError("program:review_artifact_binding")
+            bounded_result = PipelineResult.parse(load_json_object(raw), artifact=artifact)
+            result = read_result(path, artifact)
+            if result != bounded_result or result.artifact_ref != str(artifact.path):
+                raise StoreError("program:review_result_identity")
+            if read_composition_file(root, relative)[0] != raw:
+                raise StoreError("program:review_result_changed")
+            pipeline = _ParentReviewPipeline(lambda _call: None)
+            if review.verdict == "accepted":
+                if admission is None or intent is None:
+                    raise StoreError("program:parent_admission_required")
+                from .nextgen_program_adapter import fixture_composition_spec
+                from .review_pipeline import _review_spec_binding
+                expected_spec = fixture_composition_spec(intent, spec.request_id,
+                                                         spec.parent_correlation_id, review_root)
+                if review.review_spec != _review_spec_binding(expected_spec):
+                    raise StoreError("program:untrusted_verification_spec")
+                # Ignore receipt-supplied executable paths. The command the
+                # fresh trusted gate runs comes only from the accepted intent.
+                spec = expected_spec
+                proof = pipeline._read_verification_proof(result.attempts[-1], view, spec)
+                if not proof["outcomes"] or result.status != "accepted":
+                    raise StoreError("program:missing_verification_evidence")
+                # Only the already reconstructed spec and derived paths reach
+                # this trusted fresh check; a disk receipt grants no authority.
+                fresh = pipeline.require_accepted(spec, path, artifact)
+                if fresh != result:
+                    raise StoreError("program:fresh_verification_mismatch")
+                if pipeline._read_verification_proof(result.attempts[-1], view, spec) != proof:
+                    raise StoreError("program:verification_receipt_changed")
+            else:
+                # Negative replay is evidence only. It cannot grant admission or
+                # synthesize a positive fallback from an old accepted file.
+                resumed = pipeline.resume(spec, artifact)
+                if resumed != result:
+                    raise StoreError("program:review_replay_mismatch")
+            if result.candidate_sha != review.reviewed_candidate_sha:
+                raise StoreError("program:review_candidate")
+            if review.verdict == "accepted" and (not result.attempts or not any(
+                    item.technical.session_id == review.technical_session_id
+                    and item.client.session_id == review.client_session_id
+                    and item.technical.session_id != item.client.session_id
+                    for item in result.attempts)):
+                raise StoreError("program:review_session_claims")
+            if review.verdict != "accepted" and result.status != review.verdict \
+                    and not (review.verdict == "inconclusive" and result.status in {"cancelled", "blocked_owner"}):
+                raise StoreError("program:review_nonpass")
+            return result, spec, view
+        except (OSError, ValueError, TypeError, KeyError, WorkError) as exc:
+            if isinstance(exc, StoreError):
+                raise
+            raise StoreError("program:review_reopen_failed") from exc
 
     def observe_execution(self, lease: AttemptLease, result: ExecutionResult, *,
                           before: Mapping[str, str | None], current: Mapping) -> None:
@@ -1031,6 +1611,18 @@ class NextGenStore:
             state, next_wait, self.clock() + delay, reason, key, repeated, self.clock(), task.task_id))
         self._event(conn, task.task_id, "task.backoff" if state == "retry_wait" else "task.blocked",
                     {"reason": reason, "fingerprint": key, "seconds": delay})
+
+    # Unknown program outcomes carry only a short typed reason.
+    def fail_program(self, lease: AttemptLease, reason: str) -> None:
+        def fail(conn):
+            self._fence_attempt(conn, lease)
+            task = self._typed_task(conn, lease.task_id)
+            if not isinstance(reason, str) or not reason or len(reason) > 160:
+                reason = "program.unknown"
+            self._event(conn, task.task_id, "recovery.interrupted", {"reason": "program_unknown_not_success"},
+                        attempt_id=lease.attempt_id)
+            self._retry_or_block(conn, task, "unknown", None, reason)
+        self._execute(fail, write=True)
 
     def observe_tail(self, lease: AttemptLease, current: Mapping) -> str:
         """Freshly re-read the complete evidence chain before independent acceptance."""
@@ -1347,6 +1939,9 @@ class NextGenStore:
         with self._lock:
             if self._closed:
                 return
+            if getattr(self, "_program_store", None) is not None:
+                self._program_store.close()
+                self._program_store = None
             self._closed = True
             self._root.close()
             self._changed.notify_all()

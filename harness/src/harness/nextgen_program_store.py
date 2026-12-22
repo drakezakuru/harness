@@ -1,0 +1,618 @@
+"""Append-only, fenced records for optional detached-candidate program composition.
+
+This store never turns a detached git commit into a parent worktree effect.
+Lineage is keyed by run/run_epoch/attempt/lease/task/intent/parent-base.  It is a
+separate database, so existing strict Phase2 rows and SELECT contracts remain
+unchanged.  There are no provider factories or configuration/credential reads.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sqlite3
+import threading
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from .nextgen_policy import PinnedStateDirectory, PolicyError
+from .nextgen_work import (
+    AttemptLease, ProcessIdentity, ReviewVerdict, WorkError, _finite_seconds,
+    canonical_json, digest_json, load_json_object,
+)
+
+COMPOSITION_VERSION = 1
+_COMPONENTS = frozenset({"builder", "technical", "client", "repair-builder", "scanner", "check"})
+_HEX40 = re.compile(r"[0-9a-f]{40}\Z").fullmatch
+_HEX64 = re.compile(r"[0-9a-f]{64}\Z").fullmatch
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z").fullmatch
+
+
+class ProgramStoreError(WorkError):
+    """Stable private-store and lineage failures; always fail closed."""
+
+
+def _keys(value: Any, fields: type, label: str) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or set(value) != set(fields.__dataclass_fields__):
+        raise ProgramStoreError("program_store:" + label + "_schema")
+    return dict(value)
+
+
+def _identity(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value or len(value) > 256 \
+            or any(ord(c) < 33 or ord(c) > 126 for c in value):
+        raise ProgramStoreError("program_store:" + field)
+    return value
+
+
+def _path(value: Any) -> str:
+    if not isinstance(value, str) or not value or not Path(value).is_absolute() or "\x00" in value:
+        raise ProgramStoreError("program_store:path")
+    return value
+
+
+COMPOSITION_EVIDENCE_LIMIT = 1024 * 1024
+
+
+def read_composition_file(root: Path, relative: str | Path, *, max_bytes: int = COMPOSITION_EVIDENCE_LIMIT):
+    """Read only a regular, privately owned file beneath a pinned state root.
+
+    Paths are relative DTO fields, never caller-provided absolute filenames.
+    ``atomic_write`` supplies full ancestry traversal, O_NOFOLLOW opens,
+    same-device/hardlink checks, and growth/replacement checks. The additional
+    directory-fd pass pins owner and mode for every directory below the trusted
+    root, and confirms that the file it describes is the file actually read.
+    """
+    from .atomic_write import _open_dir_chain, file_identity, safe_open_read_bytes
+    from .port import ToolError
+    import stat
+    fd, parent = -1, -1
+    try:
+        if not isinstance(root, Path) or not root.is_absolute() \
+                or type(max_bytes) is not int or not 0 < max_bytes <= COMPOSITION_EVIDENCE_LIMIT:
+            raise ProgramStoreError("program:bounded_evidence_configuration")
+        from .atomic_write import _validate_rel_parts
+        parts = _validate_rel_parts(relative)
+        # The root itself is derived from PinnedStateDirectory state, not from
+        # review JSON. No provided absolute receipt/identity path is opened.
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        root_info = os.fstat(fd)
+        if root_info.st_uid != os.getuid() or root_info.st_mode & 0o077:
+            raise ProgramStoreError("program:private_evidence_root_required")
+        for component in parts[:-1]:
+            next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+            info = os.fstat(fd)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ProgramStoreError("program:private_evidence_directory_required")
+        parent, _root_dev = _open_dir_chain(root, parts[:-1])
+        before = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+        mode = stat.S_IMODE(before.st_mode)
+        if not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() \
+                or mode not in {0o400, 0o600}:
+            raise ProgramStoreError("program:private_regular_evidence_required")
+        raw, digest, info = safe_open_read_bytes(root, Path(*parts), max_bytes=max_bytes)
+        after = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) \
+                or file_identity(before) != file_identity(info) \
+                or after.st_uid != os.getuid() or stat.S_IMODE(after.st_mode) != mode:
+            raise ProgramStoreError("program:evidence_changed_while_reading")
+        return raw, digest, info
+    except ProgramStoreError:
+        raise
+    except (OSError, TypeError, ValueError, ToolError) as exc:
+        raise ProgramStoreError("program:bounded_evidence_read") from exc
+    finally:
+        for descriptor in (fd, parent):
+            if descriptor >= 0:
+                os.close(descriptor)
+
+
+@dataclass(frozen=True)
+class CandidateRef:
+    """An immutable detached candidate, mapped to one exact durable attempt."""
+
+    schema_version: int
+    generation_id: str
+    run_id: str
+    run_epoch: int
+    attempt_id: str
+    lease_epoch: int
+    task_id: str
+    intent_digest: str
+    parent_base_sha: str
+    candidate_sha: str
+    artifact_path: str
+    artifact_sha256: str
+    input_sha256: str
+    body_sha256: str
+    tail_sha256: str
+
+    def __post_init__(self) -> None:
+        if self.schema_version != COMPOSITION_VERSION:
+            raise ProgramStoreError("candidate:version")
+        for name in ("generation_id", "run_id", "attempt_id", "task_id"):
+            _identity(getattr(self, name), name)
+        expected = digest_json({"run_id": self.run_id, "run_epoch": self.run_epoch,
+            "attempt_id": self.attempt_id, "lease_epoch": self.lease_epoch,
+            "task_id": self.task_id, "intent_digest": self.intent_digest,
+            "parent_base_sha": self.parent_base_sha})
+        if self.generation_id != expected:
+            raise ProgramStoreError("candidate:generation_id")
+        if type(self.run_epoch) is not int or type(self.lease_epoch) is not int \
+                or self.run_epoch < 1 or self.lease_epoch < 1:
+            raise ProgramStoreError("candidate:lease")
+        for name in ("parent_base_sha", "candidate_sha"):
+            if not _HEX40(getattr(self, name)):
+                raise ProgramStoreError("candidate:" + name)
+        if not _DIGEST(self.intent_digest):
+            raise ProgramStoreError("candidate:intent_digest")
+        _path(self.artifact_path)
+        for name in ("artifact_sha256", "input_sha256", "body_sha256", "tail_sha256"):
+            if not _HEX64(getattr(self, name)):
+                raise ProgramStoreError("candidate:" + name)
+
+    @classmethod
+    def create(cls, lease: AttemptLease, intent_digest: str, parent_base_sha: str, *,
+               candidate_sha: str, artifact_path: str, artifact_sha256: str,
+               input_sha256: str, body_sha256: str, tail_sha256: str) -> CandidateRef:
+        generation_id = digest_json({"run_id": lease.run_id, "run_epoch": lease.run_epoch,
+            "attempt_id": lease.attempt_id, "lease_epoch": lease.epoch,
+            "task_id": lease.task_id, "intent_digest": intent_digest, "parent_base_sha": parent_base_sha})
+        return cls(COMPOSITION_VERSION, generation_id, lease.run_id, lease.run_epoch,
+            lease.attempt_id, lease.epoch, lease.task_id, intent_digest, parent_base_sha,
+            candidate_sha, artifact_path, artifact_sha256, input_sha256, body_sha256, tail_sha256)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: Any) -> CandidateRef:
+        return cls(**_keys(value, cls, "candidate"))
+
+    def candidate_attempt_lease(self, task_revision: int) -> AttemptLease:
+        if type(task_revision) is not int or task_revision < 1:
+            raise ProgramStoreError("candidate:task_revision")
+        return AttemptLease(self.task_id, self.attempt_id, self.lease_epoch,
+                            self.run_id, self.run_epoch, task_revision)
+
+    @property
+    def candidate_digest(self) -> str:
+        return digest_json({"candidate_ref": self.to_dict(), "detached": True})
+
+    def same_lineage(self, lease: AttemptLease, intent_digest: str, parent_base_sha: str) -> bool:
+        return (self.run_id, self.run_epoch, self.attempt_id, self.lease_epoch,
+                self.task_id, self.intent_digest, self.parent_base_sha) == (
+                lease.run_id, lease.run_epoch, lease.attempt_id, lease.epoch,
+                lease.task_id, intent_digest, parent_base_sha)
+
+
+@dataclass(frozen=True)
+class ComponentObservation:
+    """An actual dedicated child process identity, observed before its wait loop."""
+
+    schema_version: int
+    generation_id: str
+    component: str
+    request_id: str
+    correlation_id: str
+    identity: ProcessIdentity
+    pgid: int
+    argv_sha256: str
+    started_wall_seconds: float
+    started_monotonic: float
+
+    def __post_init__(self) -> None:
+        if self.schema_version != COMPOSITION_VERSION or self.component not in _COMPONENTS:
+            raise ProgramStoreError("process:component")
+        for name in ("generation_id", "request_id"):
+            _identity(getattr(self, name), name)
+        if not isinstance(self.correlation_id, str) or len(self.correlation_id) > 256:
+            raise ProgramStoreError("process:correlation")
+        if type(self.identity) is not ProcessIdentity or type(self.pgid) is not int \
+                or self.pgid != self.identity.pid or not _HEX64(self.argv_sha256):
+            raise ProgramStoreError("process:identity")
+        if any(type(value) not in (int, float) or not 0 <= value
+               for value in (self.started_wall_seconds, self.started_monotonic)):
+            raise ProgramStoreError("process:timing")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: Any) -> ComponentObservation:
+        raw = _keys(value, cls, "process")
+        raw["identity"] = ProcessIdentity.from_dict(_keys(raw["identity"], ProcessIdentity, "identity"))
+        return cls(**raw)
+
+
+@dataclass(frozen=True)
+class CandidateProcessEvidence:
+    """Real child timing/exit/group evidence, explicitly not a parent FileEffect."""
+
+    identity: ProcessIdentity
+    argv_sha256: str
+    started_wall_seconds: float
+    ended_wall_seconds: float
+    started_monotonic: float
+    ended_monotonic: float
+    exit_code: int
+    waiter_observed_exit: bool
+    group_reaped: bool
+    candidate_sha: str
+    parent_effects: str = "not-applicable-detached-generation"
+
+    def __post_init__(self) -> None:
+        if type(self.identity) is not ProcessIdentity or not _HEX64(self.argv_sha256):
+            raise ProgramStoreError("candidate_process:identity")
+        for name in ("started_wall_seconds", "ended_wall_seconds", "started_monotonic", "ended_monotonic"):
+            _finite_seconds(getattr(self, name), name, zero=True)
+        if self.ended_wall_seconds < self.started_wall_seconds \
+                or self.ended_monotonic < self.started_monotonic:
+            raise ProgramStoreError("candidate_process:time_order")
+        if type(self.exit_code) is not int or type(self.waiter_observed_exit) is not bool \
+                or type(self.group_reaped) is not bool or not _HEX40(self.candidate_sha):
+            raise ProgramStoreError("candidate_process:observation")
+        if self.parent_effects != "not-applicable-detached-generation":
+            raise ProgramStoreError("candidate_process:parent_effects")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: Any) -> CandidateProcessEvidence:
+        raw = _keys(value, cls, "process_evidence")
+        raw["identity"] = ProcessIdentity.from_dict(_keys(raw["identity"], ProcessIdentity, "identity"))
+        return cls(**raw)
+
+
+@dataclass(frozen=True)
+class ComponentEvidence:
+    observation: ComponentObservation
+    evidence: CandidateProcessEvidence
+
+    def __post_init__(self) -> None:
+        if type(self.observation) is not ComponentObservation or type(self.evidence) is not CandidateProcessEvidence \
+                or self.evidence.identity != self.observation.identity:
+            raise ProgramStoreError("generation:process_binding")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"observation": self.observation.to_dict(), "evidence": self.evidence.to_dict()}
+
+    @classmethod
+    def from_dict(cls, value: Any) -> ComponentEvidence:
+        raw = _keys(value, cls, "component")
+        return cls(ComponentObservation.from_dict(raw["observation"]),
+                   CandidateProcessEvidence.from_dict(raw["evidence"]))
+
+
+@dataclass(frozen=True)
+class GenerationExecution:
+    """Real child evidence plus explicit absence of parent-worktree effects."""
+
+    candidate: CandidateRef
+    processes: tuple[ComponentEvidence, ...]
+    result_sha256: str
+    result_path: str
+    parent_effects: str = "not-applicable-detached-generation"
+
+    def __post_init__(self) -> None:
+        if type(self.candidate) is not CandidateRef or type(self.processes) is not tuple \
+                or not self.processes or any(type(item) is not ComponentEvidence for item in self.processes):
+            raise ProgramStoreError("generation:evidence")
+        if self.parent_effects != "not-applicable-detached-generation" or not _HEX64(self.result_sha256) \
+                or not _path(self.result_path):
+            raise ProgramStoreError("generation:parent_effects")
+        for item in self.processes:
+            if item.observation.generation_id != self.candidate.generation_id:
+                raise ProgramStoreError("generation:process_lineage")
+            if item.evidence.candidate_sha not in {self.candidate.candidate_sha, self.candidate.parent_base_sha}:
+                raise ProgramStoreError("generation:candidate_identity")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"candidate": self.candidate.to_dict(), "processes": [item.to_dict() for item in self.processes],
+                "result_sha256": self.result_sha256, "result_path": self.result_path, "parent_effects": self.parent_effects}
+
+    @classmethod
+    def from_dict(cls, value: Any) -> GenerationExecution:
+        raw = _keys(value, cls, "execution")
+        return cls(CandidateRef.from_dict(raw["candidate"]),
+                   tuple(ComponentEvidence.from_dict(item) for item in raw["processes"]),
+                   raw["result_sha256"], raw["result_path"], raw["parent_effects"])
+
+
+@dataclass(frozen=True)
+class CandidateReviewResult:
+    """Bounded Phase3 result mapped to the exact durable Phase2 lease."""
+
+    lease: AttemptLease
+    candidate: CandidateRef
+    pipeline_result: dict[str, Any]
+    result_path: str
+
+    def __post_init__(self) -> None:
+        from .nextgen_review_models import PipelineResult, canonical
+        if type(self.lease) is not AttemptLease or type(self.candidate) is not CandidateRef \
+                or (self.candidate.attempt_id, self.candidate.task_id) != (
+                    self.lease.attempt_id, self.lease.task_id):
+            raise ProgramStoreError("program_result:lineage")
+        _path(self.result_path)
+        if len(canonical(self.pipeline_result)) > 1024 * 1024:
+            raise ProgramStoreError("program_result:bounded")
+        parsed = PipelineResult.parse(self.pipeline_result)
+        if parsed.candidate_sha != self.candidate.candidate_sha or parsed.input_sha256 != self.candidate.input_sha256:
+            raise ProgramStoreError("program_result:candidate")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: Any) -> CandidateReviewResult:
+        raw = _keys(value, cls, "result")
+        raw["lease"] = AttemptLease(**_keys(raw["lease"], AttemptLease, "lease"))
+        raw["candidate"] = CandidateRef.from_dict(raw["candidate"])
+        return cls(**raw)
+
+
+@dataclass(frozen=True)
+class GenerationNonpass:
+    """A builder outcome that never created an admissible detached candidate."""
+
+    generation_id: str
+    status: str
+    reason: str
+    processes: tuple[ComponentEvidence, ...] = ()
+    result_path: str = ""
+    result_sha256: str = ""
+
+    def __post_init__(self) -> None:
+        if not _DIGEST(self.generation_id) or self.status not in {"cancelled", "rejected", "unknown"} \
+                or not isinstance(self.reason, str) or not self.reason or len(self.reason) > 160:
+            raise ProgramStoreError("generation:nonpass_lineage")
+        if type(self.processes) is not tuple or len(self.processes) > 1 \
+                or any(type(item) is not ComponentEvidence or item.observation.component != "builder"
+                       or item.observation.generation_id != self.generation_id for item in self.processes):
+            raise ProgramStoreError("generation:nonpass_processes")
+        if bool(self.result_path) != bool(self.result_sha256):
+            raise ProgramStoreError("generation:nonpass_result")
+        if self.result_path:
+            _path(self.result_path)
+            if not _HEX64(self.result_sha256):
+                raise ProgramStoreError("generation:nonpass_result")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"generation_id": self.generation_id, "status": self.status, "reason": self.reason,
+                "processes": [item.to_dict() for item in self.processes],
+                "result_path": self.result_path, "result_sha256": self.result_sha256}
+
+    @classmethod
+    def from_dict(cls, value: Any) -> GenerationNonpass:
+        raw = _keys(value, cls, "nonpass")
+        return cls(raw["generation_id"], raw["status"], raw["reason"],
+                   tuple(ComponentEvidence.from_dict(item) for item in raw["processes"]),
+                   raw["result_path"], raw["result_sha256"])
+
+
+@dataclass(frozen=True)
+class GenerationReview:
+    candidate: CandidateRef
+    reviewed_candidate_sha: str
+    verdict: str
+    reason: str
+    result_sha256: str
+    technical_session_id: str
+    client_session_id: str
+    artifact_sha256: str
+    review_spec: dict[str, Any]
+    result_path: str
+
+    def __post_init__(self) -> None:
+        if type(self.candidate) is not CandidateRef or self.candidate.candidate_sha != self.reviewed_candidate_sha \
+                or not _HEX40(self.reviewed_candidate_sha) or not _HEX64(self.result_sha256) \
+                or not _HEX64(self.artifact_sha256):
+            raise ProgramStoreError("generation:review_lineage")
+        if self.verdict not in {"accepted", "repair_required", "verification_required", "inconclusive", "cancelled"} \
+                or not isinstance(self.reason, str) or len(self.reason) > 160:
+            raise ProgramStoreError("generation:review_status")
+        for name in ("technical_session_id", "client_session_id"):
+            _identity(getattr(self, name), name)
+        _path(self.result_path)
+        self.pipeline_spec(self.candidate.artifact_path)
+
+    def pipeline_spec(self, state_root):
+        """Reconstruct only durable, non-secret reviewer/check configuration."""
+        from .nextgen_review_models import Budget, ReviewerProfile
+        from .review_pipeline import ReviewSpec, TrustedCheck, _review_spec_binding
+        if set(self.review_spec) != {"request_id", "parent_correlation_id", "profiles",
+                                     "reviewers_sha256", "required_checks"}:
+            raise ProgramStoreError("generation:review_spec")
+        try:
+            profiles = tuple(ReviewerProfile.parse(item) for item in self.review_spec["profiles"])
+            if len(profiles) != 2 or [item.view for item in profiles] != ["technical", "client"]:
+                raise ProgramStoreError("generation:review_spec")
+            checks = tuple(TrustedCheck(item["check_id"], tuple(item["argv"]), item["timeout_s"])
+                           for item in self.review_spec["required_checks"])
+            spec = ReviewSpec(self.review_spec["request_id"], self.review_spec["parent_correlation_id"],
+                              Path(state_root), *profiles, checks, Budget(seconds=1.0, steps=2))
+            if _review_spec_binding(spec) != self.review_spec:
+                raise ProgramStoreError("generation:review_spec")
+            return spec
+        except (KeyError, IndexError, TypeError, ValueError, WorkError) as exc:
+            raise ProgramStoreError("generation:review_spec") from exc
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: Any) -> GenerationReview:
+        raw = _keys(value, cls, "review")
+        raw["candidate"] = CandidateRef.from_dict(raw["candidate"])
+        return cls(**raw)
+
+
+@dataclass(frozen=True)
+class ProgramReview:
+    """The verdict and an ephemeral, parent-issued positive-admission capability.
+
+    The capability is deliberately absent from serialized evidence. A result
+    reconstructed after a restart must go through two new reviewer processes;
+    restoring a receipt cannot restore execution authority.
+    """
+
+    review: GenerationReview
+    verdict: ReviewVerdict
+    execution: GenerationExecution | None = None
+    admission: object = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if type(self.review) is not GenerationReview or type(self.verdict) is not ReviewVerdict \
+                or (self.execution is not None and type(self.execution) is not GenerationExecution) \
+                or (self.review.verdict != "accepted" and self.admission is not None):
+            raise ProgramStoreError("generation:review_contract")
+
+
+class _Lineage:
+    """Public compatibility slot intentionally absent for parent FileEffects."""
+
+    def __init__(self, candidate: CandidateRef):
+        self.candidate = candidate
+
+    @staticmethod
+    def validate_evidence(item: CandidateProcessEvidence) -> None:
+        if type(item) is not CandidateProcessEvidence:
+            raise ProgramStoreError("candidate_process:type")
+
+
+class ProgramGenerationStore:
+    """Private append-only database; no mutation-through-inspection interface."""
+
+    def __init__(self, directory: str | Path, *, clock: Callable[[], float],
+                 fence: Callable[[AttemptLease], None] | None = None):
+        self.directory = Path(directory)
+        self._fence = fence
+        self._root = PinnedStateDirectory(self.directory)
+        self.clock = clock
+        self._lock = threading.RLock()
+        self._closed = False
+        try:
+            self._ensure()
+        except Exception:
+            self._root.close()
+            self._closed = True
+            raise
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._closed:
+            raise ProgramStoreError("program_store:closed")
+        conn = self._root.connect()
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _ensure(self) -> None:
+        try:
+            conn = self._connect()
+            try:
+                version = conn.execute("PRAGMA user_version").fetchone()[0]
+                if version not in (0, COMPOSITION_VERSION):
+                    raise ProgramStoreError("program_store:schema_version")
+                if version == 0:
+                    conn.executescript("""
+                    CREATE TABLE records (
+                        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                        attempt_id TEXT NOT NULL, kind TEXT NOT NULL,
+                        record_digest TEXT NOT NULL, previous_digest TEXT NOT NULL,
+                        record_json TEXT NOT NULL,
+                        UNIQUE(attempt_id, record_digest));
+                    """)
+                    conn.execute("PRAGMA user_version=" + str(COMPOSITION_VERSION))
+                conn.commit()
+                os.chmod("state.sqlite3", 0o600, dir_fd=self._root._fd, follow_symlinks=False)
+                self._root.verify_database(conn)
+            finally:
+                self._root.close_connection(conn)
+        except (OSError, PolicyError, sqlite3.Error) as exc:
+            raise ProgramStoreError("program_store:private_path") from exc
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._root.close()
+
+    def append(self, lease: AttemptLease, kind: str, record: Any, *,
+               fence: Callable[[AttemptLease], None] | None = None) -> str:
+        if fence is None:
+            fence = self._fence
+        if fence is None:
+            raise ProgramStoreError("program_store:fence_required")
+        if not isinstance(lease, AttemptLease) or kind not in {
+            "claimed", "process", "candidate", "reviewed", "nonpass", "interrupted"
+        }:
+            raise ProgramStoreError("program_store:record_type")
+        if hasattr(record, "to_dict"):
+            value = record.to_dict()
+        elif isinstance(record, Mapping):
+            value = dict(record)
+        else:
+            raise ProgramStoreError("program_store:record")
+        raw = canonical_json({"schema_version": COMPOSITION_VERSION, "lease": asdict(lease),
+                              "kind": kind, "record": value})
+        if len(raw) > 2 * 1024 * 1024:
+            raise ProgramStoreError("program_store:record_bounded")
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        with self._lock:
+            fence(lease)
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                fence(lease)
+                previous = conn.execute("SELECT record_digest FROM records WHERE attempt_id=? "
+                                        "ORDER BY sequence DESC LIMIT 1", (lease.attempt_id,)).fetchone()
+                previous_digest = previous[0] if previous else "0" * 64
+                duplicate = conn.execute("SELECT record_json,kind FROM records WHERE attempt_id=? AND record_digest=?",
+                                         (lease.attempt_id, digest)).fetchone()
+                if duplicate is not None:
+                    if duplicate["record_json"] != raw or duplicate["kind"] != kind:
+                        raise ProgramStoreError("program_store:duplicate_conflict")
+                    raise ProgramStoreError("program_store:stale_or_duplicate")
+                conn.execute("INSERT INTO records(attempt_id,kind,record_digest,previous_digest,record_json) VALUES(?,?,?,?,?)",
+                             (lease.attempt_id, kind, digest, previous_digest, raw))
+                conn.commit()
+                return digest
+            except (OSError, PolicyError, sqlite3.Error) as exc:
+                if conn.in_transaction:
+                    conn.rollback()
+                raise ProgramStoreError("program_store:append_failed") from exc
+            finally:
+                self._root.close_connection(conn)
+
+    def records(self, lease: AttemptLease, *, fence: Callable[[AttemptLease], None] | None = None) -> list[dict[str, Any]]:
+        if not isinstance(lease, AttemptLease):
+            raise ProgramStoreError("program_store:lease")
+        fence = None if fence is None else fence
+        if fence is not None:
+            fence(lease)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM records WHERE attempt_id=? ORDER BY sequence", (lease.attempt_id,)).fetchall()
+                result, previous = [], "0" * 64
+                for row in rows:
+                    raw = row["record_json"]
+                    if row["previous_digest"] != previous \
+                            or row["record_digest"] != hashlib.sha256(raw.encode()).hexdigest():
+                        raise ProgramStoreError("program_store:chain")
+                    value = load_json_object(raw)
+                    stored_lease = AttemptLease(**_keys(value.get("lease"), AttemptLease, "lease"))
+                    if value.get("schema_version") != COMPOSITION_VERSION or value.get("kind") != row["kind"] \
+                            or (stored_lease.task_id, stored_lease.attempt_id) != (lease.task_id, lease.attempt_id):
+                        raise ProgramStoreError("program_store:lineage")
+                    result.append({"sequence": row["sequence"], "kind": row["kind"],
+                                   "record_digest": row["record_digest"],
+                                   "lease": asdict(stored_lease), "record": value["record"]})
+                    previous = row["record_digest"]
+                return result
+            finally:
+                self._root.close_connection(conn)
