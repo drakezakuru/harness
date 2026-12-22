@@ -174,7 +174,6 @@ class HarnessActuator:
         *,
         max_steps: int = 400,
         max_minutes: float = 120.0,
-        max_tokens: int = 2048,
         heartbeat_every: float = HEARTBEAT_EVERY,
         adapter_digest: str = harness_runtime.ADAPTER_DIGEST,
         adapter_version: str = harness_runtime.ADAPTER_VERSION,
@@ -185,7 +184,7 @@ class HarnessActuator:
         if not self._runs_root.is_absolute() or self._runs_root.resolve().is_relative_to(Path(store.root).resolve()):
             raise ValueError("runs_root must be an absolute path outside the workspace store")
         self._runs_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._resolver, self._max_steps, self._max_minutes, self._max_tokens = resolver, max_steps, max_minutes, max_tokens
+        self._resolver, self._max_steps, self._max_minutes = resolver, max_steps, max_minutes
         self._beat, self._digest, self._version, self._closing = heartbeat_every, adapter_digest, adapter_version, closing
         self._copy_beat_after = COPY_BEAT_AFTER
         self._live: dict[str, _Live] = {}
@@ -521,7 +520,8 @@ class HarnessActuator:
         live = self._live.get(str(prepared.run_id))
         if live is not None and not live.model_profile:
             live.model_profile = model
-        body = json.dumps({"model": model, "messages": messages, "max_tokens": self._max_tokens}, ensure_ascii=False).encode()
+        # A20: native provider generation defaults; neither token wire field is sent.
+        body = json.dumps({"model": model, "messages": messages}, ensure_ascii=False).encode()
         result = await self._gateway.chat(
             auth=auth, run_token=token, raw_body=body, idempotency_key=uuid.uuid5(prepared.run_id, f"model:{n}"),
             correlation_id=str(uuid.uuid5(prepared.run_id, f"corr:{n}")))

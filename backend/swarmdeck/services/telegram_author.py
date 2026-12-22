@@ -25,7 +25,6 @@ class GatewayAuthor:
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
                 ],
-                "max_tokens": 1500,
                 "stream": False,
             },
             ensure_ascii=False,

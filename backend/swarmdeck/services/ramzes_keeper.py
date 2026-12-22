@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from dontdo.guards.secrets import redact_text
+from swarmdeck.gateway.chat import reject_legacy_token_limits
 from swarmdeck.wire.errors import ErrorCode, FieldError, SwarmError
 
 ACTOR = "ramzes-keeper"
@@ -50,7 +51,7 @@ DEFAULT_HARNESS = _REPO_ROOT / "researchers" / "ramzes" / "harness.py"
 INDEX_NAME = "index.json"
 
 SHA256_PREFIX_LEN = 12  # формат корпуса: sha256_12 — первые 12 hex-символов дайджеста
-BENCH_REQUEST_LIMIT = 400  # лимит запросов прогона (как у S8, решение зафиксировано в дизайне §2.6)
+BENCH_REQUEST_LIMIT = 400  # внешний fail-closed предел batch-запросов, не лимит токенов или agent steps
 MIN_SAMPLES_FOR_DEFAULT = 20  # смена дефолта — только при n≥20 замеров на модель (и через ревью)
 DEFAULT_PROBES = ("P1", "P2", "P3", "P4", "P5")
 DEFAULT_MODES = ("system",)
@@ -59,6 +60,9 @@ FALSE_ALARM_SHARE = 0.2  # доля срабатываний триггера б
 FALSE_ALARM_MIN_ROWS = 10  # ...но не раньше, чем наберётся хоть сколько-то статистики
 DETAIL_TAIL_CHARS = 400
 BENCH_TIMEOUT_SECONDS = 7200.0
+# Граница владения: researchers/ramzes/harness.py — внешний отсутствующий в снимке batch-runner.
+# Keeper не создаёт его provider-запросы и не выдумывает для него steps/cycles CLI. Сохраняются только
+# существующие fail-closed ограничения процесса: --limit для числа batch-запросов и timeout в секундах.
 
 STATEMENT_KINDS = frozenset({"scheduled", "spike"})
 
@@ -292,7 +296,6 @@ class ModelBenchSpec:
 
     id: str
     family: str | None = None
-    max_tokens: int = 2500
     extra: Mapping[str, Any] | None = None
     challengers: tuple[str, ...] = ()
 
@@ -335,10 +338,11 @@ def build_bench_config(
         family_presets.extend(spec.challengers)
         cfg: dict[str, Any] = {
             "id": spec.id,
-            "max_tokens": spec.max_tokens,
             "family_presets": _dedup(family_presets),
         }
-        if spec.extra:
+        if spec.extra is not None:
+            # External reasoning options cannot smuggle a removed provider cap into the bench config.
+            reject_legacy_token_limits(spec.extra)
             cfg["extra"] = dict(spec.extra)
         model_cfgs.append(cfg)
 
@@ -365,7 +369,7 @@ def write_bench_config(config: Mapping[str, Any], scratch_dir: Path) -> Path:
 def harness_argv(
     harness_path: Path, config_path: Path, *, limit: int = BENCH_REQUEST_LIMIT, dry_run: bool = False
 ) -> tuple[str, ...]:
-    """Команда прогона: sys.executable + harness + --config + --limit (лимит запросов прогона)."""
+    """Существующий внешний CLI: --config + fail-closed --limit batch-запросов (не agent steps)."""
     argv = [sys.executable, str(harness_path), "--config", str(config_path)]
     if limit > 0:
         argv += ["--limit", str(limit)]

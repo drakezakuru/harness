@@ -38,8 +38,8 @@ def app_client(sm, bridge=None, auth=None):
 
 
 def metadata_adapter(enabled=False):
-    # Intentionally has no secret, HMAC key, prepare or send method.
-    return SimpleNamespace(enabled=enabled, base_url=BASE, default_model=MODEL, max_tokens=2000)
+    # Intentionally has no secret, HMAC key, prepare, send or cap-setting method.
+    return SimpleNamespace(enabled=enabled, base_url=BASE, default_model=MODEL)
 
 
 async def test_capability_readonly_no_secret_access_and_no_effects(sessionmaker, seeded, monkeypatch):
@@ -64,6 +64,7 @@ async def test_capability_readonly_no_secret_access_and_no_effects(sessionmaker,
     assert view["configuration"]["status"] == "metadata_ready"
     assert view["configuration"]["source_id"] == str(source_id)
     assert view["credential_binding"] == "admission_required" and view["remote_verification"] == "not_checked"
+    assert view["configuration"]["max_output_tokens"] == 2000
     assert "127.0.0.1" not in first.text and "secret_hmac" not in first.text and "credential_id" not in first.text
     async with transaction(sessionmaker) as s:
         for table in ("conductor_commands", "chat_messages", "external_operations", "budget_reservations", "usage_events"):
@@ -72,7 +73,7 @@ async def test_capability_readonly_no_secret_access_and_no_effects(sessionmaker,
 
 @pytest.mark.parametrize(("case", "reason"), [
     ("missing", "source_mapping_missing"), ("price", "price_unknown"),
-    ("cap", "output_cap_unavailable"), ("ambiguous", "source_mapping_ambiguous"),
+    ("cap", "output_cap_unavailable"), ("output_default", "output_cap_unavailable"),
     ("readiness", "network_not_ready"), ("archived", "session_archived"),
 ])
 async def test_capability_configuration_blocked(sessionmaker, owner_sessionmaker, seeded, monkeypatch, case, reason):
@@ -90,6 +91,8 @@ async def test_capability_configuration_blocked(sessionmaker, owner_sessionmaker
                 (await s.get(SourceRow, source_id)).input_price_usd_per_million = None
             elif case == "cap":
                 (await s.get(SourceModelRow, (source_id, "synthetic-alias"))).enforces_max_tokens = False
+            elif case == "output_default":
+                (await s.get(SourceModelRow, (source_id, "synthetic-alias"))).default_max_output = 0
             elif case == "archived":
                 (await s.get(ChatSession, sid)).archived_at = datetime.now(UTC)
             else:
@@ -112,6 +115,7 @@ async def test_capability_unavailable_eligible_revisions_and_authority(sessionma
         assert absent["state"] == "unavailable" and not absent["configured"]
         app.state.conductor_prepared = metadata_adapter(True)
         initial = (await client.get(url)).json()
+        assert initial["configuration"]["max_output_tokens"] == 2000
         assert initial["state"] == "eligible" and initial["available"]
         async with transaction(owner_sessionmaker) as s:
             (await s.get(SourceRow, source_id)).price_revision += 1

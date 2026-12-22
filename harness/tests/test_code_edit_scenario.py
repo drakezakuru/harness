@@ -234,7 +234,8 @@ def test_generated_profile_parses_with_only_time_and_step_limits(tmp_path):
         encoding="utf-8")
     cfg = load(path)
     assert (cfg.limits.seconds, cfg.limits.steps) == (240, 8)
-    assert cfg.model.max_output_tokens is None
+    assert cfg.limits.seconds == 240
+    assert cfg.limits.steps == 8
     assert cfg.model.timeout == 230.0
     assert str(cfg.workspace.root) == str(tmp_path / "work")
 

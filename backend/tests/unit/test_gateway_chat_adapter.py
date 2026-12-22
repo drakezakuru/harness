@@ -1,4 +1,4 @@
-"""Вызов модели агентом через шлюз: пустой ответ «думающей» модели — ошибка формата, а не сбой запуска; предел токенов передаётся."""
+"""Agent gateway requests carry no token budget; null content and bounded retries are unchanged."""
 
 import json
 from types import SimpleNamespace
@@ -25,14 +25,15 @@ async def call(content, **kw):
     return await chat([{"role": "user", "content": "x"}]), gateway
 
 
-async def test_a_normal_reply_is_returned_and_the_default_limit_is_2048():
+async def test_a_normal_reply_is_returned_without_a_token_limit():
     text, gateway = await call('{"action":"finish"}')
-    assert text == '{"action":"finish"}' and gateway.sent[0]["max_tokens"] == 2048
+    assert text == '{"action":"finish"}'
+    assert "max_tokens" not in gateway.sent[0] and "max_completion_tokens" not in gateway.sent[0]
 
 
-async def test_the_configured_limit_is_sent():
-    _, gateway = await call("ok", max_tokens=4096)
-    assert gateway.sent[0]["max_tokens"] == 4096
+def test_the_removed_token_limit_cannot_be_forwarded():
+    with pytest.raises(TypeError):
+        gateway_chat(None, auth=None, run_token="t", model="m", max_tokens=4096)
 
 
 async def test_a_null_content_becomes_an_empty_reply_for_the_loop_to_treat_as_a_format_error():

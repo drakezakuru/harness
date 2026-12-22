@@ -28,7 +28,7 @@ def test_doctor_catalog_and_explicit_generation_are_independent(tmp_path, monkey
             return io.BytesIO(b'{"data":[{"id":"picked"}]}')
         assert req.full_url.endswith("/chat/completions")
         data = json.loads(req.data)
-        assert data == {"model": "picked", "max_tokens": 64,
+        assert data == {"model": "picked",
                         "messages": [{"role": "user", "content": "Reply with OK."}]}
         assert timeout <= 15
         raise _http_error(429, {"base_resp": {"status_code": 2056, "status_msg": "private text"}})
@@ -145,7 +145,7 @@ def test_fallback_obeys_approval_quota_and_strict_budget(monkeypatch, failure, u
     assert calls == expected
 
 
-def test_model_request_uses_configured_output_cap(monkeypatch):
+def test_model_request_has_no_provider_token_cap(monkeypatch):
     calls = []
 
     def request(req, timeout):
@@ -156,39 +156,9 @@ def test_model_request_uses_configured_output_cap(monkeypatch):
         }).encode())
 
     monkeypatch.setattr("urllib.request.urlopen", request)
-    reply = HttpModel(ModelConfig(model="picked", max_output_tokens=12345)).complete([])
-    assert calls[0]["max_tokens"] == 12345
+    reply = HttpModel(ModelConfig(model="picked")).complete([])
+    assert "max_tokens" not in calls[0] and "max_completion_tokens" not in calls[0]
     assert reply.finish_reason == "stop"
-
-
-def test_model_omits_max_tokens_when_cap_is_off(monkeypatch):
-    calls = []
-
-    def request(req, timeout):
-        calls.append(json.loads(req.data))
-        return io.BytesIO(json.dumps({
-            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-        }).encode())
-
-    monkeypatch.setattr("urllib.request.urlopen", request)
-    HttpModel(ModelConfig(model="picked", max_output_tokens=None)).complete([])
-    assert "max_tokens" not in calls[0]
-
-
-def test_provider_cap_uses_the_honest_name(monkeypatch):
-    calls = []
-
-    def request(req, timeout):
-        calls.append(json.loads(req.data))
-        return io.BytesIO(json.dumps({
-            "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1},
-        }).encode())
-
-    monkeypatch.setattr("urllib.request.urlopen", request)
-    HttpModel(ModelConfig(model="picked", provider_max_output_tokens=32768)).complete([])
-    assert calls[0]["max_tokens"] == 32768
 
 
 def test_provider_response_id_is_captured(monkeypatch):
@@ -221,11 +191,13 @@ def test_model_without_timeout_uses_the_remaining_budget(monkeypatch):
 
 def test_catalog_and_generation_probe_work_without_a_model_timeout(monkeypatch):
     seen = []
+    requests = []
 
     def request(req, timeout):
         seen.append((req.full_url.rsplit("/", 1)[-1], timeout))
         if req.full_url.endswith("/models"):
             return io.BytesIO(b'{"data":[{"id":"picked"}]}')
+        requests.append(req)
         return io.BytesIO(json.dumps({
             "choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1},
@@ -236,18 +208,22 @@ def test_catalog_and_generation_probe_work_without_a_model_timeout(monkeypatch):
     assert model.check(timeout=7) is True
     assert model.probe_generation().ok is True
     assert seen == [("models", 7), ("completions", 15)]
+    body = json.loads(requests[0].data)
+    assert "max_tokens" not in body and "max_completion_tokens" not in body
 
 
-def test_model_limits_accept_off():
+def test_model_limits_accept_off_and_reject_legacy_token_caps():
     from sqwidix.config import ConfigError, parse
 
-    cfg = parse({"model": {"timeout": "off", "max_output_tokens": "off"}})
+    cfg = parse({"model": {"timeout": "off"}})
     assert cfg.model.timeout is None
-    assert cfg.model.max_output_tokens is None
-    for key in ("timeout", "max_output_tokens"):
-        for bad in (True, -1, "32768", "none"):
-            with pytest.raises(ConfigError):
-                parse({"model": {key: bad}})
+    for bad in (True, -1, "32768"):
+        with pytest.raises(ConfigError):
+            parse({"model": {"timeout": bad}})
+    for field in ("max_output_tokens", "provider_max_output_tokens"):
+        for value in (None, "off", 0, 16384):
+            with pytest.raises(ConfigError, match=rf"{field}.*A20"):
+                parse({"model": {field: value}})
 
 
 class _Stream(io.BytesIO):
@@ -360,10 +336,10 @@ def test_stream_config_is_a_bool():
             parse({"model": {"stream": bad}})
 
 
-def test_max_output_tokens_is_validated():
+def test_legacy_output_token_config_is_a_typed_migration_error():
     from sqwidix.config import ConfigError, parse
 
-    assert parse({"model": {"max_output_tokens": 16384}}).model.max_output_tokens == 16384
-    for bad in (0, -1, True, 1.5, "32768"):
-        with pytest.raises(ConfigError):
-            parse({"model": {"max_output_tokens": bad}})
+    for field in ("max_output_tokens", "provider_max_output_tokens"):
+        for bad in (0, -1, True, 1.5, "32768", 16384, "off", None):
+            with pytest.raises(ConfigError, match=rf"{field}.*A20"):
+                parse({"model": {field: bad}})

@@ -32,7 +32,6 @@ async def snapshot(session, owner, session_id, adapter) -> dict[str, Any]:
     }
     blocked = None
     if configured:
-        configuration["max_output_tokens"] = adapter.max_tokens
         if not allowed_bridge_url(adapter.base_url):
             blocked = "bridge_endpoint_not_authorized"
         else:
@@ -47,6 +46,7 @@ async def snapshot(session, owner, session_id, adapter) -> dict[str, Any]:
                 credential.manual_enabled.label("credential_enabled"), credential.health.label("credential_health"),
                 credential.zone, credential.expires_at, credential.endpoint_policy_id.label("credential_policy"),
                 model.alias, model.enabled.label("model_enabled"), model.enforces_max_tokens, model.max_output_cap,
+                model.default_max_output,
             ).join(credential, credential.credential_id == source.credential_id)
                 .join(model, model.source_id == source.source_id)
                 .where(source.base_url == adapter.base_url,
@@ -57,7 +57,7 @@ async def snapshot(session, owner, session_id, adapter) -> dict[str, Any]:
             else:
                 row = rows[0]
                 configuration.update(source_id=str(row["source_id"]), source_revision=str(row["revision"]),
-                                     price_revision=str(row["price_revision"]))
+                                     price_revision=str(row["price_revision"]), max_output_tokens=row["default_max_output"])
                 if not (
                     row["source_enabled"] and row["credential_enabled"] and row["model_enabled"]
                     and row["protocol"] == "openai_chat" and row["kind"] == "bridge"
@@ -70,7 +70,8 @@ async def snapshot(session, owner, session_id, adapter) -> dict[str, Any]:
                     blocked = "source_metadata_unusable"
                 elif row["input_price_usd_per_million"] is None or row["output_price_usd_per_million"] is None:
                     blocked = "price_unknown"
-                elif not row["enforces_max_tokens"] or row["max_output_cap"] < adapter.max_tokens:
+                elif (not row["enforces_max_tokens"] or row["default_max_output"] <= 0
+                      or row["max_output_cap"] < row["default_max_output"]):
                     blocked = "output_cap_unavailable"
         if blocked is None:
             control = await session.get(SystemControl, 1)

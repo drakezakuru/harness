@@ -97,26 +97,22 @@ async def set_limits(
 class LimitsResolver:
     """Эффективные лимиты для запуска: БД (владелец) → env; кэш 30 с, при недоступной БД — значения env."""
 
-    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession], *, env_steps: int, env_tokens: int, clock=time.monotonic) -> None:
-        self._sm, self._env_steps, self._env_tokens, self._clock = sessionmaker, env_steps, env_tokens, clock
-        self._cached: tuple[float, int, int] | None = None
+    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession], *, env_steps: int, clock=time.monotonic) -> None:
+        self._sm, self._env_steps, self._clock = sessionmaker, env_steps, clock
+        self._cached: tuple[float, int] | None = None
 
-    async def _load(self) -> tuple[int, int]:
+    async def _load(self) -> int:
         now = self._clock()
         if self._cached is not None and now - self._cached[0] < _CACHE_SECONDS:
-            return self._cached[1], self._cached[2]
+            return self._cached[1]
         try:
             async with transaction(self._sm) as session:
                 limits = await get_limits(session)
             steps = limits.max_steps if limits.max_steps is not None else self._env_steps
-            tokens = limits.max_tokens if limits.max_tokens is not None else self._env_tokens
         except Exception:  # noqa: BLE001 — настройка не должна ронять запуск
-            steps, tokens = self._env_steps, self._env_tokens
-        self._cached = (now, steps, tokens)
-        return steps, tokens
+            steps = self._env_steps
+        self._cached = (now, steps)
+        return steps
 
     async def max_steps(self) -> int:
-        return (await self._load())[0]
-
-    async def max_tokens(self) -> int:
-        return (await self._load())[1]
+        return await self._load()

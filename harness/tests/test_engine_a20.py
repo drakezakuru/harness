@@ -1,8 +1,7 @@
 """A20/0.1.3.1 engine contract: no token ceiling, empty replies are their own class.
 
 Covers the 0.1.4.0 phase A changes:
-- P0: ModelConfig carries no engine-default token ceiling; provider_max_output_tokens
-  is the honest name for a route that requires the field; [limits].tokens is rejected.
+- P0: provider token limits are typed migration errors, not wire defaults.
 - P1: an empty reply at finish=stop is retried and counted in `empty_replies`,
   never as a protocol error (K2); thinking-only and blocked replies get distinct codes.
 - S132-01: invisible content (zero-width, HTML comments) is stripped before the verdict.
@@ -28,18 +27,16 @@ def _journal(cfg) -> list[dict]:
     return rows
 
 
-def test_config_has_no_engine_token_ceiling() -> None:
+def test_config_has_no_provider_token_ceiling() -> None:
     cfg = parse({})
-    assert cfg.model.max_output_tokens is None
-    assert cfg.model.provider_max_output_tokens is None
+    assert not hasattr(cfg.model, "max_output_tokens")
+    assert not hasattr(cfg.model, "provider_max_output_tokens")
 
 
-def test_provider_cap_is_the_honest_name() -> None:
-    cfg = parse({"model": {"provider_max_output_tokens": 32768}})
-    assert cfg.model.provider_max_output_tokens == 32768
-    assert cfg.model.max_output_tokens is None
-    with pytest.raises(ConfigError, match="provider_max_output_tokens"):
-        parse({"model": {"max_output_tokens": 16384, "provider_max_output_tokens": 32768}})
+def test_legacy_provider_caps_are_typed_migration_errors() -> None:
+    for field in ("max_output_tokens", "provider_max_output_tokens"):
+        with pytest.raises(ConfigError, match=rf"{field}.*A20"):
+            parse({"model": {field: None}})
 
 
 def test_token_budget_config_is_rejected_with_a20() -> None:

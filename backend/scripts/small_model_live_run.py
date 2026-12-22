@@ -227,7 +227,6 @@ def run(args: argparse.Namespace) -> int:
         "SWARMDECK_HOST": "127.0.0.1",
         "SWARMDECK_PORT": str(PORT),
         "SWARMDECK_AGENT_MAX_STEPS": str(args.max_steps),
-        "SWARMDECK_AGENT_MAX_TOKENS": "8192",
         "SWARMDECK_GATEWAY_READ_TIMEOUT": str(args.read_timeout),
         "PYTHONPATH": f"{BACKEND_DIR}:{REPO_DIR}",
     }

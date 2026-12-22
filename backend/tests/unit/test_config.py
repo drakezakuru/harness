@@ -151,12 +151,13 @@ def test_hmac_key_version_defaults_to_one_and_must_be_a_positive_number(tmp_path
             load_settings(env(tmp_path, SWARMDECK_HMAC_KEY_VERSION=bad))
 
 
-def test_agent_max_tokens_defaults_to_8192_and_must_be_in_range(tmp_path):
-    assert load_settings(env(tmp_path)).agent_max_tokens == 8192
-    assert load_settings(env(tmp_path, SWARMDECK_AGENT_MAX_TOKENS="4096")).agent_max_tokens == 4096
-    for bad in ("x", "100", "40000", "-5"):
-        with pytest.raises(ConfigError):
-            load_settings(env(tmp_path, SWARMDECK_AGENT_MAX_TOKENS=bad))
+def test_agent_max_tokens_has_typed_migration_and_no_native_default(tmp_path):
+    assert not hasattr(load_settings(env(tmp_path)), "agent_max_tokens")
+    for value in ("x", "100", "8192", "40000", "-5", "off"):
+        with pytest.raises(ConfigError, match="SWARMDECK_AGENT_MAX_TOKENS.*A20") as exc:
+            load_settings(env(tmp_path, SWARMDECK_AGENT_MAX_TOKENS=value))
+        assert value not in str(exc.value)
+        assert "SWARMDECK_AGENT_MAX_STEPS" in str(exc.value)
 
 
 def test_gateway_read_timeout_defaults_to_120_and_must_be_in_range(tmp_path):

@@ -72,6 +72,7 @@ async def test_a_draft_is_generated_from_the_material_and_the_model_answer_is_sa
     request = json.loads(call["raw_body"])
     assert call["run_token"] == "run-token" and call["idempotency_key"] == command and request["model"] == "m" and request["stream"] is False
     assert json.loads(request["messages"][1]["content"])["source_material"] == "сырой материал"
+    assert set(request) == {"model", "messages", "stream"}
     assert result["status"] == "draft" and await count(sessionmaker, TelegramDraft) == 1
     async with transaction(sessionmaker) as session:
         (version,) = (await session.execute(select(TelegramDraftVersion))).scalars()
@@ -127,7 +128,9 @@ async def test_an_eligible_chat_message_gets_a_short_reply_preview_and_not_a_sen
         (effect,) = (await session.execute(select(TelegramEffect))).scalars()
     assert effect.kind == "chat" and effect.payload["method"] == "sendMessage" and effect.payload["reply_to_message_id"] == 5
     assert len(effect.payload["text"]) == 800 and effect.binding["assignment_action"] == "chat"
-    assert json.loads(json.loads(gateway.calls[0]["raw_body"])["messages"][1]["content"])[0]["text"] == "@swarmbot привет"
+    request = json.loads(gateway.calls[0]["raw_body"])
+    assert set(request) == {"model", "messages", "stream"}
+    assert json.loads(request["messages"][1]["content"])[0]["text"] == "@swarmbot привет"
 
 
 async def test_an_ineligible_chat_message_is_not_sent_to_the_model(sessionmaker):
@@ -163,12 +166,16 @@ async def test_a_reviewer_verdict_from_the_model_is_recorded_and_a_malformed_one
     bot, target, draft = await fixture_draft(sessionmaker)
     task_id, run_id = await reviewer_task(sessionmaker, bot, target)
     verdict = json.dumps({"verdict": "changes_requested", "notes": "уточнить цифры"}, ensure_ascii=False)
-    result = await GatewayAuthor(sessionmaker, Gateway(content=verdict)).review(
+    gateway = Gateway(content=verdict)
+    result = await GatewayAuthor(sessionmaker, gateway).review(
         OWNER, draft.id, 1, auth=auth_for(task_id, run_id), run_token="t", model="m", command_id=uuid.uuid4())
     assert result["status"] == "changes_requested"
     async with transaction(sessionmaker) as session:
         (review,) = (await session.execute(select(TelegramReview).where(TelegramReview.verdict == "changes_requested"))).scalars()
     assert review.reviewer_task_id == task_id and review.notes == "уточнить цифры"
+    request = json.loads(gateway.calls[0]["raw_body"])
+    assert set(request) == {"model", "messages", "stream"}
+    assert json.loads(request["messages"][1]["content"])["text"] == BODY
     for answer in ("не json вообще", json.dumps({"verdict": "approved-by-me", "notes": "x"}), json.dumps({"verdict": "accepted"})):
         with pytest.raises(SwarmError) as error:
             await GatewayAuthor(sessionmaker, Gateway(content=answer)).review(

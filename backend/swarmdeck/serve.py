@@ -134,7 +134,7 @@ class Runtime:
             request_restart=self._request_restart, service_registry=self._load_service_registry(settings),
             credential_keys=self.keys, credential_hmac_key=self.hmac_key, credential_hmac_version=settings.hmac_key_version, trusted_proxies=settings.trusted_proxies,
             patch_seeds_root=Path(settings.sandbox.workroot).parent / "seeds" if settings.sandbox is not None else None,
-            agent_env_limits=(settings.agent_max_steps, settings.agent_max_tokens),
+            agent_env_limits=(settings.agent_max_steps, None),  # historical read-only display; never a model request
             role_router=self._route_role if self.jev is not None else None,
             small_pool=self.small_pool,
         )
@@ -327,7 +327,7 @@ class Runtime:
         )
 
         limits = agent_limits.LimitsResolver(
-            self.sessionmaker, env_steps=settings.agent_max_steps, env_tokens=settings.agent_max_tokens
+            self.sessionmaker, env_steps=settings.agent_max_steps
         )
 
         def port_factory(started, task, bootstrap):
@@ -344,7 +344,6 @@ class Runtime:
                     auth=auth,
                     run_token=started.run_token,
                     model=model,
-                    max_tokens=await limits.max_tokens(),
                 )(messages)
 
             # Рамзес (S3): отказ модели — не стоп, а эскалация стратегий (reframe → prime → swap → jailbreak).
@@ -357,7 +356,7 @@ class Runtime:
                 async def _for_model(msgs: list[dict[str, str]], selected_model: str) -> str:
                     return await gateway_chat(
                         self.gateway, auth=auth, run_token=started.run_token,
-                        model=selected_model, max_tokens=await limits.max_tokens(),
+                        model=selected_model,
                     )(msgs)
 
                 async def _direct(msgs: list[dict[str, str]]) -> str:
@@ -374,7 +373,7 @@ class Runtime:
                     cheap = await model_resolver.resolve(role, False)
                     return await gateway_chat(
                         self.gateway, auth=auth, run_token=started.run_token,
-                        model=cheap, max_tokens=await limits.max_tokens(),
+                        model=cheap,
                     )(msgs)
 
                 journal = RamzesJournal(Path(settings.artifact_dir) / "ramzes" / "log.jsonl"
@@ -478,7 +477,7 @@ class Runtime:
             self.app.state.harness_workspace_store = store  # тот же корень, откуда сервер публикует вход и результат
         return HarnessActuator(
             self.sessionmaker, self.gateway, store, Path(settings.harness_runs_dir), model_resolver,
-            max_steps=settings.agent_max_steps, max_tokens=settings.agent_max_tokens,
+            max_steps=settings.agent_max_steps,
             closing=lambda: self.gateway is not None and self.gateway.shutting_down,
         )
 

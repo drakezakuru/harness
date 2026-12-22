@@ -26,8 +26,8 @@ def refuse(raw: bytes) -> SwarmError:
 
 
 def test_a_plain_request_is_parsed_and_unknown_fields_are_refused_not_dropped():
-    request = chat.parse_chat_request(chat_body("m", temperature=0.5, max_tokens=64))
-    assert (request.model, request.temperature, request.requested_max_output) == ("m", 0.5, 64)
+    request = chat.parse_chat_request(chat_body("m", temperature=0.5))
+    assert (request.model, request.temperature) == ("m", 0.5)
     for extra in ({"functions": []}, {"response_format": {"type": "json_object"}}, {"logit_bias": {}}):
         error = refuse(chat_body("m", **extra))
         assert error.code is ErrorCode.unsupported_feature
@@ -45,7 +45,6 @@ def test_only_one_choice_and_text_messages_are_supported():
 @pytest.mark.parametrize(
     "raw",
     [b"", b"[]", b"null", b'{"model":"m"}', b'{"model":"m","messages":[]}', b'{"model":"m","messages":[{"role":"user","content":"x"}],"temperature":3}',
-     b'{"model":"m","messages":[{"role":"user","content":"x"}],"max_tokens":0}',
      b'{"model":"m","messages":[{"role":"user","content":"x"}],"stream":"yes"}',
      b'{"model":"m","model":"n","messages":[{"role":"user","content":"x"}]}'],
 )
@@ -65,23 +64,29 @@ def test_the_body_limit_is_enforced_before_parsing():
     assert refuse(b" " * (chat.MAX_BODY_BYTES + 1)).code is ErrorCode.payload_too_large
 
 
-def test_the_upstream_body_uses_the_source_model_and_an_explicit_output_limit_and_does_not_mutate_the_request():
-    request = chat.parse_chat_request(chat_body("alias", max_completion_tokens=50, stream=True, temperature=0.2))
-    body = chat.upstream_payload(request, upstream_model="real-model", max_output=50)
-    assert body["model"] == "real-model" and body["max_tokens"] == 50 and "max_completion_tokens" not in body
+def test_the_upstream_body_cannot_contain_an_a20_token_limit():
+    request = chat.parse_chat_request(chat_body("alias", stream=True, temperature=0.2))
+    body = chat.upstream_payload(request, upstream_model="real-model")
+    assert body["model"] == "real-model"
+    assert "max_tokens" not in body and "max_completion_tokens" not in body
     assert body["stream"] is True and body["stream_options"] == {"include_usage": True}
     assert body["temperature"] == 0.2 and request.model == "alias"
-    plain = chat.upstream_payload(chat.parse_chat_request(chat_body("alias")), upstream_model="real", max_output=9)
+    plain = chat.upstream_payload(chat.parse_chat_request(chat_body("alias")), upstream_model="real")
     assert "stream_options" not in plain and plain["stream"] is False
+    for field in ("max_tokens", "max_completion_tokens"):
+        for value in (None, 1):
+            error = refuse(chat_body("m", **{field: value}))
+            assert error.code is ErrorCode.unsupported_feature
+            assert [(f.field, f.code) for f in error.field_errors] == [(field, "a20_unsupported_budget")]
 
 
 def test_the_request_hash_depends_on_route_and_body_but_not_on_key_order():
-    payload = {"model": "up", "messages": [{"role": "user", "content": "x"}], "max_tokens": 5}
+    payload = {"model": "up", "messages": [{"role": "user", "content": "x"}], "temperature": 0.5}
     reordered = dict(reversed(list(payload.items())))
     base = dict(adapter="a/1", source_id="s", source_revision=1, alias="m")
     assert chat.request_hash(payload, **base) == chat.request_hash(reordered, **base)
     assert chat.request_hash(payload, **{**base, "source_revision": 2}) != chat.request_hash(payload, **base)
-    assert chat.request_hash({**payload, "max_tokens": 6}, **base) != chat.request_hash(payload, **base)
+    assert chat.request_hash({**payload, "temperature": 1}, **base) != chat.request_hash(payload, **base)
     assert chat.request_hash(payload, **base).startswith("sha256:")
 
 
@@ -188,7 +193,7 @@ def test_tool_calling_fields_pass_through_and_client_stream_options_are_replaced
         ],
     }).encode()
     request = chat.parse_chat_request(raw)
-    body = chat.upstream_payload(request, upstream_model="up", max_output=100)
+    body = chat.upstream_payload(request, upstream_model="up")
     assert body["tools"][0]["function"]["name"] == "bash" and body["tool_choice"] == "auto"
     assert body["messages"][1]["tool_calls"][0]["id"] == "c1" and body["messages"][2]["tool_call_id"] == "c1"
     assert body["stream_options"] == {"include_usage": True}
@@ -199,5 +204,5 @@ def test_reasoning_content_in_assistant_history_is_accepted():
         {"role": "user", "content": "x"},
         {"role": "assistant", "content": "", "reasoning_content": "думаю", "tool_calls": [{"id": "a", "type": "function", "function": {"name": "bash", "arguments": "{}"}}]},
     ]}).encode()
-    body = chat.upstream_payload(chat.parse_chat_request(raw), upstream_model="up", max_output=10)
+    body = chat.upstream_payload(chat.parse_chat_request(raw), upstream_model="up")
     assert body["messages"][1]["reasoning_content"] == "думаю"

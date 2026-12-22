@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -24,7 +25,7 @@ MAX_BODY_BYTES = 8 * 1024 * 1024  # Wire: тело модельного запр
 # согласованной матрицы возможностей и до неё отвергается.
 SUPPORTED_FIELDS = frozenset(
     {
-        "model", "messages", "temperature", "top_p", "max_tokens", "max_completion_tokens", "stop",
+        "model", "messages", "temperature", "top_p", "stop",
         "stream", "n", "presence_penalty", "frequency_penalty", "seed",
         "tools", "tool_choice", "parallel_tool_calls", "stream_options",
     }
@@ -49,8 +50,6 @@ class ChatRequest(BaseModel):
     messages: list[Message] = Field(min_length=1)
     temperature: float | None = Field(default=None, ge=0, le=2)
     top_p: float | None = Field(default=None, ge=0, le=1)
-    max_tokens: StrictInt | None = Field(default=None, ge=1)
-    max_completion_tokens: StrictInt | None = Field(default=None, ge=1)
     stop: StrictStr | list[StrictStr] | None = None
     stream: StrictBool = False
     n: StrictInt = 1
@@ -63,16 +62,43 @@ class ChatRequest(BaseModel):
     stream_options: dict[str, Any] | None = None
 
     @property
-    def requested_max_output(self) -> int | None:
-        return self.max_completion_tokens or self.max_tokens
-
-    @property
     def user_request_count(self) -> int:
         """Пользовательские запросы для оценки расхода квоты: tool-attachments и служебные
         сообщения не считаются (L8-QUOTA-CLASS)."""
         from swarmdeck.services import provider_errors
 
         return provider_errors.count_user_requests(m.model_dump(exclude_none=True) for m in self.messages)
+
+
+_LEGACY_TOKEN_KEYS = frozenset({"maxtokens", "maxcompletiontokens", "maxoutputtokens"})
+
+
+def _legacy_token_paths(value: Any, *, path: str = "") -> list[str]:
+    """Return every legacy cap location before a schema can ignore or translate it away."""
+    found: list[str] = []
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            name = str(key)
+            sub = f"{path}.{name}" if path else name
+            if isinstance(key, str) and key.casefold().replace("_", "").replace("-", "") in _LEGACY_TOKEN_KEYS:
+                found.append(sub)
+            found.extend(_legacy_token_paths(item, path=sub))
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found.extend(_legacy_token_paths(item, path=f"{path}[{index}]"))
+    return found
+
+
+def reject_legacy_token_limits(value: Any) -> None:
+    """Reject legacy caps by presence, including null and case/separator/camel aliases."""
+    legacy = sorted(_legacy_token_paths(value))
+    if legacy:
+        raise SwarmError(
+            ErrorCode.unsupported_feature,
+            "A20: token budgets are removed. Omit max_tokens/max_output_tokens/max_completion_tokens "
+            "and use seconds/steps/cycles budgets.",
+            field_errors=[FieldError(field=name, code="a20_unsupported_budget") for name in legacy],
+        )
 
 
 def parse_chat_request(raw: bytes) -> ChatRequest:
@@ -84,6 +110,7 @@ def parse_chat_request(raw: bytes) -> ChatRequest:
         raise SwarmError(ErrorCode.validation_error) from exc
     if not isinstance(data, dict):
         raise SwarmError(ErrorCode.validation_error)
+    reject_legacy_token_limits(data)
     unsupported = sorted(set(data) - SUPPORTED_FIELDS)
     if unsupported:
         log.info("неподдержанные поля запроса: %s", ",".join(name[:40] for name in unsupported[:20]))  # только имена, не значения
@@ -103,11 +130,10 @@ def parse_chat_request(raw: bytes) -> ChatRequest:
     return request
 
 
-def upstream_payload(request: ChatRequest, *, upstream_model: str, max_output: int) -> dict[str, Any]:
-    """Тело для источника: модель источника, явный предел выхода, usage в потоке; запрос агента не мутируется."""
-    body: dict[str, Any] = request.model_dump(exclude_none=True, exclude={"max_tokens", "max_completion_tokens"})
+def upstream_payload(request: ChatRequest, *, upstream_model: str) -> dict[str, Any]:
+    """Тело для источника: модель и контент без token budget; usage включается только в потоке."""
+    body: dict[str, Any] = request.model_dump(exclude_none=True)
     body["model"] = upstream_model
-    body["max_tokens"] = max_output
     body.pop("stream_options", None)  # учёт расхода нужен шлюзу: клиентская настройка потока не принимается
     if request.stream:
         body["stream_options"] = {"include_usage": True}
