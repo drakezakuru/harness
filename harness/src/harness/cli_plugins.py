@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import metadata
@@ -84,6 +85,15 @@ def discover_plugins() -> tuple[CliPlugin, ...]:
 
     for plugin in cli_subagents.PLUGINS:
         _add_plugin(by_name, plugin)
+
+    # Do not make top-level fast paths depend on this experimental subsystem.
+    # `sqwidix nextgen --help` still discovers its own subcommands.
+    fast = bool(sys.argv[1:]) and sys.argv[1] in {"--help", "-h", "--version"}
+    if not fast and find_spec(".nextgen_supervisor", __package__) is not None:
+        from .nextgen_supervisor import PLUGINS as NEXTGEN_PLUGINS
+
+        for plugin in NEXTGEN_PLUGINS:
+            _add_plugin(by_name, plugin)
 
     if find_spec("harness_remote") is not None and find_spec("harness_remote.cli_plugins") is not None:
         from harness_remote import cli_plugins as remote_cli_plugins
