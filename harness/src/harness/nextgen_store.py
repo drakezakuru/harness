@@ -876,20 +876,67 @@ class NextGenStore:
             return self._generation_execution(lease).candidate
         return self._execute(read)
 
+    def _composition_step_usage(self, lease: AttemptLease, execution: Any,
+                                result: Any, *, expected_correlation: str | None = None,
+                                exclude_current_reservation: bool = False) -> int:
+        """Revalidate the shared builder/review ledger at detached admission."""
+        from .nextgen_program_store import ProgramStoreError, _step_bound
+        intent = self._typed_intent_for_lease(lease)
+        try:
+            return _step_bound(execution, result, self.program().records(lease), intent.budget.steps,
+                               expected_correlation=expected_correlation,
+                               exclude_current_reservation=exclude_current_reservation)
+        except ProgramStoreError as exc:
+            if str(exc) == "program:step_budget_exhausted":
+                raise StoreError(str(exc)) from exc
+            raise
+
+    def _reserve_generation_review(self, lease: AttemptLease, execution: Any,
+                                   result: Any, correlation_id: str) -> None:
+        from .nextgen_program_store import ProgramStoreError, ReviewStepReservation
+        reservation = ReviewStepReservation(
+            "review:" + lease.attempt_id + ":" + correlation_id,
+            execution.candidate.generation_id, correlation_id)
+        try:
+            self.program().reserve_generation_review(lease, reservation, execution, result,
+                                                     self._typed_intent_for_lease(lease).budget.steps)
+        except ProgramStoreError as exc:
+            # Only this typed resource failure enters the existing non-pass
+            # path. Chain and candidate-binding failures stay terminal.
+            if str(exc) != "program:step_budget_exhausted":
+                raise
+            raise StoreError(str(exc)) from exc
+
     def review_pending(self, lease: AttemptLease) -> ReviewTransmission:
-        """Persist a pending transmission and return its correlation identity."""
+        """Persist a pending transmission and debit its paired review once."""
+        correlation = digest_json({"attempt": lease.attempt_id, "run": lease.run_id,
+            "epoch": lease.epoch, "task": lease.task_id})
+        # Ordinary Phase2 reviews have no detached generation ledger. A detached
+        # candidate must reserve its pair before this method returns to a caller
+        # that can create either reviewer process.
+        try:
+            candidate = self.generation_candidate(lease)
+        except StoreError as exc:
+            if str(exc) != "program:no_detached_candidate":
+                raise
+            candidate = None
+        if candidate is not None:
+            reserved_execution = self._generation_execution(lease)
+            reserved_result = self._reopen_generation(reserved_execution)[1]
+            self._reserve_generation_review(lease, reserved_execution, reserved_result, correlation)
+
         def pending(conn):
             attempt = self._fence_attempt(conn, lease)
             task = self._typed_task(conn, lease.task_id)
             candidate = self._candidate_pending(conn, task, attempt)
+            correlation = digest_json({"attempt": lease.attempt_id, "run": lease.run_id,
+                "epoch": lease.epoch, "task": lease.task_id})
             if task.status is not TaskStatus.REVIEW_WAIT or (attempt.result_json is None and candidate is None):
                 raise StoreError("review:no_candidate")
             if candidate is None:
                 result = ExecutionResult.from_dict(load_json_object(attempt.result_json))
                 if result.attempt_id != lease.attempt_id or result.run_id != attempt.run_id or result.lease_epoch != attempt.lease_epoch:
                     raise StoreError("review:result_lineage")
-            correlation = digest_json({"attempt": lease.attempt_id, "run": lease.run_id,
-                "epoch": lease.epoch, "task": lease.task_id})
             transmission = ReviewTransmission(lease.attempt_id, correlation, task.candidate_digest,
                 lease.run_id if candidate is not None else attempt.run_id,
                 lease.run_epoch if candidate is not None else attempt.run_epoch, lease.epoch)
@@ -1040,7 +1087,9 @@ class NextGenStore:
         intent = self._typed_intent_for_lease(lease)
         if not candidate.same_lineage(lease, intent.intent_digest, candidate.parent_base_sha):
             raise StoreError("program:candidate_lineage")
-        reopened, review_result = self._reopen_generation(execution)
+        reopened, generation_result = self._reopen_generation(execution)
+        composition_records = self.program().records(lease)
+        self._composition_step_usage(lease, execution, generation_result)
         builder = [item for item in execution.processes if item.observation.component == "builder"]
         if len(builder) != 1 or builder[0].observation.identity.pid <= 1:
             raise StoreError("program:builder_evidence")
@@ -1049,6 +1098,8 @@ class NextGenStore:
             raise StoreError("program:unobserved_builder")
         def candidate_ready(conn):
             self._fence_attempt(conn, lease)
+            from .nextgen_program_store import _step_bound
+            _step_bound(execution, generation_result, composition_records, intent.budget.steps)
             attempt = self._typed_attempt(conn, lease.attempt_id)
             task = self._typed_task(conn, lease.task_id)
             if task.status is TaskStatus.REVIEW_WAIT and self._candidate_pending(conn, task, attempt) is not None:
@@ -1312,6 +1363,14 @@ class NextGenStore:
                 raise StoreError("program:reviewer_freshness")
         result, spec, artifact_read = self._reopen_review(
             lease, observed.review, admission=admission, intent=intent)
+        from .nextgen_program_store import review_step_usage
+        review_usage = review_step_usage(observed.review, result)
+        if review_usage.steps_used > 2:
+            raise StoreError("program:step_budget_exhausted")
+        original_result = self._reopen_generation(original)[1]
+        composition_records = self.program().records(lease)
+        self._composition_step_usage(lease, original, original_result,
+                                     expected_correlation=pending_transmission.correlation_id)
         if accepted:
             attempt = result.attempts[-1]
             if len(result.attempts) != 1 or attempt.verification_receipt_sha256 != admission.verification_sha256:
@@ -1350,6 +1409,18 @@ class NextGenStore:
             if conn.execute("SELECT changes()").fetchone()[0] != 1:
                 raise StoreError("program:review_fencing")
             if accepted:
+                from .nextgen_program_store import ProgramStoreError, _step_bound
+                try:
+                    _step_bound(original, original_result, composition_records, task.intent.budget.steps,
+                                expected_correlation=pending_transmission.correlation_id)
+                except ProgramStoreError as exc:
+                    if str(exc) != "program:step_budget_exhausted":
+                        raise
+                    raise StoreError(str(exc)) from exc
+                if review_usage.steps_used > 2:
+                    raise StoreError("program:step_budget_exhausted")
+                # This detached handoff never relies on generic Phase2
+                # ``require_accepted`` for aggregate budget enforcement.
                 if observed.execution is None:
                     raise StoreError("program:execution_evidence_missing")
                 if result.candidate_sha != ref.candidate_sha or result.status != "accepted":
@@ -1377,6 +1448,8 @@ class NextGenStore:
                              "WHERE task_id=? AND active_attempt_id=?", (lease.task_id, lease.attempt_id))
             if accepted:
                 admission._owner.consume_admission(admission, observed)
+        # Both budget fences occur before this audited record and before the
+        # closing transaction changes status or creates a reviewed outbox row.
         self.program().append(lease, "reviewed", observed.review, fence=self.checkpoint)
         self._execute(finish, write=True)
 

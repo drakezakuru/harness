@@ -306,6 +306,16 @@ class ProgramAdapterTest(IsolatedProgram):
         observed = self.adapter.review(self.runner, self.claim, execution.candidate,
                                        correlation_id=transmission.correlation_id)
         self.assertEqual(observed.review.verdict, "accepted", observed.review.reason)
+        self.assertEqual(self.adapter.allocation.steps, self.intent.budget.steps)
+        returned_budget = json.loads(Path(observed.review.result_path).read_text())["budget"]
+        self.assertEqual(returned_budget["steps_reported"], 2)
+        self.assertEqual(returned_budget["remaining_steps"], 0)
+        reservations = [item for item in self.store.program().records(self.claim.lease)
+                        if item["kind"] == "review_reserved"]
+        self.assertEqual(len(reservations), 1)
+        self.assertEqual(reservations[0]["record"]["steps"], 2)
+        self.assertEqual(self.store._composition_step_usage(self.claim.lease, execution,
+            self.store._reopen_generation(execution)[1]), 4)
         roles = [item.observation.component for item in observed.execution.processes]
         self.assertEqual(roles.count("technical"), 1)
         self.assertEqual(roles.count("client"), 1)

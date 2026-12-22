@@ -505,13 +505,27 @@ class NextGenProgramAdapter:
         if seconds <= 0:
             raise NextGenProgramError("program:deadline_exhausted")
         self.deadline = time.monotonic() + seconds
-        self.allocation = Budget(seconds=seconds, steps=max(2, min(task.intent.budget.steps, 8)), cycles=1)
+        self.allocation = Budget(seconds=seconds, steps=task.intent.budget.steps, cycles=1)
 
-    def _budget(self):
+    def _remaining_steps(self, *, correlation_id=None):
+        """Account for every earlier debit; exclude only this invocation's debit."""
+        if correlation_id is None:
+            return self.allocation.steps
+        execution = self.parent.store._generation_execution(self.lease)
+        result = self.parent.store._reopen_generation(execution)[1]
+        used = self.parent.store._composition_step_usage(
+            self.lease, execution, result, expected_correlation=correlation_id,
+            exclude_current_reservation=True)
+        return self.allocation.steps - used
+
+    def _budget(self, *, correlation_id=None):
         left = self.deadline - time.monotonic()
         if left <= 0:
             raise NextGenProgramError("program:deadline_exhausted")
-        return Budget(seconds=left, steps=self.allocation.steps, cycles=self.allocation.cycles)
+        remaining = self._remaining_steps(correlation_id=correlation_id)
+        if remaining < 1 or correlation_id is not None and remaining < 2:
+            raise NextGenProgramError("program:step_budget_exhausted")
+        return Budget(seconds=left, steps=remaining, cycles=self.allocation.cycles)
 
     def _spawn(self, component, *args, **kwargs):
         command = args[0]
@@ -649,6 +663,11 @@ class NextGenProgramAdapter:
             config_ref=str(self.state / "inputs" / ("gen-" + request.lease.attempt_id + ".json")), expected_model_identity="_FixtureModel")
 
     def generate(self, parent, claim):
+        # This deterministic composition builder performs a write/finish pair;
+        # both fresh reviewers together need another pair. Refuse before a
+        # child or fixture artifact can consume a fundamentally short budget.
+        if claim.task.intent.budget.steps < 4:
+            raise NextGenProgramError("program:step_budget_exhausted")
         self._bind(parent, claim.lease, "generation:" + claim.lease.attempt_id,
                    claim.task.intent.parent_base_sha)
         selected = json.loads(claim.task.intent.selected_input_json)
@@ -741,7 +760,7 @@ class NextGenProgramAdapter:
             raise NextGenProgramError("program:review_artifact_binding")
         spec = fixture_composition_spec(claim.task.intent,
             "review-" + claim.lease.attempt_id + "-" + uuid.uuid4().hex,
-            correlation_id, self.state / "review", budget=self._budget())
+            correlation_id, self.state / "review", budget=self._budget(correlation_id=correlation_id))
         pipeline = _ParentReviewPipeline(_FreshReviewers(self.gateway_factory(self.gateway_modes)),
             process=ReviewProcess(spawn=lambda *a, **kw: self._spawn("review", *a, **kw)),
             cancel=self._durable_cancel)

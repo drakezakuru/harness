@@ -42,7 +42,7 @@ def git(root: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def private_fixture(parent: Path, suffix: str, environment: dict[str, str]) -> dict[str, object]:
+def private_fixture(parent: Path, suffix: str, environment: dict[str, str], *, steps: int = 4) -> dict[str, object]:
     root = parent / (suffix + " root")
     root.mkdir(mode=0o700)
     branch = "impl/nextgen-fixture-composition-" + suffix
@@ -67,7 +67,7 @@ def private_fixture(parent: Path, suffix: str, environment: dict[str, str]) -> d
         selected_input_json=canonical_json({"target": "docs/candidate.txt", "content": content}),
         owned_paths=("docs/candidate.txt",), tools=("deterministic-fixture",),
         parent_base_sha=base, evidence_paths=("docs/candidate.txt",),
-        budget=AttemptBudget(45.0, 4, 2), retry=RetryPolicy(1, 0),
+        budget=AttemptBudget(45.0, steps, 2), retry=RetryPolicy(1, 0),
         stop=StopSemantics(cancel_grace_seconds=0.1, pause_between_attempts=False),
         accepted_intent=True, fixture=True)
     config = parent / (suffix + "-composition.json")
@@ -259,7 +259,9 @@ def _hold_interrupted_review(fixture: dict, environment: dict[str, str], disposi
             "original_review_correlation": original_review_correlation}
 def recovered_composition(private: Path, environment: dict[str, str]) -> dict:
     # This experiment recovers an interrupted owner, not a deliberate stop.
-    fixture = private_fixture(private, "recovered", environment)
+    # Two builder steps plus the interrupted pair and mandatory fresh pair.
+    # The second pair must consume its own durable two-step reservation.
+    fixture = private_fixture(private, "recovered", environment, steps=6)
     state, task = fixture["state"], fixture["task"]
     observed = _hold_interrupted_review(fixture, environment, lambda frame:
         ProcessIdentityPort().cleanup({"owner": None, "workers": frame["identities"]}, timeout_seconds=2.0))
@@ -273,6 +275,8 @@ def recovered_composition(private: Path, environment: dict[str, str]) -> dict:
     assert recovered["tasks"][0]["status"] == TaskStatus.REVIEWED.value
     with NextGenStore(state) as store:
         lease, records, generated, reviewed = saved_evidence(store, task)
+        expected_correlation = digest_json({"attempt": lease.attempt_id, "run": lease.run_id,
+                                           "epoch": lease.epoch, "task": lease.task_id})
         assert reviewed.candidate.candidate_sha == original_sha
         assert reviewed.candidate.run_id != lease.run_id, "restart reused killed builder authority"
         result = json.loads(Path(reviewed.result_path).read_bytes())
@@ -285,9 +289,15 @@ def recovered_composition(private: Path, environment: dict[str, str]) -> dict:
         assert len(review_processes) > len(original_review_sessions)
         assert original_review_sessions.isdisjoint(sessions), "a killed review session was reused"
         assert len([item for item in records if item["kind"] == "candidate"]) == 1, "restart rebuilt the candidate"
+        reservations = [item["record"] for item in records if item["kind"] == "review_reserved"]
+        assert len(reservations) == len({item["request_id"] for item in reservations}) == 2
+        assert {item["correlation_id"] for item in reservations} == {
+            original_review_correlation, expected_correlation}
+        assert all(item["steps"] == 2 for item in reservations)
+        generation_result = store._reopen_generation(generated)[1]
+        assert generation_result["budget"]["steps_reported"] == 2
+        assert store._composition_step_usage(lease, generated, generation_result) == 6
         assert len(store.outbox()) == 1
-    expected_correlation = digest_json({"attempt": lease.attempt_id, "run": lease.run_id,
-                                       "epoch": lease.epoch, "task": lease.task_id})
     assert original_review_correlation != expected_correlation
     assert_parent_unchanged(fixture["root"], fixture["base"])
     return {"task": task, "killed_owner_exit": observed["killed_owner_exit"], "same_candidate": True,

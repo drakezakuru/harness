@@ -9,10 +9,11 @@ from pathlib import Path
 from sqwidix.nextgen_program_adapter import FixtureReviewerGateway
 from sqwidix.nextgen_program_store import (
     COMPOSITION_VERSION, CandidateRef, ComponentObservation, GenerationReview,
-    ProgramStoreError,
+    ProgramStoreError, ReviewStepReservation,
 )
 from sqwidix.nextgen_store import StoreError
-from sqwidix.nextgen_work import ProcessIdentity, TaskStatus, canonical_json
+from sqwidix.nextgen_supervisor import ProgramRunner
+from sqwidix.nextgen_work import AttemptLease, ProcessIdentity, TaskStatus, canonical_json
 from test_nextgen_program_adapter import IsolatedProgram
 
 
@@ -40,6 +41,97 @@ class ProgramStoreTest(IsolatedProgram):
                                        correlation_id=transmission.correlation_id)
         self.assertEqual(observed.review.verdict, "accepted", observed.review.reason)
         return observed
+
+    def test_one_step_is_not_inflated_and_insufficient_pairs_never_spawn(self):
+        for allowed in (1, 2, 3):
+            with self.subTest(allowed_steps=allowed):
+                self.tearDown()
+                self.setUp()
+                self.intent = replace(self.intent, budget=replace(self.intent.budget, steps=allowed))
+                self.runner = ProgramRunner.trusted_fixture(self.binding, self.policy, (self.intent,),
+                    "sha256:" + "a" * 64, store=self.store)
+                # Run the original reproducer through supervisor retries; its
+                # loop count is not a request for extra execution work cycles.
+                self.runner.run_bounds(6)
+                self.assertNotEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEWED)
+                self.assertFalse(self.store.outbox())
+                self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+                for attempt in self.store.attempts(self.intent.task_id):
+                    self.assertEqual(len(self.store.component_processes(attempt.attempt_id)), 0)
+                    lease = AttemptLease(attempt.task_id, attempt.attempt_id, attempt.lease_epoch,
+                        attempt.run_id, attempt.run_epoch, attempt.task_revision)
+                    self.assertFalse(any(item["kind"] in {"candidate", "review_reserved"}
+                                         for item in self.store.program().records(lease)))
+
+    def test_interrupted_review_reservation_is_not_refilled(self):
+        self.intent = replace(self.intent, budget=replace(self.intent.budget, steps=6))
+        self.runner = ProgramRunner.trusted_fixture(self.binding, self.policy, (self.intent,),
+            "sha256:" + "a" * 64, store=self.store)
+        execution = self.generated()
+        first = self.store.review_pending(self.claim.lease)
+        # Same fenced pair retries are idempotent; an owner loss before either
+        # child starts does not discard that debit during fresh recovery.
+        self.assertEqual(self.store.review_pending(self.claim.lease), first)
+        interrupted = [item for item in self.store.program().records(self.claim.lease)
+                       if item["kind"] == "review_reserved"]
+        self.assertEqual(len(interrupted), 1)
+        self.assertEqual(interrupted[0]["record"]["correlation_id"], first.correlation_id)
+        with self.assertRaisesRegex(ProgramStoreError, "reservation_duplicate"):
+            self.store.program().reserve_generation_review(self.claim.lease,
+                replace(ReviewStepReservation.from_dict(interrupted[0]["record"]), correlation_id="0" * 64),
+                execution, self.store._reopen_generation(execution)[1], self.intent.budget.steps)
+        self.assertEqual(len([item for item in self.store.program().records(self.claim.lease)
+                              if item["kind"] == "review_reserved"]), 1)
+        self.runner.close()
+        self.runner = ProgramRunner.trusted_fixture(self.binding, self.policy, (self.intent,),
+            "sha256:" + "a" * 64, store=self.store)
+        self.assertTrue(self.runner.execute_once(self.runner._run))
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.REVIEWED)
+        reservations = [item for item in self.store.program().records(self.claim.lease)
+                        if item["kind"] == "review_reserved"]
+        self.assertEqual(len(reservations), 2)
+        self.assertEqual(len({item["record"]["request_id"] for item in reservations}), 2)
+        self.assertNotEqual(reservations[0]["lease"], reservations[1]["lease"])
+        self.assertEqual(len([item for item in self.store.program().records(self.claim.lease)
+                              if item["kind"] == "candidate"]), 1)
+        self.assertEqual(self.store._composition_step_usage(self.claim.lease, execution,
+            self.store._reopen_generation(execution)[1]), 6)
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+        self.assertEqual(self.store.outbox()[0].payload["candidate_ref"]["candidate_sha"],
+                         execution.candidate.candidate_sha)
+
+    def test_interrupted_review_leaves_no_capacity_at_four_steps(self):
+        self.intent = replace(self.intent, budget=replace(self.intent.budget, steps=4))
+        self.runner = ProgramRunner.trusted_fixture(self.binding, self.policy, (self.intent,),
+            "sha256:" + "a" * 64, store=self.store)
+        self.generated()
+        self.store.review_pending(self.claim.lease)
+        self.runner.close()
+        self.runner = ProgramRunner.trusted_fixture(self.binding, self.policy, (self.intent,),
+            "sha256:" + "a" * 64, store=self.store)
+        with self.assertRaisesRegex(StoreError, "program:step_budget_exhausted"):
+            self.runner.execute_once(self.runner._run)
+        task = self.store.task(self.intent.task_id)
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(len([item for item in self.store.program().records(self.claim.lease)
+                              if item["kind"] == "review_reserved"]), 1)
+        self.assertEqual(len(self.store.component_processes(self.claim.lease.attempt_id)), 1)
+
+    def test_closing_admission_rejects_an_over_allocated_ledger(self):
+        observed = self.reviewed()
+        candidate = observed.review.candidate
+        # The low-level evidence writer cannot erase a debit from aggregate
+        # admission accounting, even with a valid live review capability.
+        self.store.program().append(self.claim.lease, "review_reserved",
+            ReviewStepReservation("review:" + self.claim.lease.attempt_id + ":forged-extra",
+                candidate.generation_id, "0" * 64))
+        with self.assertRaisesRegex(StoreError, "step_budget_exhausted"):
+            self.store.record_generation_review(self.claim.lease, observed)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEW_WAIT)
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
 
     def test_old_metadata_and_additive_process_table_coexist(self):
         def inspect(conn):

@@ -23,6 +23,9 @@ from .nextgen_work import (
 )
 
 COMPOSITION_VERSION = 1
+# One fresh paired review reserves its complete allowance before either child
+# starts. Reservations survive owner death; recovery cannot refill them.
+REVIEW_RESERVATION_STEPS = 2
 _COMPONENTS = frozenset({"builder", "technical", "client", "repair-builder", "scanner", "check"})
 _HEX40 = re.compile(r"[0-9a-f]{40}\Z").fullmatch
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z").fullmatch
@@ -324,6 +327,102 @@ class GenerationExecution:
 
 
 @dataclass(frozen=True)
+class ReviewStepReservation:
+    """A durable two-step debit for one fresh technical/client review pair."""
+
+    request_id: str
+    generation_id: str
+    correlation_id: str
+    steps: int = REVIEW_RESERVATION_STEPS
+
+    def __post_init__(self) -> None:
+        for name in ("request_id", "generation_id", "correlation_id"):
+            _identity(getattr(self, name), name)
+        if not _DIGEST(self.generation_id) or self.steps != REVIEW_RESERVATION_STEPS \
+                or type(self.steps) is not int:
+            raise ProgramStoreError("program:review_step_reservation")
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, value: Any) -> ReviewStepReservation:
+        return cls(**_keys(value, cls, "review_step_reservation"))
+
+
+@dataclass(frozen=True)
+class StepUsage:
+    """Strict, non-authoritative counters revalidated from a sealed receipt."""
+
+    steps_used: int
+    steps_allocated: int
+
+
+def _step_usage(observation: Any, label: str) -> StepUsage:
+    from .nextgen_review_models import BudgetObservation
+    if type(observation) is not BudgetObservation \
+            or type(observation.steps_reported) is not int or type(observation.remaining_steps) is not int \
+            or observation.steps_reported < 0 or observation.remaining_steps < 0:
+        raise ProgramStoreError("program:" + label + "_step_budget_receipt")
+    allocated = observation.steps_reported + observation.remaining_steps
+    if allocated < 1:
+        raise ProgramStoreError("program:" + label + "_step_budget_receipt")
+    return StepUsage(observation.steps_reported, allocated)
+
+
+def generation_step_usage(execution: GenerationExecution, result: Any) -> StepUsage:
+    """Read generation usage once from its already reopened signed result.
+
+    The caller supplies the result obtained by ``find_generation_result``;
+    this function deliberately does not repeat executable child-result walks.
+    """
+    from .nextgen_review_models import BudgetObservation
+    if type(execution) is not GenerationExecution or not isinstance(result, Mapping) \
+            or result.get("format") != "nextgen.execution-result.v1" \
+            or result.get("request_id") != "gen-" + execution.candidate.attempt_id \
+            or result.get("status") != "candidate_ready" \
+            or result.get("candidate_sha") != execution.candidate.candidate_sha:
+        raise ProgramStoreError("program:generation_step_budget_receipt")
+    try:
+        observation = BudgetObservation(**dict(result["budget"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ProgramStoreError("program:generation_step_budget_receipt") from exc
+    return _step_usage(observation, "generation")
+
+
+def _step_bound(execution: GenerationExecution, result: Any, records: list[dict[str, Any]],
+                allowed_steps: int, *, expected_correlation: str | None = None,
+                exclude_current_reservation: bool = False) -> int:
+    """Enforce builder use plus each distinct, durable two-step reservation."""
+    from .nextgen_work import _integer
+    _integer(allowed_steps, "program.budget.steps", minimum=1, maximum=100_000)
+    usage = generation_step_usage(execution, result)
+    reservations = []
+    for item in records:
+        if item["kind"] != "review_reserved":
+            continue
+        reservation = ReviewStepReservation.from_dict(item["record"])
+        if reservation.generation_id != execution.candidate.generation_id:
+            raise ProgramStoreError("program:step_reservation_lineage")
+        if any(old.request_id == reservation.request_id for old in reservations):
+            raise ProgramStoreError("program:step_reservation_duplicate")
+        reservations.append(reservation)
+    if expected_correlation is not None:
+        pending = [item for item in reservations if item.correlation_id == expected_correlation]
+        if len(pending) != 1:
+            raise ProgramStoreError("program:step_reservation_missing")
+    used = usage.steps_used + sum(item.steps for item in reservations)
+    if used > allowed_steps:
+        raise ProgramStoreError("program:step_budget_exhausted")
+    if exclude_current_reservation:
+        if expected_correlation is None:
+            raise ProgramStoreError("program:step_reservation_missing")
+        # This is remaining-budget view of a debit, not a durable refund.
+        used -= REVIEW_RESERVATION_STEPS
+    return used
+
+
+@dataclass(frozen=True)
 class CandidateReviewResult:
     """Bounded Phase3 result mapped to the exact durable Phase2 lease."""
 
@@ -452,6 +551,24 @@ class GenerationReview:
         return cls(**raw)
 
 
+def pipeline_step_usage(result: Any) -> StepUsage:
+    from .nextgen_review_models import PipelineResult
+    if type(result) is not PipelineResult or result.budget is None:
+        raise ProgramStoreError("program:review_step_budget_receipt")
+    return _step_usage(result.budget, "review")
+
+
+def review_step_usage(review: GenerationReview, result: Any) -> StepUsage:
+    """Bind review resource counters to the exact admitted result/request."""
+    from .nextgen_review_models import PipelineResult
+    if type(review) is not GenerationReview or type(result) is not PipelineResult \
+            or result.request_id != review.review_spec["request_id"] \
+            or result.status == "accepted" and review.verdict != "accepted" \
+            or result.status != "accepted" and review.verdict == "accepted":
+        raise ProgramStoreError("program:review_step_budget_binding")
+    return pipeline_step_usage(result)
+
+
 @dataclass(frozen=True)
 class ProgramReview:
     """The verdict and an ephemeral, parent-issued positive-admission capability.
@@ -548,7 +665,7 @@ class ProgramGenerationStore:
         if fence is None:
             raise ProgramStoreError("program_store:fence_required")
         if not isinstance(lease, AttemptLease) or kind not in {
-            "claimed", "process", "candidate", "reviewed", "nonpass", "interrupted"
+            "claimed", "process", "candidate", "review_reserved", "reviewed", "nonpass", "interrupted"
         }:
             raise ProgramStoreError("program_store:record_type")
         if hasattr(record, "to_dict"):
@@ -587,6 +704,28 @@ class ProgramGenerationStore:
                 raise ProgramStoreError("program_store:append_failed") from exc
             finally:
                 self._root.close_connection(conn)
+
+    def reserve_generation_review(self, lease: AttemptLease, reservation: ReviewStepReservation,
+                                  execution: GenerationExecution, result: Any, allowed_steps: int) -> None:
+        """Reserve before child launch; reuse only the exact fenced review request."""
+        if type(reservation) is not ReviewStepReservation \
+                or reservation.generation_id != execution.candidate.generation_id:
+            raise ProgramStoreError("program:step_reservation_lineage")
+        with self._lock:
+            saved = self.records(lease, fence=self._fence)
+            for item in saved:
+                if item["kind"] != "review_reserved" \
+                        or item["record"]["request_id"] != reservation.request_id:
+                    continue
+                if ReviewStepReservation.from_dict(item["record"]) != reservation:
+                    raise ProgramStoreError("program:step_reservation_duplicate")
+                # Replaying the same request does not prove capacity or admit
+                # its result. The controller rechecks before spawning either
+                # child, and closing admission rechecks the immutable ledger.
+                return
+            _step_bound(execution, result, [*saved, {"kind": "review_reserved",
+                "record": reservation.to_dict()}], allowed_steps)
+            self.append(lease, "review_reserved", reservation, fence=self._fence)
 
     def records(self, lease: AttemptLease, *, fence: Callable[[AttemptLease], None] | None = None) -> list[dict[str, Any]]:
         if not isinstance(lease, AttemptLease):
