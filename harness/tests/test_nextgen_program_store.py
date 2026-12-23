@@ -261,6 +261,17 @@ class ProgramStoreTest(IsolatedProgram):
                     "review:" + self.claim.lease.attempt_id + ":after-final-bound",
                     candidate.generation_id, "f" * 64)
                 try:
+                    # Replace the old lock pathname while the genuine final
+                    # bound has returned. The fence is the pinned directory,
+                    # not this disposable inode or any new filename state.
+                    program_directory = Path(self.store.program().directory)
+                    old_lock = program_directory / "review-admission.lock"
+                    replacement = program_directory / "review-admission.replacement"
+                    original_lock = old_lock.with_suffix(".previous")
+                    if old_lock.exists():
+                        old_lock.rename(original_lock)
+                    replacement.write_bytes(b"independent replacement inode")
+                    replacement.replace(old_lock)
                     # Use only the normal fenced low-level public writer. No
                     # direct SQL, mocked admission authority or chain change.
                     external.program().append(self.claim.lease,
@@ -273,7 +284,20 @@ class ProgramStoreTest(IsolatedProgram):
         self.store._execute = execute_probe
         program_store._step_bound = inject_after_real_bound
         try:
+            # The lawful parent owns this admission and must retain legal 4/4
+            # closure; only the concurrent writer receives the typed refusal.
             self.store.record_generation_review(self.claim.lease, observed)
+            self.assertEqual(self.store.task(self.intent.task_id).status,
+                             TaskStatus.REVIEWED)
+            self.assertEqual(len(self.store.outbox()), 1)
+        finally:
+            self.store._execute = original_execute
+            program_store._step_bound = original_bound
+        # A lawful retry/replay is still fenced at the attempt and review
+        # identity; it cannot append a duplicate or commit the candidate twice.
+        with self.assertRaisesRegex(StoreError, "program:no_detached_candidate"):
+            self.store.record_generation_review(self.claim.lease, observed)
+        try:
             with self.assertRaisesRegex(Exception, "attempt:stale_or_wrong_task"):
                 external.program().append(self.claim.lease, "review_reserved",
                     ReviewStepReservation("review:" + self.claim.lease.attempt_id + ":post-commit",
@@ -294,6 +318,242 @@ class ProgramStoreTest(IsolatedProgram):
         self.assertEqual(len(self.store.outbox()), 1)
         self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
         self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+    def test_admission_close_does_not_invert_parent_and_sidecar_locks(self):
+        import threading
+        from sqwidix.nextgen_store import NextGenStore
+
+        # Built but not opened: do not hold a second admission over this setup.
+        self.store.program()
+        external = NextGenStore(self.store.directory)
+        program = self.store.program()
+        admitted = threading.Event()
+        start_close = threading.Event()
+        critical_done = threading.Event()
+        close_done = threading.Event()
+        exceptions = []
+
+        def admission():
+            try:
+                with program.review_admission():
+                    admitted.set()
+                    self.assertTrue(start_close.wait(5))
+                    # Let the closer take its pre-admission path before the
+                    # main transaction; old parent-then-sidecar code deadlocks.
+                    self.store._execute(lambda conn: None, write=True)
+                    critical_done.set()
+            except Exception as exc:
+                exceptions.append(exc)
+
+        def closing():
+            try:
+                start_close.set()
+                with self.assertRaisesRegex(StoreError, "^program:review_admission_fenced$"):
+                    self.store.close()
+                # Failed close must leave the descriptor alive for admission.
+                os.fstat(self.store._root._fd)
+                close_done.set()
+            except Exception as exc:
+                exceptions.append(exc)
+
+        active = threading.Thread(target=admission, daemon=True)
+        active.start()
+        self.assertTrue(admitted.wait(5))
+        closer = threading.Thread(target=closing, daemon=True)
+        closer.start()
+        self.assertTrue(critical_done.wait(5), "parent acquisition waited on sidecar bookkeeping")
+        active.join(timeout=5)
+        closer.join(timeout=5)
+        self.assertTrue(close_done.is_set(), "close invoked a cycle or closed the active root descriptor")
+        self.assertFalse(active.is_alive())
+        self.assertFalse(closer.is_alive())
+        self.assertFalse(exceptions)
+        # Genuine mutual exclusion is shared across parent stores.
+        with external.program().review_admission():
+            with self.assertRaisesRegex(Exception, "^program:review_admission_fenced$"):
+                with program.review_admission():
+                    pass
+        with program.review_admission():
+            with self.assertRaisesRegex(Exception, "^program:review_admission_fenced$"):
+                with external.program().review_admission():
+                    pass
+        external.close()
+        self.store.close()
+        self.assertTrue(program._root._closed)
+        self.assertTrue(external._root._closed)
+
+    def test_real_process_admission_exclusion_and_release(self):
+        import select
+        import subprocess
+        import sys
+        from sqwidix.nextgen_store import NextGenStore
+        self.generated()
+        other = NextGenStore(self.store.directory)
+
+        # Flock follows open file descriptions, not filenames or PID alone.
+        with self.store.program().review_admission():
+            with self.assertRaisesRegex(Exception, "^program:review_admission_fenced$"):
+                with other.program().review_admission():
+                    pass
+        with other.program().review_admission():
+            with self.assertRaisesRegex(Exception, "^program:review_admission_fenced$"):
+                with self.store.program().review_admission():
+                    pass
+
+        child_code = '''
+import sys
+from sqwidix.nextgen_store import StoreError
+from sqwidix.nextgen_program_store import ProgramStoreError
+from sqwidix.nextgen_store import NextGenStore
+store = NextGenStore(sys.argv[1])
+try:
+    try:
+        with store.program().review_admission():
+            print("entered", flush=True)
+            if sys.argv[2] == "hold":
+                assert sys.stdin.readline() == "release\\n"
+    except (StoreError, ProgramStoreError) as error:
+        assert str(error) == "program:review_admission_fenced", str(error)
+        assert sys.argv[2] == "deny", str(error)
+        print("fenced", flush=True)
+finally:
+    try:
+        store.close()
+    except StoreError as error:
+        # Failed admission must not force a blocking close while the other
+        # process still owns this root; it is a typed retryable outcome.
+        assert str(error) == "program:review_admission_fenced", str(error)
+        assert sys.argv[2] == "deny", str(error)
+'''
+        env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": os.pathsep.join(sys.path),
+               "HOME": os.environ["HOME"]}
+        processes = []
+
+        def child(mode):
+            proc = subprocess.Popen([sys.executable, "-c", child_code, str(self.store.directory), mode],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env=env, start_new_session=True)
+            processes.append(proc)
+            return proc
+
+        def finish(proc, *, timeout=20):
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate(timeout=5)
+                raise
+            self.assertEqual(proc.returncode, 0, (stdout, stderr))
+            self.assertFalse(Path(f"/proc/{proc.pid}").exists())
+            return stdout, stderr
+
+        try:
+            with self.store.program().review_admission():
+                stdout, stderr = finish(child("deny"))
+                self.assertEqual(stdout.splitlines(), ["fenced"])
+            entered = child("hold")
+            readable, _, _ = select.select([entered.stdout], [], [], 20)
+            self.assertTrue(readable, "child did not acquire the released fence")
+            self.assertEqual(entered.stdout.readline().strip(), "entered")
+            # It is still the same child, with its live root descriptor held.
+            stdout, stderr = finish(child("deny"))
+            self.assertEqual(stdout.splitlines(), ["fenced"])
+            entered.stdin.write("release\n")
+            entered.stdin.flush()
+            stdout, stderr = finish(entered)
+            self.assertEqual(stdout, "")
+        finally:
+            for proc in processes:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.communicate(timeout=5)
+            other.close()
+
+    def test_close_defers_standalone_descriptor_until_last_admission(self):
+        import threading
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+        program_dir = Path(self.store.program().directory)
+        standalone = ProgramGenerationStore(program_dir, clock=self.store.clock)
+        admitted = threading.Event()
+        start_close = threading.Event()
+        errors = []
+
+        def hold():
+            with standalone.review_admission():
+                with standalone.review_admission():
+                    admitted.set()
+                    self.assertTrue(start_close.wait(5))
+
+        def closing():
+            try:
+                standalone.close()
+            except ProgramStoreError as exc:
+                self.assertEqual(str(exc), "program:review_admission_fenced")
+                return
+            errors.append(AssertionError("a foreign active admission should refuse close"))
+
+        holder = threading.Thread(target=hold, daemon=True)
+        holder.start()
+        self.assertTrue(admitted.wait(5))
+        closer = threading.Thread(target=closing, daemon=True)
+        closer.start()
+        closer.join(timeout=5)
+        self.assertFalse(closer.is_alive(), "close blocked while still needing admission release")
+        self.assertFalse(standalone._closed)
+        self.assertFalse(standalone._root._closed, "active admission descriptor was closed early")
+        os.fstat(standalone._root._fd)
+        start_close.set()
+        holder.join(timeout=5)
+        self.assertFalse(holder.is_alive())
+        self.assertFalse(errors)
+        standalone.close()
+        self.assertTrue(standalone._root._closed)
+        # Same-thread close may mark this sidecar logically closed while an
+        # outer owner keeps every descriptor alive until its final release.
+        nested = ProgramGenerationStore(program_dir, clock=self.store.clock)
+        with nested.review_admission():
+            nested.close()
+            self.assertTrue(nested._closed)
+            self.assertEqual(nested._admission_users, 1)
+            self.assertFalse(nested._root._closed)
+            os.fstat(nested._root._fd)
+        self.assertTrue(nested._root._closed)
+        with self.assertRaisesRegex(Exception, "program_store:closed"):
+            with nested.review_admission():
+                pass
+
+    def test_failure_review_uses_typed_fenced_contention_and_no_append(self):
+        import threading
+        from sqwidix.nextgen_store import NextGenStore
+        self.generated()
+        external = NextGenStore(self.store.directory)
+        admitted = threading.Event()
+        release = threading.Event()
+
+        def hold():
+            with external.program().review_admission():
+                admitted.set()
+                self.assertTrue(release.wait(5))
+
+        holder = threading.Thread(target=hold, daemon=True)
+        holder.start()
+        self.assertTrue(admitted.wait(5))
+        try:
+            with self.assertRaisesRegex(StoreError, "^program:review_admission_fenced$"):
+                self.store.fail_generation_review(self.claim.lease, "adapter.unavailable")
+            self.assertFalse(self.store.outbox())
+            self.assertFalse(any(row["kind"] == "nonpass"
+                                 for row in self.store.program().records(self.claim.lease)))
+        finally:
+            release.set()
+            holder.join(timeout=5)
+            external.close()
+        self.assertFalse(holder.is_alive())
+        self.store.fail_generation_review(self.claim.lease, "adapter.unavailable")
+        self.assertEqual(len([row for row in self.store.program().records(self.claim.lease)
+                              if row["kind"] == "nonpass"]), 1)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.RETRY_WAIT)
+        self.assertFalse(self.store.outbox())
 
     def test_old_metadata_and_additive_process_table_coexist(self):
         def inspect(conn):

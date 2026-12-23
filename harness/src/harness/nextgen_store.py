@@ -281,6 +281,10 @@ class NextGenStore:
                     # transaction; first undo all candidate changes, then CAS
                     # exactly this expired run in a fresh tiny transaction.
                     self._commit_expired_fence(expired_run)
+                # Known resource refusal is translated only at the explicit
+                # admission boundary; arbitrary low-level errors are unchanged.
+                if str(exc) == "program:review_admission_fenced":
+                    raise StoreError(str(exc)) from exc
                 if isinstance(exc, StoreError):
                     raise
                 raise StoreError("store:untrusted_data") from exc
@@ -907,12 +911,23 @@ class NextGenStore:
                 raise
             raise StoreError(str(exc)) from exc
 
+    def _review_admission_error(self, error: WorkError):
+        """Preserve only the shared-lock sentinel at the typed store API."""
+        if isinstance(error, StoreError):
+            return error
+        if str(error) == "program:review_admission_fenced":
+            return StoreError(str(error))
+        return StoreError("store:untrusted_data")
+
     def review_pending(self, lease: AttemptLease) -> ReviewTransmission:
         # The shared admission fence covers reservation, duplicate-request
         # rechecking and creation of the transmission. Otherwise a second store
         # could allocate another pair between those steps and reviewer launch.
-        with self.program().review_admission():
-            return self._review_pending(lease)
+        try:
+            with self.program().review_admission():
+                return self._review_pending(lease)
+        except WorkError as exc:
+            raise self._review_admission_error(exc) from exc
 
     def _review_pending(self, lease: AttemptLease) -> ReviewTransmission:
         """Reserve/debit a pair under ``review_admission`` and persist it."""
@@ -1238,7 +1253,8 @@ class NextGenStore:
         from .nextgen_program_store import ProgramGenerationStore
         if getattr(self, "_program_store", None) is None:
             self._program_store = ProgramGenerationStore(self.directory / "composition", clock=self.clock,
-                fence=lambda lease: self._execute(lambda conn: self._fence_attempt(conn, lease)))
+                fence=lambda lease: self._execute(lambda conn: self._fence_attempt(conn, lease)),
+                admission=self._root)
         return self._program_store
 
     def _reopen_generation(self, execution: Any):
@@ -1318,6 +1334,8 @@ class NextGenStore:
         except StoreError:
             raise
         except WorkError as exc:
+            if str(exc) == "program:review_admission_fenced":
+                raise StoreError(str(exc)) from exc
             raise StoreError("program:parent_evidence_rejected") from exc
 
     def _record_generation_review(self, lease: AttemptLease, observed: Any) -> None:
@@ -1510,7 +1528,12 @@ class NextGenStore:
             conn.execute("UPDATE attempts SET review_json=NULL,pending_json=NULL "
                          "WHERE attempt_id=? AND active=1", (lease.attempt_id,))
             self._retry_or_block(conn, task, "unknown", fingerprint, reason)
-        self._execute(fail, write=True)
+        # Admission precedes the parent mutex, including failure/non-pass paths.
+        try:
+            with self.program().review_admission():
+                self._execute(fail, write=True)
+        except WorkError as exc:
+            raise self._review_admission_error(exc) from exc
 
     def _generation_processes(self, lease: AttemptLease):
         return self._generation_execution(lease).processes
@@ -2046,11 +2069,27 @@ class NextGenStore:
         raise StoreError("test_hook_only:do_not_use_in_runtime")
 
     def close(self):
+        # Root admission comes before the parent mutex. A busy sidecar rejects
+        # close without closing the parent's descriptor or waiting on a thread
+        # that itself needs this parent mutex. Retry after that admission ends.
+        program = getattr(self, "_program_store", None)
+        if program is not None:
+            try:
+                program.close()
+                with program._lock:
+                    admission_active = program._closed and program._admission_users > 0
+                if admission_active:
+                    raise StoreError("program:review_admission_fenced")
+            except WorkError as exc:
+                raise self._review_admission_error(exc) from exc
         with self._lock:
             if self._closed:
                 return
-            if getattr(self, "_program_store", None) is not None:
-                self._program_store.close()
+            if program is not None:
+                # Its parent-root admission is borrowed, but the composition
+                # root remains independently owned. At this point close has
+                # succeeded and there are no live sidecar admissions.
+                program._root.close()
                 self._program_store = None
             self._closed = True
             self._root.close()

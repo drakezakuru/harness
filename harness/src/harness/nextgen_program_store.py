@@ -647,13 +647,21 @@ class ProgramGenerationStore:
     """Private append-only database; no mutation-through-inspection interface."""
 
     def __init__(self, directory: str | Path, *, clock: Callable[[], float],
-                 fence: Callable[[AttemptLease], None] | None = None):
+                 fence: Callable[[AttemptLease], None] | None = None,
+                 admission: PinnedStateDirectory | None = None):
         self.directory = Path(directory)
         self._fence = fence
         self._root = PinnedStateDirectory(self.directory)
+        if admission is not None and (type(admission) is not PinnedStateDirectory
+                or admission.path != Path(os.path.abspath(self.directory)).parent):
+            self._root.close()
+            raise ProgramStoreError("program_store:admission_root")
+        self._admission_root = admission
         self.clock = clock
         self._lock = threading.RLock()
+        self._admission_owner = None
         self._admission_depth = 0
+        self._admission_users = 0
         self._closed = False
         try:
             self._ensure()
@@ -695,70 +703,90 @@ class ProgramGenerationStore:
             raise ProgramStoreError("program_store:private_path") from exc
 
     def close(self) -> None:
+        # Acquire the OS fence before setting closed, while no caller thread is
+        # already nested in this sidecar. Never serialize the parent behind this
+        # guard or close an admission's descriptor underneath its yield.
         with self._lock:
-            if not self._closed:
+            if self._closed:
+                return
+            if self._admission_owner not in (None, threading.get_ident()):
+                raise ProgramStoreError("program:review_admission_fenced")
+        with self.review_admission():
+            with self._lock:
                 self._closed = True
-                self._root.close()
+
+    def _admission_fd(self) -> int:
+        """Revalidate a database/directory identity already pinned by its owner."""
+        root = self._admission_root or self._root
+        try:
+            root._verify_directory()
+            root.stat("state.sqlite3")
+            return root._fd
+        except (OSError, PolicyError) as exc:
+            raise ProgramStoreError("program_store:private_path") from exc
 
     @contextmanager
     def review_admission(self):
-        """Serialize sidecar admission with the enclosing parent commit.
+        """Fence writers through an inode-stable pinned descriptor, never a pathname.
 
-        Lock order is this private cross-process fence, then the parent
-        transaction and sidecar locks. A direct append and the high-level
-        reservation path use the same OS lock; per-instance RLocks make nested
-        calls safe without pretending that two NextGenStore objects share one
-        lock. Contention fails closed instead of deadlocking a same-thread
-        fence callback. The shared lock file itself is checked after locking
-        against its pinned, private directory and inode.
+        The only cross-yield exclusion is nonblocking POSIX ``flock``. Shared
+        per-instance owner/depth bookkeeping prevents two threads on the same
+        open file description from both entering, and never holds a Python
+        mutex across a parent call. Cross-store paths use distinct, equivalently
+        pinned open file descriptions for genuine process-local exclusion.
+        A normal NextGenStore supplies its verified parent state directory.
+        Standalone sidecars own and defer their pinned root until users drain.
         """
+        owner = threading.get_ident()
         with self._lock:
-            if self._admission_depth:
+            if self._closed:
+                raise ProgramStoreError("program_store:closed")
+            outermost = self._admission_owner is None
+            nested = self._admission_owner == owner
+            if not outermost and not nested:
+                # flock may re-lock the same open file description in two
+                # threads of a process. That is not admission mutual exclusion.
+                raise ProgramStoreError("program:review_admission_fenced")
+            if outermost:
+                self._admission_users += 1
+            else:
                 self._admission_depth += 1
-                try:
-                    yield
-                finally:
-                    self._admission_depth -= 1
-                return
-            descriptor = None
-            locked = False
-            try:
-                if self._closed:
-                    raise ProgramStoreError("program_store:closed")
-                self._root._verify_directory()
-                flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
-                descriptor = os.open("review-admission.lock", flags, 0o600,
-                                     dir_fd=self._root._fd)
-                self._root._check_file(descriptor, "review-admission.lock",
-                                       "review-admission.lock")
+        descriptor = None
+        locked = False
+        try:
+            if outermost:
+                descriptor = self._admission_fd()
                 try:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except OSError as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN):
-                        raise
+                        raise ProgramStoreError("program_store:private_path") from exc
                     raise ProgramStoreError("program:review_admission_fenced") from exc
                 locked = True
-                # Revalidate after the OS lock: a replaced inode or state root
-                # is not an admission fence shared with the existing owner.
-                self._root._verify_directory()
-                self._root._check_file(descriptor, "review-admission.lock",
-                                       "review-admission.lock")
-                self._admission_depth = 1
-                try:
-                    yield
-                finally:
-                    self._admission_depth = 0
-            except ProgramStoreError:
-                raise
-            except (OSError, PolicyError) as exc:
-                raise ProgramStoreError("program:review_admission_fenced") from exc
-            finally:
-                if descriptor is not None:
-                    try:
-                        if locked:
-                            fcntl.flock(descriptor, fcntl.LOCK_UN)
-                    finally:
-                        os.close(descriptor)
+                self._admission_fd()
+                with self._lock:
+                    self._admission_owner = owner
+                    self._admission_depth = 1
+            # No bookkeeping/mutex is held across a parent call or this yield.
+            yield
+        finally:
+            close_root = False
+            with self._lock:
+                if nested:
+                    self._admission_depth -= 1
+                else:
+                    self._admission_users -= 1
+                    if self._admission_owner == owner:
+                        self._admission_owner = None
+                        self._admission_depth = 0
+                close_root = self._closed and self._admission_users == 0 \
+                    and self._admission_root is None
+            if locked:
+                # Drop the OS exclusion before the final close below; a waiting
+                # reader sees this writer's release, never a stale path/lease.
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            if close_root:
+                self._root.close()
 
     def append(self, lease: AttemptLease, kind: str, record: Any, *,
                fence: Callable[[AttemptLease], None] | None = None) -> str:
