@@ -7,6 +7,7 @@
 ## Живая программа
 
 - [NextGenSqX — experimental intake/registry](../nextgensqx/README.md) — pinned CURRENT sources, separate historical/intent claims, no-source evidence, owner/model configuration boundaries, experimental JSON schemas, and a stdlib validator. **No accepted autonomous supervisor, production deployment, release queue change, or passing implementation fixture is claimed.** [Registry](../nextgensqx/registry.json), [contract](../nextgensqx/SCHEMA.md), [Phase 0 handoff](../nextgensqx/RUNBOOK.md).
+- [NextGen curated memory — offline operator CLI](./NEXTGEN-OPERATOR-MEMORY.md) — explicit `python -m sqwidix.nextgen_curated_memory_cli` foreground status/put/forget on trusted configured roots, with bounded stdin evidence, replay/head CAS, tombstones, and sanitized outcomes. This is not automatic project memory, a provider/model tool, or a new core command.
 
 ## Версии
 

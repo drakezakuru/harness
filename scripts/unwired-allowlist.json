@@ -9,6 +9,16 @@
     "since": "0.1.4.5",
     "wire_by": "0.1.x"
   },
+  "harness.nextgen_curated_memory": {
+    "reason": "Explicit trusted offline operator storage imported by nextgen_curated_memory_cli, never automatic/project model memory. Its module-main parent CLI is not a static package-graph root.",
+    "since": "0.1.51",
+    "wire_by": null
+  },
+  "harness.nextgen_curated_memory_cli": {
+    "reason": "Explicit trusted offline foreground `python -m sqwidix.nextgen_curated_memory_cli` entrypoint with real subprocess put/forget/replay validation; not one of the nine core commands, and this static graph has no module-main roots.",
+    "since": "0.1.51",
+    "wire_by": null
+  },
   "harness.live_provider": {
     "reason": "Live-provider endpoint/model parameters for the live bench scripts (scripts/run-bench-matrix.sh, scripts/run-live-acceptance.sh); not a runtime module.",
     "since": "0.1.4.5",
