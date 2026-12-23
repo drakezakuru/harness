@@ -1376,18 +1376,18 @@ class NextGenStore:
         admission = None
         if accepted:
             from .nextgen_program_adapter import (
-                NextGenProgramAdapter, ParentReviewAdmission,
-                _read_parent_response, fixture_composition_spec,
+                NextGenProgramAdapter, ParentReviewAdmission, _read_parent_response,
             )
             from .review_pipeline import _review_spec_binding
             if type(observed.admission) is not ParentReviewAdmission:
                 raise StoreError("program:parent_admission_required")
             admission = observed.admission
-            expected_spec = fixture_composition_spec(intent, admission.spec.get("request_id", ""),
-                                                     pending_transmission.correlation_id,
-                                                     (self.directory / "composition") / "review")
-            if type(admission._owner) is not NextGenProgramAdapter \
-                    or admission._owner.admission(observed) is not admission \
+            if type(admission._owner) is not NextGenProgramAdapter:
+                raise StoreError("program:parent_admission_mismatch")
+            expected_spec = admission._owner.composition_spec(
+                intent, admission.spec.get("request_id", ""), pending_transmission.correlation_id,
+                (self.directory / "composition") / "review")
+            if admission._owner.admission(observed) is not admission \
                     or admission.lease != lease or admission.candidate != ref \
                     or admission.correlation_id != pending_transmission.correlation_id \
                     or admission.spec != observed.review.review_spec \
@@ -1589,10 +1589,12 @@ class NextGenStore:
             if review.verdict == "accepted":
                 if admission is None or intent is None:
                     raise StoreError("program:parent_admission_required")
-                from .nextgen_program_adapter import fixture_composition_spec
+                from .nextgen_program_adapter import NextGenProgramAdapter
                 from .review_pipeline import _review_spec_binding
-                expected_spec = fixture_composition_spec(intent, spec.request_id,
-                                                         spec.parent_correlation_id, review_root)
+                if type(admission._owner) is not NextGenProgramAdapter:
+                    raise StoreError("program:parent_admission_mismatch")
+                expected_spec = admission._owner.composition_spec(
+                    intent, spec.request_id, spec.parent_correlation_id, review_root)
                 if review.review_spec != _review_spec_binding(expected_spec):
                     raise StoreError("program:untrusted_verification_spec")
                 # Ignore receipt-supplied executable paths. The command the

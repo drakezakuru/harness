@@ -19,6 +19,16 @@
     "since": "0.1.4.5",
     "wire_by": null
   },
+  "harness.nextgen_provider_adapter": {
+    "reason": "Explicit trusted construction for the bounded NextGen provider composition, reached through python -m sqwidix.nextgen_provider_cli and its foreground subprocess end-to-end tests; the static graph has no module-main entry-point roots.",
+    "since": "0.1.51",
+    "wire_by": null
+  },
+  "harness.nextgen_provider_cli": {
+    "reason": "Explicit offline bounded foreground provider composition, invoked publicly as python -m sqwidix.nextgen_provider_cli and covered by real subprocess end-to-end validation; the static graph has no module-main entry-point roots.",
+    "since": "0.1.51",
+    "wire_by": null
+  },
   "harness.offline_worker": {
     "reason": "Stage-three simulator (explicitly not a deployable worker); exercised only by tests and harness.persistent_worker.",
     "since": "0.1.4.5",

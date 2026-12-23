@@ -419,14 +419,21 @@ class NextGenProgramAdapter:
 
     def __init__(self, binding: RootBinding, *, state_root=None, seconds=30.0,
                  builder=fixture_builder, gateway_factory=FixtureReviewerGateway,
-                 gateway_modes=None, checks=None, cancel=None):
+                 gateway_modes=None, checks=None, cancel=None, provider=None):
         # ``checks`` is retained only as an explicitly rejected legacy argument.
         # No caller-provided command can establish fixture acceptance.
+        provider_builder = None
+        if provider is not None:
+            from .nextgen_provider_runtime import ProviderComposition, configured_provider_builder
+            provider_builder = configured_provider_builder
+            if type(provider) is not ProviderComposition or binding.fixture or gateway_modes:
+                raise NextGenProgramError("program:provider_adapter_configuration")
         if checks is not None:
             raise NextGenProgramError("program:trusted_checks_derived_from_intent")
         if type(binding) is not RootBinding or type(seconds) not in (float, int) \
-                or not 0 < seconds <= 300 or builder is not fixture_builder \
-                or not callable(gateway_factory):
+                or not 0 < seconds <= 300 or not callable(gateway_factory) \
+                or provider is None and builder is not fixture_builder \
+                or provider is not None and builder is not provider_builder:
             raise NextGenProgramError("program:adapter_configuration")
         self.binding, self.seconds = binding, float(seconds)
         self.state = _private_directory(Path(state_root).resolve(strict=False) if state_root is not None
@@ -434,6 +441,7 @@ class NextGenProgramAdapter:
         if self.state.is_relative_to(binding.path):
             raise NextGenProgramError("program:state_inside_source")
         self.builder, self.gateway_factory = builder, gateway_factory
+        self.provider = provider
         self.gateway_modes = dict(gateway_modes or {})
         if set(self.gateway_modes) - {"technical", "client"} \
                 or set(self.gateway_modes.values()) - _MODES:
@@ -656,11 +664,28 @@ class NextGenProgramAdapter:
         state = self.state / "executor" / request_id
         if state.exists() or state.is_symlink():
             raise NextGenProgramError("program:executor_state_preexisting")
+        runtime_adapter = FIXTURE_ADAPTER
+        expected_model = "_FixtureModel"
+        if self.provider is not None:
+            from .nextgen_provider_runtime import PROVIDER_BUILDER_ADAPTER
+            runtime_adapter = PROVIDER_BUILDER_ADAPTER
+            expected_model = self.provider.primary.model
         return ExecutorSpec(request_id, "program-composition", str(self.binding.path),
             parent_sha, intent.title, str(self.state / "work"),
             str(state), self._budget(),
-            runtime_adapter=FIXTURE_ADAPTER,
-            config_ref=str(self.state / "inputs" / ("gen-" + request.lease.attempt_id + ".json")), expected_model_identity="_FixtureModel")
+            runtime_adapter=runtime_adapter,
+            config_ref=str(self.state / "inputs" / ("gen-" + request.lease.attempt_id + ".json")),
+            expected_model_identity=expected_model)
+
+    def composition_spec(self, intent, request_id: str, correlation_id: str,
+                         state_root: Path, *, budget=None) -> ReviewSpec:
+        """Reconstruct trusted checks/routes for this adapter's admission only."""
+        if self.provider is None:
+            return fixture_composition_spec(intent, request_id, correlation_id, state_root, budget=budget)
+        self.provider.validate_intent(self.binding, intent)
+        if budget is None:
+            budget = Budget(seconds=min(5.0, self.seconds), steps=2, cycles=1)
+        return self.provider.review_spec(request_id, correlation_id, state_root, budget)
 
     def generate(self, parent, claim):
         # This deterministic composition builder performs a write/finish pair;
@@ -677,12 +702,24 @@ class NextGenProgramAdapter:
         if target not in claim.task.intent.owned_paths \
                 or not isinstance(target, str) or not isinstance(content, str) or len(content.encode()) > 65536:
             raise NextGenProgramError("program:fixture_input_not_owned")
+        if self.provider is not None:
+            self.provider.validate_intent(self.binding, claim.task.intent)
         spec = self._spec(claim)
         directory = _private_directory(self.state / "inputs")
-        payload = {"format": "nextgen.program-fixture.v1", "target": target, "content": content}
+        payload = ({"format": "nextgen.program-fixture.v1", "target": target, "content": content}
+                   if self.provider is None else self.provider.executor_payload())
         fd = os.open(directory / (spec.request_id + ".json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(canonical(payload).decode() + "\n")
+        if self.provider is not None:
+            target_payload = {"format": "nextgen.provider-target.v1", "target": target,
+                              "config_sha256": hashlib.sha256(canonical(payload)).hexdigest()}
+            fd = os.open(directory / (spec.request_id + ".json.target"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(canonical(target_payload).decode() + "\n")
+            fd = os.open(directory / (spec.request_id + ".json.review"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(canonical(self.provider.reviewer_payload()).decode() + "\n")
         executor = NextGenExecutor(spawn=lambda *a, **kw: self._spawn("builder", *a, **kw),
                                    cancel_check=lambda: self._durable_cancel.is_set)
         self._active_executor = (executor, spec)
@@ -718,11 +755,21 @@ class NextGenProgramAdapter:
             raise NextGenProgramError("program:generation_result_mismatch")
         artifact = ReviewArtifact(Path(built.artifact_path))
         view = artifact.validated_read()
+        expected_provider = (_FixtureModel.__module__ + ":_FixtureModel") if self.provider is None \
+            else self.provider.builder_provider_identity
+        expected_model = "_FixtureModel" if self.provider is None else self.provider.primary.model
         if view.candidate.candidate_sha != built.candidate_sha \
                 or view.candidate.parent_sha != self.parent_base_sha \
-                or built.builder_model_identity != "_FixtureModel" \
-                or built.builder_provider_identity != _FixtureModel.__module__ + ":_FixtureModel":
+                or built.builder_model_identity != expected_model \
+                or built.builder_provider_identity != expected_provider:
             raise NextGenProgramError("program:artifact_or_route_mismatch")
+        if self.provider is not None:
+            from .nextgen_review_artifact import _git
+            changed_raw = _git(Path(view.candidate.candidate_path), "diff", "--name-only", "-z",
+                               self.parent_base_sha, built.candidate_sha, "--")
+            changed = sorted(item.decode("utf-8") for item in changed_raw.split(b"\0") if item)
+            if changed != [self.provider.target]:
+                raise NextGenProgramError("program:provider_candidate_scope")
         ref = CandidateRef.create(self.lease, claim.task.intent.intent_digest,
             self.parent_base_sha, candidate_sha=built.candidate_sha,
             artifact_path=str(artifact.path), artifact_sha256=_sha(artifact.path.read_bytes()),
@@ -758,10 +805,14 @@ class NextGenProgramAdapter:
                 or (view.input_sha256, view.body_sha256, view.tail_sha256) != (
                     candidate.input_sha256, candidate.body_sha256, candidate.tail_sha256):
             raise NextGenProgramError("program:review_artifact_binding")
-        spec = fixture_composition_spec(claim.task.intent,
+        spec = self.composition_spec(claim.task.intent,
             "review-" + claim.lease.attempt_id + "-" + uuid.uuid4().hex,
             correlation_id, self.state / "review", budget=self._budget(correlation_id=correlation_id))
-        pipeline = _ParentReviewPipeline(_FreshReviewers(self.gateway_factory(self.gateway_modes)),
+        gateway_input = self.gateway_modes
+        if self.provider is not None:
+            gateway_input = {"runtime_config_ref": str(self.state / "inputs" / (
+                "gen-" + claim.lease.attempt_id + ".json.review"))}
+        pipeline = _ParentReviewPipeline(_FreshReviewers(self.gateway_factory(gateway_input)),
             process=ReviewProcess(spawn=lambda *a, **kw: self._spawn("review", *a, **kw)),
             cancel=self._durable_cancel)
         result_path = pipeline._result_path(spec)
@@ -830,8 +881,8 @@ class NextGenProgramAdapter:
             "input_sha256": candidate.input_sha256, "body_sha256": candidate.body_sha256,
             "tail_sha256": candidate.tail_sha256})
         verdict = ReviewVerdict(status, candidate.candidate_digest, "paired-fresh-sessions",
-            "two-local-fixture-sessions", "sha256:" + candidate.input_sha256,
-            tail_witness, reason=reason)
+            "two-local-fixture-sessions" if self.provider is None else "paired-configured-provider-routes",
+            "sha256:" + candidate.input_sha256, tail_witness, reason=reason)
         response_observations = ()
         admission = None
         if status == "accepted":
