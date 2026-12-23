@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,10 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
+
+import sqwidix.nextgen_curated_memory as kernel
+import sqwidix.nextgen_curated_memory_cli as cli
 
 PYTHON = "/home/ubuntu/sqwidix/.venv/bin/python"
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -25,6 +30,7 @@ EVIDENCE = b"Trusted synthetic evidence with an exact quote and BENIGN_SOURCE_SE
 QUOTE = "an exact quote"
 MAX_DOCUMENT_BYTES = 1_048_576
 MAX_ARGUMENT_BYTES = 4_096
+STATUS_SENTINEL = "/tmp/BENIGN_STATUS_PATH_SENTINEL"
 
 
 class OperatorCliCase(unittest.TestCase):
@@ -631,6 +637,307 @@ class OperatorCliCase(unittest.TestCase):
         self.assertFalse(absent_config.exists())
         self.assertEqual(list(self.root.iterdir()), [])
         self.assertEqual(list(self.cwd.iterdir()), [])
+    def invoke_adapter(
+        self,
+        command: str,
+        loaded: object,
+        result: object = None,
+    ) -> tuple[int, dict, str, str]:
+        class Handle:
+            def load(self):
+                return loaded
+
+            def put_fact(self, *args, **kwargs):
+                return result
+
+            def forget(self, *args, **kwargs):
+                return result
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        extra = self.put_arguments("adapter-unknown") if command == "put" else []
+        with mock.patch.object(cli, "open_scope", return_value=Handle()):
+            code = cli.main(
+                [command, *self.scope_arguments(), *extra],
+                stdin=io.BytesIO(EVIDENCE if command == "put" else b""),
+                stdout=stdout,
+                stderr=stderr,
+            )
+        out = stdout.getvalue()
+        err = stderr.getvalue()
+        self.assertLessEqual(len(out.encode("ascii")), 8192)
+        self.assertLessEqual(len(err.encode("ascii")), 8192)
+        raw = out if out else err
+        self.assertTrue(raw, code)
+        self.assertEqual(raw.count("\n"), 1, raw)
+        value = json.loads(raw)
+        self.assertIsInstance(value, dict)
+        return code, value, out, err
+
+    def assert_adapter_status(
+        self,
+        command: str,
+        loaded: object,
+        result: object,
+        *,
+        code: int,
+        status: str,
+        rejected: bool = False,
+    ) -> dict:
+        actual_code, value, out, err = self.invoke_adapter(command, loaded, result)
+        if rejected:
+            self.assertEqual(actual_code, 65, (out, err))
+            self.assertEqual(out, "")
+            self.assertEqual(value, {
+                "command": "unknown",
+                "format": "sqwidix.nextgen-curated-memory.operator.v1",
+                "reason": "output_serialization_failed",
+                "status": "serialization_error",
+            })
+        else:
+            self.assertEqual(actual_code, code, (out, err))
+            self.assertEqual(value["status"], status)
+            self.assertEqual(err, "")
+        self.assertLessEqual(len((out + err).encode("ascii")), 8192)
+        self.assertNotIn(STATUS_SENTINEL, out + err)
+        self.assertNotIn("/tmp/", out + err)
+        return value
+
+    def test_adapter_state_statuses_are_closed_protocol_literals(self) -> None:
+        class StatusString(str):
+            pass
+
+        head = kernel.MemoryHead(1, "c" * 64, (1, 2, 3))
+        cases = (
+            ("missing", lambda: kernel.MissingEmpty(), "missing_empty"),
+            ("present", lambda: kernel.PresentEmpty(head, ()), "present_empty"),
+            ("available", lambda: kernel.Available(head, (), ()), "available"),
+        )
+        for name, factory, expected in cases:
+            for corruption in (None, "wrong", "str_subclass"):
+                with self.subTest(state=name, corruption=corruption):
+                    loaded = factory()
+                    if corruption == "wrong":
+                        object.__setattr__(loaded, "status", "acknowledged " + STATUS_SENTINEL)
+                    elif corruption == "str_subclass":
+                        object.__setattr__(loaded, "status", StatusString(expected))
+                    self.assert_adapter_status(
+                        "status",
+                        loaded,
+                        None,
+                        code=0,
+                        status=expected,
+                        rejected=corruption is not None,
+                    )
+
+    def test_adapter_unavailable_status_and_kernel_status_are_closed(self) -> None:
+        class StatusString(str):
+            pass
+
+        cases = (
+            ("status", "io_failed", 4, "memory_unavailable"),
+            ("put", "io_failed", 4, "memory_unavailable"),
+            ("put", "invalid_basis", 2, "invalid_request"),
+        )
+        for command, reason, expected_code, expected_status in cases:
+            for corruption in (None, "wrong", "str_subclass"):
+                with self.subTest(command=command, reason=reason, corruption=corruption):
+                    failure = kernel.MemoryUnavailable(reason)
+                    if corruption == "wrong":
+                        object.__setattr__(
+                            failure, "status", "memory_unavailable " + STATUS_SENTINEL,
+                        )
+                    elif corruption == "str_subclass":
+                        object.__setattr__(failure, "status", StatusString("memory_unavailable"))
+                    value = self.assert_adapter_status(
+                        command,
+                        kernel.MissingEmpty() if expected_status == "invalid_request" else failure,
+                        failure if expected_status == "invalid_request" else None,
+                        code=expected_code,
+                        status=expected_status,
+                        rejected=corruption is not None,
+                    )
+                    if corruption is not None:
+                        continue
+                    if expected_status == "invalid_request":
+                        self.assertEqual(value["kernel_status"], "memory_unavailable")
+                    else:
+                        self.assertNotIn("kernel_status", value)
+
+    def test_adapter_conflict_status_is_closed_before_nested_output(self) -> None:
+        class StatusString(str):
+            pass
+
+        head = kernel.MemoryHead(1, "c" * 64, (1, 2, 3))
+        for corruption in (None, "wrong", "str_subclass"):
+            with self.subTest(corruption=corruption):
+                current = kernel.Available(head, (), ())
+                conflict = kernel.Conflict(
+                    "stale_head", "adapter-unknown", "d" * 64, current,
+                )
+                if corruption == "wrong":
+                    object.__setattr__(conflict, "status", "acknowledged")
+                elif corruption == "str_subclass":
+                    object.__setattr__(conflict, "status", StatusString("conflict"))
+                value = self.assert_adapter_status(
+                    "put",
+                    kernel.MissingEmpty(),
+                    conflict,
+                    code=3,
+                    status="conflict",
+                    rejected=corruption is not None,
+                )
+                self.assertNotIn("disposition", value)
+                self.assertNotIn("acknowledged", value)
+                if corruption is None:
+                    self.assertEqual(value["current"]["status"], "available")
+
+        nested = (
+            ("missing", lambda: kernel.MissingEmpty()),
+            ("present", lambda: kernel.PresentEmpty(head, ())),
+            ("available", lambda: kernel.Available(head, (), ())),
+            ("unavailable", lambda: kernel.MemoryUnavailable("io_failed")),
+        )
+        for name, factory in nested:
+            with self.subTest(nested=name):
+                current = factory()
+                object.__setattr__(current, "status", "acknowledged " + STATUS_SENTINEL)
+                conflict = kernel.Conflict(
+                    "stale_head", "adapter-unknown", "d" * 64, current,
+                )
+                self.assert_adapter_status(
+                    "put",
+                    kernel.MissingEmpty(),
+                    conflict,
+                    code=3,
+                    status="conflict",
+                    rejected=True,
+                )
+
+    def test_adapter_write_unknown_never_becomes_acknowledgement(self) -> None:
+        class StatusString(str):
+            pass
+
+        head = kernel.MemoryHead(1, "c" * 64, (1, 2, 3))
+        for corruption in (None, "wrong", "str_subclass"):
+            with self.subTest(corruption=corruption):
+                unknown = kernel.WriteUnknown(
+                    "adapter-unknown",
+                    "d" * 64,
+                    "publication_outcome_unknown",
+                    kernel.Available(head, (), ()),
+                    "ToolError",
+                )
+                if corruption == "wrong":
+                    object.__setattr__(unknown, "status", "acknowledged")
+                elif corruption == "str_subclass":
+                    object.__setattr__(unknown, "status", StatusString("write_unknown"))
+                value = self.assert_adapter_status(
+                    "put",
+                    kernel.MissingEmpty(),
+                    unknown,
+                    code=5,
+                    status="write_unknown",
+                    rejected=corruption is not None,
+                )
+                if corruption is None:
+                    self.assertIs(value["acknowledged"], False)
+                    self.assertIs(value["retry_performed"], False)
+                    self.assertEqual(value["observation"]["status"], "available")
+                self.assertNotIn("disposition", value)
+
+        for name, observation in (
+            ("available", kernel.Available(head, (), ())),
+            ("unavailable", kernel.MemoryUnavailable("io_failed")),
+        ):
+            with self.subTest(nested=name):
+                object.__setattr__(observation, "status", "acknowledged " + STATUS_SENTINEL)
+                unknown = kernel.WriteUnknown(
+                    "adapter-unknown", "d" * 64, "publication_outcome_unknown", observation,
+                )
+                self.assert_adapter_status(
+                    "put",
+                    kernel.MissingEmpty(),
+                    unknown,
+                    code=5,
+                    status="write_unknown",
+                    rejected=True,
+                )
+
+    def test_adapter_receipt_status_is_closed(self) -> None:
+        class StatusString(str):
+            pass
+
+        for corruption in (None, "wrong", "str_subclass"):
+            with self.subTest(corruption=corruption):
+                receipt = kernel.MutationReceipt(
+                    "receipt-one",
+                    "adapter-unknown",
+                    "d" * 64,
+                    "put",
+                    "fact-one",
+                    1,
+                    None,
+                    "c" * 64,
+                )
+                if corruption == "wrong":
+                    object.__setattr__(receipt, "status", "conflict " + STATUS_SENTINEL)
+                elif corruption == "str_subclass":
+                    object.__setattr__(receipt, "status", StatusString("acknowledged"))
+                value = self.assert_adapter_status(
+                    "put",
+                    kernel.MissingEmpty(),
+                    receipt,
+                    code=0,
+                    status="acknowledged",
+                    rejected=corruption is not None,
+                )
+                if corruption is None:
+                    self.assertEqual(value["disposition"], "written")
+                    self.assertIs(value["posted_to_provider"], False)
+
+    def test_adapter_property_status_spoof_and_base_exception(self) -> None:
+        class SpoofedMissing(kernel.MissingEmpty):
+            @property
+            def status(self):
+                return "acknowledged " + STATUS_SENTINEL
+
+        self.assert_adapter_status(
+            "status", SpoofedMissing(), None, code=0, status="missing_empty", rejected=True,
+        )
+
+        class InterruptingMissing(kernel.MissingEmpty):
+            @property
+            def status(self):
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.invoke_adapter("status", InterruptingMissing())
+
+    def test_adapter_output_cap_and_unknown_result_fallback(self) -> None:
+        class HugeFact:
+            def __init__(self, value: str) -> None:
+                self.fact_id = value
+
+        head = kernel.MemoryHead(1, "c" * 64, (1, 2, 3))
+        huge = kernel.Available(
+            head,
+            (),
+            tuple(HugeFact("OUTPUT_BOUND_SENTINEL" + "x" * 180) for _ in range(64)),
+        )
+        for loaded, result in ((huge, None), (kernel.MissingEmpty(), object())):
+            with self.subTest(result=type(result).__name__):
+                command = "status" if result is None else "put"
+                code, value, out, err = self.invoke_adapter(command, loaded, result)
+                self.assertEqual(code, 65)
+                self.assertEqual(out, "")
+                self.assertEqual(value, {
+                    "command": "unknown",
+                    "format": "sqwidix.nextgen-curated-memory.operator.v1",
+                    "reason": "output_serialization_failed",
+                    "status": "serialization_error",
+                })
+                self.assertNotIn("OUTPUT_BOUND_SENTINEL", err)
 
 
 if __name__ == "__main__":

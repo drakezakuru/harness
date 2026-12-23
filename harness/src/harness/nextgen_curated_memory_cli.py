@@ -129,6 +129,13 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _result_status(value: Any, expected: str) -> str:
+    status = value.status
+    if type(status) is not str or status != expected:
+        raise _OutputError("unsafe_result_status")
+    return expected
+
+
 def _safe_reason(value: Any) -> str:
     if not isinstance(value, str):
         return "untyped_error"
@@ -185,7 +192,13 @@ def _decode_head(token: str) -> MemoryHead:
 
 
 def _state_summary(loaded: MissingEmpty | PresentEmpty | Available) -> dict[str, Any]:
-    if not isinstance(loaded, (MissingEmpty, PresentEmpty, Available)):
+    if isinstance(loaded, MissingEmpty):
+        status = _result_status(loaded, "missing_empty")
+    elif isinstance(loaded, PresentEmpty):
+        status = _result_status(loaded, "present_empty")
+    elif isinstance(loaded, Available):
+        status = _result_status(loaded, "available")
+    else:
         raise _OutputError("unsafe_result_state")
     return {
         "active_fact_count": len(loaded.facts),
@@ -194,7 +207,7 @@ def _state_summary(loaded: MissingEmpty | PresentEmpty | Available) -> dict[str,
         "raw_sha256": _safe_digest(loaded.head.raw_sha256),
         "record_count": len(loaded.records),
         "revision": loaded.head.revision,
-        "status": loaded.status,
+        "status": status,
         "tombstone_count": sum(record.tombstone is not None for record in loaded.records),
     }
 
@@ -206,6 +219,7 @@ def _unavailable_summary(
 ) -> tuple[dict[str, Any], int]:
     if not isinstance(failure, MemoryUnavailable):
         raise _OutputError("unsafe_result_failure")
+    status = _result_status(failure, "memory_unavailable")
     reason = _safe_reason(failure.reason)
     invalid = mutation and reason in _INVALID_REQUEST_REASONS
     summary: dict[str, Any] = {
@@ -213,10 +227,10 @@ def _unavailable_summary(
         "raw_sha256": _safe_digest(failure.raw_sha256),
         "reason": reason,
         "revision": None if failure.head is None else failure.head.revision,
-        "status": "invalid_request" if invalid else failure.status,
+        "status": "invalid_request" if invalid else status,
     }
     if invalid:
-        summary["kernel_status"] = failure.status
+        summary["kernel_status"] = status
     if failure.error_type is not None:
         summary["error_type"] = _safe_reason(failure.error_type)
     return summary, _EXIT_INVALID if invalid else _EXIT_UNAVAILABLE
@@ -308,6 +322,7 @@ def _mutation_outcome(
         "posted_to_provider": False,
     }
     if isinstance(result, MutationReceipt):
+        status = _result_status(result, "acknowledged")
         replay = (
             result.revision == loaded.head.revision
             and result.result_sha256 == loaded.head.raw_sha256
@@ -317,18 +332,20 @@ def _mutation_outcome(
             "base_head_token": _encode_head(base_head),
             "disposition": "replay" if replay else "written",
             "receipt": _receipt_summary(result),
-            "status": "acknowledged",
+            "status": status,
         }, 0
     if isinstance(result, Conflict):
+        status = _result_status(result, "conflict")
         return {
             **common,
             "current": _observation(result.current),
             "mutation_id": result.mutation_id,
             "reason": _safe_reason(result.reason),
             "request_sha256": _safe_digest(result.request_sha256),
-            "status": result.status,
+            "status": status,
         }, _EXIT_CONFLICT
     if isinstance(result, WriteUnknown):
+        status = _result_status(result, "write_unknown")
         return {
             **common,
             "acknowledged": False,
@@ -338,7 +355,7 @@ def _mutation_outcome(
             "reason": _safe_reason(result.reason),
             "request_sha256": _safe_digest(result.request_sha256),
             "retry_performed": False,
-            "status": result.status,
+            "status": status,
         }, _EXIT_UNKNOWN
     if isinstance(result, MemoryUnavailable):
         summary, code = _unavailable_summary(result, mutation=True)
