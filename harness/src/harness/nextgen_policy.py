@@ -473,11 +473,26 @@ class PinnedStateDirectory:
         if not os.path.samestat(current, os.fstat(self._fd)):
             raise PolicyError("state:root_replaced")
 
-    def _check_file(self, fd, name, basename):
+    def _check_file(self, fd, name, basename, *, allow_unlinked_sidecar=False):
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() \
+                or info.st_nlink > 1:
             raise PolicyError("state:unsafe_file_identity")
-        current = os.stat(basename, dir_fd=self._fd, follow_symlinks=False)
+        if info.st_nlink == 0:
+            # A valid SQLite commit may unlink a rollback journal while another
+            # pinned-root reader holds this same regular, private descriptor.
+            # Only explicitly validated sidecars may disappear in that window.
+            # A still-existing name must match below; never reopen its target.
+            if not allow_unlinked_sidecar:
+                raise PolicyError("state:unsafe_file_identity")
+            if info.st_mode & 0o077:
+                raise PolicyError("state:private_file_required")
+            try:
+                current = os.stat(basename, dir_fd=self._fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return info
+        else:
+            current = os.stat(basename, dir_fd=self._fd, follow_symlinks=False)
         if info.st_mode & 0o077 or current.st_mode & 0o077:
             raise PolicyError("state:private_file_required")
         if not os.path.samestat(info, current):
@@ -489,12 +504,12 @@ class PinnedStateDirectory:
             fd = None
             try:
                 fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
-                self._check_file(fd, name, name)
             except FileNotFoundError:
-                pass
+                continue
+            try:
+                self._check_file(fd, name, name, allow_unlinked_sidecar=True)
             finally:
-                if fd is not None:
-                    os.close(fd)
+                os.close(fd)
 
     def stat(self, name):
         if name != "state.sqlite3":

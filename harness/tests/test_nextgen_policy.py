@@ -1,10 +1,12 @@
 """Safety tests for the explicit NextGen root/grant boundary."""
+from contextlib import ExitStack
 import dataclasses
 import errno
 import fcntl
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import threading
 import unittest
@@ -151,6 +153,244 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                 # A persistently leaked constructor descriptor remains readable.
                 pass
         return sorted(targets)
+
+    def test_public_sqlite_journal_unlink_is_not_an_identity_attack(self):
+        import time
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+        from sqwidix.nextgen_work import AttemptLease
+        with ExitStack() as resources:
+            directory = resources.enter_context(TemporaryDirectory(
+                prefix="nextgen-public-journal-race-"))
+            baseline = self.descriptor_targets()
+            base = Path(directory).resolve()
+            reader = ProgramGenerationStore(base / "state", clock=time.time)
+            writer = ProgramGenerationStore(base / "state", clock=time.time,
+                                           fence=lambda lease: None)
+            resources.callback(reader.close)
+            resources.callback(writer.close)
+            lease = AttemptLease("journal-task", "journal-attempt", 1,
+                                 "journal-run", 1, 1)
+            journal_ready = threading.Event()
+            writer_done = threading.Event()
+            release_commit = threading.Event()
+            journal_opened = threading.Event()
+            observations = []
+            read_results = []
+            writer_results = []
+            errors = []
+            real_open = os.open
+
+            # Only this public writer's connection is scheduled after its
+            # real SQLite INSERT. No global provider/connection is replaced.
+            original_connect = writer._connect
+
+            def scheduled_public_connection():
+                if threading.current_thread() is not writer_thread:
+                    return original_connect()
+                connection = original_connect()
+
+                class ConnectionSchedule:
+                    def execute(self, *args, **kwargs):
+                        result = connection.execute(*args, **kwargs)
+                        if args and str(args[0]).startswith("INSERT INTO records"):
+                            journal_ready.set()
+                            if not release_commit.wait(10.0):
+                                raise AssertionError("bounded writer schedule timeout")
+                        return result
+
+                    def __getattr__(self, name):
+                        return getattr(connection, name)
+
+                return ConnectionSchedule()
+
+            def ordinary_public_writer():
+                writer._connect = scheduled_public_connection
+                try:
+                    writer_results.append(writer.append(
+                        lease, "claimed", {"case": "ordinary-public-write"}))
+                except BaseException as exc:
+                    errors.append(("writer", exc))
+                finally:
+                    writer_done.set()
+
+            def scheduled_open(name, flags, *args, **kwargs):
+                fd = real_open(name, flags, *args, **kwargs)
+                if (name == "state.sqlite3-journal"
+                        and threading.current_thread() is threading.main_thread()):
+                    try:
+                        before = os.fstat(fd)
+                        journal_opened.set()
+                        release_commit.set()
+                        if not writer_done.wait(10.0):
+                            raise AssertionError("bounded reader wait for real commit")
+                        after = os.fstat(fd)
+                        observations.append((before, after))
+                    except BaseException:
+                        release_commit.set()
+                        raise
+                return fd
+
+            def public_reader():
+                try:
+                    with mock.patch("sqwidix.nextgen_policy.os.open",
+                                    new=scheduled_open):
+                        read_results.append(reader.records(lease))
+                except BaseException as exc:
+                    errors.append(("reader", exc))
+                finally:
+                    release_commit.set()
+
+            writer_thread = threading.Thread(target=ordinary_public_writer,
+                                             name="ordinary-public-journal-writer")
+            writer_thread.start()
+            try:
+                self.assertTrue(journal_ready.wait(10.0))
+                journal_path = base / "state" / "state.sqlite3-journal"
+                self.assertTrue(journal_path.is_file())
+                # The main thread is the public reader and joins the writer
+                # before final close; the scheduled open releases its commit.
+                public_reader()
+                writer_thread.join(15.0)
+            finally:
+                release_commit.set()
+                writer_thread.join(5.0)
+            self.assertFalse(writer_thread.is_alive())
+            if errors:
+                self.fail([(kind, type(error).__name__, str(error))
+                           for kind, error in errors])
+            self.assertTrue(journal_opened.is_set())
+            self.assertEqual(len(observations), 1)
+            before, after = observations[0]
+            self.assertEqual(before.st_nlink, 1)
+            self.assertEqual(after.st_nlink, 0)
+            self.assertEqual((before.st_dev, before.st_ino),
+                             (after.st_dev, after.st_ino))
+            self.assertFalse(journal_path.exists())
+            self.assertTrue(writer_done.is_set())
+            self.assertEqual(len(writer_results), 1)
+            self.assertEqual(len(read_results), 1)
+            self.assertTrue(writer.records(lease))
+            os.fstat(reader._root._fd)
+            os.fstat(writer._root._fd)
+            reader.close()
+            writer.close()
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_sidecar_disappearance_does_not_weaken_identity_checks(self):
+        with ExitStack() as resources:
+            directory = resources.enter_context(TemporaryDirectory(
+                prefix="nextgen-sidecar-identity-"))
+            baseline = self.descriptor_targets()
+            base = Path(directory).resolve()
+            root = PinnedStateDirectory(base / "state")
+            resources.callback(root.close)
+            sidecar = "state.sqlite3-journal"
+            flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | os.O_CLOEXEC
+
+            def create_sidecar():
+                return os.open(sidecar, flags | os.O_CREAT | os.O_EXCL,
+                               0o600, dir_fd=root._fd)
+
+            fd = create_sidecar()
+            other = base / "other-link"
+            try:
+                os.link(base / "state" / sidecar, other)
+                with self.assertRaisesRegex(PolicyError,
+                                            "state:unsafe_file_identity"):
+                    root._check_file(fd, sidecar, sidecar,
+                                     allow_unlinked_sidecar=True)
+            finally:
+                other.unlink()
+                os.close(fd)
+                os.unlink(sidecar, dir_fd=root._fd)
+
+            fd = create_sidecar()
+            try:
+                with mock.patch("sqwidix.nextgen_policy.os.getuid",
+                                return_value=os.getuid() + 1):
+                    with self.assertRaisesRegex(PolicyError,
+                                                "state:unsafe_file_identity"):
+                        root._check_file(fd, sidecar, sidecar,
+                                         allow_unlinked_sidecar=True)
+                os.chmod(sidecar, 0o644, dir_fd=root._fd,
+                         follow_symlinks=False)
+                with self.assertRaisesRegex(PolicyError,
+                                            "state:private_file_required"):
+                    root._check_file(fd, sidecar, sidecar,
+                                     allow_unlinked_sidecar=True)
+                os.chmod(sidecar, 0o600, dir_fd=root._fd,
+                         follow_symlinks=False)
+                os.unlink(sidecar, dir_fd=root._fd)
+                info = os.fstat(fd)
+                self.assertEqual(info.st_nlink, 0)
+                self.assertEqual(root._check_file(fd, sidecar, sidecar,
+                                                  allow_unlinked_sidecar=True),
+                                 info)
+            finally:
+                os.close(fd)
+
+            # A vanished original inode does not excuse an existing replacement.
+            fd = create_sidecar()
+            replacement = None
+            try:
+                os.unlink(sidecar, dir_fd=root._fd)
+                self.assertEqual(os.fstat(fd).st_nlink, 0)
+                replacement = create_sidecar()
+                self.assertNotEqual(os.fstat(fd).st_ino,
+                                    os.fstat(replacement).st_ino)
+                with self.assertRaisesRegex(PolicyError, "state:file_replaced"):
+                    root._check_file(fd, sidecar, sidecar,
+                                     allow_unlinked_sidecar=True)
+            finally:
+                os.close(fd)
+                if replacement is not None:
+                    os.close(replacement)
+                os.unlink(sidecar, dir_fd=root._fd)
+
+            fd = os.open(sidecar, flags | os.O_CREAT | os.O_EXCL,
+                         0o600, dir_fd=root._fd)
+            try:
+                with self.assertRaisesRegex(PolicyError,
+                                            "state:unsafe_file_identity"):
+                    root._check_file(root._fd, sidecar, sidecar,
+                                     allow_unlinked_sidecar=True)
+                os.unlink(sidecar, dir_fd=root._fd)
+                os.close(fd)
+                fd = None
+                os.symlink(base / "outside-victim",
+                           base / "state" / sidecar)
+                with self.assertRaises(OSError):
+                    root._check_sidecars(root._fd)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+                os.unlink(sidecar, dir_fd=root._fd)
+            os.mkfifo(sidecar, 0o600, dir_fd=root._fd)
+            fd = os.open(sidecar, os.O_RDONLY | os.O_NONBLOCK, dir_fd=root._fd)
+            # Validate a nonregular, already-open descriptor directly. Opening
+            # a FIFO for a path-based reader would wait for a writer itself.
+            with self.assertRaisesRegex(PolicyError,
+                                        "state:unsafe_file_identity"):
+                root._check_file(fd, sidecar, sidecar,
+                                 allow_unlinked_sidecar=True)
+            root._verify_directory()
+            os.close(fd)
+            os.unlink(sidecar, dir_fd=root._fd)
+
+            # Main database file identity retains the original sole-link rule
+            # even after the same descriptor is accepted for a vanished journal.
+            fd = os.open("state.sqlite3", flags, dir_fd=root._fd)
+            try:
+                self.assertEqual(os.fstat(fd).st_nlink, 1)
+                os.unlink("state.sqlite3", dir_fd=root._fd)
+                self.assertEqual(os.fstat(fd).st_nlink, 0)
+                with self.assertRaisesRegex(PolicyError,
+                                            "state:unsafe_file_identity"):
+                    root._check_file(fd, "state.sqlite3", "state.sqlite3")
+            finally:
+                os.close(fd)
+                root.close()
+            self.assertEqual(self.descriptor_targets(), baseline)
 
     def test_close_returns_every_owned_descriptor(self):
         from sqwidix.nextgen_store import NextGenStore
