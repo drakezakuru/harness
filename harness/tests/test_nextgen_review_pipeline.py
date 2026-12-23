@@ -1750,6 +1750,39 @@ class InterruptOnFirstReceipt(ReviewProcess):
         return super()._receipt(directory, request_file, whole_bytes, reason, termination)
 
 
+class InterruptFirstUnknownClose(ReviewProcess):
+    """Strike capture close only after real group cleanup returned UNKNOWN."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.signals_sent = 0
+        self.close_calls = 0
+        self.operations = []
+        self.interrupted_close = None
+
+    def _start(self, operation):
+        self.operations.append(operation)
+        return super()._start(operation)
+
+    def _close_captures(self, operation):
+        self.close_calls += 1
+        if self.signals_sent == 0:
+            child = operation.child
+            assert child is not None
+            assert operation.termination is not None
+            assert operation.termination.termination_proof == "unknown"
+            os.killpg(child.pgid, 0)
+            self.interrupted_close = {
+                "pid": child.process.pid,
+                "pgid": child.pgid,
+                "leader_returncode": child.process.poll(),
+                "termination": operation.termination.__dict__,
+            }
+            self.signals_sent += 1
+            os.kill(os.getpid(), signal.SIGINT)
+        return super()._close_captures(operation)
+
+
 def interrupt_owned_identity(child, command):
     stat_row = (Path("/proc") / str(child.pid) / "stat").read_text(encoding="ascii").split()
     return {"pid": child.pid, "pgid": os.getpgid(child.pid), "os_session_id": os.getsid(child.pid),
@@ -2019,6 +2052,165 @@ def test_seal_propagates_non_exception_control_flow(tmp_path, monkeypatch, contr
         process._seal(operation)
     assert failure.value.args == (19,)
     assert operation.done
+
+
+@pytest.mark.parametrize("mode", ["default", "pair"])
+def test_public_sigint_close_retains_unknown_liveness_and_drains(fixture, mode):
+    import select
+    from sqwidix.stop import CancelToken
+    from test_nextgen_executor import _assert_exact_group_empty
+
+    tmp, _repo, artifact = fixture
+    configuration = pair_budget_configuration(tmp, artifact, "sigint-close-unknown-" + mode, 15.0)
+    children, identities, signal_calls = [], [], []
+    ready_r, ready_w = os.pipe()
+    process = None
+    report = {}
+
+    def spawn(command, **kwargs):
+        child = subprocess.Popen(command, **kwargs, pass_fds=(ready_w,))
+        children.append(child)
+        identities.append(interrupt_owned_identity(child, command))
+        assert select.select([ready_r], [], [], 5)[0], "child readiness timeout"
+        assert os.read(ready_r, 1) == b"R"
+        assert child.poll() is None
+        return child
+
+    def signal_group(pgid, sig):
+        signal_calls.append({"pgid": pgid, "signal": signal.Signals(sig).name,
+                             "after_parent_interrupt": process.signals_sent > 0})
+        if sig == signal.SIGKILL:
+            raise PermissionError("injected real-PGID SIGKILL failure")
+        os.killpg(pgid, sig)
+
+    def group_alive(pgid):
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    gateway = HangingGateway(stage="output", ignore_term=True, ready_fd=ready_w)
+    cancel = CancelToken()
+    process = InterruptFirstUnknownClose(spawn=spawn, signal_group=signal_group)
+    pipeline = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process)
+    result = None
+    interrupted = False
+    try:
+        try:
+            if mode == "pair":
+                result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+            else:
+                # No pair executor: the default remains one real sequential child.
+                result = pipeline.review(configuration, artifact)
+        except KeyboardInterrupt:
+            interrupted = True
+
+        process_root = configuration.state_root / configuration.request_id / "processes"
+        process_dirs = {path.name: path for path in process_root.glob("*") if path.is_dir()}
+        live = []
+        for child, identity in zip(children, identities, strict=True):
+            if group_alive(identity["pgid"]):
+                live.append({**identity, "leader_returncode": child.poll()})
+        liveness = {}
+        receipts = {}
+        for session_id, directory in process_dirs.items():
+            liveness_path = directory / "liveness.json"
+            receipt_path = directory / "process-receipt.json"
+            if liveness_path.exists():
+                liveness[session_id] = json.loads(liveness_path.read_text(encoding="utf-8"))
+            if receipt_path.exists():
+                receipts[session_id] = json.loads(receipt_path.read_text(encoding="utf-8"))
+        claims = {}
+        for path in (configuration.state_root / configuration.request_id / "sessions").glob("*.json"):
+            claims[path.stem] = json.loads(path.read_text(encoding="utf-8"))
+        operations = [{
+            "role": operation.role,
+            "session_id": operation.directory.name,
+            "done": operation.done,
+            "error": None if operation.error is None else operation.error.code,
+            "reason": operation.reason,
+            "termination": None if operation.termination is None else operation.termination.__dict__,
+            "captures_closed": all(stream is None or stream.closed for stream in (operation.out, operation.err)),
+        } for operation in process.operations]
+        live_sessions = {row["session_id"] for row in live}
+        missing_liveness = [row["session_id"] for row in live if row["session_id"] not in liveness]
+        typed_failure_live = [row["session_id"] for row in operations
+                              if row["done"] and row["error"] == "reviewer_call_failed"
+                              and row["session_id"] in live_sessions]
+        post_interrupt_drains = {identity["pgid"]: sum(
+            1 for row in signal_calls
+            if row["pgid"] == identity["pgid"] and row["signal"] == "SIGKILL"
+            and row["after_parent_interrupt"]) for identity in identities}
+        report = {
+            "case": mode,
+            "signals_sent": process.signals_sent,
+            "close_calls": process.close_calls,
+            "interrupted_close": process.interrupted_close,
+            "keyboard_interrupt_propagated": interrupted,
+            "pipeline_result": None if result is None else result.as_dict(),
+            "durable_pipeline_result_exists": pipeline._result_path(configuration).exists(),
+            "durable_owner_stop_set": cancel.is_set,
+            "child_count": len(children),
+            "live_before_test_cleanup": live,
+            "operations": operations,
+            "liveness": liveness,
+            "receipt_reasons": {key: value["reason"] for key, value in receipts.items()},
+            "pending_claims": [key for key, value in claims.items() if value.get("state") == "pending"],
+            "complete_claims": [key for key, value in claims.items() if value.get("state") == "complete"],
+            "missing_liveness_for_live_owned_groups": missing_liveness,
+            "typed_reviewer_call_failed_with_live_owned_group": typed_failure_live,
+            "post_interrupt_sigkill_drain_attempts": post_interrupt_drains,
+            "termination_signals_before_fixture_cleanup": signal_calls,
+        }
+
+        assert interrupted and process.signals_sent == 1
+        assert result is None and not pipeline._result_path(configuration).exists()
+        assert not cancel.is_set
+        assert len(children) == len(identities) == (2 if mode == "pair" else 1)
+        assert live_sessions == {identity["session_id"] for identity in identities}
+        assert not report["complete_claims"]
+        assert not typed_failure_live
+        assert not missing_liveness
+        assert post_interrupt_drains == {identity["pgid"]: 1 for identity in identities}
+        assert all(row["captures_closed"] for row in operations)
+        assert all(row["done"] and row["error"] == "termination_unconfirmed" for row in operations)
+        assert all(row["termination"]["termination_proof"] == "unknown" for row in operations)
+        for identity in identities:
+            retained = liveness[identity["session_id"]]
+            assert retained["state"] == "unknown"
+            assert retained["reason"] == "termination_signal_unconfirmed"
+            assert retained["pid"] == identity["pid"]
+            assert retained["pgid"] == identity["pgid"]
+            receipt = receipts.get(identity["session_id"])
+            if receipt is not None:
+                assert receipt["reason"] == "termination_unconfirmed"
+                assert receipt["termination"]["termination_proof"] == "unknown"
+                assert receipt["termination"]["pid"] == identity["pid"]
+    finally:
+        # This separate fixture cleanup never feeds the post-interrupt drain
+        # assertions above. It targets only captured real descendant PGIDs.
+        if process is not None:
+            for operation in process.operations:
+                ReviewProcess._close_captures(operation)
+        for child, identity in zip(children, identities, strict=True):
+            if group_alive(identity["pgid"]):
+                os.killpg(identity["pgid"], signal.SIGKILL)
+            child.wait(timeout=3)
+        for identity in identities:
+            _assert_exact_group_empty(identity["pgid"])
+        for descriptor in (ready_r, ready_w):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        report["test_cleanup"] = {
+            "child_returncodes": [child.returncode for child in children],
+            "exact_owned_pgids_empty": [identity["pgid"] for identity in identities],
+        }
+        report_path = tmp / ("sigint-close-unknown-" + mode + "-cleanup.json")
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+        report_path.chmod(0o600)
 
 
 def test_pair_real_barrier_reverse_completion_order_and_fresh_identities(fixture):

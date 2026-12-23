@@ -433,13 +433,19 @@ class ReviewProcess:
 
     def _seal(self, operation: _ProcessOperation) -> None:
         """Drain exactly the owned group, then seal the same legacy receipt."""
-        if operation.done:
+        if operation.done and not self._needs_drain(operation):
             return
         directory = operation.directory
         process = operation.process
         child = operation.child
         termination = operation.termination
         try:
+            if termination is not None and termination.termination_proof != "wait_exit_proof":
+                # Retain exact ownership before any interruptible capture close.
+                self._write_liveness(operation)
+                if operation.error is None:
+                    operation.error = ReviewError("termination_unconfirmed")
+                    operation.reason = operation.error.code
             self._close_captures(operation)
             if process is not None and termination is None:
                 try:
@@ -457,12 +463,7 @@ class ReviewProcess:
                 operation.termination = termination
             termination = operation.termination
             if termination is not None and termination.termination_proof != "wait_exit_proof":
-                # _fail may already hold UNKNOWN before this drain/seal pass.
-                # It still requires a durable exact-PID liveness record.
-                atomic_write_text(directory / "liveness.json", canonical({
-                    "format": "nextgen.review-liveness.v1", "state": "unknown", "reason": termination.reason,
-                    "pid": termination.pid
-                }).decode("utf-8"), encoding="utf-8")
+                self._write_liveness(operation)
                 if operation.error is None:
                     operation.error = ReviewError("termination_unconfirmed")
                     operation.reason = operation.error.code
@@ -470,33 +471,63 @@ class ReviewProcess:
             self._receipt(directory, operation.request_file, operation.whole_bytes,
                           operation.reason, operation.termination)
         except BaseException as exc:
-            operation.error = self._coerce_error(exc)
-            operation.reason = operation.error.code
+            # A receipt/close error cannot replace earlier process or ownership
+            # evidence; in particular UNKNOWN remains termination_unconfirmed.
+            if operation.error is None:
+                operation.error = self._coerce_error(exc)
+                operation.reason = operation.error.code
             if not isinstance(exc, Exception):
-                # Process control flow is not reviewer/provider evidence. The
-                # caller retains its cleanup responsibility and exact interrupt.
+                try:
+                    self._close_captures(operation)
+                except Exception:
+                    # Capture I/O must not replace the original parent control
+                    # flow or the already retained termination/liveness truth.
+                    pass
                 raise
         finally:
             operation.done = True
 
+    @staticmethod
+    def _write_liveness(operation: _ProcessOperation) -> None:
+        termination = operation.termination
+        assert termination is not None and termination.termination_proof != "wait_exit_proof"
+        child = operation.child
+        process = operation.process
+        pgid = child.pgid if child is not None else (
+            process.pid if process is not None and type(process.pid) is int else termination.pid)
+        atomic_write_text(operation.directory / "liveness.json", canonical({
+            "format": "nextgen.review-liveness.v1", "state": "unknown", "reason": termination.reason,
+            "pid": termination.pid, "pgid": pgid
+        }).decode("utf-8"), encoding="utf-8")
+
+    @staticmethod
+    def _needs_drain(operation: _ProcessOperation) -> bool:
+        return operation.process is not None and (
+            operation.termination is None or operation.termination.termination_proof != "wait_exit_proof")
+
     def _fail(self, operation: _ProcessOperation, exc: BaseException) -> ReviewError:
         """Record a typed failure and immediately stop its owned process group."""
-        if operation.done:
+        if operation.done and not self._needs_drain(operation):
             if operation.error is None:
                 operation.error = self._coerce_error(exc)
                 operation.reason = operation.error.code
             return operation.error
-        operation.error = self._coerce_error(exc)
-        operation.reason = operation.error.code
-        if operation.process is not None and operation.termination is None:
+        if not operation.done or operation.error is None:
+            operation.error = self._coerce_error(exc)
+            operation.reason = operation.error.code
+        if operation.process is not None and (operation.termination is None or operation.done):
+            previous = operation.termination
             try:
                 if operation.child is not None:
-                    operation.termination = operation.child.terminate()
+                    observed = operation.child.terminate()
                 else:
-                    operation.termination = _stop_owned_process(operation.process)
+                    observed = _stop_owned_process(operation.process)
             except (OSError, ReviewError, subprocess.SubprocessError, ChildProcessError):
-                operation.termination = _ChildObservation(
+                observed = _ChildObservation(
                     "unknown", "termination_unconfirmed", operation.process.pid)
+            # Only actual leader+PGID proof may replace a retained UNKNOWN.
+            if previous is None or observed.termination_proof == "wait_exit_proof":
+                operation.termination = observed
             if operation.termination.termination_proof != "wait_exit_proof":
                 # UNKNOWN is never rewritten as an ordinary cancellation or as
                 # confirmed cleanup. The receipt retains the exact live PID.
@@ -507,7 +538,7 @@ class ReviewProcess:
         return operation.error
 
     def _cancel(self, operation: _ProcessOperation, reason: str = "review_cancelled") -> None:
-        if not operation.done:
+        if not operation.done or self._needs_drain(operation):
             self._fail(operation, ReviewError(reason))
 
     def _poll(self, operation: _ProcessOperation, cancel: CancelToken) -> bool:
@@ -1392,7 +1423,7 @@ class ReviewPipeline:
         def stop_active() -> None:
             for invocation in active.values():
                 operation = invocation.operation
-                if operation is not None and not operation.done:
+                if operation is not None:
                     self._process._cancel(operation)
 
         try:
