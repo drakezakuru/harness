@@ -1736,6 +1736,291 @@ def pair_budget_configuration(tmp, artifact, request_id, seconds):
                       base.required_checks, Budget(seconds=seconds, steps=2, cycles=1))
 
 
+class InterruptOnFirstReceipt(ReviewProcess):
+    """Deliver one genuine SIGINT to this test process at the first seal."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.signals_sent = 0
+
+    def _receipt(self, directory, request_file, whole_bytes, reason, termination=None):
+        if not self.signals_sent:
+            self.signals_sent += 1
+            os.kill(os.getpid(), signal.SIGINT)
+        return super()._receipt(directory, request_file, whole_bytes, reason, termination)
+
+
+def interrupt_owned_identity(child, command):
+    stat_row = (Path("/proc") / str(child.pid) / "stat").read_text(encoding="ascii").split()
+    return {"pid": child.pid, "pgid": os.getpgid(child.pid), "os_session_id": os.getsid(child.pid),
+            "start_ticks": stat_row[21], "session_id": Path(command[-1]).parent.name}
+
+
+def interrupt_pair_spawn(descriptors, children, identities):
+    spawn = pair_spawn(descriptors, children, identities)
+
+    def recorded_spawn(command, **kwargs):
+        child = spawn(command, **kwargs)
+        identities[-1]["os_session_id"] = os.getsid(child.pid)
+        return child
+
+    return recorded_spawn
+
+
+def interrupt_cleanup_evidence(children, identities):
+    """Prove only the known synthetic groups exited; never scan host processes."""
+    from test_nextgen_executor import _assert_exact_group_empty
+
+    assert len(children) == len(identities)
+    records = []
+    for child, identity in zip(children, identities, strict=True):
+        assert identity["pid"] == identity["pgid"] == identity["os_session_id"] == child.pid != os.getpgrp()
+        returncode = child.wait(timeout=3)
+        _assert_exact_group_empty(identity["pgid"])
+        records.append({**identity, "returncode": returncode,
+                        "leader_wait": "wait_exit_proof", "owned_group": "empty"})
+    return records
+
+
+def finish_interrupt_children(children, identities):
+    from test_nextgen_executor import _cleanup_exact_group
+
+    for child, identity in zip(children, identities, strict=True):
+        if child.poll() is None:
+            try:
+                os.killpg(identity["pgid"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        child.wait(timeout=3)
+    for identity in identities:
+        _cleanup_exact_group(identity["pgid"])
+
+
+def write_interrupt_report(path, process, cancel, records, **extra):
+    path.write_text(json.dumps({"signals_sent": process.signals_sent,
+                                "keyboard_interrupt_propagated": True,
+                                "durable_owner_stop_set": cancel.is_set,
+                                "owned_children": records, **extra}, indent=2, sort_keys=True),
+                    encoding="utf-8")
+
+
+def test_default_public_sigint_during_receipt_never_starts_client(fixture):
+    from sqwidix.stop import CancelToken
+
+    tmp, _repo, artifact = fixture
+    configuration = pair_budget_configuration(tmp, artifact, "default-sigint-receipt", 15.0)
+    children, identities = [], []
+
+    def spawn(command, **kwargs):
+        child = subprocess.Popen(command, **kwargs)
+        children.append(child)
+        identities.append(interrupt_owned_identity(child, command))
+        return child
+
+    cancel = CancelToken()
+    process = InterruptOnFirstReceipt(spawn=spawn)
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()), cancel=cancel, process=process)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            # No pair executor: this is the unchanged public sequential wiring.
+            pipeline.review(configuration, artifact)
+        assert process.signals_sent == 1
+        assert len(children) == len(identities) == 1
+        records = interrupt_cleanup_evidence(children, identities)
+        assert records[0]["returncode"] == 0
+        assert not cancel.is_set
+        claims = list((configuration.state_root / configuration.request_id / "sessions").glob("*.json"))
+        assert len(claims) == 1
+        assert json.loads(claims[0].read_text(encoding="utf-8"))["state"] == "pending"
+        assert not list((configuration.state_root / configuration.request_id / "processes").glob(
+            "*/process-receipt.json"))
+        assert not pipeline._result_path(configuration).exists()
+        write_interrupt_report(tmp / "default-sigint-receipt-cleanup.json", process, cancel, records,
+                               public_pair_executor_injected=False, child_count=len(children))
+    finally:
+        finish_interrupt_children(children, identities)
+
+
+def test_default_sigint_cleanup_error_preserves_interrupt(fixture, monkeypatch):
+    from sqwidix.stop import CancelToken
+
+    tmp, _repo, artifact = fixture
+    configuration = pair_budget_configuration(tmp, artifact, "default-sigint-close-error", 15.0)
+    children, identities, captures = [], [], []
+
+    def spawn(command, **kwargs):
+        child = subprocess.Popen(command, **kwargs)
+        children.append(child)
+        identities.append(interrupt_owned_identity(child, command))
+        return child
+
+    cancel = CancelToken()
+    process = ReviewProcess(spawn=spawn)
+    process.signals_sent = 0
+
+    def interrupt_result(directory):
+        process.signals_sent += 1
+        os.kill(os.getpid(), signal.SIGINT)
+        return ReviewProcess._result(directory)
+
+    real_close = process._close_captures
+    close_failure = [True]
+
+    def fail_first_close(operation):
+        captures.append(operation)
+        if close_failure[0]:
+            close_failure[0] = False
+            raise OSError("synthetic capture close failure during SIGINT cleanup")
+        return real_close(operation)
+
+    monkeypatch.setattr(process, "_result", interrupt_result)
+    monkeypatch.setattr(process, "_close_captures", fail_first_close)
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()), cancel=cancel, process=process)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.review(configuration, artifact)
+        assert process.signals_sent == 1 and not close_failure[0]
+        assert len(children) == len(identities) == 1
+        records = interrupt_cleanup_evidence(children, identities)
+        assert records[0]["returncode"] == 0
+        assert not cancel.is_set
+        assert not pipeline._result_path(configuration).exists()
+        write_interrupt_report(tmp / "default-sigint-close-error-cleanup.json", process, cancel, records,
+                               capture_close_failure_observed=True)
+    finally:
+        for operation in captures:
+            real_close(operation)
+        finish_interrupt_children(children, identities)
+
+
+class InterruptDescendantGateway(RealPairGateway):
+    """A TERM-resistant real descendant confirms readiness before technical returns."""
+
+    def available(self, profile):
+        if profile.view == "client":
+            source = (
+                "import json,os,signal,sys; from pathlib import Path; "
+                "signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+                "row={'pid':os.getpid(),'pgid':os.getpgid(0),'ppid':os.getppid(),"
+                "'os_session_id':os.getsid(0),'start_ticks':Path('/proc/self/stat').read_text().split()[21]}; "
+                "os.write(int(sys.argv[1]),json.dumps(row,sort_keys=True).encode('ascii')); signal.pause()"
+            )
+            subprocess.Popen([sys.executable, "-I", "-c", source, str(self.descriptors["descendant_w"])],
+                             stdin=subprocess.DEVNULL, close_fds=True,
+                             pass_fds=(self.descriptors["descendant_w"],))
+        return True
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        if profile.view == "technical":
+            self._wait_readable(self.descriptors["descendant_r"], remaining_seconds)
+            row = json.loads(os.read(self.descriptors["descendant_r"], 4096))
+            assert row["pgid"] != os.getpid() and row["os_session_id"] == row["pgid"]
+            root = Path(self.capture_root)
+            root.mkdir(mode=0o700, exist_ok=True)
+            (root / "descendant.json").write_text(json.dumps(row, sort_keys=True), encoding="ascii")
+        return super().complete(profile, messages, remaining_seconds=remaining_seconds)
+
+
+def test_pair_sigint_during_receipt_propagates_and_reaps_descendant(fixture):
+    from test_nextgen_executor import _assert_exact_group_empty
+    from sqwidix.stop import CancelToken
+
+    tmp, _repo, artifact = fixture
+    descendant_r, descendant_w = os.pipe()
+    descriptors = {**pair_descriptors(), "descendant_r": descendant_r, "descendant_w": descendant_w}
+    children, identities = [], []
+    configuration = pair_budget_configuration(tmp, artifact, "pair-sigint-receipt", 15.0)
+    capture = tmp / "pair-sigint-capture"
+    gateway = InterruptDescendantGateway(descriptors, modes={"technical": "pass", "client": "hang"},
+                                         capture_root=capture, event_fd=descriptors["event_w"])
+    cancel = CancelToken()
+    process = InterruptOnFirstReceipt(spawn=interrupt_pair_spawn(descriptors, children, identities))
+    pipeline = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert process.signals_sent == 1
+        assert len(children) == len(identities) == 2
+        records = interrupt_cleanup_evidence(children, identities)
+        assert [row["returncode"] for row in records] == [0, -signal.SIGKILL]
+        assert not cancel.is_set
+        descendant = json.loads((capture / "descendant.json").read_text(encoding="ascii"))
+        assert descendant["pgid"] == descendant["os_session_id"] == identities[1]["pgid"]
+        assert descendant["ppid"] == children[1].pid
+        _assert_exact_group_empty(descendant["pgid"])
+        proofs = [json.loads(path.read_text(encoding="utf-8")) for path in
+                  (configuration.state_root / configuration.request_id / "processes").glob("*/process-receipt.json")]
+        assert len(proofs) == 1
+        assert proofs[0]["reason"] == "review_cancelled"
+        assert proofs[0]["termination"] == {"termination_proof": "wait_exit_proof", "reason": "",
+                                             "pid": children[1].pid}
+        assert not pipeline._result_path(configuration).exists()
+        write_interrupt_report(tmp / "pair-sigint-receipt-cleanup.json", process, cancel, records,
+                               public_pair_executor_injected=True, descendant=descendant,
+                               receipt_count=len(proofs))
+    finally:
+        finish_interrupt_children(children, identities)
+        close_pair_descriptors(descriptors)
+
+
+@pytest.mark.parametrize("interrupt_child", [1, 2])
+def test_pair_sigint_during_incomplete_registration_cleans_started_children(
+        fixture, monkeypatch, interrupt_child):
+    import sqwidix.review_pipeline as module
+    from sqwidix.stop import CancelToken
+
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    configuration = pair_budget_configuration(
+        tmp, artifact, "pair-sigint-registration-" + str(interrupt_child), 15.0)
+    gateway = RealPairGateway(descriptors, modes={"technical": "hang", "client": "hang"})
+    cancel = CancelToken()
+    process = InterruptOnFirstReceipt(spawn=interrupt_pair_spawn(descriptors, children, identities))
+    pipeline = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process)
+    real_owned_child = module.OwnedChild
+
+    def incomplete_registration(child, **kwargs):
+        owned = real_owned_child(child, **kwargs)
+        if len(children) == interrupt_child:
+            # Popen and OwnedChild construction succeeded, but assignment to the
+            # operation has not completed when the genuine signal arrives.
+            os.kill(os.getpid(), signal.SIGINT)
+        return owned
+
+    monkeypatch.setattr(module, "OwnedChild", incomplete_registration)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert len(children) == len(identities) == interrupt_child
+        records = interrupt_cleanup_evidence(children, identities)
+        assert not cancel.is_set
+        assert not pipeline._result_path(configuration).exists()
+        write_interrupt_report(tmp / ("pair-sigint-registration-" + str(interrupt_child) + "-cleanup.json"),
+                               process, cancel, records, interrupt_child=interrupt_child)
+    finally:
+        finish_interrupt_children(children, identities)
+        close_pair_descriptors(descriptors)
+
+
+@pytest.mark.parametrize("control_type", [SystemExit, GeneratorExit])
+def test_seal_propagates_non_exception_control_flow(tmp_path, monkeypatch, control_type):
+    from sqwidix.review_pipeline import _ProcessOperation
+
+    operation = _ProcessOperation({}, tmp_path, time.monotonic() + 5)
+    operation.request_file = tmp_path / "request.json"
+    process = ReviewProcess()
+
+    def interrupt_receipt(*_args, **_kwargs):
+        raise control_type(19)
+
+    monkeypatch.setattr(process, "_receipt", interrupt_receipt)
+    with pytest.raises(control_type) as failure:
+        process._seal(operation)
+    assert failure.value.args == (19,)
+    assert operation.done
+
+
 def test_pair_real_barrier_reverse_completion_order_and_fresh_identities(fixture):
     tmp, _repo, artifact = fixture
     prior_sessions, prior_pids = set(), set()

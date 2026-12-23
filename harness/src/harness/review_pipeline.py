@@ -439,8 +439,8 @@ class ReviewProcess:
         process = operation.process
         child = operation.child
         termination = operation.termination
-        self._close_captures(operation)
         try:
+            self._close_captures(operation)
             if process is not None and termination is None:
                 try:
                     if child is not None and child.exited():
@@ -472,6 +472,10 @@ class ReviewProcess:
         except BaseException as exc:
             operation.error = self._coerce_error(exc)
             operation.reason = operation.error.code
+            if not isinstance(exc, Exception):
+                # Process control flow is not reviewer/provider evidence. The
+                # caller retains its cleanup responsibility and exact interrupt.
+                raise
         finally:
             operation.done = True
 
