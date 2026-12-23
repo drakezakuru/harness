@@ -2090,6 +2090,13 @@ class NextGenStore:
             # No parent mutex is held across admission, child close, or yield.
             # A busy sidecar leaves both roots live for a later retry.
             if program is not None:
+                # A busy child must be rejected before close can mark it closed
+                # and break the admission that still owns its lawful writer.
+                # Keep the parent unlocked: admission may need the parent fence.
+                with program._lock:
+                    admission_active = program._admission_users > 0
+                if admission_active:
+                    raise StoreError("program:review_admission_fenced")
                 try:
                     program.close()
                     with program._lock:

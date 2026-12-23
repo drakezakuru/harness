@@ -651,7 +651,10 @@ class ProgramGenerationStore:
                  admission: PinnedStateDirectory | None = None):
         self.directory = Path(directory)
         self._fence = fence
-        self._root = PinnedStateDirectory(self.directory)
+        try:
+            self._root = PinnedStateDirectory(self.directory)
+        except PolicyError as exc:
+            raise ProgramStoreError("program_store:private_path") from exc
         if admission is not None and (type(admission) is not PinnedStateDirectory
                 or admission.path != Path(os.path.abspath(self.directory)).parent):
             self._root.close()

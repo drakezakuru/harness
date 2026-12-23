@@ -4,13 +4,15 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from sqwidix.nextgen_policy import (FIXTURE_MARKER, FIXTURE_MODE, NextGenPolicy,
-    PolicyError, bind_fixture_root, inspect_git_root, load_fixture_config,
-    prebind_root, safe_rooted_path)
+    PinnedStateDirectory, PolicyError, bind_fixture_root, inspect_git_root,
+    load_fixture_config, prebind_root, safe_rooted_path)
 from sqwidix.nextgen_work import (AttemptBudget, OwnerGrant, RetryPolicy,
     StopSemantics, WorkIntent, canonical_json, digest_json)
 
@@ -135,5 +137,156 @@ class RootPolicyTest(unittest.TestCase):
         self.assertTrue(config.policy.admits_candidate(0))
 
 
-if __name__ == "__main__":
+class PinnedRootLifecycleTest(unittest.TestCase):
+    @staticmethod
+    def descriptor_targets():
+        return sorted(os.readlink(os.path.join("/proc/self/fd", entry))
+                      for entry in os.listdir("/proc/self/fd"))
+
+    def test_close_returns_every_owned_descriptor(self):
+        from sqwidix.nextgen_store import NextGenStore
+        with TemporaryDirectory(prefix="nextgen-rootfd-", dir="/tmp") as directory:
+            base = Path(directory).resolve()
+            baseline = self.descriptor_targets()
+            for _ in range(3):
+                parent = NextGenStore(base / "state")
+                child = parent.program()
+                self.addCleanup(parent.close)
+                parent.close()
+                self.assertTrue(parent._closed)
+                self.assertTrue(child._closed)
+                self.assertEqual(self.descriptor_targets(), baseline)
+
+            # A database opened before its subsequent ownership/mode check
+            # fails must also be closed, not just its ancestor directories.
+            invalid = base / "invalid"
+            invalid.mkdir(mode=0o700)
+            (invalid / "state.sqlite3").write_bytes(b"")
+            (invalid / "state.sqlite3").chmod(0o644)
+            with self.assertRaises(PolicyError) as failure:
+                PinnedStateDirectory(invalid)
+            self.assertIn(str(failure.exception), {"state:unsafe_file_mode",
+                                                   "state:empty_file"})
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+            shared = base / "shared"
+            shared.mkdir(mode=0o700)
+            shared.chmod(0o777)
+            with self.assertRaisesRegex(PolicyError, "state:shared_directory"):
+                PinnedStateDirectory(shared / "state")
+            self.assertEqual(self.descriptor_targets(), baseline)
+            with self.assertRaisesRegex(PolicyError, "state:root_cannot_be_filesystem_root"):
+                PinnedStateDirectory("/")
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_initial_database_creation_collision_is_typed_and_retryable(self):
+        from sqwidix.nextgen_program_store import ProgramStoreError
+        from sqwidix.nextgen_store import NextGenStore
+        with TemporaryDirectory(prefix="nextgen-create-race-", dir="/tmp") as directory:
+            parents = [NextGenStore(Path(directory).resolve() / "state")
+                       for _ in range(2)]
+            for parent in parents:
+                self.addCleanup(parent.close)
+            ready = threading.Barrier(2)
+            actual_open = os.open
+            results = [None, None]
+
+            def scheduled_open(name, flags, *args, **kwargs):
+                creating = isinstance(name, str) and name == "state.sqlite3" and flags & os.O_CREAT
+                try:
+                    return actual_open(name, flags, *args, **kwargs)
+                except FileNotFoundError:
+                    if creating:
+                        ready.wait(5)
+                    raise
+
+            def construct(index):
+                try:
+                    results[index] = (parents[index].program(), None)
+                except BaseException as exc:
+                    results[index] = (None, exc)
+
+            threads = [threading.Thread(target=construct, args=(index,),
+                                        name="creation-collision")
+                       for index in range(2)]
+            with mock.patch("sqwidix.nextgen_policy.os.open", new=scheduled_open):
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(10)
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            published = [sidecar for sidecar, _ in results if sidecar is not None]
+            errors = [error for _, error in results if error is not None]
+            self.assertEqual(len(published), 1, results)
+            self.assertEqual(len(errors), 1, results)
+            self.assertIs(type(errors[0]), ProgramStoreError)
+            self.assertEqual(str(errors[0]), "program_store:private_path")
+            self.assertIsInstance(errors[0].__cause__, PolicyError)
+            self.assertEqual(str(errors[0].__cause__), "state:database_creation_collision")
+            failed = next(parent for parent, (_, error) in zip(parents, results) if error)
+            self.assertIsNone(failed._program_store)
+            retried = failed.program()
+            self.assertIsNotNone(retried)
+            self.assertIs(retried, failed.program())
+            self.assertFalse(retried._closed)
+            for parent in parents:
+                parent.close()
+
+    def test_existing_empty_database_schema_collision_remains_distinct(self):
+        from sqwidix.nextgen_program_store import ProgramStoreError
+        from sqwidix.nextgen_store import NextGenStore
+        with TemporaryDirectory(prefix="nextgen-schema-race-", dir="/tmp") as directory:
+            root = Path(directory).resolve() / "state" / "composition"
+            PinnedStateDirectory(root).close()
+            parents = [NextGenStore(root.parent) for _ in range(2)]
+            for parent in parents:
+                self.addCleanup(parent.close)
+            from sqwidix.nextgen_program_store import ProgramGenerationStore
+            actual_connect = ProgramGenerationStore._connect
+            ready = threading.Barrier(2)
+
+            class PausedConnection:
+                def __init__(self, connection):
+                    self.connection = connection
+                def execute(self, sql, *args, **kwargs):
+                    result = self.connection.execute(sql, *args, **kwargs)
+                    if sql == "PRAGMA user_version":
+                        ready.wait(5)
+                    return result
+                def __getattr__(self, name):
+                    return getattr(self.connection, name)
+
+            def scheduled_connect(store):
+                connection = actual_connect(store)
+                if threading.current_thread().name.startswith("schema-collision"):
+                    return PausedConnection(connection)
+                return connection
+
+            results = [None, None]
+            def construct(index):
+                try:
+                    results[index] = (parents[index].program(), None)
+                except BaseException as exc:
+                    results[index] = (None, exc)
+
+            threads = [threading.Thread(target=construct, args=(index,),
+                                        name="schema-collision")
+                       for index in range(2)]
+            with mock.patch.object(ProgramGenerationStore, "_connect", new=scheduled_connect):
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(10)
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            errors = [error for _, error in results if error is not None]
+            self.assertEqual(sum(sidecar is not None for sidecar, _ in results), 1, results)
+            self.assertEqual(len(errors), 1, results)
+            self.assertEqual(str(errors[0]), "program_store:private_path")
+            self.assertNotIsInstance(errors[0].__cause__, PolicyError)
+            self.assertNotEqual(str(errors[0].__cause__), "state:database_creation_collision")
+            failed = next(parent for parent, (_, error) in zip(parents, results) if error)
+            self.assertIsNone(failed._program_store)
+            self.assertIsNotNone(failed.program())
+            for parent in parents:
+                parent.close()
     unittest.main()

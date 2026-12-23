@@ -319,16 +319,25 @@ class PinnedStateDirectory:
             raise PolicyError("state:absolute_canonical_path_required")
         self._closed = False
         self._nodes = []
-        fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
-        relative = ""
+        initial_fd = None
+        database_fd = None
         try:
+            initial_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+            fd = initial_fd
+            relative = ""
             for part in self.path.parts[1:]:
                 if part in ("", ".", ".."):
                     raise PolicyError("state:unsafe_component")
                 relative = relative + "/" + part
                 next_fd = self._open_directory(part, fd, part == self.path.name)
+                # Only the temporary filesystem root is retired here. Every
+                # validated ancestor remains owned by _nodes until close.
                 self._nodes.append((relative, next_fd))
                 fd = next_fd
+                if initial_fd is not None:
+                    closing_root = initial_fd
+                    initial_fd = None
+                    os.close(closing_root)
             if not self._nodes:
                 raise PolicyError("state:root_cannot_be_filesystem_root")
             self._fd = fd
@@ -336,11 +345,20 @@ class PinnedStateDirectory:
             try:
                 database_fd = os.open("state.sqlite3", flags, dir_fd=self._fd)
             except FileNotFoundError:
-                database_fd = os.open("state.sqlite3", flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self._fd)
+                try:
+                    database_fd = os.open("state.sqlite3", flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self._fd)
+                except FileExistsError as exc:
+                    raise PolicyError("state:database_creation_collision") from exc
             self._database = database_fd
             self._check_file(database_fd, "state.sqlite3", "state.sqlite3")
             self._check_sidecars(self._fd)
         except BaseException:
+            # Includes the database opened before a subsequent identity check
+            # fails; a logically unpublished root must own no live descriptors.
+            if initial_fd is not None:
+                os.close(initial_fd)
+            if database_fd is not None:
+                os.close(database_fd)
             for _, opened in self._nodes:
                 os.close(opened)
             raise

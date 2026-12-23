@@ -651,6 +651,14 @@ finally:
             self.assertFalse(parent_root._closed)
             os.fstat(parent_root._fd)
             self.assertIs(self.store.program(), program)
+            self.assertFalse(program._closed)
+            reservation = ReviewStepReservation(
+                "review:" + self.claim.lease.attempt_id + ":after-refused-close",
+                "sha256:" + "a" * 64, "b" * 64)
+            program.append(self.claim.lease, "review_reserved", reservation)
+            self.assertEqual([row["record"]["request_id"] for row in program.records(self.claim.lease)
+                              if row["kind"] == "review_reserved"],
+                             ["review:" + self.claim.lease.attempt_id + ":after-refused-close"])
             # Appends remain fenced while the closing marker is set. The call
             # that needs the parent must complete without lock inversion;
             # close then remains retryable after this admission exits.
