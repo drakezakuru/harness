@@ -1834,11 +1834,16 @@ def pair_descriptors():
     c2t_r, c2t_w = os.pipe()
     event_r, event_w = os.pipe()
     return {"t2c_r": t2c_r, "t2c_w": t2c_w, "c2t_r": c2t_r, "c2t_w": c2t_w,
-            "event_r": event_r, "event_w": event_w}
+            "event_r": event_r, "event_w": event_w,
+            # Metadata is deliberately not an inherited OS descriptor. Complete
+            # rows and partial bytes survive a particular spawn's readiness wait.
+            "event_buffer": {"received": bytearray(), "events": []}}
 
 
 def close_pair_descriptors(descriptors):
     for descriptor in descriptors.values():
+        if type(descriptor) is not int:
+            continue
         try:
             os.close(descriptor)
         except OSError:
@@ -1846,9 +1851,12 @@ def close_pair_descriptors(descriptors):
 
 
 def pair_spawn(descriptors, children, identities, *, setup_clock=None, ready_children=0):
-    inherited = tuple(descriptors.values()) + (() if setup_clock is None else (setup_clock.fd,))
+    inherited = tuple(descriptor for descriptor in descriptors.values() if type(descriptor) is int)
+    inherited += () if setup_clock is None else (setup_clock.fd,)
     real_spawn = subprocess.Popen
-    received = bytearray()
+    event_buffer = descriptors["event_buffer"]
+    received = event_buffer["received"]
+    captured = event_buffer["events"]
 
     def wait_callback(child, view):
         import select
@@ -1863,12 +1871,18 @@ def pair_spawn(descriptors, children, identities, *, setup_clock=None, ready_chi
                     [descriptors["event_r"], pidfd], [], [], min(0.1, left))
                 if descriptors["event_r"] in readable:
                     received.extend(os.read(descriptors["event_r"], 65536))
+                    ready = False
                     while b"\n" in received:
                         line, _separator, remainder = received.partition(b"\n")
                         received[:] = remainder
                         event = json.loads(line)
+                        # A readiness read owns the raw FD bytes, not just its
+                        # target. Retain every complete row before any return.
+                        captured.append(event)
                         if (event.get("event"), event.get("view")) == ("callback-captured", view):
-                            return
+                            ready = True
+                    if ready:
+                        return
                 if pidfd in readable and child.poll() is not None:
                     raise AssertionError("child exited before its required gateway callback")
         finally:
@@ -1897,8 +1911,12 @@ def pair_spawn(descriptors, children, identities, *, setup_clock=None, ready_chi
 
 
 def pair_events(descriptors):
+    event_buffer = descriptors["event_buffer"]
+    received = event_buffer["received"]
+    captured = event_buffer["events"]
+    events = list(captured)
+    captured.clear()
     os.set_blocking(descriptors["event_r"], False)
-    raw = bytearray()
     while True:
         try:
             block = os.read(descriptors["event_r"], 65536)
@@ -1906,8 +1924,12 @@ def pair_events(descriptors):
             break
         if not block:
             break
-        raw.extend(block)
-    return [json.loads(line) for line in raw.decode("utf-8").splitlines()]
+        received.extend(block)
+    while b"\n" in received:
+        line, _separator, remainder = received.partition(b"\n")
+        received[:] = remainder
+        events.append(json.loads(line))
+    return events
 
 
 def assert_pair_processes_reaped(children, identities):
@@ -2509,6 +2531,113 @@ def test_pair_real_barrier_reverse_completion_order_and_fresh_identities(fixture
             setup_clock.close()
 
 
+def test_pair_event_stream_retains_real_child_rows_exactly_once(tmp_path):
+    from test_nextgen_executor import _assert_exact_group_empty
+
+    descriptors = pair_descriptors()
+    control_r, control_w = os.pipe()
+    descriptors.update(control_r=control_r, control_w=control_w)
+    clock = PairSetupClock()
+    children, identities = [], []
+    request_dir = tmp_path / "session"
+    request_dir.mkdir(mode=0o700)
+    request = request_dir / "request.json"
+    request.write_text(json.dumps({"whole_input": {"input": json.dumps({"view": "technical"})}}),
+                       encoding="utf-8")
+    child_source = (
+        "import json,os,sys\n"
+        "event_fd,control_fd=int(sys.argv[1]),int(sys.argv[2])\n"
+        "def emit(rows):\n"
+        "    raw=b''.join((json.dumps(row,sort_keys=True)+'\\n').encode() for row in rows)\n"
+        "    assert os.write(event_fd,raw)==len(raw)\n"
+        "pid=os.getpid()\n"
+        "emit(["
+        "{'event':'callback-captured','view':'technical','pid':pid,'sequence':1},"
+        "{'event':'overlap','view':'client','pid':pid,'sequence':2},"
+        "{'event':'model-complete','view':'client','pid':pid,'sequence':3}])\n"
+        "assert os.read(control_fd,1)==b'x'\n"
+        "emit(["
+        "{'event':'overlap','view':'technical','pid':pid,'sequence':4},"
+        "{'event':'model-complete','view':'technical','pid':pid,'sequence':5}])\n"
+    )
+    try:
+        spawn = pair_spawn(descriptors, children, identities, setup_clock=clock, ready_children=1)
+        child = spawn([sys.executable, "-I", "-c", child_source, str(descriptors["event_w"]),
+                       str(control_r), str(request)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        assert child.pid == identities[0]["pid"] == identities[0]["pgid"]
+        initial = [
+            {"event": "callback-captured", "view": "technical", "pid": child.pid, "sequence": 1},
+            {"event": "overlap", "view": "client", "pid": child.pid, "sequence": 2},
+            {"event": "model-complete", "view": "client", "pid": child.pid, "sequence": 3},
+        ]
+        assert pair_events(descriptors) == initial
+        assert pair_events(descriptors) == []
+        os.write(control_w, b"x")
+        assert child.wait(timeout=3) == 0
+        later = [
+            {"event": "overlap", "view": "technical", "pid": child.pid, "sequence": 4},
+            {"event": "model-complete", "view": "technical", "pid": child.pid, "sequence": 5},
+        ]
+        assert pair_events(descriptors) == later
+        assert pair_events(descriptors) == []
+        _assert_exact_group_empty(child.pid)
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+        clock.close()
+        for identity in identities:
+            _assert_exact_group_empty(identity["pgid"])
+
+
+def test_pair_event_stream_neighbor_callback_cannot_satisfy_requested_view(tmp_path):
+    from test_nextgen_executor import _assert_exact_group_empty
+
+    descriptors = pair_descriptors()
+    clock = PairSetupClock()
+    children, identities = [], []
+    request_dir = tmp_path / "session"
+    request_dir.mkdir(mode=0o700)
+    request = request_dir / "request.json"
+    request.write_text(json.dumps({"whole_input": {"input": json.dumps({"view": "technical"})}}),
+                       encoding="utf-8")
+    child_source = (
+        "import json,os,signal,sys,time\n"
+        "event_fd=int(sys.argv[1])\n"
+        "pid=os.getpid()\n"
+        "def write(rows):\n"
+        "    raw=b''.join((json.dumps(row,sort_keys=True)+'\\n').encode() for row in rows)\n"
+        "    assert os.write(event_fd,raw)==len(raw)\n"
+        "write([{'event':'callback-captured','view':'client','pid':pid,'sequence':1}])\n"
+        "time.sleep(0.2)\n"
+        "write(["
+        "{'event':'callback-captured','view':'technical','pid':pid,'sequence':2},"
+        "{'event':'overlap','view':'technical','pid':pid,'sequence':3},"
+        "{'event':'model-complete','view':'technical','pid':pid,'sequence':4}])\n"
+        "signal.pause()\n"
+    )
+    try:
+        spawn = pair_spawn(descriptors, children, identities, setup_clock=clock, ready_children=1)
+        child = spawn([sys.executable, "-I", "-c", child_source, str(descriptors["event_w"]),
+                       str(request)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        assert child.poll() is None
+        expected = [
+            {"event": "callback-captured", "view": "client", "pid": child.pid, "sequence": 1},
+            {"event": "callback-captured", "view": "technical", "pid": child.pid, "sequence": 2},
+            {"event": "overlap", "view": "technical", "pid": child.pid, "sequence": 3},
+            {"event": "model-complete", "view": "technical", "pid": child.pid, "sequence": 4},
+        ]
+        assert pair_events(descriptors) == expected
+        assert [row["sequence"] for row in pair_events(descriptors)] == []
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+        clock.close()
+        for identity in identities:
+            _assert_exact_group_empty(identity["pgid"])
+
+
 def test_pair_barrier_sequential_control_cannot_satisfy_friend_readiness(fixture):
     tmp, _repo, artifact = fixture
     descriptors = pair_descriptors()
@@ -2770,36 +2899,164 @@ def _real_terminal_child(tmp_path, name, body, *, expired):
     process = ReviewProcess()
     deadline = time.monotonic() + (0.02 if expired else 5.0)
     operation = process._prepare({"whole_input": {"input": "{}"}}, directory, deadline, role="technical")
-    operation.out = (directory / "stdout").open("w+b")
-    operation.err = (directory / "stderr").open("w+b")
-    (directory / "stdout").chmod(0o600)
-    (directory / "stderr").chmod(0o600)
-    raw_result = None if body is None else body if isinstance(body, str) else json.dumps(body, sort_keys=True)
-    child_source = (
-        "import os,sys\n"
-        "from pathlib import Path\n"
-        "root=Path(sys.argv[1])\n"
-        "raw=sys.argv[2]\n"
-        "if raw:\n"
-        "    path=root/'child-result.json'\n"
-        "    path.write_text(raw,encoding='utf-8')\n"
-        "    os.chmod(path,0o600)\n"
-        "raise SystemExit(int(sys.argv[3]))\n"
-    )
-    child = subprocess.Popen(
-        [sys.executable, "-I", "-c", child_source, str(directory),
-         "" if raw_result is None else raw_result, "2"],
-        stdin=subprocess.DEVNULL, stdout=operation.out, stderr=operation.err,
-        start_new_session=True, close_fds=True)
-    child.wait(timeout=5)
-    operation.process = child
-    operation.child = module.OwnedChild(child)
-    operation.started = True
-    if expired:
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            time.sleep(remaining + 0.005)
-    return process, operation, child
+    child = None
+    try:
+        operation.out = (directory / "stdout").open("w+b")
+        operation.err = (directory / "stderr").open("w+b")
+        (directory / "stdout").chmod(0o600)
+        (directory / "stderr").chmod(0o600)
+        raw_result = None if body is None else body if isinstance(body, str) else json.dumps(body, sort_keys=True)
+        child_source = (
+            "import os,sys\n"
+            "from pathlib import Path\n"
+            "root=Path(sys.argv[1])\n"
+            "raw=sys.argv[2]\n"
+            "if raw:\n"
+            "    path=root/'child-result.json'\n"
+            "    path.write_text(raw,encoding='utf-8')\n"
+            "    os.chmod(path,0o600)\n"
+            "raise SystemExit(int(sys.argv[3]))\n"
+        )
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-c", child_source, str(directory),
+             "" if raw_result is None else raw_result, "2"],
+            stdin=subprocess.DEVNULL, stdout=operation.out, stderr=operation.err,
+            start_new_session=True, close_fds=True)
+        # The exact Popen and its spawn-proven PGID are owned before any wait or
+        # later pre-return operation can remove the caller's opportunity to clean.
+        operation.process = child
+        operation.child = module.OwnedChild(child)
+        operation.started = True
+        child.wait(timeout=5)
+        if expired:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining + 0.005)
+        return process, operation, child
+    except BaseException:
+        try:
+            if child is not None:
+                if operation.child is not None:
+                    termination = operation.child.terminate()
+                    if termination.termination_proof != "wait_exit_proof":
+                        raise AssertionError("real terminal test child cleanup was not confirmed")
+                elif child.poll() is None:
+                    # Constructor failure still leaves an explicitly captured
+                    # Popen; signal only it, never a discovered process/group.
+                    child.kill()
+                child.wait(timeout=3)
+        except BaseException:
+            # Cleanup/reaping must never replace the genuine pre-return error.
+            try:
+                if child is not None and child.poll() is None:
+                    child.kill()
+                if child is not None:
+                    child.wait(timeout=3)
+            except BaseException:
+                pass
+        finally:
+            try:
+                process._close_captures(operation)
+            except BaseException:
+                pass
+        raise
+
+
+def test_real_terminal_wait_timeout_cleans_owned_child_and_closes_captures(tmp_path, monkeypatch):
+    import threading
+    from test_nextgen_executor import _assert_exact_group_empty, _cleanup_exact_group
+
+    captured = []
+    operations = []
+    observations = {}
+    observed = threading.Event()
+    real_popen = subprocess.Popen
+    real_prepare = ReviewProcess._prepare
+    body = {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError", "code": "review_timeout", "frames": []}
+
+    def prepare(process, *args, **kwargs):
+        operation = real_prepare(process, *args, **kwargs)
+        operations.append((process, operation))
+        return operation
+
+    def paused_child(command, **kwargs):
+        command = list(command)
+        final_exit = "raise SystemExit(int(sys.argv[3]))"
+        assert command[3].count(final_exit) == 1
+        command[3] = "import signal\n" + command[3].replace(final_exit, "signal.pause()")
+        child = real_popen(command, **kwargs)
+        captured.append(child)
+        return child
+
+    def observe_live_result():
+        try:
+            deadline = time.monotonic() + 4.0
+            result = tmp_path / "paused-child/child-result.json"
+            while time.monotonic() < deadline:
+                if captured and result.is_file():
+                    child = captured[0]
+                    try:
+                        result_bytes = result.read_bytes()
+                        parsed = json.loads(result_bytes)
+                    except (OSError, ValueError):
+                        time.sleep(0.005)
+                        continue
+                    stat_tail = (Path("/proc") / str(child.pid) / "stat").read_text().rpartition(")")[2].split()
+                    os.killpg(child.pid, 0)
+                    observations.update({
+                        "pid": child.pid,
+                        "pgid": os.getpgid(child.pid),
+                        "session": os.getsid(child.pid),
+                        "start_ticks": int(stat_tail[19]),
+                        "leader_returncode": child.poll(),
+                        "live_before_helper_cleanup": child.poll() is None,
+                        "result_bytes": result_bytes,
+                        "result_body": parsed,
+                    })
+                    return
+                time.sleep(0.005)
+            observations["error"] = "real child result/live proof was not observed before its wait deadline"
+        except BaseException as exc:
+            observations["error"] = type(exc).__name__ + ": " + str(exc)
+        finally:
+            observed.set()
+
+    monkeypatch.setattr(ReviewProcess, "_prepare", prepare)
+    monkeypatch.setattr(subprocess, "Popen", paused_child)
+    observer = threading.Thread(target=observe_live_result)
+    observer.start()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as failure:
+            _real_terminal_child(tmp_path, "paused-child", body, expired=False)
+        assert failure.value.timeout == 5
+        assert observed.wait(timeout=1)
+        observer.join(timeout=1)
+        assert not observer.is_alive()
+        assert "error" not in observations, observations
+        assert len(captured) == len(operations) == 1
+        child = captured[0]
+        process, operation = operations[0]
+        assert observations["result_body"] == body
+        assert observations["pid"] == observations["pgid"] == observations["session"] == child.pid
+        assert observations["live_before_helper_cleanup"] is True
+        assert observations["leader_returncode"] is None
+        assert child.returncode in {-signal.SIGTERM, -signal.SIGKILL}
+        assert operation.process is child and operation.child is not None and operation.started
+        assert operation.out.closed and operation.err.closed
+        result = tmp_path / "paused-child/child-result.json"
+        assert result.read_bytes() == observations["result_bytes"]
+        _assert_exact_group_empty(child.pid)
+    finally:
+        observed.wait(timeout=1)
+        observer.join(timeout=1)
+        for process, operation in operations:
+            process._close_captures(operation)
+        for child in captured:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=3)
+            _cleanup_exact_group(child.pid)
+            _assert_exact_group_empty(child.pid)
 
 
 def _assert_terminal_child_outcome(process, operation, child, expected, *, result_reads):
