@@ -503,35 +503,36 @@ class PinnedStateDirectory:
         self.stat("state.sqlite3")
         self._check_sidecars(self._fd)
 
+    @staticmethod
+    def _close_owned_descriptor(descriptor):
+        """Return ownership only after closure, or proof it was already closed."""
+        try:
+            os.close(descriptor)
+        except OSError as exc:
+            if exc.errno != errno.EBADF:
+                raise
+            try:
+                os.fstat(descriptor)
+            except OSError as inspection:
+                if inspection.errno != errno.EBADF:
+                    raise
+            else:
+                raise
+
     def close(self):
         if self._closed:
             return
-        # If the database close fails, every ancestor remains live for retry.
-        # Once it succeeds, remove each validated ancestor from _nodes only
-        # after its real close. A later failure therefore retries only the
-        # still-owned descriptor and its remaining ancestors, never a reused fd.
+        # Retain the child and all ancestors when a close raises an actual
+        # error. EBADF is reclaimed only after fstat proves the descriptor is
+        # closed; a live descriptor is never treated as successfully released.
+        # A call may make partial progress: later calls retry only failures
+        # and their remaining ancestors, never a known-released descriptor.
         if self._database is not None:
-            fd = self._database
-            try:
-                os.close(fd)
-            except OSError as exc:
-                # A genuinely closed descriptor is already reclaimed. A mocked
-                # or wrapped close may report EBADF without closing it, so prove
-                # that fact before dropping ownership. Never hide a live-fd
-                # error or a fresh EIO from the caller: both remain retryable.
-                if exc.errno != errno.EBADF:
-                    raise
-                try:
-                    os.fstat(fd)
-                except OSError as inspection:
-                    if inspection.errno != errno.EBADF:
-                        raise
-                else:
-                    raise
+            self._close_owned_descriptor(self._database)
             self._database = None
         while self._nodes:
             _relative, fd = self._nodes[0]
-            os.close(fd)
+            self._close_owned_descriptor(fd)
             del self._nodes[0]
         self._closed = True
 

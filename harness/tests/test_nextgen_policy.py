@@ -432,6 +432,68 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                     os.fstat(fd)
             self.assertEqual(self.descriptor_targets(), baseline)
 
+    def test_directory_close_releases_only_measured_already_closed_fd(self):
+        with TemporaryDirectory(prefix="nextgen-closed-node-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            state = Path(directory).resolve() / "one" / "two"
+            state.parent.mkdir(mode=0o700)
+            root = PinnedStateDirectory(state)
+            self.addCleanup(root.close)
+            victim = root._nodes[0][1]
+            before = list(root._nodes)
+            actual_close = os.close
+
+            # Simulate the documented Linux/wrapper ambiguity once: the real
+            # release occurred, then a spurious EBADF was surfaced. fstat must
+            # prove release before continuing, not retain a reusable raw fd.
+            def released_with_ebadf(descriptor):
+                if descriptor == victim:
+                    actual_close(descriptor)
+                    raise OSError(errno.EBADF, "reported after actual release")
+                return actual_close(descriptor)
+
+            with mock.patch("sqwidix.nextgen_policy.os.close", new=released_with_ebadf):
+                root.close()
+            self.assertTrue(root._closed)
+            self.assertFalse(root._nodes)
+            self.assertEqual(self.descriptor_targets(), baseline)
+            for _relative, descriptor in before:
+                with self.assertRaises(OSError) as failure:
+                    os.fstat(descriptor)
+                self.assertEqual(failure.exception.errno, errno.EBADF)
+
+    def test_directory_close_live_eio_retains_remaining_ancestors(self):
+        with TemporaryDirectory(prefix="nextgen-node-eio-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            state = Path(directory).resolve() / "one" / "two"
+            state.parent.mkdir(mode=0o700)
+            root = PinnedStateDirectory(state)
+            self.addCleanup(root.close)
+            victim = root._nodes[0][1]
+            before = list(root._nodes)
+            actual_close = os.close
+            failed = []
+
+            # Unlike the preceding case, this is an actual I/O failure on a
+            # still-live descriptor. It must never be converted into success.
+            def live_eio(descriptor):
+                if descriptor == victim and not failed:
+                    failed.append(descriptor)
+                    os.fstat(descriptor)
+                    raise OSError(errno.EIO, "intentional live close failure")
+                return actual_close(descriptor)
+
+            with mock.patch("sqwidix.nextgen_policy.os.close", new=live_eio):
+                with self.assertRaises(OSError) as failure:
+                    root.close()
+                self.assertEqual(failure.exception.errno, errno.EIO)
+                self.assertFalse(root._closed)
+                self.assertEqual(root._nodes, before)
+                os.fstat(victim)
+                root.close()
+            self.assertTrue(root._closed)
+            self.assertEqual(self.descriptor_targets(), baseline)
+
     def test_initial_database_creation_collision_is_typed_and_retryable(self):
         from sqwidix.nextgen_program_store import ProgramStoreError
         from sqwidix.nextgen_store import NextGenStore
