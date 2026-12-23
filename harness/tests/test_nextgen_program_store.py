@@ -226,6 +226,75 @@ class ProgramStoreTest(IsolatedProgram):
         self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
         self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
 
+    def test_closing_shared_admission_fence_covers_parent_commit(self):
+        # Import separately: this is intentionally another NextGenStore with
+        # distinct thread locks and SQLite connections to one private state.
+        from sqwidix.nextgen_store import NextGenStore
+        import sqwidix.nextgen_program_store as program_store
+        observed = self.reviewed()
+        candidate = observed.review.candidate
+        external = NextGenStore(self.store.directory)
+        original_execute = self.store._execute
+        original_bound = program_store._step_bound
+        closing = False
+        bound_results = []
+        injected = []
+        fenced = []
+
+        def execute_probe(func, *, write=False):
+            nonlocal closing
+            selected = write and getattr(func, "__qualname__", "").endswith(
+                "record_generation_review.<locals>.finish")
+            previous = closing
+            closing = closing or selected
+            try:
+                return original_execute(func, write=write)
+            finally:
+                closing = previous
+
+        def inject_after_real_bound(*args, **kwargs):
+            # The genuine final validator runs unchanged before this probe.
+            value = original_bound(*args, **kwargs)
+            if closing and not bound_results:
+                bound_results.append(value)
+                reservation = ReviewStepReservation(
+                    "review:" + self.claim.lease.attempt_id + ":after-final-bound",
+                    candidate.generation_id, "f" * 64)
+                try:
+                    # Use only the normal fenced low-level public writer. No
+                    # direct SQL, mocked admission authority or chain change.
+                    external.program().append(self.claim.lease,
+                                              "review_reserved", reservation)
+                    injected.append(reservation)
+                except Exception as exc:
+                    fenced.append(type(exc).__name__ + ":" + str(exc))
+            return value
+
+        self.store._execute = execute_probe
+        program_store._step_bound = inject_after_real_bound
+        try:
+            self.store.record_generation_review(self.claim.lease, observed)
+            with self.assertRaisesRegex(Exception, "attempt:stale_or_wrong_task"):
+                external.program().append(self.claim.lease, "review_reserved",
+                    ReviewStepReservation("review:" + self.claim.lease.attempt_id + ":post-commit",
+                                          candidate.generation_id, "e" * 64))
+        finally:
+            self.store._execute = original_execute
+            program_store._step_bound = original_bound
+            external.close()
+        self.assertEqual(bound_results, [self.intent.budget.steps],
+                         "the real final bound must run before the second-store writer")
+        self.assertEqual(fenced, ["ProgramStoreError:program:review_admission_fenced"])
+        self.assertFalse(injected, "competing reservation crossed the shared admission fence")
+        execution = self.store._generation_execution(self.claim.lease)
+        result = self.store._reopen_generation(execution)[1]
+        self.assertEqual(self.store._composition_step_usage(
+            self.claim.lease, execution, result), self.intent.budget.steps)
+        self.assertEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEWED)
+        self.assertEqual(len(self.store.outbox()), 1)
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
     def test_old_metadata_and_additive_process_table_coexist(self):
         def inspect(conn):
             names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

@@ -908,7 +908,14 @@ class NextGenStore:
             raise StoreError(str(exc)) from exc
 
     def review_pending(self, lease: AttemptLease) -> ReviewTransmission:
-        """Persist a pending transmission and debit its paired review once."""
+        # The shared admission fence covers reservation, duplicate-request
+        # rechecking and creation of the transmission. Otherwise a second store
+        # could allocate another pair between those steps and reviewer launch.
+        with self.program().review_admission():
+            return self._review_pending(lease)
+
+    def _review_pending(self, lease: AttemptLease) -> ReviewTransmission:
+        """Reserve/debit a pair under ``review_admission`` and persist it."""
         correlation = digest_json({"attempt": lease.attempt_id, "run": lease.run_id,
             "epoch": lease.epoch, "task": lease.task_id})
         # Ordinary Phase2 reviews have no detached generation ledger. A detached
@@ -1474,10 +1481,14 @@ class NextGenStore:
                              "WHERE task_id=? AND active_attempt_id=?", (lease.task_id, lease.attempt_id))
             if accepted:
                 admission._owner.consume_admission(admission, observed)
-        # Both budget fences occur before this audited record and before the
-        # closing transaction changes status or creates a reviewed outbox row.
-        self.program().append(lease, "reviewed", observed.review, fence=self.checkpoint)
-        self._execute(finish, write=True)
+        # The audited row and parent terminal/outbox commit are one admission
+        # critical section: shared admission fence before parent transaction.
+        # Other NextGenStore instances use the identical fence for every append,
+        # including low-level review_reserved writers. A post-check reservation
+        # therefore cannot commit between the final bound and this commit.
+        with self.program().review_admission():
+            self.program().append(lease, "reviewed", observed.review, fence=self.checkpoint)
+            self._execute(finish, write=True)
 
     def fail_generation_review(self, lease: AttemptLease, reason: str, *, fingerprint=None) -> None:
         """An adapter/transport failure has no result that can be presented as a verdict."""

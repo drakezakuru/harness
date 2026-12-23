@@ -8,11 +8,14 @@ unchanged.  There are no provider factories or configuration/credential reads.
 from __future__ import annotations
 
 import hashlib
+import errno
+import fcntl
 import json
 import os
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -650,6 +653,7 @@ class ProgramGenerationStore:
         self._root = PinnedStateDirectory(self.directory)
         self.clock = clock
         self._lock = threading.RLock()
+        self._admission_depth = 0
         self._closed = False
         try:
             self._ensure()
@@ -696,6 +700,66 @@ class ProgramGenerationStore:
                 self._closed = True
                 self._root.close()
 
+    @contextmanager
+    def review_admission(self):
+        """Serialize sidecar admission with the enclosing parent commit.
+
+        Lock order is this private cross-process fence, then the parent
+        transaction and sidecar locks. A direct append and the high-level
+        reservation path use the same OS lock; per-instance RLocks make nested
+        calls safe without pretending that two NextGenStore objects share one
+        lock. Contention fails closed instead of deadlocking a same-thread
+        fence callback. The shared lock file itself is checked after locking
+        against its pinned, private directory and inode.
+        """
+        with self._lock:
+            if self._admission_depth:
+                self._admission_depth += 1
+                try:
+                    yield
+                finally:
+                    self._admission_depth -= 1
+                return
+            descriptor = None
+            locked = False
+            try:
+                if self._closed:
+                    raise ProgramStoreError("program_store:closed")
+                self._root._verify_directory()
+                flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+                descriptor = os.open("review-admission.lock", flags, 0o600,
+                                     dir_fd=self._root._fd)
+                self._root._check_file(descriptor, "review-admission.lock",
+                                       "review-admission.lock")
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                        raise
+                    raise ProgramStoreError("program:review_admission_fenced") from exc
+                locked = True
+                # Revalidate after the OS lock: a replaced inode or state root
+                # is not an admission fence shared with the existing owner.
+                self._root._verify_directory()
+                self._root._check_file(descriptor, "review-admission.lock",
+                                       "review-admission.lock")
+                self._admission_depth = 1
+                try:
+                    yield
+                finally:
+                    self._admission_depth = 0
+            except ProgramStoreError:
+                raise
+            except (OSError, PolicyError) as exc:
+                raise ProgramStoreError("program:review_admission_fenced") from exc
+            finally:
+                if descriptor is not None:
+                    try:
+                        if locked:
+                            fcntl.flock(descriptor, fcntl.LOCK_UN)
+                    finally:
+                        os.close(descriptor)
+
     def append(self, lease: AttemptLease, kind: str, record: Any, *,
                fence: Callable[[AttemptLease], None] | None = None) -> str:
         if fence is None:
@@ -717,7 +781,7 @@ class ProgramGenerationStore:
         if len(raw) > 2 * 1024 * 1024:
             raise ProgramStoreError("program_store:record_bounded")
         digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-        with self._lock:
+        with self.review_admission(), self._lock:
             fence(lease)
             conn = self._connect()
             try:
@@ -749,7 +813,7 @@ class ProgramGenerationStore:
         if type(reservation) is not ReviewStepReservation \
                 or reservation.generation_id != execution.candidate.generation_id:
             raise ProgramStoreError("program:step_reservation_lineage")
-        with self._lock:
+        with self.review_admission(), self._lock:
             saved = self.records(lease, fence=self._fence)
             for item in saved:
                 if item["kind"] != "review_reserved" \
