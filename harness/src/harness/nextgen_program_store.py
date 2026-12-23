@@ -748,7 +748,14 @@ class ProgramGenerationStore:
                 # threads of a process. That is not admission mutual exclusion.
                 raise ProgramStoreError("program:review_admission_fenced")
             if outermost:
+                # Reserve ownership before the first descriptor inspection or
+                # flock call.  Another thread sharing this open-file description
+                # must see the owner even when flock itself would succeed.  The
+                # bounded try/finally below releases this reservation on every
+                # acquisition, validation, body, or unlock error path.
                 self._admission_users += 1
+                self._admission_owner = owner
+                self._admission_depth = 1
             else:
                 self._admission_depth += 1
         descriptor = None
@@ -764,9 +771,6 @@ class ProgramGenerationStore:
                     raise ProgramStoreError("program:review_admission_fenced") from exc
                 locked = True
                 self._admission_fd()
-                with self._lock:
-                    self._admission_owner = owner
-                    self._admission_depth = 1
             # No bookkeeping/mutex is held across a parent call or this yield.
             yield
         finally:

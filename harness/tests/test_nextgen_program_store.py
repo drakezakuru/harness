@@ -469,6 +469,140 @@ finally:
                     proc.communicate(timeout=5)
             other.close()
 
+    def test_same_description_admission_owner_is_reserved_before_flock(self):
+        import threading
+        import time
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+
+        store = ProgramGenerationStore(Path(self.store.program().directory),
+            clock=time.time, fence=lambda lease: None)
+        lease = AttemptLease("owner-publication", "attempt", 1, "run", 1, 1)
+        reservations = {
+            name: ReviewStepReservation("review:attempt:" + name,
+                "sha256:" + "a" * 64, suffix * 64)
+            for name, suffix in (("first", "b"), ("second", "c"))
+        }
+        first_id = []
+        first_calls = []
+        first_locked = threading.Event()
+        permit_first = threading.Event()
+        second_done = threading.Event()
+        first_errors = []
+        second_errors = []
+        original_admission_fd = store._admission_fd
+
+        def admission_fd_probe():
+            descriptor = original_admission_fd()
+            if first_id and threading.get_ident() == first_id[0]:
+                first_calls.append(descriptor)
+                if len(first_calls) == 2:
+                    # The first OS lock is held. Its sole user and owner must
+                    # already be visible before it is suspended here.
+                    self.assertEqual(store._admission_users, 1)
+                    self.assertEqual(store._admission_owner, first_id[0])
+                    first_locked.set()
+                    if not permit_first.wait(5):
+                        raise TimeoutError("first admission was not released")
+            return descriptor
+
+        def first():
+            first_id.append(threading.get_ident())
+            try:
+                with store.review_admission():
+                    store.append(lease, "review_reserved", reservations["first"])
+            except Exception as exc:
+                first_errors.append(type(exc).__name__ + ":" + str(exc))
+
+        def second():
+            try:
+                with store.review_admission():
+                    store.append(lease, "review_reserved", reservations["second"])
+            except ProgramStoreError as exc:
+                second_errors.append(str(exc))
+            except Exception as exc:
+                second_errors.append(type(exc).__name__ + ":" + str(exc))
+            finally:
+                second_done.set()
+
+        one = threading.Thread(target=first, name="original-owner")
+        two = threading.Thread(target=second, name="pre-lock-contender")
+        store._admission_fd = admission_fd_probe
+        one.start()
+        try:
+            self.assertTrue(first_locked.wait(5), "first OS-lock window was not reached")
+            two.start()
+            self.assertTrue(second_done.wait(5), "contender blocked instead of typed refusal")
+            self.assertEqual(second_errors, ["program:review_admission_fenced"])
+        finally:
+            permit_first.set()
+            for thread in (one, two):
+                if thread.ident is not None:
+                    thread.join(timeout=5)
+            store._admission_fd = original_admission_fd
+        self.assertFalse(one.is_alive())
+        self.assertFalse(two.is_alive())
+        self.assertFalse(first_errors)
+        self.assertEqual([row["record"]["request_id"] for row in store.records(lease)
+                          if row["kind"] == "review_reserved"],
+                         ["review:attempt:first"])
+        self.assertEqual(store._admission_users, 0)
+        self.assertIsNone(store._admission_owner)
+        # A refused acquisition releases no durable debit and is retryable after
+        # the original owner releases its shared file description.
+        store.append(lease, "review_reserved", reservations["second"])
+        self.assertEqual(len([row for row in store.records(lease)
+                              if row["kind"] == "review_reserved"]), 2)
+        store.close()
+
+    def test_admission_acquisition_failure_releases_reserved_owner(self):
+        import threading
+        import time
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+
+        store = ProgramGenerationStore(Path(self.store.program().directory), clock=time.time)
+        original_admission_fd = store._admission_fd
+        inspected = threading.Event()
+        permit_failure = threading.Event()
+        errors = []
+
+        def fail_acquisition():
+            inspected.set()
+            if not permit_failure.wait(5):
+                raise TimeoutError("acquisition failure was not released")
+            raise ProgramStoreError("program_store:private_path")
+
+        def acquire():
+            try:
+                with store.review_admission():
+                    pass
+            except ProgramStoreError as exc:
+                errors.append(str(exc))
+
+        store._admission_fd = fail_acquisition
+        thread = threading.Thread(target=acquire, name="failed-admission-owner")
+        thread.start()
+        try:
+            self.assertTrue(inspected.wait(5))
+            with self.assertRaisesRegex(ProgramStoreError,
+                                        "^program:review_admission_fenced$"):
+                with store.review_admission():
+                    pass
+            with self.assertRaisesRegex(ProgramStoreError,
+                                        "^program:review_admission_fenced$"):
+                store.close()
+        finally:
+            permit_failure.set()
+            thread.join(timeout=5)
+            store._admission_fd = original_admission_fd
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, ["program_store:private_path"])
+        self.assertEqual(store._admission_users, 0)
+        self.assertIsNone(store._admission_owner)
+        store.append(self.prepare().lease, "claimed", {"source": "test"},
+                     fence=lambda lease: None)
+        store.close()
+        self.assertTrue(store._root._closed)
+
     def test_close_defers_standalone_descriptor_until_last_admission(self):
         import threading
         from sqwidix.nextgen_program_store import ProgramGenerationStore
