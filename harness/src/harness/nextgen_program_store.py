@@ -664,6 +664,10 @@ class ProgramGenerationStore:
         self._lock = threading.RLock()
         self._admission_owner = None
         self._admission_depth = 0
+        # Explicit parent ownership is narrower than a fork's inherited
+        # snapshot. Only the lifecycle owner may drain its pinned root.
+        self._root_owned_by_parent = admission is not None
+        self._close_root_failed = False
         self._admission_users = 0
         self._closed = False
         try:
@@ -706,20 +710,27 @@ class ProgramGenerationStore:
             raise ProgramStoreError("program_store:private_path") from exc
 
     def close(self) -> None:
-        # Acquire the OS fence before setting closed, while no caller thread is
-        # already nested in this sidecar. Never serialize the parent behind this
-        # guard or close an admission's descriptor underneath its yield.
+        # Never close an admission descriptor beneath its own yield. Parent-
+        # owned child roots use the still-live parent root as their fence;
+        # standalone roots close after the final unlock in review_admission.
         with self._lock:
             if self._closed:
-                # A deferred standalone root can have a descriptor-close error
-                # after the logical closed transition. No admission can remain
-                # active here; retry only descriptors retained by root.close().
-                if self._admission_root is None and not self._root._closed:
-                    self._root.close()
                 return
             if self._admission_owner not in (None, threading.get_ident()):
                 raise ProgramStoreError("program:review_admission_fenced")
+            retry_failed_release = self._close_root_failed \
+                and self._admission_users == 0 and self._root_owned_by_parent is False
+        if retry_failed_release:
+            # Last-release observed a real root failure. No admission could
+            # remain at that point; require recheck above before retrying.
+            self._root.close()
+            with self._lock:
+                self._close_root_failed = False
+                self._closed = True
+            return
         with self.review_admission():
+            if self._root_owned_by_parent and self._admission_depth == 1:
+                self._root.close()
             with self._lock:
                 self._closed = True
 
@@ -747,7 +758,11 @@ class ProgramGenerationStore:
         """
         owner = threading.get_ident()
         with self._lock:
-            if self._closed:
+            if self._closed or self._close_root_failed:
+                # A failed deferred drain still fences new writers until its
+                # explicit lifecycle retry has completed. It may be logically
+                # open for diagnostic purposes, but its root retains only the
+                # failed descriptors and cannot admit another borrower.
                 raise ProgramStoreError("program_store:closed")
             outermost = self._admission_owner is None
             nested = self._admission_owner == owner
@@ -792,13 +807,20 @@ class ProgramGenerationStore:
                         self._admission_owner = None
                         self._admission_depth = 0
                 close_root = self._closed and self._admission_users == 0 \
-                    and self._admission_root is None
+                    and self._admission_root is None and not self._root_owned_by_parent
             if locked:
                 # Drop the OS exclusion before the final close below; a waiting
                 # reader sees this writer's release, never a stale path/lease.
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             if close_root:
-                self._root.close()
+                try:
+                    self._root.close()
+                except BaseException:
+                    # A failed deferred drain must not be a future no-op.
+                    with self._lock:
+                        self._close_root_failed = True
+                        self._closed = False
+                    raise
 
     def append(self, lease: AttemptLease, kind: str, record: Any, *,
                fence: Callable[[AttemptLease], None] | None = None) -> str:

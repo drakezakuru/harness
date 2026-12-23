@@ -2107,13 +2107,15 @@ class NextGenStore:
                     raise self._review_admission_error(exc) from exc
             with self._lock:
                 if program is not None:
-                    # Its parent-root admission is borrowed, but the composition
-                    # root remains independently owned and has drained.
+                    # The composition root is owned and synchronously closed by
+                    # its sidecar; the parent root remains open until it too is
+                    # observably drained. No mutex is held across root.close().
                     program._root.close()
-                    self._program_store = None
                 self._root.close()
-                # Both roots are observably closed before a successful return or
-                # a later no-op. A failed descriptor close remains retryable.
+                # Publish removal and closed markers only after complete resource
+                # cleanup, so any ordinary descriptor failure remains retryable.
+                if program is not None:
+                    self._program_store = None
                 self._closed = True
                 self._changed.notify_all()
         finally:

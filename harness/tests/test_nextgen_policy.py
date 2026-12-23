@@ -192,6 +192,7 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             ancestor = base / "inspection-ancestor"
             ancestor.mkdir(mode=0o700)
             actual_fstat = os.fstat
+            actual_close = os.close
 
             def fail_child_inspection(fd):
                 if os.readlink(f"/proc/self/fd/{fd}") != "/":
@@ -202,6 +203,45 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "injected directory inspection failure"):
                     PinnedStateDirectory(ancestor / "state")
             self.assertEqual(self.descriptor_targets(), baseline)
+
+            # Two-fault cleanup: primary inspection EIO and cleanup EBADF both
+            # before and after actual release. The fallback must inspect this
+            # exact fd, close it when still live, and preserve inspection EIO.
+            state_path = (ancestor / "state").as_posix()
+            for release_before_error in (False, True):
+                with self.subTest(release_before_error=release_before_error):
+                    inspected = []
+                    close_injected = []
+
+                    def child_eio_once(fd):
+                        target = os.readlink(f"/proc/self/fd/{fd}")
+                        if target == state_path and not inspected:
+                            inspected.append(fd)
+                            raise OSError(errno.EIO, "injected child inspection EIO")
+                        return actual_fstat(fd)
+
+                    def live_ebadf_once(fd):
+                        if inspected and fd == inspected[0] and not close_injected:
+                            close_injected.append(fd)
+                            actual_fstat(fd)
+                            fcntl.fcntl(fd, fcntl.F_GETFD)
+                            if release_before_error:
+                                actual_close(fd)
+                            raise OSError(errno.EBADF, "reported cleanup close EBADF")
+                        return actual_close(fd)
+
+                    with mock.patch("sqwidix.nextgen_policy.os.fstat", new=child_eio_once), \
+                            mock.patch("sqwidix.nextgen_policy.os.close", new=live_ebadf_once):
+                        with self.assertRaisesRegex(OSError, "injected child inspection EIO") as failure:
+                            PinnedStateDirectory(ancestor / "state")
+                    self.assertEqual(failure.exception.errno, errno.EIO)
+                    self.assertNotIn("reported cleanup close EBADF", str(failure.exception))
+                    self.assertEqual(len(inspected), 1)
+                    self.assertEqual(close_injected, inspected)
+                    with self.assertRaises(OSError) as released:
+                        os.fstat(inspected[0])
+                    self.assertEqual(released.exception.errno, errno.EBADF)
+                    self.assertEqual(self.descriptor_targets(), baseline)
 
     def test_failed_close_retains_live_descriptors_until_retry(self):
         from sqwidix.nextgen_program_store import ProgramGenerationStore
@@ -240,7 +280,10 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                         self.assertFalse(parent._closed)
                         self.assertIs(parent._program_store, store)
                     else:
-                        self.assertTrue(store._closed)
+                        # Parent failure and failed deferred final release both
+                        # stay retryable; zero admissions cannot conceal a live
+                        # root behind a logical close marker.
+                        self.assertFalse(store._closed)
                         self.assertEqual(store._admission_users, 0)
                     parent.close() if parent is not None else store.close()
                     self.assertTrue(store._closed)
@@ -324,10 +367,13 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                     raise OSError(errno.EBADF, "close completed before wrapper error")
 
             with mock.patch("sqwidix.nextgen_policy.os.close", new=close_then_report_ebadf):
-                root.close()
+                with self.assertRaisesRegex(OSError, "close completed before wrapper error"):
+                    root.close()
             self.assertEqual(closed, [database])
+            self.assertFalse(root._closed)
+            self.assertIsNone(root._database, "measured release must retire this descriptor")
+            root.close()
             self.assertTrue(root._closed)
-            self.assertIsNone(root._database)
             for fd in descriptors:
                 with self.assertRaises(OSError):
                     os.fstat(fd)
@@ -419,9 +465,12 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             with mock.patch("sqwidix.nextgen_policy.os.close", new=fail_parent_database_close_once):
                 with self.assertRaisesRegex(OSError, "injected parent descriptor close failure"):
                     parent.close()
+            # The child root drained, but the parent's root still needs an
+            # ordinary retry. Preserve its publication slot and own root until
+            # the complete public close composition actually succeeds.
             self.assertTrue(program._closed)
             self.assertTrue(program._root._closed)
-            self.assertIsNone(getattr(parent, "_program_store", None))
+            self.assertIs(getattr(parent, "_program_store", None), program)
             self.assertFalse(parent._closed)
             self.assertFalse(root._closed)
             os.fstat(root._database)
@@ -430,6 +479,57 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             for fd in descriptors:
                 with self.assertRaises(OSError):
                     os.fstat(fd)
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_public_parent_retries_real_release_ebadf_and_untouched_roots(self):
+        from sqwidix.nextgen_store import NextGenStore
+        with TemporaryDirectory(prefix="nextgen-released-ebadf-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            parents = []
+            stores = []
+            for index in range(3):
+                root_path = Path(directory).resolve() / f"parent-{index}"
+                root_path.mkdir(mode=0o700)
+                current = NextGenStore(root_path / "state")
+                parents.append(current)
+                stores.append(current.program())
+            parent = parents[0]
+            root = stores[0]._root
+            victim = root._nodes[0][1]
+            untouched = [(store, store._root._database, *(
+                descriptor for _, descriptor in store._root._nodes)) for store in stores[1:]]
+            original_close = os.close
+            injected = []
+
+            def release_program_directory_once(fd):
+                if fd == victim and not injected:
+                    injected.append(fd)
+                    original_close(fd)
+                    raise OSError(errno.EBADF, "release occurred before EBADF")
+                return original_close(fd)
+
+            with mock.patch("sqwidix.nextgen_policy.os.close", new=release_program_directory_once):
+                with self.assertRaisesRegex(OSError, "release occurred before EBADF"):
+                    parent.close()
+            self.assertEqual(len(injected), 1)
+            self.assertFalse(parent._closed)
+            self.assertIsNotNone(parent._program_store)
+            self.assertFalse(stores[0]._closed)
+            self.assertFalse(root._closed)
+            self.assertEqual(root._nodes, [])
+            with self.assertRaises(OSError) as released:
+                os.fstat(victim)
+            self.assertEqual(released.exception.errno, errno.EBADF)
+            for current_parent, (store, *descriptors) in zip(parents[1:], untouched):
+                self.assertFalse(store._closed)
+                for descriptor in descriptors:
+                    os.fstat(descriptor)
+            # Ordinary public retries: no direct fd close, no fabricated failure
+            # result, and no replacing a pinned-program slot to lose ownership.
+            for current_parent in parents:
+                current_parent.close()
+            self.assertTrue(all(current_parent._closed for current_parent in parents))
+            self.assertTrue(all(store._closed for store in stores))
             self.assertEqual(self.descriptor_targets(), baseline)
 
     def test_directory_close_releases_only_measured_already_closed_fd(self):
@@ -453,9 +553,12 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                 return actual_close(descriptor)
 
             with mock.patch("sqwidix.nextgen_policy.os.close", new=released_with_ebadf):
-                root.close()
-            self.assertTrue(root._closed)
+                with self.assertRaisesRegex(OSError, "reported after actual release"):
+                    root.close()
+            self.assertFalse(root._closed)
             self.assertFalse(root._nodes)
+            root.close()
+            self.assertTrue(root._closed)
             self.assertEqual(self.descriptor_targets(), baseline)
             for _relative, descriptor in before:
                 with self.assertRaises(OSError) as failure:
@@ -536,7 +639,7 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             self.assertIs(type(errors[0]), ProgramStoreError)
             self.assertEqual(str(errors[0]), "program_store:private_path")
             self.assertIsInstance(errors[0].__cause__, PolicyError)
-            self.assertEqual(str(errors[0].__cause__), "state:database_creation_collision")
+            self.assertEqual(str(errors[0].__cause__), "state:private_path")
             failed = next(parent for parent, (_, error) in zip(parents, results) if error)
             self.assertIsNone(getattr(failed, "_program_store", None))
             retried = failed.program()

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import fcntl
 import hashlib
 import os
 import re
@@ -336,9 +337,12 @@ class PinnedStateDirectory:
                 self._nodes.append((relative, next_fd))
                 fd = next_fd
                 if initial_fd is not None:
-                    closing_root = initial_fd
+                    try:
+                        self._release_unpublished_descriptor(initial_fd)
+                    except BaseException as failure:
+                        self._discard_unpublished((initial_fd,), failure)
+                        raise
                     initial_fd = None
-                    os.close(closing_root)
             if not self._nodes:
                 raise PolicyError("state:root_cannot_be_filesystem_root")
             self._fd = fd
@@ -348,21 +352,64 @@ class PinnedStateDirectory:
             except FileNotFoundError:
                 try:
                     database_fd = os.open("state.sqlite3", flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self._fd)
-                except FileExistsError as exc:
-                    raise PolicyError("state:database_creation_collision") from exc
+                except FileExistsError:
+                    # A genuine competing creator supplied an unverified file.
+                    # Do not adopt it as a successful O_EXCL construction.
+                    raise PolicyError("state:private_path") from None
             self._database = database_fd
             self._check_file(database_fd, "state.sqlite3", "state.sqlite3")
             self._check_sidecars(self._fd)
-        except BaseException:
+        except BaseException as failure:
             # Includes the database opened before a subsequent identity check
             # fails; a logically unpublished root must own no live descriptors.
-            if initial_fd is not None:
-                os.close(initial_fd)
-            if database_fd is not None:
-                os.close(database_fd)
-            for _, opened in self._nodes:
-                os.close(opened)
+            self._discard_unpublished(
+                (initial_fd, database_fd, *(fd for _, fd in self._nodes)), failure)
             raise
+
+    @staticmethod
+    def _release_unpublished_descriptor(descriptor):
+        """Best-effort close before publication, proving ambiguous release.
+
+        Probe fstat and fcntl after any close error. If either still sees this
+        exact fd, retry its real close once; otherwise consider it released.
+        The original constructor failure remains the outward exception.
+        """
+        try:
+            os.close(descriptor)
+        except OSError as exc:
+            for inspect in (os.fstat, lambda value: fcntl.fcntl(value, fcntl.F_GETFD)):
+                try:
+                    inspect(descriptor)
+                except OSError as inspection:
+                    if inspection.errno == errno.EBADF:
+                        return True
+                else:
+                    # A close wrapper may report EBADF before doing the real
+                    # close. Probe ownership, then retry this exact live fd.
+                    break
+            os.close(descriptor)
+            return True
+        return True
+
+    @classmethod
+    def _discard_unpublished(cls, descriptors, failure):
+        """Best-effort rollback which never replaces the constructor failure.
+
+        Each unpublished fd remains owned until its release is established.
+        Ambiguity is visible as an exception note, never as successful
+        construction or a fabricated EBADF. Formatting must not mask failure.
+        """
+        for descriptor in descriptors:
+            if descriptor is None:
+                continue
+            try:
+                cls._release_unpublished_descriptor(descriptor)
+            except BaseException as cleanup_failure:
+                try:
+                    failure.add_note(
+                        f"unpublished descriptor cleanup incomplete: {cleanup_failure!r}")
+                except BaseException:
+                    pass
 
     @staticmethod
     def _open_directory(name, dir_fd, is_state):
@@ -392,11 +439,9 @@ class PinnedStateDirectory:
                 raise PolicyError("state:shared_directory")
             if is_state and (owner != os.getuid() or mode != 0o700):
                 raise PolicyError("state:private_directory_required")
-        except BaseException:
-            # Until _open_directory returns, this descriptor is not in _nodes.
-            # Its local owner must unwind inspection failures as well as policy
-            # rejections, including a failure before the initial child adoption.
-            os.close(fd)
+        except BaseException as failure:
+            # This exact descriptor belongs to _open_directory until it returns.
+            PinnedStateDirectory._discard_unpublished((fd,), failure)
             raise
         return fd
 
@@ -505,35 +550,53 @@ class PinnedStateDirectory:
 
     @staticmethod
     def _close_owned_descriptor(descriptor):
-        """Return ownership only after closure, or proof it was already closed."""
+        """Return a reported error only after proving its fd was released.
+
+        A close wrapper may report EBADF after already completing the real
+        close. Never swallow that report: the caller preserves the first
+        failure while reclaiming only descriptors observed closed, then its
+        empty retry commits the requested close. Unexpected/live failures
+        still own the fd and must not be converted into success.
+        """
         try:
             os.close(descriptor)
         except OSError as exc:
-            if exc.errno != errno.EBADF:
-                raise
-            try:
-                os.fstat(descriptor)
-            except OSError as inspection:
-                if inspection.errno != errno.EBADF:
-                    raise
-            else:
-                raise
+            for inspect in (os.fstat,
+                            lambda value: fcntl.fcntl(value, fcntl.F_GETFD)):
+                try:
+                    inspect(descriptor)
+                except OSError as inspection:
+                    if inspection.errno == errno.EBADF:
+                        return exc
+                else:
+                    break
+            # Keep a live fd and its reported close error for ordinary retry.
+            raise
+        return None
 
     def close(self):
         if self._closed:
             return
-        # Retain the child and all ancestors when a close raises an actual
-        # error. EBADF is reclaimed only after fstat proves the descriptor is
-        # closed; a live descriptor is never treated as successfully released.
-        # A call may make partial progress: later calls retry only failures
-        # and their remaining ancestors, never a known-released descriptor.
+        # Partial progress is committed to owned bookkeeping, not the final
+        # closed flag. Only normal syscall success or a measured absent fd can
+        # relinquish a descriptor. Preserve the first reported error even when
+        # other remaining descriptors can be safely drained in this call.
+        pending = None
         if self._database is not None:
-            self._close_owned_descriptor(self._database)
+            error = self._close_owned_descriptor(self._database)
+            if pending is None:
+                pending = error
             self._database = None
         while self._nodes:
             _relative, fd = self._nodes[0]
-            self._close_owned_descriptor(fd)
+            error = self._close_owned_descriptor(fd)
+            if pending is None:
+                pending = error
             del self._nodes[0]
+        if pending is not None:
+            # A second ordinary call sees no known-released descriptors and
+            # commits the closed state without repeating a stale raw fd.
+            raise pending
         self._closed = True
 
 
