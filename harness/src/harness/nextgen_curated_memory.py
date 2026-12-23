@@ -31,16 +31,17 @@ import re
 import stat
 import threading
 import unicodedata
-from contextlib import contextmanager, nullcontext
+import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, ClassVar, Literal
 
 from .atomic_write import (
     ConflictError,
-    atomic_write_bytes,
+    WriteReceipt,
+    assert_disk_space,
     file_identity,
-    safe_open_read_bytes,
 )
 from .port import ToolError
 from .tools import untrusted
@@ -741,6 +742,204 @@ def _dir_flags() -> int:
     return os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
+def _read_flags() -> int:
+    return os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _write_flags() -> int:
+    return os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _check_scoped_name(name: str) -> None:
+    if type(name) is not str or not name or name in (".", "..") or "/" in name or "\x00" in name:
+        raise ToolError("curated_memory:invalid_scoped_filename")
+
+
+def _check_scoped_regular(info: os.stat_result, root_device: int) -> None:
+    if not stat.S_ISREG(info.st_mode):
+        raise ToolError("curated_memory:document_not_regular")
+    if info.st_dev != root_device:
+        raise ToolError("curated_memory:document_device_changed")
+    if info.st_nlink != 1:
+        raise ToolError("curated_memory:document_hardlink")
+
+
+def _check_scoped_permissions(info: os.stat_result) -> None:
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise _Reject("unsafe_document_permissions")
+
+
+def _read_root_fd_bytes(root_fd: int, name: str, *, max_bytes: int) -> tuple[bytes, str, os.stat_result]:
+    """Read one curated document strictly relative to an already pinned root FD.
+
+    The accepted ``safe_open_read_bytes`` primitive starts from a pathname and
+    therefore cannot preserve this handle's descriptor across a root rename.
+    This local descriptor-relative equivalent retains its no-follow, identity,
+    regular-file, same-device, single-link, and bounded-one-extra-byte rules.
+    The caller owns ``root_fd``; only the opened document descriptor is closed.
+    """
+    _check_scoped_name(name)
+    root_info = os.fstat(root_fd)
+    if not stat.S_ISDIR(root_info.st_mode):
+        raise ToolError("curated_memory:pinned_root_not_directory")
+    file_fd = -1
+    try:
+        before = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        _check_scoped_regular(before, root_info.st_dev)
+        _check_scoped_permissions(before)
+        if before.st_size > max_bytes:
+            raise ToolError("curated_memory:document_too_large")
+        file_fd = os.open(name, _read_flags() | os.O_NONBLOCK, dir_fd=root_fd)
+        opened = os.fstat(file_fd)
+        _check_scoped_regular(opened, root_info.st_dev)
+        _check_scoped_permissions(opened)
+        if file_identity(before) != file_identity(opened):
+            raise ToolError("curated_memory:document_changed_while_opening")
+        buf = bytearray()
+        while len(buf) <= max_bytes:
+            chunk = os.read(file_fd, min(65536, max_bytes + 1 - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise ToolError("curated_memory:document_too_large")
+        latest = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        _check_scoped_regular(latest, root_info.st_dev)
+        _check_scoped_permissions(latest)
+        if file_identity(opened) != file_identity(latest):
+            raise ConflictError("curated_memory:document_changed_while_reading")
+        raw = bytes(buf)
+        return raw, _sha256(raw), opened
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+
+
+def _write_all_root_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(data):
+        count = os.write(fd, view[written:])
+        if count <= 0:
+            raise OSError("short write")
+        written += count
+
+
+def _scoped_temp_name(target_name: str) -> str:
+    prefix = target_name[:180] if len(target_name) > 180 else target_name
+    return f".{prefix}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+
+
+def _atomic_write_root_fd(
+    root_fd: int,
+    name: str,
+    data: bytes,
+    *,
+    expected_base_sha256: str | None,
+    expect_missing: bool,
+    expected_identity: FileIdentity | None,
+) -> WriteReceipt:
+    """Atomically create/replace ``name`` beneath one pinned private root FD.
+
+    ``atomic_write_bytes(workspace=...)`` cannot accept a caller-owned root
+    descriptor, so it can publish into a replacement pathname after validation.
+    All preimage, temporary-file, link/replace, fsync, and cleanup operations
+    below therefore use this already admitted descriptor.  The temporary file
+    is exclusive, fully written, fsynced, exactly 0600, and published with
+    no-overwrite link for creation or identity-fenced replace for CAS.  The
+    caller retains and closes ``root_fd``; this helper owns only its duplicate
+    and temporary/document descriptors.  Cleanup is best effort.
+    """
+    _check_scoped_name(name)
+    parent_fd = os.dup(root_fd)
+    tmp_fd = -1
+    tmp_created = False
+    tmp_name = _scoped_temp_name(name)
+    try:
+        root_info = os.fstat(parent_fd)
+        if not stat.S_ISDIR(root_info.st_mode):
+            raise ToolError("curated_memory:pinned_root_not_directory")
+        try:
+            os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            preimage = None
+            existing_base_sha = None
+            opened = None
+        else:
+            try:
+                preimage, existing_base_sha, opened = _read_root_fd_bytes(
+                    parent_fd, name, max_bytes=MAX_DOCUMENT_BYTES,
+                )
+            except _Reject as exc:
+                raise ToolError("curated_memory:unsafe_write_preimage") from exc
+
+        created = opened is None
+        if expect_missing and not created:
+            raise ConflictError("curated_memory:first_create_target_exists")
+        if not created:
+            assert opened is not None
+            if expected_base_sha256 is None or expected_identity is None:
+                raise ToolError("curated_memory:replacement_cas_required")
+            if existing_base_sha != expected_base_sha256 or file_identity(opened) != expected_identity:
+                raise ConflictError("curated_memory:preimage_changed_before_write")
+        elif not expect_missing:
+            raise ConflictError("curated_memory:preimage_vanished_before_write")
+
+        assert_disk_space(parent_fd, len(data), inodes=1)
+        tmp_fd = os.open(tmp_name, _write_flags(), 0o600, dir_fd=parent_fd)
+        tmp_created = True
+        _write_all_root_fd(tmp_fd, data)
+        os.fchmod(tmp_fd, 0o600)
+        os.fsync(tmp_fd)
+        os.close(tmp_fd)
+        tmp_fd = -1
+
+        if created:
+            try:
+                os.link(tmp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+            except FileExistsError as exc:
+                raise ConflictError("curated_memory:first_create_target_exists") from exc
+            os.unlink(tmp_name, dir_fd=parent_fd)
+        else:
+            try:
+                latest = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError as exc:
+                raise ConflictError("curated_memory:preimage_vanished_before_replace") from exc
+            _check_scoped_regular(latest, root_info.st_dev)
+            _check_scoped_permissions(latest)
+            assert opened is not None
+            if file_identity(opened) != file_identity(latest):
+                raise ConflictError("curated_memory:preimage_changed_before_replace")
+            os.replace(tmp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        tmp_created = False
+        os.fsync(parent_fd)
+        return WriteReceipt(
+            path=Path(name),
+            created=created,
+            base_sha256=existing_base_sha,
+            result_sha256=_sha256(data),
+            mode=0o600,
+        )
+    except _Reject as exc:
+        raise ToolError("curated_memory:unsafe_write_preimage") from exc
+    except (ToolError, ConflictError):
+        raise
+    except OSError as exc:
+        raise ToolError(f"curated_memory:scoped_write_failed:{type(exc).__name__}") from exc
+    finally:
+        if tmp_fd >= 0:
+            try:
+                os.close(tmp_fd)
+            except OSError:
+                pass
+        if tmp_created:
+            try:
+                os.unlink(tmp_name, dir_fd=parent_fd)
+            except OSError:
+                pass
+        os.close(parent_fd)
+
+
 class ScopedHandle:
     """A fresh-read handle bound to one explicit workspace/user/profile scope."""
 
@@ -954,16 +1153,12 @@ class ScopedHandle:
             expected_sha = current.head.raw_sha256
             expected_identity = current.head.identity
             try:
-                receipt = atomic_write_bytes(
-                    Path(self._filename),
+                receipt = _atomic_write_root_fd(
+                    locked,
+                    self._filename,
                     raw,
-                    workspace=self._root,
-                    mode=0o600,
                     expected_base_sha256=expected_sha,
                     expect_missing=current.missing,
-                    create_parents=False,
-                    transaction=self._bounded_write_transaction,
-                    max_preimage_bytes=MAX_DOCUMENT_BYTES,
                     expected_identity=expected_identity,
                 )
                 if receipt.result_sha256 != _sha256(raw) or receipt.base_sha256 != expected_sha:
@@ -1106,12 +1301,6 @@ class ScopedHandle:
             return request.request_sha256, request.mutation_id
         return request[4], request[2]
 
-    @staticmethod
-    def _bounded_write_transaction(*_args: Any) -> nullcontext[None]:
-        # Enables the existing atomic writer's bounded preimage and disk-space
-        # gates.  This JSON kernel does not pretend to own a durable FS journal.
-        return nullcontext()
-
     def _now(self) -> str:
         value = self._clock() if self._clock is not None else _dt.datetime.now(_dt.timezone.utc)
         if not isinstance(value, _dt.datetime) or value.tzinfo is None:
@@ -1172,32 +1361,51 @@ class ScopedHandle:
                 except OSError:
                     pass
 
+    def _assert_root_path_current(self, root_fd: int) -> None:
+        """Detect replacement for honest status, never to redirect document I/O."""
+        current_fd = self._open_private_root()
+        try:
+            if not os.path.samestat(os.fstat(current_fd), os.fstat(root_fd)):
+                raise _Reject("private_root_replaced")
+        finally:
+            os.close(current_fd)
+
     def _read_scope(self, root_fd: int) -> _ReadState:
         try:
+            root_info = os.fstat(root_fd)
+            if (
+                not stat.S_ISDIR(root_info.st_mode)
+                or self._root_identity != (root_info.st_dev, root_info.st_ino)
+            ):
+                raise _Reject("private_root_replaced")
             os.stat(self._filename, dir_fd=root_fd, follow_symlinks=False)
         except FileNotFoundError:
+            try:
+                self._assert_root_path_current(root_fd)
+            except (_Reject, OSError, ToolError) as exc:
+                return _ReadState(None, None, None, self._failure_from(exc))
             if self._observed_head is not None:
                 return _ReadState(None, None, None, MemoryUnavailable("vanished_head"))
             return _ReadState(MemoryHead(0, None, None), None, None)
-        except OSError as exc:
+        except (_Reject, OSError, ToolError) as exc:
             return _ReadState(None, None, None, self._failure_from(exc))
         try:
-            raw, raw_sha, info = safe_open_read_bytes(self._root, self._filename, max_bytes=MAX_DOCUMENT_BYTES)
-            if (
-                info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o600
-                or info.st_dev != os.fstat(root_fd).st_dev
-            ):
+            raw, raw_sha, info = _read_root_fd_bytes(
+                root_fd, self._filename, max_bytes=MAX_DOCUMENT_BYTES,
+            )
+            if info.st_dev != root_info.st_dev:
                 raise _Reject("unsafe_document_permissions")
             document = _decode_document(raw, self._scope)
+            # This pathname validation only detects and reports races.  The bytes
+            # above came from root_fd even if this check now detects a rename.
+            self._assert_root_path_current(root_fd)
             head = MemoryHead(document.revision, raw_sha, file_identity(info))
             self._observed_head = head
             return _ReadState(head, document, raw)
         except (_Reject, OSError, ToolError, ValueError, TypeError) as exc:
             failure = self._failure_from(exc)
-            # safe_open_read_bytes computes the digest before returning its raw
-            # bounded buffer.  If it rejects before returning, no partial digest
-            # is mislabeled as the SHA of the whole original document.
+            # The bounded helper computes the digest over the entire returned
+            # buffer.  No rejected partial read is labeled as a whole hash.
             if "raw" in locals():
                 failure = MemoryUnavailable(failure.reason, _sha256(raw), None, failure.error_type)
             return _ReadState(None, None, locals().get("raw"), failure)

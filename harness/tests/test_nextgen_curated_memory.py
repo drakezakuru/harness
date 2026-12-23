@@ -9,6 +9,7 @@ import multiprocessing as mp
 import os
 import stat
 import tempfile
+import threading
 import time
 import unittest
 import unicodedata
@@ -749,12 +750,12 @@ class PublicationFailureTests(KernelCase):
     def test_pre_replace_fault_preserves_old_bytes_one_inspection_zero_retries(self) -> None:
         _receipt, initial = self.initialize()
         raw = self.document.read_bytes()
-        original_writer = kernel.atomic_write_bytes
-        original_reader = kernel.safe_open_read_bytes
+        original_writer = kernel._atomic_write_root_fd
+        original_reader = kernel._read_root_fd_bytes
         with (
-            mock.patch("sqwidix.atomic_write.os.replace", side_effect=OSError("fixture before replace")),
-            mock.patch("sqwidix.nextgen_curated_memory.atomic_write_bytes", wraps=original_writer) as writer,
-            mock.patch("sqwidix.nextgen_curated_memory.safe_open_read_bytes", wraps=original_reader) as reader,
+            mock.patch("sqwidix.nextgen_curated_memory.os.replace", side_effect=OSError("fixture before replace")),
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", wraps=original_writer) as writer,
+            mock.patch("sqwidix.nextgen_curated_memory._read_root_fd_bytes", wraps=original_reader) as reader,
         ):
             outcome = self.put(head=initial.head, draft=_draft("pre-fault"), mutation_id="pre-fault")
             self.assert_unavailable(outcome)
@@ -762,7 +763,7 @@ class PublicationFailureTests(KernelCase):
             self.assertEqual(outcome.raw_sha256, hashlib.sha256(raw).hexdigest())
             self.assertEqual(outcome.head, initial.head)
             self.assertEqual(writer.call_count, 1)
-            self.assertEqual(reader.call_count, 2)  # strict fresh read + exactly one failure inspection
+            self.assertEqual(reader.call_count, 3)  # strict fresh read + atomic preimage + exactly one failure inspection
         self.assert_raw_unchanged(raw)
         self.assertFalse(list(self.root.glob("*.tmp")))
 
@@ -779,12 +780,12 @@ class PublicationFailureTests(KernelCase):
                 raise OSError("fixture parent fsync after link")
             return real_fsync(fd)
 
-        original_writer = kernel.atomic_write_bytes
-        original_reader = kernel.safe_open_read_bytes
+        original_writer = kernel._atomic_write_root_fd
+        original_reader = kernel._read_root_fd_bytes
         with (
-            mock.patch("sqwidix.atomic_write.os.fsync", side_effect=injected),
-            mock.patch("sqwidix.nextgen_curated_memory.atomic_write_bytes", wraps=original_writer) as writer,
-            mock.patch("sqwidix.nextgen_curated_memory.safe_open_read_bytes", wraps=original_reader) as reader,
+            mock.patch("sqwidix.nextgen_curated_memory.os.fsync", side_effect=injected),
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", wraps=original_writer) as writer,
+            mock.patch("sqwidix.nextgen_curated_memory._read_root_fd_bytes", wraps=original_reader) as reader,
         ):
             outcome = self.put(mutation_id="first-unknown")
             self.assertIsInstance(outcome, WriteUnknown, outcome)
@@ -817,17 +818,17 @@ class PublicationFailureTests(KernelCase):
                 raise OSError("fixture parent fsync after replacement")
             return real_fsync(fd)
 
-        original_writer = kernel.atomic_write_bytes
-        original_reader = kernel.safe_open_read_bytes
+        original_writer = kernel._atomic_write_root_fd
+        original_reader = kernel._read_root_fd_bytes
         with (
-            mock.patch("sqwidix.atomic_write.os.fsync", side_effect=injected),
-            mock.patch("sqwidix.nextgen_curated_memory.atomic_write_bytes", wraps=original_writer) as writer,
-            mock.patch("sqwidix.nextgen_curated_memory.safe_open_read_bytes", wraps=original_reader) as reader,
+            mock.patch("sqwidix.nextgen_curated_memory.os.fsync", side_effect=injected),
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", wraps=original_writer) as writer,
+            mock.patch("sqwidix.nextgen_curated_memory._read_root_fd_bytes", wraps=original_reader) as reader,
         ):
             outcome = self.put(head=initial.head, draft=_draft("post-fault"), mutation_id="post-fault")
             self.assertIsInstance(outcome, WriteUnknown, outcome)
             self.assertEqual(writer.call_count, 1)
-            self.assertEqual(reader.call_count, 2)
+            self.assertEqual(reader.call_count, 3)
             self.assertIsInstance(outcome.observation, Available, outcome.observation)
             self.assertEqual(outcome.observation.revision, 2)
         self.assertTrue(armed["raised"])
@@ -843,10 +844,10 @@ class PublicationFailureTests(KernelCase):
         self.assertEqual(len(self.handle.load().records), 2)
 
     def test_first_link_fault_and_malformed_original_never_repair(self) -> None:
-        original_writer = kernel.atomic_write_bytes
+        original_writer = kernel._atomic_write_root_fd
         with (
-            mock.patch("sqwidix.atomic_write.os.link", side_effect=OSError("fixture before link")),
-            mock.patch("sqwidix.nextgen_curated_memory.atomic_write_bytes", wraps=original_writer) as writer,
+            mock.patch("sqwidix.nextgen_curated_memory.os.link", side_effect=OSError("fixture before link")),
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", wraps=original_writer) as writer,
         ):
             outcome = self.put(mutation_id="first-pre-fault")
             self.assert_unavailable(outcome)
@@ -859,11 +860,407 @@ class PublicationFailureTests(KernelCase):
         malformed = b'{"duplicate":1,"duplicate":1}\n'
         self.document.write_bytes(malformed)
         os.chmod(self.document, 0o600)
-        with mock.patch("sqwidix.nextgen_curated_memory.atomic_write_bytes") as writer:
+        with mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd") as writer:
             outcome = self.put(head=initial.head, draft=_draft("never-write"), mutation_id="never-write")
             self.assert_unavailable(outcome)
             writer.assert_not_called()
         self.assert_raw_unchanged(malformed)
+
+
+class RootDescriptorBindingTests(KernelCase):
+    def make_root(self, label: str) -> Path:
+        root = self.base / label
+        root.mkdir(mode=0o700)
+        return root
+
+    def seed(self, root: Path, tag: str = "shared", mutation_id: str = "shared-seed"):
+        handle = self.open(root=root)
+        receipt = self.put(
+            handle,
+            head=MemoryHead(0, None, None),
+            draft=_draft(tag),
+            mutation_id=mutation_id,
+        )
+        self.assertIsInstance(receipt, MutationReceipt, receipt)
+        document = root / handle._filename
+        return handle, document, document.read_bytes()
+
+    def swap_roots(self, original: Path, decoy: Path, parked: Path) -> None:
+        self.assertFalse(parked.exists())
+        original.rename(parked)
+        decoy.rename(original)
+
+    def begin_barrier_swap(self, original: Path, decoy: Path, parked: Path):
+        real_reader = kernel._read_root_fd_bytes
+        entered = threading.Barrier(2)
+        swapped = threading.Event()
+        state = {"calls": 0, "swapped": False, "error": None}
+
+        def worker() -> None:
+            try:
+                entered.wait(timeout=5.0)
+                self.swap_roots(original, decoy, parked)
+                state["swapped"] = True
+            except BaseException as exc:
+                state["error"] = exc
+            finally:
+                swapped.set()
+
+        def reader(*args, **kwargs):
+            state["calls"] += 1
+            entered.wait(timeout=5.0)
+            if not swapped.wait(timeout=5.0):
+                raise TimeoutError("root swap barrier timed out")
+            if state["error"] is not None:
+                raise OSError("root swap barrier failed") from state["error"]
+            return real_reader(*args, **kwargs)
+
+        thread = threading.Thread(target=worker, name="test-root-descriptor-swap")
+        thread.start()
+
+        def finish() -> None:
+            thread.join(timeout=6.0)
+            self.assertFalse(thread.is_alive())
+            self.assertIsNone(state["error"])
+            self.assertTrue(state["swapped"])
+            self.assertEqual(state["calls"], 1)
+
+        return reader, finish
+
+    def assert_unknown_replaced_root(self, outcome, *, reason: str) -> None:
+        self.assertIsInstance(outcome, WriteUnknown, outcome)
+        self.assertEqual(outcome.reason, reason)
+        self.assertIsInstance(outcome.observation, MemoryUnavailable, outcome.observation)
+        self.assertEqual(outcome.observation.reason, "private_root_replaced")
+        self.assertNotIsInstance(outcome, MutationReceipt)
+
+    def assert_document_revision(self, path: Path, revision: int) -> None:
+        self.assertEqual(json.loads(path.read_text("utf-8"))["revision"], revision)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_load_root_swap_uses_real_fd_never_returns_decoy(self) -> None:
+        original = self.make_root("load-pinned")
+        decoy = self.make_root("load-decoy")
+        parked = self.base / "load-pinned-moved"
+        pinned, pinned_document, pinned_raw = self.seed(original, "PINNED", "pinned-load-seed")
+        other, other_document, decoy_raw = self.seed(decoy, "DECOY", "decoy-load-seed")
+        self.assertEqual(pinned._filename, other._filename)
+        self.assertNotEqual(pinned_raw, decoy_raw)
+        attack = self.open(root=original)
+        reader, finish = self.begin_barrier_swap(original, decoy, parked)
+        with mock.patch("sqwidix.nextgen_curated_memory._read_root_fd_bytes", side_effect=reader) as calls:
+            outcome = attack.load()
+        finish()
+        self.assertEqual(calls.call_count, 1)
+        self.assert_unavailable(outcome)
+        self.assertEqual(outcome.reason, "private_root_replaced")
+        self.assertEqual(outcome.raw_sha256, hashlib.sha256(pinned_raw).hexdigest())
+        self.assertNotEqual(outcome.raw_sha256, hashlib.sha256(decoy_raw).hexdigest())
+        self.assertEqual((parked / pinned_document.name).read_bytes(), pinned_raw)
+        self.assertEqual((original / other_document.name).read_bytes(), decoy_raw)
+        pinned_after = self.open(root=parked).load()
+        decoy_after = self.open(root=original).load()
+        self.assertIsInstance(pinned_after, Available, pinned_after)
+        self.assertIsInstance(decoy_after, Available, decoy_after)
+        self.assertEqual(pinned_after.facts[0].text, _draft("PINNED").text)
+        self.assertEqual(decoy_after.facts[0].text, _draft("DECOY").text)
+        self.assertEqual(len(list(parked.glob("scope-*.json"))), 1)
+        self.assertEqual(len(list(original.glob("scope-*.json"))), 1)
+
+    def test_missing_pinned_document_root_swap_is_not_clean_missing_empty(self) -> None:
+        original = self.make_root("missing-pinned")
+        decoy = self.make_root("missing-decoy")
+        parked = self.base / "missing-pinned-moved"
+        pinned = self.open(root=original)
+        _other, decoy_document, decoy_raw = self.seed(decoy, "DECOY-MISSING-CASE")
+        real_stat = kernel.os.stat
+        swaps = []
+
+        def stat_with_root_swap(name, *args, **kwargs):
+            if name == pinned._filename and kwargs.get("dir_fd") is not None:
+                self.swap_roots(original, decoy, parked)
+                swaps.append("pinned-stat-returned-missing-after-descriptor-admission")
+            return real_stat(name, *args, **kwargs)
+
+        with mock.patch("sqwidix.nextgen_curated_memory.os.stat", side_effect=stat_with_root_swap):
+            outcome = pinned.load()
+        self.assertEqual(swaps, ["pinned-stat-returned-missing-after-descriptor-admission"])
+        self.assert_unavailable(outcome)
+        self.assertEqual(outcome.reason, "private_root_replaced")
+        self.assertNotIsInstance(outcome, MissingEmpty)
+        self.assertEqual((original / decoy_document.name).read_bytes(), decoy_raw)
+        self.assertEqual(list(parked.glob("scope-*.json")), [])
+        self.assertEqual(len(list(original.glob("scope-*.json"))), 1)
+
+    def test_review_bound_head_scenario_never_acknowledges_decoy_cas(self) -> None:
+        original = self.make_root("review-pinned")
+        decoy = self.make_root("review-decoy")
+        parked_load = self.base / "review-pinned-after-load"
+        pinned, pinned_document, original_raw = self.seed(original)
+        other, _other_document, decoy_raw = self.seed(decoy)
+        self.assertEqual(original_raw, decoy_raw)  # Equal digest defeats a hash-only gate.
+        original_head = pinned.load().head
+        decoy_head = other.load().head
+        self.assertEqual(original_head.raw_sha256, decoy_head.raw_sha256)
+        self.assertNotEqual(original_head.identity, decoy_head.identity)
+
+        reader, finish = self.begin_barrier_swap(original, decoy, parked_load)
+        with mock.patch("sqwidix.nextgen_curated_memory._read_root_fd_bytes", side_effect=reader):
+            raced_load = pinned.load()
+        finish()
+        self.assert_unavailable(raced_load)
+        self.assertEqual(raced_load.reason, "private_root_replaced")
+        self.assertEqual(raced_load.raw_sha256, original_head.raw_sha256)
+
+        # Restore the exact pinned root, then obtain a legitimate current head
+        # from this same handle.  The old exploit obtained the decoy identity at
+        # this stage and later acknowledged revision 2 in the wrong directory.
+        original.rename(decoy)
+        parked_load.rename(original)
+        rebound = pinned.load()
+        self.assertIsInstance(rebound, Available, rebound)
+        self.assertEqual(rebound.head, original_head)
+        self.assertNotEqual(rebound.head.identity, decoy_head.identity)
+
+        parked_write = self.base / "review-pinned-after-write"
+        original_identity = (original.stat().st_dev, original.stat().st_ino)
+        real_replace = kernel.os.replace
+        real_writer = kernel._atomic_write_root_fd
+        swap_trace = []
+
+        def replace_after_swap(*args, **kwargs):
+            source_fd = kwargs["src_dir_fd"]
+            target_fd = kwargs["dst_dir_fd"]
+            self.assertEqual((os.fstat(source_fd).st_dev, os.fstat(source_fd).st_ino), original_identity)
+            self.assertEqual((os.fstat(target_fd).st_dev, os.fstat(target_fd).st_ino), original_identity)
+            self.swap_roots(original, decoy, parked_write)
+            swap_trace.append("decoy-replaced-original-path-before-real-replace")
+            return real_replace(*args, **kwargs)
+
+        with (
+            mock.patch("sqwidix.nextgen_curated_memory.os.replace", side_effect=replace_after_swap) as replace,
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", wraps=real_writer) as writer,
+        ):
+            outcome = self.put(
+                pinned,
+                head=rebound.head,
+                draft=_draft("SECOND_SYNTHETIC_FACT"),
+                mutation_id="wrong-root-publication-bound-head",
+            )
+        self.assertEqual(replace.call_count, 1)
+        self.assertEqual(writer.call_count, 1)
+        self.assertEqual(swap_trace, ["decoy-replaced-original-path-before-real-replace"])
+        self.assert_unknown_replaced_root(outcome, reason="post_write_verification_failed")
+        # The only changed document is beneath the original pinned directory,
+        # now parked.  The decoy occupying the former pathname is still rev 1.
+        self.assertEqual((original / pinned_document.name).read_bytes(), original_raw)
+        self.assertNotEqual((parked_write / pinned_document.name).read_bytes(), original_raw)
+        self.assert_document_revision(original / pinned_document.name, 1)
+        self.assert_document_revision(parked_write / pinned_document.name, 2)
+        self.assertEqual(len(list(original.glob("scope-*.json"))), 1)
+        self.assertEqual(len(list(parked_write.glob("scope-*.json"))), 1)
+        still_replaced = pinned.load()
+        self.assert_unavailable(still_replaced)
+        self.assertEqual(still_replaced.reason, "private_root_replaced")
+
+    def test_root_swap_before_atomic_write_stays_on_admitted_fd(self) -> None:
+        original = self.make_root("pre-write-pinned")
+        decoy = self.make_root("pre-write-decoy")
+        parked = self.base / "pre-write-pinned-moved"
+        pinned, pinned_document, original_raw = self.seed(original)
+        _other, _other_document, decoy_raw = self.seed(decoy)
+        self.assertEqual(original_raw, decoy_raw)
+        head = pinned.load().head
+        real_writer = kernel._atomic_write_root_fd
+        swaps = []
+
+        def writer_after_swap(root_fd: int, *args, **kwargs):
+            pinned_identity = os.fstat(root_fd)
+            self.swap_roots(original, decoy, parked)
+            self.assertEqual(
+                (pinned_identity.st_dev, pinned_identity.st_ino),
+                (os.fstat(root_fd).st_dev, os.fstat(root_fd).st_ino),
+            )
+            swaps.append("before-preimage-temp-and-replace")
+            return real_writer(root_fd, *args, **kwargs)
+
+        with mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", side_effect=writer_after_swap) as writer:
+            outcome = self.put(
+                pinned,
+                head=head,
+                draft=_draft("pre-atomic-second"),
+                mutation_id="pre-atomic-swap",
+            )
+        self.assertEqual(writer.call_count, 1)
+        self.assertEqual(swaps, ["before-preimage-temp-and-replace"])
+        self.assert_unknown_replaced_root(outcome, reason="post_write_verification_failed")
+        self.assertEqual((original / pinned_document.name).read_bytes(), original_raw)
+        self.assert_document_revision(original / pinned_document.name, 1)
+        self.assert_document_revision(parked / pinned_document.name, 2)
+        self.assertFalse(list(original.glob("*.tmp")))
+        self.assertFalse(list(parked.glob("*.tmp")))
+
+    def test_first_create_root_swap_before_real_link_never_creates_in_decoy(self) -> None:
+        original = self.make_root("first-pinned")
+        decoy = self.make_root("first-decoy")
+        parked = self.base / "first-pinned-moved"
+        pinned = self.open(root=original)
+        original_identity = (original.stat().st_dev, original.stat().st_ino)
+        real_link = kernel.os.link
+        real_writer = kernel._atomic_write_root_fd
+        swaps = []
+
+        def link_after_swap(*args, **kwargs):
+            for key in ("src_dir_fd", "dst_dir_fd"):
+                info = os.fstat(kwargs[key])
+                self.assertEqual((info.st_dev, info.st_ino), original_identity)
+            self.swap_roots(original, decoy, parked)
+            swaps.append("after-temp-fsync-before-real-first-link")
+            return real_link(*args, **kwargs)
+
+        with (
+            mock.patch("sqwidix.nextgen_curated_memory.os.link", side_effect=link_after_swap) as link,
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", wraps=real_writer) as writer,
+        ):
+            outcome = self.put(
+                pinned,
+                head=MemoryHead(0, None, None),
+                draft=_draft("first-root-fd-create"),
+                mutation_id="first-root-fd-swap",
+            )
+        self.assertEqual(link.call_count, 1)
+        self.assertEqual(writer.call_count, 1)
+        self.assertEqual(swaps, ["after-temp-fsync-before-real-first-link"])
+        self.assert_unknown_replaced_root(outcome, reason="post_write_verification_failed")
+        self.assertEqual(list(original.glob("scope-*.json")), [])
+        self.assertEqual(len(list(parked.glob("scope-*.json"))), 1)
+        created = next(parked.glob("scope-*.json"))
+        self.assert_document_revision(created, 1)
+        self.assertFalse(list(original.glob("*.tmp")))
+        self.assertFalse(list(parked.glob("*.tmp")))
+        self.assertIsInstance(self.open(root=original).load(), MissingEmpty)
+        self.assertIsInstance(self.open(root=parked).load(), Available)
+
+    def test_root_swap_during_post_failure_inspection_cannot_claim_clean_unchanged(self) -> None:
+        original = self.make_root("inspect-pinned")
+        decoy = self.make_root("inspect-decoy")
+        parked = self.base / "inspect-pinned-moved"
+        pinned, pinned_document, original_raw = self.seed(original)
+        _other, _other_document, decoy_raw = self.seed(decoy)
+        self.assertEqual(original_raw, decoy_raw)
+        head = pinned.load().head
+        real_reader = kernel._read_root_fd_bytes
+        real_writer = kernel._atomic_write_root_fd
+        trace = []
+
+        def reader_with_inspection_swap(*args, **kwargs):
+            trace.append("read")
+            if len(trace) == 3:
+                self.swap_roots(original, decoy, parked)
+                trace.append("swapped-before-only-inspection")
+            return real_reader(*args, **kwargs)
+
+        with (
+            mock.patch("sqwidix.nextgen_curated_memory.os.replace", side_effect=OSError("before pinned replace")) as replace,
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", wraps=real_writer) as writer,
+            mock.patch("sqwidix.nextgen_curated_memory._read_root_fd_bytes", side_effect=reader_with_inspection_swap) as reader,
+        ):
+            outcome = self.put(
+                pinned,
+                head=head,
+                draft=_draft("inspection-must-not-falsify"),
+                mutation_id="inspection-root-swap",
+            )
+        self.assertEqual(replace.call_count, 1)
+        self.assertEqual(writer.call_count, 1)
+        self.assertEqual(reader.call_count, 3)
+        self.assertEqual(trace.count("swapped-before-only-inspection"), 1)
+        self.assert_unknown_replaced_root(outcome, reason="publication_outcome_unknown")
+        self.assertEqual((original / pinned_document.name).read_bytes(), original_raw)
+        self.assertEqual((parked / pinned_document.name).read_bytes(), original_raw)
+        self.assert_document_revision(original / pinned_document.name, 1)
+        self.assert_document_revision(parked / pinned_document.name, 1)
+        self.assertFalse(list(parked.glob("*.tmp")))
+
+    def test_root_swap_during_post_write_confirmation_is_write_unknown(self) -> None:
+        original = self.make_root("confirm-pinned")
+        decoy = self.make_root("confirm-decoy")
+        parked = self.base / "confirm-pinned-moved"
+        pinned, pinned_document, original_raw = self.seed(original)
+        _other, _other_document, decoy_raw = self.seed(decoy)
+        self.assertEqual(original_raw, decoy_raw)
+        head = pinned.load().head
+        real_reader = kernel._read_root_fd_bytes
+        real_writer = kernel._atomic_write_root_fd
+        trace = []
+
+        def reader_with_confirmation_swap(*args, **kwargs):
+            trace.append("read")
+            if len(trace) == 3:
+                self.swap_roots(original, decoy, parked)
+                trace.append("swapped-before-only-confirmation")
+            return real_reader(*args, **kwargs)
+
+        with (
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", wraps=real_writer) as writer,
+            mock.patch("sqwidix.nextgen_curated_memory._read_root_fd_bytes", side_effect=reader_with_confirmation_swap) as reader,
+        ):
+            outcome = self.put(
+                pinned,
+                head=head,
+                draft=_draft("confirmation-second"),
+                mutation_id="confirmation-root-swap",
+            )
+        self.assertEqual(writer.call_count, 1)
+        self.assertEqual(reader.call_count, 3)
+        self.assertEqual(trace.count("swapped-before-only-confirmation"), 1)
+        self.assert_unknown_replaced_root(outcome, reason="post_write_verification_failed")
+        self.assertEqual((original / pinned_document.name).read_bytes(), original_raw)
+        self.assertNotEqual((parked / pinned_document.name).read_bytes(), original_raw)
+        self.assert_document_revision(original / pinned_document.name, 1)
+        self.assert_document_revision(parked / pinned_document.name, 2)
+        self.assertFalse(list(original.glob("*.tmp")))
+        self.assertFalse(list(parked.glob("*.tmp")))
+
+    def test_helpers_leave_caller_fd_open_and_public_calls_do_not_leak_fds(self) -> None:
+        self.initialize()
+        real_reader = kernel._read_root_fd_bytes
+        real_writer = kernel._atomic_write_root_fd
+        ownership_checks = []
+
+        def checked_reader(root_fd: int, *args, **kwargs):
+            result = real_reader(root_fd, *args, **kwargs)
+            os.fstat(root_fd)
+            ownership_checks.append("read-caller-still-open")
+            return result
+
+        def checked_writer(root_fd: int, *args, **kwargs):
+            before = os.fstat(root_fd)
+            result = real_writer(root_fd, *args, **kwargs)
+            after = os.fstat(root_fd)
+            self.assertTrue(os.path.samestat(before, after))
+            ownership_checks.append("write-caller-still-open")
+            return result
+
+        before_fds = set(os.listdir("/proc/self/fd"))
+        with (
+            mock.patch("sqwidix.nextgen_curated_memory._read_root_fd_bytes", side_effect=checked_reader) as reader,
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd", side_effect=checked_writer) as writer,
+        ):
+            head = self.handle.load().head
+            outcome = self.put(
+                head=head,
+                draft=_draft("fd-hygiene"),
+                mutation_id="fd-hygiene",
+            )
+            self.assertIsInstance(outcome, MutationReceipt, outcome)
+        self.assertEqual(writer.call_count, 1)
+        self.assertEqual(reader.call_count, 4)  # head, strict fresh read, atomic preimage, post-write confirmation
+        self.assertIn("read-caller-still-open", ownership_checks)
+        self.assertIn("write-caller-still-open", ownership_checks)
+        self.assertEqual(set(os.listdir("/proc/self/fd")), before_fds)
+        self.assertEqual(len(list(self.root.glob("scope-*.json"))), 1)
+        self.assertFalse(list(self.root.glob("*.tmp")))
 
 
 class RealConcurrentCasTests(KernelCase):
