@@ -1251,11 +1251,16 @@ class NextGenStore:
     def program(self, lease: AttemptLease | None = None):
         """One explicitly constructed sidecar for this private supervisor state."""
         from .nextgen_program_store import ProgramGenerationStore
-        if getattr(self, "_program_store", None) is None:
-            self._program_store = ProgramGenerationStore(self.directory / "composition", clock=self.clock,
-                fence=lambda lease: self._execute(lambda conn: self._fence_attempt(conn, lease)),
-                admission=self._root)
-        return self._program_store
+        # Construction is parent-local state: two sidecars borrowing this same
+        # root/OFD must never acquire independent admission bookkeeping.
+        with self._lock:
+            if self._closed:
+                raise StoreError("store:closed")
+            if getattr(self, "_program_store", None) is None:
+                self._program_store = ProgramGenerationStore(self.directory / "composition", clock=self.clock,
+                    fence=lambda lease: self._execute(lambda conn: self._fence_attempt(conn, lease)),
+                    admission=self._root)
+            return self._program_store
 
     def _reopen_generation(self, execution: Any):
         from .nextgen_program_store import GenerationExecution, ProgramStoreError
@@ -2069,10 +2074,12 @@ class NextGenStore:
         raise StoreError("test_hook_only:do_not_use_in_runtime")
 
     def close(self):
-        # Root admission comes before the parent mutex. A busy sidecar rejects
-        # close without closing the parent's descriptor or waiting on a thread
-        # that itself needs this parent mutex. Retry after that admission ends.
-        program = getattr(self, "_program_store", None)
+        # Only snapshot child publication under the parent mutex. Every sidecar
+        # close/admission and every yield remains outside it. A busy sidecar
+        # rejects close without closing the active root or waiting on a thread
+        # that needs the parent mutex; close may be retried after release.
+        with self._lock:
+            program = getattr(self, "_program_store", None)
         if program is not None:
             try:
                 program.close()

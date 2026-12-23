@@ -469,6 +469,112 @@ finally:
                     proc.communicate(timeout=5)
             other.close()
 
+    def test_lazy_program_publication_has_one_admission_owner(self):
+        import threading
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+
+        self.prepare()  # The real current parent checkpoint authorizes both writes.
+        original_init = ProgramGenerationStore.__init__
+        constructed = []
+        results = []
+        errors = []
+        start = threading.Barrier(3)
+
+        # Count the real initial constructors; do not require them to overlap.
+        # In the broken implementation the two calls publish distinct objects.
+        def observed_init(store, *args, **kwargs):
+            constructed.append(store)
+            original_init(store, *args, **kwargs)
+
+        def first_call():
+            try:
+                start.wait(5)
+                results.append(self.store.program())
+            except BaseException as exc:
+                errors.append(exc)
+
+        ProgramGenerationStore.__init__ = observed_init
+        threads = [threading.Thread(target=first_call, name="lazy-first"),
+                   threading.Thread(target=first_call, name="lazy-second")]
+        try:
+            for thread in threads:
+                thread.start()
+            start.wait(5)
+            for thread in threads:
+                thread.join(10)
+        finally:
+            ProgramGenerationStore.__init__ = original_init
+        self.assertFalse([thread for thread in threads if thread.is_alive()])
+        self.assertFalse(errors)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(len(constructed), 1, "fresh schema/sidecar initialization must be single-adoption")
+        self.assertIs(results[0], results[1])
+        self.assertIs(self.store.program(), results[0])
+        self.assertIs(results[0]._admission_root, self.store._root)
+
+        program = results[0]
+        inside = threading.Event()
+        competitor_done = threading.Event()
+        release = threading.Event()
+        contender_errors = []
+        owner_errors = []
+        first = ReviewStepReservation("review:attempt:first",
+            "sha256:" + "a" * 64, "b" * 64)
+        second = ReviewStepReservation("review:attempt:second",
+            "sha256:" + "a" * 64, "c" * 64)
+
+        def owner():
+            try:
+                with program.review_admission():
+                    # This is an ordinary public writer, not a SQL fixture.
+                    program.append(self.claim.lease, "review_reserved", first)
+                    inside.set()
+                    self.assertTrue(competitor_done.wait(5))
+                    self.assertTrue(release.wait(5), "main did not release the live admission")
+            except BaseException as exc:
+                owner_errors.append(exc)
+
+        def contender():
+            try:
+                self.assertTrue(inside.wait(5))
+                with self.assertRaisesRegex(ProgramStoreError, "^program:review_admission_fenced$"):
+                    with program.review_admission():
+                        program.append(self.claim.lease, "review_reserved", second)
+            except BaseException as exc:
+                contender_errors.append(exc)
+            finally:
+                competitor_done.set()
+
+        writers = [threading.Thread(target=owner), threading.Thread(target=contender)]
+        for thread in writers:
+            thread.start()
+        self.assertTrue(inside.wait(5))
+        self.assertTrue(competitor_done.wait(5))
+        self.assertEqual([item["record"]["request_id"] for item in program.records(self.claim.lease)
+                          if item["kind"] == "review_reserved"], [first.request_id],
+                         "a second durable record is forbidden while the first context is live")
+        release.set()
+        for thread in writers:
+            thread.join(10)
+        self.assertFalse(owner_errors)
+        self.assertFalse(contender_errors)
+        self.assertFalse(any(thread.is_alive() for thread in writers))
+        # The fence is still a durable lease fence, not an arbitrary permanent deny.
+        self.store.checkpoint(self.claim.lease)
+        with program.review_admission():
+            program.append(self.claim.lease, "review_reserved", second)
+        self.assertEqual([item["record"]["request_id"] for item in program.records(self.claim.lease)
+                          if item["kind"] == "review_reserved"], [first.request_id, second.request_id])
+
+        # Reentrant construction is safe and a closed parent cannot mint another borrower.
+        def nested(conn):
+            return self.store.program()
+        self.assertIs(self.store._execute(nested, write=True), program)
+        self.runner.close()
+        self.store.close()
+        with self.assertRaisesRegex(StoreError, "^store:closed$"):
+            self.store.program()
+
     def test_same_description_admission_owner_is_reserved_before_flock(self):
         import threading
         import time
