@@ -133,6 +133,99 @@ class ProgramStoreTest(IsolatedProgram):
         self.assertFalse(self.store.outbox())
         self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
 
+    def test_zero_step_allocation_is_rejected_before_reserve(self):
+        from sqwidix.nextgen_program_store import _step_bound
+        from sqwidix.nextgen_work import WorkError
+        execution = self.generated()
+        result = self.store._reopen_generation(execution)[1]
+        with self.assertRaisesRegex(WorkError, r"^program\.budget\.steps:invalid$"):
+            _step_bound(execution, result, self.store.program().records(self.claim.lease), 0)
+        self.assertFalse(any(item["kind"] in {"review_reserved", "reviewed"}
+                             for item in self.store.program().records(self.claim.lease)))
+        self.assertFalse(self.store.outbox())
+
+    def test_generation_reconciles_sealed_steps_and_original_allocation(self):
+        from sqwidix.nextgen_executor import NextGenExecutor
+        from sqwidix.nextgen_review_artifact import ReviewArtifact
+        original_run = NextGenExecutor.run
+
+        for label, reported in (("underreported_actual_steps", 1), ("inflated_original_allocation", 2)):
+            with self.subTest(case=label):
+                self.fresh_attempt()
+
+                def contradict_sealed_builder(executor, spec):
+                    built = original_run(executor, spec)
+                    if built.status == "candidate_ready":
+                        artifact = ReviewArtifact(Path(built.artifact_path)).validated_read()
+                        body = json.loads(artifact.candidate.builder_body)
+                        self.assertEqual(body["delegate"]["steps"], 2)
+                        self.assertEqual(sum(item["steps"] for item in body["cycle_reports"]), 2)
+                        path = Path(built.execution_result_path)
+                        saved = json.loads(path.read_bytes())
+                        self.assertEqual(saved["budget"]["steps_reported"], 2)
+                        # Change only the outer result after its sealed builder capture.
+                        # Its immutable body and real write/finish pair still cost two.
+                        path.parent.chmod(0o700)
+                        path.chmod(0o600)
+                        remaining = spec.budget.steps - 1 if reported == 1 else spec.budget.steps
+                        saved["budget"].update(steps_reported=reported, remaining_steps=remaining)
+                        path.write_bytes(canonical_json(saved).encode() + b"\n")
+                        built = replace(built, budget=replace(built.budget,
+                            steps_reported=reported, remaining_steps=remaining))
+                    return built
+
+                NextGenExecutor.run = contradict_sealed_builder
+                try:
+                    with self.assertRaisesRegex(StoreError, "^program:step_budget_exhausted$"):
+                        self.adapter.generate(self.runner, self.claim)
+                finally:
+                    NextGenExecutor.run = original_run
+                self.assertFalse(any(item["kind"] in {"candidate", "review_reserved", "reviewed"}
+                                     for item in self.store.program().records(self.claim.lease)))
+                self.assertNotEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEWED)
+                self.assertFalse(self.store.outbox())
+                self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+                self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+    def test_closing_rereads_reservations_after_review_reopen(self):
+        observed = self.reviewed()
+        candidate = observed.review.candidate
+        original_execute = self.store._execute
+        original_reopen = self.store._reopen_generation
+        injected = []
+        closing_generation_reopen = []
+
+        def inject_at_closing(func, *, write=False):
+            if write and getattr(func, "__qualname__", "").endswith(
+                    "record_generation_review.<locals>.finish") and not injected:
+                reservation = ReviewStepReservation(
+                    "review:" + self.claim.lease.attempt_id + ":late-after-snapshot",
+                    candidate.generation_id, "f" * 64)
+                # Inject through the same fenced low-level writer, immediately
+                # before the parent closing transaction. No SQL is rewritten.
+                self.store.program().append(self.claim.lease, "review_reserved", reservation)
+                injected.append(reservation)
+            return original_execute(func, write=write)
+
+        self.store._reopen_generation = lambda execution: (
+            closing_generation_reopen.append(execution) if injected else None,
+            original_reopen(execution))[1]
+        self.store._execute = inject_at_closing
+        try:
+            with self.assertRaisesRegex(StoreError, "step_budget_exhausted"):
+                self.store.record_generation_review(self.claim.lease, observed)
+        finally:
+            self.store._execute = original_execute
+            self.store._reopen_generation = original_reopen
+        self.assertEqual(len(injected), 1, "fault injection missed the closing boundary")
+        self.assertEqual(len(closing_generation_reopen), 1,
+                         "closing did not re-read the original generation evidence")
+        self.assertEqual(closing_generation_reopen[0].candidate, candidate)
+        self.assertNotEqual(self.store.task(self.intent.task_id).status, TaskStatus.REVIEWED)
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
     def test_old_metadata_and_additive_process_table_coexist(self):
         def inspect(conn):
             names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

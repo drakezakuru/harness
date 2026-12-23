@@ -1235,7 +1235,7 @@ class NextGenStore:
         return self._program_store
 
     def _reopen_generation(self, execution: Any):
-        from .nextgen_program_store import GenerationExecution
+        from .nextgen_program_store import GenerationExecution, ProgramStoreError
         from .nextgen_review_artifact import ReviewArtifact
         import hashlib
         import stat
@@ -1272,12 +1272,32 @@ class NextGenStore:
                 "gen-" + candidate.attempt_id + ".json")
             if Path(execution.result_path) != expected_result:
                 raise StoreError("program:execution_result_identity")
+            request_relative = Path("executor") / expected_result.parent.parent.name / (
+                expected_result.parent.parent.name + "/executor-request.json")
+            request_bytes, _request_digest, _request_info = read_composition_file(root, request_relative)
+            from .nextgen_executor import ExecutorSpec
+            executor_request = ExecutorSpec.parse(json.loads(request_bytes))
+            if executor_request.request_id != "gen-" + candidate.attempt_id \
+                    or executor_request.parent_sha != candidate.parent_base_sha \
+                    or Path(executor_request.state_root) != expected_result.parent.parent \
+                    or Path(executor_request.work_root) != root / "work" \
+                    or request_bytes.rstrip(b"\n") != canonical_json(executor_request.as_dict()).encode("utf-8"):
+                raise StoreError("program:generation_step_budget_receipt")
             if result.get("format") == "nextgen.execution-result.v1" and result.get("status") != "candidate_ready":
                 raise StoreError("program:execution_nonpass")
             if result.get("format") == "nextgen.review-pipeline.v1" and result.get("status") != "accepted":
                 raise StoreError("program:repair_nonpass")
             if hashlib.sha256(canonical_json(result).encode("utf-8")).hexdigest() != execution.result_sha256:
                 raise StoreError("program:result_digest")
+            if result.get("format") == "nextgen.execution-result.v1":
+                from .nextgen_program_store import validate_generation_step_binding
+                try:
+                    validate_generation_step_binding(result, read.candidate.builder_body,
+                                                    executor_request.budget)
+                except ProgramStoreError as exc:
+                    if str(exc) == "program:step_budget_exhausted":
+                        raise StoreError(str(exc)) from exc
+                    raise
             return read, result
         except (OSError, ValueError, TypeError, KeyError, WorkError) as exc:
             if isinstance(exc, StoreError):
@@ -1368,7 +1388,6 @@ class NextGenStore:
         if review_usage.steps_used > 2:
             raise StoreError("program:step_budget_exhausted")
         original_result = self._reopen_generation(original)[1]
-        composition_records = self.program().records(lease)
         self._composition_step_usage(lease, original, original_result,
                                      expected_correlation=pending_transmission.correlation_id)
         if accepted:
@@ -1404,6 +1423,11 @@ class NextGenStore:
             if observed.verdict.reviewer_id in {"", task.intent.owner_id} \
                     or not observed.verdict.provider_identity.strip():
                 raise StoreError("program:review_independence")
+            # The review re-open above is intentionally outside this parent
+            # transaction. Re-read the sidecar only after its write fence so a
+            # reservation committed meanwhile cannot use the earlier snapshot
+            # to admit an over-budget reviewed handoff.
+            composition_records = self.program().records(lease)
             conn.execute("UPDATE attempts SET review_json=NULL,pending_json=NULL,phase='tail_rereview' "
                          "WHERE attempt_id=? AND active=1", (lease.attempt_id,))
             if conn.execute("SELECT changes()").fetchone()[0] != 1:
@@ -1411,7 +1435,9 @@ class NextGenStore:
             if accepted:
                 from .nextgen_program_store import ProgramStoreError, _step_bound
                 try:
-                    _step_bound(original, original_result, composition_records, task.intent.budget.steps,
+                    # Repeat the sealed builder/original-request accounting under this fence.
+                    closing_result = self._reopen_generation(original)[1]
+                    _step_bound(original, closing_result, composition_records, task.intent.budget.steps,
                                 expected_correlation=pending_transmission.correlation_id)
                 except ProgramStoreError as exc:
                     if str(exc) != "program:step_budget_exhausted":

@@ -8,6 +8,7 @@ unchanged.  There are no provider factories or configuration/credential reads.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -368,6 +369,43 @@ def _step_usage(observation: Any, label: str) -> StepUsage:
     if allocated < 1:
         raise ProgramStoreError("program:" + label + "_step_budget_receipt")
     return StepUsage(observation.steps_reported, allocated)
+
+
+def validate_generation_step_binding(result: Any, builder_body: Any, original_budget: Any) -> None:
+    """Re-derive builder counters from sealed evidence and its original request.
+
+    The outer receipt is not an independent source of truth. Its steps and
+    allocation must match the sealed child/cycle reports and actual executor
+    request each time generation evidence is reopened.
+    """
+    from .nextgen_review_models import Budget, BudgetObservation
+    try:
+        observation = BudgetObservation(**dict(result["budget"]))
+        body = json.loads(builder_body)
+        delegate = body["delegate"]
+        reports = body["cycle_reports"]
+        if type(original_budget) is not Budget or body["format"] != "nextgen.builder-evidence.v1" \
+                or type(observation.allocated_cycles) is not int or type(observation.remaining_cycles) is not int \
+                or delegate["format"] != "nextgen.child-result.v1" or delegate["reports"] != reports \
+                or not isinstance(reports, list) or not reports \
+                or type(delegate["steps"]) is not int or type(delegate["cycles"]) is not int \
+                or delegate["cycles"] < 1 or delegate["cycles"] != len(reports) \
+                or any(not isinstance(item, dict) or type(item.get("steps")) is not int
+                       or item["steps"] < 0 for item in reports):
+            raise ProgramStoreError("program:step_budget_exhausted")
+        actual_steps = sum(item["steps"] for item in reports)
+        usage = _step_usage(observation, "generation")
+        if actual_steps != delegate["steps"] or usage.steps_used != actual_steps \
+                or usage.steps_allocated != original_budget.steps \
+                or actual_steps > original_budget.steps \
+                or delegate["cycles"] > original_budget.cycles \
+                or observation.allocated_cycles != original_budget.cycles \
+                or observation.remaining_cycles != original_budget.cycles - delegate["cycles"]:
+            raise ProgramStoreError("program:step_budget_exhausted")
+    except ProgramStoreError:
+        raise
+    except (KeyError, TypeError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ProgramStoreError("program:step_budget_exhausted") from exc
 
 
 def generation_step_usage(execution: GenerationExecution, result: Any) -> StepUsage:
