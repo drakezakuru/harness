@@ -566,15 +566,26 @@ class ReviewProcess:
                 raise ReviewError("termination_unconfirmed")
             if cancel.is_set:
                 raise ReviewError("review_cancelled")
-            if time.monotonic() >= operation.deadline:
-                raise ReviewError("review_timeout")
-            result = self._result(operation.directory)
             if process.returncode != 0:
+                # An exited child's validated typed failure is process evidence,
+                # not a fresh outbound call. Preserve it even if proof/reaping
+                # consumed the parent deadline. Cancellation remains the owner
+                # interrupt above; successful results still face that deadline.
+                result = None
+                try:
+                    result = self._result(operation.directory)
+                except ReviewError as exc:
+                    if time.monotonic() >= operation.deadline:
+                        raise ReviewError("review_timeout") from exc
+                    raise
                 kind = result.get("error", "")
                 if kind == "ReviewError" and isinstance(result.get("code"), str) \
                         and IDENTITY.fullmatch(result["code"]) is not None:
                     raise ReviewError(result["code"])
                 raise ReviewError("review_timeout" if kind == "TimeoutError" else "reviewer_call_failed")
+            if time.monotonic() >= operation.deadline:
+                raise ReviewError("review_timeout")
+            result = self._result(operation.directory)
             if set(result) != {"format", "value"} or not isinstance(result.get("value"), dict):
                 raise ReviewError("review_result_unreadable")
             operation.value = result["value"]

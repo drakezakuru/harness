@@ -244,7 +244,7 @@ def fixture_hanging_callable(call):
     return SessionReviewer(HangingGateway())(call)
 
 
-def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
+def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None, setup_clock=None):
     """Return an ordinary Popen only after its own FD-level readiness handshake.
 
     ``pass_fds`` is test-private, while the production spawn still owns a new
@@ -252,11 +252,17 @@ def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
     readiness. Cleanup on a fixture failure targets only the confirmed child.
     """
     import selectors
+    inherited = (write_fd,) + (() if setup_clock is None else (setup_clock.fd,))
 
     def spawn(*args, **kwargs):
         child = None
         try:
-            child = subprocess.Popen(*args, **kwargs, pass_fds=(write_fd,))
+            if setup_clock is not None:
+                setup_clock.freeze()
+                command = list(args[0])
+                command[3] = setup_clock.child_prelude() + command[3]
+                args = (command, *args[1:])
+            child = subprocess.Popen(*args, **kwargs, pass_fds=inherited)
             children.append(child)
             os.close(write_fd)
             if child.pid != os.getpgid(child.pid):
@@ -265,8 +271,24 @@ def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
                 selector.register(read_fd, selectors.EVENT_READ)
                 events = selector.select(timeout=3)
                 if not events:
+                    if child.poll() is not None:
+                        # A real child can type its own deadline error before the
+                        # promised readiness callback. Return the actual Popen so
+                        # production retains its result and exit/group evidence.
+                        return child
                     raise AssertionError("child readiness pipe did not establish sentinel/signal state")
-                if os.read(read_fd, 2) != b"R":
+                value = os.read(read_fd, 2)
+                if value != b"R":
+                    if value == b"":
+                        try:
+                            child.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        if child.poll() is not None:
+                            # Terminal EOF is not readiness and not success. Adopt
+                            # the exact exited process so _poll can retain its typed
+                            # result and prove the original group empty.
+                            return child
                     raise AssertionError("child terminated without its promised readiness byte")
             if child.poll() is not None:
                 raise AssertionError("child exited before the test could trigger its adverse path")
@@ -279,6 +301,10 @@ def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
                 child.wait(timeout=3)
             raise
         finally:
+            if setup_clock is not None:
+                # Ordinary readiness, terminal EOF and fixture exceptions all
+                # return to one continuously advancing absolute fixture clock.
+                setup_clock.release()
             for descriptor in (read_fd, write_fd):
                 try:
                     os.close(descriptor)
@@ -717,15 +743,24 @@ def test_synthetic_stdout_timeout_and_cancel_keep_typed_diagnostics_without_expo
     gateway = SyntheticChildOutputGateway(stage="hang", ignore_term=True, ready_fd=ready_write)
     on_ready = None if kind == "timeout" else lambda: cancel.request(
         "interrupt", reason="synthetic cancellation after readiness")
-    process = ReviewProcess(spawn=spawn_after_child_ready(
-        ready_read, ready_write, children, on_ready=on_ready))
+    setup_clock = PairSetupClock() if kind == "timeout" else None
+    real_clock = time.monotonic
+    if setup_clock is not None:
+        time.monotonic = setup_clock
     started = time.monotonic()
     try:
-        result = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process).review(
-            configuration, artifact)
+        process = ReviewProcess(spawn=spawn_after_child_ready(
+            ready_read, ready_write, children, on_ready=on_ready, setup_clock=setup_clock))
+        result = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process,
+                                clock=setup_clock or real_clock).review(configuration, artifact)
     finally:
-        for child in children:
-            assert_owned_group_empty_and_clean(child)
+        time.monotonic = real_clock
+        try:
+            for child in children:
+                assert_owned_group_empty_and_clean(child)
+        finally:
+            if setup_clock is not None:
+                setup_clock.close()
     assert len(children) == 1
     assert time.monotonic() - started < 4
     reason = "review_timeout" if kind == "timeout" else "review_cancelled"
@@ -738,6 +773,61 @@ def test_synthetic_stdout_timeout_and_cancel_keep_typed_diagnostics_without_expo
         _read_process_receipt(receipt_path.parent, artifact.validated_read(), kind="review", session_id=receipt_path.parent.name)
     saved = ReviewPipeline(SessionReviewer(gateway), cancel=cancel).resume(configuration, artifact)
     assert saved is not None and saved.status == "inconclusive"
+    if kind == "timeout":
+        # Keep parent-expiry distinct from the already-exited child's typed
+        # result. This direct ordering control fails if the deadline branch
+        # again skips _result: the old sequence emits only the fallback error.
+        from types import SimpleNamespace
+        from sqwidix.review_pipeline import _ProcessOperation
+        ordering_process = ReviewProcess()
+        operation = _ProcessOperation({}, tmp, time.monotonic() - 1)
+        operation.process = SimpleNamespace(returncode=2)
+        proof = ChildExitObservation("wait_exit_proof", pid=children[0].pid)
+
+        class ExitedChild:
+            def exited(self):
+                return True
+
+            def terminate(self):
+                return proof
+
+        operation.child = ExitedChild()
+        operation.started = True
+        operation.out = (tmp / "ordering-stdout").open("w+b")
+        operation.err = (tmp / "ordering-stderr").open("w+b")
+        events = []
+
+        def typed_result(_directory):
+            events.append(("result", "review_timeout"))
+            return {"format": "nextgen.review-child-return.v1",
+                    "error": "ReviewError", "code": "review_timeout"}
+
+        def record_failure(_operation, exc):
+            error = ordering_process._coerce_error(exc)
+            events.append(("failure", error.code))
+            return error
+
+        ordering_process._result = typed_result
+        ordering_process._fail = record_failure
+        try:
+            assert ordering_process._poll(operation, CancelToken()) is True
+        finally:
+            ordering_process._close_captures(operation)
+        assert events == [("result", "review_timeout"), ("failure", "review_timeout")]
+        terminal_children = []
+        terminal_read, terminal_write = os.pipe()
+        terminal = spawn_after_child_ready(terminal_read, terminal_write, terminal_children)(
+            [sys.executable, "-c", "raise SystemExit(2)"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        try:
+            assert terminal_children == [terminal]
+            assert terminal.poll() == 2
+            assert_owned_group_empty_and_clean(terminal)
+        finally:
+            if terminal.poll() is None:
+                os.killpg(terminal.pid, signal.SIGKILL)
+                terminal.wait(timeout=3)
 
 
 def test_receipt_rejects_unreadable_and_redacted_rows_without_encoding_their_content(fixture):
@@ -1610,8 +1700,18 @@ class RealPairGateway(LocalConfiguredGateway):
     @staticmethod
     def _wait_readable(descriptor, timeout):
         import select
-        if timeout <= 0 or not select.select([descriptor], [], [], timeout)[0]:
+        if timeout <= 0:
             raise ReviewError("review_timeout")
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise ReviewError("review_timeout")
+            # A subsecond fixture clock may be paused only during real child
+            # setup. The wait still observes the shared absolute fake deadline
+            # once that clock resumes; it is not refreshed by each poll.
+            if select.select([descriptor], [], [], min(left, 0.025))[0]:
+                return
 
     def _wait_peer_exit(self, peer_pid, remaining_seconds):
         # Linux PIDFD readiness is actual process-exit evidence, not a timer or
@@ -1629,6 +1729,7 @@ class RealPairGateway(LocalConfiguredGateway):
             record = {"view": profile.view, "pid": os.getpid(), "messages": messages,
                       "remaining_seconds": remaining_seconds, "entered_monotonic": time.monotonic()}
             (root / (profile.view + ".json")).write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+            self._event(profile, "callback-captured")
         mode = self.modes.get(profile.view, "pass")
         if mode == "hang":
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1667,6 +1768,67 @@ class RealPairGateway(LocalConfiguredGateway):
         return reply
 
 
+class PairSetupClock:
+    """Shared test-only monotonic gate around real child process setup.
+
+    Time is real until the first spawn, frozen only while the required real
+    gateway callbacks are established, then continues from the same absolute
+    instant. Neither the configured budget nor its common deadline is changed.
+    """
+
+    def __init__(self):
+        import mmap
+        import struct
+        self._struct = struct
+        self._real = time.monotonic
+        self.fd = os.memfd_create("nextgen-review-test-clock")
+        os.ftruncate(self.fd, 24)
+        self._memory = mmap.mmap(self.fd, 24)
+        self._struct.pack_into("<ddd", self._memory, 0, 0.0, 0.0, 0.0)
+
+    def _state(self):
+        return self._struct.unpack_from("<ddd", self._memory)
+
+    def __call__(self):
+        mode, frozen, resumed = self._state()
+        if mode == 0.0:
+            return self._real()
+        if mode == 1.0:
+            return frozen
+        return frozen + max(0.0, self._real() - resumed)
+
+    def freeze(self):
+        mode, frozen, resumed = self._state()
+        if mode == 0.0:
+            self._struct.pack_into("<ddd", self._memory, 0, 1.0, self._real(), resumed)
+
+    def release(self):
+        mode, frozen, _resumed = self._state()
+        if mode == 1.0:
+            self._struct.pack_into("<ddd", self._memory, 0, 2.0, frozen, self._real())
+
+    def close(self):
+        self._memory.close()
+        os.close(self.fd)
+
+    def child_prelude(self):
+        # The real Popen command remains a fresh interpreter/session/PGID. Only
+        # its monotonic function reads this inherited shared test clock.
+        return (
+            "import mmap as _pair_mmap, struct as _pair_struct, time as _pair_time\n"
+            "_pair_real_clock = _pair_time.monotonic\n"
+            "_pair_clock_map = _pair_mmap.mmap(" + str(self.fd) + ", 24)\n"
+            "def _pair_setup_clock():\n"
+            "    mode, frozen, resumed = _pair_struct.unpack_from('<ddd', _pair_clock_map)\n"
+            "    if mode == 0.0:\n"
+            "        return _pair_real_clock()\n"
+            "    if mode == 1.0:\n"
+            "        return frozen\n"
+            "    return frozen + max(0.0, _pair_real_clock() - resumed)\n"
+            "_pair_time.monotonic = _pair_setup_clock\n"
+        )
+
+
 def pair_descriptors():
     t2c_r, t2c_w = os.pipe()
     c2t_r, c2t_w = os.pipe()
@@ -1683,17 +1845,52 @@ def close_pair_descriptors(descriptors):
             pass
 
 
-def pair_spawn(descriptors, children, identities):
-    inherited = tuple(descriptors.values())
+def pair_spawn(descriptors, children, identities, *, setup_clock=None, ready_children=0):
+    inherited = tuple(descriptors.values()) + (() if setup_clock is None else (setup_clock.fd,))
     real_spawn = subprocess.Popen
+    received = bytearray()
+
+    def wait_callback(child, view):
+        import select
+        pidfd = os.pidfd_open(child.pid)
+        try:
+            outer = setup_clock._real() + 10.0
+            while True:
+                left = outer - setup_clock._real()
+                if left <= 0:
+                    raise AssertionError("real child callback readiness was not established")
+                readable, _writable, _exceptional = select.select(
+                    [descriptors["event_r"], pidfd], [], [], min(0.1, left))
+                if descriptors["event_r"] in readable:
+                    received.extend(os.read(descriptors["event_r"], 65536))
+                    while b"\n" in received:
+                        line, _separator, remainder = received.partition(b"\n")
+                        received[:] = remainder
+                        event = json.loads(line)
+                        if (event.get("event"), event.get("view")) == ("callback-captured", view):
+                            return
+                if pidfd in readable and child.poll() is not None:
+                    raise AssertionError("child exited before its required gateway callback")
+        finally:
+            os.close(pidfd)
 
     def spawn(command, **kwargs):
+        if setup_clock is not None:
+            setup_clock.freeze()
+            command = list(command)
+            command[3] = setup_clock.child_prelude() + command[3]
         child = real_spawn(command, **kwargs, pass_fds=inherited)
         children.append(child)
         proc_stat = Path("/proc") / str(child.pid) / "stat"
         identities.append({"pid": child.pid, "pgid": os.getpgid(child.pid),
                            "start_ticks": proc_stat.read_text(encoding="ascii").split()[21],
                            "session_id": Path(command[-1]).parent.name})
+        if setup_clock is not None:
+            request = json.loads(Path(command[-1]).read_text(encoding="utf-8"))
+            view = json.loads(request["whole_input"]["input"])["view"]
+            wait_callback(child, view)
+            if len(children) == ready_children:
+                setup_clock.release()
         return child
 
     return spawn
@@ -2305,10 +2502,15 @@ def test_pair_barrier_sequential_control_cannot_satisfy_friend_readiness(fixture
     descriptors = pair_descriptors()
     children, identities = [], []
     configuration = pair_budget_configuration(tmp, artifact, "pair-sequential-control", 0.5)
-    pipeline = ReviewPipeline(SessionReviewer(RealPairGateway(
-        descriptors, wait_exit="technical", capture_root=tmp / "sequential-capture")),
-        process=ReviewProcess(spawn=pair_spawn(descriptors, children, identities)))
+    setup_clock = PairSetupClock()
+    real_clock = time.monotonic
     try:
+        time.monotonic = setup_clock
+        pipeline = ReviewPipeline(SessionReviewer(RealPairGateway(
+            descriptors, wait_exit="technical", capture_root=tmp / "sequential-capture",
+            event_fd=descriptors["event_w"])), clock=setup_clock,
+            process=ReviewProcess(spawn=pair_spawn(
+                descriptors, children, identities, setup_clock=setup_clock, ready_children=1)))
         result = pipeline.review(configuration, artifact)
         assert result.status == "inconclusive"
         assert "technical:review_timeout" in result.reasons
@@ -2319,8 +2521,10 @@ def test_pair_barrier_sequential_control_cannot_satisfy_friend_readiness(fixture
         assert json.loads((processes[0] / "process-receipt.json").read_text())["reason"] == "review_timeout"
         assert {path.stem for path in (tmp / "sequential-capture").iterdir()} == {"technical"}
     finally:
+        time.monotonic = real_clock
         finish_pair_children(children)
         close_pair_descriptors(descriptors)
+        setup_clock.close()
         if identities:
             from test_nextgen_executor import _assert_exact_group_empty
             _assert_exact_group_empty(identities[0]["pgid"])
@@ -2364,10 +2568,15 @@ def test_pair_common_deadline_forwarded_without_refill(fixture):
     children, identities = [], []
     configuration = pair_budget_configuration(tmp, artifact, "pair-deadline", 0.75)
     capture = tmp / "deadline-capture"
-    pipeline = ReviewPipeline(SessionReviewer(RealPairGateway(
-        descriptors, modes={"technical": "hang", "client": "hang"}, capture_root=capture)),
-        process=ReviewProcess(spawn=pair_spawn(descriptors, children, identities)))
+    setup_clock = PairSetupClock()
+    real_clock = time.monotonic
     try:
+        time.monotonic = setup_clock
+        pipeline = ReviewPipeline(SessionReviewer(RealPairGateway(
+            descriptors, modes={"technical": "hang", "client": "hang"}, capture_root=capture,
+            event_fd=descriptors["event_w"])), clock=setup_clock,
+            process=ReviewProcess(spawn=pair_spawn(
+                descriptors, children, identities, setup_clock=setup_clock, ready_children=2)))
         result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
         assert result.status == "inconclusive" and result.budget.remaining_seconds == 0
         assert "technical:review_timeout" in result.reasons
@@ -2389,8 +2598,10 @@ def test_pair_common_deadline_forwarded_without_refill(fixture):
             assert callback["entered_monotonic"] + callback["remaining_seconds"] <= common_deadline + 0.001
         assert_pair_processes_reaped(children, identities)
     finally:
+        time.monotonic = real_clock
         finish_pair_children(children)
         close_pair_descriptors(descriptors)
+        setup_clock.close()
 
 
 def test_pair_preserves_valid_technical_fail_before_client_transport_error(fixture):
