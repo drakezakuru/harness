@@ -266,8 +266,10 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
 
 def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
     if arguments.command == "validate":
-        composition, binding, _state = _load(arguments, credentials=True)
-        return {
+        # Explicit pair validation is configuration-only, including no secret
+        # resolution. The legacy default validation flow remains byte-stable.
+        composition, binding, _state = _load(arguments, credentials=not arguments.pair_reviews)
+        result = {
             "format": "nextgen.provider-validation.v1", "status": "validated",
             "mode": "offline-loopback" if composition.offline else "live-ack-required",
             "source_sha": composition.base_sha, "source_tree_sha256": composition.base_tree,
@@ -275,6 +277,9 @@ def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
             "config_digest": composition.config_digest, "provider_calls": 0,
             "candidate_created": False, "source_branch": binding.branch,
         }
+        if arguments.pair_reviews:
+            result.update(pair_reviews=True, children=0)
+        return result
     if arguments.command in {"stop", "status"}:
         composition, binding, state = _load(arguments)
         with NextGenStore(state) as store:
@@ -285,6 +290,10 @@ def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
                              composition.config_digest)
             return {"command": "stop", "provider_calls": 0, **runner.stop()}
     composition, binding, state = _load(arguments, credentials=True)
+    if arguments.command == "run-once" and arguments.pair_reviews:
+        # The old one-route acknowledgement cannot authorize pair-live. A
+        # separately reviewed two-route design and distinct ack are required.
+        raise ProviderConfigError("provider:pair_live_requires_distinct_ack")
     live_ack_sha256 = _consume_live_ack(arguments, composition, state) \
         if arguments.command == "run-once" else ""
     if arguments.command == "run-once":
@@ -294,7 +303,8 @@ def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
     source_status_before = _git(binding.path, "status", "--porcelain=v1",
                                   "--untracked-files=all", "--ignored=matching", text=True)
     with NextGenStore(state) as store:
-        runner = trusted_provider_runner(binding, composition, store=store)
+        runner = trusted_provider_runner(binding, composition, store=store,
+                                         pair_reviews=arguments.pair_reviews)
         # Re-prove the current HEAD/tree/base immediately before the sole run.
         _clean_binding(composition)
         result = runner.run_bounds(1, resume=arguments.resume)
@@ -315,6 +325,8 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--state-dir", required=True)
         command.add_argument("--live-ack", default="")
         command.add_argument("--resume", action="store_true")
+        if name in {"validate", "run-offline", "run-once"}:
+            command.add_argument("--pair-reviews", action="store_true", default=False)
     return parser
 
 

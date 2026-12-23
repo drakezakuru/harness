@@ -72,8 +72,10 @@ def provider_intent(binding: RootBinding, composition: ProviderComposition) -> W
 
 
 def trusted_provider_runner(binding: RootBinding, composition: ProviderComposition, *,
-                            store: NextGenStore) -> ProgramRunner:
+                            store: NextGenStore, pair_reviews=False) -> ProgramRunner:
     """The explicit foreground seam used by both public CLI and real E2E tests."""
+    if type(pair_reviews) is not bool:
+        raise TypeError("provider:pair_reviews_requires_bool")
     intent = provider_intent(binding, composition)
     policy = NextGenPolicy(provider_grant(composition), max_pending_candidates=1)
     policy.validate_intent(intent)
@@ -84,6 +86,7 @@ def trusted_provider_runner(binding: RootBinding, composition: ProviderCompositi
         builder=configured_provider_builder,
         gateway_factory=lambda settings: composition.reviewer_gateway(settings["runtime_config_ref"]),
         provider=composition,
+        pair_reviews=pair_reviews,
     )
     # Keep this as a concrete construction assertion, not a lifecycle patch.
     if type(adapter) is not NextGenProgramAdapter:

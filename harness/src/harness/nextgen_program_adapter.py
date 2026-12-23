@@ -419,7 +419,8 @@ class NextGenProgramAdapter:
 
     def __init__(self, binding: RootBinding, *, state_root=None, seconds=30.0,
                  builder=fixture_builder, gateway_factory=FixtureReviewerGateway,
-                 gateway_modes=None, checks=None, cancel=None, provider=None):
+                 gateway_modes=None, checks=None, cancel=None, provider=None,
+                 pair_reviews=False):
         # ``checks`` is retained only as an explicitly rejected legacy argument.
         # No caller-provided command can establish fixture acceptance.
         provider_builder = None
@@ -433,7 +434,8 @@ class NextGenProgramAdapter:
         if type(binding) is not RootBinding or type(seconds) not in (float, int) \
                 or not 0 < seconds <= 300 or not callable(gateway_factory) \
                 or provider is None and builder is not fixture_builder \
-                or provider is not None and builder is not provider_builder:
+                or provider is not None and builder is not provider_builder \
+                or type(pair_reviews) is not bool:
             raise NextGenProgramError("program:adapter_configuration")
         self.binding, self.seconds = binding, float(seconds)
         self.state = _private_directory(Path(state_root).resolve(strict=False) if state_root is not None
@@ -442,6 +444,7 @@ class NextGenProgramAdapter:
             raise NextGenProgramError("program:state_inside_source")
         self.builder, self.gateway_factory = builder, gateway_factory
         self.provider = provider
+        self.pair_reviews = pair_reviews
         self.gateway_modes = dict(gateway_modes or {})
         if set(self.gateway_modes) - {"technical", "client"} \
                 or set(self.gateway_modes.values()) - _MODES:
@@ -826,7 +829,11 @@ class NextGenProgramAdapter:
         _private_directory(spec.state_root)
         _private_directory(spec.state_root / spec.request_id)
         _private_directory(spec.state_root / spec.request_id / "processes")
-        returned = pipeline.review(spec, artifact)
+        if self.pair_reviews:
+            # Only the already-bound accepted lifecycle method is eligible.
+            returned = pipeline.review(spec, artifact, pair_executor=pipeline._review_pair)
+        else:
+            returned = pipeline.review(spec, artifact)
         parsed, _ = _read_json(result_path)
         if parsed != returned.as_dict() \
                 or returned.request_id != spec.request_id \
