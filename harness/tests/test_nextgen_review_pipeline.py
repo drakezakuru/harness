@@ -2413,6 +2413,7 @@ def test_public_sigint_close_retains_unknown_liveness_and_drains(fixture, mode):
 def test_pair_real_barrier_reverse_completion_order_and_fresh_identities(fixture):
     tmp, _repo, artifact = fixture
     prior_sessions, prior_pids = set(), set()
+    real_clock = time.monotonic
     for iteration in range(2):
         descriptors = pair_descriptors()
         children, identities, lifecycle = [], [], []
@@ -2420,11 +2421,17 @@ def test_pair_real_barrier_reverse_completion_order_and_fresh_identities(fixture
         gateway = RealPairGateway(descriptors, wait_exit="technical", capture_root=capture_root,
                                   event_fd=descriptors["event_w"])
         configuration = pair_budget_configuration(tmp, artifact, "pair-reverse-" + str(iteration), 5.0)
-        pipeline = ReviewPipeline(
-            SessionReviewer(gateway),
-            process=ReviewProcess(spawn=pair_spawn(descriptors, children, identities),
-                                  observe=lambda event, role, message: lifecycle.append((event, role, message))))
+        setup_clock = PairSetupClock()
         try:
+            # Freeze only real child setup through both actual FD callbacks.
+            # The absolute D and configured 5.0 seconds are never recomputed;
+            # pair_spawn releases into continuously advancing time before waits.
+            time.monotonic = setup_clock
+            pipeline = ReviewPipeline(
+                SessionReviewer(gateway), clock=setup_clock,
+                process=ReviewProcess(spawn=pair_spawn(
+                    descriptors, children, identities, setup_clock=setup_clock, ready_children=2),
+                    observe=lambda event, role, message: lifecycle.append((event, role, message))))
             entered = time.monotonic()
             result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
             assert result.status == "accepted", result.as_dict()
@@ -2475,10 +2482,13 @@ def test_pair_real_barrier_reverse_completion_order_and_fresh_identities(fixture
             callbacks = {path.stem: json.loads(path.read_text(encoding="utf-8"))
                          for path in capture_root.iterdir()}
             assert set(callbacks) == {"technical", "client"}
+            assert setup_clock._state()[0] == 2.0
+            frozen_setup = setup_clock._state()[1]
             check_evidence = []
             for view, callback in callbacks.items():
                 assert callback["pid"] == by_pid[decisions[0 if view == "technical" else 1].session_id]["pid"]
                 assert 0 < callback["remaining_seconds"] < 5.0
+                assert callback["entered_monotonic"] == frozen_setup
                 assert callback["entered_monotonic"] + callback["remaining_seconds"] <= common_deadline + 0.001
                 payload = json.loads(callback["messages"][1]["content"])
                 assert payload["review_input"]["view"] == view
@@ -2493,8 +2503,10 @@ def test_pair_real_barrier_reverse_completion_order_and_fresh_identities(fixture
             prior_sessions |= {item.session_id for item in decisions}
             prior_pids |= {identity["pid"] for identity in identities}
         finally:
+            time.monotonic = real_clock
             finish_pair_children(children)
             close_pair_descriptors(descriptors)
+            setup_clock.close()
 
 
 def test_pair_barrier_sequential_control_cannot_satisfy_friend_readiness(fixture):
@@ -2735,3 +2747,113 @@ def test_pair_unknown_cleanup_retains_live_pid_without_false_confirmation(fixtur
         finish_pair_children(children)
         close_pair_descriptors(descriptors)
     assert_pair_processes_reaped(children, identities)
+
+
+_TERMINAL_RETURN_FORMAT = "nextgen.review-child-return.v1"
+_TERMINAL_MALFORMED_BODIES = {
+    "missing-code": {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError"},
+    "numeric-code": {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError", "code": 7},
+    "invalid-identity-code": {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError",
+                              "code": "not a valid code!"},
+    "wrong-error-kind": {"format": _TERMINAL_RETURN_FORMAT, "error": "ArbitraryError",
+                         "code": "review_timeout"},
+    "success-shaped-nonzero": {"format": _TERMINAL_RETURN_FORMAT,
+                               "value": {"unexpected": "not an error"}},
+}
+
+
+def _real_terminal_child(tmp_path, name, body, *, expired):
+    """Let a fresh real child author its result and exit in its own PGID."""
+    import sqwidix.review_pipeline as module
+
+    directory = tmp_path / name
+    process = ReviewProcess()
+    deadline = time.monotonic() + (0.02 if expired else 5.0)
+    operation = process._prepare({"whole_input": {"input": "{}"}}, directory, deadline, role="technical")
+    operation.out = (directory / "stdout").open("w+b")
+    operation.err = (directory / "stderr").open("w+b")
+    (directory / "stdout").chmod(0o600)
+    (directory / "stderr").chmod(0o600)
+    raw_result = None if body is None else body if isinstance(body, str) else json.dumps(body, sort_keys=True)
+    child_source = (
+        "import os,sys\n"
+        "from pathlib import Path\n"
+        "root=Path(sys.argv[1])\n"
+        "raw=sys.argv[2]\n"
+        "if raw:\n"
+        "    path=root/'child-result.json'\n"
+        "    path.write_text(raw,encoding='utf-8')\n"
+        "    os.chmod(path,0o600)\n"
+        "raise SystemExit(int(sys.argv[3]))\n"
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-I", "-c", child_source, str(directory),
+         "" if raw_result is None else raw_result, "2"],
+        stdin=subprocess.DEVNULL, stdout=operation.out, stderr=operation.err,
+        start_new_session=True, close_fds=True)
+    child.wait(timeout=5)
+    operation.process = child
+    operation.child = module.OwnedChild(child)
+    operation.started = True
+    if expired:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(remaining + 0.005)
+    return process, operation, child
+
+
+def _assert_terminal_child_outcome(process, operation, child, expected, *, result_reads):
+    from test_nextgen_executor import _assert_exact_group_empty
+    from sqwidix.stop import CancelToken
+
+    reads = []
+    real_result = process._result
+
+    def counted(path):
+        reads.append(path)
+        return real_result(path)
+
+    process._result = counted
+    try:
+        assert child.returncode == 2
+        assert process._poll(operation, CancelToken()) is True
+        assert operation.done and operation.error is not None
+        assert operation.error.code == operation.reason == expected
+        assert operation.value is None
+        assert len(reads) == result_reads
+        assert operation.termination is not None
+        assert operation.termination.__dict__ == {
+            "termination_proof": "wait_exit_proof", "reason": "", "pid": child.pid}
+        receipt = json.loads((operation.directory / "process-receipt.json").read_text(encoding="utf-8"))
+        assert receipt["reason"] == expected
+        assert receipt["termination"] == operation.termination.__dict__
+        assert not (operation.directory / "liveness.json").exists()
+        _assert_exact_group_empty(child.pid)
+    finally:
+        process._close_captures(operation)
+
+
+@pytest.mark.parametrize("case", sorted(_TERMINAL_MALFORMED_BODIES))
+def test_expired_malformed_nonzero_child_preserves_review_timeout(tmp_path, case):
+    process, operation, child = _real_terminal_child(
+        tmp_path, "expired-" + case, _TERMINAL_MALFORMED_BODIES[case], expired=True)
+    assert time.monotonic() >= operation.deadline
+    _assert_terminal_child_outcome(process, operation, child, "review_timeout", result_reads=1)
+
+
+@pytest.mark.parametrize("case", sorted(_TERMINAL_MALFORMED_BODIES))
+def test_unexpired_malformed_nonzero_child_preserves_original_fallback(tmp_path, case):
+    process, operation, child = _real_terminal_child(
+        tmp_path, "unexpired-" + case, _TERMINAL_MALFORMED_BODIES[case], expired=False)
+    assert time.monotonic() < operation.deadline
+    _assert_terminal_child_outcome(process, operation, child, "reviewer_call_failed", result_reads=1)
+
+
+@pytest.mark.parametrize("code", ["review_output_malformed", "review_timeout"])
+def test_expired_canonical_typed_child_error_preserves_code(tmp_path, code):
+    body = {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError", "code": code,
+            "frames": [{"source": "fixture.py", "line": 1, "function": "typed_child_boundary"}]}
+    process, operation, child = _real_terminal_child(
+        tmp_path, "expired-canonical-" + code, body, expired=True)
+    assert time.monotonic() >= operation.deadline
+    _assert_terminal_child_outcome(process, operation, child, code, result_reads=1)

@@ -579,9 +579,14 @@ class ReviewProcess:
                         raise ReviewError("review_timeout") from exc
                     raise
                 kind = result.get("error", "")
-                if kind == "ReviewError" and isinstance(result.get("code"), str) \
-                        and IDENTITY.fullmatch(result["code"]) is not None:
+                expired = time.monotonic() >= operation.deadline
+                if kind == "ReviewError" and set(result) == {"format", "error", "code", "frames"} \
+                        and type(result.get("code")) is str and IDENTITY.fullmatch(result["code"]) is not None:
+                    # Only the child adapter's exact bounded error schema is a
+                    # typed transport result; class-name/code lookalikes are not.
                     raise ReviewError(result["code"])
+                if expired:
+                    raise ReviewError("review_timeout")
                 raise ReviewError("review_timeout" if kind == "TimeoutError" else "reviewer_call_failed")
             if time.monotonic() >= operation.deadline:
                 raise ReviewError("review_timeout")
