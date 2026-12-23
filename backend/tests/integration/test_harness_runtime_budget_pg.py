@@ -185,27 +185,83 @@ async def test_concurrent_runs_cannot_both_reserve_past_the_shared_paid_limit(
     make_stack, ready, app_client, node_id, chat_id, sessionmaker
 ):
     headers, ref = ready
-    await policy(sessionmaker, "0.06")  # верхняя граница одного вызова ~0.0363: влезает ровно один
-    stack = await make_stack(SCRIPT * 2, paid_spec())
+    # The fixed component alone makes two reservations exceed the cap. Do not infer this boundary from
+    # provider output defaults: removing the harness max_tokens field changes the independently priced part.
+    limit = Decimal("0.12")
+    await policy(sessionmaker, limit)
+    stack = await make_stack(SCRIPT * 2, paid_spec(fixed_fee_usd=Decimal("0.061")))
     stack.model.gate = asyncio.Event()
+    denials = []
+    original_chat = stack.gateway.chat
+
+    async def record_denials(**kwargs):
+        try:
+            return await original_chat(**kwargs)
+        except SwarmError as exc:
+            denials.append((kwargs["auth"].task_id, exc.code))
+            raise
+
+    stack.gateway.chat = record_denials
     first = await new_task(app_client, headers, node_id, chat_id, ref, important=True, goal="первая")
     second = await new_task(app_client, headers, node_id, chat_id, ref, important=True, goal="вторая")
     await stack.worker.tick()
     for _ in range(100):
-        if stack.model.entered >= 1 and len(await rows(sessionmaker, BudgetReservation, BudgetReservation.created_at)) >= 1:
+        reservations = await rows(sessionmaker, BudgetReservation, BudgetReservation.created_at)
+        if stack.model.entered >= 1 and any(row.state == "dispatched" for row in reservations):
             break
         await asyncio.sleep(0.05)
+    # Check the boundary actually used by this run before blaming reservation concurrency for an assertion failure.
+    assert len(reservations) >= 1
+    bound = reservations[0].upper_bound_usd
+    assert bound < limit < bound * 2
     for _ in range(40):
         if any(t.state == "failed" for t in [await task_row(sessionmaker, first), await task_row(sessionmaker, second)]):
             break
         await stack.worker.tick()
         await asyncio.sleep(0.1)
-    states = sorted([(await task_row(sessionmaker, first)).state, (await task_row(sessionmaker, second)).state])
-    assert "failed" in states  # вторая не получила резерв: граница общая, а не по запуску
+    tasks = [await task_row(sessionmaker, first), await task_row(sessionmaker, second)]
+    attempts = await rows(sessionmaker, OperationAttempt, OperationAttempt.started_at)
+    operations = await rows(sessionmaker, ExternalOperation, ExternalOperation.prepared_at)
     reservations = await rows(sessionmaker, BudgetReservation, BudgetReservation.created_at)
-    assert len(reservations) == 1 and reservations[0].state == "dispatched"
-    assert stack.model.entered == 1  # до сети дошёл только допущенный вызов
-    stack.model.gate.set()
+    evidence = {
+        "tasks": [(task.id, task.state, task.result_outcome) for task in tasks],
+        "denials": denials,
+        "attempts": [(attempt.attempt_id, attempt.state) for attempt in attempts],
+        "reservations": [(row.attempt_id, row.state, row.upper_bound_usd) for row in reservations],
+        "entered": stack.model.entered,
+    }
+    try:
+        failed = [task for task in tasks if task.state == "failed"]
+        running = [task for task in tasks if task.state == "running"]
+        assert len(failed) == len(running) == 1, evidence
+        assert failed[0].result_outcome == "failed" and running[0].result_outcome is None
+        assert denials == [(failed[0].id, ErrorCode.budget_exceeded)], evidence
+        # The denied gateway transaction rolls back its new operation and attempt. The one genuine attempt belongs
+        # to the admitted task, is dispatched, and is the only model entry; no second reservation can exist.
+        assert len(operations) == len(attempts) == len(reservations) == 1, evidence
+        assert operations[0].task_id == running[0].id
+        assert attempts[0].state == "dispatched" and reservations[0].state == "dispatched"
+        assert attempts[0].attempt_id == reservations[0].attempt_id
+        assert stack.model.entered == stack.upstream.sent == 1, evidence
+    finally:
+        stack.model.gate.set()
+
+
+async def test_the_original_limit_allows_a_healthy_non_concurrent_paid_call(
+    make_stack, ready, app_client, node_id, chat_id, sessionmaker
+):
+    headers, ref = ready
+    await policy(sessionmaker, "0.06")
+    stack = await make_stack([act("finish", summary="готово")], paid_spec())
+    task_id = await new_task(app_client, headers, node_id, chat_id, ref, important=True)
+    await settle(stack.worker, done(sessionmaker, task_id))
+    task = await task_row(sessionmaker, task_id)
+    attempts = await rows(sessionmaker, OperationAttempt, OperationAttempt.started_at)
+    reservations = await rows(sessionmaker, BudgetReservation, BudgetReservation.created_at)
+    assert (task.state, task.result_outcome) == ("done", "completed")
+    assert len(attempts) == len(reservations) == 1
+    assert attempts[0].state == "final" and reservations[0].state == "settled"
+    assert stack.model.entered == stack.upstream.sent == 1
 
 
 async def test_the_same_logical_model_call_is_never_sent_twice(

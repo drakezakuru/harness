@@ -10,7 +10,7 @@ HARNESS_ROOT = TESTS_DIR.parent / "src" / "harness"
 
 # S136-02: продуктовые плоскости. Список fail-closed: тест падает, если в пакете
 # появился модуль, не отнесённый ни к ядру, ни к продукту, — решение принимается явно.
-PRODUCT_PREFIXES = ("server_", "desktop", "skills")
+PRODUCT_PREFIXES = ("server_", "desktop", "skills", "nextgen_")
 PRODUCT_MODULES = frozenset({
     # CLI и его спутники
     "cli", "cli_parser", "cli_plugins", "cli_extras", "cycle_cli", "review_cli", "config_dump", "diagnostics", "_cycle_entry", "cycle_export",
@@ -20,7 +20,7 @@ PRODUCT_MODULES = frozenset({
     "offline_worker", "persistent_worker", "self_install", "self_install_worker",
     # локальные/продуктовые сценарии
     "local_mode", "project", "project_intake", "plan_ingest", "intake", "ideas", "surfaces", "swarm_monitor", "swarm_runtime", "swarm_helpers", "runtime_context",
-    "self_dev", "self_review", "execution_policy", "execution_base", "review", "reviewer",
+    "self_dev", "self_review", "execution_policy", "execution_base", "review", "reviewer", "review_pipeline",
     # пакеты-плоскости
     "tui", "distributed", "sidecar",
 })
