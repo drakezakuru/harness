@@ -190,6 +190,7 @@ class NextGenStore:
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
         self._closed = False
+        self._closing = False
         try:
             self._root = PinnedStateDirectory(self.directory)
             self._ensure()
@@ -1256,6 +1257,8 @@ class NextGenStore:
         with self._lock:
             if self._closed:
                 raise StoreError("store:closed")
+            if getattr(self, "_closing", False):
+                raise StoreError("store:closing")
             if getattr(self, "_program_store", None) is None:
                 self._program_store = ProgramGenerationStore(self.directory / "composition", clock=self.clock,
                     fence=lambda lease: self._execute(lambda conn: self._fence_attempt(conn, lease)),
@@ -2074,30 +2077,39 @@ class NextGenStore:
         raise StoreError("test_hook_only:do_not_use_in_runtime")
 
     def close(self):
-        # Only snapshot child publication under the parent mutex. Every sidecar
-        # close/admission and every yield remains outside it. A busy sidecar
-        # rejects close without closing the active root or waiting on a thread
-        # that needs the parent mutex; close may be retried after release.
-        with self._lock:
-            program = getattr(self, "_program_store", None)
-        if program is not None:
-            try:
-                program.close()
-                with program._lock:
-                    admission_active = program._closed and program._admission_users > 0
-                if admission_active:
-                    raise StoreError("program:review_admission_fenced")
-            except WorkError as exc:
-                raise self._review_admission_error(exc) from exc
+        # Exclude lazy construction for the entire close, not just the root
+        # transition. Otherwise a newly published child can miss the snapshot.
         with self._lock:
             if self._closed:
                 return
+            if getattr(self, "_closing", False):
+                raise StoreError("store:closing")
+            self._closing = True
+            program = getattr(self, "_program_store", None)
+        try:
+            # No parent mutex is held across admission, child close, or yield.
+            # A busy sidecar leaves both roots live for a later retry.
             if program is not None:
-                # Its parent-root admission is borrowed, but the composition
-                # root remains independently owned. At this point close has
-                # succeeded and there are no live sidecar admissions.
-                program._root.close()
-                self._program_store = None
-            self._closed = True
-            self._root.close()
-            self._changed.notify_all()
+                try:
+                    program.close()
+                    with program._lock:
+                        admission_active = program._closed and program._admission_users > 0
+                    if admission_active:
+                        raise StoreError("program:review_admission_fenced")
+                except WorkError as exc:
+                    raise self._review_admission_error(exc) from exc
+            with self._lock:
+                if program is not None:
+                    # Its parent-root admission is borrowed, but the composition
+                    # root remains independently owned and has drained.
+                    program._root.close()
+                    self._program_store = None
+                self._closed = True
+                self._root.close()
+                self._changed.notify_all()
+        finally:
+            # Every failure, including re-entrant/admission errors, makes close
+            # retryable. Only this closer owns the closing state.
+            with self._lock:
+                self._closing = False
+                self._changed.notify_all()

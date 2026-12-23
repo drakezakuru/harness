@@ -575,6 +575,93 @@ finally:
         with self.assertRaisesRegex(StoreError, "^store:closed$"):
             self.store.program()
 
+    def test_close_excludes_late_publication_before_sidecar_admission(self):
+        import threading
+
+        program = self.store.program()
+        original_close = program.close
+        child_close_started = threading.Event()
+        allow_child_close = threading.Event()
+        caller_done = threading.Event()
+        close_errors = []
+        publication_results = []
+
+        def delayed_close():
+            child_close_started.set()
+            if not allow_child_close.wait(5):
+                raise TimeoutError("test did not release close")
+            original_close()
+
+        def close_parent():
+            try:
+                self.store.close()
+            except BaseException as exc:
+                close_errors.append(exc)
+
+        def late_publication():
+            try:
+                # The closer has committed to no new borrowers but is outside
+                # the parent mutex. This caller must not wait for that mutex.
+                self.store.program()
+                publication_results.append("published")
+            except StoreError as exc:
+                publication_results.append(str(exc))
+            except BaseException as exc:
+                publication_results.append(type(exc).__name__ + ":" + str(exc))
+            finally:
+                caller_done.set()
+
+        program.close = delayed_close
+        closer = threading.Thread(target=close_parent, name="parent-close")
+        closer.start()
+        caller = threading.Thread(target=late_publication, name="late-publication")
+        try:
+            self.assertTrue(child_close_started.wait(5))
+            self.assertTrue(self.store._closing)
+            caller.start()
+            self.assertTrue(caller_done.wait(5), "parent mutex was held across child close")
+            caller.join(timeout=5)
+            self.assertEqual(publication_results, ["store:closing"])
+            self.assertIs(self.store._program_store, program)
+            self.assertFalse(close_errors)
+        finally:
+            allow_child_close.set()
+            closer.join(timeout=5)
+            caller.join(timeout=5)
+        self.assertFalse(closer.is_alive())
+        self.assertFalse(caller.is_alive())
+        self.assertFalse(close_errors)
+        self.assertTrue(program._closed)
+        self.assertTrue(program._root._closed)
+        self.assertTrue(self.store._root._closed)
+        self.assertIsNone(getattr(self.store, "_program_store", None))
+        self.assertFalse(self.store._closing)
+        with self.assertRaisesRegex(StoreError, "^store:closed$"):
+            self.store.program()
+
+    def test_contended_close_is_retryable_without_taking_the_root(self):
+        self.prepare()  # Valid current parent checkpoint; no forged capability.
+        program = self.store.program()
+        parent_root = self.store._root
+        with program.review_admission():
+            with self.assertRaisesRegex(StoreError, "^program:review_admission_fenced$"):
+                self.store.close()
+            self.assertFalse(self.store._closing)
+            self.assertFalse(self.store._closed)
+            self.assertFalse(parent_root._closed)
+            os.fstat(parent_root._fd)
+            self.assertIs(self.store.program(), program)
+            # Appends remain fenced while the closing marker is set. The call
+            # that needs the parent must complete without lock inversion;
+            # close then remains retryable after this admission exits.
+            self.store._execute(lambda conn: None, write=True)
+        self.runner.close()
+        self.store.close()
+        self.assertTrue(program._closed)
+        self.assertTrue(program._root._closed)
+        self.assertTrue(parent_root._closed)
+        self.assertFalse(self.store._closing)
+
     def test_same_description_admission_owner_is_reserved_before_flock(self):
         import threading
         import time
