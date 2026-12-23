@@ -333,6 +333,32 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                     os.fstat(fd)
             self.assertEqual(self.descriptor_targets(), baseline)
 
+    def test_program_constructor_oserror_is_typed_and_unpublished(self):
+        from sqwidix.nextgen_program_store import ProgramStoreError
+        from sqwidix.nextgen_store import NextGenStore
+        with TemporaryDirectory(prefix="nextgen-public-oserror-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            parent = NextGenStore(Path(directory).resolve() / "state")
+            try:
+                parent_descriptors = self.descriptor_targets()
+                real_fstat = os.fstat
+
+                def fail_composition_inspection(fd):
+                    if os.readlink(f"/proc/self/fd/{fd}").endswith("/composition"):
+                        raise OSError(errno.EIO, "injected public composition inspection failure")
+                    return real_fstat(fd)
+
+                with mock.patch("sqwidix.nextgen_policy.os.fstat", new=fail_composition_inspection):
+                    with self.assertRaisesRegex(ProgramStoreError, "^program_store:private_path$"):
+                        parent.program()
+                self.assertIsNone(getattr(parent, "_program_store", None))
+                self.assertEqual(self.descriptor_targets(), parent_descriptors)
+                child = parent.program()
+                self.assertIs(parent.program(), child)
+            finally:
+                parent.close()
+            self.assertEqual(self.descriptor_targets(), baseline)
+
     def test_active_admission_refuses_close_before_calling_child(self):
         from sqwidix.nextgen_store import NextGenStore, StoreError
         with TemporaryDirectory(prefix="nextgen-busy-close-", dir="/tmp") as directory:

@@ -653,7 +653,7 @@ class ProgramGenerationStore:
         self._fence = fence
         try:
             self._root = PinnedStateDirectory(self.directory)
-        except PolicyError as exc:
+        except (OSError, PolicyError) as exc:
             raise ProgramStoreError("program_store:private_path") from exc
         if admission is not None and (type(admission) is not PinnedStateDirectory
                 or admission.path != Path(os.path.abspath(self.directory)).parent):
