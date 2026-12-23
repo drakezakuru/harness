@@ -2111,8 +2111,10 @@ class NextGenStore:
                     # root remains independently owned and has drained.
                     program._root.close()
                     self._program_store = None
-                self._closed = True
                 self._root.close()
+                # Both roots are observably closed before a successful return or
+                # a later no-op. A failed descriptor close remains retryable.
+                self._closed = True
                 self._changed.notify_all()
         finally:
             # Every failure, including re-entrant/admission errors, makes close

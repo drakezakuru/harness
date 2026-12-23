@@ -15,6 +15,7 @@ checkout or someone else's worktree from becoming authorization.
 from __future__ import annotations
 
 import dataclasses
+import errno
 import hashlib
 import os
 import re
@@ -402,6 +403,8 @@ class PinnedStateDirectory:
     def _verify_directory(self):
         if self._closed:
             raise PolicyError("state:closed")
+        if self._database is None:
+            raise PolicyError("state:close_incomplete")
         for index, (relative, fd) in enumerate(self._nodes):
             parent = self._nodes[index - 1][1] if index else os.open("/", os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -501,11 +504,36 @@ class PinnedStateDirectory:
         self._check_sidecars(self._fd)
 
     def close(self):
-        if not self._closed:
-            self._closed = True
-            os.close(self._database)
-            for _, fd in self._nodes:
+        if self._closed:
+            return
+        # If the database close fails, every ancestor remains live for retry.
+        # Once it succeeds, remove each validated ancestor from _nodes only
+        # after its real close. A later failure therefore retries only the
+        # still-owned descriptor and its remaining ancestors, never a reused fd.
+        if self._database is not None:
+            fd = self._database
+            try:
                 os.close(fd)
+            except OSError as exc:
+                # A genuinely closed descriptor is already reclaimed. A mocked
+                # or wrapped close may report EBADF without closing it, so prove
+                # that fact before dropping ownership. Never hide a live-fd
+                # error or a fresh EIO from the caller: both remain retryable.
+                if exc.errno != errno.EBADF:
+                    raise
+                try:
+                    os.fstat(fd)
+                except OSError as inspection:
+                    if inspection.errno != errno.EBADF:
+                        raise
+                else:
+                    raise
+            self._database = None
+        while self._nodes:
+            _relative, fd = self._nodes[0]
+            os.close(fd)
+            del self._nodes[0]
+        self._closed = True
 
 
 class NextGenPolicy:

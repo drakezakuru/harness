@@ -711,6 +711,11 @@ class ProgramGenerationStore:
         # guard or close an admission's descriptor underneath its yield.
         with self._lock:
             if self._closed:
+                # A deferred standalone root can have a descriptor-close error
+                # after the logical closed transition. No admission can remain
+                # active here; retry only descriptors retained by root.close().
+                if self._admission_root is None and not self._root._closed:
+                    self._root.close()
                 return
             if self._admission_owner not in (None, threading.get_ident()):
                 raise ProgramStoreError("program:review_admission_fenced")

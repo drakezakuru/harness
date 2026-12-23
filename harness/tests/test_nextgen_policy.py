@@ -1,5 +1,7 @@
 """Safety tests for the explicit NextGen root/grant boundary."""
 import dataclasses
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -199,6 +201,209 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             with mock.patch("sqwidix.nextgen_policy.os.fstat", new=fail_child_inspection):
                 with self.assertRaisesRegex(OSError, "injected directory inspection failure"):
                     PinnedStateDirectory(ancestor / "state")
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_failed_close_retains_live_descriptors_until_retry(self):
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+        from sqwidix.nextgen_store import NextGenStore
+        import time
+        with TemporaryDirectory(prefix="nextgen-close-retry-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            for kind in ("parent", "standalone"):
+                with self.subTest(kind=kind):
+                    base = Path(directory).resolve() / kind
+                    base.mkdir(mode=0o700)
+                    if kind == "parent":
+                        parent = NextGenStore(base / "state")
+                        store = parent.program()
+                    else:
+                        parent = None
+                        store = ProgramGenerationStore(base / "composition", clock=time.time)
+                    self.addCleanup(parent.close if parent is not None else store.close)
+                    root = store._root
+                    descriptors = [root._database, *[fd for _, fd in root._nodes]]
+                    real_close = os.close
+
+                    def fail_database_close_once(fd):
+                        if fd == root._database:
+                            raise OSError("injected descriptor close failure")
+                        real_close(fd)
+
+                    with mock.patch("sqwidix.nextgen_policy.os.close", new=fail_database_close_once):
+                        with self.assertRaisesRegex(OSError, "injected descriptor close failure"):
+                            parent.close() if parent is not None else store.close()
+                    self.assertFalse(root._closed)
+                    os.fstat(root._database)
+                    for _, fd in root._nodes:
+                        os.fstat(fd)
+                    if parent is not None:
+                        self.assertFalse(parent._closed)
+                        self.assertIs(parent._program_store, store)
+                    else:
+                        self.assertTrue(store._closed)
+                        self.assertEqual(store._admission_users, 0)
+                    parent.close() if parent is not None else store.close()
+                    self.assertTrue(store._closed)
+                    self.assertTrue(root._closed)
+                    if parent is not None:
+                        self.assertTrue(parent._closed)
+                        self.assertIsNone(getattr(parent, "_program_store", None))
+                    for fd in descriptors:
+                        with self.assertRaises(OSError):
+                            os.fstat(fd)
+                    store.close() if parent is None else parent.close()
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_directory_close_failure_retries_only_live_descriptors(self):
+        with TemporaryDirectory(prefix="nextgen-directory-close-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            root = PinnedStateDirectory(Path(directory).resolve() / "state")
+            self.addCleanup(root.close)
+            descriptors = [root._database, *[fd for _, fd in root._nodes]]
+            target = root._nodes[len(root._nodes) // 2][1]
+            real_close = os.close
+
+            def fail_one_directory_close(fd):
+                if fd == target:
+                    raise OSError("injected ancestor close failure")
+                real_close(fd)
+
+            with mock.patch("sqwidix.nextgen_policy.os.close", new=fail_one_directory_close):
+                with self.assertRaisesRegex(OSError, "injected ancestor close failure"):
+                    root.close()
+            self.assertFalse(root._closed)
+            self.assertIn(target, [fd for _, fd in root._nodes])
+            self.assertIsNone(root._database)
+            with self.assertRaises(OSError):
+                os.fstat(descriptors[0])
+            for _, fd in root._nodes:
+                os.fstat(fd)
+
+            def close_only_live_on_retry(fd):
+                # Reject a double-close of an fd retired by the first pass,
+                # rather than removing the EBADF symptom through best effort.
+                fcntl.fcntl(fd, fcntl.F_GETFD)
+                real_close(fd)
+
+            with mock.patch("sqwidix.nextgen_policy.os.close", new=close_only_live_on_retry):
+                root.close()
+            self.assertTrue(root._closed)
+            self.assertEqual(root._nodes, [])
+            for fd in descriptors:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_database_ebadf_does_not_abandon_a_live_descriptor(self):
+        with TemporaryDirectory(prefix="nextgen-ebadf-close-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            root = PinnedStateDirectory(Path(directory).resolve() / "state")
+            self.addCleanup(root.close)
+            database = root._database
+            descriptors = [database, *[fd for _, fd in root._nodes]]
+            real_close = os.close
+
+            def fail_without_closing(fd):
+                raise OSError(errno.EBADF, "injected close error on live descriptor")
+
+            with mock.patch("sqwidix.nextgen_policy.os.close", new=fail_without_closing):
+                with self.assertRaises(OSError) as failure:
+                    root.close()
+            self.assertEqual(failure.exception.errno, errno.EBADF)
+            self.assertFalse(root._closed)
+            self.assertEqual(root._database, database)
+            for fd in descriptors:
+                os.fstat(fd)
+
+            closed = []
+
+            def close_then_report_ebadf(fd):
+                real_close(fd)
+                if fd == database:
+                    closed.append(fd)
+                    raise OSError(errno.EBADF, "close completed before wrapper error")
+
+            with mock.patch("sqwidix.nextgen_policy.os.close", new=close_then_report_ebadf):
+                root.close()
+            self.assertEqual(closed, [database])
+            self.assertTrue(root._closed)
+            self.assertIsNone(root._database)
+            for fd in descriptors:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_active_admission_refuses_close_before_calling_child(self):
+        from sqwidix.nextgen_store import NextGenStore, StoreError
+        with TemporaryDirectory(prefix="nextgen-busy-close-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            parent = NextGenStore(Path(directory).resolve() / "state")
+            try:
+                child = parent.program()
+                entered = threading.Event()
+                release = threading.Event()
+                admitted = []
+
+                def hold_admission():
+                    try:
+                        with child.review_admission():
+                            entered.set()
+                            self.assertTrue(release.wait(5))
+                    except BaseException as exc:
+                        admitted.append(exc)
+
+                thread = threading.Thread(target=hold_admission, name="held-admission")
+                thread.start()
+                self.assertTrue(entered.wait(5))
+                try:
+                    with mock.patch.object(child, "close", wraps=child.close) as close:
+                        with self.assertRaisesRegex(StoreError, "program:review_admission_fenced"):
+                            parent.close()
+                        close.assert_not_called()
+                finally:
+                    release.set()
+                    thread.join(5)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(admitted, [])
+                self.assertFalse(parent._closed)
+                self.assertFalse(child._closed)
+                self.assertIs(parent.program(), child)
+            finally:
+                parent.close()
+            self.assertTrue(parent._closed)
+            self.assertTrue(child._closed)
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_parent_root_close_failure_is_retryable(self):
+        from sqwidix.nextgen_store import NextGenStore
+        with TemporaryDirectory(prefix="nextgen-parent-close-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            parent = NextGenStore(Path(directory).resolve() / "state")
+            self.addCleanup(parent.close)
+            program = parent.program()
+            root = parent._root
+            descriptors = [root._database, *[fd for _, fd in root._nodes]]
+            real_close = os.close
+
+            def fail_parent_database_close_once(fd):
+                if fd == root._database:
+                    raise OSError("injected parent descriptor close failure")
+                real_close(fd)
+
+            with mock.patch("sqwidix.nextgen_policy.os.close", new=fail_parent_database_close_once):
+                with self.assertRaisesRegex(OSError, "injected parent descriptor close failure"):
+                    parent.close()
+            self.assertTrue(program._closed)
+            self.assertTrue(program._root._closed)
+            self.assertIsNone(getattr(parent, "_program_store", None))
+            self.assertFalse(parent._closed)
+            self.assertFalse(root._closed)
+            os.fstat(root._database)
+            parent.close()
+            self.assertTrue(parent._closed)
+            for fd in descriptors:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
             self.assertEqual(self.descriptor_targets(), baseline)
 
     def test_initial_database_creation_collision_is_typed_and_retryable(self):
