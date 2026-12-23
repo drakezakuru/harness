@@ -427,6 +427,74 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                         pass
             self.assertEqual(self.descriptor_targets(), baseline)
 
+    def test_normal_concurrent_close_joins_final_root_drain(self):
+        import time
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+        with TemporaryDirectory(prefix="nextgen-normal-close-join-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            store = ProgramGenerationStore(Path(directory).resolve() / "composition",
+                                           clock=time.time)
+            self.addCleanup(store.close)
+            root = store._root
+            raw_close = os.close
+            raw_close_entered = threading.Event()
+            release_raw_close = threading.Event()
+            started = [threading.Event(), threading.Event()]
+            returned = [threading.Event(), threading.Event()]
+            results = ["pending", "pending"]
+            raw_closers = []
+
+            def hold_database_close(descriptor):
+                if descriptor == root._database:
+                    raw_closers.append(threading.get_ident())
+                    raw_close_entered.set()
+                    if not release_raw_close.wait(10):
+                        raise AssertionError("test did not release descriptor close")
+                return raw_close(descriptor)
+
+            def closer(index):
+                started[index].set()
+                try:
+                    store.close()
+                except BaseException as error:
+                    results[index] = error
+                else:
+                    results[index] = None
+                finally:
+                    returned[index].set()
+
+            threads = [threading.Thread(target=closer, args=(index,),
+                                        name=f"normal-close-{index}")
+                       for index in range(2)]
+            try:
+                with mock.patch("sqwidix.nextgen_policy.os.close", new=hold_database_close):
+                    threads[0].start()
+                    self.assertTrue(raw_close_entered.wait(10))
+                    threads[1].start()
+                    self.assertTrue(started[1].wait(10))
+                    # This is a user-observable lifecycle outcome, not just a
+                    # private flag: a contender cannot join by returning
+                    # success while this actual descriptor drain is blocked.
+                    self.assertFalse(returned[1].wait(0.1))
+                    self.assertFalse(returned[0].is_set())
+                    os.fstat(root._database)
+                    release_raw_close.set()
+                    for thread in threads:
+                        thread.join(10)
+            finally:
+                release_raw_close.set()
+                for thread in threads:
+                    if thread.is_alive():
+                        thread.join(10)
+            self.assertTrue(all(not thread.is_alive() for thread in threads))
+            self.assertEqual(results, [None, None])
+            self.assertEqual(raw_closers, [threads[0].ident])
+            self.assertTrue(store._closed)
+            self.assertTrue(root._closed)
+            self.assertFalse(store._close_root_failed)
+            store.close()  # Ordinary terminal close remains idempotent.
+            self.assertEqual(self.descriptor_targets(), baseline)
+
     def test_concurrent_standalone_retry_failures_remain_recoverable(self):
         import time
         from sqwidix.nextgen_program_store import ProgramGenerationStore

@@ -714,23 +714,29 @@ class ProgramGenerationStore:
         # owned child roots use the still-live parent root as their fence;
         # standalone roots close after the final unlock in review_admission.
         with self._lock:
-            if self._closed:
+            owner = threading.get_ident()
+            if self._closed and (self._root_owned_by_parent
+                                 or self._admission_owner == owner):
                 return
-            if self._admission_owner not in (None, threading.get_ident()):
+            if self._admission_owner not in (None, owner):
                 raise ProgramStoreError("program:review_admission_fenced")
-            retry_failed_release = self._close_root_failed \
+            retry_failed_release = (self._close_root_failed or self._closed) \
                 and self._admission_users == 0 and self._root_owned_by_parent is False
         if retry_failed_release:
-            # Last-release observed a real root failure. No admission could
-            # remain at that point. This bounded drain contains no user yield,
-            # so retain the root's close lock through retry and publication:
-            # another public closer may join, but cannot drain the same raw
-            # descriptors or observe a terminal result before its owner.
+            # A logical close marker alone is not terminal for a standalone
+            # root. Standalone same-owner nested close must remain a no-op,
+            # but after its final admission unlock every public contender
+            # joins this lock, even while another caller is in its root drain.
+            # Recheck the actual root outcome only after acquiring it: either
+            # the predecessor completed (terminal success), or it published a
+            # retryable failure. No competing caller can drain the same raw
+            # descriptors or return success before that outcome.
             with self._root._close_lock:
                 with self._lock:
-                    if self._closed:
+                    if self._closed and (self._root_owned_by_parent
+                                         or self._root._closed):
                         return
-                    if (self._admission_owner not in (None, threading.get_ident())
+                    if (self._admission_owner not in (None, owner)
                             or self._admission_users != 0 or self._root_owned_by_parent):
                         raise ProgramStoreError("program:review_admission_fenced")
                 try:
