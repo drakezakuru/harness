@@ -22,6 +22,7 @@ import os
 import re
 import stat
 import subprocess
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
@@ -320,6 +321,7 @@ class PinnedStateDirectory:
                 or os.path.realpath(raw) != os.fspath(self.path)):
             raise PolicyError("state:absolute_canonical_path_required")
         self._closed = False
+        self._close_lock = threading.RLock()
         self._nodes = []
         initial_fd = None
         database_fd = None
@@ -575,29 +577,30 @@ class PinnedStateDirectory:
         return None
 
     def close(self):
-        if self._closed:
-            return
-        # Partial progress is committed to owned bookkeeping, not the final
-        # closed flag. Only normal syscall success or a measured absent fd can
-        # relinquish a descriptor. Preserve the first reported error even when
-        # other remaining descriptors can be safely drained in this call.
-        pending = None
-        if self._database is not None:
-            error = self._close_owned_descriptor(self._database)
-            if pending is None:
-                pending = error
-            self._database = None
-        while self._nodes:
-            _relative, fd = self._nodes[0]
-            error = self._close_owned_descriptor(fd)
-            if pending is None:
-                pending = error
-            del self._nodes[0]
-        if pending is not None:
-            # A second ordinary call sees no known-released descriptors and
-            # commits the closed state without repeating a stale raw fd.
-            raise pending
-        self._closed = True
+        with self._close_lock:
+            if self._closed:
+                return
+            # Partial progress is committed to owned bookkeeping, not the final
+            # closed flag. Only normal syscall success or a measured absent fd can
+            # relinquish a descriptor. Preserve the first reported error even when
+            # other remaining descriptors can be safely drained in this call.
+            pending = None
+            if self._database is not None:
+                error = self._close_owned_descriptor(self._database)
+                if pending is None:
+                    pending = error
+                self._database = None
+            while self._nodes:
+                _relative, fd = self._nodes[0]
+                error = self._close_owned_descriptor(fd)
+                if pending is None:
+                    pending = error
+                del self._nodes[0]
+            if pending is not None:
+                # A second ordinary call sees no known-released descriptors and
+                # commits the closed state without repeating a stale raw fd.
+                raise pending
+            self._closed = True
 
 
 class NextGenPolicy:

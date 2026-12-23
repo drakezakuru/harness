@@ -425,58 +425,76 @@ class DeterministicFixtureExecutor:
             stderr=subprocess.PIPE, env=dict(self.environ), shell=False, start_new_session=True)
         identity = None
         try:
-            identity = port.processes.child(child)
-            # The child is blocked on standard input: durable identity binding
-            # precedes communication, exit-status consumption, or file effects.
-            port.worker_observed(identity)
-        except BaseException as exc:
-            if identity is None:
-                try:
-                    child.kill()
-                    child.wait(timeout=2)
-                except (OSError, subprocess.SubprocessError):
-                    pass
-            elif not port.processes.cleanup({"owner": None, "workers": [identity]}):
-                raise SupervisorError("process:cleanup_unknown") from exc
-            raise
-        try:
-            if self.waiter_factory is None:
-                child.communicate(payload, timeout=min(30, intent.budget.seconds))
-            else:
-                waiter = self.waiter_factory(child)
-                if not hasattr(waiter, "communicate"):
-                    raise TypeError("fixture waiter must supply communicate")
-                waiter.communicate(payload, min(30, intent.budget.seconds))
-                child.wait(timeout=min(2, intent.budget.seconds))
-        except subprocess.TimeoutExpired as exc:
-            if not port.processes.cleanup({"owner": None, "workers": [identity]}):
-                raise SupervisorError("process:cleanup_unknown") from exc
-            return _result(request, "unknown", "process.seconds_exceeded",
-                           digest_json({"target": target, "reason": "timeout"}))
-        except (BrokenPipeError, OSError) as exc:
-            if not port.processes.cleanup({"owner": None, "workers": [identity]}):
-                raise SupervisorError("process:cleanup_unknown") from exc
-            return _result(request, "verification_required", "process.closed_or_unavailable",
-                           digest_json({"target": target, "reason": "closed_pipe"}))
-        except BaseException:
-            port.processes.cleanup({"owner": None, "workers": [identity]})
-            raise
-        ended_mono, ended_wall = time.monotonic(), time.time()
-        if child.returncode != 0:
-            return _result(request, "verification_required", "fixture.child_failed:" + str(child.returncode),
-                           digest_json({"target": target, "reason": "child_exit"}))
-        effects = []
-        for path in intent.evidence_paths:
-            after, size, _mode, links = port.observation(path, before[path])
-            if links != 1 or after == before[path]:
-                raise SupervisorError("effect:no_observable_change_or_unsafe")
-            effects.append(FileEffect(path, before[path], after, size))
-        argument_digest = digest_json({"arguments": arguments, "before": before,
-            "selected_input_digest": intent.input_digest}).removeprefix("sha256:")
-        evidence = ProcessEvidence(identity, argument_digest, started_wall, ended_wall,
-            started_mono, ended_mono, child.returncode, True, tuple(effects))
-        return ExecutionResult("candidate_ready", request.lease.attempt_id, request.lease.run_id,
-            request.lease.epoch, 1, 1, evidence=evidence)
+            try:
+                identity = port.processes.child(child)
+                # The child is blocked on standard input: durable identity binding
+                # precedes communication, exit-status consumption, or file effects.
+                port.worker_observed(identity)
+            except BaseException as exc:
+                if identity is None:
+                    try:
+                        child.kill()
+                        child.wait(timeout=2)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                elif not port.processes.cleanup({"owner": None, "workers": [identity]}):
+                    raise SupervisorError("process:cleanup_unknown") from exc
+                raise
+            try:
+                if self.waiter_factory is None:
+                    child.communicate(payload, timeout=min(30, intent.budget.seconds))
+                else:
+                    waiter = self.waiter_factory(child)
+                    if not hasattr(waiter, "communicate"):
+                        raise TypeError("fixture waiter must supply communicate")
+                    waiter.communicate(payload, min(30, intent.budget.seconds))
+                    child.wait(timeout=min(2, intent.budget.seconds))
+            except subprocess.TimeoutExpired as exc:
+                if not port.processes.cleanup({"owner": None, "workers": [identity]}):
+                    raise SupervisorError("process:cleanup_unknown") from exc
+                return _result(request, "unknown", "process.seconds_exceeded",
+                               digest_json({"target": target, "reason": "timeout"}))
+            except (BrokenPipeError, OSError) as exc:
+                if not port.processes.cleanup({"owner": None, "workers": [identity]}):
+                    raise SupervisorError("process:cleanup_unknown") from exc
+                return _result(request, "verification_required", "process.closed_or_unavailable",
+                               digest_json({"target": target, "reason": "closed_pipe"}))
+            except BaseException:
+                port.processes.cleanup({"owner": None, "workers": [identity]})
+                raise
+            ended_mono, ended_wall = time.monotonic(), time.time()
+            if child.returncode != 0:
+                return _result(request, "verification_required", "fixture.child_failed:" + str(child.returncode),
+                               digest_json({"target": target, "reason": "child_exit"}))
+            effects = []
+            for path in intent.evidence_paths:
+                after, size, _mode, links = port.observation(path, before[path])
+                if links != 1 or after == before[path]:
+                    raise SupervisorError("effect:no_observable_change_or_unsafe")
+                effects.append(FileEffect(path, before[path], after, size))
+            argument_digest = digest_json({"arguments": arguments, "before": before,
+                "selected_input_digest": intent.input_digest}).removeprefix("sha256:")
+            evidence = ProcessEvidence(identity, argument_digest, started_wall, ended_wall,
+                started_mono, ended_mono, child.returncode, True, tuple(effects))
+            return ExecutionResult("candidate_ready", request.lease.attempt_id, request.lease.run_id,
+                request.lease.epoch, 1, 1, evidence=evidence)
+        finally:
+            # Popen sets returncode only after wait/poll has reaped the direct
+            # child. Unknown reaping stays UNKNOWN and its pipes stay owned by
+            # the retained handle; no endpoint is closed beneath a live child.
+            if child.returncode is not None:
+                primary = sys.exc_info()[1]
+                close_failure = None
+                for stream in (child.stdin, child.stdout, child.stderr):
+                    if stream is None:
+                        continue
+                    try:
+                        stream.close()
+                    except BaseException as exc:
+                        if close_failure is None:
+                            close_failure = exc
+                if close_failure is not None and primary is None:
+                    raise SupervisorError("process:stream_cleanup") from close_failure
 
 
 def _result(request, status, reason, fingerprint):

@@ -1,6 +1,7 @@
 """Real fixture process/effect tests and isolated CLI discovery tests."""
 import json
 import os
+import select
 import subprocess
 import sys
 import signal
@@ -26,6 +27,17 @@ class SupervisedFixtureTest(unittest.TestCase):
         return ProgramRunner(self.fixture.binding, config.policy, config.tasks, config.config_digest,
             executor=executor, reviewer=reviewer, store=store)
 
+    def assert_child_streams_closed(self, runner, store):
+        attempt = store.attempts("task-one")[-1]
+        self.assertIsNotNone(attempt.worker)
+        child, start_identity = runner.processes.children[attempt.worker.pid]
+        self.assertEqual(start_identity, attempt.worker.start_identity)
+        self.assertIsNotNone(child.returncode, "the direct child must be reaped before its pipes close")
+        for name in ("stdin", "stdout", "stderr"):
+            stream = getattr(child, name)
+            self.assertIsNotNone(stream)
+            self.assertTrue(stream.closed, name + " remained open after executor completion")
+
     def test_real_child_effect_and_independent_candidate_evidence(self):
         self.fixture.add(content="observable evidence\n")
         _, config = self.fixture.save()
@@ -46,6 +58,44 @@ class SupervisedFixtureTest(unittest.TestCase):
             self.assertEqual(len(pending), 1)
             self.assertEqual(pending[0].payload["integration"], "pending-separate-integrator")
             self.assertFalse(result["integrated"])
+
+    def test_normal_waiter_closes_real_child_streams_after_eof(self):
+        class EofWaiter:
+            def __init__(self, child):
+                self.child = child
+
+            def communicate(self, data, timeout):
+                self.child.stdin.write(data)
+                self.child.stdin.close()
+                deadline = time.monotonic() + timeout
+                streams = [self.child.stdout, self.child.stderr]
+                output = {self.child.stdout: [], self.child.stderr: []}
+                while streams:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(self.child.args, timeout)
+                    ready, _write, _error = select.select(streams, [], [], remaining)
+                    if not ready:
+                        raise subprocess.TimeoutExpired(self.child.args, timeout)
+                    for stream in ready:
+                        chunk = os.read(stream.fileno(), 4096)
+                        if chunk:
+                            output[stream].append(chunk)
+                        else:
+                            streams.remove(stream)
+                # Deliberately retain both read endpoints after observing EOF.
+                # The executor, rather than this waiter, must release them.
+                assert not self.child.stdout.closed and not self.child.stderr.closed
+                return (b"".join(output[self.child.stdout]), b"".join(output[self.child.stderr]))
+
+        self.fixture.add(content="observable evidence\n")
+        _, config = self.fixture.save()
+        with NextGenStore(Path(self.fixture.temp.name) / "stream-eof") as store:
+            runner = self.runner(store, config, executor=DeterministicFixtureExecutor(
+                waiter_factory=EofWaiter), reviewer=DeterministicFixtureReviewer())
+            self.assertEqual(runner.run_bounds(3)["cycles"], 1)
+            self.assertEqual(store.task("task-one").status, TaskStatus.REVIEWED)
+            self.assert_child_streams_closed(runner, store)
 
     def test_failed_verification_then_new_attempt_with_real_effect(self):
         self.fixture.add(content="repaired and verified\n", outcomes=("verification_required", "candidate_ready"))
@@ -130,6 +180,40 @@ class SupervisedFixtureTest(unittest.TestCase):
             self.assertEqual([attempt.number for attempt in store.attempts("task-one")], [1, 2])
         with self.assertRaises(SupervisorError):
             BoundedWaitPort().wait(0, 3600)
+    def test_pipe_error_closes_real_child_streams_before_result(self):
+        class ClosedWaiter:
+            def __init__(self, child):
+                self.child = child
+
+            def communicate(self, _data, timeout):
+                raise BrokenPipeError("fixture pipe failure")
+
+        self.fixture.add()
+        _, config = self.fixture.save()
+        with NextGenStore(Path(self.fixture.temp.name) / "stream-pipe-error") as store:
+            runner = self.runner(store, config, executor=DeterministicFixtureExecutor(
+                waiter_factory=ClosedWaiter), reviewer=DeterministicFixtureReviewer())
+            self.assertTrue(runner.execute_once())
+            self.assertIn("process.closed_or_unavailable", store.task("task-one").reason)
+            self.assert_child_streams_closed(runner, store)
+
+    def test_unexpected_waiter_error_closes_streams_before_propagation(self):
+        class BrokenWaiter:
+            def __init__(self, child):
+                self.child = child
+
+            def communicate(self, _data, timeout):
+                raise RuntimeError("fixture unexpected waiter failure")
+
+        self.fixture.add()
+        _, config = self.fixture.save()
+        with NextGenStore(Path(self.fixture.temp.name) / "stream-unexpected-error") as store:
+            runner = self.runner(store, config, executor=DeterministicFixtureExecutor(
+                waiter_factory=BrokenWaiter), reviewer=DeterministicFixtureReviewer())
+            with self.assertRaisesRegex(RuntimeError, "fixture unexpected waiter failure"):
+                runner.execute_once()
+            self.assert_child_streams_closed(runner, store)
+
     def test_timeout_terminates_the_real_worker_and_stays_unknown(self):
         class TimeoutWaiter:
             def __init__(self, child): self.child = child
@@ -152,6 +236,7 @@ class SupervisedFixtureTest(unittest.TestCase):
             self.assertIn(child.returncode, {-signal.SIGTERM, -signal.SIGKILL})
             with self.assertRaises(ChildProcessError):
                 os.waitpid(attempt.worker.pid, os.WNOHANG)
+            self.assert_child_streams_closed(runner, store)
             self.assertIn("process.seconds_exceeded", store.task("task-one").reason)
             self.assertNotEqual(store.task("task-one").status, TaskStatus.REVIEWED)
 

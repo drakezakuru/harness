@@ -297,6 +297,214 @@ class PinnedRootLifecycleTest(unittest.TestCase):
                     store.close() if parent is None else parent.close()
             self.assertEqual(self.descriptor_targets(), baseline)
 
+    def test_concurrent_standalone_retry_never_closes_reused_foreign_fd(self):
+        import time
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+        with TemporaryDirectory(prefix="nextgen-concurrent-close-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            base = Path(directory).resolve()
+            store = ProgramGenerationStore(base / "composition", clock=time.time)
+            root = store._root
+            target = root._database
+            descriptors = [target, *[fd for _, fd in root._nodes]]
+            original_identity = os.fstat(target)
+            real_close = os.close
+            real_open = os.open
+            real_lock = root._close_lock
+            foreign = []
+            try:
+                injected = []
+
+                def fail_initial_drain(fd):
+                    if fd == target and not injected:
+                        injected.append(fd)
+                        raise OSError(errno.EBADF, "initial standalone drain failure")
+                    return real_close(fd)
+
+                with mock.patch("sqwidix.nextgen_policy.os.close", new=fail_initial_drain):
+                    with self.assertRaisesRegex(OSError, "initial standalone drain failure"):
+                        store.close()
+                self.assertTrue(store._close_root_failed)
+                self.assertFalse(store._closed)
+                self.assertEqual(store._admission_users, 0)
+                self.assertEqual(root._database, target)
+                os.fstat(target)
+
+                # Observe arrival at the real RLock without changing its
+                # acquisition semantics. Both public callers reach the retry;
+                # only one can enter the descriptor drain.
+                lock_callers = []
+                lock_guard = threading.Lock()
+                both_callers = threading.Event()
+
+                class ObservedCloseLock:
+                    def __enter__(self):
+                        owner = threading.get_ident()
+                        with lock_guard:
+                            if owner not in lock_callers:
+                                lock_callers.append(owner)
+                                if len(lock_callers) == 2:
+                                    both_callers.set()
+                        real_lock.acquire()
+                        return self
+
+                    def __exit__(self, exc_type, exc, traceback):
+                        real_lock.release()
+
+                close_entries = []
+                foreign_identity = []
+                foreign_path = base / "independent-open"
+
+                def racing_close(fd):
+                    if fd != target:
+                        return real_close(fd)
+                    close_entries.append(threading.get_ident())
+                    if len(close_entries) == 1:
+                        real_close(fd)
+                        # A legitimate independent open reuses the exact raw
+                        # number before the competing public call can finish.
+                        foreign_fd = real_open(foreign_path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+                        foreign.append(foreign_fd)
+                        info = os.fstat(foreign_fd)
+                        foreign_identity.append((info.st_dev, info.st_ino))
+                        # A broken lock must release this wait through timeout;
+                        # final assertions still preserve the failure evidence.
+                        both_callers.wait(5)
+                        return None
+                    # If descriptor ownership is broken, this really closes
+                    # the foreign replacement; assertions below must catch it.
+                    return real_close(fd)
+
+                errors = [None, None]
+                start = threading.Barrier(3)
+
+                def closer(index):
+                    try:
+                        start.wait(5)
+                        store.close()
+                    except BaseException as exc:
+                        errors[index] = exc
+
+                root._close_lock = ObservedCloseLock()
+                threads = [threading.Thread(target=closer, args=(index,),
+                    name="standalone-close-retry", daemon=True) for index in range(2)]
+                with mock.patch("sqwidix.nextgen_policy.os.close", new=racing_close):
+                    for thread in threads:
+                        thread.start()
+                    start.wait(5)
+                    for thread in threads:
+                        thread.join(10)
+
+                self.assertFalse(any(thread.is_alive() for thread in threads))
+                self.assertEqual(errors, [None, None])
+                self.assertTrue(both_callers.is_set())
+                self.assertEqual(len(set(lock_callers)), 2)
+                self.assertEqual(len(close_entries), 1, close_entries)
+                self.assertEqual(foreign, [target])
+                self.assertEqual(len(foreign_identity), 1)
+                self.assertNotEqual(foreign_identity[0],
+                    (original_identity.st_dev, original_identity.st_ino))
+                current = os.fstat(foreign[0])
+                fcntl.fcntl(foreign[0], fcntl.F_GETFD)
+                self.assertEqual((current.st_dev, current.st_ino), foreign_identity[0])
+                for fd in descriptors:
+                    if fd != target:
+                        with self.assertRaises(OSError):
+                            os.fstat(fd)
+                self.assertTrue(store._closed)
+                self.assertTrue(root._closed)
+                self.assertFalse(store._close_root_failed)
+                store.close()  # Ordinary third close is a joined no-op.
+                self.assertEqual(len(close_entries), 1)
+            finally:
+                root._close_lock = real_lock
+                if not store._closed:
+                    store.close()
+                for fd in foreign:
+                    try:
+                        real_close(fd)
+                    except OSError:
+                        pass
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+    def test_concurrent_standalone_retry_failures_remain_recoverable(self):
+        import time
+        from sqwidix.nextgen_program_store import ProgramGenerationStore
+        with TemporaryDirectory(prefix="nextgen-concurrent-close-errors-", dir="/tmp") as directory:
+            baseline = self.descriptor_targets()
+            store = ProgramGenerationStore(Path(directory).resolve() / "composition", clock=time.time)
+            root = store._root
+            target = root._database
+            descriptors = [target, *[fd for _, fd in root._nodes]]
+            real_close = os.close
+            try:
+                initial = []
+
+                def fail_initial_drain(fd):
+                    if fd == target and not initial:
+                        initial.append(fd)
+                        raise OSError(errno.EBADF, "initial deferred close failure")
+                    return real_close(fd)
+
+                with mock.patch("sqwidix.nextgen_policy.os.close", new=fail_initial_drain):
+                    with self.assertRaisesRegex(OSError, "initial deferred close failure"):
+                        store.close()
+                self.assertTrue(store._close_root_failed)
+                self.assertFalse(store._closed)
+                self.assertEqual(root._database, target)
+
+                errors = [None, None]
+                attempts = []
+                start = threading.Barrier(3)
+
+                def persistent_failure(fd):
+                    if fd == target:
+                        attempts.append(threading.get_ident())
+                        raise OSError(errno.EIO, "persistent public retry failure")
+                    return real_close(fd)
+
+                def closer(index):
+                    try:
+                        start.wait(5)
+                        store.close()
+                    except BaseException as exc:
+                        errors[index] = exc
+
+                threads = [threading.Thread(target=closer, args=(index,),
+                    name="failed-close-retry", daemon=True) for index in range(2)]
+                with mock.patch("sqwidix.nextgen_policy.os.close", new=persistent_failure):
+                    for thread in threads:
+                        thread.start()
+                    start.wait(5)
+                    for thread in threads:
+                        thread.join(10)
+                self.assertFalse(any(thread.is_alive() for thread in threads))
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual(len(set(attempts)), 2)
+                self.assertEqual([type(error) for error in errors], [OSError, OSError])
+                self.assertEqual([error.errno for error in errors], [errno.EIO, errno.EIO])
+                self.assertTrue(store._close_root_failed)
+                self.assertFalse(store._closed)
+                self.assertFalse(root._closed)
+                self.assertEqual(root._database, target)
+                for fd in descriptors:
+                    os.fstat(fd)
+
+                # Two failed public owners leave no sticky in-progress flag or
+                # deadlock. Ordinary recovery, then an inactive close, works.
+                store.close()
+                store.close()
+                self.assertTrue(store._closed)
+                self.assertTrue(root._closed)
+                self.assertFalse(store._close_root_failed)
+                for fd in descriptors:
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
+            finally:
+                if not store._closed:
+                    store.close()
+            self.assertEqual(self.descriptor_targets(), baseline)
+
     def test_directory_close_failure_retries_only_live_descriptors(self):
         with TemporaryDirectory(prefix="nextgen-directory-close-", dir="/tmp") as directory:
             baseline = self.descriptor_targets()

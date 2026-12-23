@@ -722,11 +722,29 @@ class ProgramGenerationStore:
                 and self._admission_users == 0 and self._root_owned_by_parent is False
         if retry_failed_release:
             # Last-release observed a real root failure. No admission could
-            # remain at that point; require recheck above before retrying.
-            self._root.close()
-            with self._lock:
-                self._close_root_failed = False
-                self._closed = True
+            # remain at that point. This bounded drain contains no user yield,
+            # so retain the root's close lock through retry and publication:
+            # another public closer may join, but cannot drain the same raw
+            # descriptors or observe a terminal result before its owner.
+            with self._root._close_lock:
+                with self._lock:
+                    if self._closed:
+                        return
+                    if (self._admission_owner not in (None, threading.get_ident())
+                            or self._admission_users != 0 or self._root_owned_by_parent):
+                        raise ProgramStoreError("program:review_admission_fenced")
+                try:
+                    self._root.close()
+                except BaseException:
+                    # Failure is still pending and retryable. Publish that
+                    # outcome before releasing the next lifecycle contender.
+                    with self._lock:
+                        self._close_root_failed = True
+                        self._closed = False
+                    raise
+                with self._lock:
+                    self._close_root_failed = False
+                    self._closed = True
             return
         with self.review_admission():
             if self._root_owned_by_parent and self._admission_depth == 1:
@@ -813,14 +831,18 @@ class ProgramGenerationStore:
                 # reader sees this writer's release, never a stale path/lease.
                 fcntl.flock(descriptor, fcntl.LOCK_UN)
             if close_root:
-                try:
-                    self._root.close()
-                except BaseException:
-                    # A failed deferred drain must not be a future no-op.
-                    with self._lock:
-                        self._close_root_failed = True
-                        self._closed = False
-                    raise
+                # The final drain contains no user yield. Keep one root owner
+                # through both descriptor release and failed-state publication;
+                # ordinary later retries are never poisoned by a closing flag.
+                with self._root._close_lock:
+                    try:
+                        self._root.close()
+                    except BaseException:
+                        # A failed deferred drain must not be a future no-op.
+                        with self._lock:
+                            self._close_root_failed = True
+                            self._closed = False
+                        raise
 
     def append(self, lease: AttemptLease, kind: str, record: Any, *,
                fence: Callable[[AttemptLease], None] | None = None) -> str:
