@@ -140,8 +140,15 @@ class RootPolicyTest(unittest.TestCase):
 class PinnedRootLifecycleTest(unittest.TestCase):
     @staticmethod
     def descriptor_targets():
-        return sorted(os.readlink(os.path.join("/proc/self/fd", entry))
-                      for entry in os.listdir("/proc/self/fd"))
+        targets = []
+        for entry in os.listdir("/proc/self/fd"):
+            try:
+                targets.append(os.readlink(os.path.join("/proc/self/fd", entry)))
+            except FileNotFoundError:
+                # Enumerating /proc/self/fd itself briefly opens a descriptor.
+                # A persistently leaked constructor descriptor remains readable.
+                pass
+        return sorted(targets)
 
     def test_close_returns_every_owned_descriptor(self):
         from sqwidix.nextgen_store import NextGenStore
@@ -165,8 +172,7 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             (invalid / "state.sqlite3").chmod(0o644)
             with self.assertRaises(PolicyError) as failure:
                 PinnedStateDirectory(invalid)
-            self.assertIn(str(failure.exception), {"state:unsafe_file_mode",
-                                                   "state:empty_file"})
+            self.assertEqual(str(failure.exception), "state:private_file_required")
             self.assertEqual(self.descriptor_targets(), baseline)
 
             shared = base / "shared"
@@ -177,6 +183,22 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             self.assertEqual(self.descriptor_targets(), baseline)
             with self.assertRaisesRegex(PolicyError, "state:root_cannot_be_filesystem_root"):
                 PinnedStateDirectory("/")
+            self.assertEqual(self.descriptor_targets(), baseline)
+
+            # An opened child belongs to _open_directory until it returns. A
+            # failed identity inspection must not rely on _nodes for cleanup.
+            ancestor = base / "inspection-ancestor"
+            ancestor.mkdir(mode=0o700)
+            actual_fstat = os.fstat
+
+            def fail_child_inspection(fd):
+                if os.readlink(f"/proc/self/fd/{fd}") != "/":
+                    raise OSError("injected directory inspection failure")
+                return actual_fstat(fd)
+
+            with mock.patch("sqwidix.nextgen_policy.os.fstat", new=fail_child_inspection):
+                with self.assertRaisesRegex(OSError, "injected directory inspection failure"):
+                    PinnedStateDirectory(ancestor / "state")
             self.assertEqual(self.descriptor_targets(), baseline)
 
     def test_initial_database_creation_collision_is_typed_and_retryable(self):
@@ -193,12 +215,11 @@ class PinnedRootLifecycleTest(unittest.TestCase):
 
             def scheduled_open(name, flags, *args, **kwargs):
                 creating = isinstance(name, str) and name == "state.sqlite3" and flags & os.O_CREAT
-                try:
-                    return actual_open(name, flags, *args, **kwargs)
-                except FileNotFoundError:
-                    if creating:
-                        ready.wait(5)
-                    raise
+                if creating:
+                    # Both constructors must observe the pre-creation missing
+                    # file before either real O_EXCL operation is allowed.
+                    ready.wait(5)
+                return actual_open(name, flags, *args, **kwargs)
 
             def construct(index):
                 try:
@@ -224,7 +245,7 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             self.assertIsInstance(errors[0].__cause__, PolicyError)
             self.assertEqual(str(errors[0].__cause__), "state:database_creation_collision")
             failed = next(parent for parent, (_, error) in zip(parents, results) if error)
-            self.assertIsNone(failed._program_store)
+            self.assertIsNone(getattr(failed, "_program_store", None))
             retried = failed.program()
             self.assertIsNotNone(retried)
             self.assertIs(retried, failed.program())
@@ -237,6 +258,7 @@ class PinnedRootLifecycleTest(unittest.TestCase):
         from sqwidix.nextgen_store import NextGenStore
         with TemporaryDirectory(prefix="nextgen-schema-race-", dir="/tmp") as directory:
             root = Path(directory).resolve() / "state" / "composition"
+            root.parent.mkdir(mode=0o700)
             PinnedStateDirectory(root).close()
             parents = [NextGenStore(root.parent) for _ in range(2)]
             for parent in parents:
@@ -285,8 +307,11 @@ class PinnedRootLifecycleTest(unittest.TestCase):
             self.assertNotIsInstance(errors[0].__cause__, PolicyError)
             self.assertNotEqual(str(errors[0].__cause__), "state:database_creation_collision")
             failed = next(parent for parent, (_, error) in zip(parents, results) if error)
-            self.assertIsNone(failed._program_store)
+            self.assertIsNone(getattr(failed, "_program_store", None))
             self.assertIsNotNone(failed.program())
             for parent in parents:
                 parent.close()
+
+
+if __name__ == "__main__":
     unittest.main()

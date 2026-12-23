@@ -378,21 +378,25 @@ class PinnedStateDirectory:
                 # a racing symlink or file is never accepted as a substitute.
                 pass
             fd = os.open(name, flags, dir_fd=dir_fd)
-        info = os.fstat(fd)
-        owner = info.st_uid
-        if not stat.S_ISDIR(info.st_mode) or info.st_nlink < 2 or owner not in (0, os.getuid()):
+        try:
+            info = os.fstat(fd)
+            owner = info.st_uid
+            if not stat.S_ISDIR(info.st_mode) or info.st_nlink < 2 or owner not in (0, os.getuid()):
+                raise PolicyError("state:unsafe_directory")
+            mode = stat.S_IMODE(info.st_mode)
+            # Trusted OS roots / and /tmp differ from private program state. All
+            # writable private ancestors must belong to this user and be non-shared.
+            shared = bool(mode & 0o022)
+            if shared and not (owner == 0 and info.st_mode & stat.S_ISVTX):
+                raise PolicyError("state:shared_directory")
+            if is_state and (owner != os.getuid() or mode != 0o700):
+                raise PolicyError("state:private_directory_required")
+        except BaseException:
+            # Until _open_directory returns, this descriptor is not in _nodes.
+            # Its local owner must unwind inspection failures as well as policy
+            # rejections, including a failure before the initial child adoption.
             os.close(fd)
-            raise PolicyError("state:unsafe_directory")
-        mode = stat.S_IMODE(info.st_mode)
-        # Trusted OS roots / and /tmp differ from private program state. All
-        # writable private ancestors must belong to this user and be non-shared.
-        shared = bool(mode & 0o022)
-        if shared and not (owner == 0 and info.st_mode & stat.S_ISVTX):
-            os.close(fd)
-            raise PolicyError("state:shared_directory")
-        if is_state and (owner != os.getuid() or mode != 0o700):
-            os.close(fd)
-            raise PolicyError("state:private_directory_required")
+            raise
         return fd
 
     def _verify_directory(self):
