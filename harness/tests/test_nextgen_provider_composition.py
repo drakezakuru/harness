@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -19,15 +20,17 @@ import pytest
 
 from dontdo.guards.secrets import scan_lines
 from sqwidix.config import MODEL_KEY
+from sqwidix.model import validate_provider_call_receipt
 from sqwidix.nextgen_policy import prebind_root
 import sqwidix.nextgen_provider_cli as provider_cli
 import sqwidix.review_pipeline as review_pipeline_module
 from sqwidix.nextgen_program_adapter import NextGenProgramAdapter, NextGenProgramError, _ParentReviewPipeline
 from sqwidix.nextgen_program_store import GenerationReview
 from sqwidix.nextgen_provider_adapter import trusted_provider_runner
+from sqwidix.nextgen_provider_runtime import ProviderReviewerGateway
 from sqwidix.nextgen_provider_cli import _composition, main
 from sqwidix.nextgen_review_artifact import ReviewArtifact
-from sqwidix.nextgen_review_models import canonical
+from sqwidix.nextgen_review_models import ReviewError, canonical
 from sqwidix.nextgen_store import NextGenStore
 from sqwidix.nextgen_work import AttemptLease, TaskStatus
 
@@ -1027,6 +1030,134 @@ def test_pair_opt_in_real_http_overlap_fresh_children_budgets_and_correlation(tm
         assert_parent_clean(case)
 
 
+@dataclass(frozen=True)
+class _PreadmissionCall:
+    remaining_seconds: float
+
+
+class _PreadmissionGateway(ProviderReviewerGateway):
+    def __init__(self, composition, runtime_config_ref, ready_fd):
+        import hashlib
+        payload = composition.reviewer_payload()
+        super().__init__(
+            composition.primary, composition.fallback, runtime_config_ref=runtime_config_ref,
+            runtime_config_sha256=hashlib.sha256(canonical(payload)).hexdigest(),
+            call_entitlements=composition.call_entitlements[1:])
+        self._test_ready_fd = ready_fd
+
+    def _config(self):
+        sealed = self._budgets["technical"].receipt()
+        assert sealed["reserved_attempts"] == sealed["transport_started"] == 0
+        os.write(self._test_ready_fd, json.dumps(sealed, sort_keys=True).encode("ascii"))
+        os.close(self._test_ready_fd)
+        self._test_ready_fd = -1
+        import signal
+        signal.pause()
+        raise AssertionError("parent cancellation must stop the paused pre-admission child")
+
+
+class _PreadmissionReviewer:
+    def __init__(self, gateway, profile):
+        self.gateway, self.profile = gateway, profile
+
+    def __call__(self, call):
+        self.gateway.complete(self.profile, [], remaining_seconds=call.remaining_seconds)
+        raise AssertionError("model construction must not follow the pre-admission barrier")
+
+
+def test_review_cancelled_before_reservation_retains_exact_zero_receipt(tmp_path):
+    import select
+    import signal
+    from test_nextgen_executor import _assert_exact_group_empty, _cleanup_exact_group
+    from sqwidix.stop import CancelToken
+
+    with LoopbackProvider("pass") as provider:
+        case = case_files(tmp_path, provider)
+        composition = _composition(str(case["composition"]), str(case["harness"]))
+        config = tmp_path / "preadmission-review-config.json"
+        config.write_bytes(canonical(composition.reviewer_payload()))
+        config.chmod(0o600)
+        ready_read, ready_write = os.pipe()
+        gateway = _PreadmissionGateway(composition, str(config), ready_write)
+        reviewer = _PreadmissionReviewer(gateway, composition.profiles()[0])
+        deadline = time.monotonic() + 15.0
+        request = {
+            "format": "nextgen.review-child.v1", "kind": "review", "deadline": deadline,
+            "callable": base64.b64encode(pickle.dumps(_PreadmissionCall(15.0))).decode("ascii"),
+            "reviewer": base64.b64encode(pickle.dumps(reviewer)).decode("ascii"),
+            "whole_input": {"input": "{}"},
+        }
+        children = []
+
+        def spawn(command, **kwargs):
+            command = list(command)
+            script_index = command.index("-c") + 1
+            # This fixture's module already imports dontdo from the repository
+            # root; add it only in the test-owned isolated child command.
+            command[script_index] = ("import sys; sys.path.append(" + repr(str(Path(__file__).parents[2]))
+                                     + "); " + command[script_index])
+            child = subprocess.Popen(command, **kwargs, pass_fds=(ready_write,))
+            children.append(child)
+            return child
+
+        process = review_pipeline_module.ReviewProcess(spawn=spawn)
+        directory = tmp_path / "preadmission-process"
+        cancel = CancelToken()
+        outcome = []
+
+        def run():
+            try:
+                process.call(request, directory, deadline, cancel)
+            except BaseException as exc:
+                outcome.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            assert select.select([ready_read], [], [], 5)[0], "child did not reach pre-admission config"
+            before_cancel = json.loads(os.read(ready_read, 4096))
+            assert validate_provider_call_receipt(before_cancel, expected_role="technical") == {
+                "format": "nextgen.provider-call-allocation.v1", "scope": "process-local",
+                "role": "technical", "limit": 1, "reserved_attempts": 0, "transport_started": 0,
+                "transport_completed": 0, "transport_incomplete": 0, "blocked_attempts": 0,
+                "exhaustion_count": 0, "remaining_allocation": 1,
+            }
+            assert provider.calls == []
+            cancel.request("interrupt", reason="test cancellation after zero budget initialization")
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+            assert len(outcome) == 1 and isinstance(outcome[0], ReviewError)
+            assert outcome[0].code == "review_cancelled"
+            assert provider.calls == []
+        finally:
+            if thread.is_alive():
+                cancel.request("interrupt", reason="test pre-admission cleanup")
+                thread.join(timeout=10)
+            for descriptor in (ready_read, ready_write):
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+            for child in children:
+                if child.poll() is None:
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.wait(timeout=3)
+                _cleanup_exact_group(child.pid)
+
+        assert not thread.is_alive() and len(children) == 1
+        _assert_exact_group_empty(children[0].pid)
+        proof = json.loads((directory / "process-receipt.json").read_text())
+        assert proof["reason"] == "review_cancelled" and proof["evidence_state"] == "scanned_safe"
+        assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+        receipt_root = Path(str(config) + ".provider-calls")
+        receipts = list(receipt_root.glob("technical-*.json"))
+        assert len(receipts) == 1
+        sealed = validate_provider_call_receipt(json.loads(receipts[0].read_text()), expected_role="technical")
+        assert sealed == before_cancel
+        assert not list(receipt_root.glob("*.lineage.json"))
+        assert provider.calls == []
+
+
 def test_pair_opt_in_reviewer_fallback_is_stopped_before_second_transport(tmp_path, monkeypatch):
     with LoopbackProvider("fallback") as provider:
         case = case_files(tmp_path, provider, fallback=True, seconds=15.0)
@@ -1071,6 +1202,7 @@ def test_pair_opt_in_reviewer_fallback_is_stopped_before_second_transport(tmp_pa
         }
         reviewer_starts = 0
         reviewer_blocks = 0
+        reviewer_remaining_allocation = 0
         for view, reason in reasons.items():
             role_usage = usage["roles"][view]
             assert role_usage["limit"] == 1 and len(role_usage["receipts"]) in (0, 1)
@@ -1085,6 +1217,20 @@ def test_pair_opt_in_reviewer_fallback_is_stopped_before_second_transport(tmp_pa
                     "transport_incomplete", "blocked_attempts", "exhaustion_count",
                     "remaining_allocation",
                 ))
+                continue
+            sealed = role_usage["receipts"][0]
+            if reason == "review_cancelled" and sealed["reserved_attempts"] == sealed["transport_started"] == 0:
+                # Budget construction writes a zero receipt before model/HTTP work.
+                # Parent cancellation may retain that exact proof of no admission.
+                assert sealed == {
+                    "format": "nextgen.provider-call-allocation.v1", "scope": "process-local",
+                    "role": view, "limit": 1, "reserved_attempts": 0, "transport_started": 0,
+                    "transport_completed": 0, "transport_incomplete": 0, "blocked_attempts": 0,
+                    "exhaustion_count": 0, "remaining_allocation": 1,
+                }
+                # Only this sealed zero allocation contributes unused capacity;
+                # an absent receipt above remains unknown, not a fabricated zero.
+                reviewer_remaining_allocation += sealed["remaining_allocation"]
                 continue
             reviewer_starts += 1
             assert role_usage["reserved_attempts"] == role_usage["transport_started"] == 1
@@ -1103,7 +1249,7 @@ def test_pair_opt_in_reviewer_fallback_is_stopped_before_second_transport(tmp_pa
             "limit": 4, "reserved_attempts": 2 + reviewer_starts,
             "transport_started": 2 + reviewer_starts, "transport_completed": 2,
             "transport_incomplete": reviewer_starts, "blocked_attempts": reviewer_blocks,
-            "exhaustion_count": reviewer_blocks, "remaining_allocation": 0,
+            "exhaustion_count": reviewer_blocks, "remaining_allocation": reviewer_remaining_allocation,
         }
         _root, requests, _calls, proofs, _claims = review_process_records(saved)
         assert set(requests) == {"technical", "client"}
