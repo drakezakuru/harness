@@ -10,19 +10,26 @@ import hashlib
 import json
 import math
 import os
+import re
 import stat
 import sys
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .atomic_write import atomic_write_text
 from .config import Config, ConfigError, ModelConfig, load, parse, read_secret_file
-from .model import FallbackModel, HttpModel, ModelDeadline, ModelError, ModelUnavailable
+from .model import (
+    FallbackModel, HttpModel, ModelDeadline, ModelError, ModelUnavailable,
+    ProviderCallBudget, ProviderCallEntitlement, ProviderCallLimit, validate_provider_call_receipt,
+)
+from .nextgen_program_store import CandidateRef, ComponentEvidence, read_composition_file
 from .nextgen_review_artifact import assert_reviewable_text
 from .nextgen_review_models import Budget, ReviewError, ReviewerProfile, RouteIdentity, canonical
-from .nextgen_work import WorkIntent, canonical_json, validate_paths
-from .review_pipeline import ReviewSpec, RouteReply, TrustedCheck
+from .nextgen_work import WorkIntent, WorkError, canonical_json, load_json_object, validate_paths
+from .review_pipeline import ReviewCall, ReviewSpec, RouteReply, TrustedCheck
 
 PROVIDER_BUILDER_ADAPTER = "sqwidix.nextgen_provider_runtime:configured_provider_builder"
 PROVIDER_ACTION = "provider.detached_build"
@@ -31,6 +38,11 @@ PROVIDER_IDENTITY = "openai-compatible"
 CONFIG_FORMAT = "nextgen.provider-composition.v1"
 ACK_FORMAT = "nextgen.provider-live-ack.v1"
 DEFAULT_HARNESS_CONFIG = "/home/ubuntu/.config/sqwidix/harness.toml"
+DEFAULT_PROVIDER_CALL_ENTITLEMENTS = (
+    ProviderCallEntitlement("builder", 2),
+    ProviderCallEntitlement("technical", 1),
+    ProviderCallEntitlement("client", 1),
+)
 
 
 class ProviderConfigError(ValueError):
@@ -227,6 +239,7 @@ class ProviderComposition:
     config_digest: str
     primary: ProviderRoute
     fallback: ProviderRoute | None = None
+    call_entitlements: tuple[ProviderCallEntitlement, ...] = DEFAULT_PROVIDER_CALL_ENTITLEMENTS
 
     def __post_init__(self) -> None:
         source = Path(self.source_repository)
@@ -253,6 +266,20 @@ class ProviderComposition:
             raise ProviderConfigError("provider:route_mode")
         if self.fallback is not None and self.fallback.identity() == self.primary.identity():
             raise ProviderConfigError("provider:fallback_distinct_model_required")
+        if not self.offline and self.fallback is not None:
+            # This trusted construction fence precedes acknowledgement handling,
+            # model construction and every credential/secret resolver.
+            raise ProviderConfigError("provider:live_fallback_not_bounded")
+        if type(self.call_entitlements) is not tuple \
+                or tuple(item.role if type(item) is ProviderCallEntitlement else "" for item in self.call_entitlements) \
+                != ("builder", "technical", "client") \
+                or self.call_entitlements[0].limit > 2 \
+                or any(item.limit > 1 for item in self.call_entitlements[1:]) \
+                or sum(item.limit for item in self.call_entitlements) > 4:
+            raise ProviderConfigError("provider:call_entitlements")
+
+    def call_entitlement(self, role: str) -> ProviderCallEntitlement:
+        return next(item for item in self.call_entitlements if item.role == role)
 
     @property
     def offline(self) -> bool:
@@ -348,16 +375,275 @@ class ProviderComposition:
             self.primary, self.fallback,
             runtime_config_ref=runtime_config_ref,
             runtime_config_sha256=hashlib.sha256(canonical(payload)).hexdigest(),
+            call_entitlements=self.call_entitlements[1:],
         )
+
+
+PROVIDER_CALL_LINEAGE_FORMAT = "nextgen.provider-call-lineage.v1"
+
+
+class ProviderCallAdmissionError(ValueError):
+    """A missing, changed, replayed or non-clean child usage proof."""
+
+    def __init__(self):
+        super().__init__("provider:call_admission_mismatch")
+
+
+def _sha256(raw: bytes) -> str:
+    return hashlib.sha256(raw.rstrip(b"\n")).hexdigest()
+
+
+def _lineage_name(value: str) -> str:
+    if not isinstance(value, str) or not value or Path(value).name != value \
+            or value in {".", ".."} or len(value) > 300:
+        raise ProviderCallAdmissionError()
+    return value
+
+
+def _seal_provider_call_lineage(budget: ProviderCallBudget, root: Path, *,
+                                receipt_name: str, lineage_name: str,
+                                source: dict[str, Any]) -> None:
+    """Bind an actual child budget receipt to trusted call-intent lineage.
+
+    This runs in the child after transport accounting, never in model output.
+    The parent later reopens both files beneath its own composition root.
+    """
+    try:
+        receipt_name = _lineage_name(receipt_name)
+        lineage_name = _lineage_name(lineage_name)
+        if type(budget) is not ProviderCallBudget or not root.is_absolute() \
+                or root.resolve(strict=True) != root or type(source) is not dict or not source:
+            raise ProviderCallAdmissionError()
+        receipt_path = root / receipt_name
+        if getattr(budget, "_receipt_path", None) != receipt_path:
+            raise ProviderCallAdmissionError()
+        raw, _digest, _info = read_composition_file(root, Path(receipt_name))
+        value = load_json_object(raw)
+        if raw.rstrip(b"\n") != canonical(value):
+            raise ProviderCallAdmissionError()
+        receipt = validate_provider_call_receipt(value)
+        if budget.receipt() != receipt:
+            raise ProviderCallAdmissionError()
+        if os.path.lexists(root / lineage_name):
+            raise ProviderCallAdmissionError()
+        proof = {
+            "format": PROVIDER_CALL_LINEAGE_FORMAT,
+            "receipt_path": receipt_name,
+            "receipt_sha256": _sha256(raw),
+            "source": source,
+            "source_sha256": hashlib.sha256(canonical(source)).hexdigest(),
+            "receipt": receipt,
+        }
+        atomic_write_text(root / lineage_name, canonical(proof).decode("utf-8"), mode=0o600)
+    except ProviderCallAdmissionError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, WorkError) as exc:
+        raise ProviderCallAdmissionError() from exc
+
+
+def _review_call_source(profile: ReviewerProfile, *, view: str, session_id: str,
+                        parent_correlation_id: str, correlation_id: str, candidate_sha: str,
+                        input_sha256: str, body_sha256: str, tail_sha256: str,
+                        required_checks, runtime_config_sha256: str) -> dict[str, Any]:
+    return {
+        "profile": profile.as_dict(),
+        "view": view,
+        "session_id": session_id,
+        "parent_correlation_id": parent_correlation_id,
+        "correlation_id": correlation_id,
+        "candidate": {
+            "candidate_sha": candidate_sha,
+            "input_sha256": input_sha256,
+            "body_sha256": body_sha256,
+            "tail_sha256": tail_sha256,
+        },
+        "required_checks": list(required_checks),
+        "runtime_config_sha256": runtime_config_sha256,
+    }
+
+
+@dataclass(frozen=True)
+class ProviderCallAdmission:
+    """Parent-opened, ephemeral snapshot bound before detached admission."""
+
+    role: str
+    request_id: str
+    session_id: str
+    receipt_path: str
+    receipt_sha256: str
+    lineage_path: str
+    lineage_sha256: str
+    source_sha256: str
+    receipt: dict[str, Any]
+
+    def __post_init__(self):
+        if self.role not in {"builder", "technical", "client"} \
+                or not isinstance(self.request_id, str) or not self.request_id \
+                or type(self.session_id) is not str \
+                or bool(self.session_id) != (self.role != "builder"):
+            raise ProviderCallAdmissionError()
+        for value in (self.receipt_sha256, self.lineage_sha256, self.source_sha256):
+            if not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None:
+                raise ProviderCallAdmissionError()
+        for value in (self.receipt_path, self.lineage_path):
+            path = Path(value)
+            if not isinstance(value, str) or path.is_absolute() or path.as_posix() != value \
+                    or any(part in {"", ".", ".."} for part in path.parts):
+                raise ProviderCallAdmissionError()
+        receipt = validate_provider_call_receipt(self.receipt, expected_role=self.role)
+        if receipt != self.receipt:
+            raise ProviderCallAdmissionError()
+
+
+def _read_provider_call_admission(root: Path, *, role: str, request_id: str,
+                                  session_id: str, receipt_relative: Path,
+                                  lineage_relative: Path, source: dict[str, Any]) -> ProviderCallAdmission:
+    try:
+        lineage_raw, _digest, _info = read_composition_file(root, lineage_relative)
+        receipt_raw, _digest, _info = read_composition_file(root, receipt_relative)
+        lineage = load_json_object(lineage_raw)
+        value = load_json_object(receipt_raw)
+        if lineage_raw.rstrip(b"\n") != canonical(lineage) \
+                or receipt_raw.rstrip(b"\n") != canonical(value):
+            raise ProviderCallAdmissionError()
+        if set(lineage) != {"format", "receipt_path", "receipt_sha256", "source",
+                            "source_sha256", "receipt"} \
+                or lineage.get("format") != PROVIDER_CALL_LINEAGE_FORMAT \
+                or lineage.get("receipt_path") != receipt_relative.name \
+                or lineage.get("receipt_sha256") != _sha256(receipt_raw) \
+                or lineage.get("source") != source \
+                or lineage.get("source_sha256") != hashlib.sha256(canonical(source)).hexdigest():
+            raise ProviderCallAdmissionError()
+        receipt = validate_provider_call_receipt(value, expected_role=role)
+        if lineage.get("receipt") != receipt:
+            raise ProviderCallAdmissionError()
+        return ProviderCallAdmission(
+            role, request_id, session_id, receipt_relative.as_posix(), _sha256(receipt_raw),
+            lineage_relative.as_posix(), _sha256(lineage_raw), lineage["source_sha256"], receipt,
+        )
+    except ProviderCallAdmissionError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, WorkError) as exc:
+        raise ProviderCallAdmissionError() from exc
+
+
+def _clean_component(processes: tuple[ComponentEvidence, ...], *, component: str,
+                     request_id: str, generation_id: str, correlation_id: str) -> ComponentEvidence:
+    matches = [item for item in processes if type(item) is ComponentEvidence
+               and item.observation.component == component
+               and item.observation.request_id == request_id]
+    if len(matches) != 1:
+        raise ProviderCallAdmissionError()
+    item = matches[0]
+    if item.observation.generation_id != generation_id \
+            or item.observation.correlation_id != correlation_id \
+            or not item.evidence.waiter_observed_exit or not item.evidence.group_reaped \
+            or item.evidence.exit_code != 0:
+        raise ProviderCallAdmissionError()
+    return item
+
+
+def read_provider_call_admissions(root: Path, composition: ProviderComposition, *,
+                                  attempt_id: str, candidate: CandidateRef, spec: ReviewSpec,
+                                  review_sessions: dict[str, str],
+                                  processes: tuple[ComponentEvidence, ...]) -> tuple[ProviderCallAdmission, ...]:
+    """Reopen and bind exactly one clean child receipt for each admitted role."""
+    try:
+        from .nextgen_executor import ExecutorSpec
+
+        if type(composition) is not ProviderComposition or type(candidate) is not CandidateRef \
+                or type(spec) is not ReviewSpec or type(processes) is not tuple \
+                or set(review_sessions) != {"technical", "client"}:
+            raise ProviderCallAdmissionError()
+        request_id = "gen-" + attempt_id
+        if candidate.attempt_id != attempt_id or candidate.intent_digest == "":
+            raise ProviderCallAdmissionError()
+        builder_relative = Path("executor") / request_id / request_id
+        request_relative = builder_relative / "executor-request.json"
+        request_raw, _digest, _info = read_composition_file(root, request_relative)
+        builder_spec = ExecutorSpec.parse(load_json_object(request_raw))
+        if request_raw.rstrip(b"\n") != canonical(builder_spec.as_dict()) \
+                or builder_spec.request_id != request_id \
+                or builder_spec.parent_sha != candidate.parent_base_sha \
+                or builder_spec.provider_call_entitlement != composition.call_entitlement("builder"):
+            raise ProviderCallAdmissionError()
+        _clean_component(processes, component="builder", request_id=request_id,
+                         generation_id=candidate.generation_id, correlation_id="generation:" + attempt_id)
+        runtime = root / builder_relative / "runtime"
+        expected_builder_names = {"provider-call-receipt.json", "provider-call-lineage.json"}
+        actual_builder_names = {path.name for path in runtime.iterdir()
+                                if path.name.startswith("provider-call-")}
+        if actual_builder_names != expected_builder_names:
+            raise ProviderCallAdmissionError()
+        observations = [_read_provider_call_admission(
+            root, role="builder", request_id=request_id, session_id="",
+            receipt_relative=builder_relative / "runtime" / "provider-call-receipt.json",
+            lineage_relative=builder_relative / "runtime" / "provider-call-lineage.json",
+            source={"executor_request": builder_spec.as_dict()},
+        )]
+        review_root = Path("inputs") / (request_id + ".json.review.provider-calls")
+        expected_review_names = set()
+        runtime_config_sha256 = hashlib.sha256(canonical(composition.reviewer_payload())).hexdigest()
+        for role in ("technical", "client"):
+            session_id = review_sessions[role]
+            if not isinstance(session_id, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", session_id) is None:
+                raise ProviderCallAdmissionError()
+            profile = spec.technical if role == "technical" else spec.client
+            if profile.view != role:
+                raise ProviderCallAdmissionError()
+            _clean_component(processes, component=role, request_id=session_id,
+                             generation_id=candidate.generation_id,
+                             correlation_id=spec.parent_correlation_id)
+            receipt_name = role + "-" + session_id + ".json"
+            lineage_name = role + "-" + session_id + ".lineage.json"
+            expected_review_names.update((receipt_name, lineage_name))
+            source = _review_call_source(
+                profile, view=role, session_id=session_id,
+                parent_correlation_id=spec.parent_correlation_id,
+                correlation_id=spec.parent_correlation_id, candidate_sha=candidate.candidate_sha,
+                input_sha256=candidate.input_sha256, body_sha256=candidate.body_sha256,
+                tail_sha256=candidate.tail_sha256,
+                required_checks=tuple(item.check_id for item in spec.required_checks),
+                runtime_config_sha256=runtime_config_sha256,
+            )
+            observations.append(_read_provider_call_admission(
+                root, role=role, request_id=spec.request_id, session_id=session_id,
+                receipt_relative=review_root / receipt_name,
+                lineage_relative=review_root / lineage_name, source=source,
+            ))
+        actual_review_names = {path.name for path in (root / review_root).iterdir()}
+        if actual_review_names != expected_review_names:
+            raise ProviderCallAdmissionError()
+        expected = {"builder": 2, "technical": 1, "client": 1}
+        for item in observations:
+            count = expected[item.role]
+            receipt = item.receipt
+            if receipt["limit"] != composition.call_entitlement(item.role).limit \
+                    or receipt["limit"] != count \
+                    or receipt["reserved_attempts"] != count \
+                    or receipt["transport_started"] != count \
+                    or receipt["transport_completed"] != count \
+                    or receipt["transport_incomplete"] != 0 \
+                    or receipt["blocked_attempts"] != 0 or receipt["exhaustion_count"] != 0 \
+                    or receipt["remaining_allocation"] != 0:
+                raise ProviderCallAdmissionError()
+        return tuple(observations)
+    except ProviderCallAdmissionError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, WorkError) as exc:
+        raise ProviderCallAdmissionError() from exc
 
 
 class ProviderReviewerGateway:
     """Fresh normal model routes plus honest observed primary/fallback identity."""
 
     def __init__(self, primary: ProviderRoute, fallback: ProviderRoute | None = None, *,
-                 runtime_config_ref: str, runtime_config_sha256: str):
+                 runtime_config_ref: str, runtime_config_sha256: str,
+                 call_entitlements: tuple[ProviderCallEntitlement, ...] | None = None):
         if type(primary) is not ProviderRoute or fallback is not None and type(fallback) is not ProviderRoute:
             raise ProviderConfigError("provider:routes")
+        if fallback is not None and (not primary.offline or not fallback.offline):
+            raise ProviderConfigError("provider:live_fallback_not_bounded")
         if not isinstance(runtime_config_ref, str) or not Path(runtime_config_ref).is_absolute() \
                 or not isinstance(runtime_config_sha256, str) \
                 or len(runtime_config_sha256) != 64 \
@@ -366,6 +652,63 @@ class ProviderReviewerGateway:
         self.primary, self.fallback = primary, fallback
         self.runtime_config_ref = runtime_config_ref
         self.runtime_config_sha256 = runtime_config_sha256
+        entitlements = DEFAULT_PROVIDER_CALL_ENTITLEMENTS[1:] if call_entitlements is None else call_entitlements
+        if type(entitlements) is not tuple \
+                or tuple(item.role if type(item) is ProviderCallEntitlement else "" for item in entitlements) \
+                != ("technical", "client") or any(item.limit > 1 for item in entitlements):
+            raise ProviderConfigError("provider:reviewer_call_entitlements")
+        self.call_entitlements = entitlements
+        reference = Path(runtime_config_ref)
+        self._receipt_root = reference.with_name(reference.name + ".provider-calls")
+        self._receipt_id = uuid.uuid4().hex
+        self._budgets = {}
+        self._review_call_source = None
+
+    def __getstate__(self):
+        if self._budgets or self._review_call_source is not None:
+            # A gateway that has already bound/spent a reviewer call cannot be
+            # cloned as a fresh reviewer. Trusted composition pickles it first.
+            raise ProviderConfigError("provider:reviewer_budget_already_active")
+        state = dict(self.__dict__)
+        state["_budgets"] = {}
+        state["_review_call_source"] = None
+        return state
+
+    def bind_review_call(self, call: ReviewCall) -> None:
+        """Bind this fresh child clone to the parent's exact review session."""
+        if type(call) is not ReviewCall or self._review_call_source is not None \
+                or not self._matches(call.profile) or call.view != call.profile.view \
+                or call.view not in {"technical", "client"} \
+                or call.correlation_id != call.parent_correlation_id \
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", call.session_id) is None:
+            raise ProviderConfigError("provider:review_call_binding")
+        source = _review_call_source(
+            call.profile, view=call.view, session_id=call.session_id,
+            parent_correlation_id=call.parent_correlation_id, correlation_id=call.correlation_id,
+            candidate_sha=call.read.candidate.candidate_sha, input_sha256=call.read.input_sha256,
+            body_sha256=call.read.body_sha256, tail_sha256=call.read.tail_sha256,
+            required_checks=call.required_checks,
+            runtime_config_sha256=self.runtime_config_sha256,
+        )
+        self._review_call_source = source
+
+    def _receipt_name(self, profile: ReviewerProfile) -> str:
+        if self._review_call_source is None:
+            return profile.view + "-" + self._receipt_id + ".json"
+        if profile.view != self._review_call_source["view"] \
+                or profile.as_dict() != self._review_call_source["profile"]:
+            raise ReviewError("provider_call_receipt_binding")
+        return profile.view + "-" + self._review_call_source["session_id"] + ".json"
+
+    def _budget(self, profile: ReviewerProfile):
+        existing = self._budgets.get(profile.view)
+        if existing is not None:
+            return existing
+        entitlement = next(item for item in self.call_entitlements if item.role == profile.view)
+        path = self._receipt_root / self._receipt_name(profile)
+        budget = entitlement.create(receipt_path=path)
+        self._budgets[profile.view] = budget
+        return budget
 
     def _config(self) -> Config:
         try:
@@ -408,8 +751,12 @@ class ProviderReviewerGateway:
             raise ReviewError("review_timeout")
         try:
             from .cli import _local_model
+            budget = self._budget(profile)
+            # Deny a catch-up call before another config/secret resolution or a
+            # fresh route object can make the reviewer allocation appear new.
+            budget.ensure_available()
             cfg = self._config()
-            model = _local_model(cfg)
+            model = _local_model(cfg, provider_call_budget=budget)
             if isinstance(model, FallbackModel):
                 reply = model.complete_step(messages, remaining=float(remaining_seconds),
                                             require_known_usage=False)
@@ -419,6 +766,8 @@ class ProviderReviewerGateway:
                 raise ReviewError("provider_route_unavailable")
         except ReviewError:
             raise
+        except ProviderCallLimit:
+            raise ReviewError("provider_call_limit") from None
         except ModelUnavailable as exc:
             if exc.kind == "access_denied":
                 raise ReviewError("provider_authentication_failed") from None
@@ -436,6 +785,13 @@ class ProviderReviewerGateway:
             raise ReviewError("model_identity_mismatch")
         observed = self.fallback.identity() if used_fallback and self.fallback is not None else self.primary.identity()
         fallbacks = (observed,) if used_fallback else ()
+        if self._review_call_source is not None:
+            receipt_name = self._receipt_name(profile)
+            lineage_name = receipt_name.removesuffix(".json") + ".lineage.json"
+            _seal_provider_call_lineage(
+                budget, self._receipt_root, receipt_name=receipt_name,
+                lineage_name=lineage_name, source=self._review_call_source,
+            )
         return RouteReply(reply, observed.provider_identity, observed.model_identity, fallbacks)
 
 
@@ -454,6 +810,16 @@ def configured_provider_builder(spec, candidate: Path, state: Path):
     cfg, deps = configured_builder(spec, candidate, state)
     if not isinstance(cfg, Config) or not isinstance(deps, Deps):
         raise ProviderConfigError("provider:builder_factory")
+    entitlement = getattr(spec, "provider_call_entitlement", None)
+    if type(entitlement) is not ProviderCallEntitlement or entitlement.role != "builder" or entitlement.limit > 2:
+        raise ProviderConfigError("provider:builder_call_entitlement")
+    if cfg.fallback_model is not None or cfg.mini_model is not None \
+            or cfg.architect_model is not None or cfg.editor_model is not None or cfg.model_profiles:
+        raise ProviderConfigError("provider:extra_routes_disabled")
+    if getattr(deps.model, "_provider_call_budget", None) is None \
+            or deps.model._provider_call_budget.entitlement != entitlement \
+            or deps.mini_model is not None:
+        raise ProviderConfigError("provider:builder_call_entitlement")
     _check_secret_reference(cfg.model.key_file or "")
     if cfg.model.model != spec.expected_model_identity:
         raise ProviderConfigError("provider:builder_model_mismatch")

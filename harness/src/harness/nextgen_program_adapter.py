@@ -30,6 +30,9 @@ from .nextgen_program_store import (
     ComponentEvidence, ComponentObservation, GenerationExecution, GenerationNonpass, GenerationReview,
     ProgramReview, read_composition_file,
 )
+from .nextgen_provider_runtime import (
+    ProviderCallAdmission, ProviderCallAdmissionError, read_provider_call_admissions,
+)
 from .nextgen_review_artifact import ReviewArtifact
 from .nextgen_review_models import (
     Budget, CheckObservation, ReviewerProfile, ReviewAttempt, ReviewDecision, ReviewError,
@@ -113,14 +116,33 @@ class ParentReviewAdmission:
     verification_sha256: str
     processes: tuple[ComponentEvidence, ...]
     responses: tuple[ParentResponseObservation, ...]
+    provider_calls: tuple[ProviderCallAdmission, ...] = ()
 
     def __post_init__(self):
         if type(self.lease) is not AttemptLease or type(self.candidate) is not CandidateRef \
                 or type(self.processes) is not tuple or type(self.responses) is not tuple \
                 or len(self.responses) != 2 or any(type(item) is not ParentResponseObservation for item in self.responses) \
                 or {item.observation.component for item in self.responses} != {"technical", "client"} \
-                or self.correlation_id != self.spec.get("parent_correlation_id"):
+                or self.correlation_id != self.spec.get("parent_correlation_id") \
+                or type(self.provider_calls) is not tuple:
             raise NextGenProgramError("program:parent_admission_contract")
+        provider = getattr(self._owner, "provider", None)
+        if provider is None:
+            if self.provider_calls:
+                raise NextGenProgramError("program:parent_admission_contract")
+        else:
+            if len(self.provider_calls) != 3 \
+                    or any(type(item) is not ProviderCallAdmission for item in self.provider_calls) \
+                    or {item.role for item in self.provider_calls} != {"builder", "technical", "client"}:
+                raise NextGenProgramError("program:parent_admission_contract")
+            for item in self.provider_calls:
+                if item.role == "builder":
+                    if item.request_id != "gen-" + self.lease.attempt_id:
+                        raise NextGenProgramError("program:parent_admission_contract")
+                elif item.request_id != self.spec.get("request_id") \
+                        or item.session_id not in {process.observation.request_id for process in self.processes
+                                                  if process.observation.component == item.role}:
+                    raise NextGenProgramError("program:parent_admission_contract")
         for value in (self.result_sha256, self.verification_sha256):
             if not isinstance(value, str) or len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
                 raise NextGenProgramError("program:parent_admission_contract")
@@ -314,6 +336,9 @@ class _FreshReviewers:
         self.gateway = gateway
 
     def __call__(self, call: ReviewCall):
+        bind = getattr(self.gateway, "bind_review_call", None)
+        if bind is not None:
+            bind(call)
         return SessionReviewer(self.gateway)(call)
 
 
@@ -678,7 +703,8 @@ class NextGenProgramAdapter:
             str(state), self._budget(),
             runtime_adapter=runtime_adapter,
             config_ref=str(self.state / "inputs" / ("gen-" + request.lease.attempt_id + ".json")),
-            expected_model_identity=expected_model)
+            expected_model_identity=expected_model,
+            provider_call_entitlement=None if self.provider is None else self.provider.call_entitlement("builder"))
 
     def composition_spec(self, intent, request_id: str, correlation_id: str,
                          state_root: Path, *, budget=None) -> ReviewSpec:
@@ -913,9 +939,25 @@ class NextGenProgramAdapter:
                 raise NextGenProgramError("program:parent_response_verification")
             admission = ParentReviewAdmission(self, claim.lease, candidate, correlation_id,
                 _review_spec_binding(spec), _sha(result_path.read_bytes()),
-                final.verification_receipt_sha256, valid_processes, response_observations)
+                final.verification_receipt_sha256, valid_processes, response_observations,
+                provider_calls=self._provider_admissions(
+                    attempt_id=claim.lease.attempt_id, candidate=candidate, spec=spec,
+                    review_sessions={"technical": final.technical.session_id, "client": final.client.session_id},
+                    processes=combined.processes,
+                ))
             self._admissions[spec.request_id] = admission
         return ProgramReview(review, verdict, combined, admission)
+
+    def _provider_admissions(self, *, attempt_id, candidate, spec, review_sessions, processes):
+        if self.provider is None:
+            return ()
+        try:
+            return read_provider_call_admissions(
+                self.state, self.provider, attempt_id=attempt_id, candidate=candidate, spec=spec,
+                review_sessions=review_sessions, processes=processes,
+            )
+        except ProviderCallAdmissionError as exc:
+            raise NextGenProgramError("program:provider_call_admission") from exc
 
     def admission(self, observed):
         """Return only the capability issued by this exact in-memory invocation."""
@@ -926,10 +968,28 @@ class NextGenProgramAdapter:
         if type(token) is not ParentReviewAdmission or token._owner is not self \
                 or self._admissions.get(token.spec.get("request_id")) is not token:
             raise NextGenProgramError("program:parent_admission_required")
+        current = self._provider_admissions(
+            attempt_id=token.lease.attempt_id, candidate=observed.review.candidate,
+            spec=observed.review.pipeline_spec(self.state / "review"),
+            review_sessions={"technical": observed.review.technical_session_id,
+                             "client": observed.review.client_session_id},
+            processes=observed.execution.processes,
+        )
+        if current != token.provider_calls:
+            raise NextGenProgramError("program:provider_call_admission")
         return token
 
     def consume_admission(self, token, observed):
         """One-use commit hook, called after the store's closing stop fence."""
-        if self.admission(observed) is not token:
-            raise NextGenProgramError("program:parent_admission_required")
+        try:
+            if self.admission(observed) is not token:
+                raise NextGenProgramError("program:parent_admission_required")
+        except NextGenProgramError as exc:
+            if str(exc) != "program:provider_call_admission":
+                raise
+            # The inner SQLite wrapper converts an untyped WorkError to a
+            # terminal store error. Preserve the ordinary review-nonpass path
+            # for this specific, already-audited provider usage rejection.
+            from .nextgen_store import StoreError
+            raise StoreError("program:provider_call_admission") from exc
         del self._admissions[token.spec["request_id"]]

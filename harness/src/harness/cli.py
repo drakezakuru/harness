@@ -68,7 +68,7 @@ from .intake import IntakeError, IntakeMode, conduct, is_approve
 from .jev import HttpJevBridge
 from .local_mode import DEFAULT_CONFIG_NAME, LocalModeError, init_local
 from .loop import Deps, resume_task, run_task
-from .model import FallbackModel, HttpModel
+from .model import FallbackModel, HttpModel, ProviderCallBudget
 from .modes import (
     MODE_DEPRECATION_WARNING,
     MODE_PHASE_ALIASES,
@@ -150,17 +150,21 @@ def _local_model(
     wait_window_s: float = 0.0,
     retry_delay_s: float = 1.0,
     on_wait: Callable[[int, float, str], None] | None = None,
+    provider_call_budget: ProviderCallBudget | None = None,
 ) -> HttpModel | FallbackModel:
     kw: dict[str, Any] = {"retry_max": cfg.model.retry_max, "retry_base_s": cfg.model.retry_base_s}
     if wait_window_s > 0.0 or on_wait is not None or retry_delay_s != 1.0:
         kw.update({"wait_window_s": wait_window_s, "retry_delay_s": retry_delay_s, "on_wait": on_wait})
+    if provider_call_budget is not None:
+        kw["provider_call_budget"] = provider_call_budget
     if cfg.fallback_model is not None:
         return FallbackModel(cfg.model, cfg.fallback_model, **kw)
     return HttpModel(cfg.model, **kw)
 
 
 def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None,
-                  trusted_commands: dict[str, str] | None = None, mcp_file: str | None = None) -> Deps:
+                  trusted_commands: dict[str, str] | None = None, mcp_file: str | None = None,
+                  provider_call_budget: ProviderCallBudget | None = None) -> Deps:
     capabilities = workspace_capabilities(cfg, network_mode=network_mode,
                                           ask_network=ask_network, trusted_commands=trusted_commands)
     mcp_call = None
@@ -185,15 +189,29 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
     route_factory = None
     if cfg.architect_model is not None or cfg.editor_model is not None:
         def route_factory(route_cfg: ModelConfig) -> tuple[HttpModel, ModelConfig]:
-            return HttpModel(route_cfg, retry_max=route_cfg.retry_max, retry_base_s=route_cfg.retry_base_s), route_cfg
+            kwargs = {"retry_max": route_cfg.retry_max, "retry_base_s": route_cfg.retry_base_s}
+            if provider_call_budget is not None:
+                kwargs["provider_call_budget"] = provider_call_budget
+            return HttpModel(route_cfg, **kwargs), route_cfg
 
     from .llm_profiles import switch_profile
 
-    def llm_switch(name: str):
-        return switch_profile(cfg, name)
+    # An existing profile switch would construct an uncapped route outside this
+    # factory. It is absent only for callers that explicitly opt into a bound.
+    if provider_call_budget is None:
+        def llm_switch(name: str):
+            return switch_profile(cfg, name)
+    else:
+        llm_switch = None
 
+    local_model = _local_model(cfg) if provider_call_budget is None \
+        else _local_model(cfg, provider_call_budget=provider_call_budget)
+    mini_model = None
+    if cfg.mini_model is not None:
+        mini_kwargs = {} if provider_call_budget is None else {"provider_call_budget": provider_call_budget}
+        mini_model = HttpModel(cfg.mini_model, **mini_kwargs)
     return Deps(
-        model=_local_model(cfg),
+        model=local_model,
         bridge=HttpJevBridge(cfg.jev.url, timeout=cfg.jev.timeout),
         notifier=TelegramNotifier(cfg.notify.key_file) if cfg.notify else None,
         web=capabilities.web,
@@ -201,7 +219,7 @@ def _default_deps(cfg: Config, *, network_mode: str = "denied", ask_network=None
         skills_index=capabilities.skills_index,
         project_commands=capabilities.project_commands,
         mcp_call=mcp_call,
-        mini_model=HttpModel(cfg.mini_model) if cfg.mini_model is not None else None,
+        mini_model=mini_model,
         route_model_factory=route_factory,
         llm_switch=llm_switch,
         approval_mode="careful",
