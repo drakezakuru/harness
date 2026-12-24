@@ -381,7 +381,7 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
   const beforeUnload = await checkpoint(page);
   expect(beforeUnload.history.map(p => p.at)).toEqual([NOON, NOON + 31 * MIN]);
   expect(beforeUnload).toMatchObject({
-    version: 2, status: "active", passes: 2, startedAt: NOON, deadline: NOON + 180 * MIN, lastPassAt: NOON + 31 * MIN,
+    version: 2, status: "active", passes: 2, startedAt: NOON, deadline: NOON + 180 * MIN, updatedAt: NOON + 31 * MIN, lastPassAt: NOON + 31 * MIN,
   });
 
   // Really unload Studio while keeping this tab's sessionStorage. No Studio document exists during the gap.
@@ -401,7 +401,8 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
     throw error;
   }
   const resumed = await checkpoint(page);
-  expect(resumed).toMatchObject({ status: "active", objective: GOAL, startedAt: NOON, deadline: NOON + 180 * MIN, passes: 3 });
+  expect(resumed).toMatchObject({ status: "active", objective: GOAL, startedAt: NOON, deadline: NOON + 180 * MIN, passes: 3, lastPassAt: NOON + 51 * MIN });
+  expect(resumed.updatedAt).toBeGreaterThan(NOON + 50 * MIN);
   expect(resumed.history.map(p => p.at)).toEqual([NOON, NOON + 31 * MIN, NOON + 51 * MIN]);
   expect(resumed.history.slice(0, beforeUnload.history.length)).toEqual(beforeUnload.history);
   await page.goto("about:blank");
