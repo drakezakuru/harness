@@ -10,17 +10,17 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import hashlib
 import os
 import re
 import sqlite3
-import stat
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
 from .model import validate_provider_call_receipt
-from .nextgen_policy import NextGenPolicy, PolicyError, RootBinding
+from .nextgen_policy import NextGenPolicy, PinnedStateDirectory, PolicyError, RootBinding
 from .nextgen_program_store import (
     COMPOSITION_VERSION,
     ComponentEvidence,
@@ -69,8 +69,17 @@ _ACTIVE_ATTEMPTS = {
     AttemptStatus.PREPARED, AttemptStatus.IMPLEMENTING, AttemptStatus.VERIFYING,
     AttemptStatus.WHOLE_BODY_REVIEW, AttemptStatus.TAIL_REREVIEW, AttemptStatus.RETRY_WAIT,
 }
-_CODE = re.compile(r"[a-z][a-z0-9_.:-]{0,160}\Z").fullmatch
 _RECEIPT_SUFFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\.json\Z").fullmatch
+_STABLE_FAILURE_CODES = frozenset({
+    "adapter_failed", "provider_call_limit", "review_cancelled",
+    "attempt_evidence_unreadable", "builder_budget_exhausted", "builder_failed",
+    "builder_ended_modelerror", "builder_output_exceeded", "builder_timeout",
+    "cancelled", "cancelled_before_start", "executor_deadline_exceeded",
+    "foreign_candidate_path", "journal_evidence_exceeded", "journal_evidence_unreadable",
+    "missing_sha", "owned_cleanup_failed", "profile_unavailable", "program.nonpass",
+    "program.unknown", "review.inconclusive", "review.rejected", "review.repair_required",
+    "review.verification_required", "source_dirty", "termination_unconfirmed",
+})
 _MAX_DATABASE_BYTES = 64 * 1024 * 1024
 _MAX_RECORDS = 256
 _MAX_EVIDENCE_FILES = 256
@@ -97,118 +106,72 @@ def _one(rows: list[Any], code: str = "provider:state_lineage") -> Any:
     return rows[0]
 
 
-def _check_database_file(path: Path, *, missing_code: str) -> tuple[int, os.stat_result]:
-    """Open private inputs without any creation, chmod, recovery, or symlink hop."""
-    if not path.is_absolute() or path.resolve(strict=False) != path:
-        _fail("provider:state_path")
-    for parent in reversed(path.parents):
-        if parent == Path("/"):
-            continue
-        try:
-            info = parent.lstat()
-        except OSError as exc:
-            raise ProviderInspectionError(missing_code) from exc
-        if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode) \
-                or info.st_uid not in (0, os.getuid()):
-            _fail("provider:private_state_required")
-        shared = bool(stat.S_IMODE(info.st_mode) & 0o022)
-        if shared and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX):
-            _fail("provider:private_state_required")
-    directory = path.parent
-    try:
-        directory_info = directory.lstat()
-        if not stat.S_ISDIR(directory_info.st_mode) or stat.S_ISLNK(directory_info.st_mode) \
-                or directory_info.st_uid != os.getuid() \
-                or stat.S_IMODE(directory_info.st_mode) != 0o700:
-            _fail("provider:private_state_required")
-        database_info = path.lstat()
-    except FileNotFoundError as exc:
-        raise ProviderInspectionError(missing_code) from exc
-    except OSError as exc:
-        raise ProviderInspectionError("provider:inspection_unreadable") from exc
-    if not stat.S_ISREG(database_info.st_mode) or stat.S_ISLNK(database_info.st_mode) \
-            or database_info.st_uid != os.getuid() or database_info.st_nlink != 1 \
-            or database_info.st_mode & 0o077 \
-            or not 0 < database_info.st_size <= _MAX_DATABASE_BYTES:
-        _fail("provider:private_state_required")
-    try:
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
-    except FileNotFoundError as exc:
-        raise ProviderInspectionError(missing_code) from exc
-    except OSError as exc:
-        raise ProviderInspectionError("provider:inspection_unreadable") from exc
-    try:
-        opened = os.fstat(descriptor)
-        if not os.path.samestat(opened, database_info):
-            _fail("provider:state_changed")
-        return descriptor, opened
-    except BaseException:
-        os.close(descriptor)
-        raise
+def _state_error(exc: BaseException, missing_code: str) -> ProviderInspectionError:
+    """Map only known path failures to bounded public codes."""
+    detail = str(exc) if isinstance(exc, PolicyError) else ""
+    if detail in {"state:missing", "state:database_missing", "state:parent_missing"}:
+        return ProviderInspectionError(missing_code)
+    if isinstance(exc, sqlite3.Error):
+        return ProviderInspectionError("provider:state_invalid")
+    if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
+        return ProviderInspectionError("provider:private_state_required")
+    if "replaced" in detail or detail in {"state:changed", "state:close_incomplete"} \
+            or not isinstance(exc, PolicyError):
+        return ProviderInspectionError("provider:state_changed")
+    return ProviderInspectionError("provider:private_state_required")
 
 
 @contextmanager
 def _readonly_database(directory: Path, *, missing_code: str) -> Iterator[sqlite3.Connection]:
-    """Pin one existing private DB and permit SQLite reads only.
+    """Use the reviewed read-only pinned path; preserve primary and close errors.
 
-    Unlike ``NextGenStore``/``ProgramGenerationStore``, this never creates a
-    directory or database, executes schema DDL, changes ``user_version`` or
-    ``journal_mode``, or chmods a file.  A caller write is also refused by both
-    SQLite ``mode=ro`` and the explicit ``query_only`` connection setting.
+    ``PinnedStateDirectory`` owns parent/database/sidecar validation and checks
+    the live pathname before and after connection use.  It also closes SQLite in
+    a ``finally`` even when that verification fails.  This wrapper additionally
+    guarantees that root cleanup follows a connection-close failure without
+    replacing an earlier typed inspection failure.
     """
-    database = directory / "state.sqlite3"
-    database_fd = -1
-    directory_fd = -1
+    root: PinnedStateDirectory | None = None
     connection: sqlite3.Connection | None = None
-    opened: os.stat_result | None = None
+    failure: BaseException | None = None
+    close_failure: ProviderInspectionError | None = None
     try:
-        database_fd, opened = _check_database_file(database, missing_code=missing_code)
-        directory_fd = os.open(
-            directory,
-            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
-        )
-        if not os.path.samestat(os.fstat(directory_fd), directory.lstat()):
-            _fail("provider:state_changed")
-        uri = "file:/proc/self/fd/" + str(directory_fd) + "/state.sqlite3?mode=ro"
         try:
-            connection = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA query_only=ON")
-            connection.execute("PRAGMA trusted_schema=OFF")
-            connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute("PRAGMA busy_timeout=5000")
-            filename = connection.execute("PRAGMA database_list").fetchone()[2]
-            if not os.path.samestat(os.stat(filename), os.fstat(database_fd)):
-                _fail("provider:state_changed")
-        except ProviderInspectionError:
+            root = PinnedStateDirectory(directory, readonly=True)
+            info = root.stat("state.sqlite3")
+            if not 0 < info.st_size <= _MAX_DATABASE_BYTES:
+                _fail("provider:inspection_bounds")
+            connection = root.connect()
+            yield connection
+        except ProviderInspectionError as exc:
+            failure = exc
             raise
+        except PolicyError as exc:
+            failure = exc
+            raise _state_error(exc, missing_code) from exc
         except (OSError, sqlite3.Error) as exc:
-            raise ProviderInspectionError("provider:state_invalid") from exc
-        yield connection
-    except ProviderInspectionError:
-        raise
-    except (OSError, sqlite3.Error) as exc:
-        raise ProviderInspectionError("provider:inspection_unreadable") from exc
+            failure = exc
+            raise _state_error(exc, missing_code) from exc
+        except BaseException as exc:
+            failure = exc
+            raise
     finally:
-        close_failure = None
-        try:
-            if connection is not None:
-                if opened is not None and database_fd >= 0:
-                    current = os.fstat(database_fd)
-                    if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns) != (
-                            opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns):
-                        close_failure = ProviderInspectionError("provider:state_changed")
-                connection.close()
-        except (OSError, sqlite3.Error) as exc:
-            close_failure = ProviderInspectionError("provider:state_changed")
-        for descriptor in (directory_fd, database_fd):
-            if descriptor >= 0:
-                try:
-                    os.close(descriptor)
-                except OSError as exc:
-                    close_failure = close_failure or ProviderInspectionError("provider:inspection_unreadable")
+        if root is not None and connection is not None:
+            try:
+                root.close_connection(connection)
+            except (PolicyError, OSError, sqlite3.Error) as exc:
+                close_failure = _state_error(exc, missing_code)
+        if root is not None:
+            try:
+                root.close()
+            except (PolicyError, OSError) as exc:
+                close_failure = close_failure or _state_error(exc, missing_code)
         if close_failure is not None:
-            raise close_failure
+            if failure is None:
+                raise close_failure
+            # Descriptors were still drained.  Keep the original typed refusal;
+            # never leak an OS/provider message while noting cleanup failed.
+            failure.add_note(close_failure.args[0])
 
 
 def _schema(conn: sqlite3.Connection, table: str, version: int) -> None:
@@ -762,7 +725,7 @@ def _failure(state, execution, review, nonpass) -> dict[str, Any] | None:
         return {"kind": "unknown", "code": "unknown", "retry_after_s": None}
     if not code:
         return None
-    bounded = code if isinstance(code, str) and _CODE(code) is not None else "unknown"
+    bounded = code if isinstance(code, str) and code in _STABLE_FAILURE_CODES else "unknown"
     kind = "provider_call_limit" if bounded == "provider_call_limit" else "unknown"
     return {"kind": kind, "code": bounded, "retry_after_s": None}
 
