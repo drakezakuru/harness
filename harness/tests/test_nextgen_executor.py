@@ -652,9 +652,24 @@ def test_failed_wait_preserves_live_ownership_and_does_not_escalate_false_proof(
         assert os.getpgid(proc.pid) == proc.pid
     finally:
         try:
+            close_failure = None
             for descriptor in (read_fd, write_fd):
-                if descriptor >= 0:
-                    os.close(descriptor)
+                if descriptor < 0:
+                    continue
+                try:
+                    # Ownership of these raw FDs is retained: retry once, but
+                    # preserve permanent faults until all cleanup has run.
+                    for attempt in range(2):
+                        try:
+                            os.close(descriptor)
+                            break
+                        except OSError:
+                            if attempt:
+                                raise
+                except OSError as exc:
+                    close_failure = exc
+            if close_failure is not None:
+                raise close_failure
         finally:
             if proc is not None and proc.poll() is None:
                 assert os.getpgid(proc.pid) == proc.pid != os.getpgrp()
