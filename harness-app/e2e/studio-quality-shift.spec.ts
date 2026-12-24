@@ -252,7 +252,7 @@ test("nine actual five-minute callbacks sample changing DOM widths and compact o
   await expect(page.getByRole("log")).toHaveCount(0); // A QA-only shift never creates a fake-model thread.
 });
 
-test("hidden and unloaded renderers do not backfill; a closed tab does not hand off its checkpoint", async ({ page, context }) => {
+test("hidden and unloaded renderers do not backfill; a closed tab does not hand off its checkpoint", async ({ page, context }, info) => {
   await start(page);
   const first = await checkpoint(page);
   // Headless Chromium keeps tabs visible even with another tab in front. Simulate ONLY the
@@ -287,9 +287,47 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
   expect(completed).toEqual({ ...resumed, status: "completed", updatedAt: resumed.deadline });
   await page.clock.setSystemTime(new Date(NOON + 60 * MIN));
   await page.reload(); // A wall-clock correction cannot resurrect the observed completion.
+  expect(await checkpoint(page)).toEqual(completed);
   await page.waitForLoadState("domcontentloaded");
   await page.clock.runFor(100);
-  await expect(button(shift(page), "Local QA Completed")).toBeVisible({ timeout: 10_000 });
+  try {
+    await expect(button(shift(page), "Local QA Completed")).toBeVisible({ timeout: 10_000 });
+  } catch (error) {
+    try {
+      const diagnostic = await page.evaluate(() => {
+        const canvas = document.querySelector("main.st-canvas");
+        const card = document.querySelector('.hc-chat section.qs-card[aria-label="Local QA shift"]');
+        const toggles = [...document.querySelectorAll<HTMLButtonElement>(".hc-chat section.qs-card button.qs-toggle")];
+        const completedToggle = toggles.find(toggle => toggle.querySelector(".qs-state")?.textContent === "Completed");
+        const style = completedToggle ? getComputedStyle(completedToggle) : null;
+        const rect = completedToggle?.getBoundingClientRect();
+        const finite = (value: number) => Number.isFinite(value) ? value : null;
+        return {
+          chatCount: document.querySelectorAll(".hc-chat").length,
+          composerCount: document.querySelectorAll(".hc-chat .hc-composer").length,
+          canvasCount: document.querySelectorAll("main.st-canvas").length,
+          canvasInert: canvas ? canvas.hasAttribute("inert") : null,
+          qaCardCount: document.querySelectorAll(".hc-chat section.qs-card").length,
+          qaRegionCount: document.querySelectorAll('.hc-chat section.qs-card[aria-label="Local QA shift"]').length,
+          qaRegionClasses: card ? [...card.classList] : [],
+          qaToggleCount: toggles.length,
+          completedToggleCount: toggles.filter(toggle => toggle.querySelector(".qs-state")?.textContent === "Completed").length,
+          completedToggleClasses: completedToggle ? [...completedToggle.classList] : [],
+          completedToggleDisplay: style?.display ?? null,
+          completedToggleVisibility: style?.visibility ?? null,
+          completedToggleBox: rect ? {
+            x: finite(rect.x), y: finite(rect.y), width: finite(rect.width), height: finite(rect.height),
+          } : null,
+        };
+      });
+      console.log(`completed-reload-diagnostic: ${JSON.stringify(diagnostic)}`);
+      await info.attach("completed-reload-diagnostic", { body: JSON.stringify(diagnostic, null, 2), contentType: "application/json" });
+    } catch {
+      console.log("completed-reload-diagnostic: unavailable");
+      // A diagnostic failure must never replace the original role/locator failure.
+    }
+    throw error;
+  }
   expect(await checkpoint(page)).toEqual(completed);
   await page.close();
   const fresh = await context.newPage();

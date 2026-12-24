@@ -314,7 +314,10 @@ class PinnedStateDirectory:
     """
     _SIDECARS = ("state.sqlite3-wal", "state.sqlite3-shm", "state.sqlite3-journal")
 
-    def __init__(self, path):
+    def __init__(self, path, *, readonly=False):
+        if type(readonly) is not bool:
+            raise TypeError("state:readonly_requires_bool")
+        self._readonly = readonly
         raw = os.fspath(path)
         self.path = Path(os.path.abspath(raw))
         if (not isinstance(raw, str) or not Path(raw).is_absolute() or ".." in self.path.parts
@@ -333,7 +336,7 @@ class PinnedStateDirectory:
                 if part in ("", ".", ".."):
                     raise PolicyError("state:unsafe_component")
                 relative = relative + "/" + part
-                next_fd = self._open_directory(part, fd, part == self.path.name)
+                next_fd = self._open_directory(part, fd, part == self.path.name, readonly=self._readonly)
                 # Only the temporary filesystem root is retired here. Every
                 # validated ancestor remains owned by _nodes until close.
                 self._nodes.append((relative, next_fd))
@@ -348,10 +351,13 @@ class PinnedStateDirectory:
             if not self._nodes:
                 raise PolicyError("state:root_cannot_be_filesystem_root")
             self._fd = fd
-            flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            flags = os.O_RDONLY if self._readonly else os.O_RDWR
+            flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
             try:
                 database_fd = os.open("state.sqlite3", flags, dir_fd=self._fd)
             except FileNotFoundError:
+                if self._readonly:
+                    raise PolicyError("state:database_missing") from None
                 try:
                     database_fd = os.open("state.sqlite3", flags | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self._fd)
                 except FileExistsError:
@@ -414,13 +420,15 @@ class PinnedStateDirectory:
                     pass
 
     @staticmethod
-    def _open_directory(name, dir_fd, is_state):
+    def _open_directory(name, dir_fd, is_state, *, readonly=False):
         flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
         try:
             fd = os.open(name, flags, dir_fd=dir_fd)
         except FileNotFoundError:
             if not is_state:
                 raise PolicyError("state:parent_missing") from None
+            if readonly:
+                raise PolicyError("state:missing") from None
             try:
                 os.mkdir(name, 0o700, dir_fd=dir_fd)
             except FileExistsError:
@@ -523,19 +531,25 @@ class PinnedStateDirectory:
         self._check_sidecars(self._fd)
         conn = None
         try:
-            uri = "file:/proc/self/fd/" + str(self._fd) + "/state.sqlite3?mode=rw"
+            mode = "ro" if self._readonly else "rw"
+            uri = "file:/proc/self/fd/" + str(self._fd) + "/state.sqlite3?mode=" + mode
             conn = sqlite3.connect(uri, uri=True, timeout=5.0, isolation_level=None)
             self.verify_database(conn)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA busy_timeout=5000")
             conn.execute("PRAGMA trusted_schema=OFF")
-            # WAL indexes are memory-mapped and cannot safely be continually
-            # removed/recreated by short-lived pollers while a supervisor starts.
-            # FULL synchronous rollback journaling is durable without an mmap
-            # race; each commit remains crash-atomic across independent CLIs.
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.execute("PRAGMA synchronous=FULL")
+            if self._readonly:
+                # Session-local read settings remain enforced, but no database,
+                # journal, schema or durability mutation is made for inspection.
+                conn.execute("PRAGMA query_only=ON")
+            else:
+                # WAL indexes are memory-mapped and cannot safely be continually
+                # removed/recreated by short-lived pollers while a supervisor starts.
+                # FULL synchronous rollback journaling is durable without an mmap
+                # race; each commit remains crash-atomic across independent CLIs.
+                conn.execute("PRAGMA journal_mode=DELETE")
+                conn.execute("PRAGMA synchronous=FULL")
             self.verify_database(conn)
             return conn
         except BaseException:
