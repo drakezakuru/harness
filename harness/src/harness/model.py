@@ -27,6 +27,27 @@ class ModelError(RuntimeError):
     pass
 
 
+def _exception_status_text(value: object) -> str | None:
+    if value is None:
+        return None
+    return f"HTTP {value}" if type(value) is int and 100 <= value <= 599 else "HTTP invalid"
+
+
+def _exception_retry_after_text(value: object) -> str | None:
+    if value is None:
+        return None
+    if type(value) not in (int, float):
+        return "Retry-After invalid"
+    if type(value) is int and value.bit_length() > 1024:
+        return "Retry-After out_of_range"
+    try:
+        # Only exact numeric builtins reach formatting; adversarial __format__ or
+        # giant-int coercion cannot escape as an untyped diagnostic failure.
+        return f"Retry-After {value:g}s"
+    except (OverflowError, TypeError, ValueError):
+        return "Retry-After out_of_range"
+
+
 class ModelDeadline(ModelError):
     """The request did not complete within the job's remaining window."""
 
@@ -36,16 +57,20 @@ class ModelUnavailable(ModelError):
         self, *, usage_uncertain: bool, status: int | None = None, reason: str = "",
         kind: str = "model_unavailable", retry_after_s: float | None = None, model: str | None = None,
     ) -> None:
-        parts = [kind]
-        if status is not None:
-            parts.append(f"HTTP {status}")
-        if retry_after_s is not None:
-            parts.append(f"Retry-After {retry_after_s:g}s")
-        if model:
+        parts = [kind if type(kind) is str else "unknown"]
+        status_text = _exception_status_text(status)
+        if status_text is not None:
+            parts.append(status_text)
+        retry_after_text = _exception_retry_after_text(retry_after_s)
+        if retry_after_text is not None:
+            parts.append(retry_after_text)
+        if type(model) is str and model:
             parts.append(f"Model ID {model}")
-        if reason:
-            parts.append(reason)
-        if usage_uncertain and "usage_uncertain" not in reason:
+        reason_text = reason if type(reason) is str else ""
+        if reason_text:
+            parts.append(reason_text)
+        uncertain_for_text = usage_uncertain if type(usage_uncertain) is bool else True
+        if uncertain_for_text and "usage_uncertain" not in reason_text:
             parts.append("usage_uncertain")
         super().__init__(", ".join(parts))
         self.usage_uncertain = usage_uncertain
@@ -192,7 +217,8 @@ class ProviderCallBudget:
         if denied:
             self._deny()
 
-    def reserve(self) -> None:
+    def reserve(self) -> int:
+        """Reserve without refund and return this request's stable ordinal."""
         with self._lock:
             if self._reserved >= self.entitlement.limit:
                 denied = True
@@ -205,6 +231,7 @@ class ProviderCallBudget:
             self._deny()
         assert snapshot is not None
         self._write(snapshot)
+        return snapshot["reserved_attempts"]
 
     def transport_started(self) -> None:
         with self._lock:
@@ -383,6 +410,11 @@ class ModelCatalog:
 class GenerationProbe:
     ok: bool
     detail: str
+    # Sanitized transport diagnostics; never opaque exception/model text.
+    code: str = ""
+    http_status: int | None = None
+    retry_after_s: float | None = None
+    usage_uncertain: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -590,7 +622,7 @@ class HttpModel:
 
         budget = self._provider_call_budget
         if budget is not None:
-            budget.reserve()
+            req._nextgen_provider_call_ordinal = budget.reserve()
             # This is a conservative start/unknown record immediately before the
             # actual opener invocation. It is never relabelled as a completion.
             budget.transport_started()
@@ -601,6 +633,26 @@ class HttpModel:
         else:
             response = urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
         return _ProviderCallResponse(response, budget) if budget is not None else response
+
+    def _transport_unavailable(
+        self, failure: ModelUnavailable, req: urllib.request.Request, response_observed: bool,
+    ) -> ModelUnavailable:
+        budget = self._provider_call_budget
+        if budget is None or budget._receipt_path is None or isinstance(failure, ProviderCallLimit):
+            return failure
+        # Imported only at the allocated failure boundary, avoiding a module
+        # cycle and preserving legacy construction/no-receipt behavior.
+        from .nextgen_transport_failure import TransportFailureObservationError, record_transport_failure
+        try:
+            record_transport_failure(
+                budget=budget,
+                failure=failure,
+                attempt_ordinal=getattr(req, "_nextgen_provider_call_ordinal", None),
+                response_observed=response_observed,
+            )
+        except TransportFailureObservationError as observation:
+            raise observation from failure
+        return failure
 
     def _request(self, path: str, body: dict | None = None) -> urllib.request.Request:
         headers = build_host_transport_headers(gateway_headers=self._gateway_headers, api_key=self._key)
@@ -712,8 +764,10 @@ class HttpModel:
             body["stream"] = True
             body["stream_options"] = {"include_usage": True}
         req = self._request("/chat/completions", body)
+        response_observed = False
         try:
             with self._open(req, timeout) as resp:
+                response_observed = True
                 headers = getattr(resp, "headers", None)
                 ctype = (headers.get("Content-Type") or "") if headers else ""
                 if "text/event-stream" in ctype.lower():
@@ -760,17 +814,25 @@ class HttpModel:
                 had_reasoning=isinstance(reasoning, str) and bool(reasoning),
             )
         except urllib.error.HTTPError as exc:
-            raise _provider_failure(exc, self._cfg.model) from None
+            failure = _provider_failure(exc, self._cfg.model)
+            # A typed HTTPError proves a response arrived, not that a model
+            # answer was parsed, verified, healthy, or safe to retry.
+            raise self._transport_unavailable(failure, req, True) from None
+        except ModelUnavailable as exc:
+            raise self._transport_unavailable(exc, req, response_observed) from None
         except (HTTPException, urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             if isinstance(reason, TimeoutError):
                 if budget_limited:
                     raise ModelDeadline("HTTP model request timed out") from None
-                raise ModelUnavailable(usage_uncertain=True, kind="timeout") from None
+                failure = ModelUnavailable(usage_uncertain=True, kind="timeout")
+                raise self._transport_unavailable(failure, req, response_observed) from None
             if isinstance(reason, ConnectionRefusedError):
-                raise ModelUnavailable(usage_uncertain=False, kind="connection_refused") from None
+                failure = ModelUnavailable(usage_uncertain=False, kind="connection_refused")
+                raise self._transport_unavailable(failure, req, response_observed) from None
             if isinstance(reason, (HTTPException, ConnectionResetError, BrokenPipeError)):
-                raise ModelUnavailable(usage_uncertain=True, kind="connection_lost") from None
+                failure = ModelUnavailable(usage_uncertain=True, kind="connection_lost")
+                raise self._transport_unavailable(failure, req, response_observed) from None
             raise ModelError(f"модель не ответила: {type(exc).__name__}") from None
 
     def probe_generation(self) -> GenerationProbe:
@@ -779,8 +841,10 @@ class HttpModel:
                                    15 if self._cfg.timeout is None else min(self._cfg.timeout, 15),
                                    budget_limited=False)
         except ModelUnavailable as exc:
-            suffix = ", usage_uncertain" if exc.usage_uncertain else ""
-            return GenerationProbe(False, f"{exc}{suffix}")
+            # Preserve typed internal control flow in complete(), but never
+            # forward opaque reason/kind/model text into public doctor output.
+            from .nextgen_transport_failure import public_generation_probe
+            return public_generation_probe(exc)
         except ModelError as exc:
             return GenerationProbe(False, str(exc))
         if not reply.text.strip():
