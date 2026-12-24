@@ -244,7 +244,7 @@ def fixture_hanging_callable(call):
     return SessionReviewer(HangingGateway())(call)
 
 
-def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
+def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None, setup_clock=None):
     """Return an ordinary Popen only after its own FD-level readiness handshake.
 
     ``pass_fds`` is test-private, while the production spawn still owns a new
@@ -252,11 +252,17 @@ def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
     readiness. Cleanup on a fixture failure targets only the confirmed child.
     """
     import selectors
+    inherited = (write_fd,) + (() if setup_clock is None else (setup_clock.fd,))
 
     def spawn(*args, **kwargs):
         child = None
         try:
-            child = subprocess.Popen(*args, **kwargs, pass_fds=(write_fd,))
+            if setup_clock is not None:
+                setup_clock.freeze()
+                command = list(args[0])
+                command[3] = setup_clock.child_prelude() + command[3]
+                args = (command, *args[1:])
+            child = subprocess.Popen(*args, **kwargs, pass_fds=inherited)
             children.append(child)
             os.close(write_fd)
             if child.pid != os.getpgid(child.pid):
@@ -265,8 +271,24 @@ def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
                 selector.register(read_fd, selectors.EVENT_READ)
                 events = selector.select(timeout=3)
                 if not events:
+                    if child.poll() is not None:
+                        # A real child can type its own deadline error before the
+                        # promised readiness callback. Return the actual Popen so
+                        # production retains its result and exit/group evidence.
+                        return child
                     raise AssertionError("child readiness pipe did not establish sentinel/signal state")
-                if os.read(read_fd, 2) != b"R":
+                value = os.read(read_fd, 2)
+                if value != b"R":
+                    if value == b"":
+                        try:
+                            child.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            pass
+                        if child.poll() is not None:
+                            # Terminal EOF is not readiness and not success. Adopt
+                            # the exact exited process so _poll can retain its typed
+                            # result and prove the original group empty.
+                            return child
                     raise AssertionError("child terminated without its promised readiness byte")
             if child.poll() is not None:
                 raise AssertionError("child exited before the test could trigger its adverse path")
@@ -279,6 +301,10 @@ def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
                 child.wait(timeout=3)
             raise
         finally:
+            if setup_clock is not None:
+                # Ordinary readiness, terminal EOF and fixture exceptions all
+                # return to one continuously advancing absolute fixture clock.
+                setup_clock.release()
             for descriptor in (read_fd, write_fd):
                 try:
                     os.close(descriptor)
@@ -717,15 +743,24 @@ def test_synthetic_stdout_timeout_and_cancel_keep_typed_diagnostics_without_expo
     gateway = SyntheticChildOutputGateway(stage="hang", ignore_term=True, ready_fd=ready_write)
     on_ready = None if kind == "timeout" else lambda: cancel.request(
         "interrupt", reason="synthetic cancellation after readiness")
-    process = ReviewProcess(spawn=spawn_after_child_ready(
-        ready_read, ready_write, children, on_ready=on_ready))
+    setup_clock = PairSetupClock() if kind == "timeout" else None
+    real_clock = time.monotonic
+    if setup_clock is not None:
+        time.monotonic = setup_clock
     started = time.monotonic()
     try:
-        result = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process).review(
-            configuration, artifact)
+        process = ReviewProcess(spawn=spawn_after_child_ready(
+            ready_read, ready_write, children, on_ready=on_ready, setup_clock=setup_clock))
+        result = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process,
+                                clock=setup_clock or real_clock).review(configuration, artifact)
     finally:
-        for child in children:
-            assert_owned_group_empty_and_clean(child)
+        time.monotonic = real_clock
+        try:
+            for child in children:
+                assert_owned_group_empty_and_clean(child)
+        finally:
+            if setup_clock is not None:
+                setup_clock.close()
     assert len(children) == 1
     assert time.monotonic() - started < 4
     reason = "review_timeout" if kind == "timeout" else "review_cancelled"
@@ -738,6 +773,61 @@ def test_synthetic_stdout_timeout_and_cancel_keep_typed_diagnostics_without_expo
         _read_process_receipt(receipt_path.parent, artifact.validated_read(), kind="review", session_id=receipt_path.parent.name)
     saved = ReviewPipeline(SessionReviewer(gateway), cancel=cancel).resume(configuration, artifact)
     assert saved is not None and saved.status == "inconclusive"
+    if kind == "timeout":
+        # Keep parent-expiry distinct from the already-exited child's typed
+        # result. This direct ordering control fails if the deadline branch
+        # again skips _result: the old sequence emits only the fallback error.
+        from types import SimpleNamespace
+        from sqwidix.review_pipeline import _ProcessOperation
+        ordering_process = ReviewProcess()
+        operation = _ProcessOperation({}, tmp, time.monotonic() - 1)
+        operation.process = SimpleNamespace(returncode=2)
+        proof = ChildExitObservation("wait_exit_proof", pid=children[0].pid)
+
+        class ExitedChild:
+            def exited(self):
+                return True
+
+            def terminate(self):
+                return proof
+
+        operation.child = ExitedChild()
+        operation.started = True
+        operation.out = (tmp / "ordering-stdout").open("w+b")
+        operation.err = (tmp / "ordering-stderr").open("w+b")
+        events = []
+
+        def typed_result(_directory):
+            events.append(("result", "review_timeout"))
+            return {"format": "nextgen.review-child-return.v1",
+                    "error": "ReviewError", "code": "review_timeout"}
+
+        def record_failure(_operation, exc):
+            error = ordering_process._coerce_error(exc)
+            events.append(("failure", error.code))
+            return error
+
+        ordering_process._result = typed_result
+        ordering_process._fail = record_failure
+        try:
+            assert ordering_process._poll(operation, CancelToken()) is True
+        finally:
+            ordering_process._close_captures(operation)
+        assert events == [("result", "review_timeout"), ("failure", "review_timeout")]
+        terminal_children = []
+        terminal_read, terminal_write = os.pipe()
+        terminal = spawn_after_child_ready(terminal_read, terminal_write, terminal_children)(
+            [sys.executable, "-c", "raise SystemExit(2)"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        try:
+            assert terminal_children == [terminal]
+            assert terminal.poll() == 2
+            assert_owned_group_empty_and_clean(terminal)
+        finally:
+            if terminal.poll() is None:
+                os.killpg(terminal.pid, signal.SIGKILL)
+                terminal.wait(timeout=3)
 
 
 def test_receipt_rejects_unreadable_and_redacted_rows_without_encoding_their_content(fixture):
@@ -931,7 +1021,12 @@ def test_observed_primary_and_declared_fallback_are_required(fixture):
 
 def test_callable_reviewer_cannot_bypass_real_process_deadline(fixture):
     tmp, _repo, artifact = fixture
-    base = spec(tmp, artifact.path)
+    # Keep real trusted verification while avoiding unrelated user/site imports
+    # in that setup subprocess. The short real-process budget, hanging callable,
+    # and timeout/one-process-receipt assertions all remain unchanged.
+    setup_check = TrustedCheck(
+        "hidden", (sys.executable, "-I", "-S", "-c", "raise SystemExit(0)"), timeout_s=3)
+    base = spec(tmp, artifact.path, checks=(setup_check,))
     configuration = ReviewSpec("callable-hang", "parent", tmp / "callable-timeout",
                                base.technical, base.client, base.required_checks,
                                Budget(seconds=0.5, steps=12, cycles=1))
@@ -1589,3 +1684,1438 @@ def test_each_decision_binds_to_the_reopened_body_and_exact_tail(fixture, field,
             raise ReviewError(saved.reasons[-1])
         else:
             pipeline.require_accepted(configuration, path, artifact)
+
+
+class RealPairGateway(LocalConfiguredGateway):
+    """Real child gateways coordinated only by inherited FD readiness."""
+
+    def __init__(self, descriptors, *, modes=None, wait_exit="", capture_root="", event_fd=0):
+        super().__init__(modes=modes)
+        self.descriptors = dict(descriptors)
+        self.wait_exit = wait_exit
+        self.capture_root = str(capture_root)
+        self.event_fd = event_fd
+
+    def _event(self, profile, event):
+        if self.event_fd:
+            row = {"event": event, "view": profile.view, "pid": os.getpid(),
+                   "monotonic": time.monotonic()}
+            os.write(self.event_fd, (json.dumps(row, sort_keys=True) + "\n").encode("utf-8"))
+
+    @staticmethod
+    def _wait_readable(descriptor, timeout):
+        import select
+        if timeout <= 0:
+            raise ReviewError("review_timeout")
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise ReviewError("review_timeout")
+            # A subsecond fixture clock may be paused only during real child
+            # setup. The wait still observes the shared absolute fake deadline
+            # once that clock resumes; it is not refreshed by each poll.
+            if select.select([descriptor], [], [], min(left, 0.025))[0]:
+                return
+
+    def _wait_peer_exit(self, peer_pid, remaining_seconds):
+        # Linux PIDFD readiness is actual process-exit evidence, not a timer or
+        # a patched clock. The PID itself arrived from the peer's os.getpid().
+        descriptor = os.pidfd_open(peer_pid)
+        try:
+            self._wait_readable(descriptor, remaining_seconds)
+        finally:
+            os.close(descriptor)
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        if self.capture_root:
+            root = Path(self.capture_root)
+            root.mkdir(mode=0o700, exist_ok=True)
+            record = {"view": profile.view, "pid": os.getpid(), "messages": messages,
+                      "remaining_seconds": remaining_seconds, "entered_monotonic": time.monotonic()}
+            (root / (profile.view + ".json")).write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+            self._event(profile, "callback-captured")
+        mode = self.modes.get(profile.view, "pass")
+        if mode == "hang":
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        write_fd = self.descriptors["t2c_w"] if profile.view == "technical" else self.descriptors["c2t_w"]
+        read_fd = self.descriptors["c2t_r"] if profile.view == "technical" else self.descriptors["t2c_r"]
+        # Both model invocations advertise their real PID before either adverse
+        # result. A sequential driver cannot satisfy this two-way barrier.
+        os.write(write_fd, str(os.getpid()).encode("ascii"))
+        self._wait_readable(read_fd, remaining_seconds)
+        peer_pid = int(os.read(read_fd, 64))
+        assert peer_pid > 1 and peer_pid != os.getpid()
+        os.kill(peer_pid, 0)
+        self._event(profile, "overlap")
+        if self.wait_exit == profile.view:
+            self._wait_peer_exit(peer_pid, remaining_seconds)
+            self._event(profile, "peer-exited")
+        if mode == "safe-stdout":
+            os.write(1, b"ordinary child diagnostics\n")
+            mode = "pass"
+        elif mode == "secret":
+            os.write(1, b"sk-" + b"Aa0" * 10)
+            mode = "pass"
+        if mode == "hang":
+            signal.pause()
+            raise AssertionError("unreachable bounded pair fixture")
+        previous = self.modes.get(profile.view)
+        self.modes[profile.view] = mode
+        try:
+            reply = super().complete(profile, messages, remaining_seconds=remaining_seconds)
+        finally:
+            if previous is None:
+                self.modes.pop(profile.view, None)
+            else:
+                self.modes[profile.view] = previous
+        self._event(profile, "model-complete")
+        return reply
+
+
+class PairSetupClock:
+    """Shared test-only monotonic gate around real child process setup.
+
+    Time is real until the first spawn, frozen only while the required real
+    gateway callbacks are established, then continues from the same absolute
+    instant. Neither the configured budget nor its common deadline is changed.
+    """
+
+    def __init__(self):
+        import mmap
+        import struct
+        self._struct = struct
+        self._real = time.monotonic
+        self.fd = os.memfd_create("nextgen-review-test-clock")
+        os.ftruncate(self.fd, 24)
+        self._memory = mmap.mmap(self.fd, 24)
+        self._struct.pack_into("<ddd", self._memory, 0, 0.0, 0.0, 0.0)
+
+    def _state(self):
+        return self._struct.unpack_from("<ddd", self._memory)
+
+    def __call__(self):
+        mode, frozen, resumed = self._state()
+        if mode == 0.0:
+            return self._real()
+        if mode == 1.0:
+            return frozen
+        return frozen + max(0.0, self._real() - resumed)
+
+    def freeze(self):
+        mode, frozen, resumed = self._state()
+        if mode == 0.0:
+            self._struct.pack_into("<ddd", self._memory, 0, 1.0, self._real(), resumed)
+
+    def release(self):
+        mode, frozen, _resumed = self._state()
+        if mode == 1.0:
+            self._struct.pack_into("<ddd", self._memory, 0, 2.0, frozen, self._real())
+
+    def close(self):
+        self._memory.close()
+        os.close(self.fd)
+
+    def child_prelude(self):
+        # The real Popen command remains a fresh interpreter/session/PGID. Only
+        # its monotonic function reads this inherited shared test clock.
+        return (
+            "import mmap as _pair_mmap, struct as _pair_struct, time as _pair_time\n"
+            "_pair_real_clock = _pair_time.monotonic\n"
+            "_pair_clock_map = _pair_mmap.mmap(" + str(self.fd) + ", 24)\n"
+            "def _pair_setup_clock():\n"
+            "    mode, frozen, resumed = _pair_struct.unpack_from('<ddd', _pair_clock_map)\n"
+            "    if mode == 0.0:\n"
+            "        return _pair_real_clock()\n"
+            "    if mode == 1.0:\n"
+            "        return frozen\n"
+            "    return frozen + max(0.0, _pair_real_clock() - resumed)\n"
+            "_pair_time.monotonic = _pair_setup_clock\n"
+        )
+
+
+def pair_descriptors():
+    t2c_r, t2c_w = os.pipe()
+    c2t_r, c2t_w = os.pipe()
+    event_r, event_w = os.pipe()
+    return {"t2c_r": t2c_r, "t2c_w": t2c_w, "c2t_r": c2t_r, "c2t_w": c2t_w,
+            "event_r": event_r, "event_w": event_w,
+            # Metadata is deliberately not an inherited OS descriptor. Complete
+            # rows and partial bytes survive a particular spawn's readiness wait.
+            "event_buffer": {"received": bytearray(), "events": []}}
+
+
+def close_pair_descriptors(descriptors):
+    for descriptor in descriptors.values():
+        if type(descriptor) is not int:
+            continue
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+
+
+def pair_spawn(descriptors, children, identities, *, setup_clock=None, ready_children=0):
+    inherited = tuple(descriptor for descriptor in descriptors.values() if type(descriptor) is int)
+    inherited += () if setup_clock is None else (setup_clock.fd,)
+    real_spawn = subprocess.Popen
+    event_buffer = descriptors["event_buffer"]
+    received = event_buffer["received"]
+    captured = event_buffer["events"]
+
+    def wait_callback(child, view):
+        import select
+        pidfd = os.pidfd_open(child.pid)
+        try:
+            outer = setup_clock._real() + 10.0
+            while True:
+                left = outer - setup_clock._real()
+                if left <= 0:
+                    raise AssertionError("real child callback readiness was not established")
+                readable, _writable, _exceptional = select.select(
+                    [descriptors["event_r"], pidfd], [], [], min(0.1, left))
+                if descriptors["event_r"] in readable:
+                    received.extend(os.read(descriptors["event_r"], 65536))
+                    ready = False
+                    while b"\n" in received:
+                        line, _separator, remainder = received.partition(b"\n")
+                        received[:] = remainder
+                        event = json.loads(line)
+                        # A readiness read owns the raw FD bytes, not just its
+                        # target. Retain every complete row before any return.
+                        captured.append(event)
+                        if (event.get("event"), event.get("view")) == ("callback-captured", view):
+                            ready = True
+                    if ready:
+                        return
+                if pidfd in readable and child.poll() is not None:
+                    raise AssertionError("child exited before its required gateway callback")
+        finally:
+            os.close(pidfd)
+
+    def spawn(command, **kwargs):
+        if setup_clock is not None:
+            setup_clock.freeze()
+            command = list(command)
+            command[3] = setup_clock.child_prelude() + command[3]
+        child = real_spawn(command, **kwargs, pass_fds=inherited)
+        children.append(child)
+        proc_stat = Path("/proc") / str(child.pid) / "stat"
+        identities.append({"pid": child.pid, "pgid": os.getpgid(child.pid),
+                           "start_ticks": proc_stat.read_text(encoding="ascii").split()[21],
+                           "session_id": Path(command[-1]).parent.name})
+        if setup_clock is not None:
+            request = json.loads(Path(command[-1]).read_text(encoding="utf-8"))
+            view = json.loads(request["whole_input"]["input"])["view"]
+            wait_callback(child, view)
+            if len(children) == ready_children:
+                setup_clock.release()
+        return child
+
+    return spawn
+
+
+def pair_events(descriptors):
+    event_buffer = descriptors["event_buffer"]
+    received = event_buffer["received"]
+    captured = event_buffer["events"]
+    events = list(captured)
+    captured.clear()
+    os.set_blocking(descriptors["event_r"], False)
+    while True:
+        try:
+            block = os.read(descriptors["event_r"], 65536)
+        except BlockingIOError:
+            break
+        if not block:
+            break
+        received.extend(block)
+    while b"\n" in received:
+        line, _separator, remainder = received.partition(b"\n")
+        received[:] = remainder
+        events.append(json.loads(line))
+    return events
+
+
+def assert_pair_processes_reaped(children, identities):
+    from test_nextgen_executor import _assert_exact_group_empty
+    assert len(children) == len(identities) == 2
+    for child, identity in zip(children, identities, strict=True):
+        assert child.returncode is not None
+        assert identity["pid"] == child.pid
+        assert identity["pgid"] == child.pid != os.getpgrp()
+        _assert_exact_group_empty(child.pid)
+
+
+def finish_pair_children(children):
+    for child in children:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+        child.wait(timeout=3)
+
+
+def pair_budget_configuration(tmp, artifact, request_id, seconds):
+    base = spec(tmp, artifact.path, request_id=request_id)
+    return ReviewSpec(request_id, "parent-correlation", tmp / "state", base.technical, base.client,
+                      base.required_checks, Budget(seconds=seconds, steps=2, cycles=1))
+
+
+class InterruptOnFirstReceipt(ReviewProcess):
+    """Deliver one genuine SIGINT to this test process at the first seal."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.signals_sent = 0
+
+    def _receipt(self, directory, request_file, whole_bytes, reason, termination=None):
+        if not self.signals_sent:
+            self.signals_sent += 1
+            os.kill(os.getpid(), signal.SIGINT)
+        return super()._receipt(directory, request_file, whole_bytes, reason, termination)
+
+
+class InterruptFirstUnknownClose(ReviewProcess):
+    """Strike capture close only after real group cleanup returned UNKNOWN."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.signals_sent = 0
+        self.close_calls = 0
+        self.operations = []
+        self.interrupted_close = None
+
+    def _start(self, operation):
+        self.operations.append(operation)
+        return super()._start(operation)
+
+    def _close_captures(self, operation):
+        self.close_calls += 1
+        if self.signals_sent == 0:
+            child = operation.child
+            assert child is not None
+            assert operation.termination is not None
+            assert operation.termination.termination_proof == "unknown"
+            os.killpg(child.pgid, 0)
+            self.interrupted_close = {
+                "pid": child.process.pid,
+                "pgid": child.pgid,
+                "leader_returncode": child.process.poll(),
+                "termination": operation.termination.__dict__,
+            }
+            self.signals_sent += 1
+            os.kill(os.getpid(), signal.SIGINT)
+        return super()._close_captures(operation)
+
+
+def interrupt_owned_identity(child, command):
+    stat_row = (Path("/proc") / str(child.pid) / "stat").read_text(encoding="ascii").split()
+    return {"pid": child.pid, "pgid": os.getpgid(child.pid), "os_session_id": os.getsid(child.pid),
+            "start_ticks": stat_row[21], "session_id": Path(command[-1]).parent.name}
+
+
+def interrupt_pair_spawn(descriptors, children, identities):
+    spawn = pair_spawn(descriptors, children, identities)
+
+    def recorded_spawn(command, **kwargs):
+        child = spawn(command, **kwargs)
+        identities[-1]["os_session_id"] = os.getsid(child.pid)
+        return child
+
+    return recorded_spawn
+
+
+def interrupt_cleanup_evidence(children, identities):
+    """Prove only the known synthetic groups exited; never scan host processes."""
+    from test_nextgen_executor import _assert_exact_group_empty
+
+    assert len(children) == len(identities)
+    records = []
+    for child, identity in zip(children, identities, strict=True):
+        assert identity["pid"] == identity["pgid"] == identity["os_session_id"] == child.pid != os.getpgrp()
+        returncode = child.wait(timeout=3)
+        _assert_exact_group_empty(identity["pgid"])
+        records.append({**identity, "returncode": returncode,
+                        "leader_wait": "wait_exit_proof", "owned_group": "empty"})
+    return records
+
+
+def finish_interrupt_children(children, identities):
+    from test_nextgen_executor import _cleanup_exact_group
+
+    for child, identity in zip(children, identities, strict=True):
+        if child.poll() is None:
+            try:
+                os.killpg(identity["pgid"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        child.wait(timeout=3)
+    for identity in identities:
+        _cleanup_exact_group(identity["pgid"])
+
+
+def write_interrupt_report(path, process, cancel, records, **extra):
+    path.write_text(json.dumps({"signals_sent": process.signals_sent,
+                                "keyboard_interrupt_propagated": True,
+                                "durable_owner_stop_set": cancel.is_set,
+                                "owned_children": records, **extra}, indent=2, sort_keys=True),
+                    encoding="utf-8")
+
+
+def test_default_public_sigint_during_receipt_never_starts_client(fixture):
+    from sqwidix.stop import CancelToken
+
+    tmp, _repo, artifact = fixture
+    configuration = pair_budget_configuration(tmp, artifact, "default-sigint-receipt", 15.0)
+    children, identities = [], []
+
+    def spawn(command, **kwargs):
+        child = subprocess.Popen(command, **kwargs)
+        children.append(child)
+        identities.append(interrupt_owned_identity(child, command))
+        return child
+
+    cancel = CancelToken()
+    process = InterruptOnFirstReceipt(spawn=spawn)
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()), cancel=cancel, process=process)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            # No pair executor: this is the unchanged public sequential wiring.
+            pipeline.review(configuration, artifact)
+        assert process.signals_sent == 1
+        assert len(children) == len(identities) == 1
+        records = interrupt_cleanup_evidence(children, identities)
+        assert records[0]["returncode"] == 0
+        assert not cancel.is_set
+        claims = list((configuration.state_root / configuration.request_id / "sessions").glob("*.json"))
+        assert len(claims) == 1
+        assert json.loads(claims[0].read_text(encoding="utf-8"))["state"] == "pending"
+        assert not list((configuration.state_root / configuration.request_id / "processes").glob(
+            "*/process-receipt.json"))
+        assert not pipeline._result_path(configuration).exists()
+        write_interrupt_report(tmp / "default-sigint-receipt-cleanup.json", process, cancel, records,
+                               public_pair_executor_injected=False, child_count=len(children))
+    finally:
+        finish_interrupt_children(children, identities)
+
+
+def test_default_sigint_cleanup_error_preserves_interrupt(fixture, monkeypatch):
+    from sqwidix.stop import CancelToken
+
+    tmp, _repo, artifact = fixture
+    configuration = pair_budget_configuration(tmp, artifact, "default-sigint-close-error", 15.0)
+    children, identities, captures = [], [], []
+
+    def spawn(command, **kwargs):
+        child = subprocess.Popen(command, **kwargs)
+        children.append(child)
+        identities.append(interrupt_owned_identity(child, command))
+        return child
+
+    cancel = CancelToken()
+    process = ReviewProcess(spawn=spawn)
+    process.signals_sent = 0
+
+    def interrupt_result(directory):
+        process.signals_sent += 1
+        os.kill(os.getpid(), signal.SIGINT)
+        return ReviewProcess._result(directory)
+
+    real_close = process._close_captures
+    close_failure = [True]
+
+    def fail_first_close(operation):
+        captures.append(operation)
+        if close_failure[0]:
+            close_failure[0] = False
+            raise OSError("synthetic capture close failure during SIGINT cleanup")
+        return real_close(operation)
+
+    monkeypatch.setattr(process, "_result", interrupt_result)
+    monkeypatch.setattr(process, "_close_captures", fail_first_close)
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()), cancel=cancel, process=process)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.review(configuration, artifact)
+        assert process.signals_sent == 1 and not close_failure[0]
+        assert len(children) == len(identities) == 1
+        records = interrupt_cleanup_evidence(children, identities)
+        assert records[0]["returncode"] == 0
+        assert not cancel.is_set
+        assert not pipeline._result_path(configuration).exists()
+        write_interrupt_report(tmp / "default-sigint-close-error-cleanup.json", process, cancel, records,
+                               capture_close_failure_observed=True)
+    finally:
+        for operation in captures:
+            real_close(operation)
+        finish_interrupt_children(children, identities)
+
+
+class InterruptDescendantGateway(RealPairGateway):
+    """A TERM-resistant real descendant confirms readiness before technical returns."""
+
+    def available(self, profile):
+        if profile.view == "client":
+            source = (
+                "import json,os,signal,sys; from pathlib import Path; "
+                "signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+                "row={'pid':os.getpid(),'pgid':os.getpgid(0),'ppid':os.getppid(),"
+                "'os_session_id':os.getsid(0),'start_ticks':Path('/proc/self/stat').read_text().split()[21]}; "
+                "os.write(int(sys.argv[1]),json.dumps(row,sort_keys=True).encode('ascii')); signal.pause()"
+            )
+            subprocess.Popen([sys.executable, "-I", "-c", source, str(self.descriptors["descendant_w"])],
+                             stdin=subprocess.DEVNULL, close_fds=True,
+                             pass_fds=(self.descriptors["descendant_w"],))
+        return True
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        if profile.view == "technical":
+            self._wait_readable(self.descriptors["descendant_r"], remaining_seconds)
+            row = json.loads(os.read(self.descriptors["descendant_r"], 4096))
+            assert row["pgid"] != os.getpid() and row["os_session_id"] == row["pgid"]
+            root = Path(self.capture_root)
+            root.mkdir(mode=0o700, exist_ok=True)
+            (root / "descendant.json").write_text(json.dumps(row, sort_keys=True), encoding="ascii")
+        return super().complete(profile, messages, remaining_seconds=remaining_seconds)
+
+
+def test_pair_sigint_during_receipt_propagates_and_reaps_descendant(fixture):
+    from test_nextgen_executor import _assert_exact_group_empty
+    from sqwidix.stop import CancelToken
+
+    tmp, _repo, artifact = fixture
+    descendant_r, descendant_w = os.pipe()
+    descriptors = {**pair_descriptors(), "descendant_r": descendant_r, "descendant_w": descendant_w}
+    children, identities = [], []
+    configuration = pair_budget_configuration(tmp, artifact, "pair-sigint-receipt", 15.0)
+    capture = tmp / "pair-sigint-capture"
+    gateway = InterruptDescendantGateway(descriptors, modes={"technical": "pass", "client": "hang"},
+                                         capture_root=capture, event_fd=descriptors["event_w"])
+    cancel = CancelToken()
+    process = InterruptOnFirstReceipt(spawn=interrupt_pair_spawn(descriptors, children, identities))
+    pipeline = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert process.signals_sent == 1
+        assert len(children) == len(identities) == 2
+        records = interrupt_cleanup_evidence(children, identities)
+        assert [row["returncode"] for row in records] == [0, -signal.SIGKILL]
+        assert not cancel.is_set
+        descendant = json.loads((capture / "descendant.json").read_text(encoding="ascii"))
+        assert descendant["pgid"] == descendant["os_session_id"] == identities[1]["pgid"]
+        assert descendant["ppid"] == children[1].pid
+        _assert_exact_group_empty(descendant["pgid"])
+        proofs = [json.loads(path.read_text(encoding="utf-8")) for path in
+                  (configuration.state_root / configuration.request_id / "processes").glob("*/process-receipt.json")]
+        assert len(proofs) == 1
+        assert proofs[0]["reason"] == "review_cancelled"
+        assert proofs[0]["termination"] == {"termination_proof": "wait_exit_proof", "reason": "",
+                                             "pid": children[1].pid}
+        assert not pipeline._result_path(configuration).exists()
+        write_interrupt_report(tmp / "pair-sigint-receipt-cleanup.json", process, cancel, records,
+                               public_pair_executor_injected=True, descendant=descendant,
+                               receipt_count=len(proofs))
+    finally:
+        finish_interrupt_children(children, identities)
+        close_pair_descriptors(descriptors)
+
+
+@pytest.mark.parametrize("interrupt_child", [1, 2])
+def test_pair_sigint_during_incomplete_registration_cleans_started_children(
+        fixture, monkeypatch, interrupt_child):
+    import sqwidix.review_pipeline as module
+    from sqwidix.stop import CancelToken
+
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    configuration = pair_budget_configuration(
+        tmp, artifact, "pair-sigint-registration-" + str(interrupt_child), 15.0)
+    gateway = RealPairGateway(descriptors, modes={"technical": "hang", "client": "hang"})
+    cancel = CancelToken()
+    process = InterruptOnFirstReceipt(spawn=interrupt_pair_spawn(descriptors, children, identities))
+    pipeline = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process)
+    real_owned_child = module.OwnedChild
+
+    def incomplete_registration(child, **kwargs):
+        owned = real_owned_child(child, **kwargs)
+        if len(children) == interrupt_child:
+            # Popen and OwnedChild construction succeeded, but assignment to the
+            # operation has not completed when the genuine signal arrives.
+            os.kill(os.getpid(), signal.SIGINT)
+        return owned
+
+    monkeypatch.setattr(module, "OwnedChild", incomplete_registration)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert len(children) == len(identities) == interrupt_child
+        records = interrupt_cleanup_evidence(children, identities)
+        assert not cancel.is_set
+        assert not pipeline._result_path(configuration).exists()
+        write_interrupt_report(tmp / ("pair-sigint-registration-" + str(interrupt_child) + "-cleanup.json"),
+                               process, cancel, records, interrupt_child=interrupt_child)
+    finally:
+        finish_interrupt_children(children, identities)
+        close_pair_descriptors(descriptors)
+
+
+@pytest.mark.parametrize("control_type", [SystemExit, GeneratorExit])
+def test_seal_propagates_non_exception_control_flow(tmp_path, monkeypatch, control_type):
+    from sqwidix.review_pipeline import _ProcessOperation
+
+    operation = _ProcessOperation({}, tmp_path, time.monotonic() + 5)
+    operation.request_file = tmp_path / "request.json"
+    process = ReviewProcess()
+
+    def interrupt_receipt(*_args, **_kwargs):
+        raise control_type(19)
+
+    monkeypatch.setattr(process, "_receipt", interrupt_receipt)
+    with pytest.raises(control_type) as failure:
+        process._seal(operation)
+    assert failure.value.args == (19,)
+    assert operation.done
+
+
+@pytest.mark.parametrize("mode", ["default", "pair"])
+def test_public_sigint_close_retains_unknown_liveness_and_drains(fixture, mode):
+    import select
+    from sqwidix.stop import CancelToken
+    from test_nextgen_executor import _assert_exact_group_empty
+
+    tmp, _repo, artifact = fixture
+    configuration = pair_budget_configuration(tmp, artifact, "sigint-close-unknown-" + mode, 15.0)
+    children, identities, signal_calls = [], [], []
+    ready_r, ready_w = os.pipe()
+    process = None
+    report = {}
+
+    def spawn(command, **kwargs):
+        child = subprocess.Popen(command, **kwargs, pass_fds=(ready_w,))
+        children.append(child)
+        identities.append(interrupt_owned_identity(child, command))
+        assert select.select([ready_r], [], [], 5)[0], "child readiness timeout"
+        assert os.read(ready_r, 1) == b"R"
+        assert child.poll() is None
+        return child
+
+    def signal_group(pgid, sig):
+        signal_calls.append({"pgid": pgid, "signal": signal.Signals(sig).name,
+                             "after_parent_interrupt": process.signals_sent > 0})
+        if sig == signal.SIGKILL:
+            raise PermissionError("injected real-PGID SIGKILL failure")
+        os.killpg(pgid, sig)
+
+    def group_alive(pgid):
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    gateway = HangingGateway(stage="output", ignore_term=True, ready_fd=ready_w)
+    cancel = CancelToken()
+    process = InterruptFirstUnknownClose(spawn=spawn, signal_group=signal_group)
+    pipeline = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process)
+    result = None
+    interrupted = False
+    try:
+        try:
+            if mode == "pair":
+                result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+            else:
+                # No pair executor: the default remains one real sequential child.
+                result = pipeline.review(configuration, artifact)
+        except KeyboardInterrupt:
+            interrupted = True
+
+        process_root = configuration.state_root / configuration.request_id / "processes"
+        process_dirs = {path.name: path for path in process_root.glob("*") if path.is_dir()}
+        live = []
+        for child, identity in zip(children, identities, strict=True):
+            if group_alive(identity["pgid"]):
+                live.append({**identity, "leader_returncode": child.poll()})
+        liveness = {}
+        receipts = {}
+        for session_id, directory in process_dirs.items():
+            liveness_path = directory / "liveness.json"
+            receipt_path = directory / "process-receipt.json"
+            if liveness_path.exists():
+                liveness[session_id] = json.loads(liveness_path.read_text(encoding="utf-8"))
+            if receipt_path.exists():
+                receipts[session_id] = json.loads(receipt_path.read_text(encoding="utf-8"))
+        claims = {}
+        for path in (configuration.state_root / configuration.request_id / "sessions").glob("*.json"):
+            claims[path.stem] = json.loads(path.read_text(encoding="utf-8"))
+        operations = [{
+            "role": operation.role,
+            "session_id": operation.directory.name,
+            "done": operation.done,
+            "error": None if operation.error is None else operation.error.code,
+            "reason": operation.reason,
+            "termination": None if operation.termination is None else operation.termination.__dict__,
+            "captures_closed": all(stream is None or stream.closed for stream in (operation.out, operation.err)),
+        } for operation in process.operations]
+        live_sessions = {row["session_id"] for row in live}
+        missing_liveness = [row["session_id"] for row in live if row["session_id"] not in liveness]
+        typed_failure_live = [row["session_id"] for row in operations
+                              if row["done"] and row["error"] == "reviewer_call_failed"
+                              and row["session_id"] in live_sessions]
+        post_interrupt_drains = {identity["pgid"]: sum(
+            1 for row in signal_calls
+            if row["pgid"] == identity["pgid"] and row["signal"] == "SIGKILL"
+            and row["after_parent_interrupt"]) for identity in identities}
+        report = {
+            "case": mode,
+            "signals_sent": process.signals_sent,
+            "close_calls": process.close_calls,
+            "interrupted_close": process.interrupted_close,
+            "keyboard_interrupt_propagated": interrupted,
+            "pipeline_result": None if result is None else result.as_dict(),
+            "durable_pipeline_result_exists": pipeline._result_path(configuration).exists(),
+            "durable_owner_stop_set": cancel.is_set,
+            "child_count": len(children),
+            "live_before_test_cleanup": live,
+            "operations": operations,
+            "liveness": liveness,
+            "receipt_reasons": {key: value["reason"] for key, value in receipts.items()},
+            "pending_claims": [key for key, value in claims.items() if value.get("state") == "pending"],
+            "complete_claims": [key for key, value in claims.items() if value.get("state") == "complete"],
+            "missing_liveness_for_live_owned_groups": missing_liveness,
+            "typed_reviewer_call_failed_with_live_owned_group": typed_failure_live,
+            "post_interrupt_sigkill_drain_attempts": post_interrupt_drains,
+            "termination_signals_before_fixture_cleanup": signal_calls,
+        }
+
+        assert interrupted and process.signals_sent == 1
+        assert result is None and not pipeline._result_path(configuration).exists()
+        assert not cancel.is_set
+        assert len(children) == len(identities) == (2 if mode == "pair" else 1)
+        assert live_sessions == {identity["session_id"] for identity in identities}
+        assert not report["complete_claims"]
+        assert not typed_failure_live
+        assert not missing_liveness
+        assert post_interrupt_drains == {identity["pgid"]: 1 for identity in identities}
+        assert all(row["captures_closed"] for row in operations)
+        assert all(row["done"] and row["error"] == "termination_unconfirmed" for row in operations)
+        assert all(row["termination"]["termination_proof"] == "unknown" for row in operations)
+        for identity in identities:
+            retained = liveness[identity["session_id"]]
+            assert retained["state"] == "unknown"
+            assert retained["reason"] == "termination_signal_unconfirmed"
+            assert retained["pid"] == identity["pid"]
+            assert retained["pgid"] == identity["pgid"]
+            receipt = receipts.get(identity["session_id"])
+            if receipt is not None:
+                assert receipt["reason"] == "termination_unconfirmed"
+                assert receipt["termination"]["termination_proof"] == "unknown"
+                assert receipt["termination"]["pid"] == identity["pid"]
+    finally:
+        # This separate fixture cleanup never feeds the post-interrupt drain
+        # assertions above. It targets only captured real descendant PGIDs.
+        if process is not None:
+            for operation in process.operations:
+                ReviewProcess._close_captures(operation)
+        for child, identity in zip(children, identities, strict=True):
+            if group_alive(identity["pgid"]):
+                os.killpg(identity["pgid"], signal.SIGKILL)
+            child.wait(timeout=3)
+        for identity in identities:
+            _assert_exact_group_empty(identity["pgid"])
+        for descriptor in (ready_r, ready_w):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        report["test_cleanup"] = {
+            "child_returncodes": [child.returncode for child in children],
+            "exact_owned_pgids_empty": [identity["pgid"] for identity in identities],
+        }
+        report_path = tmp / ("sigint-close-unknown-" + mode + "-cleanup.json")
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+        report_path.chmod(0o600)
+
+
+def test_pair_real_barrier_reverse_completion_order_and_fresh_identities(fixture):
+    tmp, _repo, artifact = fixture
+    prior_sessions, prior_pids = set(), set()
+    real_clock = time.monotonic
+    for iteration in range(2):
+        descriptors = pair_descriptors()
+        children, identities, lifecycle = [], [], []
+        capture_root = tmp / ("pair-capture-" + str(iteration))
+        gateway = RealPairGateway(descriptors, wait_exit="technical", capture_root=capture_root,
+                                  event_fd=descriptors["event_w"])
+        configuration = pair_budget_configuration(tmp, artifact, "pair-reverse-" + str(iteration), 5.0)
+        setup_clock = PairSetupClock()
+        try:
+            # Freeze only real child setup through both actual FD callbacks.
+            # The absolute D and configured 5.0 seconds are never recomputed;
+            # pair_spawn releases into continuously advancing time before waits.
+            time.monotonic = setup_clock
+            pipeline = ReviewPipeline(
+                SessionReviewer(gateway), clock=setup_clock,
+                process=ReviewProcess(spawn=pair_spawn(
+                    descriptors, children, identities, setup_clock=setup_clock, ready_children=2),
+                    observe=lambda event, role, message: lifecycle.append((event, role, message))))
+            entered = time.monotonic()
+            result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+            assert result.status == "accepted", result.as_dict()
+            assert result.budget.steps_reported == 2 and result.budget.remaining_steps == 0
+            assert len(result.attempts) == 1
+            assert lifecycle[:2] == [("start", "technical", "complete"),
+                                     ("start", "client", "complete")]
+            assert [item for item in lifecycle if item[0] == "result"] == [
+                ("result", "client", "complete"), ("result", "technical", "complete")]
+            assert_pair_processes_reaped(children, identities)
+            assert {child.returncode for child in children} == {0}
+            events = pair_events(descriptors)
+            assert [row["event"] for row in events].count("overlap") == 2
+            technical_exit = next(index for index, row in enumerate(events)
+                                  if row["view"] == "technical" and row["event"] == "peer-exited")
+            client_complete = next(index for index, row in enumerate(events)
+                                   if row["view"] == "client" and row["event"] == "model-complete")
+            assert client_complete < technical_exit
+
+            attempt = result.attempts[0]
+            decisions = (attempt.technical, attempt.client)
+            assert [item.view for item in decisions] == ["technical", "client"]
+            assert len({item.session_id for item in decisions}) == 2
+            by_pid = {identity["session_id"]: identity for identity in identities}
+            assert set(by_pid) == {item.session_id for item in decisions}
+            assert len({identity["pid"] for identity in identities}) == 2
+            assert len({identity["start_ticks"] for identity in identities}) == 2
+
+            requests = {}
+            for decision in decisions:
+                directory = configuration.state_root / configuration.request_id / "processes" / decision.session_id
+                requests[decision.view] = json.loads((directory / "request.json").read_text(encoding="utf-8"))
+                claim = json.loads((configuration.state_root / configuration.request_id / "sessions" /
+                                    (decision.session_id + ".json")).read_text(encoding="utf-8"))
+                receipt_path = Path(claim["process_receipt"])
+                assert receipt_path == directory / "process-receipt.json"
+                proof = json.loads(receipt_path.read_text(encoding="utf-8"))
+                identity = by_pid[decision.session_id]
+                assert proof["termination"] == {"termination_proof": "wait_exit_proof", "reason": "",
+                                                 "pid": identity["pid"]}
+                assert not (directory / "liveness.json").exists()
+            common_deadline = requests["technical"]["deadline"]
+            assert requests["client"]["deadline"] == common_deadline
+            assert entered - 5.0 < common_deadline < time.monotonic() + 5.0
+            for name in ("body", "tail", "body_sha256", "tail_sha256", "input_sha256"):
+                assert requests["technical"]["whole_input"][name] == requests["client"]["whole_input"][name]
+
+            callbacks = {path.stem: json.loads(path.read_text(encoding="utf-8"))
+                         for path in capture_root.iterdir()}
+            assert set(callbacks) == {"technical", "client"}
+            assert setup_clock._state()[0] == 2.0
+            frozen_setup = setup_clock._state()[1]
+            check_evidence = []
+            for view, callback in callbacks.items():
+                assert callback["pid"] == by_pid[decisions[0 if view == "technical" else 1].session_id]["pid"]
+                assert 0 < callback["remaining_seconds"] < 5.0
+                assert callback["entered_monotonic"] == frozen_setup
+                assert callback["entered_monotonic"] + callback["remaining_seconds"] <= common_deadline + 0.001
+                payload = json.loads(callback["messages"][1]["content"])
+                assert payload["review_input"]["view"] == view
+                assert payload["review_input"]["candidate_sha"] == attempt.candidate_sha
+                assert payload["review_input"]["body_sha256"] == attempt.body_sha256
+                assert payload["review_input"]["tail_sha256"] == attempt.tail_sha256
+                assert len(callback["messages"]) == 2
+                check_evidence.append(payload["trusted_check_evidence"])
+            assert check_evidence[0] == check_evidence[1]
+            assert not prior_sessions & {item.session_id for item in decisions}
+            assert not prior_pids & {identity["pid"] for identity in identities}
+            prior_sessions |= {item.session_id for item in decisions}
+            prior_pids |= {identity["pid"] for identity in identities}
+        finally:
+            time.monotonic = real_clock
+            finish_pair_children(children)
+            close_pair_descriptors(descriptors)
+            setup_clock.close()
+
+
+def test_pair_event_stream_retains_real_child_rows_exactly_once(tmp_path):
+    from test_nextgen_executor import _assert_exact_group_empty
+
+    descriptors = pair_descriptors()
+    control_r, control_w = os.pipe()
+    descriptors.update(control_r=control_r, control_w=control_w)
+    clock = PairSetupClock()
+    children, identities = [], []
+    request_dir = tmp_path / "session"
+    request_dir.mkdir(mode=0o700)
+    request = request_dir / "request.json"
+    request.write_text(json.dumps({"whole_input": {"input": json.dumps({"view": "technical"})}}),
+                       encoding="utf-8")
+    child_source = (
+        "import json,os,sys\n"
+        "event_fd,control_fd=int(sys.argv[1]),int(sys.argv[2])\n"
+        "def emit(rows):\n"
+        "    raw=b''.join((json.dumps(row,sort_keys=True)+'\\n').encode() for row in rows)\n"
+        "    assert os.write(event_fd,raw)==len(raw)\n"
+        "pid=os.getpid()\n"
+        "emit(["
+        "{'event':'callback-captured','view':'technical','pid':pid,'sequence':1},"
+        "{'event':'overlap','view':'client','pid':pid,'sequence':2},"
+        "{'event':'model-complete','view':'client','pid':pid,'sequence':3}])\n"
+        "assert os.read(control_fd,1)==b'x'\n"
+        "emit(["
+        "{'event':'overlap','view':'technical','pid':pid,'sequence':4},"
+        "{'event':'model-complete','view':'technical','pid':pid,'sequence':5}])\n"
+    )
+    try:
+        spawn = pair_spawn(descriptors, children, identities, setup_clock=clock, ready_children=1)
+        child = spawn([sys.executable, "-I", "-c", child_source, str(descriptors["event_w"]),
+                       str(control_r), str(request)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        assert child.pid == identities[0]["pid"] == identities[0]["pgid"]
+        initial = [
+            {"event": "callback-captured", "view": "technical", "pid": child.pid, "sequence": 1},
+            {"event": "overlap", "view": "client", "pid": child.pid, "sequence": 2},
+            {"event": "model-complete", "view": "client", "pid": child.pid, "sequence": 3},
+        ]
+        assert pair_events(descriptors) == initial
+        assert pair_events(descriptors) == []
+        os.write(control_w, b"x")
+        assert child.wait(timeout=3) == 0
+        later = [
+            {"event": "overlap", "view": "technical", "pid": child.pid, "sequence": 4},
+            {"event": "model-complete", "view": "technical", "pid": child.pid, "sequence": 5},
+        ]
+        assert pair_events(descriptors) == later
+        assert pair_events(descriptors) == []
+        _assert_exact_group_empty(child.pid)
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+        clock.close()
+        for identity in identities:
+            _assert_exact_group_empty(identity["pgid"])
+
+
+def test_pair_event_stream_neighbor_callback_cannot_satisfy_requested_view(tmp_path):
+    from test_nextgen_executor import _assert_exact_group_empty
+
+    descriptors = pair_descriptors()
+    clock = PairSetupClock()
+    children, identities = [], []
+    request_dir = tmp_path / "session"
+    request_dir.mkdir(mode=0o700)
+    request = request_dir / "request.json"
+    request.write_text(json.dumps({"whole_input": {"input": json.dumps({"view": "technical"})}}),
+                       encoding="utf-8")
+    child_source = (
+        "import json,os,signal,sys,time\n"
+        "event_fd=int(sys.argv[1])\n"
+        "pid=os.getpid()\n"
+        "def write(rows):\n"
+        "    raw=b''.join((json.dumps(row,sort_keys=True)+'\\n').encode() for row in rows)\n"
+        "    assert os.write(event_fd,raw)==len(raw)\n"
+        "write([{'event':'callback-captured','view':'client','pid':pid,'sequence':1}])\n"
+        "time.sleep(0.2)\n"
+        "write(["
+        "{'event':'callback-captured','view':'technical','pid':pid,'sequence':2},"
+        "{'event':'overlap','view':'technical','pid':pid,'sequence':3},"
+        "{'event':'model-complete','view':'technical','pid':pid,'sequence':4}])\n"
+        "signal.pause()\n"
+    )
+    try:
+        spawn = pair_spawn(descriptors, children, identities, setup_clock=clock, ready_children=1)
+        child = spawn([sys.executable, "-I", "-c", child_source, str(descriptors["event_w"]),
+                       str(request)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        assert child.poll() is None
+        expected = [
+            {"event": "callback-captured", "view": "client", "pid": child.pid, "sequence": 1},
+            {"event": "callback-captured", "view": "technical", "pid": child.pid, "sequence": 2},
+            {"event": "overlap", "view": "technical", "pid": child.pid, "sequence": 3},
+            {"event": "model-complete", "view": "technical", "pid": child.pid, "sequence": 4},
+        ]
+        assert pair_events(descriptors) == expected
+        assert [row["sequence"] for row in pair_events(descriptors)] == []
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+        clock.close()
+        for identity in identities:
+            _assert_exact_group_empty(identity["pgid"])
+
+
+def test_pair_barrier_sequential_control_cannot_satisfy_friend_readiness(fixture):
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    configuration = pair_budget_configuration(tmp, artifact, "pair-sequential-control", 0.5)
+    setup_clock = PairSetupClock()
+    real_clock = time.monotonic
+    try:
+        time.monotonic = setup_clock
+        pipeline = ReviewPipeline(SessionReviewer(RealPairGateway(
+            descriptors, wait_exit="technical", capture_root=tmp / "sequential-capture",
+            event_fd=descriptors["event_w"])), clock=setup_clock,
+            process=ReviewProcess(spawn=pair_spawn(
+                descriptors, children, identities, setup_clock=setup_clock, ready_children=1)))
+        result = pipeline.review(configuration, artifact)
+        assert result.status == "inconclusive"
+        assert "technical:review_timeout" in result.reasons
+        assert len(children) == 1 and len(identities) == 1
+        assert len(list((configuration.state_root / configuration.request_id / "sessions").glob("*.json"))) == 1
+        processes = list((configuration.state_root / configuration.request_id / "processes").iterdir())
+        assert len(processes) == 1
+        assert json.loads((processes[0] / "process-receipt.json").read_text())["reason"] == "review_timeout"
+        assert {path.stem for path in (tmp / "sequential-capture").iterdir()} == {"technical"}
+    finally:
+        time.monotonic = real_clock
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+        setup_clock.close()
+        if identities:
+            from test_nextgen_executor import _assert_exact_group_empty
+            _assert_exact_group_empty(identities[0]["pgid"])
+
+
+@pytest.mark.parametrize("bad_role", ["technical", "client"])
+def test_pair_fatal_cancels_and_reaps_both_real_process_groups(fixture, bad_role):
+    from test_nextgen_executor import _assert_exact_group_empty
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    hang_role = "client" if bad_role == "technical" else "technical"
+    configuration = pair_budget_configuration(tmp, artifact, "pair-fatal-" + bad_role, 15.0)
+    gateway = RealPairGateway(descriptors, modes={bad_role: "bad", hang_role: "hang"})
+    pipeline = ReviewPipeline(SessionReviewer(gateway),
+                              process=ReviewProcess(spawn=pair_spawn(descriptors, children, identities)))
+    started = time.monotonic()
+    try:
+        result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert result.status == "inconclusive"
+        assert bad_role + ":review_output_malformed" in result.reasons
+        assert hang_role + ":review_cancelled" in result.reasons
+        assert time.monotonic() - started < 4
+        assert_pair_processes_reaped(children, identities)
+        proofs = [json.loads(path.read_text(encoding="utf-8")) for path in
+                  (configuration.state_root / configuration.request_id / "processes").glob("*/process-receipt.json")]
+        assert len(proofs) == 2
+        assert all(proof["termination"]["termination_proof"] == "wait_exit_proof" for proof in proofs)
+        assert all(not (configuration.state_root / configuration.request_id / "processes" /
+                        identity["session_id"] / "liveness.json").exists() for identity in identities)
+        for identity in identities:
+            _assert_exact_group_empty(identity["pgid"])
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+
+
+def test_pair_common_deadline_forwarded_without_refill(fixture):
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    configuration = pair_budget_configuration(tmp, artifact, "pair-deadline", 0.75)
+    capture = tmp / "deadline-capture"
+    setup_clock = PairSetupClock()
+    real_clock = time.monotonic
+    try:
+        time.monotonic = setup_clock
+        pipeline = ReviewPipeline(SessionReviewer(RealPairGateway(
+            descriptors, modes={"technical": "hang", "client": "hang"}, capture_root=capture,
+            event_fd=descriptors["event_w"])), clock=setup_clock,
+            process=ReviewProcess(spawn=pair_spawn(
+                descriptors, children, identities, setup_clock=setup_clock, ready_children=2)))
+        result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert result.status == "inconclusive" and result.budget.remaining_seconds == 0
+        assert "technical:review_timeout" in result.reasons
+        assert "client:review_cancelled" in result.reasons
+        requests = {}
+        for identity in identities:
+            directory = configuration.state_root / configuration.request_id / "processes" / identity["session_id"]
+            request = json.loads((directory / "request.json").read_text(encoding="utf-8"))
+            requests[json.loads(request["whole_input"]["input"])["view"]] = request
+            assert json.loads((directory / "deadline").read_text()) == request["deadline"]
+            proof = json.loads((directory / "process-receipt.json").read_text())
+            assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+        assert set(requests) == {"technical", "client"}
+        common_deadline = requests["technical"]["deadline"]
+        assert requests["client"]["deadline"] == common_deadline
+        for path in capture.iterdir():
+            callback = json.loads(path.read_text(encoding="utf-8"))
+            assert 0 < callback["remaining_seconds"] < 0.75
+            assert callback["entered_monotonic"] + callback["remaining_seconds"] <= common_deadline + 0.001
+        assert_pair_processes_reaped(children, identities)
+    finally:
+        time.monotonic = real_clock
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+        setup_clock.close()
+
+
+def test_pair_preserves_valid_technical_fail_before_client_transport_error(fixture):
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    configuration = pair_budget_configuration(tmp, artifact, "pair-valid-fail-then-error", 5.0)
+    gateway = RealPairGateway(descriptors, modes={"technical": "reject", "client": "bad"}, wait_exit="client")
+    pipeline = ReviewPipeline(SessionReviewer(gateway),
+                              process=ReviewProcess(spawn=pair_spawn(descriptors, children, identities)))
+    try:
+        result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert result.status == "inconclusive"
+        assert "client:review_output_malformed" in result.reasons
+        technical = result.attempts[0].technical
+        assert technical is not None and technical.rejected and technical.findings
+        assert technical.findings[0].code == "fixture-defect"
+        assert result.attempts[0].client is None
+        assert_pair_processes_reaped(children, identities)
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+
+
+def test_pair_plain_safe_stdout_remains_valid_scanned_diagnostic(fixture):
+    import base64
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    configuration = pair_budget_configuration(tmp, artifact, "pair-safe-stdout", 5.0)
+    gateway = RealPairGateway(descriptors, modes={"technical": "safe-stdout", "client": "safe-stdout"})
+    pipeline = ReviewPipeline(SessionReviewer(gateway),
+                              process=ReviewProcess(spawn=pair_spawn(descriptors, children, identities)))
+    try:
+        result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert result.status == "accepted", result.as_dict()
+        for identity in identities:
+            directory = configuration.state_root / configuration.request_id / "processes" / identity["session_id"]
+            proof = json.loads((directory / "process-receipt.json").read_text())
+            assert proof["evidence_state"] == "scanned_safe"
+            stdout = next(item for item in proof["files"] if item["path"] == "stdout")
+            assert base64.b64decode(stdout["content_base64"]) == b"ordinary child diagnostics\n"
+        assert_pair_processes_reaped(children, identities)
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+
+
+def test_pair_prestart_failure_reports_not_started_without_fake_pid(fixture):
+    tmp, _repo, artifact = fixture
+    configuration = pair_budget_configuration(tmp, artifact, "pair-prestart-failure", 5.0)
+    calls = []
+
+    def fail_first_spawn(command, **kwargs):
+        calls.append(command)
+        raise OSError("injected prestart failure")
+
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()),
+                              process=ReviewProcess(spawn=fail_first_spawn))
+    result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+    assert result.status == "inconclusive"
+    assert len(calls) == 1
+    assert result.budget.steps_reported == 2
+    assert "technical:review_process_failed" in result.reasons
+    assert "client:not_started" in result.reasons
+    claims = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in
+              (configuration.state_root / configuration.request_id / "sessions").glob("*.json")}
+    assert len(claims) == 2
+    client_claim = next(claim for claim in claims.values() if claim["reason"] == "not_started")
+    assert "process_receipt" not in client_claim and "pid" not in client_claim
+    technical_claim = next(claim for claim in claims.values() if claim["reason"] == "review_process_failed")
+    technical_proof = json.loads(Path(technical_claim["process_receipt"]).read_text())
+    assert technical_proof["termination"] is None
+    assert not list((configuration.state_root / configuration.request_id / "processes").glob("*/liveness.json"))
+
+
+def test_pair_secret_stdout_cancels_peer_and_never_exports_sentinel(fixture):
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    configuration = pair_budget_configuration(tmp, artifact, "pair-secret-stdout", 15.0)
+    gateway = RealPairGateway(descriptors, modes={"technical": "secret", "client": "hang"})
+    pipeline = ReviewPipeline(SessionReviewer(gateway),
+                              process=ReviewProcess(spawn=pair_spawn(descriptors, children, identities)))
+    try:
+        result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert result.status == "inconclusive"
+        assert "technical:secret_content_unreviewable" in result.reasons
+        assert "client:review_cancelled" in result.reasons
+        marker = b"sk-" + b"Aa0" * 10
+        receipts = list((configuration.state_root / configuration.request_id / "processes").glob("*/process-receipt.json"))
+        assert len(receipts) == 2
+        secret = next(path for path in receipts if json.loads(path.read_text())["redactions"])
+        _assert_synthetic_output_is_redacted(secret, marker)
+        for body in (configuration.state_root / configuration.request_id).glob("**/*.json"):
+            assert marker not in body.read_bytes()
+        assert_pair_processes_reaped(children, identities)
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+
+
+def test_pair_unknown_cleanup_retains_live_pid_without_false_confirmation(fixture):
+    tmp, _repo, artifact = fixture
+    descriptors = pair_descriptors()
+    children, identities = [], []
+    configuration = pair_budget_configuration(tmp, artifact, "pair-cleanup-unknown", 15.0)
+    gateway = RealPairGateway(descriptors, modes={"technical": "hang", "client": "bad"})
+
+    def signal_group(pgid, sig):
+        if sig == signal.SIGKILL and identities and pgid == identities[0]["pgid"]:
+            raise PermissionError("injected pair SIGKILL failure")
+        os.killpg(pgid, sig)
+
+    pipeline = ReviewPipeline(SessionReviewer(gateway), process=ReviewProcess(
+        spawn=pair_spawn(descriptors, children, identities), signal_group=signal_group))
+    try:
+        result = pipeline.review(configuration, artifact, pair_executor=pipeline._review_pair)
+        assert result.status == "inconclusive"
+        assert "client:review_output_malformed" in result.reasons
+        assert "technical:termination_unconfirmed" in result.reasons
+        assert len(children) == 2 and children[0].poll() is None
+        assert os.getpgid(children[0].pid) == identities[0]["pgid"]
+        liveness = configuration.state_root / configuration.request_id / "processes" / identities[0]["session_id"] / "liveness.json"
+        retained = json.loads(liveness.read_text(encoding="utf-8"))
+        assert retained["state"] == "unknown" and retained["pid"] == children[0].pid
+        proof = json.loads((liveness.parent / "process-receipt.json").read_text())
+        assert proof["termination"]["termination_proof"] != "wait_exit_proof"
+        assert proof["termination"]["pid"] == children[0].pid
+    finally:
+        finish_pair_children(children)
+        close_pair_descriptors(descriptors)
+    assert_pair_processes_reaped(children, identities)
+
+
+_TERMINAL_RETURN_FORMAT = "nextgen.review-child-return.v1"
+_TERMINAL_MALFORMED_BODIES = {
+    "missing-code": {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError"},
+    "numeric-code": {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError", "code": 7},
+    "invalid-identity-code": {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError",
+                              "code": "not a valid code!"},
+    "wrong-error-kind": {"format": _TERMINAL_RETURN_FORMAT, "error": "ArbitraryError",
+                         "code": "review_timeout"},
+    "success-shaped-nonzero": {"format": _TERMINAL_RETURN_FORMAT,
+                               "value": {"unexpected": "not an error"}},
+}
+
+
+def _real_terminal_child(tmp_path, name, body, *, expired):
+    """Let a fresh real child author its result and exit in its own PGID."""
+    import sqwidix.review_pipeline as module
+
+    directory = tmp_path / name
+    process = ReviewProcess()
+    deadline = time.monotonic() + (0.02 if expired else 5.0)
+    operation = process._prepare({"whole_input": {"input": "{}"}}, directory, deadline, role="technical")
+    child = None
+    try:
+        operation.out = (directory / "stdout").open("w+b")
+        operation.err = (directory / "stderr").open("w+b")
+        (directory / "stdout").chmod(0o600)
+        (directory / "stderr").chmod(0o600)
+        raw_result = None if body is None else body if isinstance(body, str) else json.dumps(body, sort_keys=True)
+        child_source = (
+            "import os,sys\n"
+            "from pathlib import Path\n"
+            "root=Path(sys.argv[1])\n"
+            "raw=sys.argv[2]\n"
+            "if raw:\n"
+            "    path=root/'child-result.json'\n"
+            "    path.write_text(raw,encoding='utf-8')\n"
+            "    os.chmod(path,0o600)\n"
+            "raise SystemExit(int(sys.argv[3]))\n"
+        )
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-c", child_source, str(directory),
+             "" if raw_result is None else raw_result, "2"],
+            stdin=subprocess.DEVNULL, stdout=operation.out, stderr=operation.err,
+            start_new_session=True, close_fds=True)
+        # The exact Popen and its spawn-proven PGID are owned before any wait or
+        # later pre-return operation can remove the caller's opportunity to clean.
+        operation.process = child
+        operation.child = module.OwnedChild(child)
+        operation.started = True
+        child.wait(timeout=5)
+        if expired:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining + 0.005)
+        return process, operation, child
+    except BaseException:
+        try:
+            if child is not None:
+                if operation.child is not None:
+                    termination = operation.child.terminate()
+                    if termination.termination_proof != "wait_exit_proof":
+                        raise AssertionError("real terminal test child cleanup was not confirmed")
+                elif child.poll() is None:
+                    # Constructor failure still leaves an explicitly captured
+                    # Popen; signal only it, never a discovered process/group.
+                    child.kill()
+                child.wait(timeout=3)
+        except BaseException:
+            # Cleanup/reaping must never replace the genuine pre-return error.
+            try:
+                if child is not None and child.poll() is None:
+                    child.kill()
+                if child is not None:
+                    child.wait(timeout=3)
+            except BaseException:
+                pass
+        finally:
+            try:
+                process._close_captures(operation)
+            except BaseException:
+                pass
+        raise
+
+
+def test_real_terminal_wait_timeout_cleans_owned_child_and_closes_captures(tmp_path, monkeypatch):
+    import threading
+    from test_nextgen_executor import _assert_exact_group_empty, _cleanup_exact_group
+
+    captured = []
+    operations = []
+    observations = {}
+    observed = threading.Event()
+    real_popen = subprocess.Popen
+    real_prepare = ReviewProcess._prepare
+    body = {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError", "code": "review_timeout", "frames": []}
+
+    def prepare(process, *args, **kwargs):
+        operation = real_prepare(process, *args, **kwargs)
+        operations.append((process, operation))
+        return operation
+
+    def paused_child(command, **kwargs):
+        command = list(command)
+        final_exit = "raise SystemExit(int(sys.argv[3]))"
+        assert command[3].count(final_exit) == 1
+        command[3] = "import signal\n" + command[3].replace(final_exit, "signal.pause()")
+        child = real_popen(command, **kwargs)
+        captured.append(child)
+        return child
+
+    def observe_live_result():
+        try:
+            deadline = time.monotonic() + 4.0
+            result = tmp_path / "paused-child/child-result.json"
+            while time.monotonic() < deadline:
+                if captured and result.is_file():
+                    child = captured[0]
+                    try:
+                        result_bytes = result.read_bytes()
+                        parsed = json.loads(result_bytes)
+                    except (OSError, ValueError):
+                        time.sleep(0.005)
+                        continue
+                    stat_tail = (Path("/proc") / str(child.pid) / "stat").read_text().rpartition(")")[2].split()
+                    os.killpg(child.pid, 0)
+                    observations.update({
+                        "pid": child.pid,
+                        "pgid": os.getpgid(child.pid),
+                        "session": os.getsid(child.pid),
+                        "start_ticks": int(stat_tail[19]),
+                        "leader_returncode": child.poll(),
+                        "live_before_helper_cleanup": child.poll() is None,
+                        "result_bytes": result_bytes,
+                        "result_body": parsed,
+                    })
+                    return
+                time.sleep(0.005)
+            observations["error"] = "real child result/live proof was not observed before its wait deadline"
+        except BaseException as exc:
+            observations["error"] = type(exc).__name__ + ": " + str(exc)
+        finally:
+            observed.set()
+
+    monkeypatch.setattr(ReviewProcess, "_prepare", prepare)
+    monkeypatch.setattr(subprocess, "Popen", paused_child)
+    observer = threading.Thread(target=observe_live_result)
+    observer.start()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as failure:
+            _real_terminal_child(tmp_path, "paused-child", body, expired=False)
+        assert failure.value.timeout == 5
+        assert observed.wait(timeout=1)
+        observer.join(timeout=1)
+        assert not observer.is_alive()
+        assert "error" not in observations, observations
+        assert len(captured) == len(operations) == 1
+        child = captured[0]
+        process, operation = operations[0]
+        assert observations["result_body"] == body
+        assert observations["pid"] == observations["pgid"] == observations["session"] == child.pid
+        assert observations["live_before_helper_cleanup"] is True
+        assert observations["leader_returncode"] is None
+        assert child.returncode in {-signal.SIGTERM, -signal.SIGKILL}
+        assert operation.process is child and operation.child is not None and operation.started
+        assert operation.out.closed and operation.err.closed
+        result = tmp_path / "paused-child/child-result.json"
+        assert result.read_bytes() == observations["result_bytes"]
+        _assert_exact_group_empty(child.pid)
+    finally:
+        observed.wait(timeout=1)
+        observer.join(timeout=1)
+        for process, operation in operations:
+            process._close_captures(operation)
+        for child in captured:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=3)
+            _cleanup_exact_group(child.pid)
+            _assert_exact_group_empty(child.pid)
+
+
+def _assert_terminal_child_outcome(process, operation, child, expected, *, result_reads):
+    from test_nextgen_executor import _assert_exact_group_empty
+    from sqwidix.stop import CancelToken
+
+    reads = []
+    real_result = process._result
+
+    def counted(path):
+        reads.append(path)
+        return real_result(path)
+
+    process._result = counted
+    try:
+        assert child.returncode == 2
+        assert process._poll(operation, CancelToken()) is True
+        assert operation.done and operation.error is not None
+        assert operation.error.code == operation.reason == expected
+        assert operation.value is None
+        assert len(reads) == result_reads
+        assert operation.termination is not None
+        assert operation.termination.__dict__ == {
+            "termination_proof": "wait_exit_proof", "reason": "", "pid": child.pid}
+        receipt = json.loads((operation.directory / "process-receipt.json").read_text(encoding="utf-8"))
+        assert receipt["reason"] == expected
+        assert receipt["termination"] == operation.termination.__dict__
+        assert not (operation.directory / "liveness.json").exists()
+        _assert_exact_group_empty(child.pid)
+    finally:
+        process._close_captures(operation)
+
+
+@pytest.mark.parametrize("case", sorted(_TERMINAL_MALFORMED_BODIES))
+def test_expired_malformed_nonzero_child_preserves_review_timeout(tmp_path, case):
+    process, operation, child = _real_terminal_child(
+        tmp_path, "expired-" + case, _TERMINAL_MALFORMED_BODIES[case], expired=True)
+    assert time.monotonic() >= operation.deadline
+    _assert_terminal_child_outcome(process, operation, child, "review_timeout", result_reads=1)
+
+
+@pytest.mark.parametrize("case", sorted(_TERMINAL_MALFORMED_BODIES))
+def test_unexpired_malformed_nonzero_child_preserves_original_fallback(tmp_path, case):
+    process, operation, child = _real_terminal_child(
+        tmp_path, "unexpired-" + case, _TERMINAL_MALFORMED_BODIES[case], expired=False)
+    assert time.monotonic() < operation.deadline
+    _assert_terminal_child_outcome(process, operation, child, "reviewer_call_failed", result_reads=1)
+
+
+@pytest.mark.parametrize("code", ["review_output_malformed", "review_timeout"])
+def test_expired_canonical_typed_child_error_preserves_code(tmp_path, code):
+    body = {"format": _TERMINAL_RETURN_FORMAT, "error": "ReviewError", "code": code,
+            "frames": [{"source": "fixture.py", "line": 1, "function": "typed_child_boundary"}]}
+    process, operation, child = _real_terminal_child(
+        tmp_path, "expired-canonical-" + code, body, expired=True)
+    assert time.monotonic() >= operation.deadline
+    _assert_terminal_child_outcome(process, operation, child, code, result_reads=1)

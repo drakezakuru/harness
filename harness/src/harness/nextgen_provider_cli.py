@@ -1,0 +1,363 @@
+"""Foreground CLI for the explicitly trusted NextGen provider composition.
+
+``validate`` performs no provider calls and creates no candidate. ``run-offline``
+is restricted to literal loopback mocks. ``run-once`` is the later live boundary
+and requires a one-time acknowledgement pinned to the exact reviewed input; this
+phase tests its validation but does not execute a live provider request.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+from typing import Any
+
+from .atomic_write import atomic_write_text
+from .nextgen_policy import PolicyError, prebind_root
+from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
+from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
+from .nextgen_provider_runtime import (
+    ACK_FORMAT, CONFIG_FORMAT, DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError,
+    ProviderRoute, load_provider_routes, read_private_json,
+)
+from .nextgen_review_artifact import ReviewArtifact, _git, assert_reviewable_text
+from .nextgen_review_models import canonical
+from .nextgen_store import NextGenStore, find_generation_result
+from .nextgen_work import (
+    AttemptLease, TaskStatus, WorkError, load_json_object, reject_budget_aliases,
+)
+
+
+class ProviderCliError(WorkError):
+    pass
+
+
+def _composition(composition_path: str, harness_path: str) -> ProviderComposition:
+    raw, raw_bytes, _path = read_private_json(composition_path)
+    expected = {"format", "source_repository", "branch", "base_sha", "base_tree", "program_id",
+                "task_id", "target", "content", "seconds", "decision_ref"}
+    if set(raw) != expected or raw.get("format") != CONFIG_FORMAT:
+        raise ProviderConfigError("provider:composition_schema")
+    reject_budget_aliases(raw)
+    offline = isinstance(raw.get("decision_ref"), str) and raw["decision_ref"].startswith("offline:loopback-mock:")
+    primary, fallback = load_provider_routes(harness_path, offline=offline)
+    route_digest = hashlib.sha256(canonical({
+        "primary": primary.as_dict(), "fallback": None if fallback is None else fallback.as_dict(),
+    })).hexdigest()
+    config_digest = "sha256:" + hashlib.sha256(canonical({
+        "composition": raw, "composition_sha256": hashlib.sha256(raw_bytes.rstrip(b"\n")).hexdigest(),
+        "route_sha256": route_digest,
+    })).hexdigest()
+    fields = {name: raw[name] for name in expected - {"format"}}
+    return ProviderComposition(**fields, config_digest=config_digest, primary=primary, fallback=fallback)
+
+
+def _clean_binding(composition: ProviderComposition):
+    binding = prebind_root(composition.source_repository, program_id=composition.program_id,
+                           branch=composition.branch)
+    if binding.fixture or binding.base_sha != composition.base_sha:
+        raise ProviderConfigError("provider:source_base_mismatch")
+    tree = _git(binding.path, "rev-parse", composition.base_sha + "^{tree}", text=True).strip()
+    if tree != composition.base_tree or _git(binding.path, "rev-parse", "HEAD", text=True).strip() != composition.base_sha:
+        raise ProviderConfigError("provider:source_tree_mismatch")
+    if _git(binding.path, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching", text=True):
+        raise ProviderConfigError("provider:source_dirty")
+    binding.verify()
+    return binding
+
+
+def _state_path(value: str, source: Path) -> Path:
+    path = Path(value)
+    if not path.is_absolute() or path.resolve(strict=False) != path or path.is_symlink() \
+            or path == source or source in path.parents or path.exists() and not path.is_dir():
+        raise ProviderConfigError("provider:state_path")
+    if path.exists() and (path.stat().st_uid != os.getuid() or stat.S_IMODE(path.stat().st_mode) != 0o700):
+        raise ProviderConfigError("provider:private_state_required")
+    return path
+
+
+def _private_directory(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.getuid() \
+            or stat.S_IMODE(path.stat().st_mode) != 0o700:
+        raise ProviderConfigError("provider:private_state_required")
+
+
+def _load(arguments: argparse.Namespace, *, credentials: bool = False):
+    composition = _composition(arguments.composition, arguments.harness_config)
+    binding = _clean_binding(composition)
+    state = _state_path(arguments.state_dir, binding.path)
+    if credentials and (composition.offline or arguments.command == "run-offline"):
+        composition.assert_credentials()
+    # Also validates title/input bounds before any process or state mutation.
+    provider_intent(binding, composition)
+    return composition, binding, state
+
+
+def _ack_command(arguments: argparse.Namespace) -> list[str]:
+    command = [arguments.command, "--composition", arguments.composition,
+               "--harness-config", arguments.harness_config, "--state-dir", arguments.state_dir,
+               "--live-ack", arguments.live_ack]
+    if arguments.resume:
+        command.append("--resume")
+    return command
+
+
+def _consume_live_ack(arguments: argparse.Namespace, composition: ProviderComposition, state: Path) -> str:
+    raw, raw_bytes, _path = read_private_json(arguments.live_ack)
+    expected = {"format", "ack_id", "source_repository", "branch", "base_sha", "base_tree",
+                "target", "budget", "route_sha256", "config_digest", "one_time", "command"}
+    budget = {"seconds": composition.seconds, "steps": 4, "cycles": 1}
+    comparisons = {
+        "source_repository": composition.source_repository, "branch": composition.branch,
+        "base_sha": composition.base_sha, "base_tree": composition.base_tree,
+        "target": composition.target, "budget": budget, "route_sha256": composition.route_digest,
+        "config_digest": composition.config_digest, "command": _ack_command(arguments),
+    }
+    if set(raw) != expected or raw.get("format") != ACK_FORMAT or raw.get("one_time") is not True \
+            or composition.offline or not isinstance(raw.get("ack_id"), str) \
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", raw["ack_id"]) is None \
+            or composition.decision_ref != "owner:one-time-live:" + raw["ack_id"] \
+            or any(raw.get(name) != value for name, value in comparisons.items()):
+        raise ProviderConfigError("provider:live_ack_mismatch")
+    acknowledgements = state / "live-acks"
+    _private_directory(acknowledgements)
+    marker = acknowledgements / (raw["ack_id"] + ".json")
+    proof = {"format": "nextgen.provider-live-ack-consumption.v1", "ack_id": raw["ack_id"],
+             "ack_sha256": hashlib.sha256(raw_bytes.rstrip(b"\n")).hexdigest(),
+             "disposition": "consumed-before-any-provider-call"}
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(marker, flags, 0o600)
+    except FileExistsError as exc:
+        raise ProviderConfigError("provider:live_ack_already_consumed") from exc
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(canonical(proof))
+    return hashlib.sha256(raw_bytes.rstrip(b"\n")).hexdigest()
+
+
+def _bounded_json(root: Path, path: Path) -> dict[str, Any]:
+    relative = path.relative_to(root)
+    raw, _digest, _info = read_composition_file(root, relative)
+    return load_json_object(raw)
+
+
+def _sha(raw: bytes) -> str:
+    return hashlib.sha256(raw.rstrip(b"\n")).hexdigest()
+
+
+def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
+                 source_status_before: str, source_head_before: str,
+                 live_ack_sha256: str = "") -> dict[str, Any]:
+    task = store.task(composition.task_id)
+    attempts = store.attempts(composition.task_id)
+    attempt = attempts[-1] if attempts else None
+    lease = AttemptLease(task.task_id, attempt.attempt_id, attempt.lease_epoch,
+                         attempt.run_id, attempt.run_epoch, attempt.task_revision) if attempt is not None else None
+    records = store.program().records(lease) if lease is not None else []
+    candidates = [GenerationExecution.from_dict(item["record"]) for item in records if item["kind"] == "candidate"]
+    reviews = [GenerationReview.from_dict(item["record"]) for item in records if item["kind"] == "reviewed"]
+    if len(candidates) > 1 or len(reviews) > 1:
+        raise ProviderCliError("provider:receipt_lineage")
+    execution = candidates[0] if candidates else None
+    review = reviews[0] if reviews else None
+    composition_root = (store.directory / "composition").resolve(strict=True)
+    execution_result = find_generation_result(execution, composition_root) if execution is not None else None
+    review_result = _bounded_json(composition_root, Path(review.result_path)) if review is not None else None
+    candidate = execution.candidate if execution is not None else None
+    artifact = ReviewArtifact(Path(candidate.artifact_path)).validated_read() if candidate is not None else None
+    request_sha256 = ""
+    if execution is not None:
+        request = composition_root / "executor" / ("gen-" + attempt.attempt_id) / (
+            "gen-" + attempt.attempt_id) / "executor-request.json"
+        request_sha256 = _sha(read_composition_file(composition_root, request.relative_to(composition_root))[0])
+    routes = {
+        "builder": None if execution_result is None else {
+            "provider_identity": execution_result.get("builder_provider_identity"),
+            "model_identity": execution_result.get("builder_model_identity"),
+        },
+        "reviewers": [],
+    }
+    route_receipts = []
+    if review_result is not None:
+        for raw_attempt in review_result.get("attempts", []):
+            for view in ("technical", "client"):
+                decision = raw_attempt.get(view)
+                if decision is None:
+                    continue
+                routes["reviewers"].append({
+                    "view": view, "provider_identity": decision["provider_identity"],
+                    "model_identity": decision["model_identity"],
+                    "fallback_identities": decision["fallback_identities"],
+                })
+                route_receipts.append({
+                    "view": view, "session_id": decision["session_id"],
+                    "process_receipt_sha256": _sha(read_composition_file(
+                        composition_root,
+                        (Path(review.result_path).parent / "processes" / decision["session_id"] /
+                         "process-receipt.json").relative_to(composition_root))[0]),
+                    "decision_sha256": hashlib.sha256(canonical(decision)).hexdigest(),
+                })
+    outbox = store.outbox()
+    accepted = task.status is TaskStatus.REVIEWED and candidate is not None and review is not None \
+        and review.verdict == "accepted" and len(outbox) == 1 \
+        and outbox[0].payload.get("candidate_ref") == candidate.to_dict() \
+        and outbox[0].payload.get("integration") == "pending-separate-integrator"
+    if task.status is TaskStatus.REVIEWED and not accepted:
+        raise ProviderCliError("provider:reviewed_without_detached_handoff")
+    source_head_after = _git(composition.source_repository and Path(composition.source_repository),
+                             "rev-parse", "HEAD", text=True).strip()
+    source_status_after = _git(Path(composition.source_repository), "status", "--porcelain=v1",
+                               "--untracked-files=all", "--ignored=matching", text=True)
+    if source_head_after != source_head_before or source_status_after != source_status_before \
+            or source_status_after or source_head_after != composition.base_sha:
+        raise ProviderCliError("provider:parent_tree_changed")
+    source_tree_after = _git(Path(composition.source_repository), "rev-parse", "HEAD^{tree}", text=True).strip()
+    if source_tree_after != composition.base_tree:
+        raise ProviderCliError("provider:parent_tree_changed")
+    digest_input = composition.selected_input()
+    receipt = {
+        "format": "nextgen.provider-run-receipt.v1",
+        "mode": "offline-loopback" if composition.offline else "one-time-live-acknowledged",
+        "final_disposition": "detached-reviewed-not-integrated" if accepted else "nonpass-not-integrated",
+        "task_status": task.status.value,
+        "reason": task.reason or "",
+        "integrated": False,
+        "source_repository": composition.source_repository,
+        "source_branch": composition.branch,
+        "source_sha": composition.base_sha,
+        "source_tree_sha256": composition.base_tree,
+        "parent_head_unchanged": True,
+        "parent_status_clean": True,
+        "candidate_sha": "" if candidate is None else candidate.candidate_sha,
+        "candidate_tree_sha256": "" if artifact is None else artifact.candidate.tree_sha,
+        "candidate_artifact_sha256": "" if candidate is None else candidate.artifact_sha256,
+        "candidate_input_sha256": "" if candidate is None else candidate.input_sha256,
+        "candidate_body_sha256": "" if candidate is None else candidate.body_sha256,
+        "candidate_tail_sha256": "" if candidate is None else candidate.tail_sha256,
+        "intent_digest": task.intent.intent_digest,
+        "input_sha256": hashlib.sha256(canonical(digest_input)).hexdigest(),
+        "config_digest": composition.config_digest,
+        "route_sha256": composition.route_digest,
+        "executor_request_sha256": request_sha256,
+        "execution_result_sha256": "" if execution is None else execution.result_sha256,
+        "review_request_sha256": "" if review is None else hashlib.sha256(canonical(review.review_spec)).hexdigest(),
+        "review_result_sha256": "" if review is None else review.result_sha256,
+        "route_receipts": route_receipts,
+        "routes": routes,
+        "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
+        "live_ack_sha256": live_ack_sha256,
+        "provider_transport": "literal-loopback-mock" if composition.offline else "configured-openai-compatible",
+        "evidence_not_admission": True,
+    }
+    # Receipt bytes themselves cross the canonical unreviewable-content fence.
+    raw = canonical(receipt)
+    assert_reviewable_text(raw.decode("utf-8"))
+    directory = store.directory / "receipts"
+    _private_directory(directory)
+    atomic_write_text(directory / (composition.task_id + ".json"), raw.decode("utf-8"), encoding="utf-8")
+    return receipt
+
+
+def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
+    if arguments.command == "validate":
+        # Explicit pair validation is configuration-only, including no secret
+        # resolution. The legacy default validation flow remains byte-stable.
+        composition, binding, _state = _load(arguments, credentials=not arguments.pair_reviews)
+        result = {
+            "format": "nextgen.provider-validation.v1", "status": "validated",
+            "mode": "offline-loopback" if composition.offline else "live-ack-required",
+            "source_sha": composition.base_sha, "source_tree_sha256": composition.base_tree,
+            "target": composition.target, "route_sha256": composition.route_digest,
+            "config_digest": composition.config_digest, "provider_calls": 0,
+            "candidate_created": False, "source_branch": binding.branch,
+        }
+        if arguments.pair_reviews:
+            result.update(pair_reviews=True, children=0)
+        return result
+    if arguments.command in {"stop", "status"}:
+        composition, binding, state = _load(arguments)
+        with NextGenStore(state) as store:
+            if arguments.command == "status":
+                return {"command": "status", "provider_calls": 0, "status": store.status()}
+            runner = trusted_provider_runner(binding, composition, store=store)
+            store.initialize(binding, runner.policy, (provider_intent(binding, composition),),
+                             composition.config_digest)
+            return {"command": "stop", "provider_calls": 0, **runner.stop()}
+    composition, binding, state = _load(arguments, credentials=True)
+    if arguments.command == "run-once" and arguments.pair_reviews:
+        # The old one-route acknowledgement cannot authorize pair-live. A
+        # separately reviewed two-route design and distinct ack are required.
+        raise ProviderConfigError("provider:pair_live_requires_distinct_ack")
+    live_ack_sha256 = _consume_live_ack(arguments, composition, state) \
+        if arguments.command == "run-once" else ""
+    if arguments.command == "run-once":
+        # A valid one-time acknowledgement precedes any secret resolution.
+        composition.assert_credentials()
+    source_head_before = _git(binding.path, "rev-parse", "HEAD", text=True).strip()
+    source_status_before = _git(binding.path, "status", "--porcelain=v1",
+                                  "--untracked-files=all", "--ignored=matching", text=True)
+    with NextGenStore(state) as store:
+        runner = trusted_provider_runner(binding, composition, store=store,
+                                         pair_reviews=arguments.pair_reviews)
+        # Re-prove the current HEAD/tree/base immediately before the sole run.
+        _clean_binding(composition)
+        result = runner.run_bounds(1, resume=arguments.resume)
+        receipt = _run_receipt(store, composition, source_status_before=source_status_before,
+                               source_head_before=source_head_before, live_ack_sha256=live_ack_sha256)
+        return {"command": arguments.command, "mode": receipt["mode"], "provider_calls": "loopback-only" \
+                if composition.offline else "one-time-acknowledged", "result": result, "receipt": receipt,
+                "receipt_path": str((store.directory / "receipts" / (composition.task_id + ".json")).resolve())}
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="nextgen-provider", description="Bounded trusted provider composition")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("validate", "run-offline", "run-once", "stop", "status"):
+        command = commands.add_parser(name)
+        command.add_argument("--composition", required=True)
+        command.add_argument("--harness-config", default=DEFAULT_HARNESS_CONFIG)
+        command.add_argument("--state-dir", required=True)
+        command.add_argument("--live-ack", default="")
+        command.add_argument("--resume", action="store_true")
+        if name in {"validate", "run-offline", "run-once"}:
+            command.add_argument("--pair-reviews", action="store_true", default=False)
+    return parser
+
+
+def _safe_error(exc: BaseException) -> str:
+    text = str(exc) if isinstance(exc, (ProviderConfigError, ProviderCliError, PolicyError, WorkError, ValueError)) else ""
+    if not text:
+        text = "provider:typed_component_unavailable"
+    text = re.sub(r"[^a-z0-9_.:-]+", ".", text.lower()).strip(".")[:240]
+    return text or "provider:typed_component_unavailable"
+
+
+def main(argv=None, *, stdout=None, stderr=None) -> int:
+    stdout = sys.stdout if stdout is None else stdout
+    stderr = sys.stderr if stderr is None else stderr
+    try:
+        arguments = _parser().parse_args(sys.argv[1:] if argv is None else list(argv))
+        if arguments.command in {"validate", "run-offline", "stop", "status"} \
+                and (arguments.live_ack or arguments.resume):
+            raise ProviderConfigError("provider:unexpected_ack_or_resume")
+        if arguments.command == "run-offline" and not _composition(
+                arguments.composition, arguments.harness_config).offline:
+            raise ProviderConfigError("provider:offline_mode_required")
+        print(canonical(_dispatch(arguments)).decode("utf-8"), file=stdout)
+        return 0
+    except (ProviderConfigError, ProviderCliError, PolicyError, WorkError, OSError, ValueError, TypeError) as exc:
+        print(canonical({"error": _safe_error(exc)}).decode("utf-8"), file=stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+__all__ = ["main"]

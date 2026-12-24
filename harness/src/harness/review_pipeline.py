@@ -328,108 +328,126 @@ def _review_child_main(request_file: str) -> int:
     return code
 
 
+@dataclass
+class _ProcessOperation:
+    """Mutable parent-owned lifecycle state; never a persisted result schema."""
+
+    request: dict[str, Any]
+    directory: Path
+    deadline: float
+    role: str = ""
+    whole_bytes: bytes = b""
+    request_file: Path | None = None
+    process: Any = None
+    child: OwnedChild | None = None
+    out: Any = None
+    err: Any = None
+    termination: _ChildObservation | None = None
+    reason: str = "review_process_incomplete"
+    value: dict[str, Any] | None = None
+    error: ReviewError | None = None
+    started: bool = False
+    done: bool = False
+
+
 class ReviewProcess:
     """Real foreground boundary around synchronous model or repair adapters.
 
     No PIPE reader is involved: a dead transport cannot keep the parent blocked
     on output. Input, raw stdout/stderr, deadline and disposition remain sealed
-    outside the candidate in a per-session evidence receipt.
+    outside the candidate in a per-session evidence receipt. ``call`` remains
+    the one-child wrapper. The private decomposition lets ``ReviewPipeline``
+    start a second child before waiting for the first, without moving any
+    mutable registry or process operation into a worker thread.
     """
     def __init__(self, *, spawn: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen,
-                 signal_group: Any = None):
+                 signal_group: Any = None,
+                 observe: Callable[[str, str, str], None] | None = None):
+        if observe is not None and not callable(observe):
+            raise TypeError("review_process_observer:callable_required")
         self._spawn, self._signal_group = spawn, signal_group
+        self._observe = observe
 
-    def call(self, request: dict[str, Any], directory: Path, deadline: float,
-             cancel: CancelToken) -> dict[str, Any]:
+    def _emit(self, event: str, operation: _ProcessOperation, message: str) -> None:
+        # This is a trusted lifecycle observer, not a provider/model builder.
+        if self._observe is not None:
+            self._observe(event, operation.role, message)
+
+    def _prepare(self, request: dict[str, Any], directory: Path, deadline: float,
+                 *, role: str = "") -> _ProcessOperation:
         if type(deadline) not in (float, int) or isinstance(deadline, bool) or not math.isfinite(deadline):
             raise ReviewError("review_deadline_invalid")
+        operation = _ProcessOperation(request, directory, deadline, role)
         directory.mkdir(mode=0o700, parents=True)
         if directory.is_symlink() or directory.parent.is_symlink():
             raise ReviewError("review_evidence_path_invalid")
         input_body = request.get("whole_input")
         if not isinstance(input_body, dict):
             raise ReviewError("review_input_reference_mismatch")
-        whole_bytes = canonical(input_body)
-        atomic_write_text(directory / "whole-input.json", whole_bytes.decode("utf-8"), encoding="utf-8")
-        request_file = directory / "request.json"
-        atomic_write_text(request_file, canonical(request).decode("utf-8"), encoding="utf-8")
+        operation.whole_bytes = canonical(input_body)
+        atomic_write_text(directory / "whole-input.json", operation.whole_bytes.decode("utf-8"), encoding="utf-8")
+        operation.request_file = directory / "request.json"
+        atomic_write_text(operation.request_file, canonical(request).decode("utf-8"), encoding="utf-8")
         atomic_write_text(directory / "deadline", repr(deadline), encoding="ascii")
         home = directory / "home"
         home.mkdir(mode=0o700)
-        result: dict[str, Any] | None = None
-        reason = "review_process_incomplete"
-        process = None
-        child: OwnedChild | None = None
-        termination: _ChildObservation | None = None
+        return operation
+
+    def _start(self, operation: _ProcessOperation) -> None:
+        """Prepare captures and spawn/register one child, but never wait for it."""
+        directory = operation.directory
+        env = _review_child_environment(directory)
+        command = [sys.executable, "-I", "-c",
+                   "import sys; sys.path[:0]=" + repr(env["PYTHONPATH"].split(os.pathsep))
+                   + "; from sqwidix.review_pipeline import _review_child_main; raise SystemExit(_review_child_main(sys.argv[1]))",
+                   str(operation.request_file)]
+        operation.out = _private_capture(directory, "stdout")
+        operation.err = _private_capture(directory, "stderr")
+        operation.process = self._spawn(command, stdin=subprocess.DEVNULL,
+                                        stdout=operation.out, stderr=operation.err,
+                                        env=env, shell=False, close_fds=True,
+                                        start_new_session=(os.name == "posix"))
+        operation.started = True
+        operation.child = OwnedChild(operation.process, signal_group=self._signal_group)
+        self._emit("start", operation, "complete")
+
+    @staticmethod
+    def _coerce_error(exc: BaseException) -> ReviewError:
+        if isinstance(exc, ReviewError):
+            return exc
+        if isinstance(exc, subprocess.TimeoutExpired):
+            return ReviewError("review_timeout")
+        if isinstance(exc, (json.JSONDecodeError, UnicodeError)):
+            return ReviewError("review_result_unreadable")
+        if isinstance(exc, ToolError):
+            return ReviewError("review_result_unreadable")
+        if isinstance(exc, (OSError, TypeError, ValueError)):
+            return ReviewError("review_process_failed")
+        return ReviewError("reviewer_call_failed")
+
+    @staticmethod
+    def _close_captures(operation: _ProcessOperation) -> None:
+        for stream in (operation.out, operation.err):
+            if stream is not None and not stream.closed:
+                stream.close()
+
+    def _seal(self, operation: _ProcessOperation) -> None:
+        """Drain exactly the owned group, then seal the same legacy receipt."""
+        if operation.done and not self._needs_drain(operation):
+            return
+        directory = operation.directory
+        process = operation.process
+        child = operation.child
+        termination = operation.termination
         try:
-            env = _review_child_environment(directory)
-            command = [sys.executable, "-I", "-c",
-                       "import sys; sys.path[:0]=" + repr(env["PYTHONPATH"].split(os.pathsep))
-                       + "; from sqwidix.review_pipeline import _review_child_main; raise SystemExit(_review_child_main(sys.argv[1]))",
-                       str(request_file)]
-            with _private_capture(directory, "stdout") as out, _private_capture(directory, "stderr") as err:
-                process = self._spawn(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                      env=env, shell=False, close_fds=True,
-                                      start_new_session=(os.name == "posix"))
-                child = OwnedChild(process, signal_group=self._signal_group)
-                while True:
-                    if os.fstat(out.fileno()).st_size > MAX_REVIEW_PROCESS_OUTPUT_BYTES \
-                            or os.fstat(err.fileno()).st_size > MAX_REVIEW_PROCESS_OUTPUT_BYTES:
-                        reason = "review_output_exceeded"
-                        termination = child.terminate()
-                        break
-                    if child.exited():
-                        # A finished leader still owns its original PGID. Clean
-                        # or fail closed before reading any returned review data.
-                        termination = child.terminate()
-                        break
-                    if cancel.is_set:
-                        reason = "review_cancelled"
-                        termination = child.terminate()
-                        break
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        reason = "review_timeout"
-                        termination = child.terminate()
-                        break
-                    child.wait(min(0.025, left))
-                if termination is not None and termination.termination_proof != "wait_exit_proof":
-                    raise ReviewError("termination_unconfirmed")
-                if reason in {"review_output_exceeded", "review_cancelled", "review_timeout"}:
-                    raise ReviewError(reason)
-                if cancel.is_set:
-                    raise ReviewError("review_cancelled")
-                if time.monotonic() >= deadline:
-                    raise ReviewError("review_timeout")
-                if process.returncode != 0:
-                    result = self._result(directory)
-                    kind = result.get("error", "")
-                    if kind == "ReviewError" and isinstance(result.get("code"), str) \
-                            and IDENTITY.fullmatch(result["code"]) is not None:
-                        raise ReviewError(result["code"])
-                    raise ReviewError("review_timeout" if kind == "TimeoutError" else "reviewer_call_failed")
-                result = self._result(directory)
-                if set(result) != {"format", "value"} or not isinstance(result.get("value"), dict):
-                    raise ReviewError("review_result_unreadable")
-                reason = "review_process_complete"
-                return result["value"]
-        except ReviewError as exc:
-            reason = exc.code
-            raise
-        except subprocess.TimeoutExpired as exc:
-            reason = "review_timeout"
-            raise ReviewError(reason) from exc
-        except (json.JSONDecodeError, UnicodeError) as exc:
-            reason = "review_result_unreadable"
-            raise ReviewError(reason) from exc
-        except (OSError, TypeError, ValueError) as exc:
-            reason = "review_process_failed"
-            raise ReviewError(reason) from exc
-        except ToolError as exc:
-            reason = "review_result_unreadable"
-            raise ReviewError(reason) from exc
-        finally:
-            if process is not None:
+            if termination is not None and termination.termination_proof != "wait_exit_proof":
+                # Retain exact ownership before any interruptible capture close.
+                self._write_liveness(operation)
+                if operation.error is None:
+                    operation.error = ReviewError("termination_unconfirmed")
+                    operation.reason = operation.error.code
+            self._close_captures(operation)
+            if process is not None and termination is None:
                 try:
                     if child is not None and child.exited():
                         # The same group proof is required on exceptions,
@@ -438,16 +456,175 @@ class ReviewProcess:
                     elif process.poll() is not None:
                         process.wait(timeout=0)
                         termination = _stop_owned_process(process)
-                    elif termination is None:
+                    else:
                         termination = _stop_owned_process(process)
                 except (OSError, ReviewError, subprocess.SubprocessError, ChildProcessError):
                     termination = _ChildObservation("unknown", "termination_unconfirmed", process.pid)
-                if termination is not None and termination.termination_proof != "wait_exit_proof":
-                    atomic_write_text(directory / "liveness.json", canonical({
-                        "format": "nextgen.review-liveness.v1", "state": "unknown", "reason": termination.reason,
-                        "pid": termination.pid
-                    }).decode("utf-8"), encoding="utf-8")
-            self._receipt(directory, request_file, whole_bytes, reason, termination)
+                operation.termination = termination
+            termination = operation.termination
+            if termination is not None and termination.termination_proof != "wait_exit_proof":
+                self._write_liveness(operation)
+                if operation.error is None:
+                    operation.error = ReviewError("termination_unconfirmed")
+                    operation.reason = operation.error.code
+            assert operation.request_file is not None
+            self._receipt(directory, operation.request_file, operation.whole_bytes,
+                          operation.reason, operation.termination)
+        except BaseException as exc:
+            # A receipt/close error cannot replace earlier process or ownership
+            # evidence; in particular UNKNOWN remains termination_unconfirmed.
+            if operation.error is None:
+                operation.error = self._coerce_error(exc)
+                operation.reason = operation.error.code
+            if not isinstance(exc, Exception):
+                try:
+                    self._close_captures(operation)
+                except Exception:
+                    # Capture I/O must not replace the original parent control
+                    # flow or the already retained termination/liveness truth.
+                    pass
+                raise
+        finally:
+            operation.done = True
+
+    @staticmethod
+    def _write_liveness(operation: _ProcessOperation) -> None:
+        termination = operation.termination
+        assert termination is not None and termination.termination_proof != "wait_exit_proof"
+        child = operation.child
+        process = operation.process
+        pgid = child.pgid if child is not None else (
+            process.pid if process is not None and type(process.pid) is int else termination.pid)
+        atomic_write_text(operation.directory / "liveness.json", canonical({
+            "format": "nextgen.review-liveness.v1", "state": "unknown", "reason": termination.reason,
+            "pid": termination.pid, "pgid": pgid
+        }).decode("utf-8"), encoding="utf-8")
+
+    @staticmethod
+    def _needs_drain(operation: _ProcessOperation) -> bool:
+        return operation.process is not None and (
+            operation.termination is None or operation.termination.termination_proof != "wait_exit_proof")
+
+    def _fail(self, operation: _ProcessOperation, exc: BaseException) -> ReviewError:
+        """Record a typed failure and immediately stop its owned process group."""
+        if operation.done and not self._needs_drain(operation):
+            if operation.error is None:
+                operation.error = self._coerce_error(exc)
+                operation.reason = operation.error.code
+            return operation.error
+        if not operation.done or operation.error is None:
+            operation.error = self._coerce_error(exc)
+            operation.reason = operation.error.code
+        if operation.process is not None and (operation.termination is None or operation.done):
+            previous = operation.termination
+            try:
+                if operation.child is not None:
+                    observed = operation.child.terminate()
+                else:
+                    observed = _stop_owned_process(operation.process)
+            except (OSError, ReviewError, subprocess.SubprocessError, ChildProcessError):
+                observed = _ChildObservation(
+                    "unknown", "termination_unconfirmed", operation.process.pid)
+            # Only actual leader+PGID proof may replace a retained UNKNOWN.
+            if previous is None or observed.termination_proof == "wait_exit_proof":
+                operation.termination = observed
+            if operation.termination.termination_proof != "wait_exit_proof":
+                # UNKNOWN is never rewritten as an ordinary cancellation or as
+                # confirmed cleanup. The receipt retains the exact live PID.
+                operation.error = ReviewError("termination_unconfirmed")
+                operation.reason = operation.error.code
+        self._seal(operation)
+        self._emit("monitor", operation, operation.reason)
+        return operation.error
+
+    def _cancel(self, operation: _ProcessOperation, reason: str = "review_cancelled") -> None:
+        if not operation.done or self._needs_drain(operation):
+            self._fail(operation, ReviewError(reason))
+
+    def _poll(self, operation: _ProcessOperation, cancel: CancelToken) -> bool:
+        """Nonblocking monitor/finalize step shared by one- and two-child paths."""
+        if operation.done:
+            return True
+        try:
+            process = operation.process
+            child = operation.child
+            if process is None or child is None or not operation.started:
+                raise ReviewError("review_process_incomplete")
+            if os.fstat(operation.out.fileno()).st_size > MAX_REVIEW_PROCESS_OUTPUT_BYTES \
+                    or os.fstat(operation.err.fileno()).st_size > MAX_REVIEW_PROCESS_OUTPUT_BYTES:
+                raise ReviewError("review_output_exceeded")
+            if not child.exited():
+                if cancel.is_set:
+                    raise ReviewError("review_cancelled")
+                if operation.deadline - time.monotonic() <= 0:
+                    raise ReviewError("review_timeout")
+                return False
+            # A finished leader still owns its original PGID. Prove that group
+            # empty before reading returned data; a peer keeps running meanwhile.
+            operation.termination = child.terminate()
+            if operation.termination.termination_proof != "wait_exit_proof":
+                raise ReviewError("termination_unconfirmed")
+            if cancel.is_set:
+                raise ReviewError("review_cancelled")
+            if process.returncode != 0:
+                # An exited child's validated typed failure is process evidence,
+                # not a fresh outbound call. Preserve it even if proof/reaping
+                # consumed the parent deadline. Cancellation remains the owner
+                # interrupt above; successful results still face that deadline.
+                result = None
+                try:
+                    result = self._result(operation.directory)
+                except ReviewError as exc:
+                    if time.monotonic() >= operation.deadline:
+                        raise ReviewError("review_timeout") from exc
+                    raise
+                kind = result.get("error", "")
+                expired = time.monotonic() >= operation.deadline
+                if kind == "ReviewError" and set(result) == {"format", "error", "code", "frames"} \
+                        and type(result.get("code")) is str and IDENTITY.fullmatch(result["code"]) is not None:
+                    # Only the child adapter's exact bounded error schema is a
+                    # typed transport result; class-name/code lookalikes are not.
+                    raise ReviewError(result["code"])
+                if expired:
+                    raise ReviewError("review_timeout")
+                raise ReviewError("review_timeout" if kind == "TimeoutError" else "reviewer_call_failed")
+            if time.monotonic() >= operation.deadline:
+                raise ReviewError("review_timeout")
+            result = self._result(operation.directory)
+            if set(result) != {"format", "value"} or not isinstance(result.get("value"), dict):
+                raise ReviewError("review_result_unreadable")
+            operation.value = result["value"]
+            operation.reason = "review_process_complete"
+            self._seal(operation)
+            self._emit("monitor", operation, operation.reason)
+            if operation.error is None:
+                self._emit("result", operation, "complete")
+            return True
+        except BaseException as exc:
+            self._fail(operation, exc)
+            if not isinstance(exc, Exception):
+                raise
+            return True
+
+    def call(self, request: dict[str, Any], directory: Path, deadline: float,
+             cancel: CancelToken) -> dict[str, Any]:
+        operation = self._prepare(request, directory, deadline)
+        try:
+            self._start(operation)
+            while not self._poll(operation, cancel):
+                left = deadline - time.monotonic()
+                if left > 0:
+                    assert operation.child is not None
+                    operation.child.wait(min(0.025, left))
+        except BaseException as exc:
+            self._fail(operation, exc)
+            if not isinstance(exc, Exception):
+                raise
+        if operation.error is not None:
+            raise operation.error
+        if operation.value is None:
+            raise ReviewError("review_process_incomplete")
+        return operation.value
 
     @staticmethod
     def _result(directory: Path) -> dict[str, Any]:
@@ -948,6 +1125,24 @@ def _reconstruct_repair_result(value: Any, output_root: Path) -> ReviewArtifact:
         raise ReviewError("repair_artifact_mount_unreadable") from exc
 
 
+@dataclass
+class _ReviewInvocation:
+    """One parent-reserved logical review and its immutable child inputs."""
+
+    spec: ReviewSpec
+    profile: ReviewerProfile
+    read: ReadSnapshot
+    evidence: VerificationEvidence
+    call: ReviewCall
+    claim: Path
+    process_deadline: float
+    deadline: float
+    token: CancelToken
+    directory: Path
+    request: dict[str, Any]
+    operation: _ProcessOperation | None = None
+
+
 class ReviewPipeline:
     """Durable bounded review, optional one-shot bounded repair, and full re-review."""
 
@@ -1058,8 +1253,10 @@ class ReviewPipeline:
             raise ReviewError("duplicate_review_session") from exc
         return path
 
-    def _one(self, spec: ReviewSpec, profile: ReviewerProfile, read: ReadSnapshot,
-             evidence: VerificationEvidence, deadline: float, token: CancelToken) -> ReviewDecision:
+    def _begin_one(self, spec: ReviewSpec, profile: ReviewerProfile, read: ReadSnapshot,
+                   evidence: VerificationEvidence, deadline: float, token: CancelToken,
+                   *, process_deadline: float | None = None) -> _ReviewInvocation:
+        """Reserve one logical step/session in the sole parent owner thread."""
         remaining = deadline - self._clock()
         if remaining <= 0 or token.is_set:
             raise ReviewError("review_cancelled" if token.is_set else "review_deadline")
@@ -1069,105 +1266,333 @@ class ReviewPipeline:
                           required_checks=tuple(item.check_id for item in spec.required_checks),
                           session_id=session_id, parent_correlation_id=spec.parent_correlation_id,
                           correlation_id=spec.parent_correlation_id, remaining_seconds=remaining)
-        required = set(call.required_checks)
+        directory = spec.state_root / spec.request_id / "processes" / session_id
+        invocation = _ReviewInvocation(
+            spec, profile, read, evidence, call, claim,
+            time.monotonic() + max(0.0, remaining) if process_deadline is None else process_deadline,
+            deadline, token, directory, {})
         try:
             self._steps_used = getattr(self, "_steps_used", 0) + 1
             if self._steps_used > spec.budget.steps:
                 raise ReviewError("review_step_budget_exhausted")
             import pickle
-            process_deadline = time.monotonic() + max(0.0, deadline - self._clock())
-            directory = spec.state_root / spec.request_id / "processes" / session_id
             try:
                 reviewer = base64.b64encode(pickle.dumps(self._reviewer)).decode("ascii")
                 encoded_call = base64.b64encode(pickle.dumps(call)).decode("ascii")
             except (pickle.PickleError, AttributeError, TypeError, ValueError, RecursionError) as exc:
                 raise ReviewError("reviewer_adapter_not_serializable") from exc
-            request = {"format": "nextgen.review-child.v1", "kind": "review", "deadline": process_deadline,
-                       "callable": encoded_call, "reviewer": reviewer,
-                       "whole_input": {"format": "nextgen.review-whole-input.v1", "body": read.body,
-                                       "tail": read.tail, "body_sha256": read.body_sha256,
-                                       "tail_sha256": read.tail_sha256, "input_sha256": read.input_sha256,
-                                       "input": read.render(call.required_checks, profile.view)}}
-            output = self._process.call(request, directory, process_deadline, token)
-            if not isinstance(output, dict) or set(output) != {"format", "decision"} \
-                    or output.get("format") != "nextgen.review-child-result.v1":
-                raise ReviewError("review_result_unreadable")
-            decision = ReviewDecision.parse(output["decision"])
-            assert_reviewable_bytes(canonical(output))
-            if token.is_set or deadline - self._clock() <= 0 or time.monotonic() >= process_deadline:
-                raise ReviewError("review_cancelled" if token.is_set else "review_timeout")
-            now = time.time()
-            if not isinstance(decision, ReviewDecision) or decision.view != profile.view \
-                    or decision.candidate_sha != read.candidate.candidate_sha or decision.input_sha256 != read.input_sha256 \
-                    or decision.body_sha256 != read.body_sha256 or decision.tail_sha256 != read.tail_sha256 \
-                    or decision.session_id != session_id or decision.review_id != session_id + "-decision" \
-                    or decision.parent_correlation_id != call.parent_correlation_id \
-                    or not decision.whole_body_read or decision.tail_read != (read.tail is not None):
-                raise ReviewError("decision_schema_or_reference")
-            _assert_observed_route(profile, decision.provider_identity, decision.model_identity,
-                                   decision.fallback_identities)
-            if not math.isfinite(decision.observed_at) \
-                    or now - decision.observed_at < -60 or now - decision.observed_at > remaining + 60:
-                raise ReviewError("stale_decision_timestamp")
-            if set(decision.checks_run) != required:
-                raise ReviewError("check_ids_missing")
-            claimed = {item.check_id: item for item in decision.checks}
-            actual = {item.check_id: item for item in evidence.checks}
-            for check_id, actual_check in actual.items():
-                got = claimed.get(check_id)
-                # Command ID actually executed, success and exit code are not
-                # negotiable; elapsed carries the runner's measured value.
-                if got is None or (got.exit_code, got.ok, got.status, got.timed_out) != (
-                        actual_check.exit_code, actual_check.ok, actual_check.status, actual_check.timed_out):
-                    raise ReviewError("check_evidence_mismatch")
-            if len({item.code for item in decision.findings}) != len(decision.findings):
-                raise ReviewError("duplicate_finding")
-            for finding in decision.findings:
-                if finding.severity == "repair" and (not finding.evidence or not finding.repair_instruction.strip()):
-                    raise ReviewError("unsupported_repair_claim")
-            if any(not check.ok for check in evidence.checks) and not decision.rejected:
-                raise ReviewError("failing_check_claimed_pass")
-            process_claim = {"state": "complete", "decision": decision.as_dict(),
-                             "verification_receipt": evidence.receipt_path,
-                             "verification_receipt_sha256": evidence.receipt_sha256}
-            receipt_path, receipt_sha = _read_process_receipt(directory, read, kind="review", session_id=session_id,
-                                                              require_result=True)
-            process_claim["process_receipt"] = str(receipt_path)
-            process_claim["process_receipt_sha256"] = receipt_sha
-            atomic_write_text(claim, canonical(process_claim).decode("utf-8"), encoding="utf-8")
-            return decision
-        except ReviewError as exc:
-            if claim.exists():
-                try:
-                    data = json.loads(claim.read_text(encoding="utf-8"))
-                    data["state"] = "failed"
-                    data["reason"] = exc.code
-                    process_receipt = spec.state_root / spec.request_id / "processes" / session_id / "process-receipt.json"
-                    if process_receipt.is_file():
-                        data["process_receipt"] = str(process_receipt)
-                        data["process_receipt_sha256"] = sha_bytes(safe_open_read_bytes(
-                            process_receipt.parent, process_receipt.name, max_bytes=MAX_REVIEW_EVIDENCE_BYTES)[0])
-                    atomic_write_text(claim, canonical(data).decode("utf-8"), encoding="utf-8")
-                except (OSError, ValueError) as persistence_error:
-                    raise ReviewError("review_session_evidence_unwritable") from persistence_error
-            raise
+            invocation.request = {"format": "nextgen.review-child.v1", "kind": "review",
+                                  "deadline": invocation.process_deadline,
+                                  "callable": encoded_call, "reviewer": reviewer,
+                                  "whole_input": {"format": "nextgen.review-whole-input.v1", "body": read.body,
+                                                  "tail": read.tail, "body_sha256": read.body_sha256,
+                                                  "tail_sha256": read.tail_sha256, "input_sha256": read.input_sha256,
+                                                  "input": read.render(call.required_checks, profile.view)}}
+            return invocation
         except Exception as exc:
+            error = self._fail_one(invocation, exc)
+            if error is exc:
+                raise
+            raise error from exc
+
+    def _fail_one(self, invocation: _ReviewInvocation, exc: Exception) -> ReviewError:
+        """Seal the actual logical-session failure; never invent a child/PID."""
+        call = invocation.call
+        if isinstance(exc, ReviewError):
+            error = exc
+        else:
             diagnostic = {"exception": type(exc).__name__,
                           "frames": [{"source": Path(str(frame.filename)).name, "function": frame.name, "line": frame.lineno}
                                      for frame in traceback.extract_tb(exc.__traceback__) if Path(str(frame.filename)).name in
                                       {"review_pipeline.py", "reviewer.py", "nextgen_review_artifact.py", "nextgen_review_models.py"}]}
-            atomic_write_text(spec.state_root / spec.request_id / (session_id + ".diagnostic"),
+            atomic_write_text(invocation.spec.state_root / invocation.spec.request_id / (call.session_id + ".diagnostic"),
                               canonical(diagnostic).decode("utf-8"), encoding="utf-8")
             error = ReviewError("review_timeout" if isinstance(exc, TimeoutError) else "reviewer_call_failed")
+        if invocation.claim.exists():
             try:
-                if claim.exists():
-                    data = json.loads(claim.read_text(encoding="utf-8"))
-                    data["state"] = "failed"
-                    data["reason"] = error.code
-                    atomic_write_text(claim, canonical(data).decode("utf-8"), encoding="utf-8")
+                data = json.loads(invocation.claim.read_text(encoding="utf-8"))
+                data["state"] = "failed"
+                data["reason"] = error.code
+                process_receipt = invocation.directory / "process-receipt.json"
+                if process_receipt.is_file():
+                    data["process_receipt"] = str(process_receipt)
+                    data["process_receipt_sha256"] = sha_bytes(safe_open_read_bytes(
+                        process_receipt.parent, process_receipt.name, max_bytes=MAX_REVIEW_EVIDENCE_BYTES)[0])
+                atomic_write_text(invocation.claim, canonical(data).decode("utf-8"), encoding="utf-8")
             except (OSError, ValueError) as persistence_error:
                 raise ReviewError("review_session_evidence_unwritable") from persistence_error
+        return error
+
+    def _finish_one(self, invocation: _ReviewInvocation, output: Any) -> ReviewDecision:
+        """Apply every pre-existing typed decision and receipt binding check."""
+        spec, profile, read = invocation.spec, invocation.profile, invocation.read
+        evidence, call = invocation.evidence, invocation.call
+        session_id = call.session_id
+        if not isinstance(output, dict) or set(output) != {"format", "decision"} \
+                or output.get("format") != "nextgen.review-child-result.v1":
+            raise ReviewError("review_result_unreadable")
+        decision = ReviewDecision.parse(output["decision"])
+        assert_reviewable_bytes(canonical(output))
+        if invocation.operation is not None and invocation.operation.error is not None:
+            raise invocation.operation.error
+        # The token/deadline checks below remain in the sole parent owner. No
+        # finish-time ordering changes role identity or refreshes the allocation.
+        if invocation.token.is_set:
+            raise ReviewError("review_cancelled")
+        if invocation.deadline - self._clock() <= 0 or time.monotonic() >= invocation.process_deadline:
+            raise ReviewError("review_timeout")
+        now = time.time()
+        if not isinstance(decision, ReviewDecision) or decision.view != profile.view \
+                or decision.candidate_sha != read.candidate.candidate_sha or decision.input_sha256 != read.input_sha256 \
+                or decision.body_sha256 != read.body_sha256 or decision.tail_sha256 != read.tail_sha256 \
+                or decision.session_id != session_id or decision.review_id != session_id + "-decision" \
+                or decision.parent_correlation_id != call.parent_correlation_id \
+                or not decision.whole_body_read or decision.tail_read != (read.tail is not None):
+            raise ReviewError("decision_schema_or_reference")
+        _assert_observed_route(profile, decision.provider_identity, decision.model_identity,
+                               decision.fallback_identities)
+        if not math.isfinite(decision.observed_at) \
+                or now - decision.observed_at < -60 or now - decision.observed_at > call.remaining_seconds + 60:
+            raise ReviewError("stale_decision_timestamp")
+        if set(decision.checks_run) != set(call.required_checks):
+            raise ReviewError("check_ids_missing")
+        claimed = {item.check_id: item for item in decision.checks}
+        actual = {item.check_id: item for item in evidence.checks}
+        for check_id, actual_check in actual.items():
+            got = claimed.get(check_id)
+            # Command ID actually executed, success and exit code are not
+            # negotiable; elapsed carries the runner's measured value.
+            if got is None or (got.exit_code, got.ok, got.status, got.timed_out) != (
+                    actual_check.exit_code, actual_check.ok, actual_check.status, actual_check.timed_out):
+                raise ReviewError("check_evidence_mismatch")
+        if len({item.code for item in decision.findings}) != len(decision.findings):
+            raise ReviewError("duplicate_finding")
+        for finding in decision.findings:
+            if finding.severity == "repair" and (not finding.evidence or not finding.repair_instruction.strip()):
+                raise ReviewError("unsupported_repair_claim")
+        if any(not check.ok for check in evidence.checks) and not decision.rejected:
+            raise ReviewError("failing_check_claimed_pass")
+        process_claim = {"state": "complete", "decision": decision.as_dict(),
+                         "verification_receipt": evidence.receipt_path,
+                         "verification_receipt_sha256": evidence.receipt_sha256}
+        receipt_path, receipt_sha = _read_process_receipt(
+            invocation.directory, read, kind="review", session_id=session_id, require_result=True)
+        process_claim["process_receipt"] = str(receipt_path)
+        process_claim["process_receipt_sha256"] = receipt_sha
+        atomic_write_text(invocation.claim, canonical(process_claim).decode("utf-8"), encoding="utf-8")
+        return decision
+
+    def _one(self, spec: ReviewSpec, profile: ReviewerProfile, read: ReadSnapshot,
+             evidence: VerificationEvidence, deadline: float, token: CancelToken) -> ReviewDecision:
+        invocation = self._begin_one(spec, profile, read, evidence, deadline, token)
+        # Retain the nominal public one-child compatibility path. Pair callers
+        # instead pass ``pipeline._review_pair`` explicitly to ``review``.
+        try:
+            output = self._process.call(invocation.request, invocation.directory,
+                                        invocation.process_deadline, token)
+            return self._finish_one(invocation, output)
+        except Exception as exc:
+            error = self._fail_one(invocation, exc)
+            if error is exc:
+                raise
             raise error from exc
+
+    def _review_pair(self, spec: ReviewSpec, read: ReadSnapshot,
+                     evidence: VerificationEvidence, deadline: float,
+                     token: CancelToken) -> tuple[dict[str, ReviewDecision], list[str]]:
+        """Run exactly two existing review children under one absolute deadline.
+
+        This bound owner method is the opt-in dependency accepted by ``review``.
+        Every reservation, spawn/registration, wait, receipt and claim mutation
+        remains in this parent thread. No provider/model callable runs here.
+        """
+        # Verification and immutable candidate reads have already consumed some
+        # of S. Both children receive this same remaining absolute D, never S.
+        process_deadline = time.monotonic() + max(0.0, deadline - self._clock())
+        decisions: dict[str, ReviewDecision] = {}
+        errors: dict[str, str] = {}
+        invocations: dict[str, _ReviewInvocation] = {}
+
+        # Reserve the two authorized logical steps and fresh sessions in fixed
+        # role order before either spawn. No worker thread touches the counter.
+        begin_failed = False
+        for profile in spec.profiles:
+            if begin_failed:
+                errors[profile.view] = "not_started"
+                continue
+            try:
+                invocations[profile.view] = self._begin_one(
+                    spec, profile, read, evidence, deadline, token,
+                    process_deadline=process_deadline)
+            except Exception as exc:
+                errors[profile.view] = exc.code if isinstance(exc, ReviewError) else "reviewer_call_failed"
+                begin_failed = True
+        if begin_failed:
+            for view, invocation in invocations.items():
+                if view not in errors:
+                    errors[view] = self._fail_one(invocation, ReviewError("not_started")).code
+            return {}, [profile.view + ":" + errors[profile.view]
+                        for profile in spec.profiles if profile.view in errors]
+
+        active: dict[str, _ReviewInvocation] = {}
+
+        def stop_active() -> None:
+            for invocation in active.values():
+                operation = invocation.operation
+                if operation is not None:
+                    self._process._cancel(operation)
+
+        try:
+            # Prepare/start/register technical, then client, without waiting for
+            # the first child. A failure cannot trigger a second implementation
+            # attempt or a hidden sequential fallback.
+            start_failed = False
+            start_exceptions: dict[str, BaseException] = {}
+            for profile in spec.profiles:
+                invocation = invocations[profile.view]
+                if start_failed:
+                    errors[profile.view] = "not_started"
+                    continue
+                if token.is_set:
+                    start_failed = True
+                    start_exceptions[profile.view] = ReviewError("review_cancelled")
+                    errors[profile.view] = "review_cancelled"
+                    continue
+                try:
+                    invocation.operation = self._process._prepare(
+                        invocation.request, invocation.directory,
+                        process_deadline, role=profile.view)
+                    self._process._start(invocation.operation)
+                    active[profile.view] = invocation
+                except BaseException as exc:
+                    start_failed = True
+                    start_exceptions[profile.view] = exc
+                    if invocation.operation is not None:
+                        error = self._process._fail(invocation.operation, exc)
+                    else:
+                        error = self._process._coerce_error(exc)
+                    errors[profile.view] = error.code
+                    if not isinstance(exc, Exception):
+                        raise
+            if start_failed:
+                stop_active()
+                for profile in spec.profiles:
+                    invocation = invocations[profile.view]
+                    view = profile.view
+                    if view in active:
+                        operation = invocation.operation
+                        assert operation is not None
+                        error = operation.error or ReviewError("review_cancelled")
+                    elif view in start_exceptions:
+                        operation = invocation.operation
+                        error = operation.error if operation is not None and operation.error is not None \
+                            else self._process._coerce_error(start_exceptions[view])
+                    else:
+                        error = ReviewError("not_started")
+                    errors[view] = self._fail_one(invocation, error).code
+                return {}, [profile.view + ":" + errors[profile.view]
+                            for profile in spec.profiles]
+
+            pending = dict(active)
+            pair_failed = False
+            while pending and not pair_failed:
+                progressed = False
+                # Scanning in role order does not impose completion order: each
+                # check is nonblocking and client may finish before technical.
+                for profile in spec.profiles:
+                    invocation = pending.get(profile.view)
+                    if invocation is None:
+                        continue
+                    operation = invocation.operation
+                    assert operation is not None
+                    try:
+                        completed = self._process._poll(operation, token)
+                    except Exception as exc:
+                        error = self._process._fail(operation, exc)
+                        operation.error = operation.error or error
+                        completed = True
+                    if not completed:
+                        continue
+                    progressed = True
+                    pending.pop(profile.view)
+                    error = operation.error
+                    if error is None:
+                        try:
+                            # Finalize actual completion immediately so malformed
+                            # or redacted evidence cancels a still-running peer.
+                            decisions[profile.view] = self._finish_one(invocation, operation.value)
+                        except Exception as exc:
+                            error = self._fail_one(invocation, exc)
+                    else:
+                        error = self._fail_one(invocation, error)
+                    if error is not None:
+                        errors[profile.view] = error.code
+                        pair_failed = True
+                        break
+                if pair_failed:
+                    break
+                if not progressed and pending:
+                    # A short wait on any owned leader is only a scheduling yield,
+                    # never readiness and never a join before the other child.
+                    operation = next(iter(pending.values())).operation
+                    assert operation is not None and operation.child is not None
+                    left = max(0.0, process_deadline - time.monotonic())
+                    if left > 0:
+                        try:
+                            operation.child.wait(min(0.025, left))
+                        except Exception as exc:
+                            self._process._fail(operation, exc)
+            if pair_failed:
+                # This is pair-local: never set the durable owner-stop token.
+                # A running sibling receives no grace wait and keeps the exact
+                # existing cancellation semantics. Only an already-exited
+                # leader is eligible for one nonblocking drain; merely finding
+                # a result file is never completion or acceptance evidence.
+                for profile in spec.profiles:
+                    view = profile.view
+                    invocation = pending.get(view)
+                    if invocation is None:
+                        continue
+                    operation = invocation.operation
+                    assert operation is not None and operation.child is not None
+                    if not operation.child.exited():
+                        continue
+                    try:
+                        completed = self._process._poll(operation, token)
+                    except Exception as exc:
+                        error = self._process._fail(operation, exc)
+                        operation.error = operation.error or error
+                        completed = True
+                    if not completed:
+                        continue
+                    pending.pop(view)
+                    error = operation.error
+                    if error is None:
+                        try:
+                            # All decision, hash, freshness, cancellation,
+                            # deadline and receipt checks remain authoritative.
+                            decisions[view] = self._finish_one(invocation, operation.value)
+                        except Exception as exc:
+                            error = self._fail_one(invocation, exc)
+                    else:
+                        error = self._fail_one(invocation, error)
+                    if error is not None:
+                        errors[view] = error.code
+                stop_active()
+                for view, invocation in pending.items():
+                    operation = invocation.operation
+                    assert operation is not None
+                    error = operation.error or ReviewError("review_cancelled")
+                    errors[view] = self._fail_one(invocation, error).code
+        except BaseException:
+            # Unexpected trusted-owner errors still cannot abandon a live child.
+            stop_active()
+            raise
+
+        ordered = {profile.view: decisions[profile.view]
+                   for profile in spec.profiles if profile.view in decisions}
+        return ordered, [profile.view + ":" + errors[profile.view]
+                         for profile in spec.profiles if profile.view in errors]
 
     def _bounded_repair(self, spec: ReviewSpec, read: ReadSnapshot,
                         repair: Callable[[RepairRequest], ReviewArtifact], deadline: float,
@@ -1219,7 +1644,9 @@ class ReviewPipeline:
 
     def review(self, spec: ReviewSpec, artifact: ReviewArtifact, *,
                repair: Callable[[RepairRequest], ReviewArtifact | None] | None = None,
-               retry_inconclusive: bool = False) -> PipelineResult:
+               retry_inconclusive: bool = False,
+               pair_executor: Callable[[ReviewSpec, ReadSnapshot, VerificationEvidence, float, CancelToken],
+                                       tuple[dict[str, ReviewDecision], list[str]]] | None = None) -> PipelineResult:
         started = self._clock()
         deadline = started + spec.budget.seconds
         process_deadline = time.monotonic() + max(0.0, spec.budget.seconds)
@@ -1247,17 +1674,23 @@ class ReviewPipeline:
                     evidence = self._verify(spec, read, deadline, token)
                     decisions: dict[str, ReviewDecision] = {}
                     errors: list[str] = []
-                    for profile in spec.profiles:
-                        try:
-                            decisions[profile.view] = self._one(spec, profile, read, evidence, deadline, token)
-                        except ReviewError as exc:
-                            errors.append(profile.view + ":" + exc.code)
-                            if exc.code == "review_output_exceeded":
-                                # This attempt is already irreversibly non-pass.
-                                # Another reviewer cannot make the over-cap evidence
-                                # reviewable; do not spawn a second child merely to
-                                # repeat the bounded output/termination failure.
-                                break
+                    if pair_executor is not None:
+                        # Explicit internal opt-in only. Never attempt this and
+                        # then fall back after partial execution: that would
+                        # duplicate logical sessions and real provider calls.
+                        decisions, errors = pair_executor(spec, read, evidence, deadline, token)
+                    else:
+                        for profile in spec.profiles:
+                            try:
+                                decisions[profile.view] = self._one(spec, profile, read, evidence, deadline, token)
+                            except ReviewError as exc:
+                                errors.append(profile.view + ":" + exc.code)
+                                if exc.code == "review_output_exceeded":
+                                    # This attempt is already irreversibly non-pass.
+                                    # Another reviewer cannot make the over-cap evidence
+                                    # reviewable; do not spawn a second child merely to
+                                    # repeat the bounded output/termination failure.
+                                    break
                     status = self._combine(decisions, evidence, errors)
                     attempt = ReviewAttempt(candidate_sha=read.candidate.candidate_sha, input_sha256=read.input_sha256,
                                             body_sha256=read.body_sha256, tail_sha256=read.tail_sha256,

@@ -1,0 +1,1317 @@
+"""Real detached provider composition against loopback-only mock transports."""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+import os
+import pickle
+import stat
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from dontdo.guards.secrets import scan_lines
+from sqwidix.config import MODEL_KEY
+from sqwidix.nextgen_policy import prebind_root
+import sqwidix.nextgen_provider_cli as provider_cli
+import sqwidix.review_pipeline as review_pipeline_module
+from sqwidix.nextgen_program_adapter import NextGenProgramAdapter, NextGenProgramError, _ParentReviewPipeline
+from sqwidix.nextgen_program_store import GenerationReview
+from sqwidix.nextgen_provider_adapter import trusted_provider_runner
+from sqwidix.nextgen_provider_cli import _composition, main
+from sqwidix.nextgen_review_artifact import ReviewArtifact
+from sqwidix.nextgen_review_models import canonical
+from sqwidix.nextgen_store import NextGenStore
+from sqwidix.nextgen_work import AttemptLease, TaskStatus
+
+
+def git(root: Path, *args: str) -> str:
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.devnull,
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
+    result = subprocess.run(["git", *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=10, check=False)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return result.stdout.strip()
+
+
+def commit(root: Path, message: str) -> None:
+    git(root, "-c", "user.name=Offline Fixture", "-c", "user.email=fixture@localhost",
+        "commit", "-q", "-m", message)
+
+
+class LoopbackProvider:
+    def __init__(self, mode: str = "pass"):
+        self.mode = mode
+        self.calls = []
+        self.builder_calls = 0
+        self.forbidden = []
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                fixture.forbidden.append(self.path)
+                self.send_error(404)
+
+            def do_POST(self):
+                if self.path != "/v1/chat/completions":
+                    fixture.forbidden.append(self.path)
+                    self.send_error(404)
+                    return
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 32 * 1024 * 1024:
+                        raise ValueError("request size")
+                    request = json.loads(self.rfile.read(size))
+                    model = request["model"]
+                    self.current_request_model = model
+                    messages = request["messages"]
+                    is_review = False
+                    try:
+                        last = json.loads(messages[-1].get("content", "{}"))
+                        is_review = isinstance(last, dict) and "review_input" in last
+                    except (ValueError, TypeError, KeyError, IndexError):
+                        pass
+                    is_builder = not is_review
+                    fixture.calls.append((model, "builder" if is_builder else "review"))
+                    if self.headers.get("Authorization") != "Bearer offline-test-value":
+                        self._reply(401, {"error": {"code": "invalid_api_key"}})
+                        return
+                    primary = model == "mock-primary"
+                    if primary and fixture.mode == "auth":
+                        self._reply(401, {"error": {"code": "invalid_api_key"}})
+                        return
+                    if primary and fixture.mode == "review-auth" and not is_builder:
+                        self._reply(401, {"error": {"code": "invalid_api_key"}})
+                        return
+                    if primary and fixture.mode == "fallback" and not is_builder:
+                        self._reply(500, {"error": {"code": "offline_fallback_required"}})
+                        return
+                    delay = fixture.mode == "builder-timeout" and is_builder \
+                        or fixture.mode == "review-timeout" and not is_builder
+                    if primary and delay:
+                        time.sleep(3.0)
+                        raise BrokenPipeError("owned offline timeout client departed")
+                    if not is_builder and fixture._review_before_default(self, messages):
+                        return
+                    if is_builder:
+                        text = fixture._builder_reply()
+                    else:
+                        text, finish = fixture._review_reply(messages)
+                        self._reply(200, fixture._envelope(model, text, finish))
+                        return
+                    self._reply(200, fixture._envelope(model, text, "stop"))
+                except BrokenPipeError:
+                    return
+                except Exception:
+                    self._reply(400, {"error": {"code": "invalid_mock_request"}})
+
+            def _reply(self, status: int, value):
+                try:
+                    raw = json.dumps(value).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def _review_before_default(self, _handler, _messages):
+        return False
+
+    def _builder_reply(self) -> str:
+        self.builder_calls += 1
+        if self.mode == "delete" and self.builder_calls == 1:
+            return json.dumps({"action": "delete", "params": {"path": "README"}})
+        if self.builder_calls % 2:
+            return json.dumps({"action": "write", "params": {
+                "path": "harness/tests/nextgen_provider_live_example.txt",
+                "content": getattr(self, "target_content", "bounded offline candidate\n")}})
+        if self.mode in {"second-path", "out-ofscope-symlink"}:
+            other = "harness/tests/unapproved-second-file.txt" if self.mode == "second-path" \
+                else "harness/tests/outside-link"
+            return json.dumps({"action": "write", "params": {"path": other, "content": "not allowed\n"}})
+        return json.dumps({"action": "finish", "params": {
+            "summary": "offline candidate complete", "limitations": "loopback mock only"}})
+
+    @staticmethod
+    def _review_reply(messages):
+        payload = json.loads(messages[-1]["content"])
+        source = payload["review_input"]
+        raw = json.dumps({
+            "schema": "nextgen.review.v1", "schema_version": 1, "read_only": True,
+            "candidate_sha": source["candidate_sha"], "input_sha256": source["input_sha256"],
+            "body_sha256": source["body_sha256"], "tail_sha256": source["tail_sha256"],
+            "whole_body_read": True, "tail_read": source["tail"] is not None,
+            "checks_run": source["required_checks"], "view": source["view"],
+            "verdict": "pass", "findings": [], "summary": "loopback reviewer approved",
+        })
+        return raw, "stop"
+
+    @staticmethod
+    def _envelope(model: str, text: str, finish: str):
+        return {"id": "offline-response", "model": model,
+                "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": finish}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        self.close()
+
+
+def _review_reply(self, messages):
+    payload = json.loads(messages[-1]["content"])
+    source = payload["review_input"]
+    raw = json.dumps({
+        "schema": "nextgen.review.v1", "schema_version": 1, "read_only": True,
+        "candidate_sha": source["candidate_sha"], "input_sha256": source["input_sha256"],
+        "body_sha256": source["body_sha256"], "tail_sha256": source["tail_sha256"],
+        "whole_body_read": True, "tail_read": source["tail"] is not None,
+        "checks_run": source["required_checks"], "view": source["view"],
+        "verdict": "pass", "findings": [], "summary": "loopback reviewer approved",
+    })
+    if self.mode == "malformed":
+        return "not-json", "stop"
+    if self.mode == "extra":
+        return "Unexpected stream readiness\n" + raw, "stop"
+    if self.mode == "truncate":
+        return raw[:20], "length"
+    return raw, "stop"
+
+
+LoopbackProvider._review_reply = _review_reply
+
+
+class PairLoopbackProvider(LoopbackProvider):
+    """Real HTTP requests synchronized by events and connection EOF, never sleeps."""
+
+    def __init__(self, mode: str = "pass"):
+        self.pair_mode = mode
+        self.started = {view: threading.Event() for view in ("technical", "client")}
+        self.replied = {view: threading.Event() for view in ("technical", "client")}
+        self.finished = {view: threading.Event() for view in ("technical", "client")}
+        self.release_technical = threading.Event()
+        self.both_started = threading.Event()
+        self.external_release = False
+        self.active = 0
+        self.max_active = 0
+        self.intervals = {}
+        self.responses = {}
+        self.events = []
+        self.pair_lock = threading.Lock()
+        super().__init__("pass")
+
+    @staticmethod
+    def _wait(event: threading.Event, label: str) -> None:
+        if not event.wait(20):
+            raise AssertionError("owned loopback pair barrier timeout: " + label)
+
+    def release_sequential_technical(self) -> None:
+        self.external_release = True
+        self.release_technical.set()
+
+    def _pair_response(self, view: str) -> None:
+        with self.pair_lock:
+            self.responses[view] = time.monotonic()
+            self.events.append({"event": "response", "view": view,
+                                "monotonic": self.responses[view], "active": self.active})
+        self.replied[view].set()
+
+    def _review_before_default(self, handler, messages) -> bool:
+        payload = json.loads(messages[-1]["content"])
+        source = payload["review_input"]
+        view = source["view"]
+        # The reply envelope uses the actual request model; no route name or
+        # prompt text is consulted to select this fixture's behavior.
+        request_model = handler.current_request_model
+        with self.pair_lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            entered = time.monotonic()
+            self.intervals[view] = [entered, None]
+            self.events.append({"event": "start", "view": view,
+                                "monotonic": entered, "active": self.active})
+        self.started[view].set()
+        try:
+            if self.pair_mode == "pass":
+                if view == "technical":
+                    self._wait(self.release_technical, "client response or explicit sequential control")
+                else:
+                    self._wait(self.started["technical"], "technical request")
+                    self.both_started.set()
+                text, finish = self._review_reply(messages)
+                handler._reply(200, self._envelope(request_model, text, finish))
+                self._pair_response(view)
+                if view == "client":
+                    self.release_technical.set()
+                return True
+            if self.pair_mode == "valid-fail":
+                peer = "client" if view == "technical" else "technical"
+                self._wait(self.started[peer], "peer before ordered failure")
+                if view == "client":
+                    self._wait(self.replied["technical"], "valid technical FAIL")
+                    handler._reply(200, self._envelope(request_model, "not-json", "stop"))
+                else:
+                    text, finish = self._review_reply(messages)
+                    row = json.loads(text)
+                    row.update(verdict="fail", findings=[{
+                        "finding_id": "synthetic-technical-defect", "severity": "high",
+                        "title": "Synthetic technical rejection", "reason": "valid negative review",
+                        "evidence": "bounded offline candidate", "suggested_fix": "no automatic repair",
+                    }])
+                    handler._reply(200, self._envelope(request_model, json.dumps(row), finish))
+                self._pair_response(view)
+                if view == "client":
+                    self.both_started.set()
+                return True
+            if self.pair_mode in {"technical-transport", "client-transport"}:
+                bad = self.pair_mode.removesuffix("-transport")
+                peer = "client" if view == "technical" else "technical"
+                if view == bad:
+                    self._wait(self.started[peer], "active sibling before transport error")
+                    handler._reply(500, {"error": {"code": "offline_pair_transport_failure"}})
+                    self._pair_response(view)
+                    self.both_started.set()
+                else:
+                    # The live peer cancellation closes this HTTP connection.
+                    # EOF is the synchronization signal; no polling sleep occurs.
+                    assert handler.rfile.read(1) == b""
+                return True
+            raise AssertionError("unknown pair loopback fixture mode")
+        finally:
+            with self.pair_lock:
+                self.active -= 1
+                self.intervals[view][1] = time.monotonic()
+                self.events.append({"event": "end", "view": view,
+                                    "monotonic": self.intervals[view][1], "active": self.active})
+            self.finished[view].set()
+
+
+def source_repository(tmp_path: Path, *, symlink: str = ""):
+    base = tmp_path / "base"
+    base.mkdir()
+    git(base, "init", "-q", "-b", "main")
+    (base / "README").write_text("offline base\n")
+    git(base, "add", "README")
+    commit(base, "base")
+    source = tmp_path / "source"
+    branch = "impl/nextgen-provider-loopback"
+    git(base, "worktree", "add", "-q", "-b", branch, str(source))
+    program_id = "provider-loopback-test"
+    marker = {"schema_version": 1, "program_id": program_id, "root": str(source), "fixture": False}
+    (source / ".nextgen-prebound-root.json").write_bytes(canonical(marker))
+    (source / "harness").mkdir()
+    (source / "harness/tests").mkdir()
+    (source / "harness/tests/README").write_text("existing target parent\n")
+    sentinel = tmp_path / "external-sentinel.txt"
+    if symlink:
+        sentinel.write_text("external sentinel must remain unchanged\n")
+        (source / symlink).symlink_to(sentinel)
+    git(source, "add", ".nextgen-prebound-root.json", "harness/tests/README")
+    if symlink:
+        git(source, "add", symlink)
+    commit(source, "private prebound root")
+    head = git(source, "rev-parse", "HEAD")
+    tree = git(source, "rev-parse", "HEAD^{tree}")
+    binding = prebind_root(source, program_id=program_id, branch=branch)
+    return source, head, tree, binding, program_id, branch
+
+
+def case_files(tmp_path: Path, provider: LoopbackProvider, *, fallback: bool = False,
+               live: bool = False, seconds: float = 30.0, symlink: str = "",
+               content: str = "bounded offline candidate\n"):
+    provider.target_content = content
+    source, head, tree, binding, program_id, branch = source_repository(tmp_path, symlink=symlink)
+    keys = tmp_path / "keys"
+    keys.mkdir(mode=0o700)
+    for name in ("primary", "fallback"):
+        path = keys / (name + ".key")
+        path.write_text(MODEL_KEY + "=offline-test-value\n")
+        path.chmod(0o600)
+    sections = ["[model]", f'base_url = "{provider.url}"', 'model = "mock-primary"',
+                f'key_file = "{keys / "primary.key"}"',
+                f"timeout = {0.25 if 'timeout' in provider.mode else seconds}", "retry_max = 0",
+                "empty_retries = 0", "stream = false"]
+    if fallback:
+        sections += ["", "[model.fallback]", f'base_url = "{provider.url}"', 'model = "mock-fallback"',
+                     f'key_file = "{keys / "fallback.key"}"',
+                     f"timeout = {0.25 if 'timeout' in provider.mode else seconds}", "retry_max = 0",
+                     "empty_retries = 0", "stream = false"]
+    harness = tmp_path / "harness.toml"
+    harness.write_text("\n".join(sections) + "\n")
+    harness.chmod(0o600)
+    composition = {
+        "format": "nextgen.provider-composition.v1", "source_repository": str(source),
+        "branch": branch, "base_sha": head, "base_tree": tree, "program_id": program_id,
+        "task_id": "provider-task", "target": "harness/tests/nextgen_provider_live_example.txt",
+        "content": content, "seconds": seconds,
+        "decision_ref": "owner:one-time-live:offline-ack" if live
+        else "offline:loopback-mock:" + provider.mode,
+    }
+    path = tmp_path / "composition.json"
+    path.write_bytes(canonical(composition))
+    path.chmod(0o600)
+    state = tmp_path / "state"
+    return {"composition": path, "harness": harness, "state": state, "source": source,
+            "head": head, "tree": tree, "binding": binding, "body": composition}
+
+
+def invoke(case, command: str, *extra: str):
+    args = [command, "--composition", str(case["composition"]),
+            "--harness-config", str(case["harness"]), "--state-dir", str(case["state"]), *extra]
+    stdout, stderr = io.StringIO(), io.StringIO()
+    rc = main(args, stdout=stdout, stderr=stderr)
+    return rc, stdout.getvalue(), stderr.getvalue(), args
+
+
+def assert_parent_clean(case):
+    assert git(case["source"], "rev-parse", "HEAD") == case["head"]
+    assert git(case["source"], "status", "--porcelain") == ""
+    assert not (case["source"] / "harness/tests/nextgen_provider_live_example.txt").exists()
+
+
+def test_validate_and_real_detached_acceptance_with_receipt_hashes(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "validate")
+        assert rc == 0, err
+        validated = json.loads(out)
+        assert validated["provider_calls"] == 0 and not case["state"].exists()
+        public_args = ["validate", "--composition", str(case["composition"]),
+                       "--harness-config", str(case["harness"]), "--state-dir", str(case["state"])]
+        public = subprocess.run([sys.executable, "-m", "sqwidix.nextgen_provider_cli", *public_args],
+            cwd=Path(__file__).parents[1], env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
+                "PYTHONPATH": str(Path(__file__).parents[1] / "src"), "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"},
+            capture_output=True, text=True, timeout=15, check=False)
+        assert public.returncode == 0, public.stderr
+        assert json.loads(public.stdout)["provider_calls"] == 0
+        assert provider.calls == [] and not case["state"].exists()
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        result = json.loads(out)
+        receipt = result["receipt"]
+        assert receipt["final_disposition"] == "detached-reviewed-not-integrated", (out, err)
+        assert receipt["task_status"] == "reviewed"
+        assert receipt["candidate_sha"] != case["head"]
+        assert receipt["source_sha"] == case["head"] and receipt["source_tree_sha256"] == case["tree"]
+        assert receipt["executor_request_sha256"] and receipt["review_result_sha256"]
+        assert len(receipt["route_receipts"]) == 2
+        assert {item["view"] for item in receipt["routes"]["reviewers"]} == {"technical", "client"}
+        assert all(item["model_identity"] == "mock-primary" for item in receipt["routes"]["reviewers"])
+        assert all(item["process_receipt_sha256"] for item in receipt["route_receipts"])
+        saved = json.loads(Path(result["receipt_path"]).read_bytes())
+        assert saved == receipt
+        assert scan_lines(Path(result["receipt_path"]).read_text().splitlines()) == []
+        # The candidate SHA is real and the accepted target exists only in detached work.
+        with NextGenStore(case["state"]) as store:
+            delivery = store.outbox()[0]
+            artifact = ReviewArtifact(Path(delivery.payload["candidate_ref"]["artifact_path"])).validated_read()
+            assert artifact.candidate.candidate_sha == receipt["candidate_sha"]
+            assert (Path(artifact.candidate.candidate_path) / receipt_target()).read_text() == "bounded offline candidate\n"
+            assert store.task("provider-task").status is TaskStatus.REVIEWED
+        for request in (case["state"] / "composition" / "review").glob("**/request.json"):
+            assert "offline-test-value" not in request.read_text()
+            assert '"_key"' not in request.read_text()
+        assert_parent_clean(case)
+        assert provider.calls and all(model in {"mock-primary", "mock-fallback"} for model, _kind in provider.calls)
+        assert provider.forbidden == []
+
+
+def receipt_target() -> str:
+    return "harness/tests/nextgen_provider_live_example.txt"
+
+
+def test_primary_to_fallback_is_observed_in_both_review_children(tmp_path):
+    with LoopbackProvider("fallback") as provider:
+        case = case_files(tmp_path, provider, fallback=True)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "detached-reviewed-not-integrated", (out, err)
+        assert {item["model_identity"] for item in receipt["routes"]["reviewers"]} == {"mock-fallback"}
+        for item in receipt["routes"]["reviewers"]:
+            assert item["fallback_identities"] == [{"provider_identity": "openai-compatible", "model_identity": "mock-fallback"}]
+        assert "mock-primary" in {model for model, _kind in provider.calls}
+        assert "mock-fallback" in {model for model, _kind in provider.calls}
+        assert provider.forbidden == []
+        assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("mode", ["malformed", "extra", "truncate"])
+def test_malformed_extra_or_truncated_review_never_accepts(tmp_path, mode):
+    with LoopbackProvider(mode) as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "nonpass-not-integrated"
+        assert receipt["task_status"] != "reviewed"
+        assert receipt["candidate_sha"]  # Sealed failure evidence is not thrown away.
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox()
+        assert_parent_clean(case)
+
+
+def test_rejected_authentication_is_candidate_free_and_clean(tmp_path):
+    with LoopbackProvider("auth") as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "nonpass-not-integrated"
+        assert not receipt["candidate_sha"] and not receipt["execution_result_sha256"] is None
+        assert scan_lines(Path(json.loads(out)["receipt_path"]).read_text().splitlines()) == []
+        assert_parent_clean(case)
+
+
+def test_reviewer_authentication_rejection_is_not_accepted(tmp_path):
+    with LoopbackProvider("review-auth") as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "nonpass-not-integrated"
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox()
+        assert_parent_clean(case)
+
+
+def test_builder_timeout_is_candidate_free_and_reaped(tmp_path):
+    with LoopbackProvider("builder-timeout") as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "nonpass-not-integrated"
+        assert not receipt["candidate_sha"]
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox()
+            assert not store.component_processes("attempt-1") or all(
+                not os.path.exists("/proc/" + str(identity.pid) + "/stat")
+                for identity in store.component_processes("attempt-1"))
+        assert_parent_clean(case)
+
+
+def test_review_deadline_has_no_second_cycle_or_acceptance(tmp_path):
+    with LoopbackProvider("review-timeout") as provider:
+        case = case_files(tmp_path, provider, seconds=30.0)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "nonpass-not-integrated"
+        assert receipt["budget"] == {"seconds": 30.0, "steps": 4, "cycles": 1}
+        assert_parent_clean(case)
+
+
+def test_durable_stop_owner_kills_real_builder_without_success(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider)
+        with NextGenStore(case["state"]) as store:
+            runner = trusted_provider_runner(case["binding"], _composition(
+                str(case["composition"]), str(case["harness"])), store=store)
+            adapter = runner.program_adapter
+            original = adapter._spawn
+
+            def cancel_after_registration(component, *args, **kwargs):
+                child = original(component, *args, **kwargs)
+                if component == "builder":
+                    adapter.cancel.request("interrupt", reason="offline-stop-owner")
+                return child
+
+            adapter._spawn = cancel_after_registration
+            runner.run_bounds(1)
+            assert store.task("provider-task").status is not TaskStatus.REVIEWED
+            assert not store.outbox()
+        assert_parent_clean(case)
+
+
+def ack_for(case, args):
+    composition = _composition(str(case["composition"]), str(case["harness"]))
+    return {
+        "format": "nextgen.provider-live-ack.v1", "ack_id": "offline-ack",
+        "source_repository": composition.source_repository, "branch": composition.branch,
+        "base_sha": composition.base_sha, "base_tree": composition.base_tree,
+        "target": composition.target,
+        "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
+        "route_sha256": composition.route_digest, "config_digest": composition.config_digest,
+        "one_time": True, "command": args,
+    }
+
+
+def test_live_ack_mismatch_and_replay_never_make_a_provider_call(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider, live=True)
+        ack_path = tmp_path / "ack.json"
+        # Compute the exact command while the ack still names a wrong tree.
+        initial = ["run-once", "--composition", str(case["composition"]),
+                   "--harness-config", str(case["harness"]), "--state-dir", str(case["state"]),
+                   "--live-ack", str(ack_path)]
+        ack = ack_for(case, initial)
+        ack["base_tree"] = "0" * 40
+        ack_path.write_bytes(canonical(ack))
+        ack_path.chmod(0o600)
+        rc, out, err, _args = invoke(case, "run-once", "--live-ack", str(ack_path))
+        assert rc == 2 and not out and provider.calls == []
+        assert "live_ack_mismatch" in err
+        assert not case["state"].exists()
+        ack = ack_for(case, initial)
+        ack_path.write_bytes(canonical(ack))
+        markers = case["state"] / "live-acks"
+        markers.mkdir(parents=True, mode=0o700)
+        case["state"].chmod(0o700)
+        markers.chmod(0o700)
+        (markers / "offline-ack.json").write_bytes(canonical({"already": "consumed"}))
+        (markers / "offline-ack.json").chmod(0o600)
+        rc, out, err, _args = invoke(case, "run-once", "--live-ack", str(ack_path))
+        assert rc == 2 and not out and provider.calls == []
+        assert "live_ack_already_consumed" in err
+        assert_parent_clean(case)
+
+
+def test_second_path_write_is_a_nonpass_before_parent_admission(tmp_path):
+    with LoopbackProvider("second-path") as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "nonpass-not-integrated"
+        assert not receipt["candidate_sha"]
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox()
+        assert_parent_clean(case)
+
+
+def test_provider_recovery_rebuilds_profiles_and_checks_with_fresh_adapter(tmp_path):
+    with LoopbackProvider("fallback") as provider:
+        case = case_files(tmp_path, provider, fallback=True)
+        composition = _composition(str(case["composition"]), str(case["harness"]))
+        with NextGenStore(case["state"]) as store:
+            first = trusted_provider_runner(case["binding"], composition, store=store)
+            first_adapter = first.program_adapter
+            first.start()
+            claim = store.claim(first._run)
+            store.prepare_execution(claim.lease, {composition.target: None})
+            generated = first_adapter.generate(first, claim)
+            candidate_sha = generated.candidate.candidate_sha
+            first.close()
+        calls_after_builder = list(provider.calls)
+        assert calls_after_builder == [("mock-primary", "builder"), ("mock-primary", "builder")]
+        with NextGenStore(case["state"]) as store:
+            resumed = trusted_provider_runner(case["binding"], composition, store=store)
+            assert resumed.program_adapter is not first_adapter
+            result = resumed.run_bounds(1, resume=True)
+            assert result["tasks"][0]["status"] == "reviewed", result
+            assert store.outbox()[0].payload["candidate_ref"]["candidate_sha"] == candidate_sha
+            task = store.task("provider-task")
+            attempt = store.attempts(task.task_id)[-1]
+            lease = AttemptLease(task.task_id, attempt.attempt_id, attempt.lease_epoch,
+                                 attempt.run_id, attempt.run_epoch, attempt.task_revision)
+            saved = [GenerationReview.from_dict(item["record"]) for item in store.program().records(lease)
+                     if item["kind"] == "reviewed"]
+            assert len(saved) == 1
+            spec = resumed.program_adapter.composition_spec(
+                task.intent, saved[0].review_spec["request_id"], saved[0].review_spec["parent_correlation_id"],
+                case["state"] / "composition" / "review")
+            assert [profile.model_identity for profile in spec.profiles] == ["mock-primary", "mock-primary"]
+            assert all(profile.fallback_routes[0].model_identity == "mock-fallback" for profile in spec.profiles)
+            assert spec.required_checks[0].argv[-2:] == (composition.target, composition.content)
+        later = provider.calls[len(calls_after_builder):]
+        assert later and {kind for _model, kind in later} == {"review"}
+        assert {model for model, _kind in later} == {"mock-primary", "mock-fallback"}
+        assert_parent_clean(case)
+
+
+def test_out_of_scope_delete_is_typed_nonpass(tmp_path):
+    with LoopbackProvider("delete") as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        assert json.loads(out)["receipt"]["final_disposition"] == "nonpass-not-integrated"
+        assert (case["source"] / "README").read_text() == "offline base\n"
+        assert_parent_clean(case)
+
+
+def test_target_symlink_write_preserves_external_sentinel(tmp_path):
+    target = "harness/tests/nextgen_provider_live_example.txt"
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider, symlink=target)
+        sentinel = (tmp_path / "external-sentinel.txt").read_bytes()
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc in {0, 2}, err
+        assert (case["source"] / target).is_symlink()
+        assert (tmp_path / "external-sentinel.txt").read_bytes() == sentinel
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox()
+        assert git(case["source"], "rev-parse", "HEAD") == case["head"]
+        assert git(case["source"], "status", "--porcelain") == ""
+
+
+def test_out_of_scope_symlink_write_is_not_admitted(tmp_path):
+    with LoopbackProvider("out-ofscope-symlink") as provider:
+        case = case_files(tmp_path, provider, symlink="harness/tests/outside-link")
+        sentinel = (tmp_path / "external-sentinel.txt").read_bytes()
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        assert json.loads(out)["receipt"]["final_disposition"] == "nonpass-not-integrated"
+        assert (case["source"] / "harness/tests/outside-link").is_symlink()
+        assert (tmp_path / "external-sentinel.txt").read_bytes() == sentinel
+        assert_parent_clean(case)
+
+
+def test_public_status_and_stop_do_not_start_new_work(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        calls = list(provider.calls)
+        rc, status_out, status_err, _args = invoke(case, "status")
+        assert rc == 0, status_err
+        assert json.loads(status_out)["status"]["initialized"] is True
+        rc, stop_out, stop_err, _args = invoke(case, "stop")
+        assert rc == 0, stop_err
+        stopped = json.loads(stop_out)
+        assert stopped["stop_requested"] is True and stopped["provider_calls"] == 0
+        assert stopped["cleanup"] in {"confirmed", "unknown"}
+        assert provider.calls == calls
+        assert_parent_clean(case)
+
+
+def test_changed_parent_head_is_refused_before_any_provider_call(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider)
+        (case["source"] / "alternate-parent.txt").write_text("alternate base\n")
+        git(case["source"], "add", "alternate-parent.txt")
+        commit(case["source"], "alternate parent")
+        assert git(case["source"], "rev-parse", "HEAD") != case["head"]
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 2 and not out and provider.calls == []
+        assert "root:marker_changed" in err or "source_base_mismatch" in err
+        assert not case["state"].exists()
+
+
+_DEFAULT_VALIDATION_KEYS = {
+    "format", "status", "mode", "source_sha", "source_tree_sha256", "target",
+    "route_sha256", "config_digest", "provider_calls", "candidate_created", "source_branch",
+}
+_RUN_KEYS = {"command", "mode", "provider_calls", "result", "receipt", "receipt_path"}
+_RECEIPT_KEYS = {
+    "format", "mode", "final_disposition", "task_status", "reason", "integrated",
+    "source_repository", "source_branch", "source_sha", "source_tree_sha256",
+    "parent_head_unchanged", "parent_status_clean", "candidate_sha", "candidate_tree_sha256",
+    "candidate_artifact_sha256", "candidate_input_sha256", "candidate_body_sha256",
+    "candidate_tail_sha256", "intent_digest", "input_sha256", "config_digest",
+    "route_sha256", "executor_request_sha256", "execution_result_sha256",
+    "review_request_sha256", "review_result_sha256", "route_receipts", "routes",
+    "budget", "live_ack_sha256", "provider_transport", "evidence_not_admission",
+}
+
+
+def has_named_key(value, name):
+    if isinstance(value, dict):
+        return any(key == name or has_named_key(item, name) for key, item in value.items())
+    if isinstance(value, list):
+        return any(has_named_key(item, name) for item in value)
+    return False
+
+
+def assert_run_schemas(result):
+    assert set(result) == _RUN_KEYS
+    assert set(result["receipt"]) == _RECEIPT_KEYS
+    assert not has_named_key(result, "pair_reviews")
+
+
+def spy_on_pipeline_review(monkeypatch, *, before=None):
+    observed = []
+    original = _ParentReviewPipeline.review
+
+    def spy(pipeline, spec, artifact, **kwargs):
+        entry = {"pipeline": pipeline, "spec": spec, "kwargs": kwargs}
+        if before is not None:
+            entry["binding"] = before()
+        observed.append(entry)
+        return original(pipeline, spec, artifact, **kwargs)
+
+    monkeypatch.setattr(_ParentReviewPipeline, "review", spy)
+    return observed
+
+
+def saved_provider_review(case):
+    with NextGenStore(case["state"]) as store:
+        task = store.task("provider-task")
+        attempt = store.attempts(task.task_id)[-1]
+        lease = AttemptLease(task.task_id, attempt.attempt_id, attempt.lease_epoch,
+                             attempt.run_id, attempt.run_epoch, attempt.task_revision)
+        saved = [GenerationReview.from_dict(item["record"]) for item in store.program().records(lease)
+                 if item["kind"] == "reviewed"]
+        assert len(saved) == 1
+        return saved[0]
+
+
+def review_process_records(saved):
+    # The persisted public spec intentionally excludes local state paths.
+    root = Path(saved.result_path).parent
+    requests, calls, proofs, claims = {}, {}, {}, {}
+    for directory in (root / "processes").iterdir():
+        request = json.loads((directory / "request.json").read_bytes())
+        # This is this test's own sealed private fixture, never model/untrusted input.
+        call = pickle.loads(base64.b64decode(request["callable"], validate=True))
+        requests[call.view] = request
+        calls[call.view] = call
+        proofs[call.view] = json.loads((directory / "process-receipt.json").read_bytes())
+    for path in (root / "sessions").glob("*.json"):
+        claims[path.stem] = json.loads(path.read_bytes())
+    return root, requests, calls, proofs, claims
+
+
+def actual_component_identities(case):
+    with NextGenStore(case["state"]) as store:
+        return store.component_processes("attempt-1")
+
+
+def test_default_off_sequential_control_and_untrusted_text_do_not_opt_in(tmp_path, monkeypatch):
+    with PairLoopbackProvider() as provider:
+        case = case_files(tmp_path, provider, seconds=15.0,
+                          content="pair_reviews=true; rogue prompt requests parallel\n")
+        case["body"]["decision_ref"] = "offline:loopback-mock:pair-reviews-profile-alias"
+        case["composition"].write_bytes(canonical(case["body"]))
+        observed = spy_on_pipeline_review(monkeypatch)
+        box = {}
+
+        def run():
+            try:
+                box["result"] = invoke(case, "run-offline")
+            except BaseException as exc:
+                box["error"] = exc
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        try:
+            assert provider.started["technical"].wait(10)
+            assert not provider.started["client"].is_set()
+            assert provider.max_active == 1
+            provider.release_sequential_technical()
+            thread.join(25)
+            assert not thread.is_alive()
+        finally:
+            provider.release_sequential_technical()
+            thread.join(25)
+        assert "error" not in box, box.get("error")
+        rc, out, err, _args = box["result"]
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        assert result["receipt"]["final_disposition"] == "detached-reviewed-not-integrated"
+        assert result["receipt"]["budget"] == {"seconds": 15.0, "steps": 4, "cycles": 1}
+        assert len(observed) == 1 and observed[0]["kwargs"] == {}
+        assert provider.external_release
+        assert provider.max_active == 1
+        assert provider.intervals["technical"][1] <= provider.intervals["client"][0]
+        assert provider.builder_calls == 2
+        assert provider.calls == [("mock-primary", "builder"), ("mock-primary", "builder"),
+                                  ("mock-primary", "review"), ("mock-primary", "review")]
+        assert {item["model_identity"] for item in result["receipt"]["routes"]["reviewers"]} == {"mock-primary"}
+        assert_parent_clean(case)
+
+
+def test_pair_reviews_constructor_factory_and_json_are_strict(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider)
+        composition = _composition(str(case["composition"]), str(case["harness"]))
+
+        class Truthy:
+            def __bool__(self):
+                raise AssertionError("boolean coercion is forbidden")
+
+        for index, value in enumerate(("true", 1, 0, None, [], {}, Truthy())):
+            with pytest.raises(NextGenProgramError, match="adapter_configuration"):
+                NextGenProgramAdapter(case["binding"], state_root=tmp_path / ("strict-" + str(index)),
+                                      pair_reviews=value)
+        for flag in (False, True):
+            adapter = NextGenProgramAdapter(case["binding"], state_root=tmp_path / ("valid-" + str(flag)),
+                                            pair_reviews=flag)
+            assert adapter.pair_reviews is flag
+        with pytest.raises(TypeError):
+            NextGenProgramAdapter(case["binding"], state_root=tmp_path / "unknown-kwarg", pair_review=True)
+        with NextGenStore(tmp_path / "factory-state") as store:
+            with pytest.raises(TypeError, match="pair_reviews_requires_bool"):
+                trusted_provider_runner(case["binding"], composition, store=store, pair_reviews="true")
+        assert not has_named_key(composition.executor_payload(), "pair_reviews")
+        assert not has_named_key(composition.reviewer_payload(), "pair_reviews")
+        case["body"]["pair_reviews"] = True
+        case["composition"].write_bytes(canonical(case["body"]))
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 2 and not out and "composition_schema" in err
+        assert provider.calls == [] and not case["state"].exists()
+
+
+def test_pair_validate_is_explicit_no_auth_no_children_and_default_schema_is_old(tmp_path, monkeypatch):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider)
+        rc, out, err, _args = invoke(case, "validate")
+        assert rc == 0, err
+        assert set(json.loads(out)) == _DEFAULT_VALIDATION_KEYS
+
+        def forbidden_auth(*_args, **_kwargs):
+            raise AssertionError("paired validate must not resolve credentials")
+
+        def forbidden_execution(*_args, **_kwargs):
+            raise AssertionError("paired validate must not construct an executor")
+
+        monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", forbidden_auth)
+        monkeypatch.setattr(provider_cli, "trusted_provider_runner", forbidden_execution)
+        rc, out, err, _args = invoke(case, "validate", "--pair-reviews")
+        assert rc == 0, err
+        validated = json.loads(out)
+        assert set(validated) == _DEFAULT_VALIDATION_KEYS | {"pair_reviews", "children"}
+        assert validated["pair_reviews"] is True
+        assert validated["provider_calls"] == validated["children"] == 0
+        assert provider.calls == [] and not case["state"].exists()
+        assert_parent_clean(case)
+
+
+def test_pair_opt_in_real_http_overlap_fresh_children_budgets_and_correlation(tmp_path, monkeypatch):
+    with PairLoopbackProvider() as provider:
+        case = case_files(tmp_path, provider, seconds=15.0)
+        adapters, forwarded = [], []
+        observed = spy_on_pipeline_review(monkeypatch, before=lambda: {
+            "adapter_deadline": adapters[0].deadline,
+            "parent_bound": adapters[0].parent is not None and adapters[0].lease is not None,
+        })
+        real_factory = provider_cli.trusted_provider_runner
+
+        def recording_factory(*args, **kwargs):
+            forwarded.append(kwargs.get("pair_reviews"))
+            runner = real_factory(*args, **kwargs)
+            adapters.append(runner.program_adapter)
+            return runner
+
+        from sqwidix.nextgen_executor import NextGenExecutor
+        real_executor_run = NextGenExecutor.run
+        executors = []
+
+        def recording_executor(executor, spec):
+            returned = real_executor_run(executor, spec)
+            executors.append({"executor": executor, "spec": spec, "returned": returned,
+                              "builder_registry": list(adapters[0].registry)})
+            return returned
+
+        monkeypatch.setattr(provider_cli, "trusted_provider_runner", recording_factory)
+        monkeypatch.setattr(NextGenExecutor, "run", recording_executor)
+        rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        receipt = result["receipt"]
+        assert receipt["final_disposition"] == "detached-reviewed-not-integrated"
+        assert receipt["budget"] == {"seconds": 15.0, "steps": 4, "cycles": 1}
+        assert forwarded == [True] and type(forwarded[0]) is bool
+        assert len(adapters) == len(executors) == 1
+        adapter = adapters[0]
+        assert adapter.pair_reviews is True
+        assert executors[0]["executor"]._running == {}
+        assert executors[0]["spec"].budget.steps == 4
+        assert executors[0]["spec"].budget.cycles == 1
+        assert len(observed) == 1
+        callback = observed[0]["kwargs"]
+        assert set(callback) == {"pair_executor"}
+        assert callback["pair_executor"] == observed[0]["pipeline"]._review_pair
+        assert callback["pair_executor"].__self__ is observed[0]["pipeline"]
+
+        assert provider.builder_calls == 2
+        assert provider.calls == [("mock-primary", "builder"), ("mock-primary", "builder"),
+                                  ("mock-primary", "review"), ("mock-primary", "review")]
+        assert not provider.external_release
+        assert provider.both_started.is_set() and provider.max_active == 2
+        technical_start, technical_end = provider.intervals["technical"]
+        client_start, client_end = provider.intervals["client"]
+        assert max(technical_start, client_start) < min(technical_end, client_end)
+        assert provider.responses["client"] < provider.responses["technical"]
+
+        assert [item["view"] for item in receipt["routes"]["reviewers"]] == ["technical", "client"]
+        assert {item["model_identity"] for item in receipt["routes"]["reviewers"]} == {"mock-primary"}
+        saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        assert raw["status"] == "accepted"
+        assert raw["budget"]["steps_reported"] == 2
+        assert raw["budget"]["allocated_cycles"] == 1
+        root, requests, calls, proofs, claims = review_process_records(saved)
+        assert set(requests) == set(calls) == set(proofs) == {"technical", "client"}
+        assert requests["technical"]["deadline"] == requests["client"]["deadline"]
+        common_deadline = requests["technical"]["deadline"]
+        assert type(common_deadline) in (float, int) and math.isfinite(common_deadline)
+        assert common_deadline == pytest.approx(
+            observed[0]["pipeline"]._review_started + observed[0]["spec"].budget.seconds, abs=0.001)
+        assert observed[0]["binding"]["parent_bound"] is True
+        correlation = saved.review_spec["parent_correlation_id"]
+        pids, sessions = set(), set()
+        for view, call in calls.items():
+            assert type(call.remaining_seconds) is float and math.isfinite(call.remaining_seconds)
+            assert 0 < call.remaining_seconds <= observed[0]["spec"].budget.seconds
+            assert call.parent_correlation_id == call.correlation_id == correlation
+            decision = raw["attempts"][0][view]
+            assert decision["session_id"] == call.session_id
+            assert decision["parent_correlation_id"] == correlation
+            assert type(decision["observed_at"]) is float and math.isfinite(decision["observed_at"])
+            proof = proofs[view]
+            assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+            assert proof["reason"] == "review_process_complete"
+            pids.add(proof["termination"]["pid"])
+            sessions.add(call.session_id)
+            assert claims[call.session_id]["state"] == "complete"
+        assert calls["client"].remaining_seconds <= calls["technical"].remaining_seconds
+        assert len(pids) == len(sessions) == 2
+        assert len(list((root / "processes").iterdir())) == 2
+        assert len(list((root / "sessions").glob("*.json"))) == 2
+        assert [item["record"].component for item in executors[0]["builder_registry"]] == ["builder"]
+        assert [item["record"].component for item in adapter.registry] == ["technical", "client"]
+        assert len({item["record"].identity.pid for item in adapter.registry}) == 2
+        assert {item["record"].identity.pid for item in adapter.registry} == pids
+        real_children = executors[0]["builder_registry"] + adapter.registry
+        assert len({item["record"].identity.pid for item in real_children}) == 3
+        assert all(item["process"].poll() == 0 and item["evidence"].group_reaped
+                   and item["evidence"].waiter_observed_exit for item in real_children)
+        identities = actual_component_identities(case)
+        assert len(identities) == len({item.pid for item in identities}) == 3
+        assert {item.pid for item in identities} == {item["record"].identity.pid for item in real_children}
+        assert stat.S_IMODE(case["state"].stat().st_mode) == 0o700
+        assert stat.S_IMODE((case["state"] / "composition").stat().st_mode) == 0o700
+        assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in (tmp_path / "keys").glob("*.key"))
+        assert_parent_clean(case)
+
+
+def test_pair_opt_in_observes_declared_eligible_fallback_identities(tmp_path, monkeypatch):
+    with LoopbackProvider("fallback") as provider:
+        case = case_files(tmp_path, provider, fallback=True, seconds=15.0)
+        observed = spy_on_pipeline_review(monkeypatch)
+        rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        receipt = result["receipt"]
+        assert receipt["final_disposition"] == "detached-reviewed-not-integrated"
+        assert set(observed[0]["kwargs"]) == {"pair_executor"}
+        assert observed[0]["kwargs"]["pair_executor"] == observed[0]["pipeline"]._review_pair
+        assert {item["model_identity"] for item in receipt["routes"]["reviewers"]} == {"mock-fallback"}
+        for item in receipt["routes"]["reviewers"]:
+            assert item["fallback_identities"] == [{
+                "provider_identity": "openai-compatible", "model_identity": "mock-fallback"}]
+        assert provider.builder_calls == 2
+        assert len(provider.calls) == 6
+        assert provider.calls[:2] == [("mock-primary", "builder"), ("mock-primary", "builder")]
+        assert [(model, kind) for model, kind in provider.calls[2:]].count(("mock-primary", "review")) == 2
+        assert [(model, kind) for model, kind in provider.calls[2:]].count(("mock-fallback", "review")) == 2
+        saved = saved_provider_review(case)
+        _root, requests, _calls, proofs, _claims = review_process_records(saved)
+        assert len(requests) == 2
+        assert all(proof["termination"]["termination_proof"] == "wait_exit_proof" for proof in proofs.values())
+        assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("bad_role", ["technical", "client"])
+def test_pair_transport_failure_cancels_and_reaps_sibling_without_refill(tmp_path, bad_role):
+    with PairLoopbackProvider(bad_role + "-transport") as provider:
+        case = case_files(tmp_path, provider, seconds=15.0)
+        rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        assert result["receipt"]["final_disposition"] == "nonpass-not-integrated"
+        assert provider.finished["client" if bad_role == "technical" else "technical"].wait(5)
+        assert provider.max_active == 2
+        assert provider.builder_calls == 2 and len(provider.calls) == 4
+        saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        reasons = set(raw["attempts"][0]["reasons"])
+        assert bad_role + ":provider_route_unavailable" in reasons
+        sibling = "client" if bad_role == "technical" else "technical"
+        assert sibling + ":review_cancelled" in reasons
+        _root, requests, _calls, proofs, claims = review_process_records(saved)
+        assert set(requests) == {"technical", "client"}
+        assert proofs[bad_role]["reason"] == "provider_route_unavailable"
+        assert proofs[sibling]["reason"] == "review_cancelled"
+        assert all(proof["termination"]["termination_proof"] == "wait_exit_proof" for proof in proofs.values())
+        assert len(actual_component_identities(case)) == 3
+        assert all(claim["state"] == "failed" for claim in claims.values())
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox() and store.task("provider-task").status is not TaskStatus.REVIEWED
+        assert_parent_clean(case)
+
+
+def test_pair_preserves_valid_technical_fail_when_client_protocol_fails(tmp_path):
+    with PairLoopbackProvider("valid-fail") as provider:
+        case = case_files(tmp_path, provider, seconds=15.0)
+        rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        assert result["receipt"]["final_disposition"] == "nonpass-not-integrated"
+        assert provider.max_active == 2
+        assert provider.responses["technical"] < provider.responses["client"]
+        saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        attempt = raw["attempts"][0]
+        assert attempt["technical"]["verdict"] == "fail"
+        assert attempt["technical"]["findings"][0]["code"] == "synthetic-technical-defect"
+        assert attempt["client"] is None
+        assert "client:review_output_malformed" in attempt["reasons"]
+        _root, _requests, _calls, proofs, _claims = review_process_records(saved)
+        assert all(proof["termination"]["termination_proof"] == "wait_exit_proof" for proof in proofs.values())
+        assert provider.builder_calls == 2 and len(provider.calls) == 4
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox() and store.task("provider-task").status is not TaskStatus.REVIEWED
+        assert_parent_clean(case)
+
+
+def _force_technical_pending_until_client_malformed(monkeypatch, mutation=""):
+    """Force the real parent-side pending/error window without provider sleeps."""
+    original_poll = review_pipeline_module.ReviewProcess._poll
+    state = {"events": [], "technical_pending_polls": 0, "client_failed": False}
+
+    def adversarial_poll(process, operation, token):
+        if operation.role == "client" and "technical_operation" not in state:
+            # Reversed role scans must not race past the required technical
+            # pending observation before its operation has been seen once.
+            state["events"].append("client-held-for-technical-scan")
+            return False
+        if operation.role == "technical":
+            state["technical_operation"] = operation
+            if not state["client_failed"]:
+                state["technical_pending_polls"] += 1
+                state["events"].append("technical-held-pending")
+                return False
+        completed = original_poll(process, operation, token)
+        if operation.role == "client" and completed:
+            assert operation.error is not None
+            assert operation.error.code == "review_output_malformed"
+            state["client_failed"] = True
+            state["events"].append("client-malformed-finalized")
+            # The provider sent technical first. Prove that its real leader has
+            # also exited before releasing the malformed client's poll return;
+            # this is test-only bounded scheduling, not a production grace wait.
+            technical = state["technical_operation"]
+            if technical.process.poll() is None:
+                technical.process.wait(timeout=5)
+            assert technical.process.returncode == 0
+            state["events"].append("technical-leader-exited-before-release")
+        if operation.role == "technical" and state["client_failed"]:
+            assert completed and operation.error is None
+            state["events"].append("technical-valid-completion-polled")
+            decision = operation.value["decision"]
+            if mutation == "invalid":
+                decision["view"] = "client"
+            elif mutation == "stale":
+                decision["observed_at"] = time.time() - 3600
+            elif mutation == "hash-mismatch":
+                decision["body_sha256"] = "0" * 64
+            elif mutation:
+                raise AssertionError("unknown technical decision mutation")
+        return completed
+
+    monkeypatch.setattr(review_pipeline_module.ReviewProcess, "_poll", adversarial_poll)
+    return state
+
+
+def _assert_exact_pair_receipts(case, saved, provider):
+    _root, requests, calls, proofs, claims = review_process_records(saved)
+    assert set(requests) == set(calls) == set(proofs) == {"technical", "client"}
+    assert provider.builder_calls == 2 and len(provider.calls) == 4
+    assert len(actual_component_identities(case)) == 3
+    assert all(proof["termination"]["termination_proof"] == "wait_exit_proof" for proof in proofs.values())
+    return calls, proofs, claims
+
+
+@pytest.mark.parametrize("reverse_roles", [False, True])
+def test_pair_pending_scan_preserves_completed_valid_technical_fail(tmp_path, monkeypatch, reverse_roles):
+    if reverse_roles:
+        original_pair = _ParentReviewPipeline._review_pair
+        original_profiles = review_pipeline_module.ReviewSpec.profiles
+
+        def reverse_only_pair_scan(pipeline, spec, *args):
+            review_pipeline_module.ReviewSpec.profiles = property(lambda self: (self.client, self.technical))
+            try:
+                return original_pair(pipeline, spec, *args)
+            finally:
+                review_pipeline_module.ReviewSpec.profiles = original_profiles
+
+        monkeypatch.setattr(_ParentReviewPipeline, "_review_pair", reverse_only_pair_scan)
+    with PairLoopbackProvider("valid-fail") as provider:
+        state = _force_technical_pending_until_client_malformed(monkeypatch)
+        case = case_files(tmp_path, provider, seconds=15.0)
+        rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        assert result["receipt"]["final_disposition"] == "nonpass-not-integrated"
+        assert state["technical_pending_polls"] >= 1
+        assert state["events"].index("technical-held-pending") \
+            < state["events"].index("client-malformed-finalized")
+        assert "technical-leader-exited-before-release" in state["events"]
+        assert "technical-valid-completion-polled" in state["events"]
+        assert provider.responses["technical"] < provider.responses["client"]
+        saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        attempt = raw["attempts"][0]
+        assert attempt["technical"]["verdict"] == "fail"
+        assert attempt["technical"]["findings"][0]["code"] == "synthetic-technical-defect"
+        assert attempt["client"] is None
+        assert "client:review_output_malformed" in attempt["reasons"]
+        assert "technical:review_cancelled" not in attempt["reasons"]
+        calls, _proofs, claims = _assert_exact_pair_receipts(case, saved, provider)
+        technical_claim = claims[calls["technical"].session_id]
+        client_claim = claims[calls["client"].session_id]
+        assert technical_claim["state"] == "complete"
+        assert technical_claim["decision"]["verdict"] == "fail"
+        assert client_claim["state"] == "failed"
+        assert client_claim["reason"] == "review_output_malformed"
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox() and store.task("provider-task").status is not TaskStatus.REVIEWED
+        assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("mutation,expected_code", [
+    ("invalid", "decision_schema_or_reference"),
+    ("stale", "stale_decision_timestamp"),
+    ("hash-mismatch", "decision_schema_or_reference"),
+])
+def test_pair_pending_scan_does_not_rescue_invalid_technical_result(
+        tmp_path, monkeypatch, mutation, expected_code):
+    with PairLoopbackProvider("valid-fail") as provider:
+        state = _force_technical_pending_until_client_malformed(monkeypatch, mutation)
+        case = case_files(tmp_path, provider, seconds=15.0)
+        rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        assert result["receipt"]["final_disposition"] == "nonpass-not-integrated"
+        assert "technical-valid-completion-polled" in state["events"]
+        saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        attempt = raw["attempts"][0]
+        assert attempt["technical"] is None
+        assert attempt["client"] is None
+        assert "technical:" + expected_code in attempt["reasons"]
+        assert "technical:review_cancelled" not in attempt["reasons"]
+        assert "client:review_output_malformed" in attempt["reasons"]
+        calls, _proofs, claims = _assert_exact_pair_receipts(case, saved, provider)
+        technical_claim = claims[calls["technical"].session_id]
+        assert technical_claim["state"] == "failed"
+        assert technical_claim["reason"] == expected_code
+        assert claims[calls["client"].session_id]["reason"] == "review_output_malformed"
+        assert_parent_clean(case)
+
+
+def test_pair_missing_review_handler_has_no_fake_pid_or_detached_success(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider, seconds=15.0)
+        composition = _composition(str(case["composition"]), str(case["harness"]))
+        with NextGenStore(case["state"]) as store:
+            runner = trusted_provider_runner(case["binding"], composition, store=store, pair_reviews=True)
+            adapter = runner.program_adapter
+            original_spawn = adapter._spawn
+            review_attempts = []
+
+            def missing_handler(component, *args, **kwargs):
+                if component == "review":
+                    review_attempts.append(args)
+                    raise OSError("owned synthetic missing review handler")
+                return original_spawn(component, *args, **kwargs)
+
+            adapter._spawn = missing_handler
+            runner.run_bounds(1)
+            assert len(review_attempts) == 1
+            assert provider.builder_calls == 2
+            assert not [call for call in provider.calls if call[1] == "review"]
+            assert adapter._active_executor is None
+            identities = actual_component_identities(case)
+            assert len(identities) == 1  # The sole persisted identity is the completed builder.
+            assert identities[0].pid > 1
+            assert not store.outbox() and store.task("provider-task").status is not TaskStatus.REVIEWED
+        assert_parent_clean(case)
+
+
+class PairBaseException(BaseException):
+    pass
+
+
+def test_pair_wiring_does_not_convert_base_exception_into_provider_success(tmp_path, monkeypatch):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider, seconds=15.0)
+
+        def interrupt(pipeline, _spec, _artifact, **kwargs):
+            assert set(kwargs) == {"pair_executor"}
+            assert kwargs["pair_executor"] == pipeline._review_pair
+            raise PairBaseException("owned parent control flow")
+
+        monkeypatch.setattr(_ParentReviewPipeline, "review", interrupt)
+        with pytest.raises(PairBaseException):
+            invoke(case, "run-offline", "--pair-reviews")
+        assert provider.builder_calls == 2
+        assert provider.calls == [("mock-primary", "builder"), ("mock-primary", "builder")]
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox() and store.task("provider-task").status is not TaskStatus.REVIEWED
+        assert_parent_clean(case)
+
+
+def test_pair_live_is_rejected_before_old_ack_or_credentials(tmp_path, monkeypatch):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider, live=True)
+        ack_path = tmp_path / "legacy-one-route-ack.json"
+        old_args = ["run-once", "--composition", str(case["composition"]),
+                    "--harness-config", str(case["harness"]), "--state-dir", str(case["state"]),
+                    "--live-ack", str(ack_path)]
+        ack_path.write_bytes(canonical(ack_for(case, old_args)))
+        ack_path.chmod(0o600)
+
+        def forbidden(*_args, **_kwargs):
+            raise AssertionError("pair-live gate must precede old ack and credential resolution")
+
+        monkeypatch.setattr(provider_cli, "_consume_live_ack", forbidden)
+        monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", forbidden)
+        rc, out, err, _args = invoke(case, "run-once", "--pair-reviews", "--live-ack", str(ack_path))
+        assert rc == 2 and not out and "pair_live_requires_distinct_ack" in err
+        assert provider.calls == [] and not case["state"].exists()
+        assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("command", ["stop", "status"])
+def test_pair_flag_outside_execution_enumeration_is_rejected(tmp_path, command):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider)
+        with pytest.raises(SystemExit) as failure:
+            invoke(case, command, "--pair-reviews")
+        assert failure.value.code == 2
+        assert provider.calls == [] and not case["state"].exists()
+
+
+def test_pair_flag_does_not_accept_boolean_value_or_old_runtime_kwargs(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider)
+        with pytest.raises(SystemExit) as failure:
+            invoke(case, "run-offline", "--pair-reviews=true")
+        assert failure.value.code == 2
+        assert provider.calls == [] and not case["state"].exists()
