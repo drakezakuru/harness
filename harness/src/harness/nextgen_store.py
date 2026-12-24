@@ -1272,6 +1272,10 @@ class NextGenStore:
 
     def program(self, lease: AttemptLease | None = None):
         """One explicitly constructed sidecar for this private supervisor state."""
+        if self._readonly:
+            # The lazy child opens and initializes its own writable database.
+            # Do not smuggle a mutation through an otherwise read-only handle.
+            raise StoreError("store:read_only")
         from .nextgen_program_store import ProgramGenerationStore
         # Construction is parent-local state: two sidecars borrowing this same
         # root/OFD must never acquire independent admission bookkeeping.

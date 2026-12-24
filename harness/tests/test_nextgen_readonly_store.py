@@ -42,6 +42,19 @@ def test_readonly_preserves_existing_state_and_blocks_writes(tmp_path: Path):
     assert _state_files(directory) == expected
 
 
+def test_readonly_rejects_writable_composition_sidecar(tmp_path: Path):
+    directory = tmp_path / "state"
+    with NextGenStore(directory):
+        pass
+    expected = _state_files(directory)
+    with NextGenStore(directory, readonly=True) as store:
+        with pytest.raises(StoreError, match="store:read_only"):
+            store.program()
+        assert getattr(store, "_program_store", None) is None
+    assert not (directory / "composition").exists()
+    assert _state_files(directory) == expected
+
+
 def test_readonly_never_creates_missing_or_empty_state(tmp_path: Path):
     missing = tmp_path / "not-created"
     with pytest.raises(StoreError):
