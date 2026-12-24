@@ -262,17 +262,19 @@ def test_huge_retry_after_collision_is_typed_bounded_and_never_raw_overflow(tmp_
 
 @pytest.mark.parametrize(("kind", "status", "response_observed"), [
     ("server_error", 503, False),
-    ("stream_partial", None, True),
-    ("stream_truncated", None, True),
+    ("stream_partial", None, False),
+    ("stream_truncated", None, False),
 ])
-def test_contradictory_usage_flags_fail_closed_without_changing_original(
+def test_before_response_kinds_cannot_fabricate_response_or_change_original(
     tmp_path, monkeypatch, kind, status, response_observed,
 ):
     receipt_path = tmp_path / "provider-call-receipt.json"
     budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
     failure = ModelUnavailable(usage_uncertain=False, kind=kind, status=status, reason=CANARY)
+    attempts = []
 
     def local_failure(_request, *, timeout):
+        attempts.append("before_response")
         raise failure
 
     monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", local_failure)
@@ -288,6 +290,9 @@ def test_contradictory_usage_flags_fail_closed_without_changing_original(
     assert evidence["next_attempt_authorization"] == "owner_reconcile_and_new_ack_required"
     assert evidence["model_verified"] is False
     assert evidence["response_field_observed"] is response_observed
+    assert attempts == ["before_response"]
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)
 
 
 def test_doctor_generation_is_typed_and_sanitized_with_real_budget(tmp_path, monkeypatch):
@@ -391,30 +396,69 @@ def test_giant_status_and_surrogate_fields_never_escape_probe_or_sidecar(tmp_pat
     assert evidence["model_verified"] is False
 
 
-def test_real_truncated_sse_records_response_without_inventing_status(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("payload", "kind"), [
+    (b'data: {"choices":[{"delta":{"reasoning":"partial"}}]}\n\n', "stream_truncated"),
+    (b'data: {"choices":[{"delta":{"content":"uncommitted partial"}}]}\n\n', "stream_partial"),
+], ids=["truncated", "partial"])
+def test_real_http_sse_response_is_observed_without_inventing_status(
+    tmp_path, monkeypatch, payload, kind,
+):
     receipt_path = tmp_path / "provider-call-receipt.json"
     budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
     monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
 
-    def truncated(_path, _body, _ordinal):
-        payload = b'data: {"choices":[{"delta":{"reasoning":"partial"}}]}\n\n'
+    def truncated_http_response(_path, _body, _ordinal):
         return 200, payload, {"Content-Type": "text/event-stream"}, None
 
-    with _loopback(truncated) as (url, calls):
+    with _loopback(truncated_http_response) as (url, calls):
         model = HttpModel(_cfg(url + "/v1", stream=True), provider_call_budget=budget)
         with pytest.raises(ModelUnavailable) as caught:
             model.complete([])
         assert len(calls) == 1
-    assert caught.value.kind == "stream_truncated"
+    assert caught.value.kind == kind
     assert caught.value.status is None and caught.value.usage_uncertain is True
     evidence = json.loads(_sidecar(receipt_path, 1).read_bytes())
-    assert evidence["kind"] == "stream_truncated"
+    assert evidence["kind"] == kind
     assert evidence["http_status"] is None
     assert evidence["response_field_observed"] is True
     assert evidence["usage_uncertain"] is True
     assert evidence["model_verified"] is False
+    assert evidence["retry_eligibility"] == "owner_reconcile_and_new_ack_required"
     assert evidence["allocation"]["transport_incomplete"] == 1
+    assert evidence["allocation"]["transport_started"] == 1
     assert evidence["allocation"]["transport_completed"] == 0
+
+
+def test_missing_response_evidence_is_null_not_known_absence(tmp_path, monkeypatch):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    failure = ModelUnavailable(usage_uncertain=False, kind="stream_partial", status=None)
+    original_record = transport.record_transport_failure
+
+    def erase_observation_evidence(**kwargs):
+        assert kwargs["response_observed"] is False
+        kwargs["response_observed"] = None
+        return original_record(**kwargs)
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.record_transport_failure", erase_observation_evidence)
+
+    def fail_before_response(_request, *, timeout):
+        raise failure
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", fail_before_response)
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1"), provider_call_budget=budget)
+    with pytest.raises(ModelUnavailable) as caught:
+        model.complete([])
+    assert caught.value is failure and caught.value.usage_uncertain is False
+    evidence = json.loads(_sidecar(receipt_path, 1).read_bytes())
+    assert "response_field_observed" in evidence
+    assert evidence["response_field_observed"] is None
+    assert evidence["http_status"] is None
+    assert evidence["usage_uncertain"] is True
+    assert evidence["model_verified"] is False
+    assert _sidecar(receipt_path, 1).read_bytes() == _canonical(evidence)
 
 
 def test_second_legal_success_keeps_failed_ordinal_and_receipt_bytes(

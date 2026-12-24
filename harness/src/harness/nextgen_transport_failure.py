@@ -200,9 +200,10 @@ def _record(
         "retry_after_seconds": retry_after,
         "observed_at_unix_s": _observed_at(),
         "usage_uncertain": uncertain,
-        "response_field_observed": (
-            response_observed is True and status is not None
-        ) or kind in _STREAM_RESPONSE_KINDS,
+        # Only the transport boundary supplies this proof. Status and stream
+        # kind cannot create it; an exact Boolean preserves genuine responses
+        # without a status, while missing/invalid evidence is explicitly null.
+        "response_field_observed": response_observed if type(response_observed) is bool else None,
         "model_verified": False,
         "next_attempt_authorization": "owner_reconcile_and_new_ack_required",
         "new_attempt_exact_bindings": ["source", "config", "target", "argv"],
