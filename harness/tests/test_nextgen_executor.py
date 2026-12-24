@@ -22,7 +22,10 @@ from sqwidix.nextgen_review_models import Budget, ReviewError
 
 
 def fixture_builder(spec: ExecutorSpec, candidate: Path, state: Path):
-    assert sys.dont_write_bytecode is True
+    # Production's -I -B children must not write bytecode. Direct _child tests
+    # share this fixture inside ordinary pytest, outside that isolated contract.
+    if sys.flags.isolated:
+        assert sys.dont_write_bytecode is True
     cfg = make_config(state / "config-fixture",
                       instructions={"enabled": False}, git={"auto_commit": "per_task"})
     assert cfg.git.auto_commit == "per_task"
