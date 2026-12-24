@@ -1,0 +1,251 @@
+"""Exclusive, sanitized diagnostics for one allocated transport failure.
+
+A completed HTTP exchange is not a validated model answer.  This module never
+records request/response payloads, exception text, paths, headers or provider
+identities, and it never authorizes another attempt.  The trusted allocation
+receipt path is only a parent-directory anchor; the receipt itself is not read
+or modified here.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import stat
+import time
+from pathlib import Path
+from typing import NoReturn
+
+from .atomic_write import ConflictError, atomic_write_bytes
+from .model import ModelUnavailable, ProviderCallBudget, ProviderCallLimit
+
+FORMAT = "nextgen.provider-transport-failure.v1"
+MAX_RECORD_BYTES = 4096
+MAX_ATTEMPT_ORDINAL = 1000
+MAX_RETRY_AFTER_SECONDS = 7.0 * 24.0 * 60.0 * 60.0
+MAX_OBSERVED_AT_UNIX_S = 253402300799
+
+_KINDS = frozenset({
+    "model_unavailable", "access_denied", "not_found", "http_429", "rate_limited",
+    "quota_exhausted", "server_error", "http_error", "timeout", "connection_refused",
+    "connection_lost", "stream_partial", "stream_truncated",
+})
+_CONFIG_REFUSALS = frozenset({"access_denied", "quota_exhausted", "not_found", "http_error"})
+_ROLE = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
+_OBSERVATION_ERRORS = frozenset({"projection_failed", "collision", "write_failed"})
+
+
+def _field(value: object, name: str, default: object = None) -> object:
+    try:
+        return getattr(value, name)
+    except Exception:
+        # Diagnostic projection must not turn an unexpected getter into an
+        # untyped replacement failure or manufacture transport/provider usage.
+        return default
+
+
+def _uncertain(failure: ModelUnavailable) -> bool:
+    value = _field(failure, "usage_uncertain")
+    return value if type(value) is bool else True
+
+
+def _kind(failure: ModelUnavailable) -> str:
+    value = _field(failure, "kind")
+    return value if type(value) is str and value in _KINDS else "unknown"
+
+
+def _status(failure: ModelUnavailable) -> int | None:
+    value = _field(failure, "status")
+    return value if type(value) is int and 100 <= value <= 599 else None
+
+
+def _retry_after(failure: ModelUnavailable) -> float | None:
+    value = _field(failure, "retry_after_s")
+    if type(value) not in (int, float) or not math.isfinite(value) \
+            or not 0 <= value <= MAX_RETRY_AFTER_SECONDS:
+        return None
+    return float(value)
+
+
+def _observed_at() -> int | None:
+    try:
+        value = time.time()
+    except Exception:
+        return None
+    if type(value) not in (int, float) or not math.isfinite(value) \
+            or not 0 <= value <= MAX_OBSERVED_AT_UNIX_S:
+        return None
+    return int(value)
+
+
+class TransportFailureObservationError(ModelUnavailable):
+    """Terminal typed failure when original evidence cannot be persisted.
+
+    Original transport semantics needed by callers are sanitized and retained,
+    but observation failure itself is never retry/fallback authority.
+    """
+
+    def __init__(self, failure: ModelUnavailable, observation_error: str) -> None:
+        if observation_error not in _OBSERVATION_ERRORS:
+            observation_error = "projection_failed"
+        self.code = "provider_transport_failure_observation"
+        self.observation_error = observation_error
+        self.model_verified = False
+        # In-memory only: existing fallback translators may clear __cause__.
+        # The original object is never projected into the persisted record.
+        self.original_failure = failure
+        super().__init__(
+            usage_uncertain=_uncertain(failure),
+            status=_status(failure),
+            kind=_kind(failure),
+            retry_after_s=_retry_after(failure),
+            reason=f"{self.code}:{observation_error}",
+        )
+
+    @property
+    def fallback_allowed(self) -> bool:
+        return False
+
+    @property
+    def retryable(self) -> bool:
+        return False
+
+    def strict_budget_error(self) -> TransportFailureObservationError:
+        return self
+
+    def with_usage_uncertainty(self, uncertain: bool) -> TransportFailureObservationError:
+        return self
+
+
+def _integer(snapshot: dict, name: str, maximum: int) -> int:
+    value = snapshot.get(name)
+    if type(value) is not int or not 0 <= value <= maximum:
+        raise ValueError("provider_transport_failure:counter")
+    return value
+
+
+def _allocation(snapshot: object) -> dict[str, object]:
+    if type(snapshot) is not dict:
+        raise ValueError("provider_transport_failure:snapshot")
+    role = snapshot.get("role")
+    if type(role) is not str or _ROLE.fullmatch(role) is None:
+        raise ValueError("provider_transport_failure:role")
+    limit = _integer(snapshot, "limit", MAX_ATTEMPT_ORDINAL)
+    reserved = _integer(snapshot, "reserved_attempts", limit)
+    started = _integer(snapshot, "transport_started", reserved)
+    completed = _integer(snapshot, "transport_completed", started)
+    incomplete = _integer(snapshot, "transport_incomplete", started)
+    blocked = _integer(snapshot, "blocked_attempts", 1_000_000)
+    remaining = _integer(snapshot, "remaining_allocation", limit)
+    if limit < 1 or reserved < 1 or started < 1 or incomplete != started - completed \
+            or remaining != limit - reserved:
+        raise ValueError("provider_transport_failure:inconsistent")
+    return {
+        "role": role,
+        "limit": limit,
+        "reserved_attempts": reserved,
+        "transport_started": started,
+        "transport_completed": completed,
+        "transport_incomplete": incomplete,
+        "blocked_attempts": blocked,
+        "remaining_allocation": remaining,
+    }
+
+
+def _record(
+    failure: ModelUnavailable,
+    snapshot: object,
+    attempt_ordinal: object,
+    response_observed: object,
+) -> dict[str, object]:
+    if type(attempt_ordinal) is not int or not 1 <= attempt_ordinal <= MAX_ATTEMPT_ORDINAL:
+        raise ValueError("provider_transport_failure:ordinal")
+    allocation = _allocation(snapshot)
+    if attempt_ordinal > allocation["reserved_attempts"]:
+        raise ValueError("provider_transport_failure:ordinal")
+    uncertain = _uncertain(failure)
+    kind = _kind(failure)
+    status = _status(failure)
+    retry_after = _retry_after(failure)
+    if uncertain:
+        eligibility = "owner_reconcile_and_new_ack_required"
+    elif kind in _CONFIG_REFUSALS:
+        eligibility = "configuration_refusal_no_retry"
+    else:
+        eligibility = "no_automatic_retry"
+    return {
+        "format": FORMAT,
+        "attempt_ordinal": attempt_ordinal,
+        "allocation": allocation,
+        "kind": kind,
+        "http_status": status,
+        "retry_after_seconds": retry_after,
+        "observed_at_unix_s": _observed_at(),
+        "usage_uncertain": uncertain,
+        "response_field_observed": response_observed is True and status is not None,
+        "model_verified": False,
+        "next_attempt_authorization": "owner_reconcile_and_new_ack_required",
+        "new_attempt_exact_bindings": ["source", "config", "target", "argv"],
+        "retry_eligibility": eligibility,
+        "automatic_retry": "forbidden",
+        "retry_after_hint_only": retry_after is not None,
+    }
+
+
+def _assert_private_receipt(anchor: Path) -> None:
+    """Require the existing private allocation anchor without reading its bytes."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(anchor, flags)
+        try:
+            info = os.fstat(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError:
+        raise ValueError("provider_transport_failure:receipt_anchor") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o077:
+        raise ValueError("provider_transport_failure:receipt_anchor")
+
+
+def _observation_error(failure: ModelUnavailable, observation_error: str) -> NoReturn:
+    raise TransportFailureObservationError(failure, observation_error) from None
+
+
+def record_transport_failure(
+    *,
+    budget: ProviderCallBudget,
+    failure: ModelUnavailable,
+    attempt_ordinal: object,
+    response_observed: object,
+) -> None:
+    """Exclusively persist one bounded attempt record, or raise a typed error.
+
+    ``receipt_path=None`` and pre-transport allocation denial are exact no-ops.
+    No allocation counter is changed and no receipt bytes are read or written.
+    """
+    if not isinstance(failure, ModelUnavailable):
+        raise TypeError("provider_transport_failure:type")
+    if isinstance(failure, ProviderCallLimit) or budget._receipt_path is None:
+        return
+    try:
+        record = _record(failure, budget.receipt(), attempt_ordinal, response_observed)
+        payload = json.dumps(record, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+        if len(payload) > MAX_RECORD_BYTES:
+            raise ValueError("provider_transport_failure:record_too_large")
+        # The trusted receipt filename is never copied into evidence.  A fixed
+        # ordinal filename avoids provider text and creates at most one record
+        # per already-reserved call (the existing entitlement caps at 1000).
+        anchor = budget._receipt_path
+        if not isinstance(anchor, Path) or not anchor.is_absolute():
+            raise ValueError("provider_transport_failure:anchor")
+        path = anchor.with_name(f"provider-transport-failure-{attempt_ordinal:04d}.json")
+    except Exception:
+        _observation_error(failure, "projection_failed")
+    try:
+        _assert_private_receipt(anchor)
+        atomic_write_bytes(path, payload, mode=0o600, expect_missing=True)
+    except ConflictError:
+        _observation_error(failure, "collision")
+    except Exception:
+        _observation_error(failure, "write_failed")

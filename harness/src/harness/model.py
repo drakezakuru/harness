@@ -192,7 +192,8 @@ class ProviderCallBudget:
         if denied:
             self._deny()
 
-    def reserve(self) -> None:
+    def reserve(self) -> int:
+        """Reserve without refund and return this request's stable ordinal."""
         with self._lock:
             if self._reserved >= self.entitlement.limit:
                 denied = True
@@ -205,6 +206,7 @@ class ProviderCallBudget:
             self._deny()
         assert snapshot is not None
         self._write(snapshot)
+        return snapshot["reserved_attempts"]
 
     def transport_started(self) -> None:
         with self._lock:
@@ -590,7 +592,7 @@ class HttpModel:
 
         budget = self._provider_call_budget
         if budget is not None:
-            budget.reserve()
+            req._nextgen_provider_call_ordinal = budget.reserve()
             # This is a conservative start/unknown record immediately before the
             # actual opener invocation. It is never relabelled as a completion.
             budget.transport_started()
@@ -601,6 +603,26 @@ class HttpModel:
         else:
             response = urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
         return _ProviderCallResponse(response, budget) if budget is not None else response
+
+    def _transport_unavailable(
+        self, failure: ModelUnavailable, req: urllib.request.Request, response_observed: bool,
+    ) -> ModelUnavailable:
+        budget = self._provider_call_budget
+        if budget is None or budget._receipt_path is None or isinstance(failure, ProviderCallLimit):
+            return failure
+        # Imported only at the allocated failure boundary, avoiding a module
+        # cycle and preserving legacy construction/no-receipt behavior.
+        from .nextgen_transport_failure import TransportFailureObservationError, record_transport_failure
+        try:
+            record_transport_failure(
+                budget=budget,
+                failure=failure,
+                attempt_ordinal=getattr(req, "_nextgen_provider_call_ordinal", None),
+                response_observed=response_observed,
+            )
+        except TransportFailureObservationError as observation:
+            raise observation from failure
+        return failure
 
     def _request(self, path: str, body: dict | None = None) -> urllib.request.Request:
         headers = build_host_transport_headers(gateway_headers=self._gateway_headers, api_key=self._key)
@@ -712,8 +734,10 @@ class HttpModel:
             body["stream"] = True
             body["stream_options"] = {"include_usage": True}
         req = self._request("/chat/completions", body)
+        response_observed = False
         try:
             with self._open(req, timeout) as resp:
+                response_observed = True
                 headers = getattr(resp, "headers", None)
                 ctype = (headers.get("Content-Type") or "") if headers else ""
                 if "text/event-stream" in ctype.lower():
@@ -760,17 +784,25 @@ class HttpModel:
                 had_reasoning=isinstance(reasoning, str) and bool(reasoning),
             )
         except urllib.error.HTTPError as exc:
-            raise _provider_failure(exc, self._cfg.model) from None
+            failure = _provider_failure(exc, self._cfg.model)
+            # A typed HTTPError proves a response arrived, not that a model
+            # answer was parsed, verified, healthy, or safe to retry.
+            raise self._transport_unavailable(failure, req, True) from None
+        except ModelUnavailable as exc:
+            raise self._transport_unavailable(exc, req, response_observed) from None
         except (HTTPException, urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError) as exc:
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             if isinstance(reason, TimeoutError):
                 if budget_limited:
                     raise ModelDeadline("HTTP model request timed out") from None
-                raise ModelUnavailable(usage_uncertain=True, kind="timeout") from None
+                failure = ModelUnavailable(usage_uncertain=True, kind="timeout")
+                raise self._transport_unavailable(failure, req, response_observed) from None
             if isinstance(reason, ConnectionRefusedError):
-                raise ModelUnavailable(usage_uncertain=False, kind="connection_refused") from None
+                failure = ModelUnavailable(usage_uncertain=False, kind="connection_refused")
+                raise self._transport_unavailable(failure, req, response_observed) from None
             if isinstance(reason, (HTTPException, ConnectionResetError, BrokenPipeError)):
-                raise ModelUnavailable(usage_uncertain=True, kind="connection_lost") from None
+                failure = ModelUnavailable(usage_uncertain=True, kind="connection_lost")
+                raise self._transport_unavailable(failure, req, response_observed) from None
             raise ModelError(f"модель не ответила: {type(exc).__name__}") from None
 
     def probe_generation(self) -> GenerationProbe:
