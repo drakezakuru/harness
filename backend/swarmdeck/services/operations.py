@@ -116,7 +116,7 @@ async def _emit(session: AsyncSession, op: ExternalOperation, attempt: Operation
         # Ordinary task updates and resume's FOR UPDATE must precede this feed lock.
         # NO KEY UPDATE blocks both without serializing unrelated tasks.
         task_id = await session.scalar(
-            select(Task.id).where(Task.id == op.task_id).limit(1).with_for_update(key_share=False)
+            select(Task.id).where(Task.id == op.task_id).limit(1).with_for_update(key_share=True)
         )
         if task_id is None:
             raise SwarmError(ErrorCode.not_found)

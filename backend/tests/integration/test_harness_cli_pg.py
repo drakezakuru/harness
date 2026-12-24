@@ -763,8 +763,13 @@ async def test_operation_emission_locks_the_bound_task_before_feed(sessionmaker,
         # Locking the root instead of the distinct bound child would block here.
         bound_dispatch = asyncio.create_task(dispatch_and_observe(prepared))
         await asyncio.wait_for(bound_dispatch, timeout=30)
-    finally:
         release_root.set()
+        # Let the holder observe release and finish its real commit before any
+        # cancellation-capable cleanup. set() alone cannot complete that commit.
+        await asyncio.wait_for(
+            asyncio.gather(root_holder, bound_dispatch), timeout=30
+        )
+    finally:
         participants = [root_holder, bound_dispatch]
         for participant in participants:
             if participant is not None and not participant.done():
@@ -777,7 +782,6 @@ async def test_operation_emission_locks_the_bound_task_before_feed(sessionmaker,
             timeout=30,
         )
 
-    await root_holder  # its bounded commit must not be hidden by gather.cleanup
     # A workflow-scoped operation has no task identity and must not guess one.
     assert workflow.operation.task_id is None
     assert await dispatch_and_observe(workflow) is None
@@ -850,8 +854,13 @@ async def test_operation_emission_locks_the_bound_task_before_feed(sessionmaker,
         assert not reader_task.done()
         child_update_release.set()
         await asyncio.wait_for(reader_task, timeout=30)
-    finally:
         child_update_release.set()
+        # Observe the real updater commit before cancellation-capable cleanup;
+        # releasing the event alone does not yield to the holder.
+        await asyncio.wait_for(
+            asyncio.gather(child_holder, reader_task), timeout=30
+        )
+    finally:
         participants = [child_holder, reader_task, observer_task]
         for participant in participants:
             if participant is not None and not participant.done():
@@ -863,8 +872,6 @@ async def test_operation_emission_locks_the_bound_task_before_feed(sessionmaker,
             ),
             timeout=30,
         )
-    await child_holder
-
     async def feed_count():
         async with transaction(sessionmaker) as session:
             return await session.scalar(select(func.count()).select_from(FeedEvent))
