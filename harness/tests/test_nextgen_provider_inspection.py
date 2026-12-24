@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import hashlib
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -14,11 +14,14 @@ from types import SimpleNamespace
 
 import io as string_io
 
+import pytest
+
 from sqwidix.model import ModelUnavailable
-from sqwidix.nextgen_policy import NextGenPolicy
+from sqwidix.nextgen_policy import NextGenPolicy, PinnedStateDirectory
 from sqwidix.nextgen_provider_adapter import provider_grant, provider_intent
 from sqwidix.nextgen_provider_cli import _composition, main
-from sqwidix.nextgen_provider_inspection import INSPECTION_FORMAT
+from sqwidix.nextgen_provider_inspection import INSPECTION_FORMAT, ProviderInspectionError
+import sqwidix.nextgen_provider_inspection as provider_inspection
 from sqwidix.nextgen_review_models import canonical
 from sqwidix.nextgen_store import NextGenStore
 from test_nextgen_provider_composition import LoopbackProvider, case_files, invoke
@@ -342,4 +345,182 @@ def test_live_module_entrypoint_invokes_inspection_without_creating_state(tmp_pa
     assert report["model_verified"] is False
     assert result.stderr == ""
     _assert_public_json(case, result.stdout)
+    assert _snapshot(case["state"]) == before
+
+
+def _set_record_reason(case, source: str, reason: str):
+    if source == "task":
+        with sqlite3.connect(case["state"] / "state.sqlite3") as conn:
+            conn.execute("UPDATE tasks SET reason=?", (reason,))
+        return
+    kind = "nonpass" if source == "nonpass" else "reviewed"
+    database = case["state"] / "composition" / "state.sqlite3"
+    with sqlite3.connect(database) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT * FROM records ORDER BY sequence").fetchall()
+        previous = "0" * 64
+        changed = 0
+        for row in rows:
+            value = json.loads(row["record_json"])
+            if row["kind"] == kind:
+                value["record"]["reason"] = reason
+                changed += 1
+            raw = canonical(value).decode("utf-8")
+            digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            conn.execute(
+                "UPDATE records SET record_json=?,record_digest=?,previous_digest=? WHERE sequence=?",
+                (raw, digest, previous, row["sequence"]),
+            )
+            previous = digest
+        assert changed == 1
+
+
+def _reason_fixture(tmp_path: Path, source: str):
+    if source == "task":
+        case = _case(tmp_path)
+        _planned(case)
+        return case
+    mode = "auth" if source == "nonpass" else "malformed"
+    with LoopbackProvider(mode) as provider:
+        case = case_files(tmp_path, provider)
+        rc, _out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        assert provider.calls
+    return case
+
+
+@pytest.mark.parametrize("source", ["task", "nonpass", "review"])
+def test_failure_reason_allowlist_blocks_canary_and_preserves_known_codes(tmp_path, monkeypatch, source):
+    case = _reason_fixture(tmp_path, source)
+    _forbidden_calls(monkeypatch)
+    checks = [
+        (SENSITIVE_CANARY, "unknown", "unknown"),
+        ("adapter_failed", "adapter_failed", "unknown"),
+        ("provider_call_limit", "provider_call_limit", "provider_call_limit"),
+        ("review_cancelled", "review_cancelled", "unknown"),
+        ("builder_timeout", "builder_timeout", "unknown"),
+    ]
+    for supplied, expected_code, expected_kind in checks:
+        _set_record_reason(case, source, supplied)
+        before = _snapshot(case["state"])
+        rc, out, err = _inspect(case)
+        assert rc == 0, (source, supplied, err)
+        assert SENSITIVE_CANARY not in out
+        failure = json.loads(out)["failure"]
+        assert failure == {"kind": expected_kind, "code": expected_code, "retry_after_s": None}
+        assert _snapshot(case["state"]) == before
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+@pytest.mark.parametrize("sidecar_kind", ["symlink", "hardlink", "mode"])
+def test_unsafe_journal_sidecars_fail_closed_around_reads(tmp_path, monkeypatch, sidecar_kind, stage):
+    case = _case(tmp_path)
+    _planned(case)
+    journal = case["state"] / "state.sqlite3-journal"
+
+    def plant():
+        assert not journal.exists() and not journal.is_symlink()
+        if sidecar_kind == "mode":
+            journal.write_bytes(b"synthetic-invalid-private-journal")
+            journal.chmod(0o644)
+            return
+        target = tmp_path / (sidecar_kind + "-journal-target")
+        target.write_bytes(b"synthetic-sidecar-target")
+        target.chmod(0o600)
+        if sidecar_kind == "symlink":
+            journal.symlink_to(target)
+        else:
+            os.link(target, journal)
+
+    if stage == "before":
+        plant()
+    else:
+        original_close_connection = PinnedStateDirectory.close_connection
+        planted = []
+        after_plant = {}
+
+        def close_then_plant(self, connection):
+            plant()
+            planted.append(True)
+            # The fixture deliberately created this attack input.  Compare the
+            # original observer's close/validation effects from this point on.
+            after_plant["snapshot"] = _snapshot(case["state"])
+            return original_close_connection(self, connection)
+
+        monkeypatch.setattr(PinnedStateDirectory, "close_connection", close_then_plant)
+    _forbidden_calls(monkeypatch)
+    before = _snapshot(case["state"])
+
+    rc, out, err = _inspect(case)
+    assert rc == 2 and out == ""
+    assert json.loads(err)["error"] == "provider:private_state_required"
+    if stage == "after":
+        assert planted == [True]
+        before = after_plant["snapshot"]
+    assert _snapshot(case["state"]) == before
+
+
+def test_public_inspection_rejects_database_path_replacement_after_read(tmp_path, monkeypatch):
+    case = _case(tmp_path)
+    _planned(case)
+    database = case["state"] / "state.sqlite3"
+    replacement = tmp_path / "replacement.sqlite3"
+    original_schema = provider_inspection._schema
+    replaced = []
+
+    def schema_then_replace(conn, table, version):
+        original_schema(conn, table, version)
+        if table == "programs":
+            replacement.write_bytes(database.read_bytes())
+            replacement.chmod(0o600)
+            os.replace(replacement, database)
+            replaced.append(True)
+
+    monkeypatch.setattr(provider_inspection, "_schema", schema_then_replace)
+    _forbidden_calls(monkeypatch)
+    rc, out, err = _inspect(case)
+    assert rc == 2 and out == ""
+    assert json.loads(err)["error"] == "provider:private_state_required"
+    assert replaced == [True] and not replacement.exists()
+
+
+@pytest.mark.parametrize("body_failure", [False, True])
+def test_close_fstat_failure_closes_connection_and_preserves_typed_error(tmp_path, monkeypatch, body_failure):
+    case = _case(tmp_path)
+    _planned(case)
+    captured = {}
+    injected = {"remaining": 1, "seen": 0}
+    real_close_connection = PinnedStateDirectory.close_connection
+    real_fstat = os.fstat
+
+    if body_failure:
+        def fail_primary(*_args):
+            raise ProviderInspectionError("provider:inspection_test_primary")
+
+        monkeypatch.setattr(provider_inspection, "_schema", fail_primary)
+
+    def close_with_fstat_failure(self, connection):
+        captured["connection"] = connection
+        target = self._fd
+
+        def failing_fstat(descriptor):
+            if injected["remaining"] and descriptor == target:
+                injected["remaining"] -= 1
+                injected["seen"] += 1
+                raise OSError(SENSITIVE_CANARY)
+            return real_fstat(descriptor)
+
+        monkeypatch.setattr(os, "fstat", failing_fstat)
+        return real_close_connection(self, connection)
+
+    monkeypatch.setattr(PinnedStateDirectory, "close_connection", close_with_fstat_failure)
+    before = _snapshot(case["state"])
+    rc, out, err = _inspect(case)
+    assert rc == 2 and out == ""
+    expected = "provider:inspection_test_primary" if body_failure else "provider:state_changed"
+    assert json.loads(err)["error"] == expected
+    assert injected == {"remaining": 0, "seen": 1}
+    assert SENSITIVE_CANARY not in err
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        captured["connection"].execute("SELECT 1")
     assert _snapshot(case["state"]) == before
