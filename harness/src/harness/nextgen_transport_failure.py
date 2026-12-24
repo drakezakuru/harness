@@ -8,6 +8,8 @@ or modified here.
 """
 from __future__ import annotations
 
+import ctypes
+import errno
 import hashlib
 import json
 import math
@@ -24,6 +26,13 @@ from typing import NoReturn
 # publication below uses the narrower descriptor-pinned primitive.
 from .atomic_write import ConflictError, atomic_write_bytes, _open_dir_chain, _write_all_fd
 from .model import GenerationProbe, ModelUnavailable, ProviderCallBudget, ProviderCallLimit
+
+_LIBC = ctypes.CDLL(None, use_errno=True)
+_NATIVE_RENAMEAT2 = getattr(_LIBC, "renameat2", None)
+if _NATIVE_RENAMEAT2 is not None:
+    _NATIVE_RENAMEAT2.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    _NATIVE_RENAMEAT2.restype = ctypes.c_int
+_RENAME_NOREPLACE = 1
 
 FORMAT = "nextgen.provider-transport-failure.v1"
 MAX_RECORD_BYTES = 4096
@@ -372,6 +381,40 @@ def _assert_absent(directory: int, name: str) -> None:
     _collision_on_existing(directory, name)
 
 
+def _rename_noreplace(
+    old_name: str, new_name: str, old_dir_fd: int | None = None, new_dir_fd: int | None = None,
+    *, src_dir_fd: int | None = None, dst_dir_fd: int | None = None,
+) -> None:
+    """Atomic Linux RENAME_NOREPLACE, or an explicit unsupported-state error."""
+    if _NATIVE_RENAMEAT2 is None:
+        raise ValueError("provider_transport_failure:rename_noreplace_unsupported")
+    if src_dir_fd is not None:
+        old_dir_fd = src_dir_fd
+    if dst_dir_fd is not None:
+        new_dir_fd = dst_dir_fd
+    if type(old_dir_fd) is not int or type(new_dir_fd) is not int:
+        raise ValueError("provider_transport_failure:descriptor")
+    source = os.fsencode(old_name)
+    destination = os.fsencode(new_name)
+    if b"\x00" in source or b"\x00" in destination:
+        raise ValueError("provider_transport_failure:path")
+    # The descriptor-relative pathnames remain bounded by the fixed attempt
+    # format; no quarantine or provider path is derived from error content.
+    if len(source) > 255 or len(destination) > 255:
+        raise ValueError("provider_transport_failure:path")
+    if _NATIVE_RENAMEAT2(
+        old_dir_fd, source, new_dir_fd, destination, _RENAME_NOREPLACE,
+    ) != 0:
+        error = ctypes.get_errno()
+        if error in {errno.EEXIST, errno.ENOTEMPTY}:
+            # Unlike an earlier collision against an ordinary attempt record, a
+            # quarantine collision never authorizes removal or preserved-state.
+            raise FileExistsError(error, "provider_transport_failure:quarantine_collision")
+        if error in {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENODEV}:
+            raise ValueError("provider_transport_failure:rename_noreplace_unsupported")
+        raise OSError(error, os.strerror(error))
+
+
 def _publish_private_exclusive(
     path: Path, payload: bytes,
     expected_namespace: tuple[tuple[Path, tuple[int, int]], ...] | None = None,
@@ -483,7 +526,7 @@ def _publish_private_exclusive(
                     )
                     descriptors.append(quarantine_fd)
                     _private_identity(quarantine_fd, root_dev)
-                    os.rename(path.name, "foreign", src_dir_fd=bucket_fd, dst_dir_fd=quarantine_fd)
+                    _rename_noreplace(path.name, "foreign", src_dir_fd=bucket_fd, dst_dir_fd=quarantine_fd)
                 require_absent_for_recovery(path.name)
                 os.link(source_name, path.name, src_dir_fd=bucket_fd, dst_dir_fd=bucket_fd, follow_symlinks=True)
                 verify_current_attempt()

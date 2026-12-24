@@ -1133,3 +1133,117 @@ def test_fifo_substitution_is_bounded_and_never_recognized_as_evidence(tmp_path,
     assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
     assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
             budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)
+
+
+def test_native_rename_noreplace_preserves_prior_file_and_descriptors(tmp_path):
+    import sqwidix.nextgen_transport_failure as transport
+
+    if transport._NATIVE_RENAMEAT2 is None:
+        raise AssertionError("native non-replace primitive unavailable for this POSIX test")
+    os.mkdir(tmp_path / "bucket", 0o700)
+    descriptors_before = _file_descriptors()
+    parent = os.open(tmp_path / "bucket", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.mkdir("quarantine", 0o700, dir_fd=parent)
+        quarantine_fd = os.open("quarantine", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=parent)
+        try:
+            with open(tmp_path / "bucket" / "source", "wb") as source:
+                source.write(b"canonical-source")
+            with open(tmp_path / "bucket" / "quarantine" / "foreign", "wb") as prior:
+                prior.write(b"independent-prior-evidence")
+            with pytest.raises(FileExistsError):
+                transport._rename_noreplace("source", "foreign", parent, quarantine_fd)
+            assert (tmp_path / "bucket" / "source").read_bytes() == b"canonical-source"
+            assert (tmp_path / "bucket" / "quarantine" / "foreign").read_bytes() == b"independent-prior-evidence"
+        finally:
+            os.close(quarantine_fd)
+    finally:
+        os.close(parent)
+    assert _file_descriptors() == descriptors_before
+
+
+@pytest.mark.parametrize("collision", [False, True], ids=["unsupported", "native-eexist"])
+def test_quarantine_collision_or_unsupported_move_is_unknown_preserving_state(
+    tmp_path, monkeypatch, collision,
+):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    receipt_before = receipt_path.read_bytes()
+    failure = ModelUnavailable(
+        usage_uncertain=False, kind="server_error", status=503, retry_after_s=10.0, reason=CANARY,
+    )
+    target = transport._record_path(receipt_path, 1)
+    original_sync = transport.os.fsync
+    original_move = transport._rename_noreplace
+    prior_bytes = b"independent-existing-quarantine-evidence"
+    injected = b'{"format":"nextgen.provider-transport-failure.v1","attacker":"synthetic-canary"}'
+    state = {"movement_calls": 0, "prior_installed": False}
+
+    def invalidate_then_sync_error(descriptor):
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            original = target.with_name(target.name + ".original-canonical")
+            target.rename(original)
+            replacement = target.with_name(target.name + ".substitute")
+            replacement.write_bytes(injected)
+            replacement.chmod(0o600)
+            replacement.rename(target)
+            raise OSError("synthetic parent directory fsync error")
+        return original_sync(descriptor)
+
+    def insert_prior_then_move(source, destination, **kwargs):
+        assert destination == "foreign"
+        descriptor = os.open(
+            destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC,
+            0o600, dir_fd=kwargs["dst_dir_fd"],
+        )
+        try:
+            assert os.write(descriptor, prior_bytes) == len(prior_bytes)
+            state["prior_inode"] = os.fstat(descriptor).st_ino
+        finally:
+            os.close(descriptor)
+        state["movement_calls"] += 1
+        state["prior_installed"] = True
+        return original_move(source, destination, **kwargs)
+
+    monkeypatch.setattr(transport.os, "fsync", invalidate_then_sync_error)
+    if collision:
+        monkeypatch.setattr(transport, "_rename_noreplace", insert_prior_then_move)
+    else:
+        monkeypatch.setattr(transport, "_NATIVE_RENAMEAT2", None)
+    descriptors_before = _file_descriptors()
+    with pytest.raises(TransportFailureObservationError) as caught:
+        transport.record_transport_failure(
+            budget=budget, failure=failure, attempt_ordinal=1, response_observed=True,
+        )
+    assert _file_descriptors() == descriptors_before
+    observed = caught.value
+    assert observed.observation_error == "write_failed"
+    assert observed.recovery_state == "unknown_state_reconcile_required"
+    assert observed.original_failure is failure
+    assert observed.kind == "server_error" and observed.retry_after_s == 10.0
+    assert observed.original_failure.reason == CANARY
+    assert observed.model_verified is False
+    assert state["movement_calls"] == (1 if collision else 0)
+    quarantines = list(target.parent.glob("*.recovery-*.foreign"))
+    assert len(quarantines) == 1
+    quarantined_foreign = quarantines[0] / "foreign"
+    assert quarantined_foreign.exists() is collision
+    if collision:
+        assert state["prior_installed"] is True
+        assert quarantined_foreign.read_bytes() == prior_bytes
+        assert quarantined_foreign.stat().st_ino == state["prior_inode"]
+    original = target.with_name(target.name + ".original-canonical")
+    canonical = json.loads(original.read_bytes())
+    assert canonical["format"] == "nextgen.provider-transport-failure.v1"
+    assert canonical["attempt_ordinal"] == 1
+    assert original.read_bytes() == _canonical(canonical)
+    # The unrecognized target is not canonical restored evidence.
+    assert target.read_bytes() == injected
+    assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"],
+            budget.receipt()["remaining_allocation"]) == (1, 1, 0, 1, 0)
