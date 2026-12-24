@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -15,7 +16,7 @@ from unittest import mock
 import sqwidix.nextgen_curated_memory as kernel
 import sqwidix.nextgen_curated_memory_cli as cli
 
-PYTHON = "/home/ubuntu/sqwidix/.venv/bin/python"
+PYTHON = sys.executable
 REPOSITORY = Path(__file__).resolve().parents[2]
 SOURCE = REPOSITORY / "harness" / "src"
 CLI_SOURCE = SOURCE / "harness" / "nextgen_curated_memory_cli.py"

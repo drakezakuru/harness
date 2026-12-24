@@ -1021,7 +1021,12 @@ def test_observed_primary_and_declared_fallback_are_required(fixture):
 
 def test_callable_reviewer_cannot_bypass_real_process_deadline(fixture):
     tmp, _repo, artifact = fixture
-    base = spec(tmp, artifact.path)
+    # Keep real trusted verification while avoiding unrelated user/site imports
+    # in that setup subprocess. The short real-process budget, hanging callable,
+    # and timeout/one-process-receipt assertions all remain unchanged.
+    setup_check = TrustedCheck(
+        "hidden", (sys.executable, "-I", "-S", "-c", "raise SystemExit(0)"), timeout_s=3)
+    base = spec(tmp, artifact.path, checks=(setup_check,))
     configuration = ReviewSpec("callable-hang", "parent", tmp / "callable-timeout",
                                base.technical, base.client, base.required_checks,
                                Budget(seconds=0.5, steps=12, cycles=1))
