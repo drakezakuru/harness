@@ -6,6 +6,7 @@ import json
 import logging
 import random
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
+from pathlib import Path
 from typing import Any, Protocol
 
 from .config import MODEL_KEY, ModelConfig, read_secret_file, resolve_secret_ref
@@ -73,6 +75,203 @@ class ModelUnavailable(ModelError):
             return ModelUnavailable(usage_uncertain=True, status=self.status, kind=self.kind,
                                     retry_after_s=self.retry_after_s, reason=self.reason, model=self.model)
         return self
+
+
+class ProviderCallLimit(ModelUnavailable):
+    """A precise pre-transport denial; never retryable or fallback-eligible."""
+
+    def __init__(self, receipt: dict[str, Any]) -> None:
+        self.code = "provider_call_limit"
+        self.receipt = dict(receipt)
+        role = receipt["role"]
+        super().__init__(usage_uncertain=False, kind=self.code,
+                         reason=f"{role} allocation {receipt['reserved_attempts']}/{receipt['limit']}")
+
+    @property
+    def fallback_allowed(self) -> bool:
+        return False
+
+    @property
+    def retryable(self) -> bool:
+        return False
+
+    def with_usage_uncertainty(self, uncertain: bool) -> ModelUnavailable:
+        # Earlier route failures may have uncertain usage. This denial itself is
+        # transport-certain and must retain its concrete type through fallback.
+        return self
+
+    def strict_budget_error(self) -> ModelUnavailable:
+        return self
+
+
+@dataclass(frozen=True)
+class ProviderCallEntitlement:
+    """Immutable trusted allocation for one builder or one fresh reviewer."""
+
+    role: str
+    limit: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.role, str) or re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", self.role) is None:
+            raise ValueError("provider_call_role:invalid")
+        if type(self.limit) is not int or not 1 <= self.limit <= 1000:
+            raise ValueError("provider_call_limit:invalid")
+
+    def create(self, *, receipt_path: str | Path | None = None) -> ProviderCallBudget:
+        return ProviderCallBudget(self, receipt_path=receipt_path)
+
+
+class ProviderCallBudget:
+    """Process-local atomic reservations shared by all routes in exactly one role.
+
+    The lock covers only integer transitions, never provider or receipt I/O. A
+    successful reservation is intentionally never refunded. This object is not
+    serializable: copying it to another process could create an unauthorized
+    refill, so trusted factories create a fresh child-local object from the
+    immutable entitlement instead. It provides no distributed/machine quota.
+    """
+
+    def __init__(self, entitlement: ProviderCallEntitlement, *, receipt_path: str | Path | None = None) -> None:
+        if type(entitlement) is not ProviderCallEntitlement:
+            raise TypeError("provider_call_entitlement:invalid")
+        self.entitlement = entitlement
+        self._lock = threading.Lock()
+        self._reserved = 0
+        self._started = 0
+        self._completed = 0
+        self._blocked = 0
+        if receipt_path is None:
+            self._receipt_path = None
+        else:
+            path = Path(receipt_path)
+            if not path.is_absolute():
+                raise ValueError("provider_call_receipt_path:absolute_required")
+            self._receipt_path = path
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self._write(self.receipt())
+
+    def __getstate__(self):
+        raise TypeError("provider_call_budget:not_serializable")
+
+    def _snapshot_locked(self) -> dict[str, Any]:
+        return {
+            "format": "nextgen.provider-call-allocation.v1",
+            "scope": "process-local",
+            "role": self.entitlement.role,
+            "limit": self.entitlement.limit,
+            "reserved_attempts": self._reserved,
+            "transport_started": self._started,
+            "transport_completed": self._completed,
+            "transport_incomplete": self._started - self._completed,
+            "blocked_attempts": self._blocked,
+            "exhaustion_count": self._blocked,
+            "remaining_allocation": self.entitlement.limit - self._reserved,
+        }
+
+    def receipt(self) -> dict[str, Any]:
+        with self._lock:
+            return self._snapshot_locked()
+
+    def _write(self, snapshot: dict[str, Any]) -> None:
+        if self._receipt_path is None:
+            return
+        from .atomic_write import atomic_write_text
+        atomic_write_text(self._receipt_path, json.dumps(snapshot, ensure_ascii=True,
+                         sort_keys=True, separators=(",", ":")), mode=0o600)
+
+    def _deny(self) -> None:
+        with self._lock:
+            self._blocked += 1
+            snapshot = self._snapshot_locked()
+        self._write(snapshot)
+        raise ProviderCallLimit(snapshot)
+
+    def ensure_available(self) -> None:
+        with self._lock:
+            denied = self._reserved >= self.entitlement.limit
+        if denied:
+            self._deny()
+
+    def reserve(self) -> None:
+        with self._lock:
+            if self._reserved >= self.entitlement.limit:
+                denied = True
+                snapshot = None
+            else:
+                self._reserved += 1
+                denied = False
+                snapshot = self._snapshot_locked()
+        if denied:
+            self._deny()
+        assert snapshot is not None
+        self._write(snapshot)
+
+    def transport_started(self) -> None:
+        with self._lock:
+            self._started += 1
+            snapshot = self._snapshot_locked()
+        self._write(snapshot)
+
+    def transport_completed(self) -> None:
+        with self._lock:
+            self._completed += 1
+            snapshot = self._snapshot_locked()
+        self._write(snapshot)
+
+
+class _ProviderCallResponse:
+    """Transparent response wrapper; only a clean full context exit is complete."""
+
+    def __init__(self, response: Any, budget: ProviderCallBudget) -> None:
+        self._response = response
+        self._active = response
+        self._budget = budget
+
+    def __enter__(self) -> _ProviderCallResponse:
+        try:
+            self._active = self._response.__enter__()
+        except BaseException:
+            self._response.close()
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        result = self._response.__exit__(exc_type, exc_value, traceback)
+        if exc_type is None:
+            self._budget.transport_completed()
+        return result
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._active, name)
+
+    def __iter__(self):
+        return iter(self._active)
+
+
+def validate_provider_call_receipt(value: Any, *, expected_role: str | None = None) -> dict[str, Any]:
+    """Strictly validate a bounded, redacted receipt without provider payload data."""
+    keys = {"format", "scope", "role", "limit", "reserved_attempts", "transport_started",
+            "transport_completed", "transport_incomplete", "blocked_attempts", "exhaustion_count",
+            "remaining_allocation"}
+    if not isinstance(value, dict) or set(value) != keys \
+            or value.get("format") != "nextgen.provider-call-allocation.v1" or value.get("scope") != "process-local":
+        raise ValueError("provider_call_receipt:schema")
+    role = value.get("role")
+    if not isinstance(role, str) or re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", role) is None \
+            or expected_role is not None and role != expected_role:
+        raise ValueError("provider_call_receipt:role")
+    for name in keys - {"format", "scope", "role"}:
+        if type(value.get(name)) is not int or value[name] < 0:
+            raise ValueError("provider_call_receipt:counter")
+    if not 1 <= value["limit"] <= 1000 \
+            or value["transport_completed"] > value["transport_started"] \
+            or value["transport_started"] > value["reserved_attempts"] \
+            or value["reserved_attempts"] > value["limit"] \
+            or value["transport_incomplete"] != value["transport_started"] - value["transport_completed"] \
+            or value["blocked_attempts"] != value["exhaustion_count"] \
+            or value["remaining_allocation"] != value["limit"] - value["reserved_attempts"]:
+        raise ValueError("provider_call_receipt:inconsistent")
+    return dict(value)
 
 
 def _retry_after(value: str | None) -> float | None:
@@ -359,6 +558,7 @@ class HttpModel:
         on_wait: Callable[[int, float, str], None] | None = None,
         gateway_headers: Mapping[str, str] | None = None,
         on_stream_event: Callable[[dict[str, Any]], None] | None = None,
+        provider_call_budget: ProviderCallBudget | None = None,
     ) -> None:
         self._cfg = cfg
         self.check_error: str | None = None
@@ -376,21 +576,31 @@ class HttpModel:
         self._sleep_fn = sleep
         self._clock_fn = clock
         self._on_wait = on_wait
+        if provider_call_budget is not None and type(provider_call_budget) is not ProviderCallBudget:
+            raise TypeError("provider_call_budget:invalid")
+        self._provider_call_budget = provider_call_budget
 
     def _now(self) -> float:
         return self._clock_fn() if self._clock_fn is not None else time.monotonic()
 
-    @staticmethod
-    def _open(req: urllib.request.Request, timeout: float | None):
+    def _open(self, req: urllib.request.Request, timeout: float | None):
         class _NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
                 return None
 
+        budget = self._provider_call_budget
+        if budget is not None:
+            budget.reserve()
+            # This is a conservative start/unknown record immediately before the
+            # actual opener invocation. It is never relabelled as a completion.
+            budget.transport_started()
         # Keep the existing transport seam for unit tests, never follow redirects in production.
         urlopen = urllib.request.urlopen
         if getattr(urlopen, "__module__", "") != "urllib.request":
-            return urlopen(req, timeout=timeout)
-        return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
+            response = urlopen(req, timeout=timeout)
+        else:
+            response = urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
+        return _ProviderCallResponse(response, budget) if budget is not None else response
 
     def _request(self, path: str, body: dict | None = None) -> urllib.request.Request:
         headers = build_host_transport_headers(gateway_headers=self._gateway_headers, api_key=self._key)
@@ -707,12 +917,18 @@ class FallbackModel:
         primary_headers: Mapping[str, str] | None = None,
         fallback_headers: Mapping[str, str] | None = None,
         on_stream_event: Callable[[dict[str, Any]], None] | None = None,
+        provider_call_budget: ProviderCallBudget | None = None,
     ) -> None:
+        if provider_call_budget is not None and type(provider_call_budget) is not ProviderCallBudget:
+            raise TypeError("provider_call_budget:invalid")
+        self._provider_call_budget = provider_call_budget
         self._routes = (
             (HttpModel(primary, retry_max=retry_max, retry_base_s=retry_base_s, sleep=sleep, clock=clock,
-                       on_wait=on_wait, gateway_headers=primary_headers, on_stream_event=on_stream_event), primary),
+                       on_wait=on_wait, gateway_headers=primary_headers, on_stream_event=on_stream_event,
+                       provider_call_budget=provider_call_budget), primary),
             (HttpModel(fallback, retry_max=retry_max, retry_base_s=retry_base_s, sleep=sleep, clock=clock,
-                       on_wait=on_wait, gateway_headers=fallback_headers, on_stream_event=on_stream_event), fallback),
+                       on_wait=on_wait, gateway_headers=fallback_headers, on_stream_event=on_stream_event,
+                       provider_call_budget=provider_call_budget), fallback),
         )
         self._active = 0
         self._wait_window_s = max(0.0, float(wait_window_s))

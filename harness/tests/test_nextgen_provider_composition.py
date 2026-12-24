@@ -424,6 +424,14 @@ def test_validate_and_real_detached_acceptance_with_receipt_hashes(tmp_path):
         assert {item["view"] for item in receipt["routes"]["reviewers"]} == {"technical", "client"}
         assert all(item["model_identity"] == "mock-primary" for item in receipt["routes"]["reviewers"])
         assert all(item["process_receipt_sha256"] for item in receipt["route_receipts"])
+        assert receipt["provider_call_usage"]["total"] == {
+            "limit": 4, "reserved_attempts": 4, "transport_started": 4, "transport_completed": 4,
+            "transport_incomplete": 0, "blocked_attempts": 0, "exhaustion_count": 0,
+            "remaining_allocation": 0,
+        }
+        assert {role: entry["reserved_attempts"] for role, entry in receipt["provider_call_usage"]["roles"].items()} == {
+            "builder": 2, "technical": 1, "client": 1,
+        }
         saved = json.loads(Path(result["receipt_path"]).read_bytes())
         assert saved == receipt
         assert scan_lines(Path(result["receipt_path"]).read_text().splitlines()) == []
@@ -446,18 +454,27 @@ def receipt_target() -> str:
     return "harness/tests/nextgen_provider_live_example.txt"
 
 
-def test_primary_to_fallback_is_observed_in_both_review_children(tmp_path):
+def test_primary_to_fallback_is_stopped_before_second_reviewer_transport(tmp_path):
     with LoopbackProvider("fallback") as provider:
         case = case_files(tmp_path, provider, fallback=True)
         rc, out, err, _args = invoke(case, "run-offline")
         assert rc == 0, err
         receipt = json.loads(out)["receipt"]
-        assert receipt["final_disposition"] == "detached-reviewed-not-integrated", (out, err)
-        assert {item["model_identity"] for item in receipt["routes"]["reviewers"]} == {"mock-fallback"}
-        for item in receipt["routes"]["reviewers"]:
-            assert item["fallback_identities"] == [{"provider_identity": "openai-compatible", "model_identity": "mock-fallback"}]
-        assert "mock-primary" in {model for model, _kind in provider.calls}
-        assert "mock-fallback" in {model for model, _kind in provider.calls}
+        assert receipt["final_disposition"] == "nonpass-not-integrated", (out, err)
+        assert provider.calls == [("mock-primary", "builder"), ("mock-primary", "builder"),
+                                  ("mock-primary", "review"), ("mock-primary", "review")]
+        assert "mock-fallback" not in {model for model, _kind in provider.calls}
+        assert receipt["routes"]["reviewers"] == []
+        assert receipt["provider_call_usage"]["total"] == {
+            "limit": 4, "reserved_attempts": 4, "transport_started": 4, "transport_completed": 2,
+            "transport_incomplete": 2, "blocked_attempts": 2, "exhaustion_count": 2,
+            "remaining_allocation": 0,
+        }
+        saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        assert raw["attempts"][0]["reasons"] == ["technical:provider_call_limit", "client:provider_call_limit"]
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox()
         assert provider.forbidden == []
         assert_parent_clean(case)
 
@@ -625,8 +642,8 @@ def test_provider_recovery_rebuilds_profiles_and_checks_with_fresh_adapter(tmp_p
             resumed = trusted_provider_runner(case["binding"], composition, store=store)
             assert resumed.program_adapter is not first_adapter
             result = resumed.run_bounds(1, resume=True)
-            assert result["tasks"][0]["status"] == "reviewed", result
-            assert store.outbox()[0].payload["candidate_ref"]["candidate_sha"] == candidate_sha
+            assert result["tasks"][0]["status"] == "blocked", result
+            assert not store.outbox()
             task = store.task("provider-task")
             attempt = store.attempts(task.task_id)[-1]
             lease = AttemptLease(task.task_id, attempt.attempt_id, attempt.lease_epoch,
@@ -634,6 +651,11 @@ def test_provider_recovery_rebuilds_profiles_and_checks_with_fresh_adapter(tmp_p
             saved = [GenerationReview.from_dict(item["record"]) for item in store.program().records(lease)
                      if item["kind"] == "reviewed"]
             assert len(saved) == 1
+            assert saved[0].candidate.candidate_sha == candidate_sha
+            review_result = json.loads(Path(saved[0].result_path).read_bytes())
+            assert review_result["attempts"][0]["reasons"] == [
+                "technical:provider_call_limit", "client:provider_call_limit",
+            ]
             spec = resumed.program_adapter.composition_spec(
                 task.intent, saved[0].review_spec["request_id"], saved[0].review_spec["parent_correlation_id"],
                 case["state"] / "composition" / "review")
@@ -641,8 +663,8 @@ def test_provider_recovery_rebuilds_profiles_and_checks_with_fresh_adapter(tmp_p
             assert all(profile.fallback_routes[0].model_identity == "mock-fallback" for profile in spec.profiles)
             assert spec.required_checks[0].argv[-2:] == (composition.target, composition.content)
         later = provider.calls[len(calls_after_builder):]
-        assert later and {kind for _model, kind in later} == {"review"}
-        assert {model for model, _kind in later} == {"mock-primary", "mock-fallback"}
+        assert later == [("mock-primary", "review"), ("mock-primary", "review")]
+        assert "mock-fallback" not in {model for model, _kind in later}
         assert_parent_clean(case)
 
 
@@ -727,7 +749,7 @@ _RECEIPT_KEYS = {
     "candidate_tail_sha256", "intent_digest", "input_sha256", "config_digest",
     "route_sha256", "executor_request_sha256", "execution_result_sha256",
     "review_request_sha256", "review_result_sha256", "route_receipts", "routes",
-    "budget", "live_ack_sha256", "provider_transport", "evidence_not_admission",
+    "budget", "live_ack_sha256", "provider_transport", "provider_call_usage", "evidence_not_admission",
 }
 
 
@@ -1004,7 +1026,7 @@ def test_pair_opt_in_real_http_overlap_fresh_children_budgets_and_correlation(tm
         assert_parent_clean(case)
 
 
-def test_pair_opt_in_observes_declared_eligible_fallback_identities(tmp_path, monkeypatch):
+def test_pair_opt_in_reviewer_fallback_is_stopped_before_second_transport(tmp_path, monkeypatch):
     with LoopbackProvider("fallback") as provider:
         case = case_files(tmp_path, provider, fallback=True, seconds=15.0)
         observed = spy_on_pipeline_review(monkeypatch)
@@ -1013,22 +1035,81 @@ def test_pair_opt_in_observes_declared_eligible_fallback_identities(tmp_path, mo
         result = json.loads(out)
         assert_run_schemas(result)
         receipt = result["receipt"]
-        assert receipt["final_disposition"] == "detached-reviewed-not-integrated"
+        assert receipt["final_disposition"] == "nonpass-not-integrated"
         assert set(observed[0]["kwargs"]) == {"pair_executor"}
         assert observed[0]["kwargs"]["pair_executor"] == observed[0]["pipeline"]._review_pair
-        assert {item["model_identity"] for item in receipt["routes"]["reviewers"]} == {"mock-fallback"}
-        for item in receipt["routes"]["reviewers"]:
-            assert item["fallback_identities"] == [{
-                "provider_identity": "openai-compatible", "model_identity": "mock-fallback"}]
+        assert receipt["routes"]["reviewers"] == []
         assert provider.builder_calls == 2
-        assert len(provider.calls) == 6
         assert provider.calls[:2] == [("mock-primary", "builder"), ("mock-primary", "builder")]
-        assert [(model, kind) for model, kind in provider.calls[2:]].count(("mock-primary", "review")) == 2
-        assert [(model, kind) for model, kind in provider.calls[2:]].count(("mock-fallback", "review")) == 2
+        # A pair-local failure may cancel its sibling before provider admission,
+        # or before an admitted primary transport registers with the HTTP handler.
+        # Sealed child receipts account for retained process-local usage;
+        # handler observations independently bound actual primary transports.
+        reviewer_transports = provider.calls[2:]
+        assert 1 <= len(reviewer_transports) <= 2
+        assert reviewer_transports == [("mock-primary", "review")] * len(reviewer_transports)
+        usage = receipt["provider_call_usage"]
         saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        reasons = {reason.split(":", 1)[0]: reason.split(":", 1)[1]
+                   for reason in raw["attempts"][0]["reasons"]}
+        assert set(reasons) == {"technical", "client"}
+        assert set(reasons.values()) in (
+            {"provider_call_limit"}, {"provider_call_limit", "review_cancelled"},
+        )
+        limited = {view for view, reason in reasons.items() if reason == "provider_call_limit"}
+        builder_usage = usage["roles"]["builder"]
+        assert builder_usage["limit"] == 2 and len(builder_usage["receipts"]) == 1
+        assert {name: builder_usage[name] for name in (
+            "reserved_attempts", "transport_started", "transport_completed", "transport_incomplete",
+            "blocked_attempts", "exhaustion_count", "remaining_allocation",
+        )} == {
+            "reserved_attempts": 2, "transport_started": 2, "transport_completed": 2,
+            "transport_incomplete": 0, "blocked_attempts": 0, "exhaustion_count": 0,
+            "remaining_allocation": 0,
+        }
+        reviewer_starts = 0
+        reviewer_blocks = 0
+        for view, reason in reasons.items():
+            role_usage = usage["roles"][view]
+            assert role_usage["limit"] == 1 and len(role_usage["receipts"]) in (0, 1)
+            # A still-running reviewer can be cancelled before it constructs a
+            # budget or reaches HTTP. Its absent receipt is not a free retry or
+            # fabrication of an admitted transport. A completed typed limit,
+            # by contrast, must retain exactly one sealed incomplete receipt.
+            if not role_usage["receipts"]:
+                assert reason == "review_cancelled"
+                assert all(role_usage[name] == 0 for name in (
+                    "reserved_attempts", "transport_started", "transport_completed",
+                    "transport_incomplete", "blocked_attempts", "exhaustion_count",
+                    "remaining_allocation",
+                ))
+                continue
+            reviewer_starts += 1
+            assert role_usage["reserved_attempts"] == role_usage["transport_started"] == 1
+            assert role_usage["transport_completed"] == 0
+            assert role_usage["transport_incomplete"] == 1
+            assert role_usage["remaining_allocation"] == 0
+            assert role_usage["blocked_attempts"] == role_usage["exhaustion_count"]
+            if reason == "provider_call_limit":
+                assert role_usage["blocked_attempts"] == 1
+            else:
+                assert role_usage["blocked_attempts"] in (0, 1)
+            reviewer_blocks += role_usage["blocked_attempts"]
+        assert len(limited) <= len(reviewer_transports) <= 2
+        assert len(limited) <= reviewer_starts <= 2
+        assert usage["total"] == {
+            "limit": 4, "reserved_attempts": 2 + reviewer_starts,
+            "transport_started": 2 + reviewer_starts, "transport_completed": 2,
+            "transport_incomplete": reviewer_starts, "blocked_attempts": reviewer_blocks,
+            "exhaustion_count": reviewer_blocks, "remaining_allocation": 0,
+        }
         _root, requests, _calls, proofs, _claims = review_process_records(saved)
-        assert len(requests) == 2
+        assert set(requests) == {"technical", "client"}
+        assert {view: proofs[view]["reason"] for view in reasons} == reasons
         assert all(proof["termination"]["termination_proof"] == "wait_exit_proof" for proof in proofs.values())
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox()
         assert_parent_clean(case)
 
 

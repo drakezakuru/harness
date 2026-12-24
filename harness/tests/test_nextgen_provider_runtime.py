@@ -95,7 +95,7 @@ def test_gateway_checks_profile_and_propagates_real_remaining_seconds(tmp_path, 
             return ModelReply('{"schema_version":1}', finish_reason="stop", used_fallback=False)
 
     model = RecordingModel()
-    monkeypatch.setattr("sqwidix.cli._local_model", lambda _cfg: model)
+    monkeypatch.setattr("sqwidix.cli._local_model", lambda _cfg, **_kwargs: model)
     reply = gateway.complete(profile, [{"role": "user", "content": "bounded"}], remaining_seconds=3.25)
     assert reply.model_identity == "mock-primary"
     assert reply.fallback_identities == ()
@@ -113,7 +113,7 @@ def test_gateway_config_tamper_stops_before_model_construction(tmp_path, monkeyp
     path = tmp_path / "review-config.json"
     path.write_bytes(canonical({**configured.reviewer_payload(), "unexpected": True}))
     path.chmod(0o600)
-    monkeypatch.setattr("sqwidix.cli._local_model", lambda _cfg: (_ for _ in ()).throw(
+    monkeypatch.setattr("sqwidix.cli._local_model", lambda _cfg, **_kwargs: (_ for _ in ()).throw(
         AssertionError("model construction must not follow a changed config")))
     with pytest.raises(ReviewError, match="provider_config_mismatch|provider_config_invalid"):
         gateway.complete(configured.profiles()[0], [], remaining_seconds=1.0)
@@ -158,7 +158,7 @@ def test_gateway_deadline_is_typed_and_never_fakes_a_route(tmp_path, monkeypatch
         def complete_with_timeout(self, _messages, _remaining):
             raise ModelDeadline("offline deadline")
 
-    monkeypatch.setattr("sqwidix.cli._local_model", lambda _cfg: DeadlineModel())
+    monkeypatch.setattr("sqwidix.cli._local_model", lambda _cfg, **_kwargs: DeadlineModel())
     with pytest.raises(ReviewError, match="review_timeout"):
         gateway.complete(profile, [], remaining_seconds=0.5)
     with pytest.raises(ReviewError, match="review_timeout"):

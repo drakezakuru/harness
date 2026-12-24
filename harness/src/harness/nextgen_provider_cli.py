@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .atomic_write import atomic_write_text
+from .model import validate_provider_call_receipt
 from .nextgen_policy import PolicyError, prebind_root
 from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
 from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
@@ -151,6 +152,83 @@ def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw.rstrip(b"\n")).hexdigest()
 
 
+_PROVIDER_COUNTERS = ("reserved_attempts", "transport_started", "transport_completed", "transport_incomplete",
+                      "blocked_attempts", "exhaustion_count", "remaining_allocation")
+
+
+def _read_provider_call_receipt(root: Path, relative: Path, role: str) -> dict[str, Any]:
+    try:
+        raw, _digest, _info = read_composition_file(root, relative)
+        value = load_json_object(raw)
+        if raw.rstrip(b"\n") != canonical(value):
+            raise ProviderCliError("provider:call_receipt_mismatch")
+        return validate_provider_call_receipt(value, expected_role=role)
+    except (OSError, ValueError, TypeError, WorkError) as exc:
+        raise ProviderCliError("provider:call_receipt_mismatch") from exc
+
+
+def _provider_call_usage(store: NextGenStore, composition: ProviderComposition) -> dict[str, Any]:
+    """Reopen only derived per-child receipts; never claim server-side usage."""
+    root = (store.directory / "composition").resolve(strict=True)
+    roles = {role: {"limit": composition.call_entitlement(role).limit, "receipts": []}
+             for role in ("builder", "technical", "client")}
+    try:
+        attempts = store.attempts(composition.task_id)
+        attempt = attempts[-1] if attempts else None
+        request_id = "gen-" + attempt.attempt_id if attempt is not None else ""
+        if attempt is not None:
+            builder = Path("executor") / request_id / request_id / "runtime" / "provider-call-receipt.json"
+            if (root / builder).is_file():
+                roles["builder"]["receipts"].append(_read_provider_call_receipt(root, builder, "builder"))
+            receipt_root = Path("inputs") / (request_id + ".json.review.provider-calls")
+            directory = root / receipt_root
+            if directory.is_dir():
+                entries = sorted(directory.iterdir(), key=lambda path: path.name)
+                if len(entries) > 16:
+                    raise ProviderCliError("provider:call_receipt_mismatch")
+                for path in entries:
+                    if path.name.endswith(".lineage.json"):
+                        continue
+                    role = next((item for item in ("technical", "client")
+                                 if path.name.startswith(item + "-")), None)
+                    suffix = "" if role is None else path.name[len(role) + 1:]
+                    if role is None or re.fullmatch(
+                            r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\.json", suffix) is None:
+                        raise ProviderCliError("provider:call_receipt_mismatch")
+                    roles[role]["receipts"].append(_read_provider_call_receipt(
+                        root, receipt_root / path.name, role))
+    except ProviderCliError:
+        raise
+    except (OSError, ValueError, TypeError, WorkError) as exc:
+        raise ProviderCliError("provider:call_receipt_mismatch") from exc
+
+    for role, entry in roles.items():
+        receipts = entry["receipts"]
+        for name in _PROVIDER_COUNTERS:
+            entry[name] = sum(item[name] for item in receipts)
+    total = {"limit": sum(entry["limit"] for entry in roles.values())}
+    for name in _PROVIDER_COUNTERS:
+        total[name] = sum(entry[name] for entry in roles.values())
+    return {"format": "nextgen.provider-call-usage.v1", "scope": "child-process-receipts-no-distributed-quota",
+            "roles": roles, "total": total}
+
+
+def _assert_accepted_call_usage(usage: dict[str, Any]) -> None:
+    expected = {"builder": 2, "technical": 1, "client": 1}
+    for role, count in expected.items():
+        entry = usage["roles"][role]
+        if len(entry["receipts"]) != 1 or entry["reserved_attempts"] != count \
+                or entry["transport_started"] != count or entry["transport_completed"] != count \
+                or entry["remaining_allocation"] != 0:
+            raise ProviderCliError("provider:accepted_call_usage_mismatch")
+    total = usage["total"]
+    if total["reserved_attempts"] != 4 or total["transport_started"] != 4 \
+            or total["transport_completed"] != 4 or total["transport_incomplete"] != 0 \
+            or total["blocked_attempts"] != 0 or total["exhaustion_count"] != 0 \
+            or total["remaining_allocation"] != 0:
+        raise ProviderCliError("provider:accepted_call_usage_mismatch")
+
+
 def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
                  source_status_before: str, source_head_before: str,
                  live_ack_sha256: str = "") -> dict[str, Any]:
@@ -210,6 +288,9 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
         and outbox[0].payload.get("integration") == "pending-separate-integrator"
     if task.status is TaskStatus.REVIEWED and not accepted:
         raise ProviderCliError("provider:reviewed_without_detached_handoff")
+    provider_call_usage = _provider_call_usage(store, composition)
+    if accepted:
+        _assert_accepted_call_usage(provider_call_usage)
     source_head_after = _git(composition.source_repository and Path(composition.source_repository),
                              "rev-parse", "HEAD", text=True).strip()
     source_status_after = _git(Path(composition.source_repository), "status", "--porcelain=v1",
@@ -253,6 +334,7 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
         "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
         "live_ack_sha256": live_ack_sha256,
         "provider_transport": "literal-loopback-mock" if composition.offline else "configured-openai-compatible",
+        "provider_call_usage": provider_call_usage,
         "evidence_not_admission": True,
     }
     # Receipt bytes themselves cross the canonical unreviewable-content fence.

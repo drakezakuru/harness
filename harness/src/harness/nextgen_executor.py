@@ -28,6 +28,7 @@ from .config import Config, parse
 from .distributed.errors import StoreError
 from .distributed.worktree import Workspace
 from .loop import Deps, run_task
+from .model import ProviderCallEntitlement
 from .nextgen_review_artifact import (CandidateSnapshot, ReviewArtifact, _commit, _deadline_checkpoint, _git, _registered,
                                        assert_reviewable_bytes, assert_reviewable_text, deadline_scope, sha_bytes,
                                        _bounded_git, _private_capture)
@@ -64,6 +65,7 @@ class ExecutorSpec:
     runtime_adapter: str = DEFAULT_ADAPTER
     config_ref: str = ""
     expected_model_identity: str = ""
+    provider_call_entitlement: ProviderCallEntitlement | None = None
 
     def __post_init__(self) -> None:
         safe_id(self.request_id, "request_id")
@@ -79,21 +81,36 @@ class ExecutorSpec:
                 raise ValueError(f"{name}:invalid")
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*", self.runtime_adapter):
             raise ValueError("runtime_adapter:invalid")
+        if self.provider_call_entitlement is not None and (
+                type(self.provider_call_entitlement) is not ProviderCallEntitlement
+                or self.provider_call_entitlement.role != "builder"):
+            raise ValueError("provider_call_entitlement:invalid")
 
     def as_dict(self) -> dict[str, Any]:
-        return {"format": "nextgen.executor-request.v1", **asdict(self), "budget": asdict(self.budget)}
+        value = {"format": "nextgen.executor-request.v1", **asdict(self), "budget": asdict(self.budget)}
+        if self.provider_call_entitlement is None:
+            value.pop("provider_call_entitlement")
+        return value
 
     @classmethod
     def parse(cls, value: Any) -> ExecutorSpec:
         keys = {"format", "request_id", "owner_id", "source_repository", "parent_sha", "goal", "work_root", "state_root",
                 "budget", "runtime_adapter", "config_ref", "expected_model_identity"}
+        if isinstance(value, dict) and "provider_call_entitlement" in value:
+            keys.add("provider_call_entitlement")
         obj = mapping(value, keys, "executor_request")
         if obj["format"] != "nextgen.executor-request.v1":
             raise ReviewError("executor_request_format", status="rejected")
+        raw_entitlement = obj.get("provider_call_entitlement")
+        try:
+            entitlement = None if raw_entitlement is None else ProviderCallEntitlement(**raw_entitlement)
+        except (TypeError, ValueError) as exc:
+            raise ReviewError("provider_call_entitlement_invalid", status="rejected") from exc
         return cls(request_id=obj["request_id"], owner_id=obj["owner_id"], source_repository=obj["source_repository"],
                    parent_sha=obj["parent_sha"], goal=obj["goal"], work_root=obj["work_root"], state_root=obj["state_root"],
                    budget=Budget(**obj["budget"]), runtime_adapter=obj["runtime_adapter"],
-                   config_ref=obj["config_ref"], expected_model_identity=obj["expected_model_identity"])
+                   config_ref=obj["config_ref"], expected_model_identity=obj["expected_model_identity"],
+                   provider_call_entitlement=entitlement)
 
 
 @dataclass(frozen=True)
@@ -142,7 +159,12 @@ def configured_builder(spec: ExecutorSpec, candidate: Path, state: Path) -> tupl
         raise AdapterUnavailable("builder_config_invalid") from exc
     # CLI composition is the existing supported factory for authenticated Models.
     from .cli import _default_deps
-    return cfg, _default_deps(cfg, network_mode="denied")
+    budget = None
+    if spec.provider_call_entitlement is not None:
+        budget = spec.provider_call_entitlement.create(receipt_path=state / "provider-call-receipt.json")
+    if budget is None:
+        return cfg, _default_deps(cfg, network_mode="denied")
+    return cfg, _default_deps(cfg, network_mode="denied", provider_call_budget=budget)
 
 
 @dataclass
@@ -291,6 +313,14 @@ def _child(spec: ExecutorSpec, candidate: Path, state: Path, deadline: float) ->
             route_cfg = getattr(cfg, f"{route}_model")
             if route_cfg is not None:
                 routes.append(route_cfg.model)
+    if spec.provider_call_entitlement is not None:
+        from .nextgen_provider_runtime import _seal_provider_call_lineage
+
+        _seal_provider_call_lineage(
+            getattr(deps.model, "_provider_call_budget", None), state,
+            receipt_name="provider-call-receipt.json", lineage_name="provider-call-lineage.json",
+            source={"executor_request": spec.as_dict()},
+        )
     _deadline_checkpoint()
     return _ChildResult(reports=tuple(serialized_reports), journals=tuple(journals),
                         provider_identity=_model_provider_identity(deps.model), model_identity=identity, model_routes=tuple(routes),
