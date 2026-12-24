@@ -320,23 +320,74 @@ def _open_private_child(
 
 
 def _discard_owned_link(directory: int, name: str, identity: tuple[int, int]) -> None:
-    """Remove only this invocation's just-created inode, never prior evidence."""
+    """Remove only a matching link created by this invocation, by dev+inode."""
     try:
         info = os.stat(name, dir_fd=directory, follow_symlinks=False)
-        if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == identity:
+        if not stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == identity:
             os.unlink(name, dir_fd=directory)
             os.fsync(directory)
     except OSError:
-        # Preserve the original typed persistence failure. A different inode or
-        # concurrent replacement is deliberately left untouched.
+        # Preserve the original typed error and never follow a path substitution.
         pass
+
+
+def _unlink_owned_temp(directory: int, name: str, identity: tuple[int, int]) -> None:
+    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != identity:
+        raise ValueError("provider_transport_failure:source_alias")
+    os.unlink(name, dir_fd=directory)
+
+
+def _file_identity(descriptor: int, root_dev: int, expected: tuple[int, int]) -> os.stat_result:
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_dev != root_dev \
+            or (info.st_dev, info.st_ino) != expected or info.st_uid != os.getuid() \
+            or stat.S_IMODE(info.st_mode) != 0o600:
+        raise ValueError("provider_transport_failure:file_identity")
+    return info
+
+
+def _assert_path_identity(directory: int, name: str, expected: tuple[int, int]) -> None:
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        raise ValueError("provider_transport_failure:source_alias") from None
+    if (info.st_dev, info.st_ino) != expected:
+        raise ValueError("provider_transport_failure:source_alias")
+
+
+def _assert_canonical_fd(descriptor: int, root_dev: int, expected: tuple[int, int], payload: bytes) -> None:
+    info = _file_identity(descriptor, root_dev, expected)
+    if info.st_size != len(payload):
+        raise ValueError("provider_transport_failure:file_size")
+    # The retained descriptor pins the written inode. Inspect no more than the
+    # allowed payload+1 bytes and require exact full-bytes equality, not a prefix.
+    actual = os.pread(descriptor, len(payload) + 1, 0)
+    after = os.fstat(descriptor)
+    if len(actual) != len(payload) or actual != payload or after.st_size != len(payload):
+        raise ValueError("provider_transport_failure:canonical_readback")
+
+
+def _collision_on_existing(directory: int, name: str) -> None:
+    existing = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    if stat.S_ISREG(existing.st_mode) and existing.st_nlink == 1:
+        raise ConflictError("provider_transport_failure:record_collision")
+    raise ValueError("provider_transport_failure:target_type")
+
+
+def _assert_absent(directory: int, name: str) -> None:
+    try:
+        os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    _collision_on_existing(directory, name)
 
 
 def _publish_private_exclusive(
     path: Path, payload: bytes,
     expected_namespace: tuple[tuple[Path, tuple[int, int]], ...] | None = None,
 ) -> None:
-    """Publish through a validated parent descriptor, never a stale pathname."""
+    """Publish only byte-and-inode-identical evidence through a private bucket."""
     if type(payload) is not bytes or len(payload) > MAX_RECORD_BYTES:
         raise ValueError("provider_transport_failure:record_too_large")
     root = path.parent.parent
@@ -347,10 +398,13 @@ def _publish_private_exclusive(
     descriptors: list[int] = []
     bucket_fd = -1
     temp_fd = -1
-    temp_created = False
-    published = False
-    success = False
+    target_fd = -1
+    temp_alias_present = False
     temp_identity: tuple[int, int] | None = None
+    published_alias: tuple[int, int] | None = None
+    validated_final = False
+    preserve_final = False
+    success = False
     temp_name = f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
     try:
         base_fd, root_dev = _open_dir_chain(base, ())
@@ -369,8 +423,6 @@ def _publish_private_exclusive(
         )
 
         def validate_namespace() -> None:
-            # Re-resolve the anchor and both descriptor-backed dirs. Comparison
-            # includes dev+inode, UID, and exact private mode at each checkpoint.
             _verify_private_path(base, base_identity)
             _verify_private_path(root, root_identity)
             _verify_private_path(bucket, bucket_identity)
@@ -379,47 +431,67 @@ def _publish_private_exclusive(
         validate_namespace()
         temp_fd = os.open(
             temp_name,
-            os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+            os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
             0o600,
             dir_fd=bucket_fd,
         )
-        temp_created = True
+        # Seal the new inode before writing any bytes. It is the only source for
+        # readback, alias comparison, and restricted cleanup thereafter.
+        creation = os.fstat(temp_fd)
+        if not stat.S_ISREG(creation.st_mode) or creation.st_uid != os.getuid() \
+                or creation.st_dev != root_dev or stat.S_IMODE(creation.st_mode) != 0o600 \
+                or creation.st_nlink != 1:
+            raise ValueError("provider_transport_failure:file_identity")
+        temp_identity = (creation.st_dev, creation.st_ino)
+        _file_identity(temp_fd, root_dev, temp_identity)
+        temp_alias_present = True
         _write_all_fd(temp_fd, payload)
-        os.fchmod(temp_fd, 0o600)
-        info = os.fstat(temp_fd)
-        temp_identity = (info.st_dev, info.st_ino)
         os.fsync(temp_fd)
-        os.close(temp_fd)
-        temp_fd = -1
-
+        _assert_canonical_fd(temp_fd, root_dev, temp_identity, payload)
+        _assert_path_identity(bucket_fd, temp_name, temp_identity)
         validate_namespace()
+        _assert_absent(bucket_fd, path.name)
+
         try:
             os.link(temp_name, path.name, src_dir_fd=bucket_fd, dst_dir_fd=bucket_fd, follow_symlinks=False)
         except FileExistsError:
-            # Preserve legacy distinction: an ordinary prior record collides;
-            # symlinks, directories, links, and other unsafe nodes write-fail.
-            existing = os.stat(path.name, dir_fd=bucket_fd, follow_symlinks=False)
-            if stat.S_ISREG(existing.st_mode) and existing.st_nlink == 1:
-                raise ConflictError("provider_transport_failure:record_collision") from None
-            raise
-        published = True
+            _collision_on_existing(bucket_fd, path.name)
+        # The target was absent and this link returned a new directory entry.
+        # Cleanup may unlink only that exact alias, never prior evidence or an inode
+        # later installed by another actor under the same name.
+        linked = os.stat(path.name, dir_fd=bucket_fd, follow_symlinks=False)
+        published_alias = (linked.st_dev, linked.st_ino)
         validate_namespace()
-        os.unlink(temp_name, dir_fd=bucket_fd)
-        temp_created = False
-        os.fsync(bucket_fd)
+        target_fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                            dir_fd=bucket_fd)
+        _file_identity(target_fd, root_dev, temp_identity)
+        _assert_path_identity(bucket_fd, path.name, temp_identity)
+        _assert_path_identity(bucket_fd, temp_name, temp_identity)
+        _assert_canonical_fd(target_fd, root_dev, temp_identity, payload)
+        validate_namespace()
+        validated_final = True
+
+        # A validated final record remains available if the following directory
+        # sync fails. That is an explicit non-durable result, not a success receipt.
+        _unlink_owned_temp(bucket_fd, temp_name, temp_identity)
+        temp_alias_present = False
+        try:
+            os.fsync(bucket_fd)
+        except OSError:
+            preserve_final = validated_final
+            raise
         validate_namespace()
         success = True
     finally:
         if temp_fd >= 0:
             os.close(temp_fd)
-        if not success:
-            # Cleanup is restricted to the still-pinned private descriptor and
-            # exact inode created above, including after a path replacement.
-            if temp_identity is not None:
-                if published:
-                    _discard_owned_link(bucket_fd, path.name, temp_identity)
-                if temp_created:
-                    _discard_owned_link(bucket_fd, temp_name, temp_identity)
+        if target_fd >= 0:
+            os.close(target_fd)
+        if not success and not preserve_final:
+            if published_alias is not None:
+                _discard_owned_link(bucket_fd, path.name, published_alias)
+            if temp_alias_present and temp_identity is not None:
+                _discard_owned_link(bucket_fd, temp_name, temp_identity)
         if bucket_fd >= 0:
             os.close(bucket_fd)
         for descriptor in reversed(descriptors):

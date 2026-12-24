@@ -878,3 +878,181 @@ def test_same_mode_bucket_replacement_between_prepare_and_publication_is_rejecte
     assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
     assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
             budget.receipt()["transport_completed"]) == (1, 1, 0)
+
+
+def test_real_temporary_inode_and_content_substitution_cannot_publish(tmp_path, monkeypatch):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    receipt_before = receipt_path.read_bytes()
+    failure = ModelUnavailable(
+        usage_uncertain=False, kind="server_error", status=503, retry_after_s=10.0, reason=CANARY,
+    )
+    target = transport._record_path(receipt_path, 1)
+    original_link = transport.os.link
+    observed_inodes = []
+
+    def substitute_then_link(*args, **kwargs):
+        temporary = target.parent / args[0]
+        written = os.stat(temporary, follow_symlinks=False)
+        original = temporary.with_name(temporary.name + ".original-inode")
+        temporary.rename(original)
+        injected = temporary.with_name(temporary.name + ".replacement")
+        injected.write_bytes(b'{"attacker_controlled":"synthetic_canary"}')
+        injected.chmod(0o600)  # Same owner/mode: permissions are not the guard.
+        injected.rename(temporary)
+        replacement = os.stat(temporary, follow_symlinks=False)
+        assert (written.st_dev, written.st_ino) != (replacement.st_dev, replacement.st_ino)
+        observed_inodes.append(((written.st_dev, written.st_ino), (replacement.st_dev, replacement.st_ino)))
+        return original_link(*args, **kwargs)
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.os.link", substitute_then_link)
+    descriptors_before = _file_descriptors()
+    with pytest.raises(TransportFailureObservationError) as caught:
+        transport.record_transport_failure(
+            budget=budget, failure=failure, attempt_ordinal=1, response_observed=True,
+        )
+    assert _file_descriptors() == descriptors_before
+    observed = caught.value
+    assert observed.observation_error == "write_failed"
+    assert observed.original_failure is failure
+    assert observed.kind == "server_error" and observed.status == 503
+    assert observed.retry_after_s == 10.0 and observed.usage_uncertain is True
+    assert observed.model_verified is False
+    assert len(observed_inodes) == 1
+    assert not target.exists()
+    assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)
+
+
+def test_partial_write_removes_only_owned_partial_inode_and_closes_descriptors(tmp_path, monkeypatch):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    receipt_before = receipt_path.read_bytes()
+    target = transport._record_path(receipt_path, 1)
+    transport._prepare_private_evidence_parent(target)
+    prior = target.parent / "prior.tmp"
+    prior.write_bytes(b"prior-inode-preserved\n")
+    created = {}
+
+    def partial_then_fail(descriptor, payload):
+        info = os.fstat(descriptor)
+        created["identity"] = (info.st_dev, info.st_ino)
+        assert os.write(descriptor, payload[:23]) == 23
+        raise OSError("synthetic real write failure")
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure._write_all_fd", partial_then_fail)
+    failure = ModelUnavailable(usage_uncertain=False, kind="server_error", status=500)
+    descriptors_before = _file_descriptors()
+    with pytest.raises(TransportFailureObservationError) as caught:
+        transport.record_transport_failure(
+            budget=budget, failure=failure, attempt_ordinal=1, response_observed=True,
+        )
+    assert _file_descriptors() == descriptors_before
+    assert created["identity"]
+    assert caught.value.observation_error == "write_failed"
+    assert caught.value.original_failure is failure
+    assert created["identity"] not in {
+        (info.st_dev, info.st_ino)
+        for path in target.parent.iterdir() if (info := path.stat(follow_symlinks=False))
+    }
+    assert prior.read_bytes() == b"prior-inode-preserved\n"
+    assert not target.exists()
+    assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)
+
+
+def test_directory_sync_failure_preserves_valid_attempt_and_prior_evidence(tmp_path, monkeypatch):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 2).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    receipt_before = receipt_path.read_bytes()
+    target = transport._record_path(receipt_path, 1)
+    transport._prepare_private_evidence_parent(target)
+    prior = target.parent / "attempt-0002.json"
+    prior_bytes = b"prior-evidence-must-survive\n"
+    prior.write_bytes(prior_bytes)
+    prior.chmod(0o600)
+    original_sync = transport.os.fsync
+    directory_sync_calls = []
+
+    def fail_directory_sync(descriptor):
+        info = os.fstat(descriptor)
+        if stat.S_ISDIR(info.st_mode):
+            directory_sync_calls.append(descriptor)
+            raise OSError("synthetic post-link directory sync failure")
+        return original_sync(descriptor)
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.os.fsync", fail_directory_sync)
+    failure = ModelUnavailable(usage_uncertain=False, kind="server_error", status=503, retry_after_s=10.0)
+    descriptors_before = _file_descriptors()
+    with pytest.raises(TransportFailureObservationError) as caught:
+        transport.record_transport_failure(
+            budget=budget, failure=failure, attempt_ordinal=1, response_observed=True,
+        )
+    assert _file_descriptors() == descriptors_before
+    assert len(directory_sync_calls) == 1
+    assert caught.value.observation_error == "write_failed"
+    assert caught.value.original_failure is failure
+    # A non-durable typed result does not erase usable canonical evidence.
+    raw = target.read_bytes()
+    record = json.loads(raw)
+    assert record["format"] == "nextgen.provider-transport-failure.v1"
+    assert record["attempt_ordinal"] == 1 and record["model_verified"] is False
+    assert record["allocation"]["role"] == "builder"
+    assert raw == _canonical(record) and len(raw) <= MAX_RECORD_BYTES
+    assert list(target.parent.glob("*.tmp")) == []
+    assert prior.read_bytes() == prior_bytes
+    assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)
+
+
+def test_fifo_substitution_is_bounded_and_never_recognized_as_evidence(tmp_path, monkeypatch):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    receipt_before = receipt_path.read_bytes()
+    failure = ModelUnavailable(usage_uncertain=False, kind="connection_refused")
+    target = transport._record_path(receipt_path, 1)
+    original_link = transport.os.link
+
+    def fifo_then_link(*args, **kwargs):
+        temporary_name = args[0]
+        temporary = target.parent / temporary_name
+        original = temporary.with_name(temporary_name + ".original-inode")
+        temporary.rename(original)
+        replacement = temporary.with_name(temporary_name + ".replacement")
+        os.mkfifo(replacement, 0o600)
+        replacement.rename(temporary)
+        assert stat.S_ISFIFO(temporary.stat(follow_symlinks=False).st_mode)
+        return original_link(*args, **kwargs)
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.os.link", fifo_then_link)
+    descriptors_before = _file_descriptors()
+    with pytest.raises(TransportFailureObservationError) as caught:
+        transport.record_transport_failure(
+            budget=budget, failure=failure, attempt_ordinal=1, response_observed=False,
+        )
+    assert _file_descriptors() == descriptors_before
+    assert caught.value.observation_error == "write_failed"
+    assert caught.value.original_failure is failure
+    assert not target.exists()
+    assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)
