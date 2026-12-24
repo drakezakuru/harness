@@ -8,6 +8,7 @@ or modified here.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -251,6 +252,27 @@ def public_generation_probe(failure: ModelUnavailable) -> GenerationProbe:
     )
 
 
+def _record_path(anchor: Path, attempt_ordinal: int) -> Path:
+    receipt_directory = anchor.parent
+    if not receipt_directory.name:
+        raise ValueError("provider_transport_failure:anchor")
+    root = receipt_directory.with_name(receipt_directory.name + ".transport-failures")
+    # Distinct receipts have independent ordinals even when they share a review
+    # parent. The bounded digest binds the record without copying private paths,
+    # provider text, or IDs into this separate diagnostic namespace.
+    allocation_digest = hashlib.sha256(os.fsencode(anchor.name)).hexdigest()[:24]
+    return root / allocation_digest / f"attempt-{attempt_ordinal:04d}.json"
+
+
+def _prepare_private_evidence_parent(path: Path) -> None:
+    for directory in (path.parent.parent, path.parent):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.stat(follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077 \
+                or hasattr(os, "getuid") and info.st_uid != os.getuid():
+            raise ValueError("provider_transport_failure:evidence_directory")
+
+
 def _assert_private_receipt(anchor: Path) -> None:
     """Require the existing private allocation anchor without reading its bytes."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -291,17 +313,17 @@ def record_transport_failure(
         payload = json.dumps(record, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
         if len(payload) > MAX_RECORD_BYTES:
             raise ValueError("provider_transport_failure:record_too_large")
-        # The trusted receipt filename is never copied into evidence.  A fixed
-        # ordinal filename avoids provider text and creates at most one record
-        # per already-reserved call (the existing entitlement caps at 1000).
+        # One fixed ordinal per trusted receipt lives outside allocation receipt
+        # enumeration and outside other receipts' collision namespace.
         anchor = budget._receipt_path
         if not isinstance(anchor, Path) or not anchor.is_absolute():
             raise ValueError("provider_transport_failure:anchor")
-        path = anchor.with_name(f"provider-transport-failure-{attempt_ordinal:04d}.json")
+        path = _record_path(anchor, attempt_ordinal)
     except Exception:
         _observation_error(failure, "projection_failed")
     try:
         _assert_private_receipt(anchor)
+        _prepare_private_evidence_parent(path)
         atomic_write_bytes(path, payload, mode=0o600, expect_missing=True)
     except ConflictError:
         _observation_error(failure, "collision")

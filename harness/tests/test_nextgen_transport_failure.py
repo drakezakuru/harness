@@ -33,7 +33,16 @@ def _canonical(value: dict) -> bytes:
 
 
 def _sidecar(receipt: Path, ordinal: int) -> Path:
-    return receipt.with_name(f"provider-transport-failure-{ordinal:04d}.json")
+    receipt_directory = receipt.parent
+    root = receipt_directory.with_name(receipt_directory.name + ".transport-failures")
+    allocation_digest = hashlib.sha256(receipt.name.encode()).hexdigest()[:24]
+    return root / allocation_digest / f"attempt-{ordinal:04d}.json"
+
+
+def _private_evidence_parent(path: Path) -> None:
+    for directory in (path.parent.parent, path.parent):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        directory.chmod(0o700)
 
 
 def _success(text: str = "synthetic answer") -> bytes:
@@ -150,9 +159,9 @@ def test_real_http_503_records_bounded_evidence_without_refund_sleep_or_replay(t
             model.complete_step(messages, remaining=5.0, require_known_usage=False)
         assert len(calls) == 2
         assert sleep_calls == []
-        assert sorted(path.name for path in tmp_path.iterdir()) == [
-            "provider-call-receipt.json", "provider-transport-failure-0001.json",
-            "provider-transport-failure-0002.json",
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["provider-call-receipt.json"]
+        assert sorted(path.name for path in _sidecar(receipt_path, 1).parent.iterdir()) == [
+            "attempt-0001.json", "attempt-0002.json",
         ]
 
     receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
@@ -228,6 +237,7 @@ def test_huge_retry_after_collision_is_typed_bounded_and_never_raw_overflow(tmp_
     budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
     path = _sidecar(receipt_path, 1)
     original = b"existing-attempt-evidence-must-survive\n"
+    _private_evidence_parent(path)
     path.write_bytes(original)
     path.chmod(0o600)
     failure = ModelUnavailable(
@@ -509,6 +519,7 @@ def test_collision_preserves_prior_bytes_and_blocks_fallback_success(tmp_path, m
     budget = ProviderCallEntitlement("builder", 2).create(receipt_path=receipt_path)
     path = _sidecar(receipt_path, 1)
     original = b"prior-attempt-evidence:preserve-exactly\n"
+    _private_evidence_parent(path)
     path.write_bytes(original)
     path.chmod(0o600)
     original_hash = hashlib.sha256(original).hexdigest()
@@ -616,6 +627,7 @@ def test_symlink_sidecar_guard_cannot_replace_target(tmp_path):
     target.write_bytes(original)
     target.chmod(0o600)
     path = _sidecar(receipt_path, 1)
+    _private_evidence_parent(path)
     path.symlink_to(target)
     with _loopback(_503_with_canary) as (url, calls):
         with pytest.raises(TransportFailureObservationError) as caught:
@@ -698,6 +710,8 @@ def test_concurrent_failures_use_request_local_ordinals_and_close_cleanly(tmp_pa
     paths = [_sidecar(receipt_path, ordinal) for ordinal in (1, 2)]
     assert all(path.is_file() for path in paths)
     assert {json.loads(path.read_bytes())["attempt_ordinal"] for path in paths} == {1, 2}
-    assert len(list(tmp_path.glob("provider-transport-failure-*.json"))) == 2
+    assert sorted(path.name for path in paths[0].parent.glob("attempt-*.json")) == [
+        "attempt-0001.json", "attempt-0002.json",
+    ]
     receipt = budget.receipt()
     assert (receipt["reserved_attempts"], receipt["transport_started"], receipt["transport_completed"]) == (2, 2, 0)
