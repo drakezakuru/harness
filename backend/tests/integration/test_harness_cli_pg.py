@@ -36,8 +36,9 @@ from swarmdeck.core.models.core import ExternalOperation, OperationAttempt, Task
 from swarmdeck.core.models.feed import FeedCounter, FeedEvent
 from swarmdeck.core.models.royal import TaskOverride
 from swarmdeck.core.models.usage import UsageEventRow, UsageSettlement
-from swarmdeck.services import paid_calls, tasks
+from swarmdeck.services import operations, paid_calls, tasks
 from swarmdeck.wire.enums import OperationKind, OperationSafety, OperationState
+from swarmdeck.wire.errors import ErrorCode, SwarmError
 from tests.integration.test_harness_children_pg import harness_parent, spawn
 from tests.integration.test_harness_runtime_pg import (  # noqa: F401 — fixtures of the same stand
     OWNER,
@@ -362,6 +363,8 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
     release_usage = asyncio.Event()
     resume_before_emit = asyncio.Event()
     release_resume_emit = asyncio.Event()
+    operation_emit_boundary = asyncio.Event()
+    release_operation_emit = asyncio.Event()
     pids: dict[str, int] = {}
     real_emit_task = tasks._emit_task
     expected_task_revision = int(paused.task.revision) + 1
@@ -383,6 +386,17 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
         return await real_emit_task(*args, **kwargs)
 
     monkeypatch.setattr(tasks, "_emit_task", gated_task_emit)
+    real_operation_emit = operations._emit
+
+    async def gated_operation_emit(*args, **kwargs):
+        # Payment state/hooks have completed, but neither the repaired task
+        # reference nor the original feed counter has been acquired here.
+        if len(args) >= 4 and args[1].task_id == task_id and args[3] == "operation.unknown":
+            operation_emit_boundary.set()
+            await release_operation_emit.wait()
+        return await real_operation_emit(*args, **kwargs)
+
+    monkeypatch.setattr(operations, "_emit", gated_operation_emit)
     real_record = paid_calls.usage_service.record_attempt_final
 
     async def gated_record(*args, **kwargs):
@@ -435,20 +449,68 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
                 # in for task/counter acquisition by either participant.
                 await asyncio.sleep(0.01)
 
+    async def wait_for_settlement_task_share_block() -> None:
+        async with owner_engine.connect() as observer:
+            while True:
+                row = (
+                    await observer.execute(
+                        text(
+                            "SELECT wait_event_type, query, pg_blocking_pids(pid) AS blockers "
+                            "FROM pg_stat_activity WHERE pid = :pid"
+                        ),
+                        {"pid": pids["settlement"]},
+                    )
+                ).one()
+                query = " ".join(row.query.split())
+                if (
+                    row.wait_event_type == "Lock"
+                    and pids["resume"] in row.blockers
+                    and query.startswith("SELECT tasks.id FROM tasks WHERE tasks.id =")
+                    and " LIMIT " in query
+                    and query.endswith("FOR KEY SHARE")
+                ):
+                    return
+                # The repair observation is also PostgreSQL's actual wait graph.
+                # No projected/gated SQL or task row lock is substituted for it.
+                await asyncio.sleep(0.01)
+
     resume_task = asyncio.create_task(resume())
     settlement_task = None
     counter_wait = None
+    task_share_wait = None
+    record_wait = None
     counter_blocked = False
     try:
-        # Establish task-row ownership before settlement takes the feed counter.
+        # Establish task-row ownership before operation emission.
         await asyncio.wait_for(resume_before_emit.wait(), timeout=30)
         settlement_task = asyncio.create_task(settle())
-        # operation.unknown has flushed and acquired feed_counters; task-FK usage
-        # insertion has not started. These are two actual PG sessions, not PIDs
-        # inferred from the observer or synthesized by the wrapper.
-        await asyncio.wait_for(record_boundary.wait(), timeout=30)
+        await asyncio.wait_for(operation_emit_boundary.wait(), timeout=30)
         assert pids["settlement"] != pids["resume"]
+        task_share_wait = asyncio.create_task(wait_for_settlement_task_share_block())
+        record_wait = asyncio.create_task(record_boundary.wait())
+        release_operation_emit.set()
+        done, _ = await asyncio.wait(
+            {task_share_wait, record_wait}, return_when=asyncio.FIRST_COMPLETED, timeout=30
+        )
+        assert done, "settlement reached neither the old counter nor repaired task-share boundary"
+        repaired_share_order = task_share_wait in done
+        if repaired_share_order:
+            # The real FK-compatible read is waiting for the resume row lock.
+            # Only after observing that can the owner command be allowed to commit.
+            await task_share_wait
+        else:
+            # Original ordering: the unknown event holds the feed counter and the
+            # real record_attempt_final call has not inserted its task-FK row yet.
+            await record_wait
+            task_share_wait.cancel()
+            watch_result, = await asyncio.gather(task_share_wait, return_exceptions=True)
+            if isinstance(watch_result, BaseException) and not isinstance(watch_result, asyncio.CancelledError):
+                raise watch_result
         release_resume_emit.set()
+        if repaired_share_order:
+            # Once resume commits settlement obtains task share, then the feed
+            # counter. Preserve the real pre-usage boundary before releasing FK work.
+            await asyncio.wait_for(record_wait, timeout=30)
         counter_wait = asyncio.create_task(wait_for_resume_counter_block())
         done, _ = await asyncio.wait(
             {resume_task, counter_wait}, return_when=asyncio.FIRST_COMPLETED, timeout=30
@@ -468,8 +530,9 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
         )
     finally:
         release_resume_emit.set()
+        release_operation_emit.set()
         release_usage.set()
-        participants = [settlement_task, resume_task, counter_wait]
+        participants = [settlement_task, resume_task, counter_wait, task_share_wait, record_wait]
         for participant in participants:
             if participant is not None and not participant.done():
                 participant.cancel()
@@ -618,6 +681,118 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
         assert [row.entry_kind for row in usage_rows] == ["attempt_final", "adjustment"]
         assert usage_rows[1].correction_of == usage_rows[0].event_id
         assert usage_rows[1].cost_usd == Decimal("0.25")
+
+
+async def test_operation_emission_locks_the_bound_task_before_feed(sessionmaker):
+    """A bound task is locked for key share; neither a root nor workflow ID is a proxy."""
+    async with transaction(sessionmaker) as session:
+        root_id = root
+        child_id = uuid.uuid4()
+        session.add(Task(
+            id=child_id, parent_id=root_id, root_id=root_id, depth=1,
+            role="finder", source="spawn", goal="bound child for operation locks",
+            params={}, important=False, priority=3, state="running", revision=1,
+            created_by=OWNER, input_artifact_ids=[], artifact_ids=[],
+        ))
+        await session.flush()
+        child = await session.get(Task, child_id)
+        assert child is not None and child.root_id == root_id and child.id != child.root_id
+
+    async def prepare(*, task_id=None, scope=None):
+        async with transaction(sessionmaker) as session:
+            return await operations.prepare(
+                session,
+                kind=OperationKind.fetch,
+                safety=OperationSafety.read_only,
+                logical_action_key=f"operation-lock:{uuid.uuid4()}",
+                arguments_hash="sha256:" + "a" * 64,
+                task_id=task_id,
+                workflow_scope=scope,
+            )
+
+    prepared = await prepare(task_id=child_id)
+    workflow = await prepare(scope=f"operation-lock-workflow:{uuid.uuid4()}")
+
+    async def dispatch_and_observe(prepared_operation):
+        async with transaction(sessionmaker) as session:
+            dispatched = await operations.dispatch(
+                session,
+                prepared_operation.attempt.attempt_id,
+                expected_revision=prepared_operation.operation.revision,
+            )
+            assert dispatched.attempt.state == "dispatched" and dispatched.attempt.sent == "unknown"
+            assert type(dispatched.operation.revision) is int
+            assert dispatched.operation.revision == prepared_operation.operation.revision + 1
+            feed = await session.scalar(select(FeedEvent).where(
+                FeedEvent.entity_id == dispatched.operation.operation_id,
+                FeedEvent.event_type == "operation.changed",
+            ))
+            assert feed is not None and feed.task_id == dispatched.operation.task_id
+            assert feed.entity_revision == dispatched.operation.revision
+            assert feed.run_id == dispatched.operation.origin_run_id
+            locks = (await session.execute(text(
+                "SELECT locktype, mode FROM pg_locks "
+                "WHERE pid = pg_backend_pid() AND relation = 'tasks'::regclass "
+                "AND granted AND locktype IN ('relation', 'tuple')"
+            ))).all()
+            # The transaction has not committed: the caller retains this lock.
+            return {tuple(row) for row in locks}
+
+    root_locked = asyncio.Event()
+    release_root = asyncio.Event()
+
+    async def hold_only_root():
+        async with transaction(sessionmaker) as session:
+            row = await session.get(Task, root_id, with_for_update=True)
+            assert row is not None and row.id == root_id
+            root_locked.set()
+            await release_root.wait()
+
+    root_holder = asyncio.create_task(hold_only_root())
+    bound_dispatch = None
+    try:
+        await asyncio.wait_for(root_locked.wait(), timeout=30)
+        # Locking the root instead of the distinct bound child would block here.
+        bound_dispatch = asyncio.create_task(dispatch_and_observe(prepared))
+        locks = await asyncio.wait_for(bound_dispatch, timeout=30)
+        assert locks == {("relation", "RowShareLock"), ("tuple", "key-share lock")}
+    finally:
+        release_root.set()
+        participants = [root_holder, bound_dispatch]
+        for participant in participants:
+            if participant is not None and not participant.done():
+                participant.cancel()
+        await asyncio.wait_for(
+            asyncio.gather(
+                *(participant for participant in participants if participant is not None),
+                return_exceptions=True,
+            ),
+            timeout=30,
+        )
+
+    await root_holder  # its bounded commit must not be hidden by gather.cleanup
+    # A workflow-scoped operation has no task identity and must not guess one.
+    assert workflow.operation.task_id is None
+    assert await dispatch_and_observe(workflow) == set()
+
+    async def feed_count():
+        async with transaction(sessionmaker) as session:
+            return await session.scalar(select(func.count()).select_from(FeedEvent))
+
+    before_missing = await feed_count()
+    async with transaction(sessionmaker) as session:
+        missing_task_id = uuid.uuid4()
+        orphan = ExternalOperation(
+            operation_id=uuid.uuid4(), task_id=missing_task_id,
+            revision=2, state="unknown", kind=OperationKind.fetch.value,
+        )
+        orphan_attempt = OperationAttempt(
+            attempt_id=uuid.uuid4(), attempt_no=1, state="final", outcome="unknown", sent="unknown",
+        )
+        with pytest.raises(SwarmError) as caught:
+            await operations._emit(session, orphan, orphan_attempt, "operation.unknown")
+    assert caught.value.code is ErrorCode.not_found
+    assert await feed_count() == before_missing
 
 
 async def test_children_are_addressed_by_real_task_uuid_labels_and_archive_is_unavailable(workspace, sessionmaker, owner_sessionmaker):

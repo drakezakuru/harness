@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from dontdo.guards import operations as guards
 from dontdo.guards.base import GuardViolation
 from dontdo.guards.secrets import assert_no_secrets
-from swarmdeck.core.models.core import ExternalOperation, OperationAttempt, SystemControl
+from swarmdeck.core.models.core import ExternalOperation, OperationAttempt, SystemControl, Task
 from swarmdeck.services import budget, events
 from swarmdeck.wire import c04_operation as dto
 from swarmdeck.wire.enums import (
@@ -112,6 +112,14 @@ async def _latest_attempt(session: AsyncSession, operation_id: uuid.UUID, *, loc
 
 
 async def _emit(session: AsyncSession, op: ExternalOperation, attempt: OperationAttempt, event_type: str) -> None:
+    if op.task_id is not None:
+        # Match task-then-feed lock ordering using the same FK-compatible lock
+        # PostgreSQL takes when usage_events references this exact task row.
+        task_id = await session.scalar(
+            select(Task.id).where(Task.id == op.task_id).limit(1).with_for_update(key_share=True)
+        )
+        if task_id is None:
+            raise SwarmError(ErrorCode.not_found)
     await events.emit(
         session,
         events.DomainEvent(
