@@ -358,6 +358,8 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
             return counter.last_seq, count
 
     before_seq, before_count = await feed_state()
+    record_boundary = asyncio.Event()
+    release_usage = asyncio.Event()
     resume_before_emit = asyncio.Event()
     release_resume_emit = asyncio.Event()
     pids: dict[str, int] = {}
@@ -366,8 +368,8 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
     expected_hold_id = paused.hold.hold_id
 
     async def gated_task_emit(*args, **kwargs):
-        # resume_task has returned from _lock_task_tree and flushed its state/hold
-        # changes by this exact call, but has not yet entered events.emit/seq_set.
+        # resume_task has returned from _lock_task_tree, flushed the hold deletion,
+        # and staged the state/revision update; events.emit/seq_set has not run.
         if len(args) >= 3 and args[1] == "task.hold_removed":
             event_task = args[2]
             assert isinstance(event_task, Task)
