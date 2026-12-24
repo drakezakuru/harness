@@ -769,7 +769,15 @@ def test_directory_replacement_after_binding_cannot_publish_or_leak(
     assert stat.S_IMODE(replaced.stat().st_mode) == 0o777
     assert list(replaced.iterdir()) == []
     assert not target.exists()
-    assert list(moved.rglob("attempt-*.json")) == []
+    # Replacing a directory does not authorize racing an unlink. The substituted
+    # public path has no record; canonical evidence is retained for reconciliation.
+    assert not target.exists()
+    preserved = list(moved.rglob("attempt-*.json"))
+    assert len(preserved) == 1
+    retained = json.loads(preserved[0].read_bytes())
+    assert retained["model_verified"] is False
+    assert retained["allocation"]["reserved_attempts"] == 1
+    assert caught.value.recovery_state == "unknown_state_reconcile_required"
     assert list(moved.rglob("*.tmp")) == []
     assert len(receipt_during_transport) == 1
     receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
@@ -893,36 +901,36 @@ def test_real_temporary_inode_and_content_substitution_cannot_publish(tmp_path, 
     )
     target = transport._record_path(receipt_path, 1)
     original_link = transport.os.link
-    observed_inodes = []
+    observed = {}
 
-    def substitute_then_link(*args, **kwargs):
-        temporary = target.parent / args[0]
-        written = os.stat(temporary, follow_symlinks=False)
-        original = temporary.with_name(temporary.name + ".original-inode")
-        temporary.rename(original)
-        injected = temporary.with_name(temporary.name + ".replacement")
-        injected.write_bytes(b'{"attacker_controlled":"synthetic_canary"}')
-        injected.chmod(0o600)  # Same owner/mode: permissions are not the guard.
-        injected.rename(temporary)
-        replacement = os.stat(temporary, follow_symlinks=False)
-        assert (written.st_dev, written.st_ino) != (replacement.st_dev, replacement.st_ino)
-        observed_inodes.append(((written.st_dev, written.st_ino), (replacement.st_dev, replacement.st_ino)))
+    def attempt_old_alias_substitution(*args, **kwargs):
+        source = args[0]
+        # The real source is an anonymous open file, not a named temporary link
+        # that a substitution attack can replace independently of its descriptor.
+        assert source.startswith("/proc/self/fd/")
+        info = os.stat(source)
+        observed["source_fd_open"] = True
+        observed["source_inode"] = (info.st_dev, info.st_ino)
+        observed["follow"] = kwargs["follow_symlinks"]
+        os.rename(source, source + ".substitute")
+        observed["original_link_called"] = True
         return original_link(*args, **kwargs)
 
-    monkeypatch.setattr("sqwidix.nextgen_transport_failure.os.link", substitute_then_link)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.os.link", attempt_old_alias_substitution)
     descriptors_before = _file_descriptors()
     with pytest.raises(TransportFailureObservationError) as caught:
         transport.record_transport_failure(
             budget=budget, failure=failure, attempt_ordinal=1, response_observed=True,
         )
     assert _file_descriptors() == descriptors_before
-    observed = caught.value
-    assert observed.observation_error == "write_failed"
-    assert observed.original_failure is failure
-    assert observed.kind == "server_error" and observed.status == 503
-    assert observed.retry_after_s == 10.0 and observed.usage_uncertain is True
-    assert observed.model_verified is False
-    assert len(observed_inodes) == 1
+    assert observed["source_fd_open"] is True
+    assert observed["follow"] is True
+    assert "original_link_called" not in observed
+    assert caught.value.observation_error == "write_failed"
+    assert caught.value.original_failure is failure
+    assert caught.value.kind == "server_error" and caught.value.status == 503
+    assert caught.value.retry_after_s == 10.0 and caught.value.usage_uncertain is True
+    assert caught.value.model_verified is False
     assert not target.exists()
     assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
     assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
@@ -1005,8 +1013,8 @@ def test_directory_sync_failure_preserves_valid_attempt_and_prior_evidence(tmp_p
     assert _file_descriptors() == descriptors_before
     assert len(directory_sync_calls) == 1
     assert caught.value.observation_error == "write_failed"
+    assert caught.value.recovery_state == "canonical_attempt_preserved"
     assert caught.value.original_failure is failure
-    # A non-durable typed result does not erase usable canonical evidence.
     raw = target.read_bytes()
     record = json.loads(raw)
     assert record["format"] == "nextgen.provider-transport-failure.v1"
@@ -1015,6 +1023,68 @@ def test_directory_sync_failure_preserves_valid_attempt_and_prior_evidence(tmp_p
     assert raw == _canonical(record) and len(raw) <= MAX_RECORD_BYTES
     assert list(target.parent.glob("*.tmp")) == []
     assert prior.read_bytes() == prior_bytes
+    assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)
+
+
+def test_fsync_target_substitution_restores_canonical_attempt_without_unlink(tmp_path, monkeypatch):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    receipt_before = receipt_path.read_bytes()
+    failure = ModelUnavailable(
+        usage_uncertain=False, kind="server_error", status=503, retry_after_s=10.0, reason=CANARY,
+    )
+    target = transport._record_path(receipt_path, 1)
+    original_sync = transport.os.fsync
+    state = {}
+    injected = b'{"format":"nextgen.provider-transport-failure.v1","attacker":"synthetic-canary"}'
+
+    def replace_then_fail(descriptor):
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            original = target.with_name(target.name + ".original-validated-inode")
+            target.rename(original)
+            state["canonical_inode"] = original.stat(follow_symlinks=False).st_ino
+            replacement = target.with_name(target.name + ".substitute")
+            replacement.write_bytes(injected)
+            replacement.chmod(0o600)
+            replacement.rename(target)
+            state["substitute_inode"] = target.stat(follow_symlinks=False).st_ino
+            raise OSError("synthetic post-link directory fsync error")
+        return original_sync(descriptor)
+
+    def forbid_unlink(*_args, **_kwargs):
+        raise AssertionError("rollback must preserve all inodes; POSIX unlink is not atomic by directory")
+
+    monkeypatch.setattr(transport.os, "fsync", replace_then_fail)
+    monkeypatch.setattr(transport.os, "unlink", forbid_unlink)
+    descriptors_before = _file_descriptors()
+    with pytest.raises(TransportFailureObservationError) as caught:
+        transport.record_transport_failure(
+            budget=budget, failure=failure, attempt_ordinal=1, response_observed=True,
+        )
+    assert _file_descriptors() == descriptors_before
+    observed = caught.value
+    assert observed.observation_error == "write_failed"
+    assert observed.recovery_state == "canonical_attempt_preserved"
+    assert observed.original_failure is failure
+    raw = target.read_bytes()
+    record = json.loads(raw)
+    assert record["format"] == "nextgen.provider-transport-failure.v1"
+    assert record["attempt_ordinal"] == 1 and record["model_verified"] is False
+    assert raw == _canonical(record)
+    canonical_inode = target.stat(follow_symlinks=False).st_ino
+    assert canonical_inode == state["canonical_inode"] != state["substitute_inode"]
+    quarantines = list(target.parent.glob("*.foreign"))
+    assert len(quarantines) == 1
+    # Unknown foreign content was preserved by rename, not deleted or embraced.
+    assert quarantines[0].joinpath("foreign").read_bytes() == injected
+    assert quarantines[0].joinpath("foreign").stat(follow_symlinks=False).st_ino == state["substitute_inode"]
+    assert target.with_name(target.name + ".original-validated-inode").read_bytes() == raw
     assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
     assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
             budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)
@@ -1030,20 +1100,21 @@ def test_fifo_substitution_is_bounded_and_never_recognized_as_evidence(tmp_path,
     receipt_before = receipt_path.read_bytes()
     failure = ModelUnavailable(usage_uncertain=False, kind="connection_refused")
     target = transport._record_path(receipt_path, 1)
-    original_link = transport.os.link
+    original_sync = transport.os.fsync
+    state = {}
 
-    def fifo_then_link(*args, **kwargs):
-        temporary_name = args[0]
-        temporary = target.parent / temporary_name
-        original = temporary.with_name(temporary_name + ".original-inode")
-        temporary.rename(original)
-        replacement = temporary.with_name(temporary_name + ".replacement")
-        os.mkfifo(replacement, 0o600)
-        replacement.rename(temporary)
-        assert stat.S_ISFIFO(temporary.stat(follow_symlinks=False).st_mode)
-        return original_link(*args, **kwargs)
+    def fifo_then_fail(descriptor):
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            original = target.with_name(target.name + ".original-inode")
+            target.rename(original)
+            replacement = target.with_name(target.name + ".replacement")
+            os.mkfifo(replacement, 0o600)
+            replacement.rename(target)
+            state["substitution"] = target.stat(follow_symlinks=False).st_ino
+            raise OSError("synthetic parent directory fsync error")
+        return original_sync(descriptor)
 
-    monkeypatch.setattr("sqwidix.nextgen_transport_failure.os.link", fifo_then_link)
+    monkeypatch.setattr(transport.os, "fsync", fifo_then_fail)
     descriptors_before = _file_descriptors()
     with pytest.raises(TransportFailureObservationError) as caught:
         transport.record_transport_failure(
@@ -1052,7 +1123,13 @@ def test_fifo_substitution_is_bounded_and_never_recognized_as_evidence(tmp_path,
     assert _file_descriptors() == descriptors_before
     assert caught.value.observation_error == "write_failed"
     assert caught.value.original_failure is failure
-    assert not target.exists()
+    record = json.loads(target.read_bytes())
+    assert record["format"] == "nextgen.provider-transport-failure.v1"
+    assert not stat.S_ISFIFO(target.stat(follow_symlinks=False).st_mode)
+    quarantines = list(target.parent.glob("*.foreign"))
+    assert len(quarantines) == 1
+    assert stat.S_ISFIFO(quarantines[0].joinpath("foreign").stat(follow_symlinks=False).st_mode)
+    assert quarantines[0].joinpath("foreign").stat(follow_symlinks=False).st_ino == state["substitution"]
     assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
     assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
             budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"]) == (1, 1, 0, 1)

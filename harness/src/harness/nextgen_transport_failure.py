@@ -39,6 +39,12 @@ _KINDS = frozenset({
 _CONFIG_REFUSALS = frozenset({"access_denied", "quota_exhausted", "not_found", "http_error"})
 _ROLE = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 _OBSERVATION_ERRORS = frozenset({"projection_failed", "collision", "write_failed"})
+_RECOVERY_STATES = frozenset({"unknown_state_reconcile_required", "canonical_attempt_preserved"})
+
+
+class _RecoveryPersistenceError(Exception):
+    def __init__(self, recovery_state: str) -> None:
+        self.recovery_state = recovery_state if recovery_state in _RECOVERY_STATES else "unknown_state_reconcile_required"
 
 
 def _field(value: object, name: str, default: object = None) -> object:
@@ -105,11 +111,13 @@ class TransportFailureObservationError(ModelUnavailable):
     but observation failure itself is never retry/fallback authority.
     """
 
-    def __init__(self, failure: ModelUnavailable, observation_error: str) -> None:
+    def __init__(self, failure: ModelUnavailable, observation_error: str,
+                 recovery_state: str = "unknown_state_reconcile_required") -> None:
         if observation_error not in _OBSERVATION_ERRORS:
             observation_error = "projection_failed"
         self.code = "provider_transport_failure_observation"
         self.observation_error = observation_error
+        self.recovery_state = recovery_state if recovery_state in _RECOVERY_STATES else "unknown_state_reconcile_required"
         self.model_verified = False
         # In-memory only: existing fallback translators may clear __cause__.
         # The original object is never projected into the persisted record.
@@ -319,25 +327,6 @@ def _open_private_child(
     return descriptor, identity
 
 
-def _discard_owned_link(directory: int, name: str, identity: tuple[int, int]) -> None:
-    """Remove only a matching link created by this invocation, by dev+inode."""
-    try:
-        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
-        if not stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == identity:
-            os.unlink(name, dir_fd=directory)
-            os.fsync(directory)
-    except OSError:
-        # Preserve the original typed error and never follow a path substitution.
-        pass
-
-
-def _unlink_owned_temp(directory: int, name: str, identity: tuple[int, int]) -> None:
-    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
-    if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != identity:
-        raise ValueError("provider_transport_failure:source_alias")
-    os.unlink(name, dir_fd=directory)
-
-
 def _file_identity(descriptor: int, root_dev: int, expected: tuple[int, int]) -> os.stat_result:
     info = os.fstat(descriptor)
     if not stat.S_ISREG(info.st_mode) or info.st_dev != root_dev \
@@ -399,13 +388,8 @@ def _publish_private_exclusive(
     bucket_fd = -1
     temp_fd = -1
     target_fd = -1
-    temp_alias_present = False
     temp_identity: tuple[int, int] | None = None
-    published_alias: tuple[int, int] | None = None
-    validated_final = False
-    preserve_final = False
-    success = False
-    temp_name = f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    source_name = ""
     try:
         base_fd, root_dev = _open_dir_chain(base, ())
         descriptors.append(base_fd)
@@ -429,69 +413,87 @@ def _publish_private_exclusive(
             _private_identity(bucket_fd, root_dev, bucket_identity)
 
         validate_namespace()
+        if not hasattr(os, "O_TMPFILE"):
+            raise ValueError("provider_transport_failure:anonymous_temp_unsupported")
         temp_fd = os.open(
-            temp_name,
-            os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
-            0o600,
-            dir_fd=bucket_fd,
+            ".", os.O_TMPFILE | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=bucket_fd,
         )
         # Seal the new inode before writing any bytes. It is the only source for
         # readback, alias comparison, and restricted cleanup thereafter.
         creation = os.fstat(temp_fd)
         if not stat.S_ISREG(creation.st_mode) or creation.st_uid != os.getuid() \
                 or creation.st_dev != root_dev or stat.S_IMODE(creation.st_mode) != 0o600 \
-                or creation.st_nlink != 1:
+                or creation.st_nlink != 0:
             raise ValueError("provider_transport_failure:file_identity")
         temp_identity = (creation.st_dev, creation.st_ino)
         _file_identity(temp_fd, root_dev, temp_identity)
-        temp_alias_present = True
+        source_name = f"/proc/self/fd/{temp_fd}"
         _write_all_fd(temp_fd, payload)
         os.fsync(temp_fd)
         _assert_canonical_fd(temp_fd, root_dev, temp_identity, payload)
-        _assert_path_identity(bucket_fd, temp_name, temp_identity)
         validate_namespace()
         _assert_absent(bucket_fd, path.name)
 
         try:
-            os.link(temp_name, path.name, src_dir_fd=bucket_fd, dst_dir_fd=bucket_fd, follow_symlinks=False)
+            os.link(source_name, path.name, src_dir_fd=bucket_fd, dst_dir_fd=bucket_fd, follow_symlinks=True)
         except FileExistsError:
             _collision_on_existing(bucket_fd, path.name)
-        # The target was absent and this link returned a new directory entry.
-        # Cleanup may unlink only that exact alias, never prior evidence or an inode
-        # later installed by another actor under the same name.
-        linked = os.stat(path.name, dir_fd=bucket_fd, follow_symlinks=False)
-        published_alias = (linked.st_dev, linked.st_ino)
-        validate_namespace()
+        # Keep the canonical original descriptor open across link and errors.
+        # No successful link is ever acknowledged by a name-stat-unlink sequence.
+        def verify_current_attempt() -> None:
+            validate_namespace()
+            _file_identity(target_fd, root_dev, temp_identity)
+            _assert_path_identity(bucket_fd, path.name, temp_identity)
+            _assert_canonical_fd(target_fd, root_dev, temp_identity, payload)
+
         target_fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
                             dir_fd=bucket_fd)
-        _file_identity(target_fd, root_dev, temp_identity)
-        _assert_path_identity(bucket_fd, path.name, temp_identity)
-        _assert_path_identity(bucket_fd, temp_name, temp_identity)
-        _assert_canonical_fd(target_fd, root_dev, temp_identity, payload)
-        validate_namespace()
-        validated_final = True
+        verify_current_attempt()
 
-        # A validated final record remains available if the following directory
-        # sync fails. That is an explicit non-durable result, not a success receipt.
-        _unlink_owned_temp(bucket_fd, temp_name, temp_identity)
-        temp_alias_present = False
+        def require_absent_for_recovery(name: str) -> None:
+            try:
+                os.stat(name, dir_fd=bucket_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            raise ValueError("provider_transport_failure:recovery_collision")
+
         try:
             os.fsync(bucket_fd)
-        except OSError:
-            preserve_final = validated_final
-            raise
+        except OSError as sync_error:
+            try:
+                verify_current_attempt()
+            except Exception:
+                # A stale True validation is not preservation authority. Recheck
+                # the actual encoded original before recovering the expected path.
+                _assert_canonical_fd(temp_fd, root_dev, temp_identity, payload)
+                validate_namespace()
+                try:
+                    os.stat(path.name, dir_fd=bucket_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    # Moving a substituted object aside preserves its bytes and
+                    # inode without unlinking foreign/prior evidence. Uniqueness
+                    # is exclusive: an existing quarantine blocks restoration.
+                    replacement = f"{path.name}.recovery-{os.getpid()}-{uuid.uuid4().hex}.foreign"
+                    os.mkdir(replacement, 0o700, dir_fd=bucket_fd)
+                    quarantine_fd = os.open(
+                        replacement, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        dir_fd=bucket_fd,
+                    )
+                    descriptors.append(quarantine_fd)
+                    _private_identity(quarantine_fd, root_dev)
+                    os.rename(path.name, "foreign", src_dir_fd=bucket_fd, dst_dir_fd=quarantine_fd)
+                require_absent_for_recovery(path.name)
+                os.link(source_name, path.name, src_dir_fd=bucket_fd, dst_dir_fd=bucket_fd, follow_symlinks=True)
+                verify_current_attempt()
+            raise _RecoveryPersistenceError("canonical_attempt_preserved") from sync_error
         validate_namespace()
-        success = True
     finally:
         if temp_fd >= 0:
             os.close(temp_fd)
         if target_fd >= 0:
             os.close(target_fd)
-        if not success and not preserve_final:
-            if published_alias is not None:
-                _discard_owned_link(bucket_fd, path.name, published_alias)
-            if temp_alias_present and temp_identity is not None:
-                _discard_owned_link(bucket_fd, temp_name, temp_identity)
         if bucket_fd >= 0:
             os.close(bucket_fd)
         for descriptor in reversed(descriptors):
@@ -513,8 +515,11 @@ def _assert_private_receipt(anchor: Path) -> None:
         raise ValueError("provider_transport_failure:receipt_anchor")
 
 
-def _observation_error(failure: ModelUnavailable, observation_error: str) -> NoReturn:
-    raise TransportFailureObservationError(failure, observation_error) from None
+def _observation_error(
+    failure: ModelUnavailable, observation_error: str,
+    recovery_state: str = "unknown_state_reconcile_required",
+) -> NoReturn:
+    raise TransportFailureObservationError(failure, observation_error, recovery_state) from None
 
 
 def record_transport_failure(
@@ -552,5 +557,7 @@ def record_transport_failure(
         _publish_private_exclusive(path, payload, expected_namespace=expected_namespace)
     except ConflictError:
         _observation_error(failure, "collision")
+    except _RecoveryPersistenceError as exc:
+        _observation_error(failure, "write_failed", exc.recovery_state)
     except Exception:
         _observation_error(failure, "write_failed")
