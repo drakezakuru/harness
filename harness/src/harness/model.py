@@ -27,6 +27,27 @@ class ModelError(RuntimeError):
     pass
 
 
+def _exception_status_text(value: object) -> str | None:
+    if value is None:
+        return None
+    return f"HTTP {value}" if type(value) is int and 100 <= value <= 599 else "HTTP invalid"
+
+
+def _exception_retry_after_text(value: object) -> str | None:
+    if value is None:
+        return None
+    if type(value) not in (int, float):
+        return "Retry-After invalid"
+    if type(value) is int and value.bit_length() > 1024:
+        return "Retry-After out_of_range"
+    try:
+        # Only exact numeric builtins reach formatting; adversarial __format__ or
+        # giant-int coercion cannot escape as an untyped diagnostic failure.
+        return f"Retry-After {value:g}s"
+    except (OverflowError, TypeError, ValueError):
+        return "Retry-After out_of_range"
+
+
 class ModelDeadline(ModelError):
     """The request did not complete within the job's remaining window."""
 
@@ -36,16 +57,20 @@ class ModelUnavailable(ModelError):
         self, *, usage_uncertain: bool, status: int | None = None, reason: str = "",
         kind: str = "model_unavailable", retry_after_s: float | None = None, model: str | None = None,
     ) -> None:
-        parts = [kind]
-        if status is not None:
-            parts.append(f"HTTP {status}")
-        if retry_after_s is not None:
-            parts.append(f"Retry-After {retry_after_s:g}s")
-        if model:
+        parts = [kind if type(kind) is str else "unknown"]
+        status_text = _exception_status_text(status)
+        if status_text is not None:
+            parts.append(status_text)
+        retry_after_text = _exception_retry_after_text(retry_after_s)
+        if retry_after_text is not None:
+            parts.append(retry_after_text)
+        if type(model) is str and model:
             parts.append(f"Model ID {model}")
-        if reason:
-            parts.append(reason)
-        if usage_uncertain and "usage_uncertain" not in reason:
+        reason_text = reason if type(reason) is str else ""
+        if reason_text:
+            parts.append(reason_text)
+        uncertain_for_text = usage_uncertain if type(usage_uncertain) is bool else True
+        if uncertain_for_text and "usage_uncertain" not in reason_text:
             parts.append("usage_uncertain")
         super().__init__(", ".join(parts))
         self.usage_uncertain = usage_uncertain
@@ -385,6 +410,11 @@ class ModelCatalog:
 class GenerationProbe:
     ok: bool
     detail: str
+    # Sanitized transport diagnostics; never opaque exception/model text.
+    code: str = ""
+    http_status: int | None = None
+    retry_after_s: float | None = None
+    usage_uncertain: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -811,8 +841,10 @@ class HttpModel:
                                    15 if self._cfg.timeout is None else min(self._cfg.timeout, 15),
                                    budget_limited=False)
         except ModelUnavailable as exc:
-            suffix = ", usage_uncertain" if exc.usage_uncertain else ""
-            return GenerationProbe(False, f"{exc}{suffix}")
+            # Preserve typed internal control flow in complete(), but never
+            # forward opaque reason/kind/model text into public doctor output.
+            from .nextgen_transport_failure import public_generation_probe
+            return public_generation_probe(exc)
         except ModelError as exc:
             return GenerationProbe(False, str(exc))
         if not reply.text.strip():

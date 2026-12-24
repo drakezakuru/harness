@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import stat
 import threading
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from sqwidix.config import ModelConfig
+from sqwidix.cli import main
 from sqwidix.model import (
     FallbackModel, HttpModel, ModelUnavailable, ProviderCallEntitlement,
     ProviderCallLimit, validate_provider_call_receipt,
@@ -60,7 +62,8 @@ def _loopback(respond):
             self.send_response(status, message=reason)
             for name, value in headers.items():
                 self.send_header(name, value)
-            self.send_header("Content-Type", "application/json")
+            if not any(name.lower() == "content-type" for name in headers):
+                self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
@@ -84,9 +87,11 @@ def _503_with_canary(_path, _body, _ordinal):
     return 503, {"error": {"message": CANARY}}, {"Retry-After": "3"}, CANARY
 
 
-def _cfg(url: str, *, model: str = "mock") -> ModelConfig:
+def _cfg(url: str, *, model: str = "mock", stream: bool = False) -> ModelConfig:
     # No key_file or credential lookup: this is an unauthenticated local mock.
-    return ModelConfig(base_url=url, model=model, timeout=2.0, retry_max=0, empty_retries=0)
+    return ModelConfig(
+        base_url=url, model=model, timeout=2.0, retry_max=0, empty_retries=0, stream=stream,
+    )
 
 
 def test_real_http_503_records_bounded_evidence_without_refund_sleep_or_replay(tmp_path, monkeypatch):
@@ -216,6 +221,242 @@ def test_unsupported_fields_and_wrong_types_are_conservative_and_sanitized(tmp_p
     assert len(raw) <= MAX_RECORD_BYTES
     assert not {"reason", "body", "model", "url", "headers"} & set(evidence)
     assert CANARY.encode() not in raw
+
+
+def test_huge_retry_after_collision_is_typed_bounded_and_never_raw_overflow(tmp_path, monkeypatch):
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    path = _sidecar(receipt_path, 1)
+    original = b"existing-attempt-evidence-must-survive\n"
+    path.write_bytes(original)
+    path.chmod(0o600)
+    failure = ModelUnavailable(
+        usage_uncertain=False, kind="server_error", status=503,
+        retry_after_s=10**10000, reason=CANARY, model=CANARY,
+    )
+    calls = []
+
+    def fail_local_transport(_request, *, timeout):
+        calls.append(timeout)
+        raise failure
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", fail_local_transport)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: 10**10000)
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1"), provider_call_budget=budget)
+    with pytest.raises(TransportFailureObservationError) as caught:
+        model.complete([])
+    observed = caught.value
+    assert observed.observation_error == "collision"
+    assert observed.original_failure is failure
+    assert observed.retry_after_s is None
+    assert observed.usage_uncertain is True  # contradictory 5xx input stays unknown
+    assert observed.status == 503 and observed.kind == "server_error"
+    assert CANARY not in str(observed)
+    assert len(str(observed)) < 512
+    assert calls == [2.0]
+    assert path.read_bytes() == original
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"]) == (1, 1, 0)
+    assert receipt_path.read_bytes() == _canonical(validate_provider_call_receipt(budget.receipt()))
+
+
+@pytest.mark.parametrize(("kind", "status", "response_observed"), [
+    ("server_error", 503, False),
+    ("stream_partial", None, True),
+    ("stream_truncated", None, True),
+])
+def test_contradictory_usage_flags_fail_closed_without_changing_original(
+    tmp_path, monkeypatch, kind, status, response_observed,
+):
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    failure = ModelUnavailable(usage_uncertain=False, kind=kind, status=status, reason=CANARY)
+
+    def local_failure(_request, *, timeout):
+        raise failure
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", local_failure)
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1"), provider_call_budget=budget)
+    with pytest.raises(ModelUnavailable) as caught:
+        model.complete([])
+    assert caught.value is failure and caught.value.usage_uncertain is False
+    evidence = json.loads(_sidecar(receipt_path, 1).read_bytes())
+    assert evidence["kind"] == kind
+    assert evidence["http_status"] == status
+    assert evidence["usage_uncertain"] is True
+    assert evidence["retry_eligibility"] == "owner_reconcile_and_new_ack_required"
+    assert evidence["next_attempt_authorization"] == "owner_reconcile_and_new_ack_required"
+    assert evidence["model_verified"] is False
+    assert evidence["response_field_observed"] is response_observed
+
+
+def test_doctor_generation_is_typed_and_sanitized_with_real_budget(tmp_path, monkeypatch):
+    from sqwidix.model import GenerationProbe
+
+    config_path = tmp_path / "sqwidix.toml"
+    config_path.write_text(
+        '[model]\nbase_url = "http://127.0.0.1:9/v1"\nmodel = "picked"\ntimeout = 2\nretry_max = 0\n',
+        encoding="utf-8",
+    )
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 2).create(receipt_path=receipt_path)
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1", model="picked"), provider_call_budget=budget)
+    failure = ModelUnavailable(
+        usage_uncertain=False, status=418, kind=CANARY, reason=CANARY,
+        retry_after_s=10.0, model=CANARY,
+    )
+    calls = []
+
+    def local_transport(request, *, timeout):
+        calls.append(request.get_method())
+        if request.full_url.endswith("/models"):
+            return io.BytesIO(b'{"data":[{"id":"picked"}]}')
+        raise failure
+
+    probes: list[GenerationProbe] = []
+    original_probe = model.probe_generation
+
+    def capture_probe():
+        probe = original_probe()
+        probes.append(probe)
+        return probe
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", local_transport)
+    monkeypatch.setattr("sqwidix.cli._local_model", lambda _cfg: model)
+    monkeypatch.setattr("sqwidix.cli.HttpJevBridge.reachable", lambda _self: True)
+    monkeypatch.setattr(model, "probe_generation", capture_probe)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+    stdout, stderr = io.StringIO(), io.StringIO()
+    rc = main(
+        ["doctor", "--json", "--test-generation", "--config", str(config_path)],
+        stdout=stdout, stderr=stderr,
+    )
+    public_text = stdout.getvalue() + stderr.getvalue()
+    assert rc == 1
+    assert CANARY not in public_text
+    checks = json.loads(stdout.getvalue())["checks"]
+    assert checks["model.generation"]["detail"] == "unknown, HTTP 418, Retry-After 10s"
+    assert calls == ["GET", "POST"]
+    assert len(probes) == 1
+    probe = probes[0]
+    assert probe.ok is False
+    assert (probe.code, probe.http_status, probe.retry_after_s, probe.usage_uncertain) == (
+        "unknown", 418, 10.0, False,
+    )
+    # Internal exception identity/fields remain available to legacy callbacks.
+    assert failure.kind == failure.reason == failure.model == CANARY
+    assert failure.status == 418 and failure.retry_after_s == 10.0
+    evidence_bytes = _sidecar(receipt_path, 2).read_bytes()
+    evidence = json.loads(evidence_bytes)
+    assert CANARY.encode() not in evidence_bytes
+    assert (evidence["kind"], evidence["http_status"], evidence["retry_after_seconds"]) == (
+        "unknown", 418, 10.0,
+    )
+    assert evidence["model_verified"] is False
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert (receipt["reserved_attempts"], receipt["transport_started"],
+            receipt["transport_completed"], receipt["transport_incomplete"]) == (2, 2, 1, 1)
+    assert receipt_path.read_bytes() == _canonical(receipt)
+
+
+def test_giant_status_and_surrogate_fields_never_escape_probe_or_sidecar(tmp_path, monkeypatch):
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    hostile_text = CANARY + "\ud800"
+    failure = ModelUnavailable(
+        usage_uncertain="not-a-bool", status=10**10000, kind=hostile_text,
+        reason=hostile_text, model=hostile_text, retry_after_s=-(10**10000),
+    )
+
+    def local_failure(_request, *, timeout):
+        raise failure
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", local_failure)
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1"), provider_call_budget=budget)
+    probe = model.probe_generation()
+    assert probe.ok is False
+    assert probe.detail == "unknown, usage_uncertain"
+    assert probe.detail.encode("ascii") == b"unknown, usage_uncertain"
+    assert (probe.code, probe.http_status, probe.retry_after_s, probe.usage_uncertain) == (
+        "unknown", None, None, True,
+    )
+    raw = _sidecar(receipt_path, 1).read_bytes()
+    evidence = json.loads(raw)
+    assert raw.decode("ascii")
+    assert CANARY.encode() not in raw
+    assert evidence["kind"] == "unknown"
+    assert evidence["http_status"] is None
+    assert evidence["retry_after_seconds"] is None
+    assert evidence["usage_uncertain"] is True
+    assert evidence["model_verified"] is False
+
+
+def test_real_truncated_sse_records_response_without_inventing_status(tmp_path, monkeypatch):
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+
+    def truncated(_path, _body, _ordinal):
+        payload = b'data: {"choices":[{"delta":{"reasoning":"partial"}}]}\n\n'
+        return 200, payload, {"Content-Type": "text/event-stream"}, None
+
+    with _loopback(truncated) as (url, calls):
+        model = HttpModel(_cfg(url + "/v1", stream=True), provider_call_budget=budget)
+        with pytest.raises(ModelUnavailable) as caught:
+            model.complete([])
+        assert len(calls) == 1
+    assert caught.value.kind == "stream_truncated"
+    assert caught.value.status is None and caught.value.usage_uncertain is True
+    evidence = json.loads(_sidecar(receipt_path, 1).read_bytes())
+    assert evidence["kind"] == "stream_truncated"
+    assert evidence["http_status"] is None
+    assert evidence["response_field_observed"] is True
+    assert evidence["usage_uncertain"] is True
+    assert evidence["model_verified"] is False
+    assert evidence["allocation"]["transport_incomplete"] == 1
+    assert evidence["allocation"]["transport_completed"] == 0
+
+
+def test_second_legal_success_keeps_failed_ordinal_and_receipt_bytes(
+    tmp_path, monkeypatch,
+):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 2).create(receipt_path=receipt_path)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+    io_unlocked = []
+    original_write = transport.atomic_write_bytes
+
+    def checked_write(*args, **kwargs):
+        acquired = budget._lock.acquire(blocking=False)
+        io_unlocked.append(acquired)
+        if acquired:
+            budget._lock.release()
+        return original_write(*args, **kwargs)
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.atomic_write_bytes", checked_write)
+
+    def fail_then_succeed(path, body, ordinal):
+        if ordinal == 1:
+            return _503_with_canary(path, body, ordinal)
+        return 200, _success("normal recovery"), {}, None
+
+    with _loopback(fail_then_succeed) as (url, calls):
+        model = HttpModel(_cfg(url + "/v1"), provider_call_budget=budget)
+        with pytest.raises(ModelUnavailable):
+            model.complete([])
+        first_bytes = _sidecar(receipt_path, 1).read_bytes()
+        reply = model.complete([])
+        assert len(calls) == 2
+    assert reply.text == "normal recovery" and reply.usage_known is True
+    assert io_unlocked == [True]
+    assert _sidecar(receipt_path, 1).read_bytes() == first_bytes
+    assert not _sidecar(receipt_path, 2).exists()
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert (receipt["reserved_attempts"], receipt["transport_started"],
+            receipt["transport_completed"], receipt["transport_incomplete"]) == (2, 2, 1, 1)
+    assert receipt_path.read_bytes() == _canonical(receipt)
 
 
 def test_collision_preserves_prior_bytes_and_blocks_fallback_success(tmp_path, monkeypatch):

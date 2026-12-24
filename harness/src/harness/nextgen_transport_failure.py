@@ -14,11 +14,12 @@ import os
 import re
 import stat
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
 from .atomic_write import ConflictError, atomic_write_bytes
-from .model import ModelUnavailable, ProviderCallBudget, ProviderCallLimit
+from .model import GenerationProbe, ModelUnavailable, ProviderCallBudget, ProviderCallLimit
 
 FORMAT = "nextgen.provider-transport-failure.v1"
 MAX_RECORD_BYTES = 4096
@@ -45,27 +46,43 @@ def _field(value: object, name: str, default: object = None) -> object:
         return default
 
 
-def _uncertain(failure: ModelUnavailable) -> bool:
-    value = _field(failure, "usage_uncertain")
-    return value if type(value) is bool else True
+_STREAM_RESPONSE_KINDS = frozenset({"stream_partial", "stream_truncated"})
+_FORCE_USAGE_UNKNOWN_KINDS = frozenset({"server_error", *_STREAM_RESPONSE_KINDS})
 
 
-def _kind(failure: ModelUnavailable) -> str:
-    value = _field(failure, "kind")
-    return value if type(value) is str and value in _KINDS else "unknown"
+@dataclass(frozen=True)
+class _FailureView:
+    kind: str
+    http_status: int | None
+    retry_after_seconds: float | None
+    usage_uncertain: bool
 
 
-def _status(failure: ModelUnavailable) -> int | None:
-    value = _field(failure, "status")
-    return value if type(value) is int and 100 <= value <= 599 else None
+def _bounded_number(value: object, maximum: int) -> int | float | None:
+    # math.isfinite invokes float coercion for giant ints and can itself raise
+    # OverflowError. Exact ints have native finite ordering; only floats need it.
+    if type(value) is int:
+        return value if 0 <= value <= maximum else None
+    if type(value) is float and math.isfinite(value) and 0 <= value <= maximum:
+        return value
+    return None
 
 
-def _retry_after(failure: ModelUnavailable) -> float | None:
-    value = _field(failure, "retry_after_s")
-    if type(value) not in (int, float) or not math.isfinite(value) \
-            or not 0 <= value <= MAX_RETRY_AFTER_SECONDS:
-        return None
-    return float(value)
+def _failure_view(failure: ModelUnavailable) -> _FailureView:
+    # Read every untrusted field once, with the same conservative view shared by
+    # persistence, observation exceptions, and the public probe actor interface.
+    raw_kind = _field(failure, "kind")
+    kind = raw_kind if type(raw_kind) is str and raw_kind in _KINDS else "unknown"
+    raw_status = _field(failure, "status")
+    status = raw_status if type(raw_status) is int and 100 <= raw_status <= 599 else None
+    raw_uncertain = _field(failure, "usage_uncertain")
+    uncertain = raw_uncertain if type(raw_uncertain) is bool else True
+    if kind in _FORCE_USAGE_UNKNOWN_KINDS or status is not None and 500 <= status <= 599:
+        uncertain = True
+    raw_retry_after = _field(failure, "retry_after_s")
+    bounded_retry = _bounded_number(raw_retry_after, int(MAX_RETRY_AFTER_SECONDS))
+    retry_after = float(bounded_retry) if bounded_retry is not None else None
+    return _FailureView(kind, status, retry_after, uncertain)
 
 
 def _observed_at() -> int | None:
@@ -73,10 +90,8 @@ def _observed_at() -> int | None:
         value = time.time()
     except Exception:
         return None
-    if type(value) not in (int, float) or not math.isfinite(value) \
-            or not 0 <= value <= MAX_OBSERVED_AT_UNIX_S:
-        return None
-    return int(value)
+    bounded = _bounded_number(value, MAX_OBSERVED_AT_UNIX_S)
+    return int(bounded) if bounded is not None else None
 
 
 class TransportFailureObservationError(ModelUnavailable):
@@ -95,11 +110,12 @@ class TransportFailureObservationError(ModelUnavailable):
         # In-memory only: existing fallback translators may clear __cause__.
         # The original object is never projected into the persisted record.
         self.original_failure = failure
+        view = _failure_view(failure)
         super().__init__(
-            usage_uncertain=_uncertain(failure),
-            status=_status(failure),
-            kind=_kind(failure),
-            retry_after_s=_retry_after(failure),
+            usage_uncertain=view.usage_uncertain,
+            status=view.http_status,
+            kind=view.kind,
+            retry_after_s=view.retry_after_seconds,
             reason=f"{self.code}:{observation_error}",
         )
 
@@ -164,10 +180,11 @@ def _record(
     allocation = _allocation(snapshot)
     if attempt_ordinal > allocation["reserved_attempts"]:
         raise ValueError("provider_transport_failure:ordinal")
-    uncertain = _uncertain(failure)
-    kind = _kind(failure)
-    status = _status(failure)
-    retry_after = _retry_after(failure)
+    view = _failure_view(failure)
+    uncertain = view.usage_uncertain
+    kind = view.kind
+    status = view.http_status
+    retry_after = view.retry_after_seconds
     if uncertain:
         eligibility = "owner_reconcile_and_new_ack_required"
     elif kind in _CONFIG_REFUSALS:
@@ -183,7 +200,9 @@ def _record(
         "retry_after_seconds": retry_after,
         "observed_at_unix_s": _observed_at(),
         "usage_uncertain": uncertain,
-        "response_field_observed": response_observed is True and status is not None,
+        "response_field_observed": (
+            response_observed is True and status is not None
+        ) or kind in _STREAM_RESPONSE_KINDS,
         "model_verified": False,
         "next_attempt_authorization": "owner_reconcile_and_new_ack_required",
         "new_attempt_exact_bindings": ["source", "config", "target", "argv"],
@@ -191,6 +210,44 @@ def _record(
         "automatic_retry": "forbidden",
         "retry_after_hint_only": retry_after is not None,
     }
+
+
+def public_generation_probe(failure: ModelUnavailable) -> GenerationProbe:
+    """Project sanitized failure fields for doctor, never opaque exception text.
+
+    The complete/fallback interfaces retain their original exception.  The probe
+    actor instead receives typed code/status/retry/uncertainty plus a detail
+    assembled solely from those validated values.
+    """
+    if not isinstance(failure, ModelUnavailable):
+        raise TypeError("provider_generation_probe:type")
+    view = _failure_view(failure)
+    if isinstance(failure, TransportFailureObservationError):
+        code = "provider_transport_failure_observation"
+        parts = [code, view.kind]
+        observation_error = _field(failure, "observation_error")
+        if type(observation_error) is str and observation_error in _OBSERVATION_ERRORS:
+            parts.append(observation_error)
+    elif isinstance(failure, ProviderCallLimit):
+        code = "provider_call_limit"
+        parts = [code]
+    else:
+        code = view.kind
+        parts = [code]
+    if view.http_status is not None:
+        parts.append(f"HTTP {view.http_status}")
+    if view.retry_after_seconds is not None:
+        parts.append(f"Retry-After {view.retry_after_seconds:g}s")
+    if view.usage_uncertain:
+        parts.append("usage_uncertain")
+    return GenerationProbe(
+        False,
+        ", ".join(parts),
+        code=code,
+        http_status=view.http_status,
+        retry_after_s=view.retry_after_seconds,
+        usage_uncertain=view.usage_uncertain,
+    )
 
 
 def _assert_private_receipt(anchor: Path) -> None:
