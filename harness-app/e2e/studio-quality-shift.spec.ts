@@ -1,5 +1,5 @@
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
-import type { QualityShift } from "../src/renderer/quality/shift";
+import { restoreShift, type QualityShift } from "../src/renderer/quality/shift";
 import { saveNote } from "./composer-note";
 
 const KEY = "harness.studio.quality-session.v1";
@@ -69,6 +69,117 @@ async function checkpoint(page: Page): Promise<QualityShift> {
   const raw = await stored(page);
   if (!raw) throw new Error("Expected a local QA checkpoint in this tab's sessionStorage");
   return JSON.parse(raw);
+}
+const diagnosticRecord = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const diagnosticInteger = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) ? value : null;
+async function activeResumeDiagnostic(page: Page, beforeUnload: QualityShift) {
+  const sample = await page.evaluate(key => {
+    let storageRead: "ok" | "unreadable" = "ok", raw: string | null = null, length: number | null = null;
+    try {
+      const value = sessionStorage.getItem(key);
+      length = value?.length ?? null;
+      raw = value !== null && value.length <= 32_000 ? value : null;
+    } catch {
+      storageRead = "unreadable";
+    }
+    const canvas = document.querySelector("main.st-canvas");
+    const toggles = [...document.querySelectorAll<HTMLButtonElement>(".hc-chat section.qs-card button.qs-toggle")];
+    const toggle = toggles[0] ?? null;
+    const state = toggle?.querySelector(".qs-state")?.textContent;
+    const stops = [...document.querySelectorAll<HTMLButtonElement>(".hc-chat section.qs-card button.qs-stop")];
+    const stop = stops[0] ?? null;
+    const style = stop ? getComputedStyle(stop) : null;
+    const display = style?.display ?? null;
+    const visibility = style?.visibility ?? null;
+    const rect = stop?.getBoundingClientRect() ?? null;
+    const finite = (value: number) => Number.isFinite(value) ? value : null;
+    const language = document.documentElement.lang.trim().toLowerCase();
+    const displays = new Set(["none", "inline", "inline-block", "block", "flex", "inline-flex", "grid", "inline-grid", "contents"]);
+    return {
+      storage: { read: storageRead, raw, length },
+      visibilityState: document.visibilityState,
+      documentLanguage: !language ? null : language === "en" || language.startsWith("en-") ? "en" : language === "ru" || language.startsWith("ru-") ? "ru" : "other",
+      canvasCount: document.querySelectorAll("main.st-canvas").length,
+      canvasInert: canvas ? canvas.hasAttribute("inert") : null,
+      chatCount: document.querySelectorAll(".hc-chat").length,
+      composerCount: document.querySelectorAll(".hc-chat .hc-composer").length,
+      qaCardCount: document.querySelectorAll(".hc-chat section.qs-card").length,
+      qaRegionCount: document.querySelectorAll('.hc-chat section.qs-card[aria-label="Local QA shift"]').length,
+      qaToggleCount: toggles.length,
+      toggleState: !toggle ? null : state === "Active" || state === "Идёт" ? "active" : state === "Stopped" || state === "Остановлена" ? "stopped" : state === "Completed" || state === "Завершена" ? "completed" : "unknown",
+      stopCount: stops.length,
+      stopHasExactEnglishName: stop?.getAttribute("aria-label") === "Stop local QA",
+      stopDisplay: display === null ? null : displays.has(display) ? display : "other",
+      stopVisibility: visibility === "visible" || visibility === "hidden" || visibility === "collapse" ? visibility : visibility === null ? null : "other",
+      stopBox: rect ? { x: finite(rect.x), y: finite(rect.y), width: finite(rect.width), height: finite(rect.height) } : null,
+    };
+  }, KEY);
+
+  let checkpointReadState: "unreadable" | "missing" | "invalid-json" | "oversize" | "rejected" | "readable" =
+    sample.storage.read === "unreadable" ? "unreadable" : sample.storage.length === null ? "missing" : sample.storage.length > 32_000 ? "oversize" : "rejected";
+  let restored: QualityShift | null = null, parsed: Record<string, unknown> | null = null;
+  if (sample.storage.read === "ok" && sample.storage.raw !== null && sample.storage.length !== null && sample.storage.length <= 32_000) {
+    try {
+      const value: unknown = JSON.parse(sample.storage.raw);
+      parsed = diagnosticRecord(value);
+      try {
+        // Probe the production decoder at the return time without writing or advancing the browser clock.
+        restored = restoreShift(value, NOON + 51 * MIN);
+        if (restored) checkpointReadState = "readable";
+      } catch {
+        restored = null;
+        checkpointReadState = "rejected";
+      }
+    } catch {
+      checkpointReadState = "invalid-json";
+    }
+  }
+  const rawStatus = parsed?.status;
+  const rawPasses = diagnosticInteger(parsed?.passes);
+  const rawLastPassAt = diagnosticInteger(parsed?.lastPassAt);
+  const rawHistory: unknown = parsed?.history;
+  const history = Array.isArray(rawHistory) ? rawHistory : null;
+  const historyPrefixMatches = history ? history.length >= beforeUnload.history.length &&
+    beforeUnload.history.every((entry, index) => JSON.stringify(history[index]) === JSON.stringify(entry)) : null;
+  const expectedThirdPassAt = NOON + 51 * MIN;
+  return {
+    checkpointReadState,
+    restoredStatus: restored?.status ?? null,
+    restoredVersionMatches: restored ? restored.version === 2 : null,
+    restoredObjectiveMatches: restored ? restored.objective === GOAL : null,
+    restoredStartedAtMatches: restored ? restored.startedAt === NOON : null,
+    restoredDeadlineMatches: restored ? restored.deadline === NOON + 180 * MIN : null,
+    rawEqualsBeforeUnload: sample.storage.raw === null ? null : sample.storage.raw === JSON.stringify(beforeUnload),
+    rawStatus: rawStatus === "active" || rawStatus === "stopped" || rawStatus === "completed" ? rawStatus : parsed ? "unknown" : null,
+    rawPasses,
+    rawUpdatedAt: diagnosticInteger(parsed?.updatedAt),
+    rawLastPassAt,
+    historyTimestamps: history?.slice(0, 8).map(entry => diagnosticInteger(diagnosticRecord(entry)?.at)) ?? null,
+    historyPrefixMatches,
+    rawHasExpectedThirdPass: parsed ? rawPasses === 3 && rawLastPassAt === expectedThirdPassAt && history?.length === 3 &&
+      diagnosticInteger(diagnosticRecord(history[2])?.at) === expectedThirdPassAt && historyPrefixMatches === true : null,
+    expectedPassCount: 3,
+    restoredPasses: restored?.passes ?? null,
+    restoredUpdatedAt: restored?.updatedAt ?? null,
+    restoredLastPassAt: restored?.lastPassAt ?? null,
+    visibilityState: sample.visibilityState,
+    documentLanguage: sample.documentLanguage,
+    canvasCount: sample.canvasCount,
+    canvasInert: sample.canvasInert,
+    chatCount: sample.chatCount,
+    composerCount: sample.composerCount,
+    qaCardCount: sample.qaCardCount,
+    qaRegionCount: sample.qaRegionCount,
+    qaToggleCount: sample.qaToggleCount,
+    toggleState: sample.toggleState,
+    stopCount: sample.stopCount,
+    stopHasExactEnglishName: sample.stopHasExactEnglishName,
+    stopDisplay: sample.stopDisplay,
+    stopVisibility: sample.stopVisibility,
+    stopBox: sample.stopBox,
+  };
 }
 async function start(page: Page) {
   await send(page, COMMAND);
@@ -267,16 +378,32 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
     Reflect.deleteProperty(document, "visibilityState");
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  expect((await checkpoint(page)).history.map(p => p.at)).toEqual([NOON, NOON + 31 * MIN]);
+  const beforeUnload = await checkpoint(page);
+  expect(beforeUnload.history.map(p => p.at)).toEqual([NOON, NOON + 31 * MIN]);
+  expect(beforeUnload).toMatchObject({
+    version: 2, status: "active", passes: 2, startedAt: NOON, deadline: NOON + 180 * MIN, lastPassAt: NOON + 31 * MIN,
+  });
 
   // Really unload Studio while keeping this tab's sessionStorage. No Studio document exists during the gap.
   await page.goto("about:blank");
   await page.clock.runFor(20 * MIN);
   await page.goto("/");
-  await expect(button(shift(page), "Stop local QA")).toBeVisible();
+  try {
+    await expect(button(shift(page), "Stop local QA")).toBeVisible();
+  } catch (error) {
+    try {
+      const diagnostic = await activeResumeDiagnostic(page, beforeUnload);
+      console.log("active-resume-diagnostic: " + JSON.stringify(diagnostic));
+    } catch {
+      console.log("active-resume-diagnostic: unavailable");
+      // A diagnostic failure must never replace the original role/locator failure.
+    }
+    throw error;
+  }
   const resumed = await checkpoint(page);
   expect(resumed).toMatchObject({ status: "active", objective: GOAL, startedAt: NOON, deadline: NOON + 180 * MIN, passes: 3 });
   expect(resumed.history.map(p => p.at)).toEqual([NOON, NOON + 31 * MIN, NOON + 51 * MIN]);
+  expect(resumed.history.slice(0, beforeUnload.history.length)).toEqual(beforeUnload.history);
   await page.goto("about:blank");
   await page.clock.runFor(130 * MIN); // Reopen past the original deadline: not even one catch-up pass.
   await page.goto("/");
