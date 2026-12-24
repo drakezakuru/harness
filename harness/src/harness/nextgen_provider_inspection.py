@@ -1,0 +1,837 @@
+"""Read-only, bounded inspection of an existing NextGen provider run.
+
+This module has no admission, provider, credential, or store-construction edge.
+Databases are opened through descriptor-pinned ``mode=ro`` SQLite connections;
+missing paths are never initialized.  Only validated record fields reach the
+small canonical report.  In particular, transport completion is not model
+verification and an absent allocation receipt is unknown, not zero usage.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import errno
+import hashlib
+import os
+import re
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from .model import validate_provider_call_receipt
+from .nextgen_policy import NextGenPolicy, PinnedStateDirectory, PolicyError, RootBinding
+from .nextgen_program_store import (
+    COMPOSITION_VERSION,
+    ComponentEvidence,
+    ComponentObservation,
+    GenerationExecution,
+    GenerationNonpass,
+    GenerationReview,
+    ReviewStepReservation,
+    read_composition_file,
+)
+from .nextgen_provider_runtime import (
+    ProviderComposition,
+    read_provider_call_admissions,
+)
+from .nextgen_review_artifact import ReviewArtifact
+from .nextgen_review_models import BudgetObservation, PipelineResult, canonical
+from .nextgen_store import find_generation_result
+from .nextgen_work import (
+    SCHEMA_VERSION,
+    AttemptLease,
+    AttemptRecord,
+    AttemptStatus,
+    OutboxDelivery,
+    ReviewVerdict,
+    TaskRecord,
+    TaskStatus,
+    WorkError,
+    canonical_json,
+    digest_json,
+    load_json_object,
+)
+
+INSPECTION_FORMAT = "nextgen.provider-inspection.v1"
+ROLES = ("builder", "technical", "client")
+COUNTERS = (
+    "reserved_attempts", "transport_started", "transport_completed",
+    "transport_incomplete", "blocked_attempts",
+)
+OUTCOMES = ("planned", "reserved", "candidate_pending", "accepted", "nonpass", "unknown")
+_RESULT_FIELDS = {
+    "format", "request_id", "status", "reason", "budget", "artifact_path",
+    "candidate_sha", "builder_provider_identity", "builder_model_identity",
+    "diagnostic_path", "execution_result_path",
+}
+_ACTIVE_ATTEMPTS = {
+    AttemptStatus.PREPARED, AttemptStatus.IMPLEMENTING, AttemptStatus.VERIFYING,
+    AttemptStatus.WHOLE_BODY_REVIEW, AttemptStatus.TAIL_REREVIEW, AttemptStatus.RETRY_WAIT,
+}
+_RECEIPT_SUFFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\.json\Z").fullmatch
+_STABLE_FAILURE_CODES = frozenset({
+    "adapter_failed", "provider_call_limit", "review_cancelled",
+    "attempt_evidence_unreadable", "builder_budget_exhausted", "builder_failed",
+    "builder_ended_modelerror", "builder_output_exceeded", "builder_timeout",
+    "cancelled", "cancelled_before_start", "executor_deadline_exceeded",
+    "foreign_candidate_path", "journal_evidence_exceeded", "journal_evidence_unreadable",
+    "missing_sha", "owned_cleanup_failed", "profile_unavailable", "program.nonpass",
+    "program.unknown", "review.inconclusive", "review.rejected", "review.repair_required",
+    "review.verification_required", "source_dirty", "termination_unconfirmed",
+})
+_MAX_DATABASE_BYTES = 64 * 1024 * 1024
+_MAX_RECORDS = 256
+_MAX_EVIDENCE_FILES = 256
+
+
+class ProviderInspectionError(WorkError):
+    """Stable inspection refusal; never contains raw stored diagnostics."""
+
+
+def _fail(code: str = "provider:inspection_invalid") -> None:
+    raise ProviderInspectionError(code)
+
+
+def _object(raw: str | bytes, code: str = "provider:inspection_invalid") -> dict[str, Any]:
+    try:
+        return load_json_object(raw)
+    except (ValueError, TypeError, WorkError) as exc:
+        raise ProviderInspectionError(code) from exc
+
+
+def _one(rows: list[Any], code: str = "provider:state_lineage") -> Any:
+    if len(rows) != 1:
+        _fail(code)
+    return rows[0]
+
+
+def _state_error(exc: BaseException, missing_code: str) -> ProviderInspectionError:
+    """Map only known path failures to bounded public codes."""
+    detail = str(exc) if isinstance(exc, PolicyError) else ""
+    if detail in {"state:missing", "state:database_missing", "state:parent_missing"}:
+        return ProviderInspectionError(missing_code)
+    if isinstance(exc, sqlite3.Error):
+        return ProviderInspectionError("provider:state_invalid")
+    if isinstance(exc, OSError) and exc.errno == errno.ELOOP:
+        return ProviderInspectionError("provider:private_state_required")
+    if "replaced" in detail or detail in {"state:changed", "state:close_incomplete"} \
+            or not isinstance(exc, PolicyError):
+        return ProviderInspectionError("provider:state_changed")
+    return ProviderInspectionError("provider:private_state_required")
+
+
+@contextmanager
+def _readonly_database(directory: Path, *, missing_code: str) -> Iterator[sqlite3.Connection]:
+    """Use the reviewed read-only pinned path; preserve primary and close errors.
+
+    ``PinnedStateDirectory`` owns parent/database/sidecar validation and checks
+    the live pathname before and after connection use.  It also closes SQLite in
+    a ``finally`` even when that verification fails.  This wrapper additionally
+    guarantees that root cleanup follows a connection-close failure without
+    replacing an earlier typed inspection failure.
+    """
+    root: PinnedStateDirectory | None = None
+    connection: sqlite3.Connection | None = None
+    failure: BaseException | None = None
+    close_failure: ProviderInspectionError | None = None
+    try:
+        try:
+            root = PinnedStateDirectory(directory, readonly=True)
+            info = root.stat("state.sqlite3")
+            if not 0 < info.st_size <= _MAX_DATABASE_BYTES:
+                _fail("provider:inspection_bounds")
+            connection = root.connect()
+            yield connection
+        except ProviderInspectionError as exc:
+            failure = exc
+            raise
+        except PolicyError as exc:
+            failure = exc
+            raise _state_error(exc, missing_code) from exc
+        except (OSError, sqlite3.Error) as exc:
+            failure = exc
+            raise _state_error(exc, missing_code) from exc
+        except BaseException as exc:
+            failure = exc
+            raise
+    finally:
+        if root is not None and connection is not None:
+            try:
+                root.close_connection(connection)
+            except (PolicyError, OSError, sqlite3.Error) as exc:
+                close_failure = _state_error(exc, missing_code)
+        if root is not None:
+            try:
+                root.close()
+            except (PolicyError, OSError) as exc:
+                close_failure = close_failure or _state_error(exc, missing_code)
+        if close_failure is not None:
+            if failure is None:
+                raise close_failure
+            # Descriptors were still drained.  Keep the original typed refusal;
+            # never leak an OS/provider message while noting cleanup failed.
+            failure.add_note(close_failure.args[0])
+
+
+def _schema(conn: sqlite3.Connection, table: str, version: int) -> None:
+    try:
+        actual_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        found = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", (table,),
+        ).fetchone()[0]
+        check = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
+    except (sqlite3.Error, TypeError, IndexError) as exc:
+        raise ProviderInspectionError("provider:state_invalid") from exc
+    if actual_version != version or found != 1 or check != "ok":
+        _fail("provider:state_invalid")
+
+
+def _task_from_row(row: sqlite3.Row, intake_json: str) -> TaskRecord:
+    try:
+        task = TaskRecord.from_row({**dict(row), "intent_json": intake_json})
+        intent = _object(intake_json, "provider:state_lineage")
+        if task.intent.to_dict() != type(task.intent).from_dict(intent).to_dict() \
+                or row["payload_hash"] != task.intent.intent_digest:
+            _fail("provider:state_lineage")
+        return task
+    except ProviderInspectionError:
+        raise
+    except (ValueError, TypeError, KeyError, WorkError) as exc:
+        raise ProviderInspectionError("provider:state_lineage") from exc
+
+
+def _attempt_from_row(row: sqlite3.Row) -> AttemptRecord:
+    try:
+        values = dict(row)
+        values.update(_object(row["claim_json"], "provider:state_lineage"))
+        for name in ("status", "ended_wall_seconds", "result_json", "review_json", "phase", "worker_json"):
+            values[name] = row[name]
+        attempt = AttemptRecord.from_row(values)
+        if ((attempt.lease_epoch, attempt.run_id, attempt.run_epoch, attempt.task_id) != (
+                row["lease_epoch"], row["run_id"], row["run_epoch"], row["task_id"])
+                or row["active"] != (attempt.status in _ACTIVE_ATTEMPTS)
+                or attempt.task_revision < 1):
+            _fail("provider:state_lineage")
+        return attempt
+    except ProviderInspectionError:
+        raise
+    except (ValueError, TypeError, KeyError, WorkError) as exc:
+        raise ProviderInspectionError("provider:state_lineage") from exc
+
+
+def _outbox_from_row(row: sqlite3.Row) -> OutboxDelivery:
+    try:
+        if row["idempotency_key"] != "nextgen:" + row["delivery_id"]:
+            _fail("provider:state_lineage")
+        return OutboxDelivery(
+            delivery_id=row["delivery_id"], task_id=row["task_id"], attempt_id=row["attempt_id"],
+            kind=row["kind"], payload=_object(row["payload_json"], "provider:state_lineage"),
+            payload_digest=row["payload_digest"], status=row["status"],
+            send_attempts=row["send_attempts"], not_before_wall_seconds=row["not_before_wall_seconds"],
+            reason=row["reason"],
+        )
+    except ProviderInspectionError:
+        raise
+    except (ValueError, TypeError, KeyError, WorkError) as exc:
+        raise ProviderInspectionError("provider:state_lineage") from exc
+
+
+def _read_main_state(state: Path, composition: ProviderComposition, binding: RootBinding):
+    with _readonly_database(state, missing_code="provider:state_missing") as conn:
+        _schema(conn, "programs", SCHEMA_VERSION)
+        program = _one(conn.execute("SELECT * FROM programs LIMIT 2").fetchall())
+        intakes = conn.execute("SELECT * FROM intake LIMIT 2").fetchall()
+        tasks = conn.execute("SELECT * FROM tasks LIMIT 2").fetchall()
+        if len(intakes) != 1 or len(tasks) != 1:
+            _fail("provider:state_lineage")
+        intake, task_row = intakes[0], tasks[0]
+        if intake["task_id"] != task_row["task_id"]:
+            _fail("provider:state_lineage")
+        task = _task_from_row(task_row, intake["intent_json"])
+        stored_binding = RootBinding.from_dict(_object(program["binding_json"], "provider:state_lineage"))
+        policy = NextGenPolicy.from_dict(_object(program["policy_json"], "provider:state_lineage"))
+        try:
+            composition.validate_intent(binding, task.intent)
+            policy.validate_intent(task.intent)
+        except (ValueError, TypeError, WorkError) as exc:
+            raise ProviderInspectionError("provider:state_lineage") from exc
+        if stored_binding != binding or program["program_id"] != composition.program_id \
+                or program["base_sha"] != composition.base_sha \
+                or program["config_digest"] != composition.config_digest \
+                or task.task_id != composition.task_id or intake["program_id"] != composition.program_id \
+                or intake["intent_digest"] != task.intent.intent_digest \
+                or policy.grant != task.intent.grant or policy.max_pending_candidates != 1:
+            _fail("provider:state_lineage")
+        rows = conn.execute("SELECT * FROM attempts ORDER BY number LIMIT 2").fetchall()
+        if len(rows) > 1 or any(row["task_id"] != task.task_id for row in rows):
+            _fail("provider:state_lineage")
+        attempt = _attempt_from_row(rows[0]) if rows else None
+        if (attempt is None) != (task.attempts == 0) or attempt is not None and task.attempts != 1:
+            _fail("provider:state_lineage")
+        if attempt is not None and (task.active_attempt_id is not None) != bool(rows[0]["active"]):
+            _fail("provider:state_lineage")
+        outbox_rows = conn.execute("SELECT * FROM outbox ORDER BY delivery_id LIMIT 2").fetchall()
+        if len(outbox_rows) > 1:
+            _fail("provider:state_lineage")
+        outbox = _outbox_from_row(outbox_rows[0]) if outbox_rows else None
+        if outbox is not None and (outbox.task_id != task.task_id or attempt is None
+                                   or outbox.attempt_id != attempt.attempt_id):
+            _fail("provider:state_lineage")
+        return {
+            "program_status": program["status"], "task": task, "attempt": attempt,
+            "attempt_row": None if not rows else dict(rows[0]), "outbox": outbox,
+        }
+
+
+def _read_records(state: Path, attempt: AttemptRecord | None) -> list[dict[str, Any]]:
+    directory = state / "composition"
+    if not directory.exists():
+        if attempt is not None:
+            _fail("provider:composition_missing")
+        return []
+    with _readonly_database(directory, missing_code="provider:composition_missing") as conn:
+        _schema(conn, "records", COMPOSITION_VERSION)
+        count = conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]
+        if type(count) is not int or count > _MAX_RECORDS:
+            _fail("provider:inspection_bounds")
+        rows = conn.execute("SELECT * FROM records ORDER BY sequence").fetchall()
+        result = []
+        previous = "0" * 64
+        last_sequence = 0
+        for row in rows:
+            raw = row["record_json"]
+            if not isinstance(raw, str) or len(raw.encode("utf-8")) > 2 * 1024 * 1024 \
+                    or row["previous_digest"] != previous \
+                    or row["record_digest"] != hashlib.sha256(raw.encode("utf-8")).hexdigest() \
+                    or row["sequence"] != last_sequence + 1:
+                _fail("provider:composition_lineage")
+            value = _object(raw, "provider:composition_lineage")
+            if canonical_json(value) != raw:
+                _fail("provider:composition_lineage")
+            if set(value) != {"schema_version", "lease", "kind", "record"} \
+                    or value["schema_version"] != COMPOSITION_VERSION or value["kind"] != row["kind"] \
+                    or row["kind"] not in {"claimed", "process", "candidate", "review_reserved",
+                                           "reviewed", "nonpass", "interrupted"}:
+                _fail("provider:composition_lineage")
+            lease_value = value["lease"]
+            lease = AttemptLease(**lease_value)
+            if attempt is None or (lease.task_id, lease.attempt_id) != (attempt.task_id, attempt.attempt_id) \
+                    or row["attempt_id"] != attempt.attempt_id:
+                _fail("provider:composition_lineage")
+            result.append({"sequence": row["sequence"], "kind": row["kind"],
+                           "record_digest": row["record_digest"], "lease": lease,
+                           "record": value["record"]})
+            previous = row["record_digest"]
+            last_sequence = row["sequence"]
+        return result
+
+
+def _typed_records(records: list[dict[str, Any]], task: TaskRecord):
+    candidates = []
+    reviews = []
+    nonpasses = []
+    reservations = []
+    observations = []
+    evidence = []
+    for item in records:
+        raw = item["record"]
+        kind = item["kind"]
+        if kind == "candidate":
+            execution = GenerationExecution.from_dict(raw)
+            original = item["lease"]
+            if not execution.candidate.same_lineage(original, task.intent.intent_digest, task.intent.parent_base_sha):
+                _fail("provider:composition_lineage")
+            candidates.append(execution)
+        elif kind == "reviewed":
+            reviews.append(GenerationReview.from_dict(raw))
+        elif kind == "nonpass":
+            nonpass = GenerationNonpass.from_dict(raw)
+            expected = digest_json({
+                "run_id": item["lease"].run_id, "run_epoch": item["lease"].run_epoch,
+                "attempt_id": item["lease"].attempt_id, "lease_epoch": item["lease"].epoch,
+                "task_id": item["lease"].task_id, "intent_digest": task.intent.intent_digest,
+                "parent_base_sha": task.intent.parent_base_sha,
+            })
+            if nonpass.generation_id != expected:
+                _fail("provider:composition_lineage")
+            nonpasses.append(nonpass)
+        elif kind == "review_reserved":
+            reservations.append(ReviewStepReservation.from_dict(raw))
+        elif kind == "process":
+            if set(raw) == set(ComponentObservation.__dataclass_fields__):
+                observations.append(ComponentObservation.from_dict(raw))
+            else:
+                evidence.append(ComponentEvidence.from_dict(raw))
+    if len(candidates) > 1 or len(reviews) > 1 or len(nonpasses) > 1 \
+            or candidates and nonpasses or reviews and not candidates:
+        _fail("provider:composition_lineage")
+    execution = candidates[0] if candidates else None
+    review = reviews[0] if reviews else None
+    if review is not None and execution is not None and review.candidate != execution.candidate:
+        _fail("provider:composition_lineage")
+    return execution, review, nonpasses[0] if nonpasses else None, reservations, observations, evidence
+
+
+def _combined_processes(execution: GenerationExecution | None,
+                        process_evidence: list[ComponentEvidence]) -> tuple[ComponentEvidence, ...]:
+    unique: dict[tuple[Any, ...], ComponentEvidence] = {}
+    for item in [*(execution.processes if execution is not None else ()), *process_evidence]:
+        observation = item.observation
+        key = (observation.component, observation.request_id, observation.identity)
+        existing = unique.get(key)
+        if existing is not None and existing != item:
+            _fail("provider:composition_lineage")
+        unique[key] = item
+    return tuple(unique[key] for key in sorted(unique, key=lambda value: (
+        value[0], value[1], value[2].pid, value[2].start_identity)))
+
+
+def _validate_execution_result(execution: GenerationExecution, root: Path,
+                               composition: ProviderComposition) -> dict[str, Any]:
+    result = find_generation_result(execution, root)
+    candidate = execution.candidate
+    request = "gen-" + candidate.attempt_id
+    expected = root / "executor" / request / "results" / (request + ".json")
+    if set(result) != _RESULT_FIELDS or result.get("format") != "nextgen.execution-result.v1" \
+            or result.get("request_id") != request or result.get("status") != "candidate_ready" \
+            or result.get("candidate_sha") != candidate.candidate_sha \
+            or result.get("artifact_path") != candidate.artifact_path \
+            or result.get("execution_result_path") != str(expected) \
+            or Path(execution.result_path) != expected \
+            or result.get("builder_provider_identity") != composition.builder_provider_identity \
+            or result.get("builder_model_identity") != composition.primary.model:
+        _fail("provider:composition_lineage")
+    BudgetObservation(**result["budget"])
+    return result
+
+
+def _validate_review_result(review: GenerationReview, candidate, root: Path) -> PipelineResult:
+    if not candidate.artifact_path.startswith(str(root) + os.sep):
+        _fail("provider:composition_lineage")
+    spec = review.pipeline_spec(root / "review")
+    expected = root / "review" / spec.request_id / (spec.request_id + ".json")
+    if Path(review.result_path) != expected:
+        _fail("provider:composition_lineage")
+    raw, _digest, _info = read_composition_file(root, expected.relative_to(root))
+    value = _object(raw, "provider:composition_lineage")
+    if raw.rstrip(b"\n") != canonical(value) \
+            or hashlib.sha256(raw.rstrip(b"\n")).hexdigest() != review.result_sha256:
+        _fail("provider:composition_lineage")
+    artifact_path = Path(candidate.artifact_path)
+    raw_artifact, _digest, _info = read_composition_file(root, artifact_path.relative_to(root))
+    if hashlib.sha256(raw_artifact.rstrip(b"\n")).hexdigest() != review.artifact_sha256:
+        _fail("provider:composition_lineage")
+    artifact = ReviewArtifact(artifact_path)
+    view = artifact.validated_read()
+    if view.candidate.candidate_sha != candidate.candidate_sha \
+            or view.candidate.parent_sha != candidate.parent_base_sha \
+            or (view.input_sha256, view.body_sha256, view.tail_sha256) != (
+                candidate.input_sha256, candidate.body_sha256, candidate.tail_sha256):
+        _fail("provider:composition_lineage")
+    result = PipelineResult.parse(value, artifact=artifact)
+    if result.status != review.verdict or result.artifact_ref != candidate.artifact_path \
+            or result.request_id != spec.request_id or result.candidate_sha != candidate.candidate_sha \
+            or result.input_sha256 != candidate.input_sha256:
+        _fail("provider:composition_lineage")
+    if review.verdict == "accepted":
+        if len(result.attempts) != 1:
+            _fail("provider:composition_lineage")
+        final = result.attempts[0]
+        if final.technical is None or final.client is None \
+                or final.technical.session_id != review.technical_session_id \
+                or final.client.session_id != review.client_session_id \
+                or final.technical.session_id == final.client.session_id:
+            _fail("provider:composition_lineage")
+    return result
+
+
+def _read_provider_receipt(root: Path, relative: Path, role: str) -> dict[str, Any]:
+    raw, _digest, _info = read_composition_file(root, relative)
+    value = _object(raw, "provider:call_receipt_mismatch")
+    if raw.rstrip(b"\n") != canonical(value):
+        _fail("provider:call_receipt_mismatch")
+    try:
+        return validate_provider_call_receipt(value, expected_role=role)
+    except (ValueError, TypeError) as exc:
+        raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+
+
+def _failed_builder_receipt(nonpass: GenerationNonpass, root: Path,
+                            attempt: AttemptRecord) -> dict[str, Any] | None:
+    if not nonpass.result_path:
+        return None
+    result = find_generation_result(nonpass, root)
+    request = "gen-" + attempt.attempt_id
+    expected_result = root / "executor" / request / "results" / (request + ".json")
+    if set(result) != _RESULT_FIELDS or result.get("format") != "nextgen.execution-result.v1" \
+            or result.get("request_id") != request \
+            or result.get("status") not in {"rejected", "cancelled", "inconclusive"} \
+            or result.get("candidate_sha") or result.get("artifact_path") \
+            or Path(nonpass.result_path) != expected_result \
+            or result.get("execution_result_path") != str(expected_result):
+        _fail("provider:composition_lineage")
+    BudgetObservation(**result["budget"])
+    diagnostic = result.get("diagnostic_path", "")
+    if not diagnostic:
+        return None
+    expected_evidence = root / "executor" / request / "evidence" / (request + ".json")
+    if Path(diagnostic) != expected_evidence:
+        # A surviving unconfirmed attempt has no cleaned immutable envelope whose
+        # exact receipt role/path can be proven by this read-only observer.
+        if Path(diagnostic) == root / "executor" / request:
+            return None
+        _fail("provider:composition_lineage")
+    raw, _digest, _info = read_composition_file(root, expected_evidence.relative_to(root))
+    envelope = _object(raw, "provider:call_receipt_mismatch")
+    if raw.rstrip(b"\n") != canonical(envelope) \
+            or set(envelope) != {"format", "request_id", "execution_state", "candidate_retained", "files"} \
+            or envelope["format"] != "nextgen.failed-attempt-evidence.v1" \
+            or envelope["request_id"] != request or envelope["execution_state"] != "terminated" \
+            or envelope["candidate_retained"] is not False or not isinstance(envelope["files"], list) \
+            or len(envelope["files"]) > _MAX_EVIDENCE_FILES:
+        _fail("provider:call_receipt_mismatch")
+    matches = []
+    for entry in envelope["files"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str) \
+                or type(entry.get("bytes")) is not int or entry["bytes"] < 0 \
+                or entry["bytes"] > 1024 * 1024:
+            _fail("provider:call_receipt_mismatch")
+        if set(entry) == {"path", "bytes", "omitted_reason"}:
+            if not isinstance(entry["omitted_reason"], str):
+                _fail("provider:call_receipt_mismatch")
+            continue
+        if set(entry) != {"path", "bytes", "sha256", "content_base64"} \
+                or not isinstance(entry["content_base64"], str) \
+                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]):
+            _fail("provider:call_receipt_mismatch")
+        if entry["path"] == "runtime/provider-call-receipt.json":
+            matches.append(entry)
+    if not matches:
+        return None
+    if len(matches) != 1:
+        _fail("provider:call_receipt_mismatch")
+    entry = matches[0]
+    try:
+        raw_receipt = base64.b64decode(entry["content_base64"], validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+    if len(raw_receipt) != entry["bytes"] or hashlib.sha256(raw_receipt).hexdigest() != entry["sha256"]:
+        _fail("provider:call_receipt_mismatch")
+    receipt = _object(raw_receipt, "provider:call_receipt_mismatch")
+    if raw_receipt.rstrip(b"\n") != canonical(receipt):
+        _fail("provider:call_receipt_mismatch")
+    try:
+        return validate_provider_call_receipt(receipt, expected_role="builder")
+    except (ValueError, TypeError) as exc:
+        raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+
+
+def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
+           nonpass: GenerationNonpass | None, execution, processes,
+           composition: ProviderComposition) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    receipts: dict[str, dict[str, Any]] = {}
+    accepted_review: PipelineResult | None = None
+    if attempt is None:
+        return receipts, None
+    request = "gen-" + attempt.attempt_id
+    builder_relative = Path("executor") / request / request / "runtime" / "provider-call-receipt.json"
+    if (root / builder_relative).is_file():
+        receipts["builder"] = _read_provider_receipt(root, builder_relative, "builder")
+    elif nonpass is not None:
+        failed = _failed_builder_receipt(nonpass, root, attempt)
+        if failed is not None:
+            receipts["builder"] = failed
+    review_root = Path("inputs") / (request + ".json.review.provider-calls")
+    directory = root / review_root
+    if directory.exists():
+        if not directory.is_dir() or directory.is_symlink():
+            _fail("provider:call_receipt_mismatch")
+        try:
+            entries = sorted(directory.iterdir(), key=lambda path: path.name)
+        except OSError as exc:
+            raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+        if len(entries) > 32:
+            _fail("provider:inspection_bounds")
+        for path in entries:
+            if path.name.endswith(".lineage.json"):
+                continue
+            role = next((item for item in ("technical", "client") if path.name.startswith(item + "-")), None)
+            suffix = "" if role is None else path.name[len(role) + 1:]
+            if role is None or _RECEIPT_SUFFIX(suffix) is None or role in receipts:
+                _fail("provider:call_receipt_mismatch")
+            if path.is_file():
+                receipts[role] = _read_provider_receipt(root, review_root / path.name, role)
+            else:
+                _fail("provider:call_receipt_mismatch")
+    elif review is not None:
+        _fail("provider:call_receipt_mismatch")
+    if review is not None and review.verdict == "accepted" and execution is not None:
+        accepted_review = _validate_review_result(review, execution.candidate, root)
+        spec = review.pipeline_spec(root / "review")
+        try:
+            admissions = read_provider_call_admissions(
+                root, composition, attempt_id=attempt.attempt_id, candidate=execution.candidate,
+                spec=spec,
+                review_sessions={"technical": review.technical_session_id, "client": review.client_session_id},
+                processes=processes,
+            )
+        except (ValueError, TypeError, WorkError, OSError) as exc:
+            raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+        if tuple(item.role for item in admissions) != ROLES:
+            _fail("provider:call_receipt_mismatch")
+        admissions_receipts = {item.role: item.receipt for item in admissions}
+        if any(receipts.get(role) != admissions_receipts[role] for role in ROLES):
+            _fail("provider:call_receipt_mismatch")
+        receipts = admissions_receipts
+    return receipts, accepted_review
+
+
+def _verified_candidate(state: dict[str, Any], execution, review, accepted_review,
+                        receipts: dict[str, Any], outbox: OutboxDelivery | None,
+                        composition: ProviderComposition, root: Path,
+                        processes, reservations) -> bool:
+    if execution is None or review is None or accepted_review is None or outbox is None:
+        return False
+    task: TaskRecord = state["task"]
+    attempt: AttemptRecord | None = state["attempt"]
+    candidate = execution.candidate
+    if attempt is None or review.verdict != "accepted" or accepted_review.status != "accepted" \
+            or task.status is not TaskStatus.REVIEWED or attempt.status is not AttemptStatus.REVIEWED \
+            or task.candidate_digest != candidate.candidate_digest or outbox.kind != "candidate":
+        return False
+    final_verdict = None
+    if attempt.review_json is not None:
+        try:
+            final_verdict = ReviewVerdict.from_dict(_object(attempt.review_json, "provider:composition_lineage"))
+        except (ValueError, TypeError, WorkError) as exc:
+            raise ProviderInspectionError("provider:composition_lineage") from exc
+    expected_tail = digest_json({
+        "candidate": candidate.candidate_sha, "input_sha256": candidate.input_sha256,
+        "body_sha256": candidate.body_sha256, "tail_sha256": candidate.tail_sha256,
+    })
+    if final_verdict is not None and (
+            final_verdict.status != "accepted"
+            or final_verdict.reviewed_candidate_digest != candidate.candidate_digest
+            or final_verdict.whole_body_sha256.removeprefix("sha256:") != candidate.input_sha256
+            or final_verdict.tail_sha256 != expected_tail
+            or final_verdict.reviewer_id in {"", task.intent.owner_id}):
+        _fail("provider:composition_lineage")
+    correlation = review.review_spec["parent_correlation_id"]
+    matching_reservations = [item for item in reservations
+                             if item.generation_id == candidate.generation_id
+                             and item.correlation_id == correlation
+                             and item.request_id == "review:" + attempt.attempt_id + ":" + correlation]
+    if len(matching_reservations) != 1:
+        _fail("provider:composition_lineage")
+    expected_payload = {
+        "task_id": task.task_id, "attempt_id": attempt.attempt_id, "status": "reviewed",
+        "candidate_ref": candidate.to_dict(), "detached": True,
+        "parent_effects": "not-applicable-detached-generation", "fixture": False,
+        "integration": "pending-separate-integrator",
+    }
+    if outbox.payload != expected_payload or outbox.status not in {"pending", "sending", "sent"}:
+        return False
+    _validate_execution_result(execution, root, composition)
+    expected = {"builder": 2, "technical": 1, "client": 1}
+    for role, count in expected.items():
+        receipt = receipts.get(role)
+        if receipt is None or receipt["limit"] != count \
+                or any(receipt[name] != count for name in (
+                    "reserved_attempts", "transport_started", "transport_completed")) \
+                or receipt["transport_incomplete"] != 0 or receipt["blocked_attempts"] != 0 \
+                or receipt["remaining_allocation"] != 0:
+            return False
+    if len(processes) != 3 or {item.observation.component for item in processes} != set(ROLES) \
+            or len({item.observation.identity for item in processes}) != 3 \
+            or any(not item.evidence.waiter_observed_exit or not item.evidence.group_reaped
+                   or item.evidence.exit_code != 0 for item in processes):
+        return False
+    return True
+
+
+def _null_usage(role: str, limit: int) -> dict[str, Any]:
+    return {
+        "planned_limit": limit, "receipt_present": False,
+        "reserved_attempts": None, "transport_started": None, "transport_completed": None,
+        "transport_incomplete": None, "unknown": None, "blocked_attempts": None,
+    }
+
+
+def _usage_view(composition: ProviderComposition, receipts: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    roles = {}
+    for role in ROLES:
+        view = _null_usage(role, composition.call_entitlement(role).limit)
+        receipt = receipts.get(role)
+        if receipt is not None:
+            if receipt["limit"] != view["planned_limit"]:
+                _fail("provider:call_receipt_mismatch")
+            view["receipt_present"] = True
+            for name in COUNTERS:
+                view[name] = receipt[name]
+            view["unknown"] = receipt["transport_incomplete"]
+        roles[role] = view
+    total: dict[str, Any] = {"planned_limit": sum(view["planned_limit"] for view in roles.values()),
+                             "receipts_present": len(receipts)}
+    for name in (*COUNTERS, "unknown"):
+        total[name] = sum(roles[role][name] for role in ROLES) \
+            if all(roles[role][name] is not None for role in ROLES) else None
+    return roles, total
+
+
+def _outcome_counts(attempt, execution, review, nonpass, reservations, receipts, model_verified):
+    result = {role: {name: 0 for name in OUTCOMES} for role in ROLES}
+    if model_verified:
+        for role in ROLES:
+            result[role]["accepted"] = 1
+        return result
+    if attempt is None:
+        for role in ROLES:
+            result[role]["planned"] = 1
+        return result
+    if execution is not None:
+        result["builder"]["candidate_pending"] = 1
+        for role in ("technical", "client"):
+            if review is not None and review.verdict != "accepted" or role in receipts or reservations:
+                result[role]["nonpass" if review is not None else "unknown"] = 1
+            else:
+                result[role]["planned"] = 1
+        return result
+    result["builder"]["nonpass" if nonpass is not None and nonpass.status in {"rejected", "cancelled"}
+                      else "unknown"] = 1
+    for role in ("technical", "client"):
+        result[role]["planned"] = 1
+    return result
+
+
+def _failure(state, execution, review, nonpass) -> dict[str, Any] | None:
+    """Expose only a stable code and honest kind; legacy 503/Retry-After is lost.
+
+    The generic executor intentionally maps detailed provider exceptions to
+    ``adapter_failed``/similar codes.  Re-inventing status or wait metadata from
+    those records would be false evidence.  Raw reasons, exception bodies,
+    provider stderr and object representations are never copied to this report.
+    """
+    if state["task"].status is TaskStatus.REVIEWED and review is not None and review.verdict == "accepted":
+        return None
+    code = ""
+    if nonpass is not None:
+        code = nonpass.reason
+    elif review is not None and review.verdict != "accepted":
+        code = review.reason
+    elif state["task"].reason:
+        code = state["task"].reason
+    if not code and execution is None and state["attempt"] is not None:
+        return {"kind": "unknown", "code": "unknown", "retry_after_s": None}
+    if not code:
+        return None
+    bounded = code if isinstance(code, str) and code in _STABLE_FAILURE_CODES else "unknown"
+    kind = "provider_call_limit" if bounded == "provider_call_limit" else "unknown"
+    return {"kind": kind, "code": bounded, "retry_after_s": None}
+
+
+def _validate_report(report: dict[str, Any]) -> dict[str, Any]:
+    root_keys = {
+        "format", "read_only", "state_present", "mode", "planned_limits", "task_status",
+        "attempt_status", "queued", "reaped", "candidate", "outbox", "model_verified",
+        "usage", "outcome_counts_by_role", "failure",
+    }
+    if set(report) != root_keys or report["format"] != INSPECTION_FORMAT \
+            or report["read_only"] is not True or report["state_present"] is not True \
+            or type(report["model_verified"]) is not bool:
+        _fail("provider:inspection_report")
+    encoded = canonical(report)
+    if len(encoded) > 32768 or _object(encoded, "provider:inspection_report") != report:
+        _fail("provider:inspection_report")
+    if report["model_verified"] and (
+            not report["candidate"]["accepted"] or not report["outbox"]["accepted"]
+            or any(report["outcome_counts_by_role"][role]["accepted"] != 1 for role in ROLES)):
+        _fail("provider:inspection_report")
+    return report
+
+
+def inspect_provider_state(composition: ProviderComposition, binding: RootBinding,
+                           state: Path) -> dict[str, Any]:
+    """Inspect exactly one existing provider lineage without mutating any input."""
+    if type(composition) is not ProviderComposition or type(binding) is not RootBinding \
+            or not isinstance(state, Path):
+        _fail("provider:inspection_arguments")
+    try:
+        current = _read_main_state(state, composition, binding)
+        records = _read_records(state, current["attempt"])
+        execution, review, nonpass, reservations, observations, process_evidence = _typed_records(
+            records, current["task"])
+        processes = _combined_processes(execution, process_evidence)
+        root = state / "composition"
+        receipts, accepted_review = _usage(
+            root, current["attempt"], execution.candidate if execution is not None else None,
+            review, nonpass, execution, processes, composition,
+        )
+        model_verified = _verified_candidate(
+            current, execution, review, accepted_review, receipts, current["outbox"],
+            composition, root, processes, reservations,
+        )
+        if model_verified:
+            admissions = read_provider_call_admissions(
+                root, composition, attempt_id=current["attempt"].attempt_id,
+                candidate=execution.candidate, spec=review.pipeline_spec(root / "review"),
+                review_sessions={"technical": review.technical_session_id, "client": review.client_session_id},
+                processes=processes,
+            )
+            if len(admissions) != 3:
+                _fail("provider:call_receipt_mismatch")
+        roles, total = _usage_view(composition, receipts)
+        outbox = current["outbox"]
+        task: TaskRecord = current["task"]
+        attempt: AttemptRecord | None = current["attempt"]
+        candidate_present = execution is not None
+        candidate_accepted = candidate_present and model_verified
+        outbox_accepted = outbox is not None and candidate_accepted and outbox.kind == "candidate" \
+            and outbox.payload.get("candidate_ref") == execution.candidate.to_dict()
+        all_observations = list(observations)
+        known_observations = {item.observation for item in processes}
+        if any(item not in known_observations for item in all_observations):
+            # An observed process with no outcome is explicitly unconfirmed, not reaped.
+            reaped = False
+        elif not processes:
+            reaped = None
+        else:
+            reaped = all(item.evidence.waiter_observed_exit and item.evidence.group_reaped for item in processes)
+        outcomes = _outcome_counts(
+            attempt, execution, review, nonpass, reservations, receipts, model_verified)
+        report = {
+            "format": INSPECTION_FORMAT,
+            "read_only": True,
+            "state_present": True,
+            "mode": "offline-loopback" if composition.offline else "live-ack-not-consumed",
+            "planned_limits": {
+                "seconds": composition.seconds, "steps": 4, "cycles": 1,
+                "provider_calls_by_role": {role: composition.call_entitlement(role).limit for role in ROLES},
+            },
+            "task_status": task.status.value,
+            "attempt_status": None if attempt is None else attempt.status.value,
+            "queued": task.status is TaskStatus.QUEUED,
+            "reaped": reaped,
+            "candidate": {
+                "present": candidate_present, "accepted": candidate_accepted,
+                "pending": candidate_present and not candidate_accepted,
+            },
+            "outbox": {
+                "present": outbox is not None, "accepted": outbox_accepted,
+                "pending": outbox is not None and outbox.status in {"pending", "sending", "unknown"},
+                "unknown": outbox is not None and outbox.status == "unknown",
+            },
+            "model_verified": model_verified,
+            "usage": {"roles": roles, "total": total},
+            "outcome_counts_by_role": outcomes,
+            "failure": _failure(current, execution, review, nonpass),
+        }
+        return _validate_report(report)
+    except ProviderInspectionError:
+        raise
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError,
+            OverflowError, PolicyError, WorkError) as exc:
+        raise ProviderInspectionError("provider:inspection_invalid") from exc
+
+
+__all__ = ["INSPECTION_FORMAT", "ProviderInspectionError", "inspect_provider_state"]

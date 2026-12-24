@@ -1,6 +1,8 @@
 """Foreground CLI for the explicitly trusted NextGen provider composition.
 
-``validate`` performs no provider calls and creates no candidate. ``run-offline``
+``validate`` performs no provider calls and creates no candidate. ``inspect-once``
+only reopens already validated state/receipt evidence through read-only database
+connections, without ACK or credential access. ``run-offline``
 is restricted to literal loopback mocks. ``run-once`` is the later live boundary
 and requires a one-time acknowledgement pinned to the exact reviewed input; this
 phase tests its validation but does not execute a live provider request.
@@ -22,6 +24,7 @@ from .model import validate_provider_call_receipt
 from .nextgen_policy import PolicyError, prebind_root
 from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
 from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
+from .nextgen_provider_inspection import inspect_provider_state
 from .nextgen_provider_runtime import (
     ACK_FORMAT, CONFIG_FORMAT, DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError,
     ProviderRoute, load_provider_routes, read_private_json,
@@ -347,6 +350,9 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
 
 
 def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
+    if arguments.command == "inspect-once":
+        composition, binding, state = _load(arguments)
+        return inspect_provider_state(composition, binding, state)
     if arguments.command == "validate":
         # Explicit pair validation is configuration-only, including no secret
         # resolution. The legacy default validation flow remains byte-stable.
@@ -400,7 +406,7 @@ def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="nextgen-provider", description="Bounded trusted provider composition")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("validate", "run-offline", "run-once", "stop", "status"):
+    for name in ("validate", "inspect-once", "run-offline", "run-once", "stop", "status"):
         command = commands.add_parser(name)
         command.add_argument("--composition", required=True)
         command.add_argument("--harness-config", default=DEFAULT_HARNESS_CONFIG)
@@ -425,7 +431,7 @@ def main(argv=None, *, stdout=None, stderr=None) -> int:
     stderr = sys.stderr if stderr is None else stderr
     try:
         arguments = _parser().parse_args(sys.argv[1:] if argv is None else list(argv))
-        if arguments.command in {"validate", "run-offline", "stop", "status"} \
+        if arguments.command in {"validate", "inspect-once", "run-offline", "stop", "status"} \
                 and (arguments.live_ack or arguments.resume):
             raise ProviderConfigError("provider:unexpected_ack_or_resume")
         if arguments.command == "run-offline" and not _composition(
