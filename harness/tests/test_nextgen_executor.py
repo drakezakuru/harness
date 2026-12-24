@@ -618,13 +618,26 @@ def test_failed_kill_signal_preserves_owned_live_process_and_foreign_tree(tmp_pa
 
 def test_failed_wait_preserves_live_ownership_and_does_not_escalate_false_proof(tmp_path, monkeypatch):
     from sqwidix.nextgen_review_artifact import OwnedChild
+    import select
     import signal
 
-    proc = subprocess.Popen([sys.executable, "-I", "-c",
-                             "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
+    read_fd, write_fd = os.pipe()
+    proc = None
+    real_wait = None
     try:
+        proc = subprocess.Popen([sys.executable, "-I", "-c",
+                                 "import os,signal,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                                 "os.write(int(sys.argv[1]), b'R'); time.sleep(30)", str(write_fd)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, pass_fds=(write_fd,), close_fds=True)
+        os.close(write_fd)
+        write_fd = -1
+        assert os.getpgid(proc.pid) == proc.pid != os.getpgrp()
+        assert select.select([read_fd], [], [], 5)[0], "owned fixture did not become TERM-resistant"
+        ready = os.read(read_fd, 2)
+        assert ready == b"R", f"owned fixture readiness was not exactly one byte: {ready!r}"
+        os.close(read_fd)
+        read_fd = -1
         real_wait = proc.wait
 
         def failed_wait(timeout):
@@ -638,9 +651,16 @@ def test_failed_wait_preserves_live_ownership_and_does_not_escalate_false_proof(
         assert proc.poll() is None
         assert os.getpgid(proc.pid) == proc.pid
     finally:
-        if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
-            real_wait(timeout=3)
+        try:
+            for descriptor in (read_fd, write_fd):
+                if descriptor >= 0:
+                    os.close(descriptor)
+        finally:
+            if proc is not None and proc.poll() is None:
+                assert os.getpgid(proc.pid) == proc.pid != os.getpgrp()
+                os.killpg(proc.pid, signal.SIGKILL)
+                wait = proc.wait if real_wait is None else real_wait
+                wait(timeout=3)
 
 
 
