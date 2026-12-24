@@ -1543,8 +1543,41 @@ class ReviewPipeline:
                         except Exception as exc:
                             self._process._fail(operation, exc)
             if pair_failed:
-                # This condition is deliberately local to the pair. Do not set
-                # the durable owner-stop token or erase an already valid FAIL.
+                # This is pair-local: never set the durable owner-stop token.
+                # A running sibling receives no grace wait and keeps the exact
+                # existing cancellation semantics. Only an already-exited
+                # leader is eligible for one nonblocking drain; merely finding
+                # a result file is never completion or acceptance evidence.
+                for profile in spec.profiles:
+                    view = profile.view
+                    invocation = pending.get(view)
+                    if invocation is None:
+                        continue
+                    operation = invocation.operation
+                    assert operation is not None and operation.child is not None
+                    if not operation.child.exited():
+                        continue
+                    try:
+                        completed = self._process._poll(operation, token)
+                    except Exception as exc:
+                        error = self._process._fail(operation, exc)
+                        operation.error = operation.error or error
+                        completed = True
+                    if not completed:
+                        continue
+                    pending.pop(view)
+                    error = operation.error
+                    if error is None:
+                        try:
+                            # All decision, hash, freshness, cancellation,
+                            # deadline and receipt checks remain authoritative.
+                            decisions[view] = self._finish_one(invocation, operation.value)
+                        except Exception as exc:
+                            error = self._fail_one(invocation, exc)
+                    else:
+                        error = self._fail_one(invocation, error)
+                    if error is not None:
+                        errors[view] = error.code
                 stop_active()
                 for view, invocation in pending.items():
                     operation = invocation.operation

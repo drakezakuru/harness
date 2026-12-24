@@ -21,6 +21,7 @@ from dontdo.guards.secrets import scan_lines
 from sqwidix.config import MODEL_KEY
 from sqwidix.nextgen_policy import prebind_root
 import sqwidix.nextgen_provider_cli as provider_cli
+import sqwidix.review_pipeline as review_pipeline_module
 from sqwidix.nextgen_program_adapter import NextGenProgramAdapter, NextGenProgramError, _ParentReviewPipeline
 from sqwidix.nextgen_program_store import GenerationReview
 from sqwidix.nextgen_provider_adapter import trusted_provider_runner
@@ -1083,6 +1084,144 @@ def test_pair_preserves_valid_technical_fail_when_client_protocol_fails(tmp_path
         assert provider.builder_calls == 2 and len(provider.calls) == 4
         with NextGenStore(case["state"]) as store:
             assert not store.outbox() and store.task("provider-task").status is not TaskStatus.REVIEWED
+        assert_parent_clean(case)
+
+
+def _force_technical_pending_until_client_malformed(monkeypatch, mutation=""):
+    """Force the real parent-side pending/error window without provider sleeps."""
+    original_poll = review_pipeline_module.ReviewProcess._poll
+    state = {"events": [], "technical_pending_polls": 0, "client_failed": False}
+
+    def adversarial_poll(process, operation, token):
+        if operation.role == "client" and "technical_operation" not in state:
+            # Reversed role scans must not race past the required technical
+            # pending observation before its operation has been seen once.
+            state["events"].append("client-held-for-technical-scan")
+            return False
+        if operation.role == "technical":
+            state["technical_operation"] = operation
+            if not state["client_failed"]:
+                state["technical_pending_polls"] += 1
+                state["events"].append("technical-held-pending")
+                return False
+        completed = original_poll(process, operation, token)
+        if operation.role == "client" and completed:
+            assert operation.error is not None
+            assert operation.error.code == "review_output_malformed"
+            state["client_failed"] = True
+            state["events"].append("client-malformed-finalized")
+            # The provider sent technical first. Prove that its real leader has
+            # also exited before releasing the malformed client's poll return;
+            # this is test-only bounded scheduling, not a production grace wait.
+            technical = state["technical_operation"]
+            if technical.process.poll() is None:
+                technical.process.wait(timeout=5)
+            assert technical.process.returncode == 0
+            state["events"].append("technical-leader-exited-before-release")
+        if operation.role == "technical" and state["client_failed"]:
+            assert completed and operation.error is None
+            state["events"].append("technical-valid-completion-polled")
+            decision = operation.value["decision"]
+            if mutation == "invalid":
+                decision["view"] = "client"
+            elif mutation == "stale":
+                decision["observed_at"] = time.time() - 3600
+            elif mutation == "hash-mismatch":
+                decision["body_sha256"] = "0" * 64
+            elif mutation:
+                raise AssertionError("unknown technical decision mutation")
+        return completed
+
+    monkeypatch.setattr(review_pipeline_module.ReviewProcess, "_poll", adversarial_poll)
+    return state
+
+
+def _assert_exact_pair_receipts(case, saved, provider):
+    _root, requests, calls, proofs, claims = review_process_records(saved)
+    assert set(requests) == set(calls) == set(proofs) == {"technical", "client"}
+    assert provider.builder_calls == 2 and len(provider.calls) == 4
+    assert len(actual_component_identities(case)) == 3
+    assert all(proof["termination"]["termination_proof"] == "wait_exit_proof" for proof in proofs.values())
+    return calls, proofs, claims
+
+
+@pytest.mark.parametrize("reverse_roles", [False, True])
+def test_pair_pending_scan_preserves_completed_valid_technical_fail(tmp_path, monkeypatch, reverse_roles):
+    if reverse_roles:
+        original_pair = _ParentReviewPipeline._review_pair
+        original_profiles = review_pipeline_module.ReviewSpec.profiles
+
+        def reverse_only_pair_scan(pipeline, spec, *args):
+            review_pipeline_module.ReviewSpec.profiles = property(lambda self: (self.client, self.technical))
+            try:
+                return original_pair(pipeline, spec, *args)
+            finally:
+                review_pipeline_module.ReviewSpec.profiles = original_profiles
+
+        monkeypatch.setattr(_ParentReviewPipeline, "_review_pair", reverse_only_pair_scan)
+    with PairLoopbackProvider("valid-fail") as provider:
+        state = _force_technical_pending_until_client_malformed(monkeypatch)
+        case = case_files(tmp_path, provider, seconds=15.0)
+        rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        assert result["receipt"]["final_disposition"] == "nonpass-not-integrated"
+        assert state["technical_pending_polls"] >= 1
+        assert state["events"].index("technical-held-pending") \
+            < state["events"].index("client-malformed-finalized")
+        assert "technical-leader-exited-before-release" in state["events"]
+        assert "technical-valid-completion-polled" in state["events"]
+        assert provider.responses["technical"] < provider.responses["client"]
+        saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        attempt = raw["attempts"][0]
+        assert attempt["technical"]["verdict"] == "fail"
+        assert attempt["technical"]["findings"][0]["code"] == "synthetic-technical-defect"
+        assert attempt["client"] is None
+        assert "client:review_output_malformed" in attempt["reasons"]
+        assert "technical:review_cancelled" not in attempt["reasons"]
+        calls, _proofs, claims = _assert_exact_pair_receipts(case, saved, provider)
+        technical_claim = claims[calls["technical"].session_id]
+        client_claim = claims[calls["client"].session_id]
+        assert technical_claim["state"] == "complete"
+        assert technical_claim["decision"]["verdict"] == "fail"
+        assert client_claim["state"] == "failed"
+        assert client_claim["reason"] == "review_output_malformed"
+        with NextGenStore(case["state"]) as store:
+            assert not store.outbox() and store.task("provider-task").status is not TaskStatus.REVIEWED
+        assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("mutation,expected_code", [
+    ("invalid", "decision_schema_or_reference"),
+    ("stale", "stale_decision_timestamp"),
+    ("hash-mismatch", "decision_schema_or_reference"),
+])
+def test_pair_pending_scan_does_not_rescue_invalid_technical_result(
+        tmp_path, monkeypatch, mutation, expected_code):
+    with PairLoopbackProvider("valid-fail") as provider:
+        state = _force_technical_pending_until_client_malformed(monkeypatch, mutation)
+        case = case_files(tmp_path, provider, seconds=15.0)
+        rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
+        assert rc == 0, err
+        result = json.loads(out)
+        assert_run_schemas(result)
+        assert result["receipt"]["final_disposition"] == "nonpass-not-integrated"
+        assert "technical-valid-completion-polled" in state["events"]
+        saved = saved_provider_review(case)
+        raw = json.loads(Path(saved.result_path).read_bytes())
+        attempt = raw["attempts"][0]
+        assert attempt["technical"] is None
+        assert attempt["client"] is None
+        assert "technical:" + expected_code in attempt["reasons"]
+        assert "technical:review_cancelled" not in attempt["reasons"]
+        assert "client:review_output_malformed" in attempt["reasons"]
+        calls, _proofs, claims = _assert_exact_pair_receipts(case, saved, provider)
+        technical_claim = claims[calls["technical"].session_id]
+        assert technical_claim["state"] == "failed"
+        assert technical_claim["reason"] == expected_code
+        assert claims[calls["client"].session_id]["reason"] == "review_output_malformed"
         assert_parent_clean(case)
 
 
