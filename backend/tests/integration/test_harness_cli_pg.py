@@ -358,10 +358,29 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
             return counter.last_seq, count
 
     before_seq, before_count = await feed_state()
-    record_boundary = asyncio.Event()
-    release_usage = asyncio.Event()
-    resume_has_pid = asyncio.Event()
+    resume_before_emit = asyncio.Event()
+    release_resume_emit = asyncio.Event()
     pids: dict[str, int] = {}
+    real_emit_task = tasks._emit_task
+    expected_task_revision = int(paused.task.revision) + 1
+    expected_hold_id = paused.hold.hold_id
+
+    async def gated_task_emit(*args, **kwargs):
+        # resume_task has returned from _lock_task_tree and flushed its state/hold
+        # changes by this exact call, but has not yet entered events.emit/seq_set.
+        if len(args) >= 3 and args[1] == "task.hold_removed":
+            event_task = args[2]
+            assert isinstance(event_task, Task)
+            if event_task.id == task_id:
+                payload = kwargs.get("payload")
+                assert payload == {"hold_id": expected_hold_id, "kind": "owner"}
+                assert event_task.state == "queued"
+                assert event_task.revision == expected_task_revision
+                resume_before_emit.set()
+                await release_resume_emit.wait()
+        return await real_emit_task(*args, **kwargs)
+
+    monkeypatch.setattr(tasks, "_emit_task", gated_task_emit)
     real_record = paid_calls.usage_service.record_attempt_final
 
     async def gated_record(*args, **kwargs):
@@ -385,7 +404,6 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
     async def resume():
         async with transaction(sessionmaker) as session:
             pids["resume"] = await session.scalar(text("SELECT pg_backend_pid()"))
-            resume_has_pid.set()
             return await tasks.resume_task(
                 session,
                 created.task_id,
@@ -405,22 +423,30 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
                         {"pid": pids["resume"]},
                     )
                 ).one()
-                if pids["settlement"] in row.blockers:
-                    assert row.wait_event_type == "Lock"
-                    assert "UPDATE feed_counters" in " ".join(row.query.split())
+                if (
+                    row.wait_event_type == "Lock"
+                    and pids["settlement"] in row.blockers
+                    and "UPDATE feed_counters" in " ".join(row.query.split())
+                ):
                     return
                 # Polling observes PostgreSQL's real wait graph; it never stands
                 # in for task/counter acquisition by either participant.
                 await asyncio.sleep(0.01)
 
-    settlement_task = asyncio.create_task(settle())
-    resume_task = None
+    resume_task = asyncio.create_task(resume())
+    settlement_task = None
     counter_wait = None
     counter_blocked = False
     try:
+        # Establish task-row ownership before settlement takes the feed counter.
+        await asyncio.wait_for(resume_before_emit.wait(), timeout=30)
+        settlement_task = asyncio.create_task(settle())
+        # operation.unknown has flushed and acquired feed_counters; task-FK usage
+        # insertion has not started. These are two actual PG sessions, not PIDs
+        # inferred from the observer or synthesized by the wrapper.
         await asyncio.wait_for(record_boundary.wait(), timeout=30)
-        resume_task = asyncio.create_task(resume())
-        await asyncio.wait_for(resume_has_pid.wait(), timeout=30)
+        assert pids["settlement"] != pids["resume"]
+        release_resume_emit.set()
         counter_wait = asyncio.create_task(wait_for_resume_counter_block())
         done, _ = await asyncio.wait(
             {resume_task, counter_wait}, return_when=asyncio.FIRST_COMPLETED, timeout=30
@@ -439,6 +465,7 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
             asyncio.gather(settlement_task, resume_task, return_exceptions=True), timeout=30
         )
     finally:
+        release_resume_emit.set()
         release_usage.set()
         participants = [settlement_task, resume_task, counter_wait]
         for participant in participants:
