@@ -302,11 +302,15 @@ test("the composer asks before starting; the fixed local review survives RU, rel
   await page.clock.runFor(TICK - settingsRevealMs);
   await expect(ru.getByText("Язык документа: ru.", { exact: true })).toBeVisible();
   const second = await checkpoint(page);
-  expect(second).toMatchObject({ startedAt, deadline, objective: GOAL, passes: 2, lastPassAt: startedAt + TICK });
+  expect(second).toMatchObject({ status: "active", startedAt, deadline, objective: GOAL, passes: 2, lastPassAt: startedAt + TICK });
   expect(second.history[0]).toEqual(first.history[0]);
   await page.screenshot({ path: info.outputPath("local-qa-ru.png"), animations: "disabled" });
 
   await page.reload(); // A new renderer of the same tab, not a seeded checkpoint.
+  expect(await checkpoint(page)).toEqual(second);
+  await page.waitForLoadState("domcontentloaded");
+  await page.clock.runFor(100);
+  await expect(ru).toBeVisible();
   await expect(button(ru, "Остановить локальную проверку")).toBeVisible();
   expect(await checkpoint(page)).toEqual(second);
   await saveNote(page, "Обычная заметка во время проверки");

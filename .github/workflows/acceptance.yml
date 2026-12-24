@@ -150,6 +150,16 @@ jobs:
           pnpm build
           pnpm exec playwright install --with-deps chromium
           pnpm test:e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        name: Attach local QA failure evidence
+        if: failure()
+        with:
+          name: studio-quality-shift-failure
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            harness-app/dist/e2e-results/studio-quality-shift-*/test-failed-*.png
+            harness-app/dist/e2e-results/studio-quality-shift-*/error-context.md
 
   desktop-native:
     runs-on: ubuntu-24.04

@@ -857,7 +857,7 @@ class NextGenExecutor:
                 (attempt / "child-deadline").write_text(repr(child_deadline), encoding="ascii")
                 token = CancelToken()
                 env = _child_environment(attempt)
-                command = [sys.executable, "-I", "-c",
+                command = [sys.executable, "-I", "-B", "-c",
                            "import sys; sys.path[:0]=" + repr(env["PYTHONPATH"].split(os.pathsep))
                            + "; from sqwidix.nextgen_executor import _child_main; raise SystemExit(_child_main(sys.argv[1]))",
                            str(request_file)]

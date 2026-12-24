@@ -364,7 +364,7 @@ class ProviderComposition:
                     state_root: Path, budget: Budget) -> ReviewSpec:
         script = "import sys;from pathlib import Path;assert Path(sys.argv[1]).read_text()==sys.argv[2]"
         check = TrustedCheck("provider-content",
-                             (sys.executable, "-I", "-c", script, self.target, self.content),
+                             (sys.executable, "-I", "-B", "-c", script, self.target, self.content),
                              min(5.0, budget.seconds))
         return ReviewSpec(request_id, correlation_id, state_root,
                           *self.profiles(), (check,), budget)
