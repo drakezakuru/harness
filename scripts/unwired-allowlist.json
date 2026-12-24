@@ -39,6 +39,11 @@
     "since": "0.1.51",
     "wire_by": null
   },
+  "harness.nextgen_provider_inspection": {
+    "reason": "Explicit bounded read-only inspection invoked through python -m sqwidix.nextgen_provider_cli inspect-once; covered by offline private-state subprocess checks without ACK, credential, provider or mutation access. Its allowlisted module-main parent is not followed by the static import graph.",
+    "since": "0.1.51",
+    "wire_by": null
+  },
   "harness.offline_worker": {
     "reason": "Stage-three simulator (explicitly not a deployable worker); exercised only by tests and harness.persistent_worker.",
     "since": "0.1.4.5",
