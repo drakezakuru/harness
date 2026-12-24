@@ -306,7 +306,7 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
           chatCount: document.querySelectorAll(".hc-chat").length,
           composerCount: document.querySelectorAll(".hc-chat .hc-composer").length,
           canvasCount: document.querySelectorAll("main.st-canvas").length,
-          canvasInert: canvas?.hasAttribute("inert") ?? false,
+          canvasInert: canvas ? canvas.hasAttribute("inert") : null,
           qaCardCount: document.querySelectorAll(".hc-chat section.qs-card").length,
           qaRegionCount: document.querySelectorAll('.hc-chat section.qs-card[aria-label="Local QA shift"]').length,
           qaRegionClasses: card ? [...card.classList] : [],
@@ -320,8 +320,10 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
           } : null,
         };
       });
+      console.log(`completed-reload-diagnostic: ${JSON.stringify(diagnostic)}`);
       await info.attach("completed-reload-diagnostic", { body: JSON.stringify(diagnostic, null, 2), contentType: "application/json" });
     } catch {
+      console.log("completed-reload-diagnostic: unavailable");
       // A diagnostic failure must never replace the original role/locator failure.
     }
     throw error;
