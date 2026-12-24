@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import stat
 import threading
 import urllib.error
@@ -480,7 +481,7 @@ def test_second_legal_success_keeps_failed_ordinal_and_receipt_bytes(
     budget = ProviderCallEntitlement("builder", 2).create(receipt_path=receipt_path)
     monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
     io_unlocked = []
-    original_write = transport.atomic_write_bytes
+    original_write = transport._publish_private_exclusive
 
     def checked_write(*args, **kwargs):
         acquired = budget._lock.acquire(blocking=False)
@@ -489,7 +490,7 @@ def test_second_legal_success_keeps_failed_ordinal_and_receipt_bytes(
             budget._lock.release()
         return original_write(*args, **kwargs)
 
-    monkeypatch.setattr("sqwidix.nextgen_transport_failure.atomic_write_bytes", checked_write)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure._publish_private_exclusive", checked_write)
 
     def fail_then_succeed(path, body, ordinal):
         if ordinal == 1:
@@ -559,7 +560,7 @@ def test_private_write_failure_is_bounded_typed_and_preserves_original_failure(t
     def fail_private_write(*_args, **_kwargs):
         raise ToolError("private path failure " + CANARY)
 
-    monkeypatch.setattr("sqwidix.nextgen_transport_failure.atomic_write_bytes", fail_private_write)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure._publish_private_exclusive", fail_private_write)
     with _loopback(_503_with_canary) as (url, calls):
         model = HttpModel(_cfg(url + "/v1"), provider_call_budget=budget)
         with pytest.raises(TransportFailureObservationError) as caught:
@@ -715,3 +716,165 @@ def test_concurrent_failures_use_request_local_ordinals_and_close_cleanly(tmp_pa
     ]
     receipt = budget.receipt()
     assert (receipt["reserved_attempts"], receipt["transport_started"], receipt["transport_completed"]) == (2, 2, 0)
+
+
+def _file_descriptors() -> set[int]:
+    return {int(name) for name in os.listdir("/proc/self/fd")}
+
+
+@pytest.mark.parametrize("replace", ["outer", "bucket"])
+def test_directory_replacement_after_binding_cannot_publish_or_leak(
+    tmp_path, monkeypatch, replace,
+):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    failure = ModelUnavailable(usage_uncertain=False, kind="server_error", status=500, reason=CANARY)
+    target = transport._record_path(receipt_path, 1)
+    receipt_during_transport = []
+
+    def fail_transport(_request, *, timeout):
+        receipt_during_transport.append(receipt_path.read_bytes())
+        raise failure
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", fail_transport)
+    attacks = []
+    original_link = transport.os.link
+
+    def replace_then_link(*args, **kwargs):
+        victim = target.parent.parent if replace == "outer" else target.parent
+        moved = victim.with_name(victim.name + ".validated-original")
+        victim.rename(moved)
+        victim.mkdir(mode=0o777)
+        victim.chmod(0o777)
+        attacks.append((victim, moved))
+        # The actual directory is replaced between pre-link verification and
+        # publication. The bound descriptor points to the old private inode.
+        return original_link(*args, **kwargs)
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.os.link", replace_then_link)
+    descriptors_before = _file_descriptors()
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1"), provider_call_budget=budget)
+    with pytest.raises(TransportFailureObservationError) as caught:
+        model.complete([])
+    assert _file_descriptors() == descriptors_before
+    observed = caught.value
+    assert observed.observation_error == "write_failed"
+    assert observed.original_failure is failure
+    assert (observed.kind, observed.status, observed.model_verified) == ("server_error", 500, False)
+    assert observed.usage_uncertain is True
+    assert len(attacks) == 1
+    replaced, moved = attacks[0]
+    assert stat.S_IMODE(replaced.stat().st_mode) == 0o777
+    assert list(replaced.iterdir()) == []
+    assert not target.exists()
+    assert list(moved.rglob("attempt-*.json")) == []
+    assert list(moved.rglob("*.tmp")) == []
+    assert len(receipt_during_transport) == 1
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert receipt_path.read_bytes() == receipt_during_transport[0] == _canonical(receipt)
+    assert (receipt["reserved_attempts"], receipt["transport_started"],
+            receipt["transport_completed"], receipt["transport_incomplete"],
+            receipt["remaining_allocation"]) == (1, 1, 0, 1, 0)
+
+
+@pytest.mark.parametrize(("component", "attack"), [
+    ("outer", "mode"), ("bucket", "mode"),
+    ("outer", "symlink"), ("bucket", "symlink"),
+])
+def test_real_evidence_directory_mode_and_symlink_attacks_fail_before_io(
+    tmp_path, monkeypatch, component, attack,
+):
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    failure = ModelUnavailable(usage_uncertain=False, kind="connection_refused")
+    target = _sidecar(receipt_path, 1)
+    _private_evidence_parent(target)
+    directory = target.parent.parent if component == "outer" else target.parent
+    external = tmp_path / "external"
+    external.mkdir(mode=0o700)
+    if attack == "mode":
+        directory.chmod(0o755)
+    else:
+        original = directory.with_name(directory.name + ".original")
+        directory.rename(original)
+        directory.symlink_to(external, target_is_directory=True)
+    receipt_during_transport = []
+
+    def fail_transport(_request, *, timeout):
+        receipt_during_transport.append(receipt_path.read_bytes())
+        raise failure
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", fail_transport)
+    descriptors_before = _file_descriptors()
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1"), provider_call_budget=budget)
+    with pytest.raises(TransportFailureObservationError) as caught:
+        model.complete([])
+    assert _file_descriptors() == descriptors_before
+    assert caught.value.observation_error == "write_failed"
+    assert caught.value.original_failure is failure
+    assert not target.exists()
+    assert list(external.iterdir()) == []
+    assert len(receipt_during_transport) == 1
+    assert receipt_path.read_bytes() == receipt_during_transport[0]
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"]) == (1, 1, 0)
+
+
+def test_explicit_parent_component_is_typed_rejection_without_path_escape(tmp_path):
+    receipt_path = tmp_path / "valid" / ".." / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    failure = ModelUnavailable(usage_uncertain=False, kind="connection_refused", reason=CANARY)
+    before = receipt_path.read_bytes()
+    descriptors_before = _file_descriptors()
+    with pytest.raises(TransportFailureObservationError) as caught:
+        from sqwidix.nextgen_transport_failure import record_transport_failure
+        record_transport_failure(
+            budget=budget, failure=failure, attempt_ordinal=1, response_observed=False,
+        )
+    assert _file_descriptors() == descriptors_before
+    assert caught.value.observation_error == "projection_failed"
+    assert caught.value.original_failure is failure
+    assert caught.value.model_verified is False
+    assert receipt_path.read_bytes() == before
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"]) == (1, 1, 0)
+
+
+def test_same_mode_bucket_replacement_between_prepare_and_publication_is_rejected(tmp_path, monkeypatch):
+    import sqwidix.nextgen_transport_failure as transport
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    failure = ModelUnavailable(usage_uncertain=False, kind="connection_refused")
+    target = transport._record_path(receipt_path, 1)
+    original_prepare = transport._prepare_private_evidence_parent
+
+    def prepare_then_replace(path):
+        expected = original_prepare(path)
+        moved = target.parent.with_name(target.parent.name + ".validated-original")
+        target.parent.rename(moved)
+        target.parent.mkdir(mode=0o700)
+        target.parent.chmod(0o700)
+        return expected
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure._prepare_private_evidence_parent", prepare_then_replace)
+    receipt_before = receipt_path.read_bytes()
+    descriptors_before = _file_descriptors()
+    with pytest.raises(TransportFailureObservationError) as caught:
+        transport.record_transport_failure(
+            budget=budget, failure=failure, attempt_ordinal=1, response_observed=False,
+        )
+    assert _file_descriptors() == descriptors_before
+    assert caught.value.observation_error == "write_failed"
+    assert caught.value.original_failure is failure
+    assert not target.exists()
+    assert list(target.parent.iterdir()) == []
+    assert receipt_path.read_bytes() == receipt_before == _canonical(budget.receipt())
+    assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
+            budget.receipt()["transport_completed"]) == (1, 1, 0)

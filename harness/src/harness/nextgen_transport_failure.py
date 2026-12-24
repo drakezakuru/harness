@@ -15,11 +15,14 @@ import os
 import re
 import stat
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
-from .atomic_write import ConflictError, atomic_write_bytes
+# Keep the legacy symbol available to existing observation probes; production
+# publication below uses the narrower descriptor-pinned primitive.
+from .atomic_write import ConflictError, atomic_write_bytes, _open_dir_chain, _write_all_fd
 from .model import GenerationProbe, ModelUnavailable, ProviderCallBudget, ProviderCallLimit
 
 FORMAT = "nextgen.provider-transport-failure.v1"
@@ -254,7 +257,7 @@ def public_generation_probe(failure: ModelUnavailable) -> GenerationProbe:
 
 def _record_path(anchor: Path, attempt_ordinal: int) -> Path:
     receipt_directory = anchor.parent
-    if not receipt_directory.name:
+    if not receipt_directory.name or any(part in {".", ".."} for part in anchor.parts):
         raise ValueError("provider_transport_failure:anchor")
     root = receipt_directory.with_name(receipt_directory.name + ".transport-failures")
     # Distinct receipts have independent ordinals even when they share a review
@@ -264,13 +267,163 @@ def _record_path(anchor: Path, attempt_ordinal: int) -> Path:
     return root / allocation_digest / f"attempt-{attempt_ordinal:04d}.json"
 
 
-def _prepare_private_evidence_parent(path: Path) -> None:
+def _prepare_private_evidence_parent(path: Path) -> tuple[tuple[Path, tuple[int, int]], ...]:
     for directory in (path.parent.parent, path.parent):
         directory.mkdir(mode=0o700, exist_ok=True)
         info = directory.stat(follow_symlinks=False)
         if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077 \
                 or hasattr(os, "getuid") and info.st_uid != os.getuid():
             raise ValueError("provider_transport_failure:evidence_directory")
+    identities = []
+    for directory in (path.parent.parent.parent, path.parent.parent, path.parent):
+        descriptor, root_dev = _open_dir_chain(directory, ())
+        try:
+            identities.append((directory, _private_identity(descriptor, root_dev)))
+        finally:
+            os.close(descriptor)
+    return tuple(identities)
+
+
+def _private_identity(descriptor: int, root_dev: int, expected: tuple[int, int] | None = None) -> tuple[int, int]:
+    info = os.fstat(descriptor)
+    if not stat.S_ISDIR(info.st_mode) or info.st_dev != root_dev \
+            or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+        raise ValueError("provider_transport_failure:evidence_directory")
+    identity = (info.st_dev, info.st_ino)
+    if expected is not None and identity != expected:
+        raise ValueError("provider_transport_failure:evidence_directory_replaced")
+    return identity
+
+
+def _verify_private_path(path: Path, expected: tuple[int, int]) -> None:
+    descriptor, root_dev = _open_dir_chain(path, ())
+    try:
+        _private_identity(descriptor, root_dev, expected)
+    finally:
+        os.close(descriptor)
+
+
+def _open_private_child(
+    parent: int, name: str, root_dev: int, expected: tuple[int, int] | None = None,
+) -> tuple[int, tuple[int, int]]:
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent)
+    except FileExistsError:
+        pass
+    descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    try:
+        identity = _private_identity(descriptor, root_dev, expected)
+    except Exception:
+        os.close(descriptor)
+        raise
+    return descriptor, identity
+
+
+def _discard_owned_link(directory: int, name: str, identity: tuple[int, int]) -> None:
+    """Remove only this invocation's just-created inode, never prior evidence."""
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == identity:
+            os.unlink(name, dir_fd=directory)
+            os.fsync(directory)
+    except OSError:
+        # Preserve the original typed persistence failure. A different inode or
+        # concurrent replacement is deliberately left untouched.
+        pass
+
+
+def _publish_private_exclusive(
+    path: Path, payload: bytes,
+    expected_namespace: tuple[tuple[Path, tuple[int, int]], ...] | None = None,
+) -> None:
+    """Publish through a validated parent descriptor, never a stale pathname."""
+    if type(payload) is not bytes or len(payload) > MAX_RECORD_BYTES:
+        raise ValueError("provider_transport_failure:record_too_large")
+    root = path.parent.parent
+    bucket = path.parent
+    base = root.parent
+    if any(part in {"", ".", ".."} for part in path.parts):
+        raise ValueError("provider_transport_failure:path")
+    descriptors: list[int] = []
+    bucket_fd = -1
+    temp_fd = -1
+    temp_created = False
+    published = False
+    success = False
+    temp_identity: tuple[int, int] | None = None
+    temp_name = f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        base_fd, root_dev = _open_dir_chain(base, ())
+        descriptors.append(base_fd)
+        base_identity = _private_identity(
+            base_fd, root_dev, expected_namespace[0][1] if expected_namespace is not None else None,
+        )
+        root_fd, root_identity = _open_private_child(
+            base_fd, root.name, root_dev,
+            expected_namespace[1][1] if expected_namespace is not None else None,
+        )
+        descriptors.append(root_fd)
+        bucket_fd, bucket_identity = _open_private_child(
+            root_fd, bucket.name, root_dev,
+            expected_namespace[2][1] if expected_namespace is not None else None,
+        )
+
+        def validate_namespace() -> None:
+            # Re-resolve the anchor and both descriptor-backed dirs. Comparison
+            # includes dev+inode, UID, and exact private mode at each checkpoint.
+            _verify_private_path(base, base_identity)
+            _verify_private_path(root, root_identity)
+            _verify_private_path(bucket, bucket_identity)
+            _private_identity(bucket_fd, root_dev, bucket_identity)
+
+        validate_namespace()
+        temp_fd = os.open(
+            temp_name,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=bucket_fd,
+        )
+        temp_created = True
+        _write_all_fd(temp_fd, payload)
+        os.fchmod(temp_fd, 0o600)
+        info = os.fstat(temp_fd)
+        temp_identity = (info.st_dev, info.st_ino)
+        os.fsync(temp_fd)
+        os.close(temp_fd)
+        temp_fd = -1
+
+        validate_namespace()
+        try:
+            os.link(temp_name, path.name, src_dir_fd=bucket_fd, dst_dir_fd=bucket_fd, follow_symlinks=False)
+        except FileExistsError:
+            # Preserve legacy distinction: an ordinary prior record collides;
+            # symlinks, directories, links, and other unsafe nodes write-fail.
+            existing = os.stat(path.name, dir_fd=bucket_fd, follow_symlinks=False)
+            if stat.S_ISREG(existing.st_mode) and existing.st_nlink == 1:
+                raise ConflictError("provider_transport_failure:record_collision") from None
+            raise
+        published = True
+        validate_namespace()
+        os.unlink(temp_name, dir_fd=bucket_fd)
+        temp_created = False
+        os.fsync(bucket_fd)
+        validate_namespace()
+        success = True
+    finally:
+        if temp_fd >= 0:
+            os.close(temp_fd)
+        if not success:
+            # Cleanup is restricted to the still-pinned private descriptor and
+            # exact inode created above, including after a path replacement.
+            if temp_identity is not None:
+                if published:
+                    _discard_owned_link(bucket_fd, path.name, temp_identity)
+                if temp_created:
+                    _discard_owned_link(bucket_fd, temp_name, temp_identity)
+        if bucket_fd >= 0:
+            os.close(bucket_fd)
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
 
 
 def _assert_private_receipt(anchor: Path) -> None:
@@ -323,8 +476,8 @@ def record_transport_failure(
         _observation_error(failure, "projection_failed")
     try:
         _assert_private_receipt(anchor)
-        _prepare_private_evidence_parent(path)
-        atomic_write_bytes(path, payload, mode=0o600, expect_missing=True)
+        expected_namespace = _prepare_private_evidence_parent(path)
+        _publish_private_exclusive(path, payload, expected_namespace=expected_namespace)
     except ConflictError:
         _observation_error(failure, "collision")
     except Exception:
