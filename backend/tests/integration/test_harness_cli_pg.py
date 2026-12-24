@@ -686,7 +686,11 @@ async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
 async def test_operation_emission_locks_the_bound_task_before_feed(sessionmaker):
     """A bound task is locked for key share; neither a root nor workflow ID is a proxy."""
     async with transaction(sessionmaker) as session:
-        root_id = root
+        root_created = await tasks.create_task(
+            session, goal="task identity for operation lock order", created_by=OWNER, role="researcher"
+        )
+        root_id = uuid.UUID(root_created.task_id)
+    async with transaction(sessionmaker) as session:
         child_id = uuid.uuid4()
         session.add(Task(
             id=child_id, parent_id=root_id, root_id=root_id, depth=1,
