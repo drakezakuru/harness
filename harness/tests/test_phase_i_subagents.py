@@ -110,26 +110,94 @@ def test_background_writer_requires_worktree() -> None:
 
 
 def test_background_result_reaches_parent_at_safe_boundary(tmp_path: Path) -> None:
-    cfg = make_config(tmp_path)
-    Path(cfg.workspace.root).mkdir(parents=True)
-    (Path(cfg.workspace.root) / "a.txt").write_text("x\n", encoding="utf-8")
+    expected_child = "фон готов"
+    expected_parent = "родитель увидел background-result"
 
-    def script(messages):
-        if "ролью researcher" in messages[0]["content"]:
-            return act("finish", summary="фон готов")
-        text = "\n".join(m["content"] for m in messages)
-        if "<background-result child_id=" in text:
-            return act("finish", summary="родитель увидел background-result")
-        if "запущен в фоне" in text:
-            return act("read", path="a.txt")
-        return act("spawn", role="researcher", goal="фон", background=True)
+    def exercise(session_id: str, *, child_summary: str | None = expected_child, wait: bool = True):
+        cfg = make_config(tmp_path / session_id)
+        Path(cfg.workspace.root).mkdir(parents=True)
+        (Path(cfg.workspace.root) / "a.txt").write_text("x\n", encoding="utf-8")
+        observed: list[str] = []
 
-    deps, _ = make_deps(FakeModel(script), FakeBridge())
-    report = run_task(cfg, deps, "фон-задача", "s-bg")
-    assert report.stop_reason == "finish" and "background-result" in report.summary
-    steps = [json.loads(line) for line in (Path(cfg.session.dir) / "s-bg" / "session.jsonl").read_text().splitlines()]
-    assert any(row.get("kind") == "background_result" and row.get("child_id") == "root.1" for row in steps)
-    assert any(row.get("kind") == "background_result" and row.get("status") == "completed" for row in steps)
+        def script(messages):
+            if "ролью researcher" in messages[0]["content"]:
+                assert child_summary is not None
+                return act("finish", summary=child_summary)
+            if child_summary is None:
+                return act("finish", summary=expected_parent)
+            background_inputs = [m["content"] for m in messages if "<background-result child_id=" in m["content"]]
+            if wait and background_inputs:
+                observed.extend(background_inputs)
+                return act("finish", summary=expected_parent)
+            text = "\n".join(m["content"] for m in messages)
+            if "запущен в фоне" in text:
+                return act("wait_children") if wait else act("read", path="a.txt")
+            return act("spawn", role="researcher", goal="фон", background=True)
+
+        deps, _ = make_deps(FakeModel(script), FakeBridge())
+        report = run_task(cfg, deps, "фон-задача", session_id)
+        session_dir = Path(cfg.session.dir) / session_id
+        steps = [json.loads(line) for line in (session_dir / "session.jsonl").read_text().splitlines()]
+        transcript_path = session_dir / "transcript.jsonl"
+        transcript = ([json.loads(line) for line in transcript_path.read_text().splitlines()]
+                      if transcript_path.exists() else [])
+        checkpoint = json.loads((session_dir / "checkpoint.json").read_text())
+        return report, observed, steps, transcript, checkpoint
+
+    def background_body(content: str) -> str:
+        token = '<background-result child_id="root.1" role="researcher" status="completed">'
+        assert token in content, "missing completed background-result envelope"
+        start = content.index(token) + len(token)
+        end = content.index("</background-result>", start)
+        return content[start:end]
+
+    def assert_delivery(outcome, session_id: str) -> None:
+        report, observed, steps, transcript, checkpoint = outcome
+        assert report.session == session_id
+        assert (report.stop_reason, report.partial, report.summary) == (
+            "finish", False, expected_parent,
+        ), "root did not finish cleanly with the expected summary"
+        assert len(observed) == 1, "missing parent background-result input"
+        assert expected_child in background_body(observed[0]), "wrong child background-result body"
+
+        background_messages = [
+            row for row in transcript
+            if row.get("agent") == "root" and row.get("role") == "background_result"
+        ]
+        assert [row["content"] for row in background_messages] == observed
+        background_rows = [
+            (index, row) for index, row in enumerate(steps)
+            if row.get("agent") == "root" and row.get("kind") == "background_result"
+        ]
+        assert len(background_rows) == 1
+        background_index, background = background_rows[0]
+        assert background["child_id"] == "root.1" and background["role"] == "researcher"
+        assert background["status"] == "completed" and background["stop_reason"] == "finish"
+        assert background["partial"] is False
+
+        root_reports = [
+            (index, row) for index, row in enumerate(steps)
+            if row.get("agent") == "root" and row.get("kind") == "report"
+        ]
+        assert len(root_reports) == 1
+        report_index, root_report = root_reports[0]
+        assert background_index < report_index
+        assert root_report["session"] == session_id and root_report["summary"] == expected_parent
+        assert root_report["stop_reason"] == "finish" and root_report["partial"] is False
+        assert not any(
+            row.get("agent") == "root" and row.get("stop_reason") == "repeat_guard" for row in steps
+        )
+        assert checkpoint["finished"] is True and checkpoint["stop_reason"] == "finish"
+        assert checkpoint["role"] == "lead"
+
+    assert_delivery(exercise("s-bg"), "s-bg")
+
+    with pytest.raises(AssertionError, match="missing parent background-result input"):
+        assert_delivery(exercise("s-bg-missing", child_summary=None), "s-bg-missing")
+    with pytest.raises(AssertionError, match="wrong child background-result body"):
+        assert_delivery(exercise("s-bg-wrong", child_summary="не тот итог"), "s-bg-wrong")
+    with pytest.raises(AssertionError, match="root did not finish cleanly"):
+        assert_delivery(exercise("s-bg-unwaited", wait=False), "s-bg-unwaited")
 
 
 # --- S133-21: structured role result -------------------------------------------------------
