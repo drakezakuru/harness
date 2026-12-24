@@ -20,16 +20,24 @@ import os
 import socket
 import subprocess
 import uuid
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 import uvicorn
 from sqwidix import cli
 from sqwidix.client_session import EXIT_AUTH, EXIT_CONFLICT, EXIT_OK, EXIT_UNAVAILABLE
-from sqlalchemy import select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 
 from swarmdeck.core.db import transaction
+from swarmdeck.core.models.budget import BudgetReservation
+from swarmdeck.core.models.core import ExternalOperation, OperationAttempt, Task, TaskHold
+from swarmdeck.core.models.feed import FeedCounter, FeedEvent
 from swarmdeck.core.models.royal import TaskOverride
+from swarmdeck.core.models.usage import UsageEventRow, UsageSettlement
+from swarmdeck.services import paid_calls, tasks
+from swarmdeck.wire.enums import OperationKind, OperationSafety, OperationState
 from tests.integration.test_harness_children_pg import harness_parent, spawn
 from tests.integration.test_harness_runtime_pg import (  # noqa: F401 — fixtures of the same stand
     OWNER,
@@ -290,6 +298,297 @@ async def test_pause_and_unpause_are_owner_commands_with_the_server_revision(mak
         assert code == EXIT_OK, err
         assert (await task_row(sessionmaker, uuid.UUID(task_id))).state != "paused"
         stack.model.gate.set()
+
+
+async def test_resume_and_unknown_settlement_keep_one_task_feed_lock_order(
+    sessionmaker, owner_sessionmaker, owner_engine, monkeypatch
+):
+    """Two real PG transactions must not invert task-row and system-feed locks.
+
+    The usage wrapper pauses at the existing record_attempt_final call boundary.
+    On the old ordering this is after operation.unknown acquired feed_counters:
+    resume can then hold the task row and wait for that counter before the usage
+    INSERT is released to wait on the task FK. No SQL or lock is simulated.
+    """
+    async with transaction(sessionmaker) as session:
+        created = await tasks.create_task(
+            session, goal="deterministic settlement/resume lock order", created_by=OWNER, role="researcher"
+        )
+    async with transaction(sessionmaker) as session:
+        paused = await tasks.pause_task(
+            session, created.task_id, expected_revision=created.revision, reason="lock-order regression"
+        )
+    task_id = uuid.UUID(created.task_id)
+    async with transaction(sessionmaker) as session:
+        admitted = await paid_calls.admit(
+            session,
+            kind=OperationKind.llm,
+            logical_action_key=f"lock-order:{uuid.uuid4()}",
+            arguments_hash="sha256:" + "a" * 64,
+            upper_bound_usd="0.75",
+            source_revision=1,
+            price_revision=2,
+            task_id=task_id,
+            safety=OperationSafety.read_only,
+        )
+    async with transaction(sessionmaker) as session:
+        await paid_calls.dispatch(
+            session, admitted.attempt.attempt_id, expected_revision=admitted.operation.revision
+        )
+    unknown_usage = paid_calls.usage_draft(
+        operation_id=admitted.operation.operation_id,
+        service="synthetic-provider",
+        model="synthetic-model",
+        outcome="unknown",
+        sent="unknown",
+        task_id=task_id,
+        run_id=admitted.attempt.run_id,
+        source_revision=1,
+        price_revision=2,
+    )
+    final_key = f"final:{admitted.attempt.attempt_id}"
+    final_reason = "synthetic cancellation after dispatch"
+
+    async def feed_state() -> tuple[int, int]:
+        async with transaction(owner_sessionmaker) as session:
+            counter = await session.get(FeedCounter, "system")
+            count = await session.scalar(select(func.count()).select_from(FeedEvent))
+            assert counter is not None  # the migrated singleton must not be silently recreated
+            assert counter.last_seq == count
+            return counter.last_seq, count
+
+    before_seq, before_count = await feed_state()
+    record_boundary = asyncio.Event()
+    release_usage = asyncio.Event()
+    resume_has_pid = asyncio.Event()
+    pids: dict[str, int] = {}
+    real_record = paid_calls.usage_service.record_attempt_final
+
+    async def gated_record(*args, **kwargs):
+        record_boundary.set()
+        await release_usage.wait()
+        return await real_record(*args, **kwargs)
+
+    monkeypatch.setattr(paid_calls.usage_service, "record_attempt_final", gated_record)
+
+    async def settle():
+        async with transaction(sessionmaker) as session:
+            pids["settlement"] = await session.scalar(text("SELECT pg_backend_pid()"))
+            return await paid_calls.settle_unknown(
+                session,
+                admitted.attempt.attempt_id,
+                reason=final_reason,
+                usage=unknown_usage,
+                event_key=final_key,
+            )
+
+    async def resume():
+        async with transaction(sessionmaker) as session:
+            pids["resume"] = await session.scalar(text("SELECT pg_backend_pid()"))
+            resume_has_pid.set()
+            return await tasks.resume_task(
+                session,
+                created.task_id,
+                expected_revision=paused.task.revision,
+                hold_id=paused.hold.hold_id,
+            )
+
+    async def wait_for_resume_counter_block() -> None:
+        async with owner_engine.connect() as observer:
+            while True:
+                row = (
+                    await observer.execute(
+                        text(
+                            "SELECT wait_event_type, query, pg_blocking_pids(pid) AS blockers "
+                            "FROM pg_stat_activity WHERE pid = :pid"
+                        ),
+                        {"pid": pids["resume"]},
+                    )
+                ).one()
+                if pids["settlement"] in row.blockers:
+                    assert row.wait_event_type == "Lock"
+                    assert "UPDATE feed_counters" in " ".join(row.query.split())
+                    return
+                # Polling observes PostgreSQL's real wait graph; it never stands
+                # in for task/counter acquisition by either participant.
+                await asyncio.sleep(0.01)
+
+    settlement_task = asyncio.create_task(settle())
+    resume_task = None
+    counter_wait = None
+    counter_blocked = False
+    try:
+        await asyncio.wait_for(record_boundary.wait(), timeout=30)
+        resume_task = asyncio.create_task(resume())
+        await asyncio.wait_for(resume_has_pid.wait(), timeout=30)
+        counter_wait = asyncio.create_task(wait_for_resume_counter_block())
+        done, _ = await asyncio.wait(
+            {resume_task, counter_wait}, return_when=asyncio.FIRST_COMPLETED, timeout=30
+        )
+        assert done, "neither the owner command nor its real PostgreSQL counter wait completed"
+        if counter_wait in done:
+            await counter_wait
+            counter_blocked = True
+        else:
+            # After a correct repair the owner command can commit while the
+            # test holds settlement before usage; cancel only the observer.
+            counter_wait.cancel()
+            await asyncio.gather(counter_wait, return_exceptions=True)
+        release_usage.set()
+        settled_result, resumed_result = await asyncio.wait_for(
+            asyncio.gather(settlement_task, resume_task, return_exceptions=True), timeout=30
+        )
+    finally:
+        release_usage.set()
+        participants = [settlement_task, resume_task, counter_wait]
+        for participant in participants:
+            if participant is not None and not participant.done():
+                participant.cancel()
+        await asyncio.wait_for(
+            asyncio.gather(
+                *(participant for participant in participants if participant is not None),
+                return_exceptions=True,
+            ),
+            timeout=30,
+        )
+
+    results = (settled_result, resumed_result)
+    errors = [result for result in results if isinstance(result, BaseException)]
+    if errors:
+        sqlstates = []
+        descriptions = []
+        for error in errors:
+            descriptions.append(type(error).__name__)
+            cause = error
+            while cause is not None:
+                if isinstance(cause, DBAPIError):
+                    sqlstates.append(getattr(cause.orig, "sqlstate", None))
+                    break
+                cause = cause.__cause__
+        if counter_blocked and "40P01" in sqlstates:
+            # Preserve PostgreSQL's driver exception with the failed SQL as the
+            # original RED, including when PostgreSQL chooses settlement as victim.
+            failure = AssertionError(
+                "deterministic task/feed lock cycle reproduced in real PostgreSQL: "
+                f"SQLSTATE 40P01 after the observed counter wait ({descriptions})"
+            )
+            raise failure from errors[0]
+        raise AssertionError(
+            f"settlement/resume participants failed without a proven deadlock: "
+            f"types={descriptions}, sqlstates={sqlstates}"
+        )
+
+    settled, resumed = results
+    assert resumed.state == "queued" and resumed.holds == []
+    assert settled.changed and settled.operation.state == "unknown"
+    assert settled.event.cost_usd is None and settled.event.task_id == created.task_id
+    assert (await feed_state()) == (before_seq + 3, before_count + 3)
+    async with transaction(owner_sessionmaker) as session:
+        task = await session.get(Task, task_id, populate_existing=True)
+        operation = await session.get(
+            ExternalOperation, admitted.operation.operation_id, populate_existing=True
+        )
+        attempt = await session.get(OperationAttempt, admitted.attempt.attempt_id, populate_existing=True)
+        reservation = await session.scalar(
+            select(BudgetReservation).where(BudgetReservation.attempt_id == admitted.attempt.attempt_id)
+        )
+        projection = await session.get(UsageSettlement, admitted.attempt.attempt_id)
+        usage_rows = list(
+            (
+                await session.scalars(
+                    select(UsageEventRow)
+                    .where(UsageEventRow.attempt_id == admitted.attempt.attempt_id)
+                    .order_by(UsageEventRow.accounting_revision)
+                )
+            ).all()
+        )
+        hold_count = await session.scalar(
+            select(func.count()).select_from(TaskHold).where(TaskHold.task_id == task_id)
+        )
+        assert task is not None and task.state == "queued" and task.revision == int(resumed.revision)
+        assert hold_count == 0
+        assert operation is not None and operation.state == "unknown"
+        assert attempt is not None and (attempt.state, attempt.outcome, attempt.sent) == (
+            "final", "unknown", "unknown"
+        )
+        assert reservation is not None and reservation.state == "uncertain"
+        assert reservation.upper_bound_usd == Decimal("0.75") and reservation.actual_cost_usd is None
+        assert projection is not None and projection.pending_liability_usd == Decimal("0.75")
+        assert projection.effective_cost_usd is None
+        assert len(usage_rows) == 1 and usage_rows[0].task_id == task_id
+        assert usage_rows[0].cost_usd is None
+        assert usage_rows[0].tokens_in is None and usage_rows[0].tokens_out is None
+
+    # A receipt replay is idempotent: no duplicate ledger entry or feed event.
+    async with transaction(sessionmaker) as session:
+        replay = await paid_calls.settle_unknown(
+            session,
+            admitted.attempt.attempt_id,
+            reason=final_reason,
+            usage=unknown_usage,
+            event_key=final_key,
+        )
+    assert not replay.changed and replay.event.event_id == settled.event.event_id
+    assert replay.operation.revision == settled.operation.revision
+    assert (await feed_state()) == (before_seq + 3, before_count + 3)
+
+    # Explicit evidence, not timeout/retry, reconciles the same unknown attempt.
+    evidence_id = uuid.uuid4()
+    known_usage = paid_calls.usage_draft(
+        operation_id=admitted.operation.operation_id,
+        service="synthetic-provider",
+        model="synthetic-model",
+        outcome="success",
+        sent="yes",
+        cost_usd="0.25",
+        tokens_in=11,
+        tokens_out=7,
+        task_id=task_id,
+        run_id=admitted.attempt.run_id,
+        source_revision=1,
+        price_revision=2,
+    )
+
+    async def reconcile():
+        async with transaction(sessionmaker) as session:
+            return await paid_calls.reconcile_unknown(
+                session,
+                admitted.operation.operation_id,
+                outcome=OperationState.succeeded,
+                evidence_id=evidence_id,
+                usage=known_usage,
+                event_key=f"adjust:{admitted.attempt.attempt_id}",
+            )
+
+    reconciled = await reconcile()
+    reconciled_replay = await reconcile()
+    assert reconciled.changed and reconciled.operation.state == "succeeded"
+    assert reconciled.event.correction_of == settled.event.event_id
+    assert not reconciled_replay.changed
+    assert reconciled_replay.event.event_id == reconciled.event.event_id
+    assert (await feed_state()) == (before_seq + 5, before_count + 5)
+    async with transaction(owner_sessionmaker) as session:
+        reservation = await session.scalar(
+            select(BudgetReservation).where(BudgetReservation.attempt_id == admitted.attempt.attempt_id)
+        )
+        projection = await session.get(UsageSettlement, admitted.attempt.attempt_id)
+        usage_rows = list(
+            (
+                await session.scalars(
+                    select(UsageEventRow)
+                    .where(UsageEventRow.attempt_id == admitted.attempt.attempt_id)
+                    .order_by(UsageEventRow.accounting_revision)
+                )
+            ).all()
+        )
+        assert reservation is not None and reservation.state == "settled"
+        assert reservation.actual_cost_usd == Decimal("0.25")
+        assert projection is not None and projection.effective_cost_usd == Decimal("0.25")
+        assert projection.pending_liability_usd == 0
+        assert projection.tokens_in == 11 and projection.tokens_out == 7
+        assert [row.entry_kind for row in usage_rows] == ["attempt_final", "adjustment"]
+        assert usage_rows[1].correction_of == usage_rows[0].event_id
+        assert usage_rows[1].cost_usd == Decimal("0.25")
 
 
 async def test_children_are_addressed_by_real_task_uuid_labels_and_archive_is_unavailable(workspace, sessionmaker, owner_sessionmaker):
