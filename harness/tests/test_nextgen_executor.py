@@ -22,6 +22,7 @@ from sqwidix.nextgen_review_models import Budget, ReviewError
 
 
 def fixture_builder(spec: ExecutorSpec, candidate: Path, state: Path):
+    assert sys.dont_write_bytecode is True
     cfg = make_config(state / "config-fixture",
                       instructions={"enabled": False}, git={"auto_commit": "per_task"})
     assert cfg.git.auto_commit == "per_task"
@@ -168,6 +169,26 @@ def test_real_run_task_produces_clean_read_only_candidate(repository):
     assert len(list(session.iterdir())) == 1
 
 
+def test_real_isolated_child_disables_bytecode_with_environment_opt_in(repository):
+    request = spec(repository, "bytecode-disabled")
+    real_spawn = subprocess.Popen
+    observed = []
+
+    def spawn(command, **kwargs):
+        assert command[1:4] == ["-I", "-B", "-c"]
+        kwargs["env"]["PYTHONDONTWRITEBYTECODE"] = "0"
+        assert kwargs["env"]["PYTHONNOUSERSITE"] == "1"
+        observed.append(command)
+        return real_spawn(command, **kwargs)
+
+    result = NextGenExecutor(spawn=spawn).run(request)
+    assert result.status == "candidate_ready", result.as_dict()
+    assert len(observed) == 1
+    view = ReviewArtifact.load(Path(result.artifact_path))
+    candidate = Path(view.candidate.candidate_path)
+    assert git(["git", "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching"], candidate) == ""
+
+
 @pytest.mark.parametrize("untracked", [False, True])
 def test_source_dirty_and_untracked_are_rejected_before_worktree(repository, untracked):
     root, _, _ = repository
@@ -286,12 +307,12 @@ def test_builder_monitor_exception_still_cleans_the_owned_group(repository, tmp_
     observation_path = tmp_path / "builder-monitor-observation.json"
     paths = [str(Path(__file__).parents[1] / "src"), str(Path(__file__).parent)]
     read_fd, write_fd = os.pipe()
-    command = ("import os,signal,sys; sys.path[:0]=" + repr(paths)
+    command = ("import os,signal,sys; assert sys.dont_write_bytecode is True; sys.path[:0]=" + repr(paths)
                + "; from pathlib import Path; from test_nextgen_executor import _write_owned_worker_pid;"
                + "_write_owned_worker_pid(Path(" + repr(str(tmp_path / "runtime")) + "), Path("
                + repr(str(observation_path)) + ")); signal.signal(signal.SIGTERM, signal.SIG_IGN);"
                + "os.write(int(sys.argv[1]), b'R'); signal.pause()")
-    proc = subprocess.Popen([sys.executable, "-I", "-c", command, str(write_fd)],
+    proc = subprocess.Popen([sys.executable, "-I", "-B", "-c", command, str(write_fd)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(write_fd,))
     os.close(write_fd)

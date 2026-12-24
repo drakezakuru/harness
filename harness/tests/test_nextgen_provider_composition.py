@@ -390,7 +390,7 @@ def invoke(case, command: str, *extra: str):
 
 def assert_parent_clean(case):
     assert git(case["source"], "rev-parse", "HEAD") == case["head"]
-    assert git(case["source"], "status", "--porcelain") == ""
+    assert git(case["source"], "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching") == ""
     assert not (case["source"] / "harness/tests/nextgen_provider_live_example.txt").exists()
 
 
@@ -403,9 +403,10 @@ def test_validate_and_real_detached_acceptance_with_receipt_hashes(tmp_path):
         assert validated["provider_calls"] == 0 and not case["state"].exists()
         public_args = ["validate", "--composition", str(case["composition"]),
                        "--harness-config", str(case["harness"]), "--state-dir", str(case["state"])]
-        public = subprocess.run([sys.executable, "-m", "sqwidix.nextgen_provider_cli", *public_args],
+        public = subprocess.run([sys.executable, "-B", "-m", "sqwidix.nextgen_provider_cli", *public_args],
             cwd=Path(__file__).parents[1], env={"PATH": os.environ["PATH"], "HOME": str(tmp_path),
                 "PYTHONPATH": str(Path(__file__).parents[1] / "src"), "GIT_CONFIG_NOSYSTEM": "1",
+                "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
                 "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0"},
             capture_output=True, text=True, timeout=15, check=False)
         assert public.returncode == 0, public.stderr
@@ -690,7 +691,7 @@ def test_target_symlink_write_preserves_external_sentinel(tmp_path):
         with NextGenStore(case["state"]) as store:
             assert not store.outbox()
         assert git(case["source"], "rev-parse", "HEAD") == case["head"]
-        assert git(case["source"], "status", "--porcelain") == ""
+        assert git(case["source"], "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching") == ""
 
 
 def test_out_of_scope_symlink_write_is_not_admitted(tmp_path):

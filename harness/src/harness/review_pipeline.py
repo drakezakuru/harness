@@ -213,7 +213,7 @@ def _assert_reviewable_receipt_bytes(value: bytes) -> None:
         # The child exposes a typed failure, never an arbitrary scanner
         # exception (or potentially sensitive exception text). Match that API.
         raise ReviewError("secret_detection_failed")
-    command = [sys.executable, "-I", "-S", "-c",
+    command = [sys.executable, "-I", "-B", "-S", "-c",
                "import sys; sys.path.insert(0, "
                + repr(str(Path(__file__).resolve().parents[1])) + "); "
                + _RECEIPT_DETECTOR_CHILD_SOURCE]
@@ -397,7 +397,7 @@ class ReviewProcess:
         """Prepare captures and spawn/register one child, but never wait for it."""
         directory = operation.directory
         env = _review_child_environment(directory)
-        command = [sys.executable, "-I", "-c",
+        command = [sys.executable, "-I", "-B", "-c",
                    "import sys; sys.path[:0]=" + repr(env["PYTHONPATH"].split(os.pathsep))
                    + "; from sqwidix.review_pipeline import _review_child_main; raise SystemExit(_review_child_main(sys.argv[1]))",
                    str(operation.request_file)]

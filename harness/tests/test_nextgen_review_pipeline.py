@@ -64,6 +64,7 @@ class LocalConfiguredGateway:
         return profile.profile_id not in self.unavailable
 
     def complete(self, profile, messages, *, remaining_seconds):
+        assert sys.dont_write_bytecode is True
         self.calls.append((profile.profile_id, remaining_seconds))
         self.read_only.append(("fresh", tuple(messages)))
         if self.control_path and Path(self.control_path).is_file():
@@ -260,7 +261,8 @@ def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None, setup
             if setup_clock is not None:
                 setup_clock.freeze()
                 command = list(args[0])
-                command[3] = setup_clock.child_prelude() + command[3]
+                script_index = command.index("-c") + 1
+                command[script_index] = setup_clock.child_prelude() + command[script_index]
                 args = (command, *args[1:])
             child = subprocess.Popen(*args, **kwargs, pass_fds=inherited)
             children.append(child)
@@ -1897,7 +1899,8 @@ def pair_spawn(descriptors, children, identities, *, setup_clock=None, ready_chi
         if setup_clock is not None:
             setup_clock.freeze()
             command = list(command)
-            command[3] = setup_clock.child_prelude() + command[3]
+            script_index = command.index("-c") + 1
+            command[script_index] = setup_clock.child_prelude() + command[script_index]
         child = real_spawn(command, **kwargs, pass_fds=inherited)
         children.append(child)
         proc_stat = Path("/proc") / str(child.pid) / "stat"
@@ -2987,8 +2990,9 @@ def test_real_terminal_wait_timeout_cleans_owned_child_and_closes_captures(tmp_p
     def paused_child(command, **kwargs):
         command = list(command)
         final_exit = "raise SystemExit(int(sys.argv[3]))"
-        assert command[3].count(final_exit) == 1
-        command[3] = "import signal\n" + command[3].replace(final_exit, "signal.pause()")
+        script_index = command.index("-c") + 1
+        assert command[script_index].count(final_exit) == 1
+        command[script_index] = "import signal\n" + command[script_index].replace(final_exit, "signal.pause()")
         child = real_popen(command, **kwargs)
         captured.append(child)
         return child
