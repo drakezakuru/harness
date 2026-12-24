@@ -182,7 +182,12 @@ class NextGenStore:
     requires recovery/fencing, never success of the affected work.
     """
     def __init__(self, directory: str | Path, *, clock: Callable[[], float] | None = None,
-                 monotonic: Callable[[], float] | None = None, pid_alive: Callable[[ProcessIdentity], bool] | None = None):
+                 monotonic: Callable[[], float] | None = None,
+                 pid_alive: Callable[[ProcessIdentity], bool] | None = None,
+                 readonly: bool = False):
+        if type(readonly) is not bool:
+            raise TypeError("store:readonly_requires_bool")
+        self._readonly = readonly
         self.directory = Path(directory)
         self.clock = time.time if clock is None else clock
         self.monotonic = time.monotonic if monotonic is None else monotonic
@@ -192,8 +197,11 @@ class NextGenStore:
         self._closed = False
         self._closing = False
         try:
-            self._root = PinnedStateDirectory(self.directory)
-            self._ensure()
+            self._root = PinnedStateDirectory(self.directory, readonly=readonly)
+            if readonly:
+                self._ensure_read_only()
+            else:
+                self._ensure()
         except StoreError:
             self._root.close()
             self._closed = True
@@ -257,7 +265,20 @@ class NextGenStore:
         finally:
             self._close_connection(conn)
 
+    def _ensure_read_only(self) -> None:
+        """Verify existing durable state without initialization or journal changes."""
+        conn = self._connection()
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version != SCHEMA_VERSION:
+                raise StoreError("store:schema_version")
+            self._root.verify_database(conn)
+        finally:
+            self._close_connection(conn)
+
     def _execute(self, func, *, write=False):
+        if write and self._readonly:
+            raise StoreError("store:read_only")
         with self._lock:
             conn = self._connection()
             try:
