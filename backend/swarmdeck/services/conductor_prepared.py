@@ -46,7 +46,7 @@ class PreparedTarget:
         return {
             "source_id": str(self.source.source_id), "source_revision": self.source.revision,
             "price_revision": self.source.price_revision, "model": self.spec.upstream_model,
-            "alias": self.spec.alias, "max_tokens": self.body["max_tokens"],
+            "alias": self.spec.alias, "max_output_tokens": self.spec.default_max_output,
             "credential_id": str(pin.credential_id), "credential_revision": pin.credential_revision,
             "secret_version": pin.secret_version, "endpoint_policy_id": str(pin.endpoint_policy_id),
             "input_price": str(self.spec.input_usd_per_mtok), "output_price": str(self.spec.output_usd_per_mtok),
@@ -65,14 +65,13 @@ class PreparedBridge:
     def __init__(
         self, base_url: str, default_model: str, key: Secret, *,
         enabled: bool = False, transport: httpx.AsyncBaseTransport | None = None,
-        max_tokens: int = 2000, hmac_key: bytes | None = None, hmac_version: int | None = None,
+        hmac_key: bytes | None = None, hmac_version: int | None = None,
     ):
         self.base_url = base_url
         self.default_model = default_model
         self.key = key
         self.enabled = enabled
         self.transport = transport
-        self.max_tokens = max_tokens
         self._hmac_key = hmac_key
         self._hmac_version = hmac_version
 
@@ -109,7 +108,7 @@ class PreparedBridge:
             and credential.health == "healthy" and credential.zone == "owner"
             and credential.endpoint_policy_id == source.endpoint_policy_id
             and model_row.alias in source.model_aliases and "llm.paid" in source.capabilities
-            and model_row.enforces_max_tokens and model_row.max_output_cap >= self.max_tokens
+            and model_row.enforces_max_tokens and model_row.max_output_cap >= model_row.default_max_output > 0
             and source.input_price_usd_per_million is not None
             and source.output_price_usd_per_million is not None
         ):
@@ -120,8 +119,8 @@ class PreparedBridge:
                 raise ConfigurationBlocked("source_metadata_unusable")
         config = _config(source, credential, model_row)
         spec = config.models[model_row.alias]
-        body = {"model": chosen, "messages": messages, "max_tokens": self.max_tokens, "stream": False}
-        if pricing.upper_bound_usd(spec, input_bytes=len(chat.encode(body)), max_output_tokens=self.max_tokens) is None:
+        body = {"model": chosen, "messages": messages, "stream": False}
+        if pricing.upper_bound_usd(spec, input_bytes=len(chat.encode(body)), max_output_tokens=spec.default_max_output) is None:
             raise ConfigurationBlocked("price_unknown")
         return PreparedTarget(config, spec, body)
 
@@ -172,7 +171,7 @@ class PreparedBridge:
             if (
                 not isinstance(text, str) or find_in_text(text) or message.get("tool_calls")
                 or any(type(value) is not int or value < 0 or value > chat.SANE_TOKENS for value in (tin, tout, total))
-                or total != tin + tout or tout > target.body["max_tokens"]
+                or total != tin + tout
                 or tin > len(chat.encode(target.body))
             ):
                 raise CallUnknown("response_or_usage_unknown")

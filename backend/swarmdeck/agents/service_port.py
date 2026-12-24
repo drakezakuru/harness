@@ -1007,7 +1007,7 @@ NON_COMPLETE_CODES = frozenset(
 
 
 def gateway_chat(
-    gateway, *, auth: AuthContext, run_token: str, model: str, max_tokens: int = 2048, sleep=asyncio.sleep
+    gateway, *, auth: AuthContext, run_token: str, model: str, sleep=asyncio.sleep
 ) -> ChatFn:
     """Вызов модели через бюджетный шлюз (резерв, учёт, СТОП) с токеном запуска; ответ — текст первой реплики.
 
@@ -1021,7 +1021,7 @@ def gateway_chat(
         may_retry = "llm.paid" not in set(getattr(auth, "capability_refs", None) or ())
         for delay in (*UPSTREAM_RETRY_DELAYS, None) if may_retry else (None,):
             body = json.dumps(
-                {"model": model, "messages": with_request_nonce(messages, uuid.uuid4().hex), "max_tokens": max_tokens},
+                {"model": model, "messages": with_request_nonce(messages, uuid.uuid4().hex)},
                 ensure_ascii=False,
             ).encode("utf-8")
             try:
@@ -1037,7 +1037,7 @@ def gateway_chat(
         data = json.loads(result.body)
         content = data["choices"][0]["message"]["content"]
         if content is None:
-            return ""  # «думающая» модель исчерпала предел на рассуждения: это ошибка формата ответа (цикл спросит ещё раз), а не сбой запуска
+            return ""  # missing model content is a format error for the loop, not a failed request
         if not isinstance(content, str):
             raise SwarmError(ErrorCode.dependency_unavailable)
         return content

@@ -1,0 +1,117 @@
+{
+  "schema_version": 2,
+  "record_kind": "experiment_fixture",
+  "record_status": "provisional",
+  "attempt_id": "attempt.fixture.root",
+  "task_id": "task.fixture.intake",
+  "program_id": "nextgensqx",
+  "parent_attempt_id": null,
+  "retry_of_attempt_id": null,
+  "supersedes_attempt_id": null,
+  "root_attempt_id": "attempt.fixture.root",
+  "attempt_state": "verification_required",
+  "base_ref": "refs/remotes/origin/main",
+  "parent_review_digest": null,
+  "parent_review_artifact": null,
+  "base_sha": "75db3fad0aee9cffa6759f8856dd2be528f19f29",
+  "branch": "impl/nextgen-intake",
+  "parent_finding_dispositions": [],
+  "candidate": {
+    "sha": "1111111111111111111111111111111111111111",
+    "ref": "refs/heads/impl/nextgen-intake",
+    "expected_sha": "1111111111111111111111111111111111111111",
+    "immutable": true,
+    "repository_object_verified": false,
+    "matches_expected_sha": null,
+    "owned_diff_files": [],
+    "diff_encoding": "git-diff-binary-full-index-v1"
+  },
+  "owned_paths": [
+    "nextgensqx/**",
+    "docs/README.md"
+  ],
+  "claim_refs": [
+    "current-loop-text-forwarding",
+    "current-compact-review-input"
+  ],
+  "intent_refs": [
+    "intent-owner-build",
+    "intent-non-default-pr"
+  ],
+  "required_check_ids": [
+    "declared.intake-shape",
+    "declared.pr-intake-shape"
+  ],
+  "test_evidence": [
+    {
+      "check_id": "declared.intake-shape",
+      "command": "python3 nextgensqx/tools/check_intake.py --self-test",
+      "executed": false,
+      "result": "not_run",
+      "exit_code": null,
+      "candidate_sha": "1111111111111111111111111111111111111111",
+      "required": true,
+      "blocking_reason": "Synthetic shape only; no execution requested.",
+      "evidence_artifacts": [
+        {
+          "reference": "synthetic://not-observed",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "byte_length": 0,
+          "digest_status": "unverified_declaration",
+          "whole_artifact_loaded": false
+        }
+      ]
+    },
+    {
+      "check_id": "declared.pr-intake-shape",
+      "command": "git status --short",
+      "executed": false,
+      "result": "not_run",
+      "exit_code": null,
+      "candidate_sha": "1111111111111111111111111111111111111111",
+      "required": true,
+      "blocking_reason": "Synthetic shape only; no execution requested.",
+      "evidence_artifacts": [
+        {
+          "reference": "synthetic://not-observed",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "byte_length": 0,
+          "digest_status": "unverified_declaration",
+          "whole_artifact_loaded": false
+        }
+      ]
+    }
+  ],
+  "executed_check_ids": [],
+  "review_refs": [
+    "review.fixture.technical"
+  ],
+  "outbox_entry_ids": [
+    "outbox.fixture.pending"
+  ],
+  "evidence_artifact": {
+    "reference": "synthetic://attempt-root",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "byte_length": 0,
+    "digest_status": "unverified_declaration",
+    "whole_artifact_loaded": false
+  },
+  "budgets": {
+    "seconds": 60,
+    "steps": 1,
+    "cycles": 1
+  },
+  "implementer_backend_session_id": "fixture-implementer-session-root",
+  "stop_pause_semantics": "durable_intent_before_execution",
+  "lineage_reason": "Declared original fixture with no parent attempt; no external handoff has occurred.",
+  "execution_summary": "Unexecuted draft: no implementer call, checks, reviews, handoff or provider use.",
+  "execution_summary_evidence": {
+    "kind": "observed_execution_envelope",
+    "attempt_id": "attempt.fixture.root",
+    "candidate_sha": "1111111111111111111111111111111111111111",
+    "executed_check_ids": [],
+    "outbox_entry_ids": [
+      "outbox.fixture.pending"
+    ]
+  }
+}

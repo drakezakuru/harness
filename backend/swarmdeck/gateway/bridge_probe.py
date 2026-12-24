@@ -19,9 +19,6 @@ import httpx
 from swarmdeck.gateway.models import Secret
 
 PROBE_TIMEOUT = 60.0
-# Reasoning-модель (deepseek-v4.1-flash) тратит бюджет на reasoning до content: при 32 токенах
-# проба получала 200 с пустым content и честно метила маршрут недоступным. Запас — на reasoning + ответ.
-PROBE_MAX_TOKENS = 512
 _BRIDGE_PORTS = range(12000, 12100)
 _PROBE_MESSAGES = [
     {"role": "system", "content": "Отвечай кратко и точно."},
@@ -87,7 +84,7 @@ async def probe_generation(
     messages = [dict(m) for m in _PROBE_MESSAGES]
     messages[-1]["content"] += f" [probe:{uuid.uuid4().hex}]"
     body = json.dumps(
-        {"model": model, "messages": messages, "max_tokens": PROBE_MAX_TOKENS, "stream": False},
+        {"model": model, "messages": messages, "stream": False},
         ensure_ascii=False,
     ).encode("utf-8")
     own = client is None

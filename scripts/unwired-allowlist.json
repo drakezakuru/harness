@@ -4,77 +4,7 @@
     "since": "0.1.4.5",
     "wire_by": null
   },
-  "harness.distributed": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
   "harness.distributed.__main__": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.admission": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.errors": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.executor": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.leases": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.model": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.orchestrator": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.placer": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.process": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.pull": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.registry": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.scaling": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.store": {
-    "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
-    "since": "0.1.4.5",
-    "wire_by": "0.1.x"
-  },
-  "harness.distributed.worktree": {
     "reason": "Distributed self-orchestration (H-DIST-ORCH); started only as `python -m harness.distributed`, no CLI command; tests via dist_testkit.",
     "since": "0.1.4.5",
     "wire_by": "0.1.x"

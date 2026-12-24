@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "outbox.schema.json",
+  "title": "Experimental durable outbox evidence envelope with complete state semantics",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "record_kind",
+    "record_status",
+    "program_id",
+    "entries"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 2
+    },
+    "record_kind": {
+      "$ref": "common.schema.json#/$defs/recordKind"
+    },
+    "record_status": {
+      "$ref": "common.schema.json#/$defs/recordStatus"
+    },
+    "program_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entry_id",
+          "attempt_id",
+          "operation",
+          "idempotency_key",
+          "delivery_state",
+          "delivery_attempted",
+          "delivery_attempt_count",
+          "acknowledged",
+          "receiver_acknowledgement",
+          "evidence",
+          "event_ledger",
+          "evidence_status",
+          "reconciliation_required",
+          "note"
+        ],
+        "properties": {
+          "entry_id": {
+            "$ref": "common.schema.json#/$defs/id"
+          },
+          "attempt_id": {
+            "$ref": "common.schema.json#/$defs/id"
+          },
+          "operation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "delivery_state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "delivering",
+              "unknown",
+              "delivered",
+              "rejected"
+            ]
+          },
+          "delivery_attempted": {
+            "type": "boolean"
+          },
+          "delivery_attempt_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "acknowledged": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "receiver_acknowledgement": {
+            "$ref": "common.schema.json#/$defs/receiverAcknowledgement"
+          },
+          "event_ledger": {"$ref": "common.schema.json#/$defs/artifact"},
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "common.schema.json#/$defs/outboxObservation"
+            }
+          },
+          "evidence_status": {
+            "type": "string",
+            "enum": [
+              "unverified",
+              "local_only",
+              "durable_send_started",
+              "receiver_acknowledged"
+            ]
+          },
+          "reconciliation_required": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "description": "Missing process-local data supports unknown, not missing=delivered. Delivered requires actual attempted transport, a typed receiver identity and a file-backed acknowledgement, and no reconciliation. No live acknowledgement is merely self-asserted text."
+}

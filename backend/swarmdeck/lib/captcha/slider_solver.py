@@ -994,7 +994,6 @@ def vlm_find_gap(bg_png: bytes) -> tuple[int, float] | None:
                 {"type": "text", "text": VLM_PROMPT},
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
             ]}],
-            "max_tokens": 3000,
         }).encode()
         req = urllib.request.Request(
             base.rstrip("/") + "/chat/completions", data=body,

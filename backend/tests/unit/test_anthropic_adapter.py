@@ -9,7 +9,7 @@ from swarmdeck.wire.errors import ErrorCode, SwarmError
 
 
 def body(**over):
-    data = {"model": "paid-m", "max_tokens": 50, "messages": [{"role": "user", "content": "привет"}], **over}
+    data = {"model": "paid-m", "messages": [{"role": "user", "content": "привет"}], **over}
     return json.dumps(data, ensure_ascii=False).encode()
 
 
@@ -22,7 +22,7 @@ def test_a_request_is_translated_with_system_blocks_stop_and_stream():
     out, model, stream = anthropic.to_chat_body(raw)
     assert (model, stream) == ("paid-m", True)
     assert json.loads(out) == {
-        "model": "paid-m", "max_tokens": 50, "stream": True, "temperature": 0.5, "stop": ["X"],
+        "model": "paid-m", "stream": True, "temperature": 0.5, "stop": ["X"],
         "messages": [
             {"role": "system", "content": "аб"}, {"role": "user", "content": "q"}, {"role": "assistant", "content": "a"},
         ],
@@ -36,8 +36,6 @@ def test_a_request_is_translated_with_system_blocks_stop_and_stream():
         (body(top_k=3), ErrorCode.unsupported_feature),
         (body(messages=[{"role": "user", "content": [{"type": "image", "source": {}}]}]), ErrorCode.unsupported_feature),
         (body(messages=[{"role": "user", "content": [{"type": "text", "text": "x", "cache_control": {}}]}]), ErrorCode.unsupported_feature),
-        (body(max_tokens=0), ErrorCode.validation_error),
-        (body(max_tokens=True), ErrorCode.validation_error),
         (body(messages=[]), ErrorCode.validation_error),
         (body(messages=[{"role": "system", "content": "x"}]), ErrorCode.validation_error),
         (body(stream="yes"), ErrorCode.validation_error),
@@ -51,12 +49,40 @@ def test_unsupported_or_malformed_requests_are_rejected(raw, code):
     assert info.value.code is code
 
 
-def test_a_missing_max_tokens_is_rejected():
-    data = json.loads(body())
-    del data["max_tokens"]
+@pytest.mark.parametrize(
+    "field",
+    [
+        "max_tokens", "max_completion_tokens", "max_output_tokens",
+        "maxTokens", "maxCompletionTokens", "maxOutputTokens", "max_completionTokens",
+        "MAX-TOKENS", "max-completion-tokens", "Max_Output_Tokens",
+    ],
+)
+@pytest.mark.parametrize("value", [None, 0, 50, "off", True])
+def test_legacy_max_tokens_is_a_machine_typed_migration_error(field, value):
     with pytest.raises(SwarmError) as info:
-        anthropic.to_chat_body(json.dumps(data).encode())
-    assert info.value.code is ErrorCode.validation_error
+        anthropic.to_chat_body(body(**{field: value}))
+    assert info.value.code is ErrorCode.unsupported_feature
+    assert [(error.field, error.code) for error in info.value.field_errors] == [(field, "a20_unsupported_budget")]
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected_path"),
+    [
+        ({"metadata": {"echo_metadata": {"max_tokens": None}}}, "metadata.echo_metadata.max_tokens"),
+        (
+            {"metadata": {"deeper": [{"maxOutputTokens": None}]}},
+            "metadata.deeper[0].maxOutputTokens",
+        ),
+        ({"echo_metadata": {"max_completionTokens": None}}, "echo_metadata.max_completionTokens"),
+    ],
+)
+def test_nested_legacy_caps_are_rejected_before_metadata_is_translated_away(extra, expected_path):
+    with pytest.raises(SwarmError) as info:
+        anthropic.to_chat_body(body(**extra))
+    assert info.value.code is ErrorCode.unsupported_feature
+    assert [(error.field, error.code) for error in info.value.field_errors] == [
+        (expected_path, "a20_unsupported_budget")
+    ]
 
 
 def test_a_response_becomes_a_message_with_the_requested_model_and_usage():

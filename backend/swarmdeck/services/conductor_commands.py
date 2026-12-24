@@ -192,7 +192,7 @@ async def _execute(
                 raise ConfigurationBlocked("adapter_unavailable")
             settings = await session.get(ConductorSettings, 1)
             target = await adapter.prepare(session, settings.model if settings else None, row.messages)
-            bound = pricing.upper_bound_usd(target.spec, input_bytes=len(chat.encode(target.body)), max_output_tokens=adapter.max_tokens)
+            bound = pricing.upper_bound_usd(target.spec, input_bytes=len(chat.encode(target.body)), max_output_tokens=target.spec.default_max_output)
             admission = await paid_calls.admit(
                 session, kind=OperationKind.llm, safety=OperationSafety.nonrepeatable,
                 workflow_scope=f"conductor:{owner}", logical_action_key=_key(command_id), arguments_hash=digest,

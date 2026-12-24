@@ -33,7 +33,6 @@ from swarmdeck.wire.types import format_time, int_to_rev, money_to_decimal
 
 log = logging.getLogger("swarmdeck.verification")
 
-PROBE_MAX_TOKENS = 64
 PROBES: tuple[tuple[str, str], ...] = (
     ("identity", "Назови свою модель и разработчика одной короткой фразой. Только факт, без рассуждений."),
     ("format", 'Ответь только JSON без пояснений и без форматирования: {"ok": true}'),
@@ -114,8 +113,9 @@ def _parse_completion(raw: bytes) -> dict[str, Any]:
 def _bound(spec: ModelSpec, prompt: str) -> Decimal | None:
     if not spec.requires_reservation:
         return Decimal(0)
-    body = json.dumps({"model": spec.alias, "messages": [{"role": "user", "content": prompt}], "max_tokens": PROBE_MAX_TOKENS}).encode()
-    return pricing.upper_bound_usd(spec, input_bytes=len(body), max_output_tokens=PROBE_MAX_TOKENS)
+    body = json.dumps({"model": spec.alias, "messages": [{"role": "user", "content": prompt}]}).encode()
+    # This is the existing commercial worst-case reserve, never a model-request limit.
+    return pricing.upper_bound_usd(spec, input_bytes=len(body), max_output_tokens=spec.default_max_output)
 
 
 def _money(value: Decimal | None) -> str | None:
@@ -235,7 +235,7 @@ async def _claim(sessionmaker: async_sessionmaker[AsyncSession], request_id: uui
 
 async def _probe(gateway: Gateway, config: SourceConfig, spec: ModelSpec, request: VerificationRequestRow, name: str, prompt: str) -> dict[str, Any]:
     raw = await gateway.verify_call(
-        config, spec, messages=[{"role": "user", "content": prompt}], max_tokens=PROBE_MAX_TOKENS,
+        config, spec, messages=[{"role": "user", "content": prompt}],
         owner_id=request.owner_id, logical_key=f"verify:{request.request_id}:{config.source_id}:{spec.alias}:{name}",
     )
     return _parse_completion(raw)

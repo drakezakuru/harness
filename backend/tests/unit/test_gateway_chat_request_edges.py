@@ -31,7 +31,7 @@ def test_the_supported_fields_constant_matches_the_model_schema():
 def test_boundary_values_are_accepted():
     request = chat.parse_chat_request(
         body(temperature=0, top_p=1, presence_penalty=-2, frequency_penalty=2,
-             max_tokens=1, max_completion_tokens=1, seed=0)
+             seed=0)
     )
     values = (request.temperature, request.top_p, request.presence_penalty, request.frequency_penalty)
     assert values == (0, 1, -2, 2) and request.seed == 0
@@ -47,7 +47,6 @@ def test_boundary_values_are_accepted():
         {"top_p": -0.1}, {"top_p": 1.1},
         {"presence_penalty": -2.1}, {"presence_penalty": 2.1},
         {"frequency_penalty": -2.1}, {"frequency_penalty": 2.1},
-        {"max_tokens": -1}, {"max_completion_tokens": 0},
         {"model": ""}, {"model": "x" * 201},
     ],
 )
@@ -60,8 +59,6 @@ def test_values_out_of_range_are_validation_errors(fields):
     [
         ("model", 1), ("model", None),
         ("messages", None), ("messages", "x"), ("messages", {"role": "user"}),
-        ("max_tokens", 1.5), ("max_tokens", 1.0), ("max_tokens", True), ("max_tokens", "64"),
-        ("max_completion_tokens", 1.5),
         ("n", None), ("n", 1.0), ("n", "1"), ("n", True),
         ("seed", True), ("seed", "42"),
         ("stream", 1),
@@ -180,32 +177,64 @@ def test_an_unknown_field_inside_a_message_is_a_schema_error_not_an_unsupported_
     assert [(f.field, f.code) for f in error.field_errors] == [("messages.0.surprise", "extra_forbidden")]
 
 
-def test_requested_max_output_prefers_completion_tokens_over_max_tokens():
-    assert chat.parse_chat_request(body()).requested_max_output is None
-    assert chat.parse_chat_request(body(max_tokens=10)).requested_max_output == 10
-    assert chat.parse_chat_request(body(max_tokens=10, max_completion_tokens=50)).requested_max_output == 50
+@pytest.mark.parametrize(
+    "field",
+    [
+        "max_tokens", "max_completion_tokens", "max_output_tokens",
+        "maxTokens", "maxCompletionTokens", "maxOutputTokens", "max_completionTokens",
+        "MAX-TOKENS", "max-completion-tokens", "Max_Output_Tokens",
+    ],
+)
+@pytest.mark.parametrize("value", [None, 0, 1, "64", False])
+def test_a20_rejects_legacy_token_limits_without_aliasing_or_forwarding(field, value):
+    error = refuse(body(**{field: value}))
+    assert error.code is ErrorCode.unsupported_feature
+    assert [(f.field, f.code) for f in error.field_errors] == [(field, "a20_unsupported_budget")]
 
 
-def test_the_upstream_body_replaces_both_token_limits():
-    up = chat.upstream_payload(
-        chat.parse_chat_request(body(max_tokens=10, max_completion_tokens=50)),
-        upstream_model="up", max_output=50,
-    )
-    assert up["max_tokens"] == 50 and "max_completion_tokens" not in up
+@pytest.mark.parametrize(
+    ("extra", "expected_path"),
+    [
+        ({"echo_metadata": {"max_tokens": None}}, "echo_metadata.max_tokens"),
+        (
+            {"echo_metadata": [{"deeper": [{"maxCompletionTokens": None}]}]},
+            "echo_metadata[0].deeper[0].maxCompletionTokens",
+        ),
+        (
+            {"messages": [{"role": "user", "content": "x", "echo_metadata": {"MAX-TOKENS": None}}]},
+            "messages[0].echo_metadata.MAX-TOKENS",
+        ),
+        (
+            {"tools": [{"type": "function", "function": {"parameters": {
+                "properties": {"argument": {"max_output_tokens": None}},
+            }}}]},
+            "tools[0].function.parameters.properties.argument.max_output_tokens",
+        ),
+    ],
+)
+def test_a20_rejects_nested_legacy_caps_before_schema_validation_or_forwarding(extra, expected_path):
+    error = refuse(body(**extra))
+    assert error.code is ErrorCode.unsupported_feature
+    assert [(f.field, f.code) for f in error.field_errors] == [(expected_path, "a20_unsupported_budget")]
+
+
+def test_the_upstream_body_rejects_a_directly_constructed_legacy_request():
+    with pytest.raises(ValueError):
+        chat.ChatRequest(max_tokens=10)
 
 
 def test_client_stream_options_are_dropped_when_not_streaming():
     up = chat.upstream_payload(
         chat.parse_chat_request(body(stream_options={"include_usage": True})),
-        upstream_model="up", max_output=5,
+        upstream_model="up",
     )
     assert "stream_options" not in up and up["stream"] is False
 
 
-def test_the_upstream_body_of_a_minimal_request_carries_only_defaults_and_the_output_limit():
-    up = chat.upstream_payload(chat.parse_chat_request(body()), upstream_model="up", max_output=7)
-    assert set(up) == {"model", "messages", "stream", "n", "max_tokens"}
-    assert (up["model"], up["max_tokens"], up["stream"], up["n"]) == ("up", 7, False, 1)
+def test_the_upstream_body_of_a_minimal_request_has_no_token_limit():
+    up = chat.upstream_payload(chat.parse_chat_request(body()), upstream_model="up")
+    assert set(up) == {"model", "messages", "stream", "n"}
+    assert (up["model"], up["stream"], up["n"]) == ("up", False, 1)
 
 
 def test_encode_is_compact_utf8_and_refuses_nan():

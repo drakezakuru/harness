@@ -51,7 +51,7 @@ def _chat_failure(reason: str, *, unknown: bool) -> SwarmError:
 
 def bridge_chat(
     base_url: str, model: str, *, fallbacks: list[tuple[str, str]] | None = None, api_key: str = "bridge",
-    loader: Loader | None = None, timeout: float = 120.0, max_tokens: int = 2000,
+    loader: Loader | None = None, timeout: float = 120.0,
 ) -> ChatFn:
     async def targets() -> list[tuple[str, str]]:
         primary, extra = model, []
@@ -70,7 +70,7 @@ def bridge_chat(
             async with httpx.AsyncClient(timeout=timeout) as client:
                 try:
                     resp = await client.post(
-                        url.rstrip("/") + "/chat/completions", json={"model": name, "messages": messages, "max_tokens": max_tokens},
+                        url.rstrip("/") + "/chat/completions", json={"model": name, "messages": messages},
                         headers={"Authorization": f"Bearer {api_key}"},
                     )
                 except (httpx.ConnectError, httpx.PoolTimeout):

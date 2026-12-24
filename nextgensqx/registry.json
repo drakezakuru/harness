@@ -1,0 +1,494 @@
+{
+  "schema_version": 1,
+  "program": {
+    "program_id": "nextgensqx",
+    "plan_id": "322626b6-b49d-4713-8e7c-c855e450d77a",
+    "approved_body_revision": 4,
+    "title": "NextGenSqX: intent-first supervised autonomy on Sqwidix",
+    "phase": "phase0_intake",
+    "runtime_entrypoint_status": "not_established"
+  },
+  "vocabulary": {
+    "accepted": "A cited baseline fact or explicitly authorized intent matches this registry; it is not a test or review pass.",
+    "provisional": "Plausible or supplied configuration remains uncorroborated by the required evidence.",
+    "refused": "This claim is explicitly rejected as a source of CURRENT authority, not silently omitted.",
+    "current": "An observation of the pinned repository base, not a live-host inventory or a universal claim about later commits.",
+    "historical": "Separate legacy or intent material, not importable as current code, cache, statistics, or owner authorization.",
+    "intent": "An approved future contract or configured request, not an implemented or deployed capability.",
+    "no_source": "The named evidence is unavailable; no hidden reading, cached legacy value, or invented history is substituted."
+  },
+  "baseline": {
+    "commit": "75db3fad0aee9cffa6759f8856dd2be528f19f29",
+    "branch": "impl/nextgen-intake",
+    "repository": "https://github.com/drakezakuru/harness.git",
+    "ref": "refs/heads/impl/nextgen-intake",
+    "observed_head_sha": "07b0e23e3f32aba6a1b2e9cf8e680ced4a4a0f9f",
+    "definition": "CURRENT facts were anchored at the immutable original baseline. The separately trusted original CLI source observation was the stated origin repository, canonical non-default ref, and its exact observed head. Before source validation its selected ref must still resolve to this exact head; base/head/default ancestry, actual object hashes, line anchors and named baseline absences are rechecked. This is an observation, not candidate acceptance or a runtime claim."
+  },
+  "registry_ownership": {
+    "integrator_thread_id": "a1ac4355-7c99-4b65-bbd8-741e3ea73e50",
+    "integrator_thread_id_note": "NextGenSqX Oracle Captain is the assigned single integrator; Phase 0 workers neither self-approve nor merge their own changes.",
+    "single_integrator_required": true,
+    "accepted_record_before_mutation": true,
+    "worker_may_merge": false,
+    "candidate_binding_required": true
+  },
+  "sources": [
+    {
+      "source_id": "src-loop",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/loop.py",
+      "content_sha256": "6607a521d91643e2a896102edae9b0befb95d46e11776779ca2b2db6346d23f2",
+      "observations": [
+        {"line_start": 4317, "line_end": 4319, "contains": ["def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str = \"lead\")"]},
+        {"line_start": 4344, "line_end": 4352, "contains": ["loop.goal = task", "Задача: {task}", "session.append_step({\"kind\": \"start\", \"task\": task})"]}
+      ],
+      "no_readings": false,
+      "note": "The cited forwarding path is ordinary text-task execution; this observation is not extended to every other compatibility route."
+    },
+    {
+      "source_id": "src-goal",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/goal.py",
+      "content_sha256": "ef46f0484248b5ad132b5c08973360c32b76ae93111787ff02a3c0ba5dd5c7e7",
+      "observations": [{"line_start": 97, "line_end": 106, "contains": ["class GoalSpec:", "objective: str", "checks: tuple[GoalCheck, ...]", "source: str = \"owner\""]}],
+      "no_readings": false,
+      "note": "Existence of a structured goal DTO does not by itself prove it is forwarded through a supervisor."
+    },
+    {
+      "source_id": "src-mission",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/mission_contract.py",
+      "content_sha256": "4fa104ec910c001cd24b0aebda33d8db1313d35b6d3034089281b5535b1e2211",
+      "observations": [{"line_start": 23, "line_end": 30, "contains": ["class MissionContract"]}],
+      "no_readings": false,
+      "note": "Only the presence of the contract definition is claimed here."
+    },
+    {
+      "source_id": "src-acceptance",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/acceptance.py",
+      "content_sha256": "f94b3aa0429206fdf99d91aede58cd7c796f11768eb681d029e42d27996fc0f1",
+      "observations": [{"line_start": 381, "line_end": 387, "contains": ["class AcceptanceBoard"]}],
+      "no_readings": false,
+      "note": "Only the board definition is cited; no autonomous action selection or scheduler is attributed to it."
+    },
+    {
+      "source_id": "src-reviewer",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/reviewer.py",
+      "content_sha256": "706a040e76ef9ad8ca5528e63530fd6ce573e1ab1fab45799b87b2f4ae8554fa",
+      "observations": [
+        {"line_start": 40, "line_end": 60, "contains": ["class ReviewerSession:", "clean fresh `messages`", "read_only=True", "verification_runner", "verification_check_ids"]},
+        {"line_start": 62, "line_end": 88, "contains": ["strictly goal, safe changed file paths, and compact diff summary", "f\"Changed files: {', '.join(safe_files)", "f\"Diff summary: {diff_summary[:2000]}\""]},
+        {"line_start": 89, "line_end": 125, "contains": ["self.verification_runner.run(check_id)", "if verdict == \"pass\""]}
+      ],
+      "no_readings": false,
+      "note": "The current clean prompt and compact-diff inputs are observed as a migration source, not claimed to bind an immutable whole candidate body and tail."
+    },
+    {
+      "source_id": "src-sidecar",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness-remote/src/harness_remote/sidecar.py",
+      "content_sha256": "e93122c96a0e753718d2b9d63df7261b05b3013204af83979c61c41679197b64",
+      "observations": [
+        {"line_start": 1073, "line_end": 1096, "contains": ["def _review_cycle", "ArbiterEscalator()", "max_verify_retries"]},
+        {"line_start": 1118, "line_end": 1126, "contains": ["ReviewerSession(workspace=self.workspace", "changed_files=changed", "diff_summary=\"Local check outcomes: \"", "if result.verdict == \"fail\":"]}
+      ],
+      "no_readings": false,
+      "note": "This call site supplies compact review inputs; it is not registered as a NextGen process supervisor."
+    },
+    {
+      "source_id": "src-cron",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/cron_store.py",
+      "content_sha256": "bb86c9360bf8f096fac2f5cc2156e845d095ae6537dab863d21725158957d266",
+      "observations": [{"line_start": 277, "line_end": 299, "contains": ["class CronJob", "enabled: bool = False", "paused: bool = False", "seconds: int | None", "steps: int | None"]}],
+      "no_readings": false,
+      "note": "Existing durable cron definitions are not evidence that a NextGen scheduling program has been created or that its next task is durable."
+    },
+    {
+      "source_id": "src-cron-tick",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/cron_runner.py",
+      "content_sha256": "5969e42bb84a92818806c123a149c1f46087dd8b2d3ccf6025e18450ecde2e59",
+      "observations": [{"line_start": 1262, "line_end": 1281, "contains": ["def run_cron_tick", "now_utc", "respect_scheduler_flag: bool", "run_startup_recovery: bool = False"]}],
+      "no_readings": false,
+      "note": "The tick entry is a source for bounded durable-action recovery design, not a complete NextGen owner-intent scheduler."
+    },
+    {
+      "source_id": "src-sqlite",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/distributed/store.py",
+      "content_sha256": "7d0196a738f7e02945c1f86864f384599b06766b35595041d02e4e9ea9cb7073",
+      "observations": [{"line_start": 126, "line_end": 151, "contains": ["class SqliteStore", "PRAGMA journal_mode=WAL", "threading.RLock", "def write_transaction(self):", "BEGIN IMMEDIATE"]}],
+      "no_readings": false,
+      "note": "This is a local transaction/locking implementation to inspect during state design, not a deployed NextGen state store."
+    },
+    {
+      "source_id": "src-monitor",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/swarm_monitor.py",
+      "content_sha256": "6f24f02e6ac73dc67c3abcbb167ca9686c34a85c74f819bc63d2b6308d3a04fe",
+      "observations": [{"line_start": 58, "line_end": 100, "contains": ["class StallAlert", "class SwarmMonitor", "def evaluate", "if job_done or not live"]}],
+      "no_readings": false,
+      "note": "An existing typed stall detector is migration context; it is not the requested whole-program resource/focus scheduler."
+    },
+    {
+      "source_id": "src-model-config",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "harness/src/harness/config.py",
+      "content_sha256": "84fafbec6858c538c51a0a5ed75cd2ceb0cee1d5d5b702d8638a6df368868d77",
+      "observations": [{"line_start": 35, "line_end": 55, "contains": ["Model ID", "PROFILE_NAME", "base_url", "model", "key_file", "provider_max_output_tokens", "Both unset means `max_tokens` is omitted"]}],
+      "no_readings": false,
+      "note": "Profile-name grammar is not a provider-model catalog. The config source must be re-read and pinned during later provider wiring."
+    },
+    {
+      "source_id": "src-root-readme",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "path": "README.md",
+      "content_sha256": "c6354ef192bab13c46b96b5c0b3efc8f85d1505290ee5e3cec73174697367a3b",
+      "observations": [
+        {"line_start": 1, "line_end": 11, "contains": ["Sqwidix — локальный агент для работы с кодом", "Агентское ядро и CLI", "Удалённый слой", "Desktop"]},
+        {"line_start": 49, "line_end": 77, "contains": ["## 9 core-команд", "`sqwidix run`", "## Правило A20", "`max_tokens` провайдеру не отправляется"]}
+      ],
+      "no_readings": false,
+      "note": "Existing product families and shared verification behavior are separate from evidence of the proposed NextGenSqX implementation."
+    },
+    {
+      "source_id": "src-approved-plan",
+      "kind": "approval_plan",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "path": "plan:322626b6-b49d-4713-8e7c-c855e450d77a",
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": false,
+      "note": "The approved plan body was read at body revision 4 through the Deck thread. It authorizes a future contract, not its own completion or a production rollout."
+    },
+    {
+      "source_id": "src-phase0-configuration",
+      "kind": "delegated_configuration",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "path": "request:708f38d2-a752-42c7-be2f-3f8ccdff2cdd",
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": false,
+      "note": "The acting-for-user parent supplied gpt-6.1-sol-plus, fallback deepseek-v4.1-flash-1214-t2 and review profiles deepseek-a/claude-haiku in this work request. Provenance for these non-secret configuration strings; not evidence of provider availability or an invocation."
+    },
+    {
+      "source_id": "legacy-rlayer",
+      "kind": "legacy_path",
+      "temporal_scope": "historical",
+      "status": "no_source",
+      "path": "RLAYER.md",
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": true,
+      "note": "git cat-file at the pinned base reports this requested historical path absent; no content or report from it was read."
+    },
+    {
+      "source_id": "legacy-todo",
+      "kind": "legacy_path",
+      "temporal_scope": "historical",
+      "status": "no_source",
+      "path": "TODO.md",
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": true,
+      "note": "Absent at the pinned base; no cached legacy TODO is promoted to a current task."
+    },
+    {
+      "source_id": "legacy-w45",
+      "kind": "legacy_path",
+      "temporal_scope": "historical",
+      "status": "no_source",
+      "path": "docs/W45.md",
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": true,
+      "note": "The W45.md/compatibility/progression path named by the plan is absent at the base. This is not a claim that no W45-shaped source could exist elsewhere in every commit."
+    },
+    {
+      "source_id": "legacy-main-story",
+      "kind": "legacy_path",
+      "temporal_scope": "historical",
+      "status": "no_source",
+      "path": "docs/ГЛАВНОЕ.md",
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": true,
+      "note": "Absent at the pinned base; no story or current execution fact was imported."
+    },
+    {
+      "source_id": "legacy-next-task-store",
+      "kind": "legacy_path",
+      "temporal_scope": "historical",
+      "status": "no_source",
+      "path": null,
+      "absence_checked_paths": [],
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": true,
+      "note": "The old canonical next-task store named in the plan has no identified repository source or readable path. It is registered as unavailable authority, not guessed to be a particular file; no store was read or migrated."
+    },
+    {
+      "source_id": "missing-nextgen-proof",
+      "kind": "repository_file",
+      "temporal_scope": "current",
+      "status": "no_source",
+      "path": "nextgensqx/evidence/supervisor-acceptance.json",
+      "absence_checked_paths": ["nextgensqx/program.py", "nextgensqx/registry.json"],
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": true,
+      "note": "No separate NextGen supervisor entrypoint or completed acceptance record exists at this base. This lack of imported acceptance evidence is not a live-process or VPS inventory."
+    },
+    {
+      "source_id": "runtime-provider-catalog",
+      "kind": "runtime_provider_catalog",
+      "temporal_scope": "current",
+      "status": "no_source",
+      "path": null,
+      "content_sha256": null,
+      "observations": [],
+      "no_readings": true,
+      "note": "No upstream provider catalog or live model/profile invocation was inspected in Phase 0. The requested identity strings are recorded solely as supplied configuration; provider semantics remain unknown."
+    }
+  ],
+  "historical_sources": [],
+  "claims": [
+    {
+      "claim_id": "current-loop-text-forwarding",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "statement": "CURRENT cited run_task/_run_claimed forwarding path accepts task as text, assigns loop.goal, and appends session start/task text; it does not expose a supervisor select action. The separate GoalSpec and MissionContract/AcceptanceBoard definitions are migration inputs, not proof of end-to-end supervisor forwarding.",
+      "source_entry_ids": ["src-root-readme", "src-loop", "src-goal", "src-mission", "src-acceptance"],
+      "acceptance_ids": ["accept-future-cycle"]
+    },
+    {
+      "claim_id": "current-compact-review-input",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "statement": "CURRENT ReviewerSession builds a clean read-only prompt from goal, changed paths and at most 2000 characters of diff_summary; the cited sidecar call supplies changed paths and local-check outcomes. This is not accepted as a complete immutable candidate body/final-tail review or two-profile typed verdict.",
+      "source_entry_ids": ["src-reviewer", "src-sidecar"],
+      "acceptance_ids": ["accept-current-review", "accept-future-review"]
+    },
+    {
+      "claim_id": "current-recovery-building-blocks",
+      "temporal_scope": "current",
+      "status": "accepted",
+      "statement": "CURRENT cron, cron tick, SQLite WAL/transaction, and stall-monitor implementations expose primitives named by their cited lines. They are not accepted as durable next-task authority, owner intent, whole-program recovery, or a NextGen next-best-authority scheduler.",
+      "source_entry_ids": ["src-cron", "src-cron-tick", "src-sqlite", "src-monitor"],
+      "acceptance_ids": ["accept-future-recovery", "accept-future-scheduler"]
+    },
+    {
+      "claim_id": "current-no-supervisor-ready-proof",
+      "temporal_scope": "current",
+      "status": "refused",
+      "statement": "The assertion that an autonomous NextGenSqX supervisor is already implemented, safe, accepted, running, or production-ready is refused. A plan and descriptions of existing cron/self-development code are not such proof. No live-host inventory is claimed.",
+      "source_entry_ids": ["missing-nextgen-proof", "src-root-readme", "src-approved-plan"],
+      "acceptance_ids": ["accept-no-source", "accept-future-cycle"]
+    },
+    {
+      "claim_id": "historical-default-authority",
+      "temporal_scope": "historical",
+      "status": "refused",
+      "statement": "RLayer/Hermes-style historical intent, TODO, W45 progression, docs/ГЛАВНОЕ, or an unlocated old canonical next-task store must remain the default/next authority. Refused: none may supply CURRENT code, next-task, cache, or statistics; a visible explicit owner instruction takes precedence over generic memory.",
+      "source_entry_ids": ["legacy-rlayer", "legacy-todo", "legacy-w45", "legacy-main-story", "legacy-next-task-store"],
+      "acceptance_ids": ["accept-no-source", "accept-authority"]
+    },
+    {
+      "claim_id": "intent-owner-build",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT accepted: implement the existing approved NextGenSqX plan with delegated implementation resources. Neither approval nor these generated documents prove implementation, merge, safe autonomy, deployment, or release.",
+      "source_entry_ids": ["src-approved-plan"],
+      "acceptance_ids": ["accept-authority"]
+    },
+    {
+      "claim_id": "intent-non-default-pr",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT accepted: ordinary Sqwidix behavior stays the default; NextGen integrates on a non-default branch with green checks and a verified PR. Squash/deletion policy belongs to the integrator. This Phase 0 worker may commit only nextgensqx/** and docs/README.md and may not push, open a PR, merge, or deploy.",
+      "source_entry_ids": ["src-approved-plan"],
+      "acceptance_ids": ["accept-authority"]
+    },
+    {
+      "claim_id": "intent-explicit-review-profiles",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT: route different independent reviews through profile IDs deepseek-a and claude-haiku. Their resolved model IDs are null in this registry rather than guessed from profile names. Existing profile grammar does not establish either profile's upstream availability.",
+      "source_entry_ids": ["src-approved-plan", "src-model-config", "src-phase0-configuration"],
+      "acceptance_ids": ["accept-configuration", "accept-future-review"]
+    },
+    {
+      "claim_id": "current-provider-semantics-unverified",
+      "temporal_scope": "current",
+      "status": "provisional",
+      "statement": "No cached/live provider catalog examined in this Phase 0 task establishes gpt-6.1-sol-plus or deepseek-v4.1-flash-1214-t2 as available current upstream model identities or resolves the deepseek-a/claude-haiku profile semantics. Treat all four recorded strings as supplied configuration and keep provider semantics provisional.",
+      "source_entry_ids": ["runtime-provider-catalog", "src-model-config", "src-approved-plan", "src-phase0-configuration"],
+      "acceptance_ids": ["accept-configuration"]
+    },
+    {
+      "claim_id": "intent-explicit-model-identities",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT: the supplied implementer model identity is gpt-6.1-sol-plus and the supplied fallback identity is deepseek-v4.1-flash-1214-t2; selected review profile IDs are deepseek-a and claude-haiku. These are explicit strings, not silently defaulted or asserted legacy model IDs. Runtime wiring must resolve and verify them without exposing credentials.",
+      "source_entry_ids": ["src-approved-plan", "src-phase0-configuration"],
+      "acceptance_ids": ["accept-configuration"]
+    },
+    {
+      "claim_id": "intent-intent-first-cycle",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT: before dispatch persist program/task, owner/base, grant, ownership/isolation, selected action/input hashes, seconds/steps/cycles, evidence, and stop/pause semantics. Defining a type alone does not prove action selection or autonomously chosen goals. Unchecked scope, candidate identity, or recovery stays non-accepted.",
+      "source_entry_ids": ["src-approved-plan", "src-loop", "src-goal", "src-mission", "src-acceptance"],
+      "acceptance_ids": ["accept-future-cycle"]
+    },
+    {
+      "claim_id": "intent-two-profile-candidate-review",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT: bind reviewers to immutable candidate SHA, whole-body and tail hashes, findings, and executed check IDs; after repairs rebind the new candidate as well as whole-body context. The technical deepseek-a and client/reliability claude-haiku sessions support typed accepted|repair_required|verification_required|inconclusive|blocked_owner|rejected outputs; model approved=true alone is never enough.",
+      "source_entry_ids": ["src-approved-plan", "src-reviewer", "src-sidecar"],
+      "acceptance_ids": ["accept-future-review", "accept-record-contract"]
+    },
+    {
+      "claim_id": "intent-durable-recovery-and-outbox",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT: owner/stop/pause intent and durable selected actions survive conflicts/reboot, foreground input has bounded priority, repair code and dirty/unknown state do not silently become current base. At-least-once delivery stops publishing while its result is unknown and requiring reconciliation; absent process-local evidence is not success.",
+      "source_entry_ids": ["src-approved-plan", "src-cron", "src-cron-tick", "src-sqlite", "src-monitor"],
+      "acceptance_ids": ["accept-future-recovery", "accept-record-contract"]
+    },
+    {
+      "claim_id": "intent-resource-and-focus-policy",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT: a bounded supervisor, not one always-on heavy worker, uses budget/CI/review-backlog visibility and explicit focus/priority to choose run, verify, repair, research, wait, or owner action. Caps and retries require observable reasons; no unbounded queue, running examine callback, or hidden production change is created in Phase 0.",
+      "source_entry_ids": ["src-approved-plan", "src-monitor"],
+      "acceptance_ids": ["accept-future-scheduler"]
+    },
+    {
+      "claim_id": "intent-a20-and-provider-parity",
+      "temporal_scope": "intent",
+      "status": "accepted",
+      "statement": "INTENT: budgets are seconds/steps/cycles only. max_tokens is not invented or emitted from core, parity, or server budget paths; any provider-required honest maximum needs its explicit opt-in and a diffed request body through offline parity checks. This registry neither changes baseline producers nor claims their tests have been run for NextGen.",
+      "source_entry_ids": ["src-approved-plan", "src-model-config"],
+      "acceptance_ids": ["accept-future-provider"]
+    }
+  ],
+  "acceptance_requirements": [
+    {"acceptance_id": "accept-no-source", "requirement": "Prove named baseline absences with git cat-file and preserve historical intent separately from current evidence; no invented legacy source or supervisor acceptance.", "supported_claim_ids": ["current-no-supervisor-ready-proof", "historical-default-authority"], "execution_status": "not_executed"},
+    {"acceptance_id": "accept-authority", "requirement": "Preserve item-bound Build and Non-default+PR intent, single integrator ownership, and separately authorized production/merge boundaries.", "supported_claim_ids": ["historical-default-authority", "intent-owner-build", "intent-non-default-pr"], "execution_status": "not_executed"},
+    {"acceptance_id": "accept-current-review", "requirement": "Pin the current clean-review input source and boundary historically without promoting compact text input to a whole-candidate verdict.", "supported_claim_ids": ["current-compact-review-input"], "execution_status": "not_executed"},
+    {"acceptance_id": "accept-configuration", "requirement": "Retain supplied model/profile strings while leaving provider semantics and profile resolution unverified; never infer a provider from a model string.", "supported_claim_ids": ["intent-explicit-review-profiles", "current-provider-semantics-unverified", "intent-explicit-model-identities"], "execution_status": "not_executed"},
+    {"acceptance_id": "accept-future-cycle", "requirement": "Later stages must demonstrate durable intent/action selection before dispatch, typed goals/results, retained budgets, and an actually wired experimental entrypoint with negative UI/status/fixture evidence.", "supported_claim_ids": ["current-loop-text-forwarding", "current-no-supervisor-ready-proof", "intent-intent-first-cycle"], "execution_status": "future_gate"},
+    {"acceptance_id": "accept-future-review", "requirement": "Two differently profiled independent reviewers bind immutable candidate, whole-body/tail hashes, findings and executed checks. Parse, terminating, lost-part, negative-controls, repair/tail and one/both-reject cases block acceptance.", "supported_claim_ids": ["current-compact-review-input", "intent-explicit-review-profiles", "intent-two-profile-candidate-review"], "execution_status": "future_gate"},
+    {"acceptance_id": "accept-future-recovery", "requirement": "Cancel, interrupt, foreground action, reboot, duplicate/outbox unknown, and interrupted candidate integration have reversible evidence-driven recovery; not a claimed success from stale plan text.", "supported_claim_ids": ["current-recovery-building-blocks", "intent-durable-recovery-and-outbox"], "execution_status": "future_gate"},
+    {"acceptance_id": "accept-future-scheduler", "requirement": "Visible priority/stop and bounded workers, CI/review backpressure, repair-first stalled programs, retry identity/idempotency and resource caps have dark, mixed-load-and-focus E2E evidence; claim no supervisor before that gate.", "supported_claim_ids": ["current-recovery-building-blocks", "intent-resource-and-focus-policy"], "execution_status": "future_gate"},
+    {"acceptance_id": "accept-record-contract", "requirement": "Cross-check source/claim/intent/acceptance references, immutable candidate and test evidence, independent reviewer identities and hashes, and pending/unknown outbox semantics using the experiment schemas.", "supported_claim_ids": ["intent-two-profile-candidate-review", "intent-durable-recovery-and-outbox"], "execution_status": "not_executed"},
+    {"acceptance_id": "accept-future-provider", "requirement": "Offline offline/mock request-body diff and parity tests prove no invented token limits and correct model/fallback handling, without exposing secrets or treating connectivity as behavioral acceptance.", "supported_claim_ids": ["intent-a20-and-provider-parity"], "execution_status": "future_gate"}
+  ],
+  "future_execution_trust_contract": {
+    "contract_id": "phase0-future-execution-trust-requirements",
+    "phase0_status": "deferred_to_explicit_future_acceptance_gates",
+    "runtime_established": false,
+    "execution_capability_claimed": false,
+    "note": "Every requirement remains mandatory before an executing NextGenSqX can be accepted. This Phase 0 record neither assigns itself runtime authority nor implements provider dispatch, leases, deadlines, durable execution or scheduling; those belong to their separately accepted phases 2-4 gates.",
+    "requirements": [
+      {"requirement_id": "durable_intent_before_dispatch", "required_phase": 2, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-cycle", "requirement": "Persist accepted owner/program/task authority, selected action and exact input before any dispatch."},
+      {"requirement_id": "bounded_seconds_steps_cycles", "required_phase": 2, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-cycle", "requirement": "Enforce only explicit seconds, steps/cycles budgets; never invent a provider max_tokens budget."},
+      {"requirement_id": "worktree_scope_fencing", "required_phase": 2, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-cycle", "requirement": "Fence execution to owned paths and an isolated worktree, rejecting authorization, protected-path and prefix-collision escapes."},
+      {"requirement_id": "actor_lease_fencing_and_deadlines", "required_phase": 2, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-cycle", "requirement": "Bind actor identity, renewable lease, fencing generation, start/stop deadlines and timeout/replaced-actor rejection."},
+      {"requirement_id": "durable_cancellable_execution", "required_phase": 2, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-recovery", "requirement": "Demonstrate durable start, cancellation, interruption, restart and exact-state recovery in the accepted experimental entrypoint."},
+      {"requirement_id": "outbox_reconciliation", "required_phase": 3, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-recovery", "requirement": "Enforce idempotent delivery, at-least-once send bounds, receiver outcome evidence and reconciliation of unknown results."},
+      {"requirement_id": "immutable_candidate_reviews", "required_phase": 3, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-review", "requirement": "Run fresh independent complete base-to-candidate reviews with typed findings and repair/reject obligations; never self-accept."},
+      {"requirement_id": "provider_identity_and_parity", "required_phase": 3, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-provider", "requirement": "Resolve configured identities without credential disclosure and demonstrate offline request-body and timeout/retry behavior."},
+      {"requirement_id": "resource_focus_scheduler", "required_phase": 4, "phase0_status": "required_future_gate", "required_before_execution": true, "acceptance_id": "accept-future-scheduler", "requirement": "Accept bounded resource/focus scheduling only after dark, mixed-load, priority, stop and backpressure E2E proof."}
+    ]
+  },
+  "authorization": {
+    "build": {
+      "status": "accepted",
+      "temporal_scope": "intent",
+      "selected_option": "Build NextGenSqX по плану Deck; use delegated VPS resources within explicit owner/project boundaries.",
+      "owner_item_id": "cff7c078-f546-4bd3-8598-91aad47f9797/ba349014-2d02-4563-be1e-96250a9db4ed",
+      "scope": "Implementation of the existing approved NextGenSqX plan, not production, main integration, secrets export, or uncontrolled background work.",
+      "implementation_completed_by_grant": false
+    },
+    "non_default_integration": {
+      "status": "accepted",
+      "temporal_scope": "intent",
+      "default_target": "non_default_integration_branch",
+      "verified_pr_required": true,
+      "integrator_item_id": "4383c6e0-b151-4cdc-be0a-468171e1db75/d357a681-dcb8-4247-8c5a-e8b34e02b053"
+    },
+    "production_boundary": {"separate_owner_authorization_required": true, "deployment_established": false},
+    "this_phase0_worker": {
+      "owned_paths": ["nextgensqx/**", "docs/README.md"],
+      "may_push": false,
+      "may_open_pr": false,
+      "may_merge": false,
+      "may_deploy": false
+    }
+  },
+  "model_configuration": {
+    "configuration_claim_id": "intent-explicit-model-identities",
+    "provider_catalog_claim_id": "current-provider-semantics-unverified",
+    "implementer": {
+      "requested_model_id": "gpt-6.1-sol-plus",
+      "configured_identity_status": "unverified_configuration_string"
+    },
+    "fallback": {
+      "requested_model_id": "deepseek-v4.1-flash-1214-t2",
+      "configured_identity_status": "unverified_configuration_string",
+      "on_profile_error": "record_and_wait_not_invent_an_identity"
+    },
+    "review_profiles": [
+      {"profile_id": "deepseek-a", "review_role": "independent_read_only_review", "resolved_model_id": null, "independent_session_required": true, "identity_status": "configured_profile_id_not_a_verified_provider_model"},
+      {"profile_id": "claude-haiku", "review_role": "independent_read_only_review", "resolved_model_id": null, "independent_session_required": true, "identity_status": "configured_profile_id_not_a_verified_provider_model"}
+    ],
+    "provider_catalog": {
+      "semantics_status": "unverified",
+      "provider_name_inferred_from_strings": false,
+      "live_invocation_performed": false,
+      "note": "Configuration strings, including names containing vendor-like words, are not a provider inventory. Resolve owner-configured local routes without reading or recording any credential file; verify exact cache snapshot/identity separately."
+    }
+  },
+  "implementation_boundaries": {
+    "supervisor_ready_claim_id": "current-no-supervisor-ready-proof",
+    "current_scope": "Living registry, experimental contracts, validator, illustrative unexecuted fixtures, and documentation index only. This Phase 0 task does not create nextgen_supervisor.py or wire a cyclic supervisor.",
+    "no_production_claim": true,
+    "release_queue_modified": false,
+    "attempt_schema": "schemas/attempt.schema.json",
+    "review_schema": "schemas/review.schema.json",
+    "outbox_schema": "schemas/outbox.schema.json"
+  }
+}

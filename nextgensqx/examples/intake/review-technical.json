@@ -1,0 +1,96 @@
+{
+  "schema_version": 2,
+  "record_kind": "experiment_fixture",
+  "record_status": "provisional",
+  "review_id": "review.fixture.technical",
+  "attempt_id": "attempt.fixture.root",
+  "candidate_sha": "1111111111111111111111111111111111111111",
+  "reviewer": {
+    "profile_id": "deepseek-a",
+    "session_id": "fixture-independent-technical-session",
+    "backend_session_id": "fixture-independent-technical-backend",
+    "requested_model_id": "deepseek-a",
+    "resolved_model_id": "declared-deepseek-a",
+    "resolved_provider_id": "declared-fixture-provider",
+    "identity_status": "unverified_configuration_string",
+    "identity_artifact": {
+      "reference": "synthetic://identity-technical",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "byte_length": 0,
+      "digest_status": "declared_in_session",
+      "whole_artifact_loaded": false
+    },
+    "independent_from_implementer": true,
+    "clean_context": true,
+    "read_only": true,
+    "independent_session": true,
+    "received_implementer_history": false
+  },
+  "required_check_ids": [
+    "declared.intake-shape",
+    "declared.pr-intake-shape"
+  ],
+  "requested_check_ids": [
+    "declared.intake-shape",
+    "declared.pr-intake-shape"
+  ],
+  "executed_check_ids": [],
+  "whole_body": {
+    "candidate_sha": "1111111111111111111111111111111111111111",
+    "artifact": {
+      "reference": "synthetic://body-technical",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "byte_length": 0,
+      "digest_status": "unverified_declaration",
+      "whole_artifact_loaded": false
+    }
+  },
+  "tail": {
+    "candidate_sha": "1111111111111111111111111111111111111111",
+    "artifact": {
+      "reference": "synthetic://tail-technical",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "byte_length": 0,
+      "digest_status": "unverified_declaration",
+      "whole_artifact_loaded": false
+    },
+    "full_tail_reviewed": false,
+    "repairs_since_body_review": 0,
+    "current_branch_head_used_instead": false,
+    "diff_encoding": "git-diff-binary-full-index-v1"
+  },
+  "verdict": "repair_required",
+  "verdict_reason": "Unverified schema fixture: no execution, provider call or independent review occurred.",
+  "findings": [
+    {
+      "finding_id": "finding.fixture.parent-repair",
+      "status": "open",
+      "locator": "nextgensqx/examples/intake/attempt-root.json",
+      "summary": "Declared parent finding requiring a new candidate; no actual defect is asserted.",
+      "resolution_kind": "unresolved",
+      "resolution_candidate_sha": null,
+      "resolution_reason": "",
+      "resolution_evidence_artifacts": [],
+      "owner_action_id": null,
+      "owner_action": null,
+      "owner_reference": null,
+      "next_allowed_transition": "not_applicable",
+      "owner_action_evidence": []
+    },
+    {
+      "finding_id": "finding.fixture.parent-verification",
+      "status": "verification_required",
+      "locator": "nextgensqx/examples/intake/attempt-root.json",
+      "summary": "Declared parent finding requiring separately observed verification.",
+      "resolution_kind": "unresolved",
+      "resolution_candidate_sha": null,
+      "resolution_reason": "",
+      "resolution_evidence_artifacts": [],
+      "owner_action_id": null,
+      "owner_action": null,
+      "owner_reference": null,
+      "next_allowed_transition": "not_applicable",
+      "owner_action_evidence": []
+    }
+  ]
+}

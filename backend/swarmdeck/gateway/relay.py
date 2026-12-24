@@ -610,16 +610,10 @@ class Gateway:
         purpose: CredentialPurpose = CredentialPurpose.task,
         workflow_scope: str | None = None,
     ) -> ChatResult:
-        max_output = request.requested_max_output or spec.default_max_output
-        if max_output > spec.max_output_cap:
-            raise SwarmError(
-                ErrorCode.unsupported_feature,
-                field_errors=[FieldError(field="max_tokens", code="above_source_cap")],
-            )
-        payload = chat.upstream_payload(request, upstream_model=spec.upstream_model, max_output=max_output)
+        payload = chat.upstream_payload(request, upstream_model=spec.upstream_model)
         body = chat.encode(payload)
         reserve = spec.requires_reservation
-        bound = pricing.upper_bound_usd(spec, input_bytes=len(body), max_output_tokens=max_output) if reserve else None
+        bound = pricing.upper_bound_usd(spec, input_bytes=len(body), max_output_tokens=spec.default_max_output) if reserve else None
         price_known = (bound is not None) if reserve else True
         arguments_hash = chat.request_hash(
             payload, adapter=ADAPTER, source_id=str(source.source_id), source_revision=source.revision,
@@ -726,12 +720,12 @@ class Gateway:
             raise
 
     async def verify_call(
-        self, source: SourceConfig, spec: ModelSpec, *, messages: list[dict[str, str]], max_tokens: int, owner_id: uuid.UUID, logical_key: str
+        self, source: SourceConfig, spec: ModelSpec, *, messages: list[dict[str, str]], owner_id: uuid.UUID, logical_key: str
     ) -> bytes:
         """Один вызов проверки по просьбе владельца: **закреплённый** источник, без маршрутизации и без fallback, с обычным допуском
         бюджета и учётом расхода. Ключ читается с назначением `verify` (только выбранные ключи владельца, зона owner). Тело ответа
         источника возвращается вызывающему как есть; решения по маршрутам из него не принимаются."""
-        raw = json.dumps({"model": spec.alias, "messages": messages, "max_tokens": max_tokens, "stream": False}).encode()
+        raw = json.dumps({"model": spec.alias, "messages": messages, "stream": False}).encode()
         request = chat.parse_chat_request(raw)
         auth = AuthContext(
             principal_id=owner_id, principal_kind=PrincipalKind.owner, owner_id=owner_id, capability_refs=("llm.free", "llm.paid")

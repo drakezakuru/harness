@@ -184,22 +184,14 @@ def test_config_dump_redacts_secret_keys() -> None:
     assert clean["owner"]["api_base"] == "https://owner.invalid"
 
 
-def test_config_dump_keeps_numeric_token_budgets_and_stays_parseable() -> None:
-    """*_tokens with a numeric/off value is a budget, not a credential.
-
-    Redacting it made the dump fail the strict loader (found while merging Phase C):
-    `max_output_tokens` and `skills.context_budget_tokens` must survive verbatim.
-    """
-    data = {"model": {"max_output_tokens": 32768, "max_output_tokens_off": "off"},
-            "skills": {"context_budget_tokens": 1500}}
-    clean = redact_config(data)
-    assert clean["model"]["max_output_tokens"] == 32768
-    assert clean["model"]["max_output_tokens_off"] == "off"
+def test_config_dump_keeps_content_budgets_and_stays_parseable() -> None:
+    """A content-sizing budget is not a credential or a provider output cap."""
+    clean = redact_config({"model": {"model": "local"}, "skills": {"context_budget_tokens": 1500}})
     assert clean["skills"]["context_budget_tokens"] == 1500
-    cfg = parse_config({"model": {"max_output_tokens": 32768}, "skills": {"context_budget_tokens": 1500}})
+    cfg = parse_config({"skills": {"context_budget_tokens": 1500}})
     roundtrip = parse_config(json.loads(dump_json(cfg)))
-    assert roundtrip.model.max_output_tokens == 32768
     assert roundtrip.skills.context_budget_tokens == 1500
+    assert "max_output_tokens" not in dump_json(cfg)
     # A20: [limits].tokens is rejected on input — the dump must not emit it.
     assert "tokens" not in dump_json(cfg).split('"limits"', 1)[1].split("}", 1)[0]
 

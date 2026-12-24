@@ -46,13 +46,14 @@ async def test_set_limits_checks_bounds_revision_and_audits(sessionmaker):
 
 async def test_resolver_uses_db_over_env_and_caches(sessionmaker):
     now = [0.0]
-    resolver = agent_limits.LimitsResolver(sessionmaker, env_steps=400, env_tokens=8192, clock=lambda: now[0])
-    assert (await resolver.max_steps(), await resolver.max_tokens()) == (400, 8192)
+    resolver = agent_limits.LimitsResolver(sessionmaker, env_steps=400, clock=lambda: now[0])
+    assert await resolver.max_steps() == 400
     async with transaction(sessionmaker) as session:
         await agent_limits.set_limits(session, max_steps=20, max_tokens=None, expected_revision=1, actor_id=OWNER, correlation_id=uuid.uuid4())
     assert await resolver.max_steps() == 400  # кэш ещё живой
     now[0] = 31.0
-    assert (await resolver.max_steps(), await resolver.max_tokens()) == (20, 8192)
+    assert await resolver.max_steps() == 20
+    # Legacy DB max_tokens remains a historical record, never an active provider limit.
 
 
 async def test_http_get_and_patch(sessionmaker):
@@ -61,11 +62,19 @@ async def test_http_get_and_patch(sessionmaker):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         first = (await client.get("/api/settings/agent-limits")).json()
         assert first["effective_max_steps"] == 400 and first["max_steps"] is None and first["steps_range"] == [10, 5000]
-        body = {"schema_version": "0.2", "command_id": str(uuid.uuid4()), "expected_revision": first["revision"], "payload": {"max_steps": 123, "max_tokens": None}}
+        for value in (None, 0, 4096, "legacy", True):
+            body = {"schema_version": "0.2", "command_id": str(uuid.uuid4()), "expected_revision": first["revision"],
+                    "payload": {"max_steps": 123, "max_tokens": value}}
+            done = await client.patch("/api/settings/agent-limits", json=body)
+            assert done.status_code == 400, done.text
+            assert done.json()["error"]["code"] == "unsupported_feature", done.text
+            assert done.json()["error"]["field_errors"] == [{"field": "max_tokens", "code": "a20_unsupported_budget"}]
+            assert (await client.get("/api/settings/agent-limits")).json() == first
+        body = {"schema_version": "0.2", "command_id": str(uuid.uuid4()), "expected_revision": first["revision"], "payload": {"max_steps": 123}}
         done = await client.patch("/api/settings/agent-limits", json=body)
         assert done.status_code == 200, done.text
         assert (await client.get("/api/settings/agent-limits")).json()["effective_max_steps"] == 123
-        bad = {**body, "command_id": str(uuid.uuid4()), "expected_revision": "2", "payload": {"max_steps": 3, "max_tokens": None}}
+        bad = {**body, "command_id": str(uuid.uuid4()), "expected_revision": "2", "payload": {"max_steps": 3}}
         assert (await client.patch("/api/settings/agent-limits", json=bad)).status_code == 422
 
 

@@ -212,6 +212,44 @@ def test_secret_and_a20_budget_rejection_in_schedule_json(tmp_path: Path) -> Non
     assert valid.steps == 4 and valid.seconds == 60
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "max_tokens", "maxTokens", "MAX-TOKENS", "max_completion_tokens",
+        "maxCompletionTokens", "max_completionTokens", "max-output-tokens",
+        "providerMaxOutputTokens", "tokenBudget", "MAX_KB",
+    ],
+)
+@pytest.mark.parametrize("nested", [False, True], ids=["top-level", "nested-list"])
+def test_a20_budget_aliases_and_explicit_null_are_rejected(
+    tmp_path: Path, field: str, nested: bool
+) -> None:
+    store = CronStore(tmp_path / "state")
+    job: dict[str, Any] = {"job_id": "null-budget"}
+    if nested:
+        job["metadata"] = {"echo": [{"deeper": {field: None}}]}
+    else:
+        job[field] = None
+    with pytest.raises(CronStoreError, match="A20"):
+        store.save_job(job)
+    assert store.get_job("null-budget") is None
+
+
+def test_sensitive_credential_null_handling_remains_separate(tmp_path: Path) -> None:
+    store = CronStore(tmp_path / "state")
+    saved = store.save_job({
+        "job_id": "credential-placeholders",
+        "metadata": {"password": None, "api_key": "", "token": None},
+    })
+    assert saved.metadata == {"password": None, "api_key": "", "token": None}
+    empty_token = store.save_job({"job_id": "empty-token", "metadata": {"token": ""}})
+    assert empty_token.metadata == {"token": ""}
+    with pytest.raises(CronSecretError):
+        store.save_job({"job_id": "credential-value", "metadata": {"token": "synthetic-value"}})
+    with pytest.raises(CronStoreError, match="A20"):
+        store.save_job({"job_id": "null-token-budget", "metadata": {"tokens": None}})
+
+
 def test_at_most_once_claim_and_multithreaded_race_single_winner(tmp_path: Path) -> None:
     state_dir = tmp_path / "race"
     CronStore(state_dir)

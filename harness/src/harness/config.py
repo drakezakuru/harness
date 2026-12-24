@@ -48,12 +48,6 @@ class ModelConfig:
     input_usd_per_mtok: float = 0.0
     output_usd_per_mtok: float = 0.0
     timeout: float | None = 120.0
-    # A20: the engine never substitutes a token ceiling of its own. `max_output_tokens`
-    # is the legacy wire name; `provider_max_output_tokens` is the honest name for a
-    # route that *requires* the field (the provider's own maximum, not a task budget).
-    # Both unset means `max_tokens` is omitted from the request entirely.
-    max_output_tokens: int | None = None
-    provider_max_output_tokens: int | None = None
     # Empty reply (finish_reason=stop, no visible text) is its own retryable class:
     # retry the same request this many times before an honest model_error. No K2 penalty.
     empty_retries: int = 1
@@ -471,8 +465,18 @@ def _context_section(data: dict[str, Any]) -> ContextConfig:
                          compaction=mode, summary_chain=chain)
 
 
+def _reject_legacy_output_caps(fields: dict[str, Any], section: str) -> None:
+    """Reject every explicit legacy value, including null/off, before transport."""
+    for name in ("max_output_tokens", "provider_max_output_tokens"):
+        if name in fields:
+            raise ConfigError(f"[{section}].{name}: A20 не ограничивает ответ провайдера токенами; "
+                              "удалите этот ключ, используйте [limits].seconds и [limits].steps")
+
+
 def _route_from_fields(raw: dict[str, Any], section: str) -> ModelConfig:
     """Общая строгая проверка одной model-route (основной маршрут, fallback, профиль)."""
+    if isinstance(raw, dict):
+        _reject_legacy_output_caps(raw, section)
     fields = dict(_section({section: raw}, section, MODEL_FIELDS))
     url, name = fields.get("base_url"), fields.get("model")
     try:
@@ -505,9 +509,6 @@ def _route_from_fields(raw: dict[str, Any], section: str) -> ModelConfig:
                 raise ConfigError(f"[{section}].{name}: некорректное число")
             if name == "timeout" or value:
                 fields[name] = _number(section, name, value, integer=False, allow_off=False)
-    if "max_output_tokens" in fields:
-        fields["max_output_tokens"] = _number(section, "max_output_tokens", fields["max_output_tokens"],
-                                              integer=True, allow_off=True)
     return ModelConfig(**fields)
 
 
@@ -633,13 +634,10 @@ def parse(data: dict[str, Any]) -> Config:
     if unknown:
         raise ConfigError(f"неизвестные разделы: {', '.join(sorted(unknown))}")
 
+    raw_model = data.get("model")
+    if isinstance(raw_model, dict):
+        _reject_legacy_output_caps(raw_model, "model")
     m = _section(data, "model", MODEL_FIELDS | {"fallback", "mini", "architect", "editor", "wait_window_s"})
-    for cap_key in ("max_output_tokens", "provider_max_output_tokens"):
-        if cap_key in m:
-            m[cap_key] = _number("model", cap_key, m[cap_key], integer=True, allow_off=True)
-    if m.get("max_output_tokens") is not None and m.get("provider_max_output_tokens") is not None:
-        raise ConfigError("[model]: задайте только provider_max_output_tokens — это честное имя потолка "
-                          "провайдера; max_output_tokens оставлен как legacy-алиас")
     if "timeout" in m:
         m["timeout"] = _number("model", "timeout", m["timeout"], integer=False, allow_off=True)
     if "stream" in m and not isinstance(m["stream"], bool):

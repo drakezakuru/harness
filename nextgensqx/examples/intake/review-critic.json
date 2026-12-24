@@ -1,0 +1,65 @@
+{
+  "schema_version": 2,
+  "record_kind": "experiment_fixture",
+  "record_status": "provisional",
+  "review_id": "review.fixture.critic",
+  "attempt_id": "attempt.fixture.retry",
+  "candidate_sha": "2222222222222222222222222222222222222222",
+  "reviewer": {
+    "profile_id": "claude-haiku",
+    "session_id": "fixture-independent-critic-session",
+    "backend_session_id": "fixture-independent-critic-backend",
+    "requested_model_id": "claude-haiku",
+    "resolved_model_id": "declared-claude-haiku",
+    "resolved_provider_id": "declared-fixture-provider",
+    "identity_status": "unverified_configuration_string",
+    "identity_artifact": {
+      "reference": "synthetic://identity-critic",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "byte_length": 0,
+      "digest_status": "declared_in_session",
+      "whole_artifact_loaded": false
+    },
+    "independent_from_implementer": true,
+    "clean_context": true,
+    "read_only": true,
+    "independent_session": true,
+    "received_implementer_history": false
+  },
+  "required_check_ids": [
+    "declared.intake-shape",
+    "declared.pr-intake-shape"
+  ],
+  "requested_check_ids": [
+    "declared.intake-shape",
+    "declared.pr-intake-shape"
+  ],
+  "executed_check_ids": [],
+  "whole_body": {
+    "candidate_sha": "2222222222222222222222222222222222222222",
+    "artifact": {
+      "reference": "synthetic://body-critic",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "byte_length": 0,
+      "digest_status": "unverified_declaration",
+      "whole_artifact_loaded": false
+    }
+  },
+  "tail": {
+    "candidate_sha": "2222222222222222222222222222222222222222",
+    "artifact": {
+      "reference": "synthetic://tail-critic",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "byte_length": 0,
+      "digest_status": "unverified_declaration",
+      "whole_artifact_loaded": false
+    },
+    "full_tail_reviewed": false,
+    "repairs_since_body_review": 0,
+    "current_branch_head_used_instead": false,
+    "diff_encoding": "git-diff-binary-full-index-v1"
+  },
+  "verdict": "verification_required",
+  "verdict_reason": "Unverified schema fixture: no execution, provider call or independent review occurred.",
+  "findings": []
+}

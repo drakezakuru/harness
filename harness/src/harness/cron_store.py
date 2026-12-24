@@ -87,6 +87,7 @@ _FORBIDDEN_A20_KEYS = frozenset(
     {
         "tokens",
         "max_tokens",
+        "max_completion_tokens",
         "max_input_tokens",
         "max_output_tokens",
         "provider_max_output_tokens",
@@ -98,6 +99,7 @@ _FORBIDDEN_A20_KEYS = frozenset(
         "kb_limit",
     }
 )
+_FORBIDDEN_A20_COMPACT_KEYS = frozenset(key.replace("_", "") for key in _FORBIDDEN_A20_KEYS)
 _ENV_ASSIGN_SECRET_RE = re.compile(
     r"(?i)\b(?:telegram_bot_token|sqwidix_api_key|harness_api_key|api_key|bot_token|secret|password)\b\s*[:=]\s*\S+"
 )
@@ -463,7 +465,8 @@ def _reject_secrets(value: Any, *, path: str = "$") -> None:
             sub = f"{path}.{ks}"
             if lower_k in _SENSITIVE_FIELD_NAMES and v not in (None, ""):
                 raise CronSecretError(f"refusing to store sensitive credential field {sub}")
-            if lower_k in _FORBIDDEN_A20_KEYS and v is not None:
+            canonical_k = ks.casefold().replace("_", "").replace("-", "")
+            if canonical_k in _FORBIDDEN_A20_COMPACT_KEYS:
                 raise CronStoreError(f"A20 forbids token/KB budget field {sub}")
             _reject_secrets(v, path=sub)
     elif isinstance(value, (list, tuple)):

@@ -335,10 +335,10 @@ async def test_agent_limits_set_is_cas_and_out_of_range_changes_nothing(cfg, app
     assert code == EXIT_OK, err
     start = frame(out)["data"]
     assert start["max_steps"] is None and start["revision"] == "1"
-    # Seed the older panel setting independently of the A20 parity surface.
-    seeded = await command(app_client, headers, "PATCH", "/api/settings/agent-limits",
-                           {"max_steps": None, "max_tokens": 4096}, revision="1")
-    assert (seeded["max_steps"], seeded["max_tokens"], seeded["revision"]) == (None, 4096, "2")
+    # Seed the historical row directly; the removed legacy HTTP field must be rejected.
+    async with transaction(sessionmaker) as s:
+        legacy = await s.get(AgentLimitSettingsRow, 1)
+        legacy.max_steps, legacy.max_tokens, legacy.revision = None, 4096, 2
     for bad in ({"max_steps": "9"}, {"max_steps": "5001"}, {"max_steps": "ten"}, {"max_tokens": "4096"}):
         code, _, _ = await parity(cfg, "limits.set", *p(**{"max_steps": "50", **bad}), "--revision", "2")
         assert code == EXIT_USAGE, bad

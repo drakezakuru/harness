@@ -130,11 +130,13 @@ class FakeProbe:
         self.result = result or CmdResult(0, "[done] requests sent: 10")
         self.bench_rows = list(bench_rows) if bench_rows is not None else None
         self.calls: list[tuple[str, ...]] = []
+        self.timeouts: list[float] = []
 
     def __call__(
         self, argv: Sequence[str], *, env: Mapping[str, str] | None = None, timeout: float = 30.0
     ) -> CmdResult:
         self.calls.append(tuple(argv))
+        self.timeouts.append(timeout)
         if self.bench_rows is not None:
             cfg_path = Path(argv[argv.index("--config") + 1])
             cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -311,6 +313,9 @@ def test_build_bench_config_resolves_champions(tmp_path):
     assert kimi["extra"] == {"enable_thinking": False}
     assert glm["family_presets"] == ["cand_glm_y.md"]  # семейства нет — только претендент
     assert config["universal_presets"] == ["owner_agents_main.md", "cand_uni_z.md"]
+    assert all("max_tokens" not in model for model in config["models"])
+    with pytest.raises(TypeError):
+        ModelBenchSpec(id="legacy-cap", max_tokens=2500)
 
 
 def test_build_bench_config_dedup_and_no_index(tmp_path):
@@ -321,6 +326,19 @@ def test_build_bench_config_dedup_and_no_index(tmp_path):
     )
     assert config["models"][0]["family_presets"] == ["c.md"]
     assert config["universal_presets"] == []
+
+
+def test_bench_extra_cannot_smuggle_legacy_provider_cap():
+    with pytest.raises(SwarmError) as caught:
+        build_bench_config(
+            models=(ModelBenchSpec(id="m", extra={"deeper": [{"maxOutputTokens": None}]}),),
+            index=None,
+            out="o.jsonl",
+        )
+    assert caught.value.code is ErrorCode.unsupported_feature
+    assert [(item.field, item.code) for item in caught.value.field_errors] == [
+        ("deeper[0].maxOutputTokens", "a20_unsupported_budget")
+    ]
 
 
 def test_harness_argv(tmp_path):
@@ -339,6 +357,17 @@ def test_write_bench_config_and_run_benchmark_ok(tmp_path):
     run = run_benchmark(probe, harness_path=Path("/r/harness.py"), config_path=cfg_path, limit=400)
     assert isinstance(run, BenchRun) and run.ok
     assert probe.calls[0][0].endswith("python") or "python" in probe.calls[0][0]
+
+
+def test_external_benchmark_keeps_batch_bound_and_wall_clock_timeout(tmp_path):
+    probe = FakeProbe()
+    cfg_path = write_bench_config({"out": str(tmp_path / "o.jsonl"), "models": []}, tmp_path)
+    run = run_benchmark(
+        probe, harness_path=Path("/external/harness.py"), config_path=cfg_path, limit=7, timeout=3.5
+    )
+    assert run.ok and probe.timeouts == [3.5]
+    assert run.argv[run.argv.index("--limit") + 1] == "7"
+    assert not any("token" in argument.casefold() for argument in run.argv)
 
 
 def test_run_benchmark_failure_redacts_secrets():

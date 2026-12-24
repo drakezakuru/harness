@@ -1,0 +1,269 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "attempt.schema.json",
+  "title": "Experimental intent-first implementation attempt lineage",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "record_kind",
+    "record_status",
+    "program_id",
+    "task_id",
+    "attempt_id",
+    "parent_attempt_id",
+    "retry_of_attempt_id",
+    "supersedes_attempt_id",
+    "root_attempt_id",
+    "base_sha",
+    "base_ref",
+    "parent_review_digest",
+    "parent_review_artifact",
+    "parent_finding_dispositions",
+    "branch",
+    "owned_paths",
+    "intent_refs",
+    "claim_refs",
+    "budgets",
+    "attempt_state",
+    "candidate",
+    "required_check_ids",
+    "test_evidence",
+    "evidence_artifact",
+    "executed_check_ids",
+    "review_refs",
+    "outbox_entry_ids",
+    "execution_summary_evidence",
+    "implementer_backend_session_id",
+    "stop_pause_semantics",
+    "lineage_reason",
+    "execution_summary"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 2
+    },
+    "record_kind": {
+      "$ref": "common.schema.json#/$defs/recordKind"
+    },
+    "record_status": {
+      "$ref": "common.schema.json#/$defs/recordStatus"
+    },
+    "program_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "task_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "attempt_id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "parent_attempt_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "retry_of_attempt_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "supersedes_attempt_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "root_attempt_id": {
+      "type": "string"
+    },
+    "base_sha": {
+      "$ref": "common.schema.json#/$defs/gitCommit"
+    },
+    "parent_review_digest": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+    "parent_review_artifact": {"oneOf": [{"type": "null"}, {"$ref": "common.schema.json#/$defs/artifact"}]},
+    "parent_finding_dispositions": {
+      "type": "array",
+      "items": {"$ref": "common.schema.json#/$defs/parentFindingDisposition"},
+      "uniqueItems": true
+    },
+    "base_ref": {"type": "string", "pattern": "^refs/remotes/origin/[^\\s]+$"},
+    "branch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "owned_paths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "common.schema.json#/$defs/relativePath"
+      },
+      "uniqueItems": true
+    },
+    "intent_refs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "claim_refs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "budgets": {
+      "$ref": "common.schema.json#/$defs/budgets"
+    },
+    "attempt_state": {
+      "type": "string",
+      "enum": [
+        "planned",
+        "running",
+        "repair_required",
+        "verification_required",
+        "accepted",
+        "rejected",
+        "unknown",
+        "waiting_owner",
+        "blocked_owner"
+      ]
+    },
+    "candidate": {
+      "$ref": "common.schema.json#/$defs/candidate"
+    },
+    "required_check_ids": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "test_evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "common.schema.json#/$defs/testEvidence"
+      }
+    },
+    "evidence_artifact": {
+      "$ref": "common.schema.json#/$defs/artifact"
+    },
+    "executed_check_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "review_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "outbox_entry_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
+    },
+    "implementer_backend_session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "stop_pause_semantics": {
+      "type": "string",
+      "enum": [
+        "durable_intent_before_execution",
+        "durable_cancel_must_survive_restart"
+      ]
+    },
+    "lineage_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "blocking_evidence": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "byte_length": {
+          "type": "integer"
+        },
+        "digest_status": {
+          "type": "string"
+        },
+        "whole_artifact_loaded": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reference",
+        "sha256",
+        "byte_length",
+        "digest_status",
+        "whole_artifact_loaded"
+      ],
+      "additionalProperties": false
+    },
+    "execution_summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "execution_summary_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "attempt_id",
+        "candidate_sha",
+        "executed_check_ids",
+        "outbox_entry_ids"
+      ],
+      "properties": {
+        "kind": {
+          "const": "observed_execution_envelope"
+        },
+        "attempt_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "candidate_sha": {
+          "$ref": "common.schema.json#/$defs/gitCommit"
+        },
+        "executed_check_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "outbox_entry_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/id"
+          },
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,593 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "common.schema.json",
+  "title": "Shared NextGenSqX experimental vocabulary, fail-closed evidence types",
+  "description": "Documentation-oriented JSON Schema subset. The sibling stdlib checker resolves local references without network access or third-party packages.",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{0,127}$"
+    },
+    "gitCommit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "relativePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "recordStatus": {
+      "type": "string",
+      "enum": [
+        "provisional",
+        "accepted",
+        "refused"
+      ]
+    },
+    "temporalScope": {
+      "type": "string",
+      "enum": [
+        "current",
+        "historical",
+        "intent"
+      ]
+    },
+    "recordKind": {
+      "type": "string",
+      "enum": [
+        "experiment_fixture",
+        "live_observation"
+      ]
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seconds",
+        "steps",
+        "cycles"
+      ],
+      "properties": {
+        "seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "steps": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cycles": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "description": "Positive values are ceilings, not permission to exceed other limits. No token budget exists."
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference",
+        "sha256",
+        "byte_length",
+        "digest_status",
+        "whole_artifact_loaded"
+      ],
+      "properties": {
+        "reference": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "digest_status": {
+          "type": "string",
+          "enum": [
+            "unverified_declaration",
+            "observed_sha256",
+            "declared_in_session"
+          ]
+        },
+        "whole_artifact_loaded": {
+          "type": "boolean"
+        }
+      },
+      "description": "Live evidence must be a readable regular workspace artifact with observed digest and byte length. Only explicit fixtures may use unverified synthetic declarations."
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sha",
+        "ref",
+        "expected_sha",
+        "immutable",
+        "repository_object_verified",
+        "matches_expected_sha",
+        "owned_diff_files",
+        "diff_encoding"
+      ],
+      "properties": {
+        "sha": {
+          "$ref": "#/$defs/gitCommit"
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^refs/heads/[A-Za-z0-9][A-Za-z0-9._/-]*$"
+        },
+        "expected_sha": {
+          "$ref": "#/$defs/gitCommit"
+        },
+        "immutable": {
+          "type": "boolean",
+          "const": true
+        },
+        "repository_object_verified": {
+          "type": "boolean"
+        },
+        "matches_expected_sha": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "owned_diff_files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/relativePath"
+          },
+          "uniqueItems": true
+        },
+        "diff_encoding": {
+          "type": "string",
+          "const": "git-diff-binary-full-index-v1"
+        }
+      },
+      "description": "A live candidate's expected SHA is resolved independently, never replaced by HEAD. owned_diff_files must equal the complete owned base...candidate range."
+    },
+    "testEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "check_id",
+        "candidate_sha",
+        "required",
+        "executed",
+        "command",
+        "result",
+        "exit_code",
+        "blocking_reason",
+        "evidence_artifacts"
+      ],
+      "properties": {
+        "check_id": {
+          "$ref": "#/$defs/id"
+        },
+        "candidate_sha": {
+          "$ref": "#/$defs/gitCommit"
+        },
+        "required": {
+          "type": "boolean",
+          "const": true
+        },
+        "executed": {
+          "type": "boolean"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "not_run",
+            "passed",
+            "failed",
+            "unknown",
+            "blocked"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "blocking_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2000
+        },
+        "evidence_artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "checkObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "check_id",
+        "candidate_sha",
+        "command",
+        "executed",
+        "result",
+        "exit_code",
+        "blocking_reason"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "observed_check"
+        },
+        "check_id": {
+          "$ref": "#/$defs/id"
+        },
+        "candidate_sha": {
+          "$ref": "#/$defs/gitCommit"
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1
+        },
+        "executed": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed",
+            "unknown",
+            "blocked"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "blocking_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2000
+        }
+      }
+    },
+    "candidateArtifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "candidate_sha",
+        "artifact"
+      ],
+      "properties": {
+        "candidate_sha": {
+          "$ref": "#/$defs/gitCommit"
+        },
+        "artifact": {
+          "$ref": "#/$defs/artifact"
+        }
+      }
+    },
+    "identityObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "configuration_source",
+        "configured_profile_id",
+        "requested_model_id",
+        "actual_model_id",
+        "actual_provider_id",
+        "session_id",
+        "backend_session_id",
+        "builder_backend_session_id",
+        "candidate_sha",
+        "independent_from_implementer",
+        "clean_context",
+        "read_only",
+        "received_implementer_history"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "observed_reviewer_identity"
+        },
+        "configuration_source": {
+          "type": "string",
+          "const": "owner_configuration_nonsecret_snapshot"
+        },
+        "configured_profile_id": {
+          "type": "string",
+          "enum": [
+            "deepseek-a",
+            "claude-haiku"
+          ]
+        },
+        "requested_model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actual_model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "actual_provider_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "backend_session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "builder_backend_session_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "candidate_sha": {
+          "$ref": "#/$defs/gitCommit"
+        },
+        "independent_from_implementer": {
+          "type": "boolean",
+          "const": true
+        },
+        "clean_context": {
+          "type": "boolean",
+          "const": true
+        },
+        "read_only": {
+          "type": "boolean",
+          "const": true
+        },
+        "received_implementer_history": {
+          "type": "boolean",
+          "const": false
+        }
+      },
+      "description": "Evidence records a non-secret resolved configuration and a separate review session; it never reads or records credentials."
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "finding_id",
+        "status",
+        "owner_action_id",
+        "owner_action",
+        "owner_reference",
+        "next_allowed_transition",
+        "owner_action_evidence",
+        "locator",
+        "summary",
+        "resolution_kind",
+        "resolution_candidate_sha",
+        "resolution_reason",
+        "resolution_evidence_artifacts"
+      ],
+      "properties": {
+        "finding_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "repaired",
+            "verification_required",
+            "blocked_owner",
+            "out_of_scope"
+          ]
+        },
+        "owner_action_id": {"type": ["string", "null"]},
+        "owner_action": {"type": ["string", "null"]},
+        "owner_reference": {"type": ["string", "null"]},
+        "next_allowed_transition": {"enum": ["owner_reaccept_required", "not_applicable"]},
+        "owner_action_evidence": {"type": "array", "items": {"$ref": "#/$defs/artifact"}, "uniqueItems": true},
+        "locator": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resolution_kind": {
+          "type": "string",
+          "enum": [
+            "unresolved",
+            "candidate_repair",
+            "owner_referenced_out_of_scope"
+          ]
+        },
+        "resolution_candidate_sha": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resolution_reason": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "resolution_evidence_artifacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/artifact"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "findingResolutionObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "finding_id",
+        "candidate_sha",
+        "resolution_kind",
+        "justification"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "observed_finding_resolution"
+        },
+        "finding_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "candidate_sha": {
+          "$ref": "#/$defs/gitCommit"
+        },
+        "resolution_kind": {
+          "type": "string",
+          "enum": [
+            "candidate_repair",
+            "owner_referenced_out_of_scope"
+          ]
+        },
+        "justification": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "parentFindingDisposition": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "program_id", "parent_review_id", "finding_id", "parent_review_sha256", "parent_body_sha256", "parent_tail_sha256", "previous_candidate_sha", "candidate_sha", "owner_action_id", "owner_action", "owner_reference", "next_allowed_transition", "justification", "evidence_artifacts"],
+      "properties": {
+        "kind": {"enum": ["candidate_repair", "owner_referenced_out_of_scope", "owner_action_required"]},
+        "program_id": {"$ref": "#/$defs/id"},
+        "parent_review_id": {"$ref": "#/$defs/id"},
+        "finding_id": {"$ref": "#/$defs/id"},
+        "parent_review_sha256": {"$ref": "#/$defs/sha256"},
+        "parent_body_sha256": {"$ref": "#/$defs/sha256"},
+        "parent_tail_sha256": {"$ref": "#/$defs/sha256"},
+        "previous_candidate_sha": {"$ref": "#/$defs/gitCommit"},
+        "candidate_sha": {"$ref": "#/$defs/gitCommit"},
+        "owner_action_id": {"type": ["string", "null"]},
+        "owner_action": {"type": ["string", "null"]},
+        "owner_reference": {"type": ["string", "null"]},
+        "next_allowed_transition": {"enum": ["owner_reaccept_required", "not_applicable"]},
+        "justification": {"type": "string", "minLength": 1},
+        "evidence_artifacts": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/artifact"}, "uniqueItems": true}
+      },
+      "oneOf": [
+        {"required": ["kind"], "properties": {"kind": {"const": "candidate_repair"}}},
+        {"required": ["kind"], "properties": {"kind": {"const": "owner_referenced_out_of_scope"}}},
+        {"required": ["kind"], "properties": {"kind": {"const": "owner_action_required"}}}
+      ]
+    },
+    "outboxObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "observation_status", "program_id", "attempt_id", "entry_id", "sequence", "previous_event_sha256", "description", "artifact"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["process_local_pending_buffer", "send_started", "transport_error", "receiver_rejection", "durable_local_record", "acknowledgement"]
+        },
+        "observation_status": {"enum": ["declared_fixture", "observed"]},
+        "program_id": {"$ref": "#/$defs/id"},
+        "attempt_id": {"$ref": "#/$defs/id"},
+        "entry_id": {"$ref": "#/$defs/id"},
+        "sequence": {"type": "integer", "minimum": 1},
+        "previous_event_sha256": {"$ref": "#/$defs/sha256"},
+        "description": {"type": "string", "minLength": 1},
+        "artifact": {"$ref": "#/$defs/artifact"}
+      }
+    },
+    "receiverAcknowledgement": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "receiver_id",
+        "acknowledgement_id",
+        "artifact"
+      ],
+      "properties": {
+        "receiver_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acknowledgement_id": {
+          "$ref": "#/$defs/id"
+        },
+        "artifact": {
+          "$ref": "#/$defs/artifact"
+        }
+      }
+    },
+    "acknowledgementObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "receiver_id",
+        "acknowledgement_id",
+        "attempt_id",
+        "idempotency_key",
+        "operation",
+        "acknowledged"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "observed_receiver_acknowledgement"
+        },
+        "receiver_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acknowledgement_id": {
+          "$ref": "#/$defs/id"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/id"
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acknowledged": {
+          "type": "boolean",
+          "const": true
+        }
+      }
+    }
+  }
+}

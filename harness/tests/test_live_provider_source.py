@@ -121,8 +121,7 @@ def test_default_profile_is_local_and_keyless() -> None:
 
     fields = ModelConfig.__dataclass_fields__
     assert list(fields) == ["base_url", "model", "key_file", "input_usd_per_mtok", "output_usd_per_mtok", "timeout",
-                            "max_output_tokens", "provider_max_output_tokens", "empty_retries", "empty_nudge",
-                            "retry_max", "retry_base_s", "stream", "vision"]
+                            "empty_retries", "empty_nudge", "retry_max", "retry_base_s", "stream", "vision"]
     default = ModelConfig()
     assert default.base_url == "http://127.0.0.1:12040/v1"
     assert default.model == "local"
@@ -130,5 +129,5 @@ def test_default_profile_is_local_and_keyless() -> None:
     assert default.stream is False
     # S139-04: vision is an explicit opt-in and stays off by default.
     assert default.vision is False
-    # A20: no engine-default token ceiling.
-    assert default.max_output_tokens is None and default.provider_max_output_tokens is None
+    # A20: provider output caps cannot be configured or emitted.
+    assert not hasattr(default, "max_output_tokens") and not hasattr(default, "provider_max_output_tokens")

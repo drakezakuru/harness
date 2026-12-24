@@ -498,13 +498,6 @@ class HttpModel:
         # в текстовую пометку на границе провайдера (fallback/mini не ловят HTTP 400).
         wire = wire_messages(messages, vision=bool(self._cfg.vision))
         body: dict = {"model": self._cfg.model, "messages": wire}
-        # A20: no engine-default token ceiling. Only an explicitly configured provider
-        # cap is sent; both fields unset means the request carries no `max_tokens` at all.
-        cap = 64 if probe else (self._cfg.provider_max_output_tokens
-                                if self._cfg.provider_max_output_tokens is not None
-                                else self._cfg.max_output_tokens)
-        if cap is not None:
-            body["max_tokens"] = cap
         if self._cfg.stream:
             body["stream"] = True
             body["stream_options"] = {"include_usage": True}
@@ -574,7 +567,7 @@ class HttpModel:
         try:
             reply = self._complete([{"role": "user", "content": "Reply with OK."}],
                                    15 if self._cfg.timeout is None else min(self._cfg.timeout, 15),
-                                   budget_limited=False, probe=True)
+                                   budget_limited=False)
         except ModelUnavailable as exc:
             suffix = ", usage_uncertain" if exc.usage_uncertain else ""
             return GenerationProbe(False, f"{exc}{suffix}")

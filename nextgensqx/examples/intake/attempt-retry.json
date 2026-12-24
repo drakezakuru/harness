@@ -1,0 +1,152 @@
+{
+  "schema_version": 2,
+  "record_kind": "experiment_fixture",
+  "record_status": "provisional",
+  "attempt_id": "attempt.fixture.retry",
+  "task_id": "task.fixture.intake",
+  "program_id": "nextgensqx",
+  "parent_attempt_id": "attempt.fixture.root",
+  "retry_of_attempt_id": "attempt.fixture.root",
+  "supersedes_attempt_id": "attempt.fixture.root",
+  "root_attempt_id": "attempt.fixture.root",
+  "attempt_state": "verification_required",
+  "base_ref": "refs/remotes/origin/main",
+  "parent_review_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "parent_review_artifact": {"reference": "synthetic://parent-review-set", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false},
+  "base_sha": "75db3fad0aee9cffa6759f8856dd2be528f19f29",
+  "branch": "impl/nextgen-intake",
+  "candidate": {
+    "sha": "2222222222222222222222222222222222222222",
+    "ref": "refs/heads/impl/nextgen-intake",
+    "expected_sha": "2222222222222222222222222222222222222222",
+    "immutable": true,
+    "repository_object_verified": false,
+    "matches_expected_sha": null,
+    "owned_diff_files": [],
+    "diff_encoding": "git-diff-binary-full-index-v1"
+  },
+  "parent_finding_dispositions": [
+    {
+      "kind": "candidate_repair",
+      "program_id": "nextgensqx",
+      "parent_review_id": "review.fixture.technical",
+      "finding_id": "finding.fixture.parent-repair",
+      "parent_review_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "parent_body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "parent_tail_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "previous_candidate_sha": "1111111111111111111111111111111111111111",
+      "candidate_sha": "2222222222222222222222222222222222222222",
+      "owner_action_id": null,
+      "owner_action": null,
+      "owner_reference": null,
+      "next_allowed_transition": "not_applicable",
+      "justification": "Declared repair lineage only; no repair or execution is claimed.",
+      "evidence_artifacts": [{"reference": "synthetic://parent-repair", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false}]
+    },
+    {
+      "kind": "candidate_repair",
+      "program_id": "nextgensqx",
+      "parent_review_id": "review.fixture.technical",
+      "finding_id": "finding.fixture.parent-verification",
+      "parent_review_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "parent_body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "parent_tail_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "previous_candidate_sha": "1111111111111111111111111111111111111111",
+      "candidate_sha": "2222222222222222222222222222222222222222",
+      "owner_action_id": null,
+      "owner_action": null,
+      "owner_reference": null,
+      "next_allowed_transition": "not_applicable",
+      "justification": "Declared second finding lineage; fresh verification is still required.",
+      "evidence_artifacts": [{"reference": "synthetic://parent-verification", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "byte_length": 0, "digest_status": "unverified_declaration", "whole_artifact_loaded": false}]
+    }
+  ],
+  "owned_paths": [
+    "nextgensqx/**",
+    "docs/README.md"
+  ],
+  "claim_refs": [
+    "current-loop-text-forwarding",
+    "current-compact-review-input"
+  ],
+  "intent_refs": [
+    "intent-owner-build",
+    "intent-non-default-pr"
+  ],
+  "required_check_ids": [
+    "declared.intake-shape",
+    "declared.pr-intake-shape"
+  ],
+  "test_evidence": [
+    {
+      "check_id": "declared.intake-shape",
+      "command": "python3 nextgensqx/tools/check_intake.py --self-test",
+      "executed": false,
+      "result": "not_run",
+      "exit_code": null,
+      "candidate_sha": "2222222222222222222222222222222222222222",
+      "required": true,
+      "blocking_reason": "Synthetic shape only; no execution requested.",
+      "evidence_artifacts": [
+        {
+          "reference": "synthetic://not-observed",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "byte_length": 0,
+          "digest_status": "unverified_declaration",
+          "whole_artifact_loaded": false
+        }
+      ]
+    },
+    {
+      "check_id": "declared.pr-intake-shape",
+      "command": "git status --short",
+      "executed": false,
+      "result": "not_run",
+      "exit_code": null,
+      "candidate_sha": "2222222222222222222222222222222222222222",
+      "required": true,
+      "blocking_reason": "Synthetic shape only; no execution requested.",
+      "evidence_artifacts": [
+        {
+          "reference": "synthetic://not-observed",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "byte_length": 0,
+          "digest_status": "unverified_declaration",
+          "whole_artifact_loaded": false
+        }
+      ]
+    }
+  ],
+  "executed_check_ids": [],
+  "review_refs": [
+    "review.fixture.critic"
+  ],
+  "outbox_entry_ids": [
+    "outbox.fixture.unknown"
+  ],
+  "evidence_artifact": {
+    "reference": "synthetic://attempt-retry",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "byte_length": 0,
+    "digest_status": "unverified_declaration",
+    "whole_artifact_loaded": false
+  },
+  "budgets": {
+    "seconds": 60,
+    "steps": 1,
+    "cycles": 1
+  },
+  "implementer_backend_session_id": "fixture-implementer-session-retry",
+  "stop_pause_semantics": "durable_intent_before_execution",
+  "lineage_reason": "Declared retry after the root fixture's missing-check observation; no runtime attempt actually occurred.",
+  "execution_summary": "Unexecuted retry shape: no candidate, evidence, reviews, handoff or provider use.",
+  "execution_summary_evidence": {
+    "kind": "observed_execution_envelope",
+    "attempt_id": "attempt.fixture.retry",
+    "candidate_sha": "2222222222222222222222222222222222222222",
+    "executed_check_ids": [],
+    "outbox_entry_ids": [
+      "outbox.fixture.unknown"
+    ]
+  }
+}

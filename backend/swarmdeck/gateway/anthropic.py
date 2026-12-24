@@ -11,12 +11,12 @@ import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 
-from swarmdeck.gateway.chat import MAX_BODY_BYTES
+from swarmdeck.gateway.chat import MAX_BODY_BYTES, reject_legacy_token_limits
 from swarmdeck.wire.canonical import strict_json_loads
 from swarmdeck.wire.errors import ErrorCode, FieldError, SwarmError
 
 SUPPORTED_FIELDS = frozenset(
-    {"model", "messages", "system", "max_tokens", "temperature", "top_p", "stop_sequences", "stream", "metadata"}
+    {"model", "messages", "system", "temperature", "top_p", "stop_sequences", "stream", "metadata"}
 )
 
 _STOP_REASONS = {"stop": "end_turn", "length": "max_tokens"}
@@ -56,17 +56,16 @@ def to_chat_body(raw: bytes) -> tuple[bytes, str, bool]:
         raise SwarmError(ErrorCode.validation_error) from exc
     if not isinstance(data, dict):
         raise SwarmError(ErrorCode.validation_error)
+    reject_legacy_token_limits(data)
     unsupported = sorted(set(data) - SUPPORTED_FIELDS)
     if unsupported:
         raise SwarmError(
             ErrorCode.unsupported_feature,
             field_errors=[FieldError(field=name, code="unsupported_field") for name in unsupported[:20]],
         )
-    model, max_tokens, stream = data.get("model"), data.get("max_tokens"), data.get("stream", False)
+    model, stream = data.get("model"), data.get("stream", False)
     if not isinstance(model, str) or not model:
         raise _invalid("model")
-    if not isinstance(max_tokens, int) or isinstance(max_tokens, bool) or max_tokens < 1:
-        raise _invalid("max_tokens")
     if not isinstance(stream, bool):
         raise _invalid("stream")
     source = data.get("messages")
@@ -86,7 +85,7 @@ def to_chat_body(raw: bytes) -> tuple[bytes, str, bool]:
             )
         messages.append({"role": item["role"], "content": _text(item["content"], field + ".content")})
 
-    body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": max_tokens, "stream": stream}
+    body: dict[str, Any] = {"model": model, "messages": messages, "stream": stream}
     for name in ("temperature", "top_p"):
         if (value := data.get(name)) is not None:
             if isinstance(value, bool) or not isinstance(value, int | float):

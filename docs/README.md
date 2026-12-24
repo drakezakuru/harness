@@ -4,6 +4,10 @@
 Очередь версий и протокол продвижения — [PLAN-QUEUE.md](./PLAN-QUEUE.md) (источник статусов ниже),
 история изменений — [CHANGELOG.md](../CHANGELOG.md).
 
+## Живая программа
+
+- [NextGenSqX — experimental intake/registry](../nextgensqx/README.md) — pinned CURRENT sources, separate historical/intent claims, no-source evidence, owner/model configuration boundaries, experimental JSON schemas, and a stdlib validator. **No accepted autonomous supervisor, production deployment, release queue change, or passing implementation fixture is claimed.** [Registry](../nextgensqx/registry.json), [contract](../nextgensqx/SCHEMA.md), [Phase 0 handoff](../nextgensqx/RUNBOOK.md).
+
 ## Версии
 
 Папка версии содержит план (`PLAN.md`, `PHASES.md`, `decisions.json`), а после гейта — `WORK.md`,

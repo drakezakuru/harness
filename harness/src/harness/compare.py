@@ -415,9 +415,6 @@ def _profile_fields(profile: ModelConfig, base_dir: Path) -> dict[str, object]:
             key_path = Path(str(value)).expanduser()
             value = str(key_path if key_path.is_absolute() else (base_dir / key_path).resolve())
         fields[item.name] = value
-    # Провайдерный потолок — единственное честное имя; legacy-алиас не дублируем.
-    if fields.get("provider_max_output_tokens") is not None:
-        fields.pop("max_output_tokens", None)
     return fields
 
 

@@ -69,7 +69,6 @@ class Settings:
     restore_test_dsn: str | None  # libpq conninfo роли с CREATEDB для еженедельной проверки восстановления; секрет, файл 600
     agent_model: str | None
     agent_max_steps: int  # страховка от зацикливания агента, не рабочее ограничение
-    agent_max_tokens: int  # предел ответа модели агента; у «думающих» моделей рассуждения входят в предел
     small_agents_max: int  # SMALL_AGENTS_MAX: потолок одновременных малых in-process агентов (1..64)
     master_key_file: str | None
     hmac_key_file: str | None
@@ -151,6 +150,9 @@ def _load_sandbox(env: Mapping[str, str]) -> SandboxSettings | None:
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
     env = os.environ if env is None else env
+    if "SWARMDECK_AGENT_MAX_TOKENS" in env:
+        raise ConfigError("SWARMDECK_AGENT_MAX_TOKENS: A20 запрещает лимиты токенов; "
+                          "удалите переменную, используйте SWARMDECK_AGENT_MAX_STEPS и timeouts в seconds")
     try:
         owner_id = uuid.UUID(_required(env, "SWARMDECK_OWNER_ID"))
     except ValueError:
@@ -219,12 +221,6 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         raise ConfigError("бот (SWARMDECK_BOT=1) требует SWARMDECK_TELEGRAM_BOT_TOKEN_FILE и SWARMDECK_OWNER_TG_ID")
     agent_model = env.get("SWARMDECK_AGENT_MODEL", "").strip() or None
     try:
-        agent_max_tokens = int(env.get("SWARMDECK_AGENT_MAX_TOKENS", "8192"))
-    except ValueError:
-        raise ConfigError("SWARMDECK_AGENT_MAX_TOKENS: не число") from None
-    if not 256 <= agent_max_tokens <= 32768:
-        raise ConfigError("SWARMDECK_AGENT_MAX_TOKENS: нужно число от 256 до 32768")
-    try:
         agent_max_steps = int(env.get("SWARMDECK_AGENT_MAX_STEPS", "400"))
     except ValueError:
         raise ConfigError("SWARMDECK_AGENT_MAX_STEPS: не число") from None
@@ -288,7 +284,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         posts_chat_id = None
     return Settings(
         database_url=_required(env, "SWARMDECK_DATABASE_URL"), owner_id=owner_id, csrf_key=csrf_key,
-        feed_signing_key=feed_key, telegram_login=telegram, worker=worker, local_host=local_host, agent_max_tokens=agent_max_tokens, agent_max_steps=agent_max_steps, small_agents_max=small_agents_max, bot=bot, search_url=search_url, backup_dir=backup_dir, backup_dsn=backup_dsn, retention_url=retention_url, restore_test_dsn=restore_test_dsn, trusted_proxies=trusted, agent_model=agent_model, master_key_file=master_key_file, hmac_key_version=hmac_key_version, hmac_key_file=hmac_key_file,
+        feed_signing_key=feed_key, telegram_login=telegram, worker=worker, local_host=local_host, agent_max_steps=agent_max_steps, small_agents_max=small_agents_max, bot=bot, search_url=search_url, backup_dir=backup_dir, backup_dsn=backup_dsn, retention_url=retention_url, restore_test_dsn=restore_test_dsn, trusted_proxies=trusted, agent_model=agent_model, master_key_file=master_key_file, hmac_key_version=hmac_key_version, hmac_key_file=hmac_key_file,
         artifact_dir=artifact_dir, tools_producer_id=producer, service_socket_dir=service_socket_dir, sandbox=sandbox,
         browser=browser, browser_socket=browser_socket, host=host, port=port,
         agent_model_strong=env.get("SWARMDECK_AGENT_MODEL_STRONG", "").strip() or None,

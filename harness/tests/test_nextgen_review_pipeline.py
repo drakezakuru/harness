@@ -1,0 +1,1591 @@
+"""Integration tests: actual ReviewerSession + VerificationRunner, sealed git inputs."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+
+from sqwidix.model import ModelReply
+from sqwidix.nextgen_review_artifact import CandidateSnapshot, ChildExitObservation, ReviewArtifact, make_read_only
+from sqwidix.nextgen_review_models import Budget, Finding, PipelineResult, ReviewDecision, ReviewError, ReviewerProfile, RouteIdentity, read_result
+from sqwidix.review_pipeline import (
+    ReviewCall, ReviewPipeline, ReviewProcess, ReviewSpec, RouteReply, SessionReviewer, TrustedCheck,
+)
+
+
+def git(root, *args):
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@localhost", *args],
+                   cwd=root, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def repository(tmp):
+    root = tmp / "repository"
+    root.mkdir()
+    git(root, "init")
+    (root / "fixture.txt").write_text("base\n")
+    git(root, "add", "fixture.txt")
+    git(root, "commit", "-m", "base")
+    return root, subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+
+
+def candidate(repo, tmp, name, *, parent=None, content="base\nnew\n"):
+    parent = parent or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    root = tmp / name
+    git(repo, "worktree", "add", "--detach", str(root), parent)
+    (root / "fixture.txt").write_text(content)
+    git(root, "add", "fixture.txt")
+    git(root, "commit", "-m", name)
+    snap = CandidateSnapshot.capture(repo, root, request_id=name, parent_sha=parent, builder_body="complete builder report")
+    return ReviewArtifact.create(tmp / (name + "-artifact"), snap)
+
+
+class LocalConfiguredGateway:
+    """Two configured fixture routes; they are NOT claimed independent providers."""
+    def __init__(self, modes=None, unavailable=(), *, control_path="", observed=None, observed_fallbacks=None):
+        self.modes = dict(modes or {})
+        self.unavailable = set(unavailable)
+        self.control_path = control_path
+        self.observed = dict(observed or {})
+        self.observed_fallbacks = dict(observed_fallbacks or {})
+        self.calls = []
+        self.read_only = []
+
+    def available(self, profile):
+        return profile.profile_id not in self.unavailable
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        self.calls.append((profile.profile_id, remaining_seconds))
+        self.read_only.append(("fresh", tuple(messages)))
+        if self.control_path and Path(self.control_path).is_file():
+            self.modes.clear()
+        if self.modes.get("technical" if profile.view == "technical" else profile.view) == "timeout":
+            raise TimeoutError("local fixture timeout")
+        if remaining_seconds <= 0:
+            raise ReviewError("deadline")
+        payload = json.loads(messages[1]["content"])
+        source = payload["review_input"]
+        mode = self.modes.get(profile.view, "pass")
+        if mode == "truncate":
+            return RouteReply(ModelReply("{broken", finish_reason="length"),
+                              profile.provider_identity, profile.model_identity)
+        if mode == "bad":
+            return RouteReply(ModelReply(""), profile.provider_identity, profile.model_identity)
+        findings = []
+        if mode == "reject":
+            mode = "fail"
+            findings.append({"finding_id": "fixture-defect", "severity": "high", "title": "Fixture defect",
+                             "reason": "input fixture", "evidence": "fixture.txt:new", "suggested_fix": "repair fixture"})
+        if mode == "empty-reject":
+            mode = "fail"
+        if mode == "owner":
+            findings = [{"finding_id": "owner-scope", "severity": "info", "title": "Owner scope", "reason": "scope",
+                         "evidence": "artifact scope", "source_role": "owner"}]
+            mode = "pass"
+        if mode == "unsupported":
+            findings = [{"finding_id": "unsupported", "severity": "high", "title": "No evidence", "reason": "assertion"}]
+            mode = "pass"
+        row = {"schema": "nextgen.review.v1", "schema_version": 1, "read_only": True,
+               "candidate_sha": source["candidate_sha"],
+               "input_sha256": source["input_sha256"] if "input_sha256" in source else "",
+               "body_sha256": source.get("body_sha256", ""), "tail_sha256": source.get("tail_sha256", ""),
+               "whole_body_read": True, "tail_read": source["tail"] is not None,
+               "checks_run": source["required_checks"], "view": source["view"], "verdict": mode,
+               "findings": findings, "summary": "local configured review"}
+        # Sealed-byte hashes are supplied by the immutable input, not recomputed
+        # from its provider projection after trusted-local identities are omitted.
+        # Production still compares these replies to the reopened original artifact.
+        artifact = find_artifact(source)
+        row["input_sha256"] = artifact["input_sha256"]
+        row["body_sha256"] = artifact["body_sha256"]
+        row["tail_sha256"] = artifact["tail_sha256"]
+        provider, model = self.observed.get(profile.view,
+                                            (profile.provider_identity, profile.model_identity))
+        return RouteReply(ModelReply(json.dumps(row)), provider, model,
+                          self.observed_fallbacks.get(profile.view, (
+                              (RouteIdentity("configured.client", "fallback.client"),)
+                              if profile.view == "client" else ())))
+
+
+def find_artifact(source):
+    return {name: source[name] for name in ("input_sha256", "body_sha256", "tail_sha256")}
+
+
+def fixture_repair_builder(request):
+    """Real bounded builder, invoked inside the review repair subprocess."""
+    from test_nextgen_executor import spec as executor_spec
+    from sqwidix.nextgen_executor import NextGenExecutor
+    # First repair still has one immutable original input. ``derive`` preserves
+    # that body while adding the replacement candidate in a separate tail.
+    assert request.original.path == request.current.path
+    assert "fixture-defect" in " ".join(request.instructions)
+    assert 0 < request.remaining_seconds < 20
+    current = request.current.validated_read()
+    repository = Path(current.candidate.common_git_dir).parent
+    root = request.original.path.parents[3]
+    replacement_spec = executor_spec(
+        (repository, current.candidate.candidate_sha, root / "unused-check.py"),
+        "review-repair", seconds=min(12, request.remaining_seconds))
+    built = NextGenExecutor().run(replacement_spec)
+    assert built.status == "candidate_ready", built.as_dict()
+    (root / "repair-completed").write_text("complete", encoding="utf-8")
+    replacement = ReviewArtifact(Path(built.artifact_path)).validated_read().candidate
+    return request.original.derive(request.artifacts_root / "whole-repair", replacement)
+
+
+def _expected_provider_body(body):
+    projection = json.loads(json.dumps(body))
+    for name in ("candidate_path", "worktree_gitdir", "common_git_dir"):
+        projection["snapshot"][name] = "<trusted-local-path-not-disclosed>"
+    return projection
+
+
+class CallbackRecordingGateway(LocalConfiguredGateway):
+    """Retain the exact messages supplied to each real child's gateway boundary."""
+    def __init__(self, capture_root, modes=None, *, control_path=""):
+        super().__init__(modes=modes, control_path=control_path)
+        self.capture_root = Path(capture_root)
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        self.capture_root.mkdir(mode=0o700, exist_ok=True)
+        path = self.capture_root / (profile.view + "-" + uuid.uuid4().hex + ".json")
+        record = {"view": profile.view, "messages": messages,
+                  "remaining_seconds": remaining_seconds}
+        path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+        return super().complete(profile, messages, remaining_seconds=remaining_seconds)
+
+
+class SyntheticChildOutputGateway(LocalConfiguredGateway):
+    """Sentinel-only child output with an explicitly inherited readiness pipe."""
+
+    def __init__(self, *, stage="complete", ready_fd=0, ignore_term=False):
+        super().__init__()
+        self.stage, self.ready_fd, self.ignore_term = stage, ready_fd, ignore_term
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        # This synthetic detector marker is deliberately never printed by tests.
+        os.write(1, b"sk-" + b"Aa0" * 10)
+        if self.stage != "complete":
+            import signal
+            if self.ignore_term:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            if self.ready_fd:
+                os.write(self.ready_fd, b"R")
+                os.close(self.ready_fd)
+            # Real process-group cleanup, not a mutable monotonic clock, wakes this fixture.
+            signal.pause()
+            raise AssertionError("unreachable bounded synthetic-output fixture")
+        return super().complete(profile, messages, remaining_seconds=remaining_seconds)
+
+
+class FailedLeaderWithOwnedWorker:
+    """A failed child cannot make a surviving member of its own PGID look reaped."""
+    def __init__(self, observation_file):
+        self.observation_file = observation_file
+
+    def available(self, profile):
+        return True
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        from test_nextgen_executor import _write_owned_worker_pid
+        root = Path(self.observation_file + "-" + profile.profile_id + "-tmp")
+        root.mkdir(mode=0o700, exist_ok=True)
+        observation = _write_owned_worker_pid(root)
+        Path(self.observation_file + "-" + profile.profile_id + ".json").write_text(
+            json.dumps(observation), encoding="ascii")
+        raise RuntimeError("private synthetic failed leader")
+
+
+class HangingGateway:
+    """Local-only hang fixture; parent ReviewProcess must enforce its deadline."""
+    def __init__(self, stage="complete", *, ignore_term=False, ready_fd=0,
+                 output_bytes=2 * 1024 * 1024 + 1):
+        self.stage = stage
+        self.ignore_term = ignore_term
+        self.ready_fd = ready_fd
+        self.output_bytes = output_bytes
+
+    def _hang(self):
+        import signal
+        if self.ignore_term:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if self.ready_fd:
+            os.write(self.ready_fd, b"R")
+            os.close(self.ready_fd)
+        # Never mistake a patched time source for signal-driven process termination.
+        signal.pause()
+
+    def available(self, profile):
+        if self.stage == "available":
+            self._hang()
+        return True
+
+    def complete(self, profile, messages, *, remaining_seconds):
+        if self.stage == "output":
+            os.write(1, b"x" * self.output_bytes)
+            self._hang()
+            raise AssertionError("unreachable oversized fixture")
+        if self.stage == "complete":
+            self._hang()
+        raise AssertionError("unreachable hang fixture")
+
+
+def fixture_hanging_callable(call):
+    """Opaque configured callable must not bypass the real process boundary."""
+    return SessionReviewer(HangingGateway())(call)
+
+
+def spawn_after_child_ready(read_fd, write_fd, children, *, on_ready=None):
+    """Return an ordinary Popen only after its own FD-level readiness handshake.
+
+    ``pass_fds`` is test-private, while the production spawn still owns a new
+    session/PGID. EOF and a bounded selector are failures, never inferred
+    readiness. Cleanup on a fixture failure targets only the confirmed child.
+    """
+    import selectors
+
+    def spawn(*args, **kwargs):
+        child = None
+        try:
+            child = subprocess.Popen(*args, **kwargs, pass_fds=(write_fd,))
+            children.append(child)
+            os.close(write_fd)
+            if child.pid != os.getpgid(child.pid):
+                raise AssertionError("fixture child did not own its process group")
+            with selectors.DefaultSelector() as selector:
+                selector.register(read_fd, selectors.EVENT_READ)
+                events = selector.select(timeout=3)
+                if not events:
+                    raise AssertionError("child readiness pipe did not establish sentinel/signal state")
+                if os.read(read_fd, 2) != b"R":
+                    raise AssertionError("child terminated without its promised readiness byte")
+            if child.poll() is not None:
+                raise AssertionError("child exited before the test could trigger its adverse path")
+            if on_ready is not None:
+                on_ready()
+            return child
+        except BaseException:
+            if child is not None and child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=3)
+            raise
+        finally:
+            for descriptor in (read_fd, write_fd):
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+
+    return spawn
+
+
+def assert_owned_group_empty_and_clean(child):
+    from test_nextgen_executor import _assert_exact_group_empty
+    try:
+        _assert_exact_group_empty(child.pid)
+    finally:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=3)
+
+
+def spec(tmp, path, *, checks=None, cycles=1, request_id="review"):
+    check = TrustedCheck("hidden", (sys.executable, "-c", "import sys; sys.exit(0)"), timeout_s=3)
+    return ReviewSpec(request_id, "parent-correlation", str(tmp / "state"),
+                      ReviewerProfile("tech", "technical", "configured.tech", "model.tech", "trusted-config-tech"),
+                      ReviewerProfile("client", "client", "configured.client", "model.client", "trusted-config-client",
+                                      (RouteIdentity("configured.client", "fallback.client"),)),
+                      checks or (check,), budget=Budget(seconds=20, steps=12, cycles=cycles))
+
+
+@pytest.fixture
+def fixture(tmp_path):
+    repo, base = repository(tmp_path)
+    artifact = candidate(repo, tmp_path, "first")
+    return tmp_path, repo, artifact
+
+
+def test_two_fresh_read_only_sessions_and_actual_checks_accept(fixture):
+    tmp, repo, artifact = fixture
+    gateway = LocalConfiguredGateway()
+    pipeline = ReviewPipeline(SessionReviewer(gateway))
+    result = pipeline.review(spec(tmp, artifact.path), artifact)
+    assert result.status == "accepted", (result.reasons, [a.as_dict() for a in result.attempts])
+
+    assert result.mountable
+    assert len(list((tmp / "state" / "review" / "sessions").glob("*.json"))) == 2
+    assert gateway.read_only == []
+    for claim in (tmp / "state" / "review" / "sessions").glob("*.json"):
+        recorded = json.loads(claim.read_text(encoding="utf-8"))
+        assert recorded["state"] == "complete"
+        assert Path(recorded["process_receipt"]).is_file()
+    assert result.attempts[0].technical.provider_identity == "configured.tech"
+    assert result.attempts[0].client.provider_identity == "configured.client"
+    assert result.attempts[0].client.fallback_identities == (RouteIdentity("configured.client", "fallback.client"),)
+    assert result.attempts[0].observed_checks[0].ok
+    assert result.attempts[0].observed_checks[0].detail.startswith("verify-")
+    resumed = ReviewPipeline(SessionReviewer(gateway)).review(spec(tmp, artifact.path), artifact)
+    assert resumed.as_dict() == result.as_dict()
+    assert len(list((tmp / "state" / "review" / "sessions").glob("*.json"))) == 2
+
+
+@pytest.mark.parametrize("mode", ["reject", "owner", "model"])
+def test_one_reject_owner_or_inconclusive_never_accepts(fixture, mode):
+    tmp, repo, artifact = fixture
+    modes = {"technical": "reject" if mode == "reject" else "owner" if mode == "owner" else "bad"}
+    result = ReviewPipeline(SessionReviewer(LocalConfiguredGateway(modes))).review(spec(tmp, artifact.path), artifact)
+    assert result.status == ("repair_required" if mode == "reject" else "blocked_owner" if mode == "owner" else "inconclusive")
+
+
+def test_both_reject_and_both_pass_with_hidden_failure_are_not_accepted(fixture):
+    tmp, repo, artifact = fixture
+    bad = TrustedCheck("hidden", (sys.executable, "-c", "import sys; sys.exit(9)"), timeout_s=3)
+    for modes in ({"technical": "reject", "client": "reject"}, {}):
+        result = ReviewPipeline(SessionReviewer(LocalConfiguredGateway(modes))).review(spec(tmp, artifact.path, checks=(bad,)), artifact)
+        assert result.status != "accepted"
+        assert result.attempts[0].observed_checks[0].exit_code == 9
+
+
+def test_malformed_empty_truncated_unavailable_and_unsupported_inputs_fail_closed(fixture):
+    tmp, repo, artifact = fixture
+    for mode, code in (("truncate", "review_output_truncated"), ("bad", "review_output_malformed"),
+                       ("unsupported", "unsupported_finding")):
+        result = ReviewPipeline(SessionReviewer(LocalConfiguredGateway({"technical": mode}))).review(
+            spec(tmp, artifact.path, request_id="review-" + mode), artifact)
+        assert result.status == "inconclusive"
+        assert ("technical:" + code) in result.reasons
+    result = ReviewPipeline(SessionReviewer(LocalConfiguredGateway(unavailable=("tech",)))).review(
+        spec(tmp, artifact.path, request_id="review-unavailable"), artifact)
+    assert result.status == "inconclusive"
+    assert "technical:profile_unavailable" in result.reasons
+
+
+def test_timeout_gets_fresh_session_then_can_complete(fixture):
+    tmp, repo, artifact = fixture
+    gateway = LocalConfiguredGateway({"technical": "timeout"})
+    result = ReviewPipeline(SessionReviewer(gateway)).review(spec(tmp, artifact.path, cycles=2), artifact)
+    assert result.status != "accepted"
+    assert len(list((tmp / "state" / "review" / "sessions").glob("*.json"))) >= 3
+    gateway.modes.clear()
+    old_spec = spec(tmp, artifact.path, cycles=1)
+    result = ReviewPipeline(SessionReviewer(gateway)).review(old_spec, artifact)
+    assert result.status == "inconclusive"
+    gateway.modes.clear()
+    first_sessions = sorted((tmp / "state" / "review" / "sessions").glob("*.json"))
+    assert len(first_sessions) == 4
+    replay = ReviewPipeline(SessionReviewer(gateway)).review(old_spec, artifact)
+    assert replay.status == "inconclusive"
+    assert len(list((tmp / "state" / "review" / "sessions").glob("*.json"))) == 4
+    retry = ReviewPipeline(SessionReviewer(gateway)).review(old_spec, artifact, retry_inconclusive=True)
+    assert retry.status == "accepted"
+    # Two timed-out rounds = four distinct sessions; explicit non-pass retry =
+    # two more fresh sessions. Replaying a durable acceptance creates none.
+    assert len(list((tmp / "state" / "review" / "sessions").glob("*.json"))) == 6
+    saved = ReviewPipeline(SessionReviewer(gateway)).review(old_spec, artifact)
+    assert saved.status == "accepted"
+    assert len(list((tmp / "state" / "review" / "sessions").glob("*.json"))) == 6
+
+
+def test_stale_artifact_never_reuses_accepted_verdict(fixture):
+    tmp, repo, artifact = fixture
+    assert ReviewPipeline(SessionReviewer(LocalConfiguredGateway())).review(spec(tmp, artifact.path), artifact).status == "accepted"
+    # An accepted result remains idempotent only after complete revalidation.
+    same = ReviewPipeline(SessionReviewer(LocalConfiguredGateway())).review(spec(tmp, artifact.path), artifact,
+                                                                          retry_inconclusive=True)
+    assert same.status == "accepted"
+    # A new sealed candidate cannot inherit the old input/verdict.
+    other = candidate(repo, tmp, "second")
+    spec2 = spec(tmp, artifact.path)
+    spec2 = ReviewSpec("other", spec2.parent_correlation_id, spec2.state_root, spec2.technical, spec2.client,
+                       spec2.required_checks, spec2.budget)
+    assert ReviewPipeline(SessionReviewer(LocalConfiguredGateway())).review(spec2, other).status == "accepted"
+
+
+def test_bounded_repair_requires_original_body_and_new_tail(fixture):
+    tmp, repo, _manual_artifact = fixture
+    from test_nextgen_executor import spec as executor_spec
+    from sqwidix.nextgen_executor import NextGenExecutor
+
+    base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    request = executor_spec((repo, base, tmp / "unused-check.py"), "review-base", seconds=12)
+    built = NextGenExecutor().run(request)
+    assert built.status == "candidate_ready", built.as_dict()
+    # Reopen the sealed executor artifact without rewriting its envelope.
+    original = ReviewArtifact(Path(built.artifact_path))
+    gateway = LocalConfiguredGateway({"technical": "reject"}, control_path=str(tmp / "repair-completed"))
+    pipeline = ReviewPipeline(SessionReviewer(gateway))
+
+    first = pipeline.review(spec(tmp, original.path, cycles=2), original, repair=fixture_repair_builder)
+    assert first.status == "accepted", first.as_dict()
+    assert pipeline.escalator_invoked
+    assert len(first.attempts) == 2
+    processes = list((tmp / "state" / "review" / "processes").iterdir())
+    assert len(processes) == 5  # four reviewer sessions plus one bounded repair
+    assert len([path for path in processes if path.name.startswith("repair-")]) == 1
+    final = ReviewArtifact(Path(first.artifact_ref)).validated_read()
+    assert final.tail is not None
+    assert final.body["snapshot"]["candidate_sha"] != first.candidate_sha
+    assert first.attempts[-1].technical.tail_read and first.attempts[-1].client.tail_read
+    with pytest.raises(ReviewError, match="repair_chain_not_supported"):
+        ReviewArtifact(Path(first.artifact_ref)).derive(tmp / "nested-repair", final.candidate)
+
+
+def test_real_gateway_callbacks_omit_local_paths_and_keep_body_and_tail(fixture):
+    tmp, repo, artifact = fixture
+    captured_phases = []
+    for phase in ("original", "repair"):
+        capture_root = tmp / ("callback-" + phase)
+        if phase == "original":
+            current = artifact
+        else:
+            previous = artifact.validated_read().candidate
+            replacement = candidate(repo, tmp, "callback-replacement", parent=previous.candidate_sha,
+                                    content="base\nnew\nrepaired\n").validated_read().candidate
+            current = artifact.derive(tmp / "callback-tail-artifact", replacement)
+        view = current.validated_read()
+        assert view.tail is not None if phase == "repair" else view.tail is None
+        configuration = spec(tmp, artifact.path, request_id="callback-" + phase)
+        result = ReviewPipeline(SessionReviewer(CallbackRecordingGateway(capture_root))).review(
+            configuration, current)
+        assert result.status == "accepted", result.as_dict()
+        decisions = {result.attempts[-1].technical.view: result.attempts[-1].technical,
+                     result.attempts[-1].client.view: result.attempts[-1].client}
+        assert len({decision.session_id for decision in decisions.values()}) == 2
+        assert current.validated_read().body == view.body
+        assert current.validated_read().tail == view.tail
+        assert current.validated_read().candidate == view.candidate
+
+        callbacks = [json.loads(path.read_text(encoding="utf-8")) for path in capture_root.iterdir()]
+        assert {callback["view"] for callback in callbacks} == {"technical", "client"}
+        for callback in callbacks:
+            messages = callback["messages"]
+            assert len(messages) == 2
+            for document in (view.body, view.tail) if view.tail is not None else (view.body,):
+                for name in ("candidate_path", "worktree_gitdir", "common_git_dir"):
+                    absolute = document["snapshot"][name]
+                    assert Path(absolute).is_absolute()
+                    assert absolute == getattr(CandidateSnapshot.parse(document["snapshot"]), name)
+                    assert all(absolute not in message["content"] for message in messages)
+            payload = json.loads(messages[-1]["content"])
+            source = payload["review_input"]
+            assert source["view"] == callback["view"]
+            assert source["input_sha256"] == view.input_sha256
+            assert source["body_sha256"] == view.body_sha256
+            assert source["tail_sha256"] == view.tail_sha256
+            assert source["candidate_sha"] == view.candidate.candidate_sha
+            assert source["required_checks"] == ["hidden"]
+            # Body/tail projections retain every other field, including the
+            # complete diffs, repository-relative files and builder evidence.
+            assert source["original_body"] == _expected_provider_body(view.body)
+            assert source["tail"] == (_expected_provider_body(view.tail) if view.tail is not None else None)
+            if view.tail is not None:
+                assert source["tail"]["diff_from_rejected_base64"] == view.tail["diff_from_rejected_base64"]
+            decision = decisions[callback["view"]]
+            assert decision.session_id and decision.review_id == decision.session_id + "-decision"
+            assert decision.parent_correlation_id == configuration.parent_correlation_id
+            assert decision.candidate_sha == view.candidate.candidate_sha
+            assert decision.input_sha256 == view.input_sha256
+            assert decision.body_sha256 == view.body_sha256
+            assert decision.tail_sha256 == view.tail_sha256
+            assert decision.whole_body_read and decision.tail_read == (view.tail is not None)
+            assert decision.verdict == "pass"
+            assert callback["remaining_seconds"] > 0
+        captured_phases.append(callbacks)
+    assert len(captured_phases) == 2
+
+
+def test_session_claims_reject_duplicate_ids(tmp_path):
+    tmp = tmp_path
+    repo, _base = repository(tmp)
+    artifact = candidate(repo, tmp, "candidate")
+    ids = iter("same-session" for _ in range(2))
+    result = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()), id_factory=lambda: next(ids)).review(
+        spec(tmp, artifact.path), artifact)
+    assert result.status != "accepted"
+    assert "client:duplicate_review_session" in result.reasons
+
+
+@pytest.mark.parametrize("change", ["profile", "receipt"])
+def test_saved_acceptance_binds_profile_and_exact_verification_receipt(fixture, change):
+    tmp, repo, artifact = fixture
+    initial = spec(tmp, artifact.path, request_id="bound-" + change)
+    gateway = LocalConfiguredGateway()
+    pipeline = ReviewPipeline(SessionReviewer(gateway))
+    accepted = pipeline.review(initial, artifact)
+    assert accepted.status == "accepted"
+    if change == "profile":
+        changed = ReviewSpec(initial.request_id, initial.parent_correlation_id, initial.state_root,
+                             initial.technical,
+                             ReviewerProfile("client", "client", "configured.client", "model.client", "different-config"),
+                             initial.required_checks, initial.budget)
+    else:
+        changed = initial
+        proof = Path(accepted.attempts[-1].verification_receipt)
+        proof.write_bytes(proof.read_bytes()[:-1])
+    replayed = ReviewPipeline(SessionReviewer(gateway)).resume(changed, artifact)
+    assert replayed is not None
+    assert replayed.status == "inconclusive"
+    assert "verification_receipt_mismatch" in replayed.reasons
+    assert len(list((initial.state_root / initial.request_id / "sessions").glob("*.json"))) == 2
+
+
+def test_integrator_facing_gate_rechecks_the_actual_hidden_check(fixture):
+    from sqwidix.nextgen_review_models import read_result
+
+    tmp, repo, artifact = fixture
+    marker = tmp / "hidden-check-now-fails"
+    command = "from pathlib import Path; import sys; sys.exit(9 if Path(" + repr(str(marker)) + ").exists() else 0)"
+    hidden = TrustedCheck("hidden", (sys.executable, "-c", command), timeout_s=3)
+    configuration = spec(tmp, artifact.path, checks=(hidden,), request_id="integrator-gate")
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()))
+    accepted = pipeline.review(configuration, artifact)
+    assert accepted.status == "accepted"
+    path = tmp / "state" / configuration.request_id / (configuration.request_id + ".json")
+    restored = pipeline.require_accepted(configuration, path, artifact)
+    assert restored == read_result(path, artifact)
+    marker.write_text("fail the already trusted command, without changing a model opinion", encoding="utf-8")
+    with pytest.raises(ReviewError, match="fresh_verification_failed") as failure:
+        pipeline.require_accepted(configuration, path, artifact)
+    assert failure.value.status == "verification_required"
+
+
+def test_repair_result_is_reconstructed_from_parent_validated_mounted_evidence(fixture):
+    from sqwidix.review_pipeline import _reconstruct_repair_result
+
+    tmp, repo, original = fixture
+    replacement = candidate(repo, tmp, "repair-mount",
+                            parent=original.validated_read().candidate.candidate_sha,
+                            content="base\nnew\nrepaired\n")
+    mount = tmp / "delegated-output"
+    repaired = original.derive(mount / "valid", replacement.validated_read().candidate)
+    view = repaired.validated_read()
+    declaration = {"candidate_sha": view.candidate.candidate_sha,
+                   "body_sha256": view.body_sha256, "tail_sha256": view.tail_sha256,
+                   "input_sha256": view.input_sha256}
+    result = {"format": "nextgen.repair-result.v1",
+              "artifact_ref": str(repaired.path), "declaration": declaration}
+    opened = _reconstruct_repair_result(result, mount)
+    assert opened.path == repaired.path
+    assert opened.validated_read().tail == view.tail
+    for mutant in ({**result, "artifact_path": result["artifact_ref"]},
+                   {**result, "declaration": {**declaration, "body_sha256": "0" * 64}},
+                   {**result, "artifact_ref": str(original.path)}):
+        with pytest.raises(ReviewError, match="repair_result|repair_artifact"):
+            _reconstruct_repair_result(mutant, mount)
+    assert original.path.is_file()  # No mount accepted/adopted the foreign original.
+    with pytest.raises(ReviewError, match="repair_artifact"):
+        _reconstruct_repair_result({**result, "artifact_ref": str(mount / "missing" / "envelope.json")}, mount)
+    link = mount / "symlink"
+    link.symlink_to(mount / "valid", target_is_directory=True)
+    with pytest.raises(ReviewError, match="repair_artifact_mount_invalid"):
+        _reconstruct_repair_result({**result, "artifact_ref": str(link / "envelope.json")}, mount)
+    symlink_root = tmp / "delegated-symlink"
+    symlink_root.symlink_to(mount, target_is_directory=True)
+    with pytest.raises(ReviewError, match="repair_artifact_mount_invalid"):
+        _reconstruct_repair_result(
+            {**result, "artifact_ref": str(symlink_root / "valid" / "envelope.json")}, symlink_root)
+
+
+def test_repair_reconstruction_rejects_truncated_reopened_body(fixture):
+    from sqwidix.review_pipeline import _reconstruct_repair_result
+
+    tmp, _repo, original = fixture
+    mount = tmp / "truncated-mount"
+    sealed = ReviewArtifact.create(mount / "sealed", original.validated_read().candidate)
+    view = sealed.validated_read()
+    declaration = {"candidate_sha": view.candidate.candidate_sha,
+                   "body_sha256": view.body_sha256, "tail_sha256": view.tail_sha256,
+                   "input_sha256": view.input_sha256}
+    (mount / "sealed").chmod(0o700)
+    (mount / "sealed" / "body.json").chmod(0o600)
+    (mount / "sealed" / "body.json").write_bytes(
+        (mount / "sealed" / "body.json").read_bytes()[:-1])
+    with pytest.raises(ReviewError, match="artifact|repair"):
+        _reconstruct_repair_result({"format": "nextgen.repair-result.v1", "artifact_ref": str(sealed.path),
+                                   "declaration": declaration}, mount)
+
+
+def _assert_synthetic_output_is_redacted(receipt: Path, raw_marker: bytes) -> dict:
+    raw = receipt.read_bytes()
+    proof = json.loads(raw)
+    assert raw_marker not in raw
+    import base64
+    assert base64.b64encode(raw_marker) not in raw
+    stdout = next(item for item in proof["files"] if item["path"] == "stdout")
+    assert stdout == {"path": "stdout", "state": "redacted", "code": "secret_content_unreviewable",
+                      "bytes": len(raw_marker), "mode": stat.S_IMODE(receipt.parent.joinpath("stdout").stat().st_mode)}
+    assert proof["redactions"] == {"stdout": "secret_content_unreviewable"}
+    assert proof["evidence_state"] == "redacted"
+    assert "sha256" not in stdout and "content_base64" not in stdout
+    # The private source proves that this is a positive sentinel emission,
+    # not a secret-free fixture whose absence happens to pass the assertion.
+    assert receipt.parent.joinpath("stdout").read_bytes() == raw_marker
+    # Its exact 0600 mode is proved by the completed-child positive test.
+    return proof
+
+
+def test_bounded_receipt_scanner_matches_whole_text_secret_and_safe_controls():
+    from sqwidix.review_pipeline import _assert_reviewable_receipt_bytes
+    from sqwidix.nextgen_review_artifact import assert_reviewable_bytes
+    from sqwidix.safety import _SECRET_PATTERNS
+
+    marker = b"sk-" + b"Aa0" * 10
+    for value in (b"x" * 4097 + b"\n" + marker + b"\n" + b"y" * 5000,
+                  b"https://fixture-user:fixture-hidden-value@localhost",
+                  b"x" * 5000 + b"\nhttps://fixture-user:fixture-hidden-value@localhost"):
+        with pytest.raises(ReviewError, match="secret_content_unreviewable"):
+            assert_reviewable_bytes(value)
+        with pytest.raises(ReviewError, match="secret_content_unreviewable"):
+            _assert_reviewable_receipt_bytes(value)
+    for value in (b"x" * (4096 + 1), b"fixture evidence\n" * 4000,
+                  b"https://fixture-host.example/review/evidence/" + b"x" * 5000):
+        assert not re.search(rb"sk-[A-Za-z0-9_-]{16,}", value)
+        _assert_reviewable_receipt_bytes(value)
+    uri = next(pattern for pattern, replacement in _SECRET_PATTERNS
+               if replacement == r"\1[секрет вырезан]@")
+    assert uri.search("https://fixture-user:fixture-hidden-value@localhost")
+
+
+def _assert_private_raw_files(root: Path) -> None:
+    import stat
+    for name in {"stdout", "stderr"}:
+        path = root / name
+        assert path.stat().st_mode == stat.S_IFREG | 0o600
+
+
+def test_raw_process_outputs_are_0600_even_under_permissive_umask(fixture):
+    tmp, _repo, artifact = fixture
+    previous = os.umask(0)
+    try:
+        result = ReviewPipeline(SessionReviewer(LocalConfiguredGateway())).review(spec(tmp, artifact.path), artifact)
+        assert result.status == "accepted", result.reasons
+        roots = list((tmp / "state" / "review" / "processes").iterdir())
+        assert len(roots) == 2
+        for root in roots:
+            _assert_private_raw_files(root)
+    finally:
+        os.umask(previous)
+
+
+def test_normal_completed_sentinel_stdout_is_never_encoded_into_receipts(fixture):
+    from sqwidix.review_pipeline import _read_process_receipt
+
+    tmp, _repo, artifact = fixture
+    result = ReviewPipeline(SessionReviewer(SyntheticChildOutputGateway())).review(spec(tmp, artifact.path), artifact)
+    assert result.status == "inconclusive"
+    assert "technical:secret_content_unreviewable" in result.reasons
+    assert "client:secret_content_unreviewable" in result.reasons
+    receipts = sorted((tmp / "state" / "review" / "processes").glob("*/process-receipt.json"))
+    assert len(receipts) == 2
+    marker = b"sk-" + b"Aa0" * 10
+    view = artifact.validated_read()
+    for receipt in receipts:
+        proof = _assert_synthetic_output_is_redacted(receipt, marker)
+        _assert_private_raw_files(receipt.parent)
+        assert proof["reason"] == "review_process_complete"
+        assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+        safe = next(item for item in proof["files"] if item["path"] == "child-result.json")
+        assert safe["state"] == "scanned_safe" and "content_base64" not in safe
+        with pytest.raises(ReviewError, match="secret_content_unreviewable"):
+            _read_process_receipt(receipt.parent, view, kind="review", session_id=receipt.parent.name)
+        assert receipt.stat().st_mode & 0o177 == 0
+    for body in (tmp / "state" / "review").glob("**/*.json"):
+        assert marker not in body.read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["timeout", "cancel"])
+def test_synthetic_stdout_timeout_and_cancel_keep_typed_diagnostics_without_export(fixture, kind):
+    from sqwidix.review_pipeline import ReviewProcess, _read_process_receipt
+    from sqwidix.stop import CancelToken
+    tmp, _repo, artifact = fixture
+    base = spec(tmp, artifact.path)
+    configuration = ReviewSpec("synthetic-" + kind, "parent", tmp / (kind + "-state"),
+                               base.technical, base.client, base.required_checks,
+                               Budget(seconds=1.5 if kind == "timeout" else 15, steps=12, cycles=1))
+    cancel = CancelToken()
+    children = []
+    ready_read, ready_write = os.pipe()
+    gateway = SyntheticChildOutputGateway(stage="hang", ignore_term=True, ready_fd=ready_write)
+    on_ready = None if kind == "timeout" else lambda: cancel.request(
+        "interrupt", reason="synthetic cancellation after readiness")
+    process = ReviewProcess(spawn=spawn_after_child_ready(
+        ready_read, ready_write, children, on_ready=on_ready))
+    started = time.monotonic()
+    try:
+        result = ReviewPipeline(SessionReviewer(gateway), cancel=cancel, process=process).review(
+            configuration, artifact)
+    finally:
+        for child in children:
+            assert_owned_group_empty_and_clean(child)
+    assert len(children) == 1
+    assert time.monotonic() - started < 4
+    reason = "review_timeout" if kind == "timeout" else "review_cancelled"
+    assert result.status == "inconclusive" and any(item.endswith(":" + reason) for item in result.reasons)
+    receipt_path = next((configuration.state_root / configuration.request_id / "processes").glob("*/process-receipt.json"))
+    proof = _assert_synthetic_output_is_redacted(receipt_path, b"sk-" + b"Aa0" * 10)
+    assert proof["reason"] == reason
+    assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+    with pytest.raises(ReviewError, match="secret_content_unreviewable"):
+        _read_process_receipt(receipt_path.parent, artifact.validated_read(), kind="review", session_id=receipt_path.parent.name)
+    saved = ReviewPipeline(SessionReviewer(gateway), cancel=cancel).resume(configuration, artifact)
+    assert saved is not None and saved.status == "inconclusive"
+
+
+def test_receipt_rejects_unreadable_and_redacted_rows_without_encoding_their_content(fixture):
+    import base64
+    from sqwidix.review_pipeline import _read_process_receipt
+    from sqwidix.nextgen_review_artifact import ChildExitObservation
+
+    tmp, _repo, artifact = fixture
+    configuration = spec(tmp, artifact.path, request_id="typed-receipt-states")
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()))
+    accepted = pipeline.review(configuration, artifact)
+    assert accepted.status == "accepted"
+    session_id = accepted.attempts[-1].technical.session_id
+    session_claim = json.loads((configuration.state_root / configuration.request_id / "sessions" /
+                                (session_id + ".json")).read_text(encoding="utf-8"))
+    source = Path(session_claim["process_receipt"]).parent
+    assert (source / "process-receipt.json").is_file()
+    directory = tmp / session_id
+    directory.mkdir()
+    (directory / "home").mkdir()
+    for name in ("whole-input.json", "request.json", "deadline", "stdout", "stderr", "child-result.json"):
+        (directory / name).write_bytes((source / name).read_bytes())
+    marker = b"sk-" + b"Aa0" * 10
+    (directory / "stdout").write_bytes(marker)
+    receipt_path = directory / "process-receipt.json"
+    review_process = type(pipeline._process)
+    review_process._receipt(directory, directory / "request.json", (directory / "whole-input.json").read_bytes(),
+                           "review_process_complete", ChildExitObservation("wait_exit_proof", pid=os.getpid()))
+    proof = _assert_synthetic_output_is_redacted(receipt_path, marker)
+    assert proof["reason"] == "review_process_complete"
+    directory.chmod(0o700)
+    (directory / "stderr").unlink()
+    (directory / "stderr").symlink_to(directory / "stdout")
+    directory.chmod(0o700)
+    (directory / "process-receipt.json").unlink()
+    review_process._receipt(directory, directory / "request.json", (directory / "whole-input.json").read_bytes(),
+                           "review_process_complete", ChildExitObservation("wait_exit_proof", pid=os.getpid()))
+    raw = receipt_path.read_bytes()
+    proof = json.loads(raw)
+    stderr = next(item for item in proof["files"] if item["path"] == "stderr")
+    assert stderr["state"] == "unreadable"
+    assert proof["evidence_state"] == "redacted"
+    assert marker not in raw and base64.b64encode(marker) not in raw
+    with pytest.raises(ReviewError, match="secret_content_unreviewable"):
+        _read_process_receipt(directory, artifact.validated_read(), kind="review", session_id=session_id)
+    (directory / "stdout").write_bytes((source / "stdout").read_bytes())
+    directory.chmod(0o700)
+    (directory / "process-receipt.json").unlink()
+    review_process._receipt(directory, directory / "request.json", (directory / "whole-input.json").read_bytes(),
+                           "review_process_complete", ChildExitObservation("wait_exit_proof", pid=os.getpid()))
+    assert json.loads(receipt_path.read_text(encoding="utf-8"))["evidence_state"] == "unreadable"
+    with pytest.raises(ReviewError, match="review_process_evidence_unreadable"):
+        _read_process_receipt(directory, artifact.validated_read(), kind="review", session_id=session_id)
+    directory.chmod(0o700)
+    proof = json.loads(receipt_path.read_text(encoding="utf-8"))
+    removed = next(item for item in proof["files"] if item["path"] == "child-result.json")
+    proof["files"].remove(removed)
+    receipt_path.write_text(json.dumps(proof, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    with pytest.raises(ReviewError, match="review_process_receipt_mismatch"):
+        _read_process_receipt(directory, artifact.validated_read(), kind="review",
+                              session_id=session_id, require_result=True)
+    directory.chmod(0o700)
+    (directory / "stderr").unlink()
+    (directory / "stderr").write_bytes((source / "stderr").read_bytes())
+    review_process._receipt(directory, directory / "request.json", (directory / "whole-input.json").read_bytes(),
+                           "review_process_complete", ChildExitObservation("wait_exit_proof", pid=os.getpid()))
+    proof = json.loads(receipt_path.read_text(encoding="utf-8"))
+    proof["files"].remove(next(item for item in proof["files"] if item["path"] == "child-result.json"))
+    directory.chmod(0o700)
+    receipt_path.write_text(json.dumps(proof, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    with pytest.raises(ReviewError, match="review_process_receipt_mismatch"):
+        _read_process_receipt(directory, artifact.validated_read(), kind="review",
+                              session_id=session_id, require_result=True)
+
+
+@pytest.mark.parametrize("attack", ["valid", "over_limit", "symlink", "hardlink", "replacement", "growth", "growth_over_limit"])
+def test_verification_receipt_replay_is_bounded_and_identity_checked(fixture, attack, monkeypatch):
+    import sqwidix.atomic_write as atomic_io
+    import sqwidix.review_pipeline as module
+    from sqwidix.atomic_write import safe_open_read_bytes as real_safe_open
+
+    tmp, _repo, artifact = fixture
+    configuration = spec(tmp, artifact.path, request_id="bounded-verification-" + attack)
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()))
+    accepted = pipeline.review(configuration, artifact)
+    assert accepted.status == "accepted"
+    attempt = accepted.attempts[-1]
+    proof = Path(attempt.verification_receipt)
+    backup = tmp / ("saved-" + attack + ".json")
+    backup.write_bytes(proof.read_bytes())
+    view = artifact.validated_read()
+    capacity = 1024 * 1024
+    reads = []
+    observed = []
+    opened = []
+    real_open, real_read = atomic_io.os.open, atomic_io.os.read
+    grown = []
+
+    def open_target(name, flags, **kwargs):
+        descriptor = real_open(name, flags, **kwargs)
+        if "dir_fd" in kwargs and stat.S_ISREG(os.fstat(descriptor).st_mode):
+            opened.append(descriptor)
+        return descriptor
+
+    if attack in {"over_limit", "growth_over_limit"}:
+        with proof.open("wb") as stream:
+            stream.truncate(capacity + (1 if attack == "over_limit" else 0))
+    elif attack == "symlink":
+        proof.unlink()
+        proof.symlink_to(backup)
+    elif attack == "hardlink":
+        proof.unlink()
+        os.link(backup, proof)
+    elif attack == "replacement":
+        replacement = tmp / "replacement.json"
+        replacement.write_bytes(backup.read_bytes())
+
+        def replace_before_open(name, flags, **kwargs):
+            if name == proof.name and "dir_fd" in kwargs:
+                os.replace(replacement, proof)
+            return real_open(name, flags, **kwargs)
+
+        monkeypatch.setattr(atomic_io.os, "open", replace_before_open)
+    def grow_target_descriptor(descriptor, count):
+        raw = real_read(descriptor, count)
+        reads.append(len(raw))
+        if descriptor in opened and not grown:
+            with proof.open("ab") as stream:
+                stream.write(b" growth-during-read")
+            grown.append(True)
+        return raw
+
+    if attack in {"growth", "growth_over_limit"}:
+        monkeypatch.setattr(atomic_io.os, "open", open_target)
+        monkeypatch.setattr(atomic_io.os, "read", grow_target_descriptor)
+
+    def observed_safe_open(root, rel_path, *, max_bytes):
+        observed.append((rel_path, max_bytes))
+        return real_safe_open(root, rel_path, max_bytes=max_bytes)
+
+    monkeypatch.setattr(module, "safe_open_read_bytes", observed_safe_open)
+
+    def forbid_unbounded_path_read(_path):
+        raise AssertionError("unbounded Path.read_bytes escaped the replay boundary")
+
+    monkeypatch.setattr(Path, "read_bytes", forbid_unbounded_path_read)
+    if attack == "valid":
+        replayed = pipeline._read_verification_proof(attempt, view, configuration)
+        assert replayed == json.loads(backup.read_text(encoding="utf-8"))
+        assert pipeline.resume(configuration, artifact).status == "accepted"
+    else:
+        with pytest.raises(ReviewError, match="^verification_receipt_mismatch$"):
+            pipeline._read_verification_proof(attempt, view, configuration)
+    proof_reads = [item for item in observed if item[0] == proof.name]
+    assert proof_reads and set(proof_reads) == {(proof.name, capacity)}
+    if attack == "over_limit":
+        assert reads == []
+    if attack in {"growth", "growth_over_limit"}:
+        assert grown and reads and sum(reads) <= capacity + 1
+
+
+def test_observed_primary_and_declared_fallback_are_required(fixture):
+    tmp, _repo, artifact = fixture
+    for view, identity in (("technical", ("wrong.tech", "wrong.model")),
+                           ("client", ("wrong.client", "wrong.model"))):
+        gateway = LocalConfiguredGateway(observed={view: identity})
+        result = ReviewPipeline(SessionReviewer(gateway)).review(
+            spec(tmp, artifact.path, request_id="wrong-primary-" + view), artifact)
+        assert result.status == "inconclusive"
+        assert view + ":model_identity_mismatch" in result.reasons
+    bad_fallback = LocalConfiguredGateway(observed_fallbacks={
+        "client": (RouteIdentity("configured.client", "undeclared.fallback"),)})
+    result = ReviewPipeline(SessionReviewer(bad_fallback)).review(
+        spec(tmp, artifact.path, request_id="wrong-fallback"), artifact)
+    assert result.status == "inconclusive"
+    assert "client:model_identity_mismatch" in result.reasons
+    allowed = LocalConfiguredGateway(
+        observed={"client": ("configured.client", "fallback.client")},
+        observed_fallbacks={"client": (RouteIdentity("configured.client", "fallback.client"),)})
+    positive = ReviewPipeline(SessionReviewer(allowed)).review(
+        spec(tmp, artifact.path, request_id="correct-fallback"), artifact)
+    assert positive.status == "accepted", positive.as_dict()
+    underreported = LocalConfiguredGateway(
+        observed={"client": ("configured.client", "fallback.client")},
+        observed_fallbacks={"client": ()})
+    negative = ReviewPipeline(SessionReviewer(underreported)).review(
+        spec(tmp, artifact.path, request_id="unreported-fallback"), artifact)
+    assert negative.status == "inconclusive"
+    assert "client:model_identity_mismatch" in negative.reasons
+
+
+def test_callable_reviewer_cannot_bypass_real_process_deadline(fixture):
+    tmp, _repo, artifact = fixture
+    base = spec(tmp, artifact.path)
+    configuration = ReviewSpec("callable-hang", "parent", tmp / "callable-timeout",
+                               base.technical, base.client, base.required_checks,
+                               Budget(seconds=0.5, steps=12, cycles=1))
+    started = time.monotonic()
+    result = ReviewPipeline(fixture_hanging_callable).review(configuration, artifact)
+    assert result.status == "inconclusive"
+    assert "review_timeout" in result.reasons
+    assert time.monotonic() - started < 4
+    assert len(list((configuration.state_root / configuration.request_id / "processes").iterdir())) == 1
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"format":', b"\xff\xd8", b"[]", b'{"format":"wrong","value":{}}',
+])
+def test_child_result_reader_rejects_malformed_undecodable_and_schema_tampering(tmp_path, raw):
+    (tmp_path / "child-result.json").write_bytes(raw)
+    with pytest.raises(ReviewError, match="^review_result_unreadable$"):
+        ReviewProcess._result(tmp_path)
+
+
+@pytest.mark.parametrize("failure", [
+    json.JSONDecodeError("truncated fixture", "{", 1),
+    UnicodeDecodeError("utf-8", b"\xff", 0, 1, "fixture"),
+    OSError("reader fixture"),
+    ValueError("schema reader fixture"),
+])
+def test_child_result_reader_failures_stay_typed(tmp_path, monkeypatch, failure):
+    import sqwidix.review_pipeline as module
+
+    def fail_reader(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(module, "safe_open_read_bytes", fail_reader)
+    with pytest.raises(ReviewError, match="^review_result_unreadable$"):
+        ReviewProcess._result(tmp_path)
+
+
+def test_real_completed_child_truncated_result_seals_receipt_and_typed_nonpass(fixture):
+    from sqwidix.review_pipeline import _read_process_receipt
+
+    tmp, _repo, artifact = fixture
+    configuration = spec(tmp, artifact.path, request_id="truncated-real-child")
+    children = []
+    original_children = []
+    real_spawn = subprocess.Popen
+
+    class TruncateCompletedResult:
+        def __init__(self, process, request_file):
+            self._process = process
+            self._request_file = Path(request_file)
+            self._truncated = False
+
+        @property
+        def pid(self):
+            return self._process.pid
+
+        @property
+        def returncode(self):
+            return self._process.returncode
+
+        def poll(self):
+            code = self._process.poll()
+            if code is not None and not self._truncated:
+                result_file = self._request_file.with_name("child-result.json")
+                original = result_file.read_bytes()
+                assert code == 0 and original.startswith(b'{"format":')
+                result_file.write_bytes(original[:10])
+                self._truncated = True
+            return code
+
+        def wait(self, *args, **kwargs):
+            return self._process.wait(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._process, name)
+
+    def spawn(command, **kwargs):
+        child = real_spawn(command, **kwargs)
+        original_children.append(child)
+        wrapped = TruncateCompletedResult(child, command[-1])
+        children.append(wrapped)
+        return wrapped
+
+    try:
+        result = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()),
+                                process=ReviewProcess(spawn=spawn)).review(configuration, artifact)
+        assert result.status == "inconclusive"
+        assert result.reasons == ("review_evidence_nonpass", "technical:review_result_unreadable",
+                                  "client:review_result_unreadable")
+        assert len(children) == len(original_children) == 2
+        assert all(child._truncated and child.returncode == 0 for child in children)
+        assert all(Owner.pid == Wrapped.pid for Owner, Wrapped in zip(original_children, children, strict=True))
+
+        process_root = configuration.state_root / configuration.request_id / "processes"
+        receipt_paths = sorted(process_root.glob("*/process-receipt.json"))
+        assert len(receipt_paths) == 2
+        claim_paths = sorted((configuration.state_root / configuration.request_id / "sessions").glob("*.json"))
+        assert len(claim_paths) == 2
+        claims = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in claim_paths}
+        process_receipts = {session_id: Path(claim["process_receipt"]) for session_id, claim in claims.items()}
+        pids_by_session = {child._request_file.parent.name: child.pid for child in children}
+        assert set(pids_by_session) == set(process_receipts)
+        view = artifact.validated_read()
+        for path in receipt_paths:
+            proof = json.loads(path.read_text(encoding="utf-8"))
+            assert path == process_receipts[path.parent.name]
+            assert proof["reason"] == "review_result_unreadable"
+            assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+            assert proof["termination"]["pid"] == pids_by_session[path.parent.name]
+            assert proof["evidence_state"] == "redacted"
+            assert proof["redactions"] == {"child-result.json": "review_result_unreadable"}
+            row = next(item for item in proof["files"] if item["path"] == "child-result.json")
+            assert row["state"] == "redacted" and row["code"] == "review_result_unreadable"
+            assert row["bytes"] == 10 and not {"content_base64", "sha256"} & set(row)
+            assert b'{"format":' not in path.read_bytes()
+            assert stat.S_IMODE(path.parent.stat().st_mode) == 0o500
+            assert stat.S_IMODE((path.parent / "home").stat().st_mode) == 0o500
+            _assert_private_raw_files(path.parent)
+            with pytest.raises(ReviewError, match="^review_result_unreadable$"):
+                _read_process_receipt(path.parent, view, kind="review", session_id=path.parent.name)
+
+        for claim in claims.values():
+            assert claim["state"] == "failed" and claim["reason"] == "review_result_unreadable"
+            process_receipt = Path(claim["process_receipt"])
+            assert process_receipt in receipt_paths
+            assert claim["process_receipt_sha256"] == __import__("hashlib").sha256(process_receipt.read_bytes()).hexdigest()
+        result_path = configuration.state_root / configuration.request_id / (configuration.request_id + ".json")
+        assert read_result(result_path, artifact).as_dict() == result.as_dict()
+        assert ReviewPipeline(SessionReviewer(LocalConfiguredGateway())).resume(
+            configuration, artifact).as_dict() == result.as_dict()
+    finally:
+        for child in original_children:
+            assert_owned_group_empty_and_clean(child)
+
+
+def test_replay_revalidates_process_receipt_integrity(fixture):
+    from sqwidix.review_pipeline import ReviewProcess
+
+    tmp, _repo, artifact = fixture
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()))
+    configuration = spec(tmp, artifact.path, request_id="replayed-process-proof")
+    assert pipeline.review(configuration, artifact).status == "accepted"
+    assert pipeline.resume(configuration, artifact).status == "accepted"
+    session = next((configuration.state_root / configuration.request_id / "sessions").glob("*.json"))
+    claim = json.loads(session.read_text(encoding="utf-8"))
+    receipt = Path(claim["process_receipt"])
+    parent = receipt.parent
+    parent.chmod(0o700)
+    original = receipt.read_bytes()
+    result_path = pipeline._result_path(configuration)
+    saved_result = result_path.read_bytes()
+    receipt.write_bytes(original.replace(b"review_process_complete", b"review_process_corrupt!"))
+    resumed = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()), process=ReviewProcess()).resume(
+        configuration, artifact)
+    assert resumed is not None
+    assert resumed.status == "inconclusive"
+    assert any("process_receipt" in reason or "session_receipt" in reason for reason in resumed.reasons)
+    with pytest.raises(ReviewError):
+        ReviewPipeline(SessionReviewer(LocalConfiguredGateway())).require_accepted(
+            configuration, pipeline._result_path(configuration), artifact)
+    receipt.write_bytes(original)
+    result_path.write_bytes(saved_result)
+    assert ReviewPipeline(SessionReviewer(LocalConfiguredGateway())).resume(configuration, artifact).status == "accepted"
+    from sqwidix.nextgen_review_artifact import ChildExitObservation
+
+    marker = b"sk-" + b"Aa0" * 10
+    (parent / "stdout").write_bytes(marker)
+    type(pipeline._process)._receipt(
+        parent, parent / "request.json", (parent / "whole-input.json").read_bytes(),
+        "review_process_complete", ChildExitObservation("wait_exit_proof", pid=os.getpid()))
+    _assert_synthetic_output_is_redacted(receipt, marker)
+    redacted = ReviewPipeline(SessionReviewer(LocalConfiguredGateway())).resume(configuration, artifact)
+    assert redacted is not None and redacted.status == "inconclusive"
+    assert redacted.reasons == ("secret_content_unreviewable",)
+    parent.chmod(0o500)
+
+
+def test_real_review_subprocess_enforces_half_second_deadline(fixture):
+    tmp, _repo, artifact = fixture
+    base = spec(tmp, artifact.path)
+    configuration = ReviewSpec("hanging-review", "parent", tmp / "timeout-state",
+                               base.technical, base.client, base.required_checks,
+                               Budget(seconds=0.5, steps=12, cycles=2))
+    started = time.monotonic()
+    result = ReviewPipeline(SessionReviewer(HangingGateway())).review(configuration, artifact)
+    elapsed = time.monotonic() - started
+    assert result.status == "inconclusive"
+    assert "review_timeout" in result.reasons
+    assert result.budget.remaining_seconds == 0
+    assert 0.1 <= elapsed < 4.0
+    processes = list((configuration.state_root / configuration.request_id / "processes").iterdir())
+    assert len(processes) == 1
+    receipt = json.loads((processes[0] / "process-receipt.json").read_text(encoding="utf-8"))
+    assert receipt["reason"] == "review_timeout"
+    assert receipt["termination"]["termination_proof"] == "wait_exit_proof"
+    assert not (processes[0] / "liveness.json").exists()
+    assert any(item["path"] == "whole-input.json" and item["content_base64"]
+               for item in receipt["files"])
+    assert {item["path"] for item in receipt["files"]} >= {"stdout", "stderr"}
+
+@pytest.mark.parametrize("stage", ["available", "complete", "output"])
+def test_review_timeout_covers_hanging_availability_and_completion(fixture, stage):
+    tmp, _repo, artifact = fixture
+    base = spec(tmp, artifact.path)
+    configuration = ReviewSpec("hanging-" + stage, "parent", tmp / ("timeout-" + stage),
+                               base.technical, base.client, base.required_checks,
+                               Budget(seconds=0.5, steps=12, cycles=1))
+    started = time.monotonic()
+    result = ReviewPipeline(SessionReviewer(HangingGateway(stage, output_bytes=1024))).review(
+        configuration, artifact)
+    elapsed = time.monotonic() - started
+    assert result.status == "inconclusive"
+    assert "review_timeout" in result.reasons
+    assert result.budget.remaining_seconds == 0
+    assert 0.1 <= elapsed < 4.0
+
+
+def test_child_output_cap_cancels_and_records_the_reason(fixture):
+    from sqwidix.review_pipeline import _read_process_receipt
+    tmp, _repo, artifact = fixture
+    base = spec(tmp, artifact.path)
+    configuration = ReviewSpec("oversized-output", "parent", tmp / "output-state",
+                               base.technical, base.client, base.required_checks,
+                               Budget(seconds=15, steps=12, cycles=1))
+    started = time.monotonic()
+    result = ReviewPipeline(SessionReviewer(HangingGateway("output", ignore_term=True))).review(
+        configuration, artifact)
+    assert result.status == "inconclusive"
+    assert "technical:review_output_exceeded" in result.reasons
+    assert time.monotonic() - started < 4
+    processes = list((configuration.state_root / configuration.request_id / "processes").iterdir())
+    assert len(processes) == 1
+    receipt = processes[0] / "process-receipt.json"
+    proof = json.loads(receipt.read_text(encoding="utf-8"))
+    assert proof["reason"] == "review_output_exceeded"
+    assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+    stdout = next(item for item in proof["files"] if item["path"] == "stdout")
+    assert stdout["state"] == "redacted" and stdout["code"] == "review_output_exceeded"
+    assert stdout["bytes"] > 2 * 1024 * 1024
+    assert not {"sha256", "content_base64"} & set(stdout)
+    assert proof["redactions"]["stdout"] == "review_output_exceeded"
+    with pytest.raises(ReviewError, match="review_output_exceeded"):
+        _read_process_receipt(receipt.parent, artifact.validated_read(),
+                              kind="review", session_id=receipt.parent.name)
+    resumed = ReviewPipeline(SessionReviewer(HangingGateway("output", ignore_term=True))).resume(configuration, artifact)
+    assert resumed is not None and resumed.as_dict() == result.as_dict()
+
+
+def test_concurrent_cancel_kills_and_reaps_the_review_child(fixture):
+    import signal
+    import threading
+    from sqwidix.stop import CancelToken
+
+    from test_nextgen_executor import _assert_exact_group_empty, _cleanup_exact_group
+
+    tmp, _repo, artifact = fixture
+    base = spec(tmp, artifact.path)
+    configuration = ReviewSpec("cancel-review", "parent", tmp / "cancel-state",
+                               base.technical, base.client, base.required_checks,
+                               Budget(seconds=15, steps=12, cycles=1))
+    cancel = CancelToken()
+    children = []
+    ready_read, ready_write = os.pipe()
+
+    def cancel_after_child_readiness():
+        # Cancel only after the real child has installed SIGTERM resistance and
+        # confirmed its own readiness; a pre-spawn timer proves no child cleanup.
+        cancel.request("interrupt", reason="test_concurrent_cancel")
+
+    started = time.monotonic()
+    try:
+        result = ReviewPipeline(
+            SessionReviewer(HangingGateway(ignore_term=True, ready_fd=ready_write)), cancel=cancel,
+            process=ReviewProcess(spawn=spawn_after_child_ready(
+                ready_read, ready_write, children, on_ready=cancel_after_child_readiness))).review(
+                    configuration, artifact)
+        assert result.status == "inconclusive"
+        assert any(reason.endswith(":review_cancelled") for reason in result.reasons)
+        assert time.monotonic() - started < 4
+        assert len(children) == 1
+        assert children[0].returncode == -signal.SIGKILL
+        _assert_exact_group_empty(children[0].pid)
+        processes = list((configuration.state_root / configuration.request_id / "processes").iterdir())
+        assert len(processes) == 1
+        receipt = processes[0] / "process-receipt.json"
+        proof = json.loads(receipt.read_text(encoding="utf-8"))
+        assert proof["reason"] == "review_cancelled"
+        assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+    finally:
+        for child in children:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=3)
+            _cleanup_exact_group(child.pid)
+
+
+def test_failed_sigkill_retains_live_ownership_and_durable_liveness(fixture):
+    from sqwidix.review_pipeline import ReviewProcess
+    from sqwidix.stop import CancelToken
+    import signal
+
+    tmp, _repo, artifact = fixture
+    base = spec(tmp, artifact.path)
+    configuration = ReviewSpec("failed-kill-review", "parent", tmp / "failed-kill-state",
+                               base.technical, base.client, base.required_checks,
+                               Budget(seconds=15, steps=12, cycles=1))
+    children = []
+    ready_read, ready_write = os.pipe()
+    ready = {"observed": False}
+    cancel = CancelToken()
+
+    def trigger_cancellation_after_readiness():
+        # A separate ample scenario deadline leaves time to distinguish the
+        # injected signal failure from a conventional reviewer timeout.
+        ready["observed"] = True
+        cancel.request("interrupt", reason="trigger failed SIGKILL after readiness")
+
+    def signal_group(pgid, sig):
+        assert ready["observed"], "stopped the child before it established TERM resistance"
+        assert children and os.getpgid(children[0].pid) == children[0].pid
+        if sig == signal.SIGKILL:
+            raise PermissionError("injected SIGKILL failure")
+        os.killpg(pgid, sig)
+
+    started = time.monotonic()
+    try:
+        result = ReviewPipeline(
+            SessionReviewer(HangingGateway(ignore_term=True, ready_fd=ready_write)), cancel=cancel,
+            process=ReviewProcess(spawn=spawn_after_child_ready(
+                ready_read, ready_write, children, on_ready=trigger_cancellation_after_readiness),
+                                  signal_group=signal_group)).review(configuration, artifact)
+        assert result.status == "inconclusive"
+        assert "technical:termination_unconfirmed" in result.reasons
+        assert time.monotonic() - started < 4
+        assert len(children) == 1 and children[0].poll() is None
+        assert os.getpgid(children[0].pid) == children[0].pid
+        liveness = next((configuration.state_root / configuration.request_id / "processes").glob("*/liveness.json"))
+        state = json.loads(liveness.read_text(encoding="utf-8"))
+        assert state["state"] == "unknown"
+        assert state["pid"] == children[0].pid
+        assert state["reason"] == "termination_signal_unconfirmed"
+    finally:
+        for child in children:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=3)
+
+def test_real_review_leader_failure_cleans_descendants_without_liveness_omission(fixture):
+    from sqwidix.review_pipeline import _read_process_receipt
+    from test_nextgen_executor import _assert_exact_group_empty, _cleanup_exact_group
+
+    tmp, _repo, artifact = fixture
+    observations = tmp / "failed-leader-observation"
+    configuration = spec(tmp, artifact.path, request_id="real-leader-failure", checks=())
+    result = ReviewPipeline(SessionReviewer(FailedLeaderWithOwnedWorker(str(observations)))).review(
+        configuration, artifact)
+    assert result.status == "inconclusive"
+    assert result.reasons == ("review_evidence_nonpass", "technical:reviewer_call_failed",
+                              "client:reviewer_call_failed"), result.reasons
+    records = sorted(tmp.glob("failed-leader-observation-*.json"))
+    assert len(records) == 2
+    try:
+        for record in records:
+            observation = json.loads(record.read_text(encoding="ascii"))
+            assert observation["pgid"] != os.getpgrp()
+            _assert_exact_group_empty(observation["pgid"])
+        claims = (configuration.state_root / configuration.request_id / "sessions").glob("*.json")
+        receipts = [json.loads(claim.read_text(encoding="utf-8"))["process_receipt"] for claim in claims]
+        assert len(receipts) == 2 == len(set(receipts))
+        for receipt in receipts:
+            proof = json.loads(Path(receipt).read_text(encoding="utf-8"))
+            assert proof["reason"] == "reviewer_call_failed"
+            assert proof["termination"]["termination_proof"] == "wait_exit_proof"
+            assert not (Path(receipt).parent / "liveness.json").exists()
+            with pytest.raises(ReviewError, match="reviewer_call_failed"):
+                _read_process_receipt(Path(receipt).parent, artifact.validated_read(),
+                                      kind="review", session_id=Path(receipt).parent.name)
+    finally:
+        for record in records:
+            _cleanup_exact_group(json.loads(record.read_text(encoding="ascii"))["pgid"])
+
+
+@pytest.mark.parametrize("value", [None, "not-bytes", 5, bytearray(b"https://fixture.invalid @" * 500)])
+def test_receipt_scanner_rejects_malformed_buffer_types(value):
+    import sqwidix.review_pipeline as module
+    with pytest.raises(ReviewError, match="secret_detection_failed"):
+        module._assert_reviewable_receipt_bytes(value)
+
+
+
+def test_scanner_result_is_rejected_when_owned_group_cleanup_is_unknown(tmp_path, monkeypatch):
+    import sqwidix.review_pipeline as module
+    from sqwidix.nextgen_review_artifact import ChildExitObservation
+    from test_nextgen_executor import _cleanup_exact_group
+    children = []
+    def spawn(*args, **kwargs):
+        process = real_spawn([sys.executable, "-I", "-c", "print('reviewable')"],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+        children.append(process)
+        return process
+    real_child = module.OwnedChild
+    real_spawn = module.subprocess.Popen
+    class UnknownTermination(real_child):
+        def terminate(self):
+            return ChildExitObservation("unknown", "termination_unconfirmed", self.process.pid)
+
+    class FailedTermination(real_child):
+        def terminate(self):
+            raise ReviewError("termination_signal_unconfirmed")
+
+    monkeypatch.setattr(module.subprocess, "Popen", spawn)
+    monkeypatch.setattr(module, "OwnedChild", UnknownTermination)
+    try:
+        with pytest.raises(ReviewError, match="termination_unconfirmed"):
+            module._assert_reviewable_receipt_bytes(b"ordinary synthetic evidence @ ://" * 250)
+        monkeypatch.setattr(module, "OwnedChild", FailedTermination)
+        with pytest.raises(ReviewError, match="secret_detection_failed"):
+            module._assert_reviewable_receipt_bytes(b"ordinary synthetic evidence @ ://" * 250)
+    finally:
+        for process in children:
+            if process.poll() is None:
+                os.killpg(process.pid, __import__("signal").SIGKILL)
+            process.wait(timeout=3)
+            _cleanup_exact_group(process.pid)
+
+
+
+@pytest.mark.parametrize("caller", ["review", "builder"])
+def test_shared_stop_does_not_repeat_failed_live_leader_construction(tmp_path, monkeypatch, caller):
+    """A failed ownership constructor must not become the finalizer's retry loop."""
+    import select
+    import signal
+    import sqwidix.review_pipeline as module
+    from sqwidix.nextgen_review_artifact import OwnedChild
+    from sqwidix.nextgen_executor import _stop_owned
+    from test_nextgen_executor import _assert_exact_group_empty, _cleanup_exact_group
+
+    class FailedLiveLeaderConstructor(OwnedChild):
+        def __init__(self, process, **kwargs):
+            assert process.poll() is None
+            raise ReviewError("child_ownership_unknown")
+
+    monkeypatch.setattr(module, "OwnedChild", FailedLiveLeaderConstructor)
+    read_fd, write_fd = os.pipe()
+    process = None
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-c",
+             "import os,signal,sys; signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+             "os.write(int(sys.argv[1]),b'R'); signal.pause()", str(write_fd)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, pass_fds=(write_fd,), close_fds=True)
+        os.close(write_fd)
+        write_fd = -1
+        assert select.select([read_fd], [], [], 3)[0], "owned child readiness timed out"
+        assert os.read(read_fd, 1) == b"R" and process.poll() is None
+        assert os.getpgid(process.pid) == process.pid != os.getpgrp()
+        started = time.monotonic()
+        if caller == "review":
+            observation = module._stop_owned_process(process)
+            assert observation.termination_proof == "wait_exit_proof", observation
+        else:
+            stopped, reason = _stop_owned(process)
+            assert stopped, reason
+        assert time.monotonic() - started < 4
+        assert process.poll() == -signal.SIGKILL
+        _assert_exact_group_empty(process.pid)
+    finally:
+        for descriptor in (read_fd, write_fd):
+            if descriptor >= 0:
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+        if process is not None:
+            # Test cleanup remains valid whether the adverse assertion passed or
+            # the old constructor failure leaked a live TERM-resistant child.
+            observation = OwnedChild._from_new_session(process).terminate()
+            assert observation.termination_proof == "wait_exit_proof", observation
+            _cleanup_exact_group(process.pid)
+
+
+
+def test_scanner_constructor_failure_stops_real_owned_group(monkeypatch):
+    import sqwidix.review_pipeline as module
+    from sqwidix.nextgen_review_artifact import OwnedChild
+    from test_nextgen_executor import _assert_exact_group_empty, _cleanup_exact_group
+    import select
+    children = []
+    observed = []
+    real_spawn = module.subprocess.Popen
+
+    def spawn(_args, **kwargs):
+        child = None
+        read_fd, write_fd = os.pipe()
+        try:
+            environment = {**kwargs["env"], "SYNTHETIC_READY_FD": str(write_fd)}
+            child = real_spawn([sys.executable, "-I", "-c",
+                                "import os,sys; os.write(int(os.environ['SYNTHETIC_READY_FD']),b'R'); "
+                                "sys.stdin.buffer.read()"],
+                               **{**kwargs, "env": environment, "pass_fds": (write_fd,)})
+            children.append(child)
+            os.close(write_fd)
+            write_fd = -1
+            assert child.pid == os.getpgid(child.pid) != os.getpgrp()
+            assert select.select([read_fd], [], [], 3)[0], "scanner child readiness timed out"
+            assert os.read(read_fd, 1) == b"R" and child.poll() is None
+            return child
+        finally:
+            for descriptor in (read_fd, write_fd):
+                if descriptor >= 0:
+                    try:
+                        os.close(descriptor)
+                    except OSError:
+                        pass
+
+    def failed_constructor(process):
+        assert process.poll() is None
+        observed.append({"pid": process.pid, "pgid": os.getpgid(process.pid)})
+        raise ReviewError("child_ownership_unknown")
+
+    monkeypatch.setattr(module.subprocess, "Popen", spawn)
+    monkeypatch.setattr(module, "OwnedChild", failed_constructor)
+    process = None
+    try:
+        with pytest.raises(ReviewError, match="child_ownership_unknown"):
+            module._assert_reviewable_receipt_bytes(b"ordinary synthetic evidence @ ://" * 250)
+        assert len(children) == 1
+        assert len(observed) == 1
+        process = children[0]
+        assert observed == [{"pid": process.pid, "pgid": process.pid}]
+        assert process.pid != os.getpgrp()
+        assert process.poll() is not None
+        _assert_exact_group_empty(process.pid)
+    finally:
+        for child in children:
+            # A failed test must reap its direct leader too: SIGKILL alone can
+            # leave a zombie whose reaping is required for PGID emptiness.
+            proof = OwnedChild._from_new_session(child).terminate()
+            assert proof.termination_proof == "wait_exit_proof", proof
+            assert child.poll() is not None
+            _cleanup_exact_group(child.pid)
+
+
+@pytest.mark.parametrize("observed_at", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("role", ["technical", "client"])
+def test_immediate_transport_rejects_nonfinite_timestamp_after_real_child_exit(fixture, role, observed_at):
+    """A real review child returns first; mutate only its transport evidence."""
+    class NonfiniteTimestampProcess(ReviewProcess):
+        def call(self, request, directory, deadline, cancel):
+            output = super().call(request, directory, deadline, cancel)
+            proof_before = json.loads((directory / "process-receipt.json").read_bytes())
+            termination = ChildExitObservation(**proof_before["termination"])
+            assert termination.termination_proof == "wait_exit_proof"
+            target = output["decision"]
+            if target["view"] == role:
+                target["observed_at"] = observed_at
+                envelope = {"format": "nextgen.review-child-return.v1", "value": output}
+                raw = json.dumps(envelope).encode("utf-8")
+                directory.chmod(0o700)
+                (directory / "home").chmod(0o700)
+                result_path = directory / "child-result.json"
+                result_path.write_bytes(raw)
+                assert stat.S_IMODE(result_path.stat().st_mode) == 0o600
+                self._receipt(directory, directory / "request.json",
+                              (directory / "whole-input.json").read_bytes(),
+                              "review_process_complete", termination)
+            return output
+
+    tmp, _repo, artifact = fixture
+    control_spec = spec(tmp, artifact.path, request_id="finite-transport-" + role + repr(observed_at))
+    control = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()))
+    accepted = control.review(control_spec, artifact)
+    assert accepted.status == "accepted"
+    control_path = control._result_path(control_spec)
+    original = control_path.read_bytes()
+    assert control.resume(control_spec, artifact).status == "accepted"
+    assert control_path.read_bytes() == original
+
+    configuration = spec(tmp, artifact.path, request_id="nonfinite-transport-" + role + repr(observed_at))
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()), process=NonfiniteTimestampProcess())
+    result = pipeline.review(configuration, artifact)
+    assert result.status != "accepted"
+    assert role + ":decision_timestamp_missing" in result.reasons
+    for attempt in result.attempts:
+        for view in (attempt.technical, attempt.client):
+            assert view is None or math.isfinite(view.observed_at)
+    proofs = sorted(configuration.state_root.glob(configuration.request_id + "/processes/*/process-receipt.json"))
+    assert proofs
+    records = [(path, json.loads(path.read_bytes())) for path in proofs]
+    assert all(proof["termination"]["termination_proof"] == "wait_exit_proof" for _path, proof in records)
+    rejected = [(path, proof) for path, proof in records
+                if "review_result_unreadable" in proof["redactions"].values()]
+    assert len(rejected) == 1
+    rejected_path, proof = rejected[0]
+    with pytest.raises(ReviewError, match="^review_result_unreadable$"):
+        ReviewProcess._result(rejected_path.parent)
+
+
+@pytest.mark.parametrize("entry", ["construct", "resume", "require_accepted"])
+@pytest.mark.parametrize("observed_at", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("role", ["technical", "client"])
+def test_saved_decision_rejects_nonfinite_timestamp_at_pipeline_entries(fixture, entry, observed_at, role):
+    """Reject nonfinite times in the typed model before any acceptance fence."""
+    tmp, _repo, artifact = fixture
+    configuration = spec(tmp, artifact.path, request_id="finite-time-" + entry + repr(observed_at))
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()))
+    accepted = pipeline.review(configuration, artifact)
+    assert accepted.status == "accepted"
+    path = pipeline._result_path(configuration)
+    assert pipeline.require_accepted(configuration, path, artifact).status == "accepted"
+    original = path.read_bytes()
+    assert pipeline.resume(configuration, artifact).status == "accepted"
+    assert path.read_bytes() == original
+    raw = json.loads(original)
+    for view in (role,):
+        raw["attempts"][0][view]["observed_at"] = observed_at
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    if entry == "construct":
+        with pytest.raises(ReviewError, match="^decision_timestamp_missing$"):
+            PipelineResult.parse(raw, artifact=artifact)
+    elif entry == "resume":
+        saved = pipeline.resume(configuration, artifact)
+        assert saved is not None
+        assert saved.status != "accepted"
+        assert "result_unreadable" in saved.reasons
+    else:
+        with pytest.raises(ReviewError, match="^result_unreadable$"):
+            pipeline.require_accepted(configuration, path, artifact)
+
+
+@pytest.mark.parametrize("field", ["body_sha256", "tail_sha256"])
+@pytest.mark.parametrize("entry", ["construct", "resume", "require_accepted"])
+def test_each_decision_binds_to_the_reopened_body_and_exact_tail(fixture, field, entry):
+    tmp, _repo, artifact = fixture
+    configuration = spec(tmp, artifact.path, request_id="proof-binding-" + entry + "-" + field)
+    pipeline = ReviewPipeline(SessionReviewer(LocalConfiguredGateway()))
+    accepted = pipeline.review(configuration, artifact)
+    assert accepted.status == "accepted"
+    path = pipeline._result_path(configuration)
+    assert pipeline.resume(configuration, artifact).status == "accepted"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    for view in ("technical", "client"):
+        raw["attempts"][0][view][field] = "0" * 64
+    assert raw["attempts"][0]["body_sha256"] == accepted.attempts[-1].body_sha256
+    assert raw["attempts"][0]["tail_sha256"] == accepted.attempts[-1].tail_sha256
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ReviewError, match="decision_artifact_binding"):
+        if entry == "construct":
+            PipelineResult.parse(raw, artifact=artifact)
+        elif entry == "resume":
+            saved = pipeline.resume(configuration, artifact)
+            assert saved is not None
+            raise ReviewError(saved.reasons[-1])
+        else:
+            pipeline.require_accepted(configuration, path, artifact)

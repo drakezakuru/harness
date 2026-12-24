@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review.schema.json",
+  "title": "Experimental independent complete-candidate-body and final-tail review",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "record_kind", "record_status", "review_id", "attempt_id", "candidate_sha", "reviewer", "whole_body", "tail", "required_check_ids", "requested_check_ids", "executed_check_ids", "verdict", "findings", "verdict_reason"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 2},
+    "record_kind": {"$ref": "common.schema.json#/$defs/recordKind"},
+    "record_status": {"$ref": "common.schema.json#/$defs/recordStatus"},
+    "review_id": {"$ref": "common.schema.json#/$defs/id"},
+    "attempt_id": {"$ref": "common.schema.json#/$defs/id"},
+    "candidate_sha": {"$ref": "common.schema.json#/$defs/gitCommit"},
+    "reviewer": {
+      "type": "object", "additionalProperties": false,
+      "required": ["profile_id", "session_id", "backend_session_id", "requested_model_id", "resolved_model_id", "resolved_provider_id", "identity_status", "identity_artifact", "independent_from_implementer", "clean_context", "read_only", "independent_session", "received_implementer_history"],
+      "properties": {
+        "profile_id": {"type": "string", "enum": ["deepseek-a", "claude-haiku"]},
+        "session_id": {"type": "string", "minLength": 1},
+        "backend_session_id": {"type": ["string", "null"]},
+        "requested_model_id": {"type": ["string", "null"]},
+        "resolved_model_id": {"type": ["string", "null"]},
+        "resolved_provider_id": {"type": ["string", "null"]},
+        "identity_status": {"type": "string", "enum": ["unverified_configuration_string", "configured_identity_observed"]},
+        "identity_artifact": {"$ref": "common.schema.json#/$defs/artifact"},
+        "independent_from_implementer": {"type": "boolean"},
+        "clean_context": {"type": "boolean"},
+        "read_only": {"type": "boolean"},
+        "independent_session": {"type": "boolean"},
+        "received_implementer_history": {"type": "boolean"}
+      }
+    },
+    "whole_body": {"$ref": "common.schema.json#/$defs/candidateArtifact"},
+    "tail": {
+      "type": "object", "additionalProperties": false,
+      "required": ["candidate_sha", "artifact", "full_tail_reviewed", "repairs_since_body_review", "current_branch_head_used_instead", "diff_encoding"],
+      "properties": {
+        "candidate_sha": {"$ref": "common.schema.json#/$defs/gitCommit"},
+        "artifact": {"$ref": "common.schema.json#/$defs/artifact"},
+        "full_tail_reviewed": {"type": "boolean"},
+        "repairs_since_body_review": {"type": "integer", "minimum": 0},
+        "current_branch_head_used_instead": {"type": "boolean"},
+        "diff_encoding": {"type": "string", "const": "git-diff-binary-full-index-v1"}
+      }
+    },
+    "required_check_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}, "uniqueItems": true},
+    "requested_check_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}, "uniqueItems": true},
+    "executed_check_ids": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "verdict": {"type": "string", "enum": ["accepted", "repair_required", "verification_required", "inconclusive", "blocked_owner", "rejected"]},
+    "findings": {"type": "array", "items": {"$ref": "common.schema.json#/$defs/finding"}},
+    "verdict_reason": {"type": "string", "minLength": 1}
+  },
+  "description": "An accepted model opinion is not enough: exact immutable owned-diff exports, observed execution artifacts, configured independent identities, explicit finding resolutions, and two accepted profiles are mandatory."
+}

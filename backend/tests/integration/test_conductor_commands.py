@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from decimal import Decimal
 
@@ -103,6 +104,10 @@ async def test_intent_input_reserve_committed_before_send_and_same_id_replay(ses
     second = await submit(sessionmaker, bridge, sid, cid)
     assert first == second and first["state"] == "succeeded"
     assert first["result"]["reply"] == "ответ" and len(calls) == 1
+    command = json.loads(calls[0].content)
+    assert command == {
+        "model": MODEL, "messages": [{"role": "user", "content": "synthetic input"}], "stream": False,
+    }
     state = await snapshot(owner_sessionmaker)
     assert state["operations"][0].state == "succeeded"
     assert state["reservations"][0].state == "settled"
@@ -111,6 +116,9 @@ async def test_intent_input_reserve_committed_before_send_and_same_id_replay(ses
     assert state["events"][0].source_id == seeded[1]
     assert state["events"][0].credential_id is not None
     async with transaction(sessionmaker) as s:
+        row = await s.get(ConductorCommand, (OWNER, cid))
+        assert row.source_snapshot["max_output_tokens"] == 2000
+        assert "max_tokens" not in row.source_snapshot
         assert len((await s.scalars(select(ChatMessage).where(ChatMessage.session_id == sid))).all()) == 2
         assert await commands.get(s, OWNER, sid, cid) == first
 
@@ -254,7 +262,7 @@ async def test_invalid_usage_never_settles_as_zero(sessionmaker, owner_sessionma
     assert (await snapshot(owner_sessionmaker))["events"][0].cost_usd is None
 
 
-@pytest.mark.parametrize("bad", ["total", "cap", "redirect", "oversize", "secret", "tool"])
+@pytest.mark.parametrize("bad", ["total", "redirect", "oversize", "secret", "tool"])
 async def test_response_integrity_failures_remain_unknown(sessionmaker, owner_sessionmaker, seeded, bad):
     sid, _ = seeded
 
@@ -266,8 +274,6 @@ async def test_response_integrity_failures_remain_unknown(sessionmaker, owner_se
         body = completion(model=MODEL)
         if bad == "total":
             body["usage"]["total_tokens"] = 999
-        if bad == "cap":
-            body["usage"]["completion_tokens"] = 2001
         if bad == "secret":
             body["choices"][0]["message"]["content"] = "sk-" + "z" * 30
         if bad == "tool":

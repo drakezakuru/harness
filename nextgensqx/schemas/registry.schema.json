@@ -1,0 +1,302 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "registry.schema.json",
+  "title": "NextGenSqX source, claim, intent, and acceptance registry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "program", "vocabulary", "baseline", "registry_ownership", "sources", "historical_sources", "claims", "acceptance_requirements", "future_execution_trust_contract", "authorization", "model_configuration", "implementation_boundaries"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "program": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["program_id", "plan_id", "approved_body_revision", "title", "phase", "runtime_entrypoint_status"],
+      "properties": {
+        "program_id": {"$ref": "common.schema.json#/$defs/id"},
+        "plan_id": {"type": "string", "pattern": "^[0-9a-f-]{36}$"},
+        "approved_body_revision": {"type": "integer", "minimum": 1},
+        "title": {"type": "string", "minLength": 1},
+        "phase": {"type": "string", "const": "phase0_intake"},
+        "runtime_entrypoint_status": {"type": "string", "const": "not_established"}
+      }
+    },
+    "vocabulary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["accepted", "provisional", "refused", "current", "historical", "intent", "no_source"],
+      "properties": {
+        "accepted": {"type": "string", "minLength": 1},
+        "provisional": {"type": "string", "minLength": 1},
+        "refused": {"type": "string", "minLength": 1},
+        "current": {"type": "string", "minLength": 1},
+        "historical": {"type": "string", "minLength": 1},
+        "intent": {"type": "string", "minLength": 1},
+        "no_source": {"type": "string", "minLength": 1}
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "branch", "repository", "ref", "observed_head_sha", "definition"],
+      "properties": {
+        "commit": {"$ref": "common.schema.json#/$defs/gitCommit"},
+        "branch": {"type": "string", "minLength": 1},
+        "repository": {"type": "string", "const": "https://github.com/drakezakuru/harness.git"},
+        "ref": {"type": "string", "pattern": "^refs/heads/.+$"},
+        "observed_head_sha": {"$ref": "common.schema.json#/$defs/gitCommit"},
+        "definition": {"type": "string", "minLength": 1}
+      }
+    },
+    "registry_ownership": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["integrator_thread_id", "single_integrator_required", "accepted_record_before_mutation", "worker_may_merge", "candidate_binding_required"],
+      "properties": {
+        "integrator_thread_id": {"type": "string", "pattern": "^[0-9a-f-]{36}$"},
+        "single_integrator_required": {"type": "boolean", "const": true},
+        "accepted_record_before_mutation": {"type": "boolean", "const": true},
+        "worker_may_merge": {"type": "boolean", "const": false},
+        "candidate_binding_required": {"type": "boolean", "const": true},
+        "integrator_thread_id_note": {"type": "string"}
+      }
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_id", "kind", "temporal_scope", "status", "path", "content_sha256", "observations", "no_readings", "note"],
+        "properties": {
+          "source_id": {"$ref": "common.schema.json#/$defs/id"},
+          "kind": {"type": "string", "enum": ["repository_file", "legacy_path", "approval_plan", "delegated_configuration", "runtime_provider_catalog"]},
+          "temporal_scope": {"$ref": "common.schema.json#/$defs/temporalScope"},
+          "status": {"type": "string", "enum": ["accepted", "provisional", "no_source"]},
+          "path": {"type": ["string", "null"]},
+          "content_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+          "observations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["line_start", "line_end", "contains"],
+              "properties": {
+                "line_start": {"type": "integer", "minimum": 1},
+                "line_end": {"type": "integer", "minimum": 1},
+                "contains": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"type": "string", "minLength": 1}
+                }
+              }
+            }
+          },
+          "no_readings": {"type": "boolean"},
+          "note": {"type": "string", "minLength": 1},
+          "absence_checked_paths": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "historical_sources": {
+      "type": "array",
+      "maxItems": 0,
+      "description": "No historical reading is promoted to CURRENT by this Phase 0 registry."
+    },
+    "claims": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim_id", "temporal_scope", "status", "statement", "source_entry_ids", "acceptance_ids"],
+        "properties": {
+          "claim_id": {"$ref": "common.schema.json#/$defs/id"},
+          "temporal_scope": {"$ref": "common.schema.json#/$defs/temporalScope"},
+          "status": {"$ref": "common.schema.json#/$defs/recordStatus"},
+          "statement": {"type": "string", "minLength": 1},
+          "source_entry_ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "uniqueItems": true
+          },
+          "acceptance_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string"},
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "acceptance_requirements": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["acceptance_id", "requirement", "supported_claim_ids", "execution_status"],
+        "properties": {
+          "acceptance_id": {"$ref": "common.schema.json#/$defs/id"},
+          "requirement": {"type": "string", "minLength": 1},
+          "supported_claim_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}, "uniqueItems": true},
+          "execution_status": {"type": "string", "enum": ["not_executed", "future_gate"]}
+        }
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["build", "non_default_integration", "production_boundary", "this_phase0_worker"],
+      "properties": {
+        "build": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "temporal_scope", "selected_option", "owner_item_id", "scope", "implementation_completed_by_grant"],
+          "properties": {
+            "status": {"type": "string", "const": "accepted"},
+            "temporal_scope": {"type": "string", "const": "intent"},
+            "selected_option": {"type": "string", "minLength": 1},
+            "owner_item_id": {"type": "string", "const": "cff7c078-f546-4bd3-8598-91aad47f9797/ba349014-2d02-4563-be1e-96250a9db4ed"},
+            "scope": {"type": "string", "minLength": 1},
+            "implementation_completed_by_grant": {"type": "boolean", "const": false}
+          }
+        },
+        "non_default_integration": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "temporal_scope", "default_target", "verified_pr_required", "integrator_item_id"],
+          "properties": {
+            "status": {"type": "string", "const": "accepted"},
+            "temporal_scope": {"type": "string", "const": "intent"},
+            "default_target": {"type": "string", "const": "non_default_integration_branch"},
+            "verified_pr_required": {"type": "boolean", "const": true},
+            "integrator_item_id": {"type": "string", "const": "4383c6e0-b151-4cdc-be0a-468171e1db75/d357a681-dcb8-4247-8c5a-e8b34e02b053"}
+          }
+        },
+        "production_boundary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["separate_owner_authorization_required", "deployment_established"],
+          "properties": {
+            "separate_owner_authorization_required": {"type": "boolean", "const": true},
+            "deployment_established": {"type": "boolean", "const": false}
+          }
+        },
+        "this_phase0_worker": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["owned_paths", "may_push", "may_open_pr", "may_merge", "may_deploy"],
+          "properties": {
+            "owned_paths": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+            "may_push": {"type": "boolean", "const": false},
+            "may_open_pr": {"type": "boolean", "const": false},
+            "may_merge": {"type": "boolean", "const": false},
+            "may_deploy": {"type": "boolean", "const": false}
+          }
+        }
+      }
+    },
+    "model_configuration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["configuration_claim_id", "provider_catalog_claim_id", "implementer", "fallback", "review_profiles", "provider_catalog"],
+      "properties": {
+        "configuration_claim_id": {"type": "string"},
+        "provider_catalog_claim_id": {"type": "string"},
+        "implementer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requested_model_id", "configured_identity_status"],
+          "properties": {
+            "requested_model_id": {"type": "string", "const": "gpt-6.1-sol-plus"},
+            "configured_identity_status": {"type": "string", "const": "unverified_configuration_string"}
+          }
+        },
+        "fallback": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requested_model_id", "configured_identity_status", "on_profile_error"],
+          "properties": {
+            "requested_model_id": {"type": "string", "const": "deepseek-v4.1-flash-1214-t2"},
+            "configured_identity_status": {"type": "string", "const": "unverified_configuration_string"},
+            "on_profile_error": {"type": "string", "const": "record_and_wait_not_invent_an_identity"}
+          }
+        },
+        "review_profiles": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["profile_id", "review_role", "resolved_model_id", "independent_session_required", "identity_status"],
+            "properties": {
+              "profile_id": {"type": "string", "enum": ["deepseek-a", "claude-haiku"]},
+              "review_role": {"type": "string", "const": "independent_read_only_review"},
+              "resolved_model_id": {"type": "null"},
+              "independent_session_required": {"type": "boolean", "const": true},
+              "identity_status": {"type": "string", "const": "configured_profile_id_not_a_verified_provider_model"}
+            }
+          }
+        },
+        "provider_catalog": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["semantics_status", "provider_name_inferred_from_strings", "live_invocation_performed", "note"],
+          "properties": {
+            "semantics_status": {"type": "string", "const": "unverified"},
+            "provider_name_inferred_from_strings": {"type": "boolean", "const": false},
+            "live_invocation_performed": {"type": "boolean", "const": false},
+            "note": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    },
+    "future_execution_trust_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_id", "phase0_status", "runtime_established", "execution_capability_claimed", "note", "requirements"],
+      "properties": {
+        "contract_id": {"type": "string", "const": "phase0-future-execution-trust-requirements"},
+        "phase0_status": {"type": "string", "const": "deferred_to_explicit_future_acceptance_gates"},
+        "runtime_established": {"type": "boolean", "const": false},
+        "execution_capability_claimed": {"type": "boolean", "const": false},
+        "note": {"type": "string", "minLength": 1},
+        "requirements": {
+          "type": "array", "minItems": 9, "maxItems": 9, "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["requirement_id", "required_phase", "phase0_status", "required_before_execution", "acceptance_id", "requirement"],
+            "properties": {
+              "requirement_id": {"type": "string", "enum": ["durable_intent_before_dispatch", "bounded_seconds_steps_cycles", "worktree_scope_fencing", "actor_lease_fencing_and_deadlines", "durable_cancellable_execution", "outbox_reconciliation", "immutable_candidate_reviews", "provider_identity_and_parity", "resource_focus_scheduler"]},
+              "required_phase": {"type": "integer", "minimum": 2, "maximum": 4},
+              "phase0_status": {"type": "string", "const": "required_future_gate"},
+              "required_before_execution": {"type": "boolean", "const": true},
+              "acceptance_id": {"type": "string", "enum": ["accept-future-cycle", "accept-future-review", "accept-future-recovery", "accept-future-provider", "accept-future-scheduler"]},
+              "requirement": {"type": "string", "minLength": 1}
+            }
+          }
+        }
+      }
+    },
+    "implementation_boundaries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["supervisor_ready_claim_id", "current_scope", "no_production_claim", "release_queue_modified", "attempt_schema", "review_schema", "outbox_schema"],
+      "properties": {
+        "supervisor_ready_claim_id": {"type": "string"},
+        "current_scope": {"type": "string", "minLength": 1},
+        "no_production_claim": {"type": "boolean", "const": true},
+        "release_queue_modified": {"type": "boolean", "const": false},
+        "attempt_schema": {"type": "string", "const": "schemas/attempt.schema.json"},
+        "review_schema": {"type": "string", "const": "schemas/review.schema.json"},
+        "outbox_schema": {"type": "string", "const": "schemas/outbox.schema.json"}
+      }
+    }
+  }
+}
