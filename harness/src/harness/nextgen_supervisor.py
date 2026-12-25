@@ -905,11 +905,13 @@ def _parser(existing=None):
     root = parser.add_mutually_exclusive_group(required=True)
     root.add_argument("--fixture-root")
     root.add_argument("--root")
-    parser.add_argument("--state-dir", required=True)
+    parser.add_argument("--state-dir")
     parser.add_argument("--config", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("start")
     commands.add_parser("status")
+    investigate = commands.add_parser("investigate-once")
+    investigate.add_argument("--seconds", type=float, default=5.0)
     stop = commands.add_parser("stop")
     stop.set_defaults(program_adapter=None)
     stop.add_argument("--program-adapter", choices=("local-deterministic-program",),
@@ -938,6 +940,8 @@ def _flatten(args):
         argv.extend(("--cycles", str(args.cycles)))
         if args.resume:
             argv.append("--resume")
+    if args.command == "investigate-once":
+        argv.extend(("--seconds", str(args.seconds)))
     if args.command in ("run-once", "stop") and args.program_adapter is not None:
         argv.extend(("--program-adapter", args.program_adapter))
     return argv
@@ -953,12 +957,25 @@ def _dispatch(args, environ):
     if args.root is not None:
         raise PolicyError("root:prebound_adapter_required")
     binding = bind_fixture_root(args.fixture_root, environ=environ)
+    if args.command == "investigate-once":
+        from .nextgen_investigation import investigate_once
+        manifest = Path(args.config)
+        try:
+            if manifest.is_absolute():
+                if manifest.resolve(strict=False) != manifest:
+                    raise PolicyError("investigation:manifest_root")
+                manifest = manifest.relative_to(binding.path)
+        except (ValueError, OSError) as exc:
+            raise PolicyError("investigation:manifest_root") from exc
+        return investigate_once(binding, manifest.as_posix(), seconds=args.seconds)
     config = load_fixture_config(args.config, binding)
     if args.program_adapter is None:
         if config.fixture_mode != FIXTURE_MODE:
             raise PolicyError("program:explicit_adapter_required")
     elif config.fixture_mode != "deterministic-composition-v1":
         raise PolicyError("program:explicit_fixture_mode_required")
+    if args.state_dir is None:
+        raise SupervisorError("cli:state_dir_required")
     state = Path(args.state_dir)
     if not state.is_absolute() or state.exists() and not state.is_dir():
         raise PolicyError("state:invalid_directory")
