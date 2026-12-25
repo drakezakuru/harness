@@ -1,19 +1,26 @@
 """Real one-child tests for the bounded offline evidence investigation."""
+import base64
 import hashlib
+import io
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import sqwidix.nextgen_investigation as investigation
+import sqwidix.nextgen_supervisor as supervisor_module
 
 from sqwidix.nextgen_investigation import (
     ADVISORY_FORMAT, CHILD_FORMAT, MANIFEST_FORMAT, MAX_FINDINGS, MAX_REPORT_BYTES,
     RECORD_FORMAT, investigate_once,
 )
-from sqwidix.nextgen_supervisor import ProcessIdentityPort
+from sqwidix.nextgen_supervisor import ProcessIdentityPort, SupervisorError
 from sqwidix.nextgen_work import ProcessIdentity, canonical_json
 
 from test_nextgen_policy import Fixture
@@ -158,6 +165,103 @@ class InvestigationTest(unittest.TestCase):
         self.assertEqual(self._snapshot(), before)
         self._assert_clean_child(result)
 
+    def test_spawn_failure_has_no_admission_or_cycle_consumption(self):
+        self._install()
+        attempts = []
+
+        def denied(*_args, **_kwargs):
+            attempts.append(True)
+            raise OSError("fabricated spawn failure; no process exists")
+
+        result = investigate_once(self.binding, "evidence/manifest.json", spawn=denied)
+        self.assertEqual(attempts, [True])
+        self.assertEqual(result["status"], "unavailable_inconclusive")
+        self.assertEqual(result["reason"], "child_unavailable")
+        self.assertEqual(result["process"]["children_admitted"], 0)
+        self.assertIsNone(result["process"]["pid"])
+        self.assertIsNone(result["process"]["start_identity"])
+        self.assertIsNone(result["process"]["shared_deadline_monotonic"])
+        self.assertEqual(result["process"]["group_cleanup"], "not_started")
+        self.assertEqual(result["steps_used"], 0)
+        self.assertEqual(result["cycles_used"], 0)
+        self.assertEqual(len(result["source_anchors"]), 1)
+        self.assertEqual(result["budget_scope"], "registered_child_execution")
+
+    def test_nonprocess_spawn_handle_cannot_fake_admission(self):
+        self._install()
+        result = investigate_once(self.binding, "evidence/manifest.json", spawn=lambda *_a, **_kw: object())
+        self.assertEqual(result["status"], "unavailable_inconclusive")
+        self.assertEqual(result["reason"], "registration_unavailable")
+        self.assertEqual(result["process"]["children_admitted"], 0)
+        self.assertEqual(result["process"]["group_cleanup"], "unconfirmed")
+        self.assertIsNone(result["process"]["pid"])
+        self.assertEqual(result["steps_used"], 0)
+        self.assertEqual(result["cycles_used"], 0)
+
+    def test_registration_failure_reaps_real_child_without_admission(self):
+        self._install()
+        port = ProcessIdentityPort()
+        identities = []
+        native_start = supervisor_module._process_start
+
+        def fail_after_native_identity(pid, *, allow_zombie=False):
+            start_identity = native_start(pid, allow_zombie=allow_zombie)
+            identities.append((pid, start_identity))
+            raise SupervisorError("process:registration_denied_fixture")
+
+        with mock.patch.object(supervisor_module, "_process_start", fail_after_native_identity):
+            result = investigate_once(self.binding, "evidence/manifest.json", processes=port,
+                                      spawn=self._controlled_spawn())
+        child = self.calls[0][2]
+        capture = self.calls[0][1]["stdout"]
+        # The failing implementation must never strand this real test process.
+        if child.returncode is None:
+            child.kill()
+            child.wait(timeout=2)
+        for stream in (child.stdin, child.stdout):
+            if stream is not None and not stream.closed:
+                stream.close()
+        self.assertEqual(len(identities), 1)
+        self.assertEqual(port.children, {})
+        self.assertEqual(result["status"], "unavailable_inconclusive")
+        self.assertEqual(result["reason"], "registration_unavailable")
+        self.assertEqual(result["process"]["children_admitted"], 0)
+        self.assertIsNone(result["process"]["pid"])
+        self.assertIsNone(result["process"]["start_identity"])
+        self.assertIsNone(result["process"]["shared_deadline_monotonic"])
+        self.assertEqual(result["process"]["group_cleanup"], "unconfirmed")
+        self.assertEqual(result["steps_used"], 0)
+        self.assertEqual(result["cycles_used"], 0)
+        self.assertIsNotNone(child.returncode)
+        self.assertIn(child.returncode, {-signal.SIGTERM, -signal.SIGKILL})
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(child.pid, os.WNOHANG)
+        self.assertFalse(ProcessIdentityPort().alive(ProcessIdentity(*identities[0])))
+        self.assertTrue(capture.closed)
+        self.assertTrue(child.stdin.closed)
+
+    def test_preadmission_guard_time_is_not_charged_to_child_seconds(self):
+        self._install()
+        original_load = investigation._load_bundle
+        returned = []
+
+        def delayed_load(*args, **kwargs):
+            time.sleep(0.6)
+            value = original_load(*args, **kwargs)
+            returned.append(time.monotonic())
+            return value
+
+        with mock.patch.object(investigation, "_load_bundle", delayed_load):
+            result = investigate_once(self.binding, "evidence/manifest.json", seconds=0.5,
+                                      spawn=self._controlled_spawn())
+        self.assertEqual(result["status"], "available", result)
+        self.assertEqual(len(self.communications), 1)
+        self.assertEqual(len(returned), 1)
+        self.assertGreaterEqual(result["process"]["shared_deadline_monotonic"], returned[0])
+        self.assertEqual(result["budget_scope"], "registered_child_execution")
+        self.assertEqual(result["budget"], {"seconds": 0.5, "steps": 2, "cycles": 1})
+        self._assert_clean_child(result)
+
     def test_public_nextgen_cli_reaches_real_inspection_without_state(self):
         self._install()
         source = str(Path(__file__).resolve().parents[1] / "src")
@@ -185,6 +289,7 @@ class InvestigationTest(unittest.TestCase):
         result = json.loads(completed.stdout)
         self.assertEqual(result["command"], "investigate-once")
         self.assertEqual(result["status"], "available")
+        self.assertEqual(result["budget_scope"], "registered_child_execution")
         self.assertEqual(result["process"]["children_admitted"], 1)
         self.assertFalse((Path(self.fixture.temp.name) / "state").exists())
 
@@ -420,6 +525,62 @@ class InvestigationTest(unittest.TestCase):
         self.assertLessEqual(len(canonical_json(result).encode()), MAX_REPORT_BYTES)
         self._assert_clean_child(result)
 
+    def test_compilation_and_communication_return_both_enforce_child_deadline(self):
+        self._install()
+        original_payload = investigation._child_payload
+
+        def delayed_payload(*args, **kwargs):
+            value = original_payload(*args, **kwargs)
+            time.sleep(0.6)
+            return value
+
+        with mock.patch.object(investigation, "_child_payload", delayed_payload):
+            result = investigate_once(self.binding, "evidence/manifest.json", seconds=0.5,
+                                      spawn=self._controlled_spawn())
+        self.assertEqual(result["status"], "unavailable_inconclusive")
+        self.assertEqual(result["reason"], "deadline_exceeded")
+        self.assertEqual(self.communications, [])
+        self._assert_clean_child(result)
+
+        self.calls.clear()
+        self.communications.clear()
+        self._install()
+
+        def late_return(_child, communicate, payload, timeout):
+            value = communicate(payload, timeout=timeout)
+            time.sleep(0.6)
+            return value
+
+        result = investigate_once(self.binding, "evidence/manifest.json", seconds=0.5,
+                                  spawn=self._controlled_spawn(returned=late_return))
+        self.assertEqual(result["status"], "unavailable_inconclusive")
+        self.assertEqual(result["reason"], "deadline_exceeded")
+        self._assert_clean_child(result)
+
+    def test_cleanup_and_post_reads_have_separate_native_bounds(self):
+        self._install()
+        port = ProcessIdentityPort()
+        native_cleanup = port.cleanup
+        completed = []
+
+        def delayed_communicate(child, communicate, payload, timeout):
+            value = communicate(payload, timeout=timeout)
+            completed.append(time.monotonic())
+            return value
+
+        def delayed_cleanup(*args, **kwargs):
+            time.sleep(0.6)
+            return native_cleanup(*args, **kwargs)
+
+        port.cleanup = delayed_cleanup
+        result = investigate_once(self.binding, "evidence/manifest.json", seconds=0.5,
+                                  processes=port, spawn=self._controlled_spawn(returned=delayed_communicate))
+        self.assertEqual(result["status"], "available", result)
+        self.assertLess(completed[0], result["process"]["shared_deadline_monotonic"])
+        self.assertGreater(time.monotonic(), result["process"]["shared_deadline_monotonic"])
+        self.assertEqual(result["budget_scope"], "registered_child_execution")
+        self._assert_clean_child(result)
+
     def test_timeout_cleans_real_child_and_shared_deadline_is_not_refilled(self):
         self._install()
         entered_times = []
@@ -451,6 +612,83 @@ class InvestigationTest(unittest.TestCase):
                              spawn=self._controlled_spawn(returned=cancel))
         self.assertEqual(len(self.calls), 1)
         self._assert_clean_child()
+
+
+class ChildInputTest(unittest.TestCase):
+    @staticmethod
+    def _root(data=b'{"format":"nextgen.offline-evidence-record.v1","kind":"observation","status":"available"}',
+              *, alias="evidence-01", path="evidence/one.json", media_type="json"):
+        return {"alias": alias, "path": path, "media_type": media_type, "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "data_base64": base64.b64encode(data).decode("ascii"), "data": data}
+
+    @staticmethod
+    def _payload(roots, *, deadline=None):
+        manifest_sha256 = hashlib.sha256(b"child-input-fixture").hexdigest()
+        sealed = [investigation._SealedRoot(item["alias"], item["path"], item["media_type"],
+                                           item["bytes"], item["sha256"], item["data"])
+                  for item in roots]
+        return {
+            "format": CHILD_FORMAT,
+            "manifest_sha256": manifest_sha256,
+            "evidence_digest": investigation._digest(manifest_sha256, sealed),
+            "deadline_monotonic": time.monotonic() + 5 if deadline is None else deadline,
+            "steps": 2,
+            "cycles": 1,
+            "roots": [{key: value for key, value in item.items() if key != "data"} for item in roots],
+        }
+
+    def _invoke(self, raw):
+        class Input:
+            def __init__(self, value):
+                self.buffer = io.BytesIO(value)
+
+        output = io.StringIO()
+        with mock.patch.object(sys, "stdin", Input(raw)), mock.patch.object(sys, "stdout", output):
+            code = investigation._child_main()
+        return code, output.getvalue()
+
+    def test_valid_child_input_and_hostile_typed_variants(self):
+        valid = self._root()
+        code, output = self._invoke(canonical_json(self._payload([valid])).encode())
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["findings"], [])
+
+        duplicate_path = [valid, self._root(alias="evidence-02")]
+        digest_mismatch = {**valid, "sha256": "0" * 64}
+        noncanonical = self._root(data=b"\xfb")
+        self.assertEqual(base64.b64decode(noncanonical["data_base64"], validate=True), b"\xfb")
+        noncanonical["data_base64"] = "+x=="
+        self.assertEqual(base64.b64decode(noncanonical["data_base64"], validate=True), b"\xfb")
+        boolean_count = {**valid, "bytes": True}
+        over_aggregate = [self._root(data=b"z" * (64 * 1024), alias="evidence-01",
+                                     path="evidence/one.json"),
+                          self._root(data=b"z" * (64 * 1024), alias="evidence-02",
+                                     path="evidence/two.json"),
+                          self._root(data=b"z" * (64 * 1024), alias="evidence-03",
+                                     path="evidence/three.json")]
+        for label, roots in (("duplicate_path", duplicate_path), ("digest_mismatch", [digest_mismatch]),
+                             ("noncanonical_pad", [noncanonical]), ("boolean_count", [boolean_count]),
+                             ("over_aggregate", over_aggregate)):
+            with self.subTest(label=label):
+                code, output = self._invoke(canonical_json(self._payload(roots)).encode())
+                self.assertEqual(code, 2)
+                self.assertEqual(output, "")
+
+    def test_duplicate_json_keys_and_expired_child_deadline(self):
+        valid = canonical_json(self._payload([self._root()])).encode()
+        duplicate_roots = valid.replace(b'"roots":[', b'"roots":[],"roots":[', 1)
+        duplicate_alias = valid.replace(b'"alias":"evidence-01"',
+                                        b'"alias":"evidence-01","alias":"evidence-01"', 1)
+        for label, raw in (("duplicate_roots", duplicate_roots), ("duplicate_alias", duplicate_alias)):
+            with self.subTest(label=label):
+                code, output = self._invoke(raw)
+                self.assertEqual(code, 2)
+                self.assertEqual(output, "")
+        expired = canonical_json(self._payload([self._root()], deadline=time.monotonic() - 1)).encode()
+        code, output = self._invoke(expired)
+        self.assertEqual(code, 3)
+        self.assertEqual(output, "")
 
 
 if __name__ == "__main__":

@@ -3,9 +3,11 @@
 The parent seals a small manifest and its evidence files before admitting one
 fixed Python child.  Only relative aliases and in-memory bytes cross that
 process boundary: the child receives no workspace root, tools, provider route,
-or caller-selected import/execution hook.  An available result means that the
-closed evidence vocabulary was inspected deterministically, not that a model,
-candidate, review, or provider claim was verified.
+or caller-selected import/execution hook.  The requested seconds begin only
+after process registration, bound registered child execution, and do not claim
+to cover native parent/Git verification or teardown.  An available result means
+that the closed evidence vocabulary was inspected deterministically, not that a
+model, candidate, review, or provider claim was verified.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ from pathlib import Path
 
 from .nextgen_policy import PolicyError, RootBinding, safe_rooted_path
 from .nextgen_supervisor import FileObservationPort, ProcessIdentityPort, SupervisorError
-from .nextgen_work import WorkError, canonical_json, load_json_object, validate_paths
+from .nextgen_work import ProcessIdentity, WorkError, canonical_json, load_json_object, validate_paths
 from .secret_paths import is_secret_read_denied
 
 MANIFEST_FORMAT = "nextgen.offline-investigation-manifest.v1"
@@ -286,7 +288,7 @@ def _inspect_roots(roots: list[_SealedRoot]) -> list[dict[str, object]]:
     return findings
 
 
-def _default_process(deadline: float):
+def _default_process(deadline: float | None = None):
     return {
         "children_admitted": 0,
         "pid": None,
@@ -302,8 +304,7 @@ def _report(status: str, reason: str, seconds: float, manifest_sha256: str = "",
             roots: list[_SealedRoot] | None = None, findings=None, findings_omitted: int = 0,
             process=None, deadline: float | None = None):
     roots = [] if roots is None else roots
-    actual_deadline = time.monotonic() if deadline is None else deadline
-    process = _default_process(actual_deadline) if process is None else process
+    process = _default_process(deadline) if process is None else process
     admitted = process["children_admitted"]
     result = {
         "format": ADVISORY_FORMAT,
@@ -311,6 +312,7 @@ def _report(status: str, reason: str, seconds: float, manifest_sha256: str = "",
         "status": status,
         "reason": reason,
         "inspection_kind": "deterministic_offline_conformance",
+        "budget_scope": "registered_child_execution",
         "read_only": True,
         "provider_calls": 0,
         "manifest_sha256": manifest_sha256,
@@ -340,9 +342,9 @@ def _validate_finding(value):
 
 def _validate_report(result):
     expected = {
-        "format", "command", "status", "reason", "inspection_kind", "read_only", "provider_calls",
-        "manifest_sha256", "evidence_digest", "source_anchors", "findings", "findings_omitted",
-        "budget", "steps_used", "cycles_used", "process",
+        "format", "command", "status", "reason", "inspection_kind", "budget_scope", "read_only",
+        "provider_calls", "manifest_sha256", "evidence_digest", "source_anchors", "findings",
+        "findings_omitted", "budget", "steps_used", "cycles_used", "process",
     }
     if type(result) is not dict or set(result) != expected or result["format"] != ADVISORY_FORMAT:
         _fail("report_schema")
@@ -352,6 +354,7 @@ def _validate_report(result):
         or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", result["reason"]) is None
         or result["command"] != "investigate-once"
         or result["inspection_kind"] != "deterministic_offline_conformance"
+        or result["budget_scope"] != "registered_child_execution"
         or result["read_only"] is not True
         or type(result["provider_calls"]) is not int or result["provider_calls"] != 0):
         _fail("report_schema")
@@ -391,13 +394,14 @@ def _validate_report(result):
     if type(process) is not dict or set(process) != process_fields:
         _fail("report_schema")
     admitted = process["children_admitted"]
+    shared_deadline = process["shared_deadline_monotonic"]
     if (type(admitted) is not int or admitted not in {0, 1}
             or type(process["wait_exit_observed"]) is not bool
             or process["exit_status"] is not None and type(process["exit_status"]) is not int
             or process["group_cleanup"] not in {"not_started", "confirmed", "unconfirmed"}
-            or type(process["shared_deadline_monotonic"]) not in (int, float)
-            or not math.isfinite(process["shared_deadline_monotonic"])
-            or process["shared_deadline_monotonic"] <= 0):
+            or shared_deadline is not None and (
+                type(shared_deadline) not in (int, float)
+                or not math.isfinite(shared_deadline) or shared_deadline <= 0)):
         _fail("report_schema")
     if (type(result["steps_used"]) is not int or result["steps_used"] != admitted * 2
             or type(result["cycles_used"]) is not int or result["cycles_used"] != admitted):
@@ -410,21 +414,26 @@ def _validate_report(result):
         _fail("report_schema")
     if (pid is None) != (start_identity is None):
         _fail("report_schema")
-    if not admitted and (anchors or pid is not None or process["wait_exit_observed"]
-                         or process["group_cleanup"] != "not_started"):
+    if admitted and (not anchors or pid is None or shared_deadline is None
+                     or process["group_cleanup"] == "not_started"):
         _fail("report_schema")
-    requires_digest = admitted == 1
-    if requires_digest and (not anchors or _HEX_256(result["manifest_sha256"]) is None):
+    if not admitted and (pid is not None or process["wait_exit_observed"]
+                         or process["exit_status"] is not None or shared_deadline is not None
+                         or process["group_cleanup"] == "confirmed"):
         _fail("report_schema")
-    if requires_digest:
+    if anchors:
+        if _HEX_256(result["manifest_sha256"]) is None:
+            _fail("report_schema")
         expected_digest = _sha(canonical_json({"manifest_sha256": result["manifest_sha256"],
                                                "roots": anchors}).encode("utf-8"))
         if result["evidence_digest"] != expected_digest:
             _fail("report_schema")
-    if result["status"] == "admission_refused" and admitted:
+    elif result["manifest_sha256"] or result["evidence_digest"]:
+        _fail("report_schema")
+    if result["status"] == "admission_refused" and (admitted or anchors
+                                                   or process["group_cleanup"] != "not_started"):
         _fail("report_schema")
     if result["status"] == "available" and (not anchors or admitted != 1
-                                            or pid is None
                                             or process["wait_exit_observed"] is not True
                                             or process["group_cleanup"] != "confirmed"
                                             or process["exit_status"] != 0):
@@ -451,22 +460,30 @@ def _child_roots(value):
     if type(value) is not list or not 1 <= len(value) <= _MAX_ROOTS:
         _fail("child_input_invalid")
     roots = []
+    seen_paths = set()
+    total = 0
     for index, item in enumerate(value, 1):
         if type(item) is not dict or set(item) != {"alias", "path", "media_type", "bytes", "sha256", "data_base64"}:
             _fail("child_input_invalid")
         if item["alias"] != "evidence-" + str(index).zfill(2):
             _fail("child_input_invalid")
         path = _relative_evidence_path(item["path"], item["media_type"])
+        if path in seen_paths:
+            _fail("child_input_invalid")
+        seen_paths.add(path)
         count, digest = item["bytes"], item["sha256"]
         encoded = item["data_base64"]
         if (type(count) is not int or not 1 <= count <= _MAX_FILE_BYTES
+                or total + count > _MAX_TOTAL_EVIDENCE_BYTES
                 or type(digest) is not str or _HEX_256(digest) is None or type(encoded) is not str):
             _fail("child_input_invalid")
+        total += count
         try:
             data = base64.b64decode(encoded.encode("ascii"), validate=True)
         except (UnicodeError, binascii.Error, ValueError) as exc:
             raise InvestigationError("investigation:child_input_invalid") from exc
-        if len(data) != count:
+        if (len(data) != count or base64.b64encode(data).decode("ascii") != encoded
+                or _sha(data) != digest):
             _fail("child_input_invalid")
         roots.append(_SealedRoot(item["alias"], path, item["media_type"], count, digest, data))
     return roots
@@ -531,7 +548,7 @@ def _parse_child_output(raw, evidence_digest: str):
     return value
 
 
-def _admission_failure(seconds, deadline, exc):
+def _admission_failure(seconds, exc):
     reason = str(exc).removeprefix("investigation:")
     allowed = {
         "path_refused", "extension_refused", "unsafe_file_mode", "missing_input", "unsafe_input",
@@ -541,15 +558,61 @@ def _admission_failure(seconds, deadline, exc):
     }
     if reason not in allowed:
         reason = "admission_refused"
-    return _report("admission_refused", reason, seconds, deadline=deadline)
+    return _report("admission_refused", reason, seconds)
+
+
+def _close_child_streams(child):
+    """Best-effort owned-endpoint close; never replace the primary typed error."""
+    failure = None
+    if child is not None:
+        for name in ("stdin", "stdout", "stderr"):
+            try:
+                stream = getattr(child, name, None)
+            except BaseException:
+                failure = failure or InvestigationError("investigation:stream_cleanup")
+                continue
+            if stream is None:
+                continue
+            try:
+                stream.close()
+            except BaseException:
+                failure = failure or InvestigationError("investigation:stream_cleanup")
+    return failure
+
+
+def _reap_unregistered(child):
+    """Bounded direct-Popen fallback, never an unproven process-group cleanup."""
+    if not isinstance(child, subprocess.Popen):
+        return False
+    try:
+        if child.poll() is None:
+            try:
+                child.terminate()
+            except BaseException:
+                # The bounded wait below still distinguishes exit from UNKNOWN.
+                pass
+        try:
+            child.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            try:
+                child.kill()
+            except BaseException:
+                pass
+            child.wait(timeout=1.0)
+    except BaseException:
+        pass
+    return type(child.returncode) is int
 
 
 def investigate_once(binding: RootBinding, manifest_path: str, *, seconds: float = 5.0,
                      processes: ProcessIdentityPort | None = None, spawn=None) -> dict[str, object]:
-    """Inspect one sealed bundle with one admitted child and one shared deadline.
+    """Inspect one sealed bundle with at most one registered child.
 
+    ``seconds`` starts only after trusted child registration and bounds that
+    child's execution. Parent/Git verification and native teardown/post-read
+    guards have separate bounds and are not represented as an end-to-end limit.
     ``processes`` and ``spawn`` are trusted fixture/controller adapters only;
-    manifest bytes cannot select either.  There is no retry or fallback path.
+    manifest bytes cannot select either. There is no retry or fallback call.
     """
     if type(binding) is not RootBinding or type(manifest_path) is not str:
         raise InvestigationError("investigation:arguments")
@@ -560,23 +623,20 @@ def investigate_once(binding: RootBinding, manifest_path: str, *, seconds: float
     if spawn is not None and not callable(spawn):
         raise InvestigationError("investigation:process_adapter")
     seconds = float(seconds)
-    deadline = time.monotonic() + seconds
     try:
         manifest_raw, roots = _load_bundle(binding, manifest_path)
-        if time.monotonic() >= deadline:
-            _fail("deadline_exhausted")
     except (InvestigationError, PolicyError, WorkError, OSError) as exc:
-        return _admission_failure(seconds, deadline, exc)
+        return _admission_failure(seconds, exc)
     manifest_sha256 = _sha(manifest_raw)
     evidence_digest = _digest(manifest_sha256, roots)
-    process = _default_process(deadline)
-    process["children_admitted"] = 1
+    process = _default_process()
     processes = ProcessIdentityPort() if processes is None else processes
     spawner = subprocess.Popen if spawn is None else spawn
     child = None
     identity = None
     output = None
     caught = None
+    deadline = None
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": os.devnull,
@@ -591,36 +651,59 @@ def investigate_once(binding: RootBinding, manifest_path: str, *, seconds: float
                 stdin=subprocess.PIPE, stdout=capture, stderr=subprocess.DEVNULL,
                 shell=False, close_fds=True, start_new_session=True, env=env,
             )
-            identity = processes.child(child)
-            process.update(pid=identity.pid, start_identity=identity.start_identity)
+            registered = processes.child(child)
+            if type(registered) is not ProcessIdentity:
+                raise InvestigationError("investigation:registration_unavailable")
+            identity = registered
+            process.update(children_admitted=1, pid=identity.pid, start_identity=identity.start_identity)
+            # Neither sealing nor native process setup refills/consumes this clock.
+            deadline = time.monotonic() + seconds
+            process["shared_deadline_monotonic"] = deadline
+            payload = _child_payload(manifest_sha256, roots, deadline)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(child.args, seconds)
-            output, _ = child.communicate(_child_payload(manifest_sha256, roots, deadline),
-                                          timeout=remaining)
+            output, _ = child.communicate(payload, timeout=remaining)
+            # A reply delivered after D is not made valid by native cleanup later.
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(child.args, seconds)
             if output is None:
                 if os.fstat(capture.fileno()).st_size > MAX_REPORT_BYTES:
                     output = None
                 else:
                     capture.seek(0)
                     output = capture.read(MAX_REPORT_BYTES + 1)
-            process.update(wait_exit_observed=child.returncode is not None, exit_status=child.returncode)
     except BaseException as exc:
         caught = exc
     finally:
-        if identity is not None:
-            confirmed = processes.cleanup({"owner": None, "workers": [identity]})
+        if child is not None and identity is None:
+            # Registration did not yield a trusted identity. Signal only the
+            # actual Popen object directly and retain group cleanup as UNKNOWN.
+            process["group_cleanup"] = "unconfirmed"
+            _reap_unregistered(child)
+            close_failure = _close_child_streams(child)
+            if caught is None and close_failure is not None:
+                caught = close_failure
+        elif identity is not None:
+            try:
+                confirmed = processes.cleanup({"owner": None, "workers": [identity]})
+            except BaseException as exc:
+                confirmed = False
+                if caught is None:
+                    caught = InvestigationError("investigation:cleanup_unconfirmed")
             process["group_cleanup"] = "confirmed" if confirmed else "unconfirmed"
             process["wait_exit_observed"] = child.returncode is not None
             process["exit_status"] = child.returncode
-        if child is not None and child.returncode is not None:
-            for stream in (child.stdin, child.stdout, child.stderr):
-                if stream is not None:
-                    stream.close()
+            if child.returncode is not None:
+                close_failure = _close_child_streams(child)
+                if caught is None and close_failure is not None:
+                    caught = close_failure
     if caught is not None:
         if not isinstance(caught, Exception):
             raise caught
-        if identity is not None and process["group_cleanup"] != "confirmed":
+        if identity is None and child is not None:
+            reason = "registration_unavailable"
+        elif identity is not None and process["group_cleanup"] != "confirmed":
             reason = "cleanup_unconfirmed"
         elif isinstance(caught, subprocess.TimeoutExpired):
             reason = "deadline_exceeded"
@@ -629,13 +712,12 @@ def investigate_once(binding: RootBinding, manifest_path: str, *, seconds: float
         return _report("unavailable_inconclusive", reason, seconds, manifest_sha256, roots,
                        process=process, deadline=deadline)
 
-    # Reopening occurs after child cleanup and before any available disposition.
+    # Native teardown and reopening have their own guards; they do not relabel
+    # an on-time registered execution as an invented end-to-end timeout.
     try:
         reopened_manifest, current_roots = _reopen_bundle(binding, manifest_path, roots)
         if reopened_manifest != manifest_raw or _sha(reopened_manifest) != manifest_sha256:
             _fail("inputs_changed")
-        if time.monotonic() >= deadline:
-            _fail("deadline_exceeded")
         if process["group_cleanup"] != "confirmed" or child.returncode != 0:
             _fail("child_failed")
         parsed = _parse_child_output(output, evidence_digest)

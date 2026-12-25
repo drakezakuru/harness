@@ -911,7 +911,10 @@ def _parser(existing=None):
     commands.add_parser("start")
     commands.add_parser("status")
     investigate = commands.add_parser("investigate-once")
-    investigate.add_argument("--seconds", type=float, default=5.0)
+    investigate.add_argument(
+        "--seconds", type=float, default=5.0,
+        help="registered-child execution bound only; parent/Git verification and teardown use separate native bounds",
+    )
     stop = commands.add_parser("stop")
     stop.set_defaults(program_adapter=None)
     stop.add_argument("--program-adapter", choices=("local-deterministic-program",),
