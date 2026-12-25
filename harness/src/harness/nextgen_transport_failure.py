@@ -24,8 +24,13 @@ from typing import NoReturn
 
 # Keep the legacy symbol available to existing observation probes; production
 # publication below uses the narrower descriptor-pinned primitive.
-from .atomic_write import ConflictError, atomic_write_bytes, _open_dir_chain, _write_all_fd
-from .model import GenerationProbe, ModelUnavailable, ProviderCallBudget, ProviderCallLimit
+from .atomic_write import (
+    ConflictError, atomic_write_bytes, file_identity, _open_dir_chain, _write_all_fd,
+)
+from .model import (
+    GenerationProbe, ModelUnavailable, ProviderCallBudget, ProviderCallLimit,
+    validate_provider_call_receipt,
+)
 
 _LIBC = ctypes.CDLL(None, use_errno=True)
 _NATIVE_RENAMEAT2 = getattr(_LIBC, "renameat2", None)
@@ -234,6 +239,99 @@ def _record(
     }
 
 
+_RECORD_FIELDS = frozenset({
+    "format", "attempt_ordinal", "allocation", "kind", "http_status",
+    "retry_after_seconds", "observed_at_unix_s", "usage_uncertain",
+    "response_field_observed", "model_verified", "next_attempt_authorization",
+    "new_attempt_exact_bindings", "retry_eligibility", "automatic_retry",
+    "retry_after_hint_only",
+})
+_RECORD_KINDS = _KINDS | {"unknown"}
+
+
+def _validate_persisted_record(
+    value: object, snapshot: object, attempt_ordinal: object,
+) -> dict[str, object]:
+    """Validate and minimally project a record against its allocation lineage.
+
+    The final receipt may describe later reservations, but every counter observed
+    in the attempt snapshot must be a possible prefix of that final snapshot.
+    Nothing in this projection authorizes a retry or upgrades model evidence.
+    """
+    try:
+        if type(value) is not dict or set(value) != _RECORD_FIELDS \
+                or value.get("format") != FORMAT:
+            raise ValueError("provider_transport_failure:record_schema")
+        receipt = validate_provider_call_receipt(snapshot)
+        if type(attempt_ordinal) is not int \
+                or not 1 <= attempt_ordinal <= MAX_ATTEMPT_ORDINAL \
+                or value.get("attempt_ordinal") != attempt_ordinal \
+                or type(value.get("attempt_ordinal")) is not int:
+            raise ValueError("provider_transport_failure:ordinal")
+        raw_allocation = value.get("allocation")
+        allocation = _allocation(raw_allocation)
+        if raw_allocation != allocation or attempt_ordinal > allocation["reserved_attempts"] \
+                or allocation["role"] != receipt["role"] \
+                or allocation["limit"] != receipt["limit"]:
+            raise ValueError("provider_transport_failure:lineage")
+        for name in (
+            "reserved_attempts", "transport_started", "transport_completed", "blocked_attempts",
+        ):
+            if allocation[name] > receipt[name]:
+                raise ValueError("provider_transport_failure:snapshot")
+        if allocation["remaining_allocation"] < receipt["remaining_allocation"] \
+                or receipt["transport_incomplete"] < 1:
+            raise ValueError("provider_transport_failure:snapshot")
+
+        kind = value.get("kind")
+        status = value.get("http_status")
+        uncertain = value.get("usage_uncertain")
+        response_observed = value.get("response_field_observed")
+        observed_at = value.get("observed_at_unix_s")
+        if type(kind) is not str or kind not in _RECORD_KINDS \
+                or status is not None and (type(status) is not int or not 100 <= status <= 599) \
+                or type(uncertain) is not bool \
+                or response_observed is not None and type(response_observed) is not bool \
+                or observed_at is not None and (
+                    type(observed_at) is not int or not 0 <= observed_at <= MAX_OBSERVED_AT_UNIX_S
+                ):
+            raise ValueError("provider_transport_failure:fields")
+        raw_retry = value.get("retry_after_seconds")
+        bounded_retry = _bounded_number(raw_retry, int(MAX_RETRY_AFTER_SECONDS))
+        if raw_retry is not None and bounded_retry is None:
+            raise ValueError("provider_transport_failure:retry_after")
+        retry_after = None if bounded_retry is None else float(bounded_retry)
+        if not uncertain and (kind in _FORCE_USAGE_UNKNOWN_KINDS
+                              or status is not None and 500 <= status <= 599):
+            raise ValueError("provider_transport_failure:usage")
+        if uncertain:
+            eligibility = "owner_reconcile_and_new_ack_required"
+        elif kind in _CONFIG_REFUSALS:
+            eligibility = "configuration_refusal_no_retry"
+        else:
+            eligibility = "no_automatic_retry"
+        if value.get("model_verified") is not False \
+                or value.get("next_attempt_authorization") != "owner_reconcile_and_new_ack_required" \
+                or value.get("new_attempt_exact_bindings") != ["source", "config", "target", "argv"] \
+                or value.get("retry_eligibility") != eligibility \
+                or value.get("automatic_retry") != "forbidden" \
+                or type(value.get("retry_after_hint_only")) is not bool \
+                or value.get("retry_after_hint_only") != (retry_after is not None):
+            raise ValueError("provider_transport_failure:authority")
+        return {
+            "attempt_ordinal": attempt_ordinal,
+            "kind": kind,
+            "http_status": status,
+            "retry_after_seconds": retry_after,
+            "usage_uncertain": uncertain,
+            "response_field_observed": response_observed,
+        }
+    except (KeyError, TypeError, ValueError, OverflowError):
+        # No parser text, stored value, provider path, or allocation detail is
+        # suitable for the public inspection error channel.
+        raise ValueError("provider_transport_failure:record_invalid") from None
+
+
 def public_generation_probe(failure: ModelUnavailable) -> GenerationProbe:
     """Project sanitized failure fields for doctor, never opaque exception text.
 
@@ -345,6 +443,18 @@ def _file_identity(descriptor: int, root_dev: int, expected: tuple[int, int]) ->
     return info
 
 
+def _read_file_identity(
+    descriptor: int, root_dev: int, expected: tuple[int, int, int] | None = None,
+) -> os.stat_result:
+    """Read-side invariant: private, singly linked regular file on one device."""
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or info.st_dev != root_dev \
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600 \
+            or info.st_nlink != 1 or expected is not None and file_identity(info) != expected:
+        raise ValueError("provider_transport_failure:read_file_identity")
+    return info
+
+
 def _assert_path_identity(directory: int, name: str, expected: tuple[int, int]) -> None:
     try:
         info = os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -352,6 +462,152 @@ def _assert_path_identity(directory: int, name: str, expected: tuple[int, int]) 
         raise ValueError("provider_transport_failure:source_alias") from None
     if (info.st_dev, info.st_ino) != expected:
         raise ValueError("provider_transport_failure:source_alias")
+
+
+def _open_existing_private_child(parent: int, name: str, root_dev: int) -> tuple[int, tuple[int, int]]:
+    """Open one existing private directory, with no mkdir or recovery fallback."""
+    descriptor = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=parent)
+    try:
+        return descriptor, _private_identity(descriptor, root_dev)
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _read_private_transport_failure(
+    anchor: Path, attempt_ordinal: int, expected_receipt: tuple[int, int, int],
+) -> bytes | None:
+    """Read one receipt-bound existing record without pathname-only TOCTOU checks.
+
+    The returned ``None`` means that the exact derived path was absent after its
+    already validated receipt and private namespace were pinned. No directory is
+    created, listed, changed, or searched for an alternative record.
+    """
+    if not isinstance(anchor, Path) or not anchor.is_absolute() \
+            or type(attempt_ordinal) is not int \
+            or not 1 <= attempt_ordinal <= MAX_ATTEMPT_ORDINAL \
+            or type(expected_receipt) is not tuple or len(expected_receipt) != 3 \
+            or any(type(item) is not int for item in expected_receipt):
+        raise ValueError("provider_transport_failure:read_arguments")
+    path = _record_path(anchor, attempt_ordinal)
+    root = path.parent.parent
+    bucket = path.parent
+    base = root.parent
+    if base != anchor.parent.parent or root.name != anchor.parent.name + ".transport-failures" \
+            or len(bucket.name) != 24 or any(part in {"", ".", ".."} for part in path.parts):
+        raise ValueError("provider_transport_failure:read_path")
+    descriptors: list[int] = []
+    failure: BaseException | None = None
+    try:
+        base_fd, root_dev = _open_dir_chain(base, ())
+        descriptors.append(base_fd)
+        base_identity = _private_identity(base_fd, root_dev)
+        receipt_parent_fd, receipt_parent_identity = _open_existing_private_child(
+            base_fd, anchor.parent.name, root_dev,
+        )
+        descriptors.append(receipt_parent_fd)
+        receipt_fd = os.open(
+            anchor.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+            dir_fd=receipt_parent_fd,
+        )
+        descriptors.append(receipt_fd)
+        _read_file_identity(receipt_fd, root_dev, expected_receipt)
+
+        def validate_receipt_namespace() -> None:
+            for directory, descriptor, expected in (
+                (base, base_fd, base_identity),
+                (anchor.parent, receipt_parent_fd, receipt_parent_identity),
+            ):
+                _verify_private_path(directory, expected)
+                _private_identity(descriptor, root_dev, expected)
+            _read_file_identity(receipt_fd, root_dev, expected_receipt)
+            _assert_path_identity(receipt_parent_fd, anchor.name, expected_receipt[:2])
+
+        def require_absent(parent: int, name: str) -> None:
+            try:
+                os.stat(name, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+            raise ValueError("provider_transport_failure:read_path_changed")
+
+        try:
+            root_fd, root_identity = _open_existing_private_child(base_fd, root.name, root_dev)
+        except FileNotFoundError:
+            validate_receipt_namespace()
+            require_absent(base_fd, root.name)
+            validate_receipt_namespace()
+            return None
+        descriptors.append(root_fd)
+
+        def validate_root_namespace() -> None:
+            validate_receipt_namespace()
+            _verify_private_path(root, root_identity)
+            _private_identity(root_fd, root_dev, root_identity)
+
+        try:
+            bucket_fd, bucket_identity = _open_existing_private_child(root_fd, bucket.name, root_dev)
+        except FileNotFoundError:
+            validate_root_namespace()
+            require_absent(root_fd, bucket.name)
+            validate_root_namespace()
+            return None
+        descriptors.append(bucket_fd)
+
+        def validate_namespace() -> None:
+            validate_root_namespace()
+            _verify_private_path(bucket, bucket_identity)
+            _private_identity(bucket_fd, root_dev, bucket_identity)
+
+        validate_namespace()
+        try:
+            before = os.stat(path.name, dir_fd=bucket_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            validate_namespace()
+            require_absent(bucket_fd, path.name)
+            validate_namespace()
+            return None
+        if not stat.S_ISREG(before.st_mode) or before.st_dev != root_dev \
+                or before.st_uid != os.getuid() or stat.S_IMODE(before.st_mode) != 0o600 \
+                or before.st_nlink != 1 or before.st_size > MAX_RECORD_BYTES:
+            raise ValueError("provider_transport_failure:read_file_identity")
+        expected = file_identity(before)
+        target_fd = os.open(
+            path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+            dir_fd=bucket_fd,
+        )
+        descriptors.append(target_fd)
+        _read_file_identity(target_fd, root_dev, expected)
+        validate_namespace()
+        chunks = bytearray()
+        while len(chunks) <= MAX_RECORD_BYTES:
+            chunk = os.pread(target_fd, MAX_RECORD_BYTES + 1 - len(chunks), len(chunks))
+            if not chunk:
+                break
+            chunks.extend(chunk)
+        if len(chunks) > MAX_RECORD_BYTES:
+            raise ValueError("provider_transport_failure:record_too_large")
+        after = _read_file_identity(target_fd, root_dev, expected)
+        if after.st_size != before.st_size or len(chunks) != before.st_size:
+            raise ValueError("provider_transport_failure:read_changed")
+        _assert_path_identity(bucket_fd, path.name, expected[:2])
+        current = os.stat(path.name, dir_fd=bucket_fd, follow_symlinks=False)
+        if file_identity(current) != expected or current.st_nlink != 1 \
+                or current.st_uid != os.getuid() or stat.S_IMODE(current.st_mode) != 0o600:
+            raise ValueError("provider_transport_failure:read_path_changed")
+        validate_namespace()
+        return bytes(chunks)
+    except BaseException as exc:
+        failure = exc
+        raise
+    finally:
+        close_failed = False
+        for descriptor in reversed(descriptors):
+            try:
+                os.close(descriptor)
+            except OSError:
+                close_failed = True
+        if close_failed and failure is None:
+            raise ValueError("provider_transport_failure:read_close")
 
 
 def _assert_canonical_fd(descriptor: int, root_dev: int, expected: tuple[int, int], payload: bytes) -> None:
