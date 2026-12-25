@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from sqwidix.config import ModelConfig
+from sqwidix.atomic_write import file_identity
 from sqwidix.cli import main
 from sqwidix.model import (
     FallbackModel, HttpModel, ModelUnavailable, ProviderCallEntitlement,
@@ -1247,3 +1248,235 @@ def test_quarantine_collision_or_unsupported_move_is_unknown_preserving_state(
     assert (budget.receipt()["reserved_attempts"], budget.receipt()["transport_started"],
             budget.receipt()["transport_completed"], budget.receipt()["transport_incomplete"],
             budget.receipt()["remaining_allocation"]) == (1, 1, 0, 1, 0)
+
+
+def _reader_case(tmp_path: Path):
+    import sqwidix.nextgen_transport_failure as transport
+    from sqwidix.atomic_write import file_identity
+
+    receipt = tmp_path / "runtime" / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    receipt_before = receipt.read_bytes()
+    transport.record_transport_failure(
+        budget=budget,
+        failure=ModelUnavailable(
+            usage_uncertain=True, kind="server_error", status=503,
+            retry_after_s=10.0, reason=CANARY,
+        ),
+        attempt_ordinal=1, response_observed=True,
+    )
+    assert receipt.read_bytes() == receipt_before
+    target = transport._record_path(receipt, 1)
+    identity = file_identity(receipt.stat(follow_symlinks=False))
+    return transport, budget, receipt, target, identity
+
+
+def _reader(transport, receipt: Path, identity, ordinal=1):
+    return transport._read_private_transport_failure(receipt, ordinal, identity)
+
+
+def test_readonly_private_record_roundtrip_closes_every_descriptor(tmp_path):
+    transport, budget, receipt, target, identity = _reader_case(tmp_path)
+    original = target.read_bytes()
+    receipt_before = receipt.read_bytes()
+    descriptors_before = _file_descriptors()
+
+    raw = _reader(transport, receipt, identity)
+    assert raw == original
+    projected = transport._validate_persisted_record(json.loads(raw), budget.receipt(), 1)
+    assert projected == {
+        "attempt_ordinal": 1, "kind": "server_error", "http_status": 503,
+        "retry_after_seconds": 10.0, "usage_uncertain": True,
+        "response_field_observed": True,
+    }
+    assert _file_descriptors() == descriptors_before
+    assert target.read_bytes() == original and receipt.read_bytes() == receipt_before
+    assert not list(target.parent.glob("*.tmp"))
+
+
+def test_readonly_absence_creates_no_parent_or_fake_zero_and_closes_descriptors(tmp_path):
+    import sqwidix.nextgen_transport_failure as transport
+    from sqwidix.atomic_write import file_identity
+
+    receipt = tmp_path / "runtime" / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    identity = file_identity(receipt.stat(follow_symlinks=False))
+    target = transport._record_path(receipt, 1)
+    failure_root = target.parent.parent
+    receipt_before = receipt.read_bytes()
+    descriptors_before = _file_descriptors()
+
+    assert _reader(transport, receipt, identity) is None
+    assert not failure_root.exists()
+    assert _file_descriptors() == descriptors_before
+    assert receipt.read_bytes() == receipt_before
+    assert budget.receipt()["transport_started"] == 1
+
+
+@pytest.mark.parametrize("attack", ["mode", "hardlink", "symlink", "directory-symlink", "owner"])
+def test_readonly_hostile_file_and_namespace_identities_fail_without_leaking_fds(tmp_path, monkeypatch, attack):
+    transport, _budget, receipt, target, identity = _reader_case(tmp_path)
+    preserved = target.with_name("preserved.json")
+    external = tmp_path / "external"
+    external.mkdir(mode=0o700)
+    if attack == "mode":
+        target.chmod(0o644)
+    elif attack == "hardlink":
+        os.link(target, tmp_path / "collision-alias.json")
+    elif attack == "symlink":
+        target.rename(preserved)
+        target.symlink_to(preserved)
+    elif attack == "directory-symlink":
+        victim = target.parent
+        moved = victim.with_name(victim.name + ".preserved")
+        victim.rename(moved)
+        victim.symlink_to(external, target_is_directory=True)
+    else:
+        actual_uid = os.getuid()
+        monkeypatch.setattr(transport.os, "getuid", lambda: actual_uid + 1)
+    receipt_before = receipt.read_bytes()
+    descriptors_before = _file_descriptors()
+
+    with pytest.raises((ValueError, OSError, ToolError)):
+        _reader(transport, receipt, identity)
+    assert _file_descriptors() == descriptors_before
+    assert receipt.read_bytes() == receipt_before
+    assert list(external.iterdir()) == []
+
+
+def test_readonly_rejects_max_size_plus_one_before_reading(tmp_path, monkeypatch):
+    transport, _budget, receipt, target, identity = _reader_case(tmp_path)
+    target.write_bytes(b" " * (MAX_RECORD_BYTES + 1))
+    target.chmod(0o600)
+
+    def forbidden_read(*_args, **_kwargs):
+        raise AssertionError("oversize input reached pread")
+
+    monkeypatch.setattr(transport.os, "pread", forbidden_read)
+    descriptors_before = _file_descriptors()
+    with pytest.raises(ValueError, match="read_file_identity"):
+        _reader(transport, receipt, identity)
+    assert _file_descriptors() == descriptors_before
+
+
+@pytest.mark.parametrize("failure_kind", ["fstat", "permission"])
+def test_readonly_fstat_and_permission_failures_close_pinned_descriptors(tmp_path, monkeypatch, failure_kind):
+    transport, _budget, receipt, target, identity = _reader_case(tmp_path)
+    original_open = transport.os.open
+    original_fstat = transport.os.fstat
+    original_pread = transport.os.pread
+    opened = {}
+
+    def remember_target(name, flags, **kwargs):
+        descriptor = original_open(name, flags, **kwargs)
+        if name == target.name:
+            opened["target"] = descriptor
+        return descriptor
+
+    monkeypatch.setattr(transport.os, "open", remember_target)
+    if failure_kind == "fstat":
+        calls = []
+
+        def fail_second_target_fstat(descriptor):
+            if descriptor == opened.get("target"):
+                calls.append(descriptor)
+                if len(calls) == 2:
+                    raise OSError(CANARY)
+            return original_fstat(descriptor)
+
+        monkeypatch.setattr(transport.os, "fstat", fail_second_target_fstat)
+    else:
+        def fail_target_read(descriptor, *_args):
+            if descriptor == opened.get("target"):
+                raise PermissionError(CANARY)
+            return original_pread(descriptor, *_args)
+
+        monkeypatch.setattr(transport.os, "pread", fail_target_read)
+    descriptors_before = _file_descriptors()
+    with pytest.raises(OSError):
+        _reader(transport, receipt, identity)
+    assert _file_descriptors() == descriptors_before
+
+
+@pytest.mark.parametrize("component", ["file", "root", "bucket"])
+def test_readonly_post_read_replacement_is_rejected_and_closes_descriptors(tmp_path, monkeypatch, component):
+    transport, _budget, receipt, target, identity = _reader_case(tmp_path)
+    original_open = transport.os.open
+    original_pread = transport.os.pread
+    opened = {}
+    attacks = []
+
+    def remember_target(name, flags, **kwargs):
+        descriptor = original_open(name, flags, **kwargs)
+        if name == target.name:
+            opened["target"] = descriptor
+        return descriptor
+
+    def replace_after_read(descriptor, count, offset):
+        data = original_pread(descriptor, count, offset)
+        if descriptor == opened.get("target") and data and not attacks:
+            victim = target if component == "file" else \
+                target.parent.parent if component == "root" else target.parent
+            moved = victim.with_name(victim.name + ".preserved")
+            victim.rename(moved)
+            if component == "file":
+                victim.write_bytes(b'{"error_body":"' + CANARY.encode() + b'"}')
+                victim.chmod(0o600)
+            else:
+                victim.mkdir(mode=0o700)
+            attacks.append(victim)
+        return data
+
+    monkeypatch.setattr(transport.os, "open", remember_target)
+    monkeypatch.setattr(transport.os, "pread", replace_after_read)
+    descriptors_before = _file_descriptors()
+    with pytest.raises((ValueError, OSError, ToolError)):
+        _reader(transport, receipt, identity)
+    assert len(attacks) == 1
+    assert _file_descriptors() == descriptors_before
+
+
+def test_readonly_never_browses_or_adopts_an_orphan_bucket(tmp_path, monkeypatch):
+    transport, _budget, receipt, target, identity = _reader_case(tmp_path)
+    orphan = target.parent.parent / ("0" * 24)
+    orphan.mkdir(mode=0o700)
+    orphan_record = orphan / "attempt-0001.json"
+    orphan_record.write_bytes(b'{"error_body":"' + CANARY.encode() + b'"}')
+    orphan_record.chmod(0o600)
+    original = target.read_bytes()
+
+    def forbid_discovery(*_args, **_kwargs):
+        raise AssertionError("private observation performed directory discovery")
+
+    monkeypatch.setattr(Path, "iterdir", forbid_discovery)
+    monkeypatch.setattr(transport.os, "listdir", forbid_discovery)
+    assert _reader(transport, receipt, identity) == original
+    assert orphan_record.read_bytes() == b'{"error_body":"' + CANARY.encode() + b'"}'
+
+
+def test_persisted_record_rejects_invalid_reservations_and_final_snapshot(tmp_path):
+    transport, budget, receipt, _target, _identity = _reader_case(tmp_path)
+    record = json.loads(_reader(transport, receipt, file_identity(receipt.stat())))
+    final = budget.receipt()
+
+    for ordinal in (True, False, 0, 2, 1.0, "1"):
+        with pytest.raises(ValueError, match="record_invalid"):
+            transport._validate_persisted_record(record, final, ordinal)
+    empty = dict(final)
+    empty.update(
+        reserved_attempts=0, transport_started=0, transport_completed=0,
+        transport_incomplete=0, remaining_allocation=1,
+    )
+    with pytest.raises(ValueError, match="record_invalid"):
+        transport._validate_persisted_record(record, empty, 1)
+    for invalid in ({}, {**final, "limit": 2**2000}, {**final, "reserved_attempts": True}):
+        with pytest.raises(ValueError, match="record_invalid"):
+            transport._validate_persisted_record(record, invalid, 1)
+    foreign = dict(final)
+    foreign["role"] = "technical"
+    with pytest.raises(ValueError, match="record_invalid"):
+        transport._validate_persisted_record(record, foreign, 1)

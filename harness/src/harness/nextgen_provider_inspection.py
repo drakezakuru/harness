@@ -12,6 +12,7 @@ import base64
 import binascii
 import errno
 import hashlib
+import math
 import os
 import re
 import sqlite3
@@ -20,6 +21,11 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .model import validate_provider_call_receipt
+from .atomic_write import file_identity
+from .nextgen_transport_failure import (
+    MAX_ATTEMPT_ORDINAL, MAX_RECORD_BYTES, MAX_RETRY_AFTER_SECONDS, _KINDS,
+    _read_private_transport_failure, _record_path, _validate_persisted_record,
+)
 from .nextgen_policy import NextGenPolicy, PinnedStateDirectory, PolicyError, RootBinding
 from .nextgen_program_store import (
     COMPOSITION_VERSION,
@@ -446,19 +452,41 @@ def _validate_review_result(review: GenerationReview, candidate, root: Path) -> 
     return result
 
 
-def _read_provider_receipt(root: Path, relative: Path, role: str) -> dict[str, Any]:
-    raw, _digest, _info = read_composition_file(root, relative)
+def _read_provider_receipt_snapshot(
+    root: Path, relative: Path, role: str,
+) -> tuple[dict[str, Any], os.stat_result]:
+    raw, _digest, info = read_composition_file(root, relative)
     value = _object(raw, "provider:call_receipt_mismatch")
     if raw.rstrip(b"\n") != canonical(value):
         _fail("provider:call_receipt_mismatch")
     try:
-        return validate_provider_call_receipt(value, expected_role=role)
+        return validate_provider_call_receipt(value, expected_role=role), info
     except (ValueError, TypeError) as exc:
         raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
 
 
-def _failed_builder_receipt(nonpass: GenerationNonpass, root: Path,
-                            attempt: AttemptRecord) -> dict[str, Any] | None:
+def _read_provider_receipt(root: Path, relative: Path, role: str) -> dict[str, Any]:
+    return _read_provider_receipt_snapshot(root, relative, role)[0]
+
+
+def _transport_record_projection(
+    raw: bytes, receipt: dict[str, Any], attempt_ordinal: int,
+) -> dict[str, Any]:
+    if type(raw) is not bytes or len(raw) > MAX_RECORD_BYTES:
+        _fail("provider:call_receipt_mismatch")
+    value = _object(raw, "provider:call_receipt_mismatch")
+    if raw != canonical(value):
+        _fail("provider:call_receipt_mismatch")
+    try:
+        return _validate_persisted_record(value, receipt, attempt_ordinal)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+
+
+def _failed_builder_receipt(
+    nonpass: GenerationNonpass, root: Path, attempt: AttemptRecord,
+    transport_records: dict[int, dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
     if not nonpass.result_path:
         return None
     result = find_generation_result(nonpass, root)
@@ -501,8 +529,10 @@ def _failed_builder_receipt(nonpass: GenerationNonpass, root: Path,
             if not isinstance(entry["omitted_reason"], str):
                 _fail("provider:call_receipt_mismatch")
             continue
+        encoded_length = 4 * ((entry["bytes"] + 2) // 3)
         if set(entry) != {"path", "bytes", "sha256", "content_base64"} \
                 or not isinstance(entry["content_base64"], str) \
+                or len(entry["content_base64"]) != encoded_length \
                 or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]):
             _fail("provider:call_receipt_mismatch")
         if entry["path"] == "runtime/provider-call-receipt.json":
@@ -511,38 +541,104 @@ def _failed_builder_receipt(nonpass: GenerationNonpass, root: Path,
         return None
     if len(matches) != 1:
         _fail("provider:call_receipt_mismatch")
-    entry = matches[0]
-    try:
-        raw_receipt = base64.b64decode(entry["content_base64"], validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
-    if len(raw_receipt) != entry["bytes"] or hashlib.sha256(raw_receipt).hexdigest() != entry["sha256"]:
-        _fail("provider:call_receipt_mismatch")
+
+    def decode(entry: dict[str, Any], maximum: int) -> bytes:
+        if entry["bytes"] > maximum:
+            _fail("provider:call_receipt_mismatch")
+        try:
+            decoded = base64.b64decode(entry["content_base64"], validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+        if len(decoded) != entry["bytes"] \
+                or hashlib.sha256(decoded).hexdigest() != entry["sha256"] \
+                or base64.b64encode(decoded).decode("ascii") != entry["content_base64"]:
+            _fail("provider:call_receipt_mismatch")
+        return decoded
+
+    raw_receipt = decode(matches[0], 1024 * 1024)
     receipt = _object(raw_receipt, "provider:call_receipt_mismatch")
     if raw_receipt.rstrip(b"\n") != canonical(receipt):
         _fail("provider:call_receipt_mismatch")
     try:
-        return validate_provider_call_receipt(receipt, expected_role="builder")
+        receipt = validate_provider_call_receipt(receipt, expected_role="builder")
     except (ValueError, TypeError) as exc:
         raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+    if transport_records is not None:
+        # The live attempt has been removed. Recompute names relative to its old
+        # attempt root, but decode bytes only from this sealed envelope.
+        old_anchor = root / "executor" / request / request / "runtime" / "provider-call-receipt.json"
+        old_attempt = old_anchor.parent.parent
+        expected: dict[str, int] = {}
+        for ordinal in range(1, receipt["reserved_attempts"] + 1):
+            relative = _record_path(old_anchor, ordinal).relative_to(old_attempt).as_posix()
+            if relative in expected:
+                _fail("provider:call_receipt_mismatch")
+            expected[relative] = ordinal
+        found: set[int] = set()
+        for entry in envelope["files"]:
+            name = entry["path"]
+            if not name.startswith("runtime.transport-failures/"):
+                continue
+            if name not in expected or set(entry) != {"path", "bytes", "sha256", "content_base64"}:
+                _fail("provider:call_receipt_mismatch")
+            ordinal = expected[name]
+            if ordinal in found:
+                _fail("provider:call_receipt_mismatch")
+            transport_records[ordinal] = _transport_record_projection(
+                decode(entry, MAX_RECORD_BYTES), receipt, ordinal,
+            )
+            found.add(ordinal)
+    return receipt
 
 
 def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
            nonpass: GenerationNonpass | None, execution, processes,
-           composition: ProviderComposition) -> tuple[dict[str, Any], dict[str, Any] | None]:
+           composition: ProviderComposition) -> tuple[
+               dict[str, Any], dict[str, Any] | None, dict[str, dict[str, Any]],
+           ]:
     receipts: dict[str, dict[str, Any]] = {}
+    sources: dict[str, dict[str, Any]] = {}
     accepted_review: PipelineResult | None = None
     if attempt is None:
-        return receipts, None
+        return receipts, None, sources
     request = "gen-" + attempt.attempt_id
     builder_relative = Path("executor") / request / request / "runtime" / "provider-call-receipt.json"
     if (root / builder_relative).is_file():
-        receipts["builder"] = _read_provider_receipt(root, builder_relative, "builder")
+        receipt, info = _read_provider_receipt_snapshot(root, builder_relative, "builder")
+        receipts["builder"] = receipt
+        sources["builder"] = {
+            "anchor": root / builder_relative, "receipt_identity": file_identity(info), "sealed": {},
+        }
     elif nonpass is not None:
-        failed = _failed_builder_receipt(nonpass, root, attempt)
+        sealed: dict[int, dict[str, Any]] = {}
+        failed = _failed_builder_receipt(nonpass, root, attempt, transport_records=sealed)
         if failed is not None:
             receipts["builder"] = failed
+            sources["builder"] = {"anchor": None, "receipt_identity": None, "sealed": sealed}
+
+    review_sessions: dict[str, str] = {}
+    for role in ("technical", "client"):
+        identifiers = {
+            item.observation.request_id for item in processes
+            if item.observation.component == role
+        }
+        if len(identifiers) > 1:
+            _fail("provider:call_receipt_mismatch")
+        recorded = getattr(review, role + "_session_id") if review is not None else "unobserved"
+        if recorded != "unobserved":
+            if identifiers and recorded not in identifiers:
+                _fail("provider:call_receipt_mismatch")
+            review_sessions[role] = recorded
+        elif identifiers:
+            # Failed historical reviews often persist ``unobserved`` in their
+            # summary. The actual child IDs remain available in typed process
+            # lineage; never turn that sentinel into a receipt filename.
+            review_sessions[role] = next(iter(identifiers))
     review_root = Path("inputs") / (request + ".json.review.provider-calls")
+    expected_names = {
+        role: role + "-" + review_sessions[role] + ".json"
+        for role in ("technical", "client") if role in review_sessions
+    }
     directory = root / review_root
     if directory.exists():
         if not directory.is_dir() or directory.is_symlink():
@@ -553,17 +649,25 @@ def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
             raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
         if len(entries) > 32:
             _fail("provider:inspection_bounds")
+        present: set[str] = set()
         for path in entries:
             if path.name.endswith(".lineage.json"):
                 continue
-            role = next((item for item in ("technical", "client") if path.name.startswith(item + "-")), None)
-            suffix = "" if role is None else path.name[len(role) + 1:]
-            if role is None or _RECEIPT_SUFFIX(suffix) is None or role in receipts:
+            role = next((item for item in ROLES[1:] if expected_names.get(item) == path.name), None)
+            if role is None or _RECEIPT_SUFFIX(review_sessions[role] + ".json") is None \
+                    or not path.is_file():
                 _fail("provider:call_receipt_mismatch")
-            if path.is_file():
-                receipts[role] = _read_provider_receipt(root, review_root / path.name, role)
-            else:
-                _fail("provider:call_receipt_mismatch")
+            present.add(path.name)
+        for role in ROLES[1:]:
+            name = expected_names.get(role)
+            if name is None or name not in present:
+                continue
+            relative = review_root / name
+            receipt, info = _read_provider_receipt_snapshot(root, relative, role)
+            receipts[role] = receipt
+            sources[role] = {
+                "anchor": root / relative, "receipt_identity": file_identity(info), "sealed": {},
+            }
     elif review is not None:
         _fail("provider:call_receipt_mismatch")
     if review is not None and review.verdict == "accepted" and execution is not None:
@@ -584,7 +688,38 @@ def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
         if any(receipts.get(role) != admissions_receipts[role] for role in ROLES):
             _fail("provider:call_receipt_mismatch")
         receipts = admissions_receipts
-    return receipts, accepted_review
+    return receipts, accepted_review, sources
+
+
+def _transport_observations(
+    receipts: dict[str, Any], sources: dict[str, dict[str, Any]],
+) -> dict[str, dict[int, dict[str, Any]]]:
+    observations: dict[str, dict[int, dict[str, Any]]] = {}
+    for role in ROLES:
+        receipt = receipts.get(role)
+        if receipt is None:
+            continue
+        source = sources.get(role)
+        if source is None or set(source) != {"anchor", "receipt_identity", "sealed"}:
+            _fail("provider:call_receipt_mismatch")
+        anchor = source["anchor"]
+        if anchor is None:
+            observations[role] = dict(source["sealed"])
+            continue
+        records: dict[int, dict[str, Any]] = {}
+        for ordinal in range(1, receipt["reserved_attempts"] + 1):
+            try:
+                raw = _read_private_transport_failure(
+                    anchor, ordinal, source["receipt_identity"],
+                )
+            except (OSError, ValueError, TypeError, WorkError) as exc:
+                raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
+            if raw is not None:
+                if ordinal in records:
+                    _fail("provider:call_receipt_mismatch")
+                records[ordinal] = _transport_record_projection(raw, receipt, ordinal)
+        observations[role] = records
+    return observations
 
 
 def _verified_candidate(state: dict[str, Any], execution, review, accepted_review,
@@ -655,14 +790,19 @@ def _null_usage(role: str, limit: int) -> dict[str, Any]:
         "planned_limit": limit, "receipt_present": False,
         "reserved_attempts": None, "transport_started": None, "transport_completed": None,
         "transport_incomplete": None, "unknown": None, "blocked_attempts": None,
+        "failure_observations": {"availability": "unavailable", "records": []},
     }
 
 
-def _usage_view(composition: ProviderComposition, receipts: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _usage_view(
+    composition: ProviderComposition, receipts: dict[str, Any],
+    observations: dict[str, dict[int, dict[str, Any]]],
+) -> tuple[dict[str, Any], dict[str, Any]]:
     roles = {}
     for role in ROLES:
         view = _null_usage(role, composition.call_entitlement(role).limit)
         receipt = receipts.get(role)
+        records = observations.get(role, {})
         if receipt is not None:
             if receipt["limit"] != view["planned_limit"]:
                 _fail("provider:call_receipt_mismatch")
@@ -670,6 +810,12 @@ def _usage_view(composition: ProviderComposition, receipts: dict[str, Any]) -> t
             for name in COUNTERS:
                 view[name] = receipt[name]
             view["unknown"] = receipt["transport_incomplete"]
+            view["failure_observations"] = {
+                "availability": "observed" if records else "not_recorded",
+                "records": [records[ordinal] for ordinal in sorted(records)],
+            }
+        elif records:
+            _fail("provider:inspection_report")
         roles[role] = view
     total: dict[str, Any] = {"planned_limit": sum(view["planned_limit"] for view in roles.values()),
                              "receipts_present": len(receipts)}
@@ -730,6 +876,59 @@ def _failure(state, execution, review, nonpass) -> dict[str, Any] | None:
     return {"kind": kind, "code": bounded, "retry_after_s": None}
 
 
+def _validate_failure_observations(report: dict[str, Any]) -> None:
+    record_fields = {
+        "attempt_ordinal", "kind", "http_status", "retry_after_seconds",
+        "usage_uncertain", "response_field_observed",
+    }
+    usage = report["usage"]
+    if set(usage) != {"roles", "total"} or set(usage["roles"]) != set(ROLES):
+        _fail("provider:inspection_report")
+    usage_fields = {
+        "planned_limit", "receipt_present", "reserved_attempts", "transport_started",
+        "transport_completed", "transport_incomplete", "unknown", "blocked_attempts",
+        "failure_observations",
+    }
+    for role in ROLES:
+        view = usage["roles"][role]
+        if set(view) != usage_fields or type(view["receipt_present"]) is not bool:
+            _fail("provider:inspection_report")
+        projection = view["failure_observations"]
+        if set(projection) != {"availability", "records"} \
+                or projection["availability"] not in {"observed", "not_recorded", "unavailable"} \
+                or type(projection["records"]) is not list \
+                or len(projection["records"]) > view["planned_limit"]:
+            _fail("provider:inspection_report")
+        records = projection["records"]
+        expected_availability = "unavailable" if not view["receipt_present"] \
+            else "observed" if records else "not_recorded"
+        if projection["availability"] != expected_availability \
+                or not view["receipt_present"] and records:
+            _fail("provider:inspection_report")
+        previous = 0
+        for record in records:
+            retry = record["retry_after_seconds"] if set(record) == record_fields else None
+            if set(record) != record_fields \
+                    or type(record["attempt_ordinal"]) is not int \
+                    or not previous < record["attempt_ordinal"] <= min(
+                        MAX_ATTEMPT_ORDINAL, view["reserved_attempts"],
+                    ) \
+                    or type(record["kind"]) is not str or record["kind"] not in _KINDS | {"unknown"} \
+                    or record["http_status"] is not None and (
+                        type(record["http_status"]) is not int
+                        or not 100 <= record["http_status"] <= 599
+                    ) \
+                    or retry is not None and (
+                        type(retry) is not float or not math.isfinite(retry)
+                        or not 0.0 <= retry <= MAX_RETRY_AFTER_SECONDS
+                    ) \
+                    or type(record["usage_uncertain"]) is not bool \
+                    or record["response_field_observed"] is not None \
+                    and type(record["response_field_observed"]) is not bool:
+                _fail("provider:inspection_report")
+            previous = record["attempt_ordinal"]
+
+
 def _validate_report(report: dict[str, Any]) -> dict[str, Any]:
     root_keys = {
         "format", "read_only", "state_present", "mode", "planned_limits", "task_status",
@@ -747,6 +946,7 @@ def _validate_report(report: dict[str, Any]) -> dict[str, Any]:
             not report["candidate"]["accepted"] or not report["outbox"]["accepted"]
             or any(report["outcome_counts_by_role"][role]["accepted"] != 1 for role in ROLES)):
         _fail("provider:inspection_report")
+    _validate_failure_observations(report)
     return report
 
 
@@ -763,10 +963,11 @@ def inspect_provider_state(composition: ProviderComposition, binding: RootBindin
             records, current["task"])
         processes = _combined_processes(execution, process_evidence)
         root = state / "composition"
-        receipts, accepted_review = _usage(
+        receipts, accepted_review, sources = _usage(
             root, current["attempt"], execution.candidate if execution is not None else None,
             review, nonpass, execution, processes, composition,
         )
+        transport_observations = _transport_observations(receipts, sources)
         model_verified = _verified_candidate(
             current, execution, review, accepted_review, receipts, current["outbox"],
             composition, root, processes, reservations,
@@ -780,7 +981,7 @@ def inspect_provider_state(composition: ProviderComposition, binding: RootBindin
             )
             if len(admissions) != 3:
                 _fail("provider:call_receipt_mismatch")
-        roles, total = _usage_view(composition, receipts)
+        roles, total = _usage_view(composition, receipts, transport_observations)
         outbox = current["outbox"]
         task: TaskRecord = current["task"]
         attempt: AttemptRecord | None = current["attempt"]

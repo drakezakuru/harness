@@ -98,6 +98,47 @@ def _assert_public_json(case, text: str):
         assert forbidden not in text
 
 
+def _rewrite_builder_failure(case, mutate=None, *, raw: bytes | None = None):
+    proof_path = next((case["state"] / "composition" / "executor").glob("gen-*/evidence/gen-*.json"))
+    proof = json.loads(proof_path.read_bytes())
+    receipt_entry = next(item for item in proof["files"] if item["path"] == "runtime/provider-call-receipt.json")
+    receipt = json.loads(base64.b64decode(receipt_entry["content_base64"], validate=True))
+    entries = [item for item in proof["files"] if item["path"].startswith("runtime.transport-failures/")]
+    assert len(entries) == 1
+    entry = entries[0]
+    if raw is None:
+        record = json.loads(base64.b64decode(entry["content_base64"], validate=True))
+        if mutate is not None:
+            mutate(record, receipt)
+        raw = canonical(record)
+    entry.update(
+        bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+        content_base64=base64.b64encode(raw).decode("ascii"),
+    )
+    proof_path.write_bytes(canonical(proof))
+    proof_path.chmod(0o600)
+
+
+def _remove_builder_failures(case):
+    proof_path = next((case["state"] / "composition" / "executor").glob("gen-*/evidence/gen-*.json"))
+    proof = json.loads(proof_path.read_bytes())
+    proof["files"] = [
+        item for item in proof["files"] if not item["path"].startswith("runtime.transport-failures/")
+    ]
+    proof_path.write_bytes(canonical(proof))
+    proof_path.chmod(0o600)
+
+
+def _assert_record_rejected(case):
+    before = _snapshot(case["state"])
+    rc, out, err = _inspect(case)
+    assert rc == 2 and out == ""
+    assert json.loads(err)["error"] == "provider:call_receipt_mismatch"
+    assert SENSITIVE_CANARY not in err
+    _assert_public_json(case, err)
+    assert _snapshot(case["state"]) == before
+
+
 def test_planned_only_has_unknown_usage_and_no_mutation(tmp_path, monkeypatch):
     case = _case(tmp_path)
     _planned(case)
@@ -126,6 +167,7 @@ def test_planned_only_has_unknown_usage_and_no_mutation(tmp_path, monkeypatch):
             "transport_incomplete", "unknown", "blocked_attempts",
         ))
         assert report["outcome_counts_by_role"][role]["planned"] == 1
+        assert usage["failure_observations"] == {"availability": "unavailable", "records": []}
     assert report["usage"]["total"]["reserved_attempts"] is None
     assert report["usage"]["total"]["unknown"] is None
     _assert_public_json(case, out)
@@ -164,6 +206,9 @@ def test_complete_accepted_loopback_fixture_is_lineage_verified(tmp_path, monkey
             for role in ("builder", "technical", "client")} == {"builder": 2, "technical": 1, "client": 1}
     assert all(report["outcome_counts_by_role"][role]["accepted"] == 1
                for role in ("builder", "technical", "client"))
+    assert all(report["usage"]["roles"][role]["failure_observations"] == {
+        "availability": "not_recorded", "records": [],
+    } for role in ("builder", "technical", "client"))
     _assert_public_json(case, out)
     assert _snapshot(case["state"]) == before
 
@@ -200,11 +245,223 @@ def test_failed_builder_receipt_is_decoded_without_echo_or_inferred_retry(tmp_pa
     assert report["failure"]["kind"] == "unknown"
     assert report["failure"]["retry_after_s"] is None
     assert report["failure"]["code"] not in {"server_error", "rate_limited", "503"}
+    assert builder["failure_observations"] == {
+        "availability": "observed",
+        "records": [{
+            "attempt_ordinal": 1, "kind": "access_denied", "http_status": 401,
+            "retry_after_seconds": None, "usage_uncertain": False,
+            "response_field_observed": True,
+        }],
+    }
+    for role in ("technical", "client"):
+        assert report["usage"]["roles"][role]["failure_observations"] == {
+            "availability": "unavailable", "records": [],
+        }
     # Generic failed-executor evidence cannot recover this synthetic exception.
     text = json.dumps(report, sort_keys=True)
     assert "Retry-After" not in text and "17.0" not in text and "503" not in text
     _assert_public_json(case, out)
     assert "invalid_api_key" not in out and str(synthetic) not in out
+    assert _snapshot(case["state"]) == before
+
+
+def _failed_builder_case(tmp_path: Path):
+    with LoopbackProvider("auth") as provider:
+        case = case_files(tmp_path, provider)
+        rc, _out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        assert provider.calls
+    return case
+
+
+def test_sealed_typed_503_retry_and_response_metadata_are_projected_not_health(tmp_path):
+    case = _failed_builder_case(tmp_path)
+
+    def server_failure(record, _receipt):
+        record.update(
+            kind="server_error", http_status=503, retry_after_seconds=10.0,
+            usage_uncertain=True, response_field_observed=True,
+            retry_eligibility="owner_reconcile_and_new_ack_required", retry_after_hint_only=True,
+        )
+
+    _rewrite_builder_failure(case, server_failure)
+    before = _snapshot(case["state"])
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    report = json.loads(out)
+    observed = report["usage"]["roles"]["builder"]["failure_observations"]
+    assert observed == {
+        "availability": "observed",
+        "records": [{
+            "attempt_ordinal": 1, "kind": "server_error", "http_status": 503,
+            "retry_after_seconds": 10.0, "usage_uncertain": True,
+            "response_field_observed": True,
+        }],
+    }
+    assert report["model_verified"] is False and report["failure"]["retry_after_s"] is None
+    assert "healthy" not in out and "provider_health" not in out
+    _assert_public_json(case, out)
+    assert _snapshot(case["state"]) == before
+
+
+@pytest.mark.parametrize("response", [False, None], ids=["pre-response", "unknown-response"])
+def test_sealed_incomplete_usage_and_response_unknown_remain_distinct(tmp_path, response):
+    case = _failed_builder_case(tmp_path)
+
+    def before_response(record, _receipt):
+        record.update(
+            kind="connection_refused", http_status=None, retry_after_seconds=None,
+            usage_uncertain=True, response_field_observed=response,
+            retry_eligibility="owner_reconcile_and_new_ack_required", retry_after_hint_only=False,
+        )
+
+    _rewrite_builder_failure(case, before_response)
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    record = json.loads(out)["usage"]["roles"]["builder"]["failure_observations"]["records"][0]
+    assert record["http_status"] is None and record["retry_after_seconds"] is None
+    assert record["usage_uncertain"] is True
+    assert record["response_field_observed"] is response
+    assert record["attempt_ordinal"] == 1
+    _assert_public_json(case, out)
+
+
+def test_legacy_sealed_attempt_without_sidecar_is_not_zero_calls_or_receipts(tmp_path):
+    case = _failed_builder_case(tmp_path)
+    _remove_builder_failures(case)
+    before = _snapshot(case["state"])
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    report = json.loads(out)
+    builder = report["usage"]["roles"]["builder"]
+    assert builder["receipt_present"] is True
+    assert (builder["reserved_attempts"], builder["transport_started"]) == (1, 1)
+    assert builder["transport_incomplete"] == 1
+    assert builder["failure_observations"] == {"availability": "not_recorded", "records": []}
+    assert report["model_verified"] is False and report["candidate"]["present"] is False
+    assert _snapshot(case["state"]) == before
+
+
+def test_malformed_record_json_fails_typed_without_raw_canary_or_mutation(tmp_path):
+    case = _failed_builder_case(tmp_path)
+    _rewrite_builder_failure(case, raw=b'{"error_body":"' + SENSITIVE_CANARY.encode() + b'"')
+    _assert_record_rejected(case)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("format", SENSITIVE_CANARY),
+    ("kind", SENSITIVE_CANARY),
+    ("http_status", True),
+    ("http_status", 600),
+    ("retry_after_seconds", 2**2000),
+    ("retry_after_seconds", True),
+    ("usage_uncertain", 1),
+    ("response_field_observed", "unknown-is-not-null"),
+    ("observed_at_unix_s", True),
+    ("model_verified", True),
+    ("attempt_ordinal", True),
+])
+def test_invalid_record_scalar_types_fail_closed_without_coercion(tmp_path, field, value):
+    case = _failed_builder_case(tmp_path)
+
+    def invalidate(record, _receipt):
+        record[field] = value
+
+    _rewrite_builder_failure(case, invalidate)
+    _assert_record_rejected(case)
+
+
+def test_unlisted_and_missing_record_fields_are_never_normalized_to_unknown(tmp_path):
+    for change in ("extra", "missing"):
+        nested = tmp_path / change
+        nested.mkdir(mode=0o700)
+        case = _failed_builder_case(nested)
+
+        def invalidate(record, _receipt):
+            if change == "extra":
+                record["error_body"] = SENSITIVE_CANARY
+            else:
+                record.pop("response_field_observed")
+
+        _rewrite_builder_failure(case, invalidate)
+        _assert_record_rejected(case)
+
+
+@pytest.mark.parametrize("role", ["technical", "Builder"])
+def test_record_role_and_cross_receipt_snapshots_fail_closed(tmp_path, role):
+    case = _failed_builder_case(tmp_path)
+
+    def foreign_role(record, _receipt):
+        record["allocation"]["role"] = role
+
+    _rewrite_builder_failure(case, foreign_role)
+    _assert_record_rejected(case)
+
+
+def test_record_from_a_later_allocation_snapshot_is_not_accepted_as_prefix(tmp_path):
+    case = _failed_builder_case(tmp_path)
+
+    def later_snapshot(record, _receipt):
+        record["allocation"].update(
+            reserved_attempts=2, transport_started=2, transport_completed=0,
+            transport_incomplete=2, remaining_allocation=0,
+        )
+
+    _rewrite_builder_failure(case, later_snapshot)
+    _assert_record_rejected(case)
+
+
+def test_sealed_duplicate_and_case_mismatched_paths_are_lineage_conflicts(tmp_path):
+    for collision in (True, False):
+        nested = tmp_path / ("duplicate" if collision else "case")
+        nested.mkdir(mode=0o700)
+        case = _failed_builder_case(nested)
+        proof_path = next((case["state"] / "composition" / "executor").glob("gen-*/evidence/gen-*.json"))
+        proof = json.loads(proof_path.read_bytes())
+        entry = next(item for item in proof["files"] if item["path"].startswith("runtime.transport-failures/"))
+        if collision:
+            proof["files"].append(json.loads(canonical(entry)))
+        else:
+            directory, filename = entry["path"].rsplit("/", 1)
+            bucket = directory.rsplit("/", 1)[1]
+            entry["path"] = directory.rsplit("/", 1)[0] + "/" + "A" + bucket[1:] + "/" + filename
+        proof_path.write_bytes(canonical(proof))
+        proof_path.chmod(0o600)
+        _assert_record_rejected(case)
+
+
+def test_reviewers_use_typed_lineage_not_reverse_filename_order(tmp_path, monkeypatch):
+    with LoopbackProvider("fallback") as provider:
+        case = case_files(tmp_path, provider, fallback=True)
+        rc, _out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        assert provider.calls
+    review_root = case["state"] / "composition" / "inputs" / "gen-attempt-1.json.review.provider-calls"
+    original_iterdir = Path.iterdir
+
+    def reversed_review_entries(path):
+        if path == review_root:
+            return iter(sorted(original_iterdir(path), key=lambda item: item.name, reverse=True))
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", reversed_review_entries)
+    _forbidden_calls(monkeypatch)
+    before = _snapshot(case["state"])
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    report = json.loads(out)
+    for role in ("technical", "client"):
+        usage = report["usage"]["roles"][role]
+        assert usage["failure_observations"] == {
+            "availability": "observed",
+            "records": [{
+                "attempt_ordinal": 1, "kind": "server_error", "http_status": 500,
+                "retry_after_seconds": None, "usage_uncertain": True,
+                "response_field_observed": True,
+            }],
+        }
+    assert report["model_verified"] is False
+    _assert_public_json(case, out)
     assert _snapshot(case["state"]) == before
 
 
@@ -221,6 +478,11 @@ def test_transport_completion_without_candidate_is_not_model_verified(tmp_path):
     raw = canonical(receipt)
     entry.update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
                  content_base64=base64.b64encode(raw).decode("ascii"))
+    # Keep the counter fixture coherent: a receipt with no incomplete attempt
+    # cannot retain a failed-attempt record for the same allocation.
+    proof["files"] = [
+        item for item in proof["files"] if not item["path"].startswith("runtime.transport-failures/")
+    ]
     proof_path.write_bytes(canonical(proof))
     proof_path.chmod(0o600)
     before = _snapshot(case["state"])
@@ -345,6 +607,51 @@ def test_live_module_entrypoint_invokes_inspection_without_creating_state(tmp_pa
     assert report["model_verified"] is False
     assert result.stderr == ""
     _assert_public_json(case, result.stdout)
+    assert _snapshot(case["state"]) == before
+
+
+def test_report_projection_rejects_fabricated_presence_and_unbounded_values(tmp_path):
+    case = _case(tmp_path)
+    _planned(case)
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    original = json.loads(out)
+    record = {
+        "attempt_ordinal": 1, "kind": "server_error", "http_status": 503,
+        "retry_after_seconds": 10.0, "usage_uncertain": True,
+        "response_field_observed": True,
+    }
+
+    def prepared(change):
+        report = json.loads(canonical(original))
+        view = report["usage"]["roles"]["builder"]
+        view["receipt_present"] = True
+        view["reserved_attempts"] = 1
+        view["failure_observations"] = {"availability": "observed", "records": [dict(record)]}
+        change(report)
+        return report
+
+    variants = [
+        prepared(lambda report: report["usage"]["roles"]["builder"].update(
+            failure_observations={"availability": "not_recorded", "records": [dict(record)]},
+        )),
+        prepared(lambda report: report["usage"]["roles"]["builder"]["failure_observations"]["records"][0].update(
+            retry_after_seconds=2**2000,
+        )),
+        prepared(lambda report: report["usage"]["roles"]["builder"]["failure_observations"]["records"][0].update(
+            attempt_ordinal=True,
+        )),
+        prepared(lambda report: report["usage"]["roles"]["builder"]["failure_observations"]["records"][0].update(
+            response_field_observed="unknown",
+        )),
+        prepared(lambda report: report["usage"]["roles"]["builder"]["failure_observations"]["records"][0].update(
+            kind="healthy",
+        )),
+    ]
+    before = _snapshot(case["state"])
+    for report in variants:
+        with pytest.raises(ProviderInspectionError, match="^provider:inspection_report$"):
+            provider_inspection._validate_report(report)
     assert _snapshot(case["state"]) == before
 
 
