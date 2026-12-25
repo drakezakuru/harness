@@ -970,7 +970,10 @@ def _dispatch(args, environ):
                 manifest = manifest.relative_to(binding.path)
         except (ValueError, OSError) as exc:
             raise PolicyError("investigation:manifest_root") from exc
-        return investigate_once(binding, manifest.as_posix(), seconds=args.seconds)
+        try:
+            return investigate_once(binding, manifest.as_posix(), seconds=args.seconds)
+        except RecursionError:
+            raise WorkError("investigation:depth_exceeded") from None
     config = load_fixture_config(args.config, binding)
     if args.program_adapter is None:
         if config.fixture_mode != FIXTURE_MODE:

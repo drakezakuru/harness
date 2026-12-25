@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import io
 import json
 import math
 import os
@@ -43,6 +44,7 @@ _MAX_TOTAL_EVIDENCE_BYTES = 128 * 1024
 _MAX_REQUEST_BYTES = 400 * 1024
 _MAX_JSONL_RECORDS = 256
 _MAX_JSONL_LINE_BYTES = 4096
+_MAX_JSON_NESTING = 64
 _MEDIA_SUFFIXES = {"json": ".json", "jsonl": ".jsonl"}
 _RECORD_FIELDS = frozenset({"format", "kind", "status"})
 _RECORD_KINDS = frozenset({"observation", "process", "receipt"})
@@ -136,13 +138,42 @@ def _read_raw(port: FileObservationPort, binding: RootBinding, relative: str) ->
     return raw
 
 
+def _check_manifest_depth(raw: bytes) -> None:
+    """Iteratively bound nested JSON before a runtime-recursive parser sees it."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for byte in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif byte == 0x5C:
+                escaped = True
+            elif byte == 0x22:
+                in_string = False
+            continue
+        if byte == 0x22:
+            in_string = True
+        elif byte in (0x5B, 0x7B):
+            depth += 1
+            if depth > _MAX_JSON_NESTING:
+                _fail("depth_exceeded")
+        elif byte in (0x5D, 0x7D):
+            depth -= 1
+            if depth < 0:
+                _fail("malformed_manifest")
+
+
 def _manifest(raw: bytes) -> dict[str, object]:
+    _check_manifest_depth(raw)
     try:
         value = load_json_object(raw, max_bytes=_MAX_FILE_BYTES)
         if canonical_json(value, max_bytes=_MAX_FILE_BYTES).encode("utf-8") != raw:
             _fail("manifest_noncanonical")
     except InvestigationError:
         raise
+    except RecursionError as exc:
+        raise InvestigationError("investigation:depth_exceeded") from None
     except (WorkError, TypeError, ValueError, UnicodeError) as exc:
         raise InvestigationError("investigation:malformed_manifest") from exc
     if set(value) != {"format", "children", "roots"} or value.get("format") != MANIFEST_FORMAT:
@@ -554,7 +585,7 @@ def _admission_failure(seconds, exc):
         "path_refused", "extension_refused", "unsafe_file_mode", "missing_input", "unsafe_input",
         "evidence_bounds", "malformed_manifest", "manifest_noncanonical", "manifest_schema",
         "children_not_zero", "alias_registry", "duplicate_root", "digest_mismatch", "root_binding",
-        "deadline_exhausted",
+        "deadline_exhausted", "depth_exceeded",
     }
     if reason not in allowed:
         reason = "admission_refused"
@@ -574,7 +605,12 @@ def _close_child_streams(child):
             if stream is None:
                 continue
             try:
-                stream.close()
+                if name == "stdin" and isinstance(stream, io.BufferedWriter) and stream.raw is not None:
+                    # A timed-out communicate may own pending payload. Close the
+                    # descriptor without an unbounded buffered flush to the child.
+                    stream.raw.close()
+                else:
+                    stream.close()
             except BaseException:
                 failure = failure or InvestigationError("investigation:stream_cleanup")
     return failure
@@ -625,7 +661,13 @@ def investigate_once(binding: RootBinding, manifest_path: str, *, seconds: float
     seconds = float(seconds)
     try:
         manifest_raw, roots = _load_bundle(binding, manifest_path)
-    except (InvestigationError, PolicyError, WorkError, OSError) as exc:
+    except InvestigationError as exc:
+        # Excessive nesting is an invocation/resource error, never a zero-step
+        # advisory with a fresh operational phase hidden behind it.
+        if str(exc) == "investigation:depth_exceeded":
+            raise
+        return _admission_failure(seconds, exc)
+    except (PolicyError, WorkError, OSError) as exc:
         return _admission_failure(seconds, exc)
     manifest_sha256 = _sha(manifest_raw)
     evidence_digest = _digest(manifest_sha256, roots)
@@ -687,17 +729,19 @@ def investigate_once(binding: RootBinding, manifest_path: str, *, seconds: float
         elif identity is not None:
             try:
                 confirmed = processes.cleanup({"owner": None, "workers": [identity]})
-            except BaseException as exc:
+            except BaseException:
                 confirmed = False
-                if caught is None:
-                    caught = InvestigationError("investigation:cleanup_unconfirmed")
-            process["group_cleanup"] = "confirmed" if confirmed else "unconfirmed"
+            process["group_cleanup"] = "confirmed" if confirmed is True else "unconfirmed"
             process["wait_exit_observed"] = child.returncode is not None
             process["exit_status"] = child.returncode
-            if child.returncode is not None:
-                close_failure = _close_child_streams(child)
-                if caught is None and close_failure is not None:
-                    caught = close_failure
+            if confirmed is not True and (caught is None or isinstance(caught, Exception)):
+                # UNKNOWN cleanup supersedes ordinary child/decode outcomes and
+                # prevents all subsequent parsing. Interrupt-like BaseException
+                # still propagates after bounded cleanup and endpoint closure.
+                caught = InvestigationError("investigation:cleanup_unconfirmed")
+            close_failure = _close_child_streams(child)
+            if caught is None and close_failure is not None:
+                caught = close_failure
     if caught is not None:
         if not isinstance(caught, Exception):
             raise caught

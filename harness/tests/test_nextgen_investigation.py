@@ -350,6 +350,98 @@ class InvestigationTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self._assert_clean_child(result)
 
+    def test_unknown_cleanup_closes_live_real_child_streams(self):
+        self._install()
+        port = ProcessIdentityPort()
+        native_cleanup = port.cleanup
+        port.cleanup = lambda *_args, **_kwargs: False
+
+        def timeout(child, _communicate, _payload, seconds):
+            raise subprocess.TimeoutExpired(child.args, seconds)
+
+        result = investigate_once(self.binding, "evidence/manifest.json", seconds=5,
+                                  processes=port, spawn=self._controlled_spawn(returned=timeout))
+        child = self.calls[0][2]
+        capture = self.calls[0][1]["stdout"]
+        returncode_at_return = child.returncode
+        stdin_closed_at_return = child.stdin.closed
+        capture_closed_at_return = capture.closed
+        # Independently witness cleanup even if the implementation regresses.
+        identity = ProcessIdentity(result["process"]["pid"], result["process"]["start_identity"])
+        witness_confirmed = native_cleanup({"owner": None, "workers": [identity]})
+        for stream in (child.stdin, child.stdout):
+            if stream is not None and not stream.closed:
+                stream.close()
+        self.assertIs(witness_confirmed, True)
+        self.assertIsNotNone(child.returncode)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(child.pid, os.WNOHANG)
+        self.assertEqual(result["status"], "unavailable_inconclusive")
+        self.assertEqual(result["reason"], "cleanup_unconfirmed")
+        self.assertEqual(result["process"]["group_cleanup"], "unconfirmed")
+        self.assertIsNone(returncode_at_return)
+        self.assertIs(stdin_closed_at_return, True)
+        self.assertIs(capture_closed_at_return, True)
+        self.assertTrue(child.stdin.closed)
+
+    def test_cleanup_false_precedes_result_processing_and_skips_reopen(self):
+        self._install()
+        port = ProcessIdentityPort()
+        native_cleanup = port.cleanup
+        port.cleanup = lambda *_args, **_kwargs: False
+        with mock.patch.object(investigation, "_reopen_bundle", wraps=investigation._reopen_bundle) as reopened:
+            result = investigate_once(self.binding, "evidence/manifest.json", seconds=5,
+                                      processes=port, spawn=self._controlled_spawn())
+        child = self.calls[0][2]
+        self.assertEqual(child.returncode, 0)
+        self.assertEqual(result["status"], "unavailable_inconclusive")
+        self.assertEqual(result["reason"], "cleanup_unconfirmed")
+        self.assertEqual(result["process"]["group_cleanup"], "unconfirmed")
+        reopened.assert_not_called()
+        self.assertTrue(child.stdin.closed)
+        identity = ProcessIdentity(result["process"]["pid"], result["process"]["start_identity"])
+        self.assertIs(native_cleanup({"owner": None, "workers": [identity]}), True)
+        self._assert_clean_child(result)
+
+    def test_deep_manifest_is_typed_without_admission_or_public_traceback(self):
+        valid_raw = self._install()
+        nested = b"[" * 12000 + b'"NESTED_CANARY"' + b"]" * 12000
+        nested += b" " * (24077 - len(nested))
+        self.assertEqual(len(nested), 24077)
+        wrapped = b"[" * 300 + valid_raw + b"]" * 300
+        self.assertLess(len(wrapped), 64 * 1024)
+        for label, raw in (("deep_canary", nested), ("wrapped_valid_shape", wrapped)):
+            with self.subTest(label=label):
+                self._write("evidence/manifest.json", raw, 0o600)
+                spawn = mock.Mock(side_effect=AssertionError("deep manifest must not admit a child"))
+                with self.assertRaisesRegex(investigation.InvestigationError, "investigation:depth_exceeded"):
+                    investigate_once(self.binding, "evidence/manifest.json", spawn=spawn)
+                spawn.assert_not_called()
+
+        self._write("evidence/manifest.json", nested, 0o600)
+        source = str(Path(__file__).resolve().parents[1] / "src")
+        code = (
+            "import sys\n"
+            "from sqwidix.cli import main\n"
+            "raise SystemExit(main(sys.argv[1:], stdout=sys.stdout, stderr=sys.stderr,\n"
+            "                      environ={'PATH':'/usr/bin:/bin'}))\n"
+        )
+        env = {
+            "PATH": os.environ["PATH"], "HOME": self.fixture.temp.name, "PYTHONPATH": source,
+            "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+        }
+        completed = subprocess.run([
+            sys.executable, "-c", code, "nextgen", "--fixture-root", str(self.root),
+            "--config", "evidence/manifest.json", "investigate-once",
+        ], cwd=self.root, env=env, capture_output=True, timeout=20, check=False)
+        self.assertEqual(completed.returncode, 2)
+        self.assertEqual(completed.stdout, b"")
+        self.assertNotIn(b"Traceback", completed.stderr)
+        self.assertIn(b"investigation:depth_exceeded", completed.stderr)
+        self.assertNotIn(str(self.root).encode(), completed.stderr)
+        self.assertNotIn(b"NESTED_CANARY", completed.stderr)
+
     def test_manifest_policy_and_path_refusals_admit_no_child(self):
         data = canonical_json(self._record()).encode()
         cases = (
@@ -688,6 +780,10 @@ class ChildInputTest(unittest.TestCase):
         expired = canonical_json(self._payload([self._root()], deadline=time.monotonic() - 1)).encode()
         code, output = self._invoke(expired)
         self.assertEqual(code, 3)
+        self.assertEqual(output, "")
+        nested = b"[" * 12000 + b'"NESTED_CANARY"' + b"]" * 12000
+        code, output = self._invoke(nested)
+        self.assertEqual(code, 2)
         self.assertEqual(output, "")
 
 
