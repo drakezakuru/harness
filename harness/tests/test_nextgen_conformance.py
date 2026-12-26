@@ -152,6 +152,76 @@ class FailingSecondStart:
         return threading.Thread(*args, **kwargs)
 
 
+class PostStartFailureFactory:
+    """A real native start followed by a raising public start method."""
+
+    def __init__(self):
+        self.release_body = threading.Event()
+        self.native_entered = threading.Event()
+        self.children = []
+        self.failed = []
+        self.join_error = False
+
+    def __call__(self, *args, **kwargs):
+        if not kwargs["name"].endswith("parallel-0"):
+            child = threading.Thread(*args, **kwargs)
+            self.children.append(child)
+            return child
+        factory = self
+
+        class PostStartFailure(threading.Thread):
+            def start(self):
+                super().start()
+                # Public identity evidence is present before the induced error.
+                if self.ident is None:
+                    raise AssertionError("native identity missing after real start")
+                raise OSError("private post-start detail")
+
+            def join(self, timeout=None):
+                if factory.join_error:
+                    raise OSError("private pending-join detail")
+                return super().join(timeout=timeout)
+
+            def run(self):
+                factory.native_entered.set()
+                super().run()
+                # Keep the real native handle alive after its target finishes;
+                # the bounded Event releases independently, never with a sleep.
+                factory.release_body.wait(timeout=0.2)
+
+        child = PostStartFailure(*args, **kwargs)
+        self.children.append(child)
+        self.failed.append(child)
+        return child
+
+    def witness_cleanup(self):
+        self.release_body.set()
+        for child in self.children:
+            if child.ident is not None and child.is_alive():
+                threading.Thread.join(child, timeout=1.0)
+
+
+class JoinFailureFactory:
+    def __init__(self):
+        self.children = []
+
+    def __call__(self, *args, **kwargs):
+        class JoinFailure(threading.Thread):
+            def join(self, timeout=None):
+                del timeout
+                raise OSError("private join detail")
+
+        child = JoinFailure(*args, **kwargs)
+        self.children.append(child)
+        return child
+
+    def witness_cleanup(self, controller):
+        controller.release.set()
+        for child in self.children:
+            if child.ident is not None:
+                threading.Thread.join(child, timeout=1.0)
+
+
 class ConformanceTest(unittest.TestCase):
     def setUp(self):
         self.fixture = Fixture(self, prefix="conformance")
@@ -280,7 +350,8 @@ class ConformanceTest(unittest.TestCase):
                 with self.assertRaisesRegex(ConformanceError, "conformance:workers"):
                     conformance_once(self.binding, "evidence/manifest.json", workers=workers,
                                      thread_factory=forbidden)
-        for seconds in (True, False, 0, float("nan"), float("inf"), 31):
+        for seconds in (True, False, 0, float("nan"), float("inf"), 31,
+                        10 ** 10000, -(10 ** 10000)):
             with self.subTest(seconds=seconds):
                 with self.assertRaisesRegex(ConformanceError, "conformance:seconds"):
                     conformance_once(self.binding, "evidence/manifest.json", seconds=seconds,
@@ -348,6 +419,111 @@ class ConformanceTest(unittest.TestCase):
         self.assertEqual(parallel["unconfirmed_joins"], 0)
         self.assertEqual(parallel["outcomes"][1]["error"], "worker_start_failed")
         self.assertNotEqual(parallel["outcomes"][0]["status"], "completed")
+
+    def test_post_start_error_retains_exact_thread_until_cleanup_proof(self):
+        factory = PostStartFailureFactory()
+        self.addCleanup(factory.witness_cleanup)
+        result = self._run(2, thread_factory=factory, seconds=5)
+        child = factory.failed[0]
+        self.assertTrue(factory.native_entered.is_set())
+        self.assertIsNotNone(child.ident)
+        self.assertFalse(child.is_alive())
+        parallel = result["parallel"]
+        self.assertIsNotNone(parallel)
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(parallel["reason"], "worker_start_failed")
+        self.assertEqual(parallel["admitted"], 0)
+        self.assertEqual(parallel["steps_used"], 1)
+        self.assertEqual(parallel["max_in_flight"], 1)
+        self.assertEqual(parallel["active_in_flight"], 0)
+        self.assertEqual(parallel["unconfirmed_joins"], 0)
+        self.assertEqual(parallel["outcomes"][0]["error"], "worker_start_failed")
+        self.assertIsNone(parallel["semantic_digest"])
+        self.assertNotIn("private post-start detail", canonical_json(result))
+        # The other constructed comparison handle was never started.
+        other = factory.children[-1]
+        self.assertIsNot(other, child)
+        self.assertIsNone(other.ident)
+
+    def test_post_start_join_error_preserves_unadmitted_pending_owner(self):
+        factory = PostStartFailureFactory()
+        factory.join_error = True
+        self.addCleanup(factory.witness_cleanup)
+        result = self._run(2, thread_factory=factory, seconds=5)
+        child = factory.failed[0]
+        self.assertTrue(factory.native_entered.is_set())
+        self.assertTrue(child.is_alive(), "post-start pending native handle must still be live")
+        parallel = result["parallel"]
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(parallel["reason"], "join_unconfirmed")
+        self.assertEqual(parallel["admitted"], 0)
+        self.assertEqual(parallel["steps_used"], 1)
+        self.assertEqual(parallel["max_in_flight"], 1)
+        self.assertEqual(parallel["active_in_flight"], 1)
+        self.assertEqual(parallel["unconfirmed_joins"], 1)
+        self.assertEqual(parallel["outcomes"][0]["error"], "join_unconfirmed")
+        self.assertIsNone(result["semantic_digest"])
+        self.assertNotIn("private pending-join detail", canonical_json(result))
+        factory.witness_cleanup()
+        self.assertFalse(child.is_alive())
+
+    def test_join_exception_is_typed_unknown_while_native_thread_is_live(self):
+        class ObserveJoined(BlockingController):
+            def __init__(self):
+                super().__init__()
+                self.joined_calls = []
+
+            def joined(self, phase, case):
+                self.joined_calls.append((phase, case.index))
+
+        controller = ObserveJoined()
+        factory = JoinFailureFactory()
+        self.addCleanup(factory.witness_cleanup, controller)
+        result = self._run(1, thread_factory=factory, controller=controller, seconds=0.05)
+        child = factory.children[0]
+        self.assertTrue(child.is_alive(), "fixture must return while native child is really live")
+        baseline = result["baseline"]
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(baseline["reason"], "join_unconfirmed")
+        self.assertEqual(baseline["outcomes"][0]["error"], "join_unconfirmed")
+        self.assertEqual(baseline["admitted"], 1)
+        self.assertEqual(baseline["steps_used"], 1)
+        self.assertEqual(baseline["active_in_flight"], 1)
+        self.assertEqual(baseline["unconfirmed_joins"], 1)
+        self.assertEqual(baseline["completed_count"], 0)
+        self.assertEqual(controller.joined_calls, [])
+        self.assertIsNone(result["semantic_digest"])
+        self.assertNotIn("private join detail", canonical_json(result))
+        factory.witness_cleanup(controller)
+        self.assertFalse(child.is_alive())
+
+    def test_giant_replay_budget_and_public_seconds_are_bounded_refusals(self):
+        result = self._run(1, seconds=5)
+        oversized = copy.deepcopy(result)
+        oversized["baseline"]["budget"]["seconds"] = 10 ** 4000
+        relative = self._save_report(oversized)
+        forbidden = ForbiddenThreads()
+        refused = conformance_once(self.binding, "evidence/manifest.json", verify_path=relative,
+                                   thread_factory=forbidden)
+        self.assertEqual(refused["status"], "admission_refused")
+        self.assertEqual(refused["reason"], "replay_phase_mismatch")
+        self.assertEqual(forbidden.calls, 0)
+        encoded = canonical_json(refused)
+        self.assertNotIn("Overflow", encoded)
+        self.assertNotIn("0" * 200, encoded)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        rc = nextgen_cli([
+            "nextgen", "--fixture-root", str(self.root), "--config", "evidence/manifest.json",
+            "conformance-once", "--seconds", "1" + "0" * 10000,
+        ], stdout=stdout, stderr=stderr, environ={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(rc, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(json.loads(stderr.getvalue()), {"error": "conformance:seconds"})
+        self.assertLessEqual(len(stderr.getvalue().encode()), 300)
+        self.assertNotIn(str(self.root), stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertEqual(forbidden.calls, 0)
 
     def test_deadline_join_timeout_stays_unknown_and_can_be_cleaned(self):
         controller = BlockingController()

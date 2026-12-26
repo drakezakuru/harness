@@ -104,6 +104,12 @@ class _Slot:
     case: _Case
     thread: threading.Thread | None = None
     receipt: object = _MISSING
+    start_attempted: bool = False
+    registered: bool = False
+    start_failed: bool = False
+    joined: bool = False
+    cleanup_attempted: bool = False
+    joined_notified: bool = False
 
 
 @dataclass(frozen=True)
@@ -116,10 +122,12 @@ class _Execution:
     condition: threading.Condition = field(default_factory=threading.Condition)
     stop: threading.Event = field(default_factory=threading.Event)
     active: dict[int, _Slot] = field(default_factory=dict)
+    pending: dict[int, _Slot] = field(default_factory=dict)
     reserved_paths: dict[str, int] = field(default_factory=dict)
     finished: list[int] = field(default_factory=list)
     finish_order: list[int] = field(default_factory=list)
     admitted: int = 0
+    start_attempts: int = 0
     max_in_flight: int = 0
 
 
@@ -361,11 +369,11 @@ def _finish_phase(
         for outcome in outcomes[prefix_count:]
     )
     with execution.condition:
-        unconfirmed = sum(
-            slot.thread is not None and slot.thread.is_alive()
-            for slot in execution.active.values()
-        )
-        active = len(execution.active)
+        # Any still-owned registration lacks confirmed cleanup. Pending
+        # post-start failures are included: a native thread is never hidden by
+        # the fact that Thread.start raised before admission registration.
+        unconfirmed = len(execution.active) + len(execution.pending)
+        active = unconfirmed
         finish_order = list(execution.finish_order)
     prefix_committed = (
         unconfirmed == 0
@@ -386,7 +394,7 @@ def _finish_phase(
         "unconfirmed_joins": unconfirmed,
         "completed_count": completed_count,
         "elapsed_ns": min(_MAX_ELAPSED_NS, max(0, time.monotonic_ns() - start_ns)),
-        "steps_used": execution.admitted,
+        "steps_used": execution.start_attempts,
         "finish_order": finish_order,
         "semantic_digest": semantic_digest,
         "prefix_committed": prefix_committed,
@@ -394,6 +402,60 @@ def _finish_phase(
         "prefix_digest": _digest_json(outcomes[:prefix_count]) if prefix_committed and prefix_count else None,
     })
     return result
+
+
+def _release_slot(execution: _Execution, slot: _Slot) -> None:
+    """Release a path only after joined proof, or proof no native start occurred."""
+    index = slot.case.index
+    with execution.condition:
+        execution.active.pop(index, None)
+        execution.pending.pop(index, None)
+        if execution.reserved_paths.get(slot.case.root.path) == index:
+            execution.reserved_paths.pop(slot.case.root.path, None)
+
+
+def _preserve_start_failure(execution: _Execution, slot: _Slot) -> None:
+    """Track the exact public Thread identity after any ``start`` exception.
+
+    ``Thread.ident`` is public native identity evidence. No private started flag
+    or process-global registry is consulted. A start exception before native
+    start has no ident and is not alive, so its reservation can be released;
+    an exception after native start instead enters pending cleanup ownership.
+    """
+    index = slot.case.index
+    try:
+        identified = slot.thread is not None and slot.thread.ident is not None
+        alive = slot.thread.is_alive() if slot.thread is not None else False
+    except BaseException:
+        identified, alive = True, True
+    with execution.condition:
+        signaled = index in execution.finished
+        if identified or alive is not False or signaled:
+            execution.pending[index] = slot
+            execution.max_in_flight = max(
+                execution.max_in_flight, len(execution.active) + len(execution.pending)
+            )
+    if index not in execution.pending:
+        _release_slot(execution, slot)
+
+
+def _bounded_join(slot: _Slot, deadline_ns: int) -> bool:
+    """One phase-bounded join attempt with no exception or liveness assumption."""
+    thread = slot.thread
+    if thread is None:
+        return False
+    remaining = max(0, _remaining_ns(deadline_ns))
+    try:
+        thread.join(timeout=remaining / 1_000_000_000)
+    except BaseException:
+        return False
+    try:
+        joined = thread.is_alive() is False
+    except BaseException:
+        return False
+    if joined:
+        slot.joined = True
+    return joined
 
 
 def _run_phase(
@@ -410,14 +472,14 @@ def _run_phase(
     result = _phase_base(workload, workers, seconds)
     outcomes = result["outcomes"]
     execution = _Execution()
-    pending = set(range(len(workload.tasks)))
+    remaining_cases = set(range(len(workload.tasks)))
     failure = None
     # The deadline is created before thread construction or start, and is never
     # reset for a later wave, path reservation, controller, or join.
     start_ns = time.monotonic_ns()
     deadline_ns = start_ns + int(seconds * 1_000_000_000)
 
-    while pending and failure is None:
+    while remaining_cases and failure is None:
         if _is_stopped(execution, external_cancel):
             failure = "cancelled"
             break
@@ -426,7 +488,7 @@ def _run_phase(
             break
         selected: list[_Case] = []
         paths = set()
-        for index in sorted(pending):
+        for index in sorted(remaining_cases):
             case = workload.tasks[index]
             if case.root.path in paths:
                 continue
@@ -444,8 +506,6 @@ def _run_phase(
             slot = _Slot(case)
             wave[case.index] = slot
             with execution.condition:
-                # Reservation precedes construction; no same-path work can be
-                # selected until the joined parent releases this exact key.
                 if case.root.path in execution.reserved_paths:
                     failure = "scheduler_inconsistent"
                     break
@@ -463,142 +523,115 @@ def _run_phase(
             except BaseException:
                 failure = "worker_start_failed"
                 outcomes[case.index] = _unknown(case, "worker_start_failed")
-                with execution.condition:
-                    execution.reserved_paths.pop(case.root.path, None)
+                _release_slot(execution, slot)
                 break
-        # Admission is counted only after Thread.start succeeds; constructed
-        # handles remain unadmitted and retain no global executor resources.
+
         if failure is None:
             for case in selected:
                 slot = wave[case.index]
+                thread = slot.thread
                 try:
-                    thread = slot.thread
                     if thread is None:
                         raise TypeError("thread_adapter")
+                    slot.start_attempted = True
+                    with execution.condition:
+                        execution.start_attempts += 1
                     thread.start()
                 except BaseException:
+                    slot.start_failed = True
                     failure = "worker_start_failed"
                     outcomes[case.index] = _unknown(case, "worker_start_failed")
                     execution.stop.set()
-                    with execution.condition:
-                        execution.reserved_paths.pop(case.root.path, None)
-                    gate.set()
+                    _preserve_start_failure(execution, slot)
                     break
+                slot.registered = True
                 with execution.condition:
                     execution.active[case.index] = slot
                     execution.admitted += 1
-                    execution.max_in_flight = max(execution.max_in_flight, len(execution.active))
+                    execution.max_in_flight = max(
+                        execution.max_in_flight, len(execution.active) + len(execution.pending)
+                    )
         gate.set()
+        # Constructed-but-never-started handles have no native ownership. Any
+        # actual native identity from a post-start exception remains in pending.
+        for slot in wave.values():
+            if not slot.start_attempted:
+                _release_slot(execution, slot)
 
-        while failure is None or any(index in execution.active for index in wave):
+        unconfirmed_cleanup = False
+        while True:
             with execution.condition:
-                live = [index for index in wave if index in execution.active]
-                if not live:
+                owned = sorted(
+                    index for index in set(execution.active) | set(execution.pending)
+                    if index in wave and not wave[index].cleanup_attempted
+                )
+                if not owned:
                     break
-                finished_index = execution.finished.pop(0) if execution.finished else None
-                if finished_index is None:
-                    remaining = _remaining_ns(deadline_ns)
-                    if remaining <= 0:
-                        failure = failure or "join_unconfirmed"
-                    else:
-                        execution.condition.wait(timeout=remaining / 1_000_000_000)
-                        continue
-            if finished_index is None:
-                # A zero-time join distinguishes ended threads from unknown;
-                # no late cleanup can turn an unconfirmed receipt into success.
-                for index in list(live):
-                    slot = wave[index]
-                    thread = slot.thread
-                    if thread is None:
-                        continue
-                    thread.join(timeout=0.0)
-                    if thread.is_alive():
-                        outcomes[index] = _unknown(slot.case, "join_unconfirmed")
-                        continue
+                finished_index = None
+                while execution.finished:
+                    candidate = execution.finished.pop(0)
+                    if candidate in owned:
+                        finished_index = candidate
+                        break
+                remaining = _remaining_ns(deadline_ns)
+                should_wait = finished_index is None and remaining > 0 and not unconfirmed_cleanup
+            if should_wait:
+                try:
                     with execution.condition:
-                        execution.active.pop(index, None)
-                        execution.reserved_paths.pop(slot.case.root.path, None)
-                    outcomes[index] = _unknown(slot.case, "deadline_exceeded")
-                break
-
-            slot = wave[finished_index]
-            thread = slot.thread
-            if thread is None:
-                failure = "worker_registration_invalid"
-                break
-            remaining = max(0, _remaining_ns(deadline_ns))
-            thread.join(timeout=remaining / 1_000_000_000)
-            if thread.is_alive():
-                outcomes[finished_index] = _unknown(slot.case, "join_unconfirmed")
-                failure = "join_unconfirmed"
-                execution.stop.set()
-                gate.set()
+                        if not execution.finished and _remaining_ns(deadline_ns) > 0:
+                            execution.condition.wait(timeout=remaining / 1_000_000_000)
+                except BaseException:
+                    unconfirmed_cleanup = True
+                    failure = "join_unconfirmed"
+                    execution.stop.set()
                 continue
-            with execution.condition:
-                execution.active.pop(finished_index, None)
-                execution.reserved_paths.pop(slot.case.root.path, None)
-            if _remaining_ns(deadline_ns) <= 0:
-                outcomes[finished_index] = _unknown(slot.case, "deadline_exceeded")
-                failure = "deadline_exceeded"
+
+            index = finished_index if finished_index is not None else owned[0]
+            slot = wave[index]
+            join_deadline = time.monotonic_ns() if unconfirmed_cleanup else deadline_ns
+            joined = _bounded_join(slot, join_deadline)
+            slot.cleanup_attempted = True
+            if not joined:
+                # Preserve both registration and reservation on unknown cleanup;
+                # no later wave or receipt validation can imply completion.
+                outcomes[index] = _unknown(slot.case, "join_unconfirmed")
+                failure = "join_unconfirmed"
+                unconfirmed_cleanup = True
+                execution.stop.set()
+                continue
+
+            _release_slot(execution, slot)
+            if slot.start_failed:
+                outcomes[index] = _unknown(slot.case, "worker_start_failed")
+            elif _remaining_ns(deadline_ns) <= 0:
+                outcomes[index] = _unknown(slot.case, "deadline_exceeded")
+                failure = failure or "deadline_exceeded"
             else:
                 outcome = _consume_receipt(execution, slot, workload.expected)
-                outcomes[finished_index] = outcome
+                outcomes[index] = outcome
                 if outcome["status"] != "completed":
                     failure = failure or outcome["error"]
-            try:
-                controller.joined(name, slot.case)
-            except BaseException:
-                failure = "parent_controller_failed"
-                execution.stop.set()
-            if _is_stopped(execution, external_cancel) and failure is None:
-                failure = "cancelled"
+            # joined hooks run only after a real join returned and is_alive was
+            # confirmed False. Pending post-start failures never call this hook.
+            if slot.registered and not slot.joined_notified:
+                slot.joined_notified = True
+                try:
+                    controller.joined(name, slot.case)
+                except BaseException:
+                    failure = failure or "parent_controller_failed"
+                    execution.stop.set()
+            if _is_stopped(execution, external_cancel):
+                failure = failure or "cancelled"
+        if failure is None and _is_stopped(execution, external_cancel):
+            failure = "cancelled"
+        if failure is None and _remaining_ns(deadline_ns) <= 0:
+            failure = "deadline_exceeded"
         if failure is not None:
             execution.stop.set()
             gate.set()
-            # Every started thread still gets one bounded join opportunity.
-            while True:
-                with execution.condition:
-                    live = [index for index in wave if index in execution.active]
-                    if not live:
-                        break
-                    finished_index = execution.finished.pop(0) if execution.finished else None
-                    if finished_index is None:
-                        remaining = _remaining_ns(deadline_ns)
-                        if remaining > 0:
-                            execution.condition.wait(timeout=remaining / 1_000_000_000)
-                            continue
-                if finished_index is None:
-                    for index in live:
-                        slot = wave[index]
-                        thread = slot.thread
-                        if thread is None:
-                            continue
-                        thread.join(timeout=0.0)
-                        if thread.is_alive():
-                            outcomes[index] = _unknown(slot.case, "join_unconfirmed")
-                        else:
-                            with execution.condition:
-                                execution.active.pop(index, None)
-                                execution.reserved_paths.pop(slot.case.root.path, None)
-                            outcomes[index] = _unknown(slot.case, "join_unconfirmed")
-                    break
-                slot = wave[finished_index]
-                thread = slot.thread
-                if thread is None:
-                    break
-                remaining = max(0, _remaining_ns(deadline_ns))
-                thread.join(timeout=remaining / 1_000_000_000)
-                if thread.is_alive():
-                    outcomes[finished_index] = _unknown(slot.case, "join_unconfirmed")
-                    continue
-                with execution.condition:
-                    execution.active.pop(finished_index, None)
-                    execution.reserved_paths.pop(slot.case.root.path, None)
-                outcome = _consume_receipt(execution, slot, workload.expected)
-                outcomes[finished_index] = outcome
             break
         for case in selected:
-            pending.discard(case.index)
+            remaining_cases.discard(case.index)
     if external_cancel is not None and external_cancel.is_set() and failure is None:
         failure = "cancelled"
     return _finish_phase(result, workload, execution, start_ns, failure)
@@ -703,6 +736,16 @@ def _load_replay(binding: RootBinding, relative: str):
         raise ConformanceError("conformance:replay_schema") from exc
 
 
+def _seconds_within_bounds(value) -> bool:
+    """Validate exact numeric types without coercing arbitrary-size integers."""
+    if type(value) is int:
+        return _PHASE_SECONDS_MIN <= value <= _PHASE_SECONDS_MAX
+    return (
+        type(value) is float and math.isfinite(value)
+        and _PHASE_SECONDS_MIN <= value <= _PHASE_SECONDS_MAX
+    )
+
+
 def _valid_elapsed(value) -> bool:
     return type(value) is int and 0 <= value <= _MAX_ELAPSED_NS
 
@@ -711,9 +754,7 @@ def _valid_budget(value, count: int) -> bool:
     return (
         type(value) is dict
         and set(value) == {"seconds", "steps", "cycles", "scope"}
-        and type(value["seconds"]) in (int, float)
-        and math.isfinite(value["seconds"])
-        and _PHASE_SECONDS_MIN <= value["seconds"] <= _PHASE_SECONDS_MAX
+        and _seconds_within_bounds(value["seconds"])
         and type(value["steps"]) is int and value["steps"] == count
         and type(value["cycles"]) is int and value["cycles"] == 1
         and value["scope"] == "registered_thread_phase"
@@ -875,11 +916,11 @@ def conformance_once(
         _fail("arguments")
     if type(workers) is not int or workers not in {1, 2}:
         _fail("workers")
-    if type(seconds) not in (int, float) or not math.isfinite(seconds):
+    if not _seconds_within_bounds(seconds):
         _fail("seconds")
+    # Range validation above permits only small finite integers and floats, so
+    # this conversion cannot overflow or hide an out-of-range value.
     seconds = float(seconds)
-    if not _PHASE_SECONDS_MIN <= seconds <= _PHASE_SECONDS_MAX:
-        _fail("seconds")
     if verify_path is not None and type(verify_path) is not str:
         _fail("verify_path")
     if controller is not None and not isinstance(controller, ConformanceController):
