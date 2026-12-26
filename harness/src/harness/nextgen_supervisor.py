@@ -915,6 +915,22 @@ def _parser(existing=None):
         "--seconds", type=float, default=5.0,
         help="registered-child execution bound only; parent/Git verification and teardown use separate native bounds",
     )
+    conformance = commands.add_parser(
+        "conformance-once",
+        help="measure serial vs ordered one/two-worker sealed-structure and digest conformance; no providers",
+    )
+    conformance.add_argument(
+        "--workers", type=int, choices=(1, 2), default=2,
+        help="maximum admitted comparison threads; serial baseline always uses one",
+    )
+    conformance.add_argument(
+        "--seconds", type=float, default=5.0,
+        help="absolute per-phase worker budget (0.05..30), including starts and bounded joins",
+    )
+    conformance.add_argument(
+        "--verify",
+        help="private evidence-relative prior canonical report; verifies offline and grants no provider authority",
+    )
     stop = commands.add_parser("stop")
     stop.set_defaults(program_adapter=None)
     stop.add_argument("--program-adapter", choices=("local-deterministic-program",),
@@ -945,6 +961,10 @@ def _flatten(args):
             argv.append("--resume")
     if args.command == "investigate-once":
         argv.extend(("--seconds", str(args.seconds)))
+    if args.command == "conformance-once":
+        argv.extend(("--workers", str(args.workers), "--seconds", str(args.seconds)))
+        if args.verify is not None:
+            argv.extend(("--verify", args.verify))
     if args.command in ("run-once", "stop") and args.program_adapter is not None:
         argv.extend(("--program-adapter", args.program_adapter))
     return argv
@@ -960,8 +980,7 @@ def _dispatch(args, environ):
     if args.root is not None:
         raise PolicyError("root:prebound_adapter_required")
     binding = bind_fixture_root(args.fixture_root, environ=environ)
-    if args.command == "investigate-once":
-        from .nextgen_investigation import investigate_once
+    if args.command in ("investigate-once", "conformance-once"):
         manifest = Path(args.config)
         try:
             if manifest.is_absolute():
@@ -970,10 +989,27 @@ def _dispatch(args, environ):
                 manifest = manifest.relative_to(binding.path)
         except (ValueError, OSError) as exc:
             raise PolicyError("investigation:manifest_root") from exc
+        if args.command == "investigate-once":
+            from .nextgen_investigation import investigate_once
+            try:
+                return investigate_once(binding, manifest.as_posix(), seconds=args.seconds)
+            except RecursionError:
+                raise WorkError("investigation:depth_exceeded") from None
+        from .nextgen_conformance import conformance_once
+        verify = None if args.verify is None else Path(args.verify)
         try:
-            return investigate_once(binding, manifest.as_posix(), seconds=args.seconds)
+            if verify is not None and verify.is_absolute():
+                if verify.resolve(strict=False) != verify:
+                    raise PolicyError("conformance:report_root")
+                verify = verify.relative_to(binding.path)
+        except (ValueError, OSError) as exc:
+            raise PolicyError("conformance:report_root") from exc
+        try:
+            return conformance_once(binding, manifest.as_posix(), workers=args.workers,
+                                    seconds=args.seconds,
+                                    verify_path=None if verify is None else verify.as_posix())
         except RecursionError:
-            raise WorkError("investigation:depth_exceeded") from None
+            raise WorkError("conformance:depth_exceeded") from None
     config = load_fixture_config(args.config, binding)
     if args.program_adapter is None:
         if config.fixture_mode != FIXTURE_MODE:
@@ -1042,7 +1078,7 @@ def nextgen_cli(argv, cwd=None, environ=None, stdout=None, stderr=None):
             base = base.resolve(strict=True)
             supplied = list(argv)
             for index, value in enumerate(supplied[:-1]):
-                if value in ("--fixture-root", "--root", "--state-dir", "--config"):
+                if value in ("--fixture-root", "--root", "--state-dir", "--config", "--verify"):
                     supplied[index + 1] = str((base / supplied[index + 1]).resolve(strict=False))
             argv = tuple(supplied)
         if argv[0] != "nextgen":
