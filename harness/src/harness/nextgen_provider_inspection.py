@@ -23,8 +23,8 @@ from typing import Any, Iterator
 from .model import validate_provider_call_receipt
 from .atomic_write import file_identity
 from .nextgen_transport_failure import (
-    MAX_ATTEMPT_ORDINAL, MAX_RECORD_BYTES, MAX_RETRY_AFTER_SECONDS, _KINDS,
-    _read_private_transport_failure, _record_path, _validate_persisted_record,
+    MAX_ATTEMPT_ORDINAL, MAX_OBSERVED_AT_UNIX_S, MAX_RECORD_BYTES, MAX_RETRY_AFTER_SECONDS,
+    _KINDS, _read_private_transport_failure, _record_path, _validate_persisted_record,
 )
 from .nextgen_policy import NextGenPolicy, PinnedStateDirectory, PolicyError, RootBinding
 from .nextgen_program_store import (
@@ -60,6 +60,8 @@ from .nextgen_work import (
 )
 
 INSPECTION_FORMAT = "nextgen.provider-inspection.v1"
+RECOVERY_FORMAT = "nextgen.provider-recovery.v1"
+RECOVERY_MAX_BYTES = 40 * 1024
 ROLES = ("builder", "technical", "client")
 COUNTERS = (
     "reserved_attempts", "transport_started", "transport_completed",
@@ -470,7 +472,8 @@ def _read_provider_receipt(root: Path, relative: Path, role: str) -> dict[str, A
 
 
 def _transport_record_projection(
-    raw: bytes, receipt: dict[str, Any], attempt_ordinal: int,
+    raw: bytes, receipt: dict[str, Any], attempt_ordinal: int, *,
+    include_recovery_timing: bool = False,
 ) -> dict[str, Any]:
     if type(raw) is not bytes or len(raw) > MAX_RECORD_BYTES:
         _fail("provider:call_receipt_mismatch")
@@ -478,7 +481,10 @@ def _transport_record_projection(
     if raw != canonical(value):
         _fail("provider:call_receipt_mismatch")
     try:
-        return _validate_persisted_record(value, receipt, attempt_ordinal)
+        return _validate_persisted_record(
+            value, receipt, attempt_ordinal,
+            include_recovery_timing=include_recovery_timing,
+        )
     except (ValueError, TypeError, OverflowError) as exc:
         raise ProviderInspectionError("provider:call_receipt_mismatch") from exc
 
@@ -486,6 +492,7 @@ def _transport_record_projection(
 def _failed_builder_receipt(
     nonpass: GenerationNonpass, root: Path, attempt: AttemptRecord,
     transport_records: dict[int, dict[str, Any]] | None = None,
+    include_recovery_timing: bool = False,
 ) -> dict[str, Any] | None:
     if not nonpass.result_path:
         return None
@@ -586,6 +593,7 @@ def _failed_builder_receipt(
                 _fail("provider:call_receipt_mismatch")
             transport_records[ordinal] = _transport_record_projection(
                 decode(entry, MAX_RECORD_BYTES), receipt, ordinal,
+                include_recovery_timing=include_recovery_timing,
             )
             found.add(ordinal)
     return receipt
@@ -593,7 +601,7 @@ def _failed_builder_receipt(
 
 def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
            nonpass: GenerationNonpass | None, execution, processes,
-           composition: ProviderComposition) -> tuple[
+           composition: ProviderComposition, *, include_recovery_timing: bool = False) -> tuple[
                dict[str, Any], dict[str, Any] | None, dict[str, dict[str, Any]],
            ]:
     receipts: dict[str, dict[str, Any]] = {}
@@ -611,7 +619,10 @@ def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
         }
     elif nonpass is not None:
         sealed: dict[int, dict[str, Any]] = {}
-        failed = _failed_builder_receipt(nonpass, root, attempt, transport_records=sealed)
+        failed = _failed_builder_receipt(
+            nonpass, root, attempt, transport_records=sealed,
+            include_recovery_timing=include_recovery_timing,
+        )
         if failed is not None:
             receipts["builder"] = failed
             sources["builder"] = {"anchor": None, "receipt_identity": None, "sealed": sealed}
@@ -692,7 +703,8 @@ def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
 
 
 def _transport_observations(
-    receipts: dict[str, Any], sources: dict[str, dict[str, Any]],
+    receipts: dict[str, Any], sources: dict[str, dict[str, Any]], *,
+    include_recovery_timing: bool = False,
 ) -> dict[str, dict[int, dict[str, Any]]]:
     observations: dict[str, dict[int, dict[str, Any]]] = {}
     for role in ROLES:
@@ -717,7 +729,9 @@ def _transport_observations(
             if raw is not None:
                 if ordinal in records:
                     _fail("provider:call_receipt_mismatch")
-                records[ordinal] = _transport_record_projection(raw, receipt, ordinal)
+                records[ordinal] = _transport_record_projection(
+                    raw, receipt, ordinal, include_recovery_timing=include_recovery_timing,
+                )
         observations[role] = records
     return observations
 
@@ -812,7 +826,10 @@ def _usage_view(
             view["unknown"] = receipt["transport_incomplete"]
             view["failure_observations"] = {
                 "availability": "observed" if records else "not_recorded",
-                "records": [records[ordinal] for ordinal in sorted(records)],
+                "records": [{name: records[ordinal][name] for name in (
+                    "attempt_ordinal", "kind", "http_status", "retry_after_seconds",
+                    "usage_uncertain", "response_field_observed",
+                )} for ordinal in sorted(records)],
             }
         elif records:
             _fail("provider:inspection_report")
@@ -950,12 +967,355 @@ def _validate_report(report: dict[str, Any]) -> dict[str, Any]:
     return report
 
 
+def _boolean_object(value: object, fields: set[str]) -> bool:
+    return type(value) is dict and set(value) == fields and all(
+        type(value[field]) is bool for field in fields
+    )
+
+
+def _validate_recovery_source(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Check the typed fields used by the advisory projection, without I/O."""
+    if type(report.get("mode")) is not str \
+            or report["mode"] not in {"offline-loopback", "live-ack-not-consumed"} \
+            or type(report["queued"]) is not bool \
+            or report["queued"] != (report["task_status"] == "queued") \
+            or report["reaped"] is not None and type(report["reaped"]) is not bool:
+        _fail("provider:recovery_source_invalid")
+    statuses = {status.value for status in TaskStatus}
+    attempts = {status.value for status in AttemptStatus}
+    if report["task_status"] not in statuses \
+            or type(report["task_status"]) is not str \
+            or report["attempt_status"] is not None and (
+                type(report["attempt_status"]) is not str
+                or report["attempt_status"] not in attempts
+            ):
+        _fail("provider:recovery_source_invalid")
+    candidate = report["candidate"]
+    outbox = report["outbox"]
+    if not _boolean_object(candidate, {"present", "accepted", "pending"}) \
+            or not _boolean_object(outbox, {"present", "accepted", "pending", "unknown"}) \
+            or candidate["accepted"] != (candidate["accepted"] and report["model_verified"]) \
+            or outbox["accepted"] != (outbox["accepted"] and report["model_verified"]) \
+            or any(candidate[name] and not candidate["present"]
+                   for name in ("accepted", "pending")) \
+            or any(outbox[name] and not outbox["present"]
+                   for name in ("accepted", "pending", "unknown")):
+        _fail("provider:recovery_source_invalid")
+    limits = report["planned_limits"]
+    if type(limits) is not dict \
+            or set(limits) != {"seconds", "steps", "cycles", "provider_calls_by_role"} \
+            or type(limits["seconds"]) not in (int, float) \
+            or not math.isfinite(limits["seconds"]) or not 0 < limits["seconds"] <= 3600 \
+            or any(type(limits[name]) is not int or not 1 <= limits[name] <= 100_000
+                   for name in ("steps", "cycles")) \
+            or type(limits["provider_calls_by_role"]) is not dict \
+            or set(limits["provider_calls_by_role"]) != set(ROLES):
+        _fail("provider:recovery_source_invalid")
+    sources: dict[str, dict[str, Any]] = {}
+    for role in ROLES:
+        limit = limits["provider_calls_by_role"][role]
+        view = report["usage"]["roles"][role]
+        if type(limit) is not int or not 1 <= limit <= MAX_ATTEMPT_ORDINAL \
+                or view["planned_limit"] != limit \
+                or view["unknown"] != view["transport_incomplete"]:
+            _fail("provider:recovery_source_invalid")
+        for name in COUNTERS:
+            value = view[name]
+            if value is not None and (
+                    type(value) is not int
+                    or not 0 <= value <= (1_000_000 if name == "blocked_attempts" else limit)
+            ) or value is None and view["receipt_present"] \
+                    or value is not None and not view["receipt_present"]:
+                _fail("provider:recovery_source_invalid")
+        if view["receipt_present"] and (
+                not 1 <= view["reserved_attempts"] <= limit
+                or view["transport_started"] > view["reserved_attempts"]
+                or view["transport_completed"] > view["transport_started"]
+                or view["transport_incomplete"] != view["transport_started"] - view["transport_completed"]
+        ):
+            _fail("provider:recovery_source_invalid")
+        counts = report["outcome_counts_by_role"].get(role)
+        if type(counts) is not dict or set(counts) != set(OUTCOMES) \
+                or any(type(counts[name]) is not int or counts[name] not in (0, 1) for name in OUTCOMES) \
+                or sum(counts.values()) != 1:
+            _fail("provider:recovery_source_invalid")
+        outlook = dict(view)
+        outlook["outcomes"] = counts
+        sources[role] = outlook
+    total = report["usage"]["total"]
+    if type(total) is not dict or set(total) != {"planned_limit", "receipts_present", *COUNTERS, "unknown"} \
+            or type(total["receipts_present"]) is not int \
+            or total["receipts_present"] != sum(
+                source["receipt_present"] for source in sources.values()) \
+            or type(total["planned_limit"]) is not int \
+            or total["planned_limit"] != sum(source["planned_limit"] for source in sources.values()):
+        _fail("provider:recovery_source_invalid")
+    for name in (*COUNTERS, "unknown"):
+        expected = sum(source[name] for source in sources.values()) \
+            if all(source[name] is not None for source in sources.values()) else None
+        if total[name] != expected or total[name] is not None and type(total[name]) is not int:
+            _fail("provider:recovery_source_invalid")
+    failure = report["failure"]
+    if failure is not None and (
+            type(failure) is not dict or set(failure) != {"kind", "code", "retry_after_s"}
+            or failure["kind"] not in {"unknown", "provider_call_limit"}
+            or type(failure["kind"]) is not str
+            or type(failure["code"]) is not str
+            or failure["code"] not in _STABLE_FAILURE_CODES | {"unknown"}
+            or failure["retry_after_s"] is not None
+    ):
+        _fail("provider:recovery_source_invalid")
+    if report["model_verified"] and (
+            report["task_status"] != TaskStatus.REVIEWED.value
+            or report["attempt_status"] != AttemptStatus.REVIEWED.value
+            or not candidate["present"] or candidate["pending"] or not outbox["present"] \
+            or outbox["unknown"] or any(source["outcomes"]["accepted"] != 1 for source in sources.values())
+            or any(not source["receipt_present"]
+                   or any(source[name] != source["planned_limit"] for name in (
+                       "reserved_attempts", "transport_started", "transport_completed",
+                   )) or source["transport_incomplete"] != 0 or source["blocked_attempts"] != 0
+                   for source in sources.values())
+    ):
+        _fail("provider:recovery_source_invalid")
+    return sources
+
+
+_PUBLIC_FAILURE_FIELDS = {
+    "attempt_ordinal", "kind", "http_status", "retry_after_seconds",
+    "usage_uncertain", "response_field_observed",
+}
+_RECOVERY_FAILURE_FIELDS = _PUBLIC_FAILURE_FIELDS | {
+    "observed_at_unix_s", "retry_after_hint_only", "retry_eligibility",
+}
+_CONFIGURATION_REFS = frozenset({"access_denied", "quota_exhausted", "not_found", "http_error"})
+_RETRY_HINT_STATES = frozenset({
+    "available", "observation-time-unavailable", "operator-clock-unavailable",
+    "retry-hint-unavailable", "deadline-out-of-bounds", "operator-clock-before-observation",
+})
+
+
+def _recovery_records(report: dict[str, Any], observations: object) -> dict[str, list[dict[str, Any]]]:
+    """Bind optional validated timing records to the already validated public report."""
+    if observations is not None and (
+            type(observations) is not dict or set(observations) != set(ROLES)
+    ):
+        _fail("provider:recovery_observations_invalid")
+    result: dict[str, list[dict[str, Any]]] = {}
+    for role in ROLES:
+        public = report["usage"]["roles"][role]["failure_observations"]["records"]
+        # Omitting private timing observations still keeps every public
+        # observation, with its timing/eligibility explicitly unavailable.
+        supplied = public if observations is None else observations[role]
+        if type(supplied) is not list or len(supplied) != len(public):
+            _fail("provider:recovery_observations_invalid")
+        records = []
+        for source, enriched in zip(public, supplied):
+            if observations is None:
+                enriched = {
+                    **source, "observed_at_unix_s": None,
+                    "retry_after_hint_only": None, "retry_eligibility": "unavailable",
+                }
+            if type(enriched) is not dict or set(enriched) != _RECOVERY_FAILURE_FIELDS \
+                    or any(enriched[name] != source[name] for name in _PUBLIC_FAILURE_FIELDS):
+                _fail("provider:recovery_observations_invalid")
+            observed = enriched["observed_at_unix_s"]
+            hint = enriched["retry_after_hint_only"]
+            eligibility = enriched["retry_eligibility"]
+            if observations is not None and (
+                    observed is not None and (
+                        type(observed) is not int or not 0 <= observed <= MAX_OBSERVED_AT_UNIX_S
+                    ) or type(hint) is not bool
+                    or hint != (enriched["retry_after_seconds"] is not None)
+                    or type(eligibility) is not str
+                    or eligibility not in {
+                        "owner_reconcile_and_new_ack_required",
+                        "configuration_refusal_no_retry", "no_automatic_retry",
+                    }
+                    or source["usage_uncertain"] and eligibility != "owner_reconcile_and_new_ack_required"
+                    or not source["usage_uncertain"] and eligibility == "owner_reconcile_and_new_ack_required"
+                    or not source["usage_uncertain"] and source["kind"] in _CONFIGURATION_REFS
+                    and eligibility != "configuration_refusal_no_retry"
+            ):
+                _fail("provider:recovery_observations_invalid")
+            records.append(dict(enriched))
+        result[role] = records
+    return result
+
+
+def _retry_hint(record: dict[str, Any], as_of_unix_s: int | None) -> dict[str, Any]:
+    retry = record["retry_after_seconds"]
+    observed = record["observed_at_unix_s"]
+    hint_only = record["retry_after_hint_only"]
+    not_before = None
+    elapsed = None
+    if retry is None:
+        timing = "retry-hint-unavailable"
+    elif observed is None:
+        timing = "observation-time-unavailable"
+    elif as_of_unix_s is None:
+        timing = "operator-clock-unavailable"
+    elif as_of_unix_s < observed:
+        # A past operator epoch is unavailable data, not a negative deadline.
+        timing = "operator-clock-before-observation"
+    else:
+        # The operator is authoritative only for this comparison. Ceiling avoids
+        # making a fractional hint elapsed before its whole-second boundary.
+        deadline = observed + math.ceil(retry)
+        if deadline <= MAX_OBSERVED_AT_UNIX_S:
+            not_before = deadline
+            elapsed = as_of_unix_s >= deadline
+            timing = "available"
+        else:
+            timing = "deadline-out-of-bounds"
+    assert timing in _RETRY_HINT_STATES
+    return {
+        "attempt_ordinal": record["attempt_ordinal"],
+        "kind": record["kind"],
+        "http_status": record["http_status"],
+        "usage_uncertain": record["usage_uncertain"],
+        "response_field_observed": record["response_field_observed"],
+        "retry_after_seconds": retry,
+        "retry_after_hint_only": hint_only,
+        "retry_eligibility": record["retry_eligibility"],
+        "observed_at_unix_s": observed,
+        "not_before_unix_s": not_before,
+        "timing_status": timing,
+        "elapsed": elapsed,
+    }
+
+
+def project_recovery_checklist(report: dict[str, Any], *, recovery_observations: object = None,
+                               as_of_unix_s: object = None) -> dict[str, Any]:
+    """Project an owner-only checklist; never inspect a path or obtain the time.
+
+    ``as_of_unix_s`` is caller-supplied, untrusted-for-authorization clock input.
+    It affects only retry-hint arithmetic. Neither elapsed hints nor any source
+    field can admit an attempt, consume an ACK, or change the source report.
+    """
+    try:
+        if type(as_of_unix_s) is not int and as_of_unix_s is not None \
+                or as_of_unix_s is not None and not 0 <= as_of_unix_s <= MAX_OBSERVED_AT_UNIX_S:
+            _fail("provider:recovery_clock_invalid")
+        source_bytes = canonical(report)
+        _validate_report(report)
+        sources = _validate_recovery_source(report)
+        observations = _recovery_records(report, recovery_observations)
+        records_by_role = {
+            role: [_retry_hint(record, as_of_unix_s) for record in observations[role]]
+            for role in ROLES
+        }
+        all_records = [record for role in ROLES for record in observations[role]]
+        uncertain = any(record["usage_uncertain"] for record in all_records)
+        next_attempt_evidence = any(
+            record["retry_eligibility"] == "owner_reconcile_and_new_ack_required"
+            for record in all_records
+        )
+        failure = report["failure"]
+        budget_limit = failure is not None and failure["kind"] == "provider_call_limit" \
+            and any(sources[role]["receipt_present"] and sources[role]["blocked_attempts"] > 0
+                    for role in ROLES)
+        specific_reissue = next_attempt_evidence or budget_limit
+        # A blocked budget requires reconciliation before any new permission,
+        # even when no transport record supplies uncertainty metadata.
+        reconcile = uncertain or budget_limit
+        accepted = report["model_verified"] and report["candidate"]["present"] \
+            and report["candidate"]["accepted"] and not report["candidate"]["pending"] \
+            and report["outbox"]["present"] and report["outbox"]["accepted"] \
+            and report["reaped"] is True \
+            and report["task_status"] == TaskStatus.REVIEWED.value \
+            and report["attempt_status"] == AttemptStatus.REVIEWED.value \
+            and all(sources[role]["outcomes"]["accepted"] == 1 for role in ROLES)
+        nonpass_evidence = any(sources[role]["outcomes"]["nonpass"] == 1 for role in ROLES)
+        nonpass = nonpass_evidence and failure is not None and failure["code"] != "unknown"
+        pending = report["candidate"]["pending"] or report["outbox"]["unknown"] \
+            or report["task_status"] in {
+                TaskStatus.QUEUED.value, TaskStatus.RUNNING.value, TaskStatus.REVIEW_WAIT.value,
+                TaskStatus.RETRY_WAIT.value, TaskStatus.PAUSED.value,
+            }
+        if reconcile:
+            decision, reason = "manual-reconcile", "validated-usage-requires-reconciliation"
+        elif nonpass:
+            decision, reason = "stop-integration-decision", "deterministic-nonpass"
+        elif accepted:
+            decision, reason = "review", "candidate-ready-for-owner-integration-review"
+        elif pending and not nonpass_evidence and not any(
+                sources[role]["outcomes"]["unknown"] for role in ROLES
+        ):
+            decision, reason = "inspection", "pending-owner-inspection"
+        else:
+            decision, reason = "unknown-not-ready", "incomplete-or-unavailable-evidence"
+        checkpoints = []
+        for ordinal, role in enumerate(ROLES):
+            source = sources[role]
+            outcomes = source["outcomes"]
+            outcome = next(name for name in OUTCOMES if outcomes[name] == 1)
+            if any(record["usage_uncertain"] for record in observations[role]):
+                role_decision = "manual-reconcile"
+            elif outcome == "accepted" and accepted:
+                role_decision = "review"
+            elif outcome == "nonpass":
+                role_decision = "stop-integration-decision" if nonpass else "unknown-not-ready"
+            elif outcome in {"planned", "reserved", "candidate_pending"}:
+                role_decision = "inspection"
+            else:
+                role_decision = "unknown-not-ready"
+            checkpoints.append({
+                "role": role,
+                "role_ordinal": ordinal,
+                "outcome": outcome,
+                "decision": role_decision,
+                "receipt_present": source["receipt_present"],
+                **{name: source[name] for name in COUNTERS},
+                "failure_records": records_by_role[role],
+            })
+        envelope = {
+            "format": RECOVERY_FORMAT,
+            "read_only": True,
+            "execution": "none",
+            "owner_decision_required": True,
+            "operator_as_of_unix_s": as_of_unix_s,
+            "source_report_sha256": hashlib.sha256(source_bytes).hexdigest(),
+            "report": _object(source_bytes, "provider:recovery_source_invalid"),
+            "recovery_checklist": {
+                "advisory": True,
+                "decision": decision,
+                "reason": reason,
+                "manual_reconcile_required": reconcile,
+                "permission": {
+                    "specific_reissue_required": specific_reissue,
+                    "after_reconcile": (
+                        "reissue-specific-permission-required" if specific_reissue else "none"
+                    ),
+                    "metadata_only": True,
+                    "availability": "not-evaluated",
+                    "live_ack_consumed_by_inspection": False,
+                },
+                "checkpoints": checkpoints,
+            },
+        }
+        encoded = canonical(envelope)
+        if len(encoded) > RECOVERY_MAX_BYTES or _object(encoded) != envelope:
+            _fail("provider:recovery_bounds")
+        return envelope
+    except ProviderInspectionError:
+        raise
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        _fail("provider:recovery_invalid")
+
+
 def inspect_provider_state(composition: ProviderComposition, binding: RootBinding,
-                           state: Path) -> dict[str, Any]:
+                           state: Path, *, recovery: bool = False,
+                           as_of_unix_s: int | None = None) -> dict[str, Any]:
     """Inspect exactly one existing provider lineage without mutating any input."""
     if type(composition) is not ProviderComposition or type(binding) is not RootBinding \
             or not isinstance(state, Path):
         _fail("provider:inspection_arguments")
+    if type(recovery) is not bool or as_of_unix_s is not None and not recovery:
+        _fail("provider:recovery_arguments")
+    if recovery and (type(as_of_unix_s) is not int and as_of_unix_s is not None
+                     or as_of_unix_s is not None
+                     and not 0 <= as_of_unix_s <= MAX_OBSERVED_AT_UNIX_S):
+        _fail("provider:recovery_clock_invalid")
     try:
         current = _read_main_state(state, composition, binding)
         records = _read_records(state, current["attempt"])
@@ -966,8 +1326,11 @@ def inspect_provider_state(composition: ProviderComposition, binding: RootBindin
         receipts, accepted_review, sources = _usage(
             root, current["attempt"], execution.candidate if execution is not None else None,
             review, nonpass, execution, processes, composition,
+            include_recovery_timing=recovery,
         )
-        transport_observations = _transport_observations(receipts, sources)
+        transport_observations = _transport_observations(
+            receipts, sources, include_recovery_timing=recovery,
+        )
         model_verified = _verified_candidate(
             current, execution, review, accepted_review, receipts, current["outbox"],
             composition, root, processes, reservations,
@@ -1027,7 +1390,17 @@ def inspect_provider_state(composition: ProviderComposition, binding: RootBindin
             "outcome_counts_by_role": outcomes,
             "failure": _failure(current, execution, review, nonpass),
         }
-        return _validate_report(report)
+        _validate_report(report)
+        if not recovery:
+            return report
+        enriched = {
+            role: [transport_observations.get(role, {})[record["attempt_ordinal"]]
+                   for record in report["usage"]["roles"][role]["failure_observations"]["records"]]
+            for role in ROLES
+        }
+        return project_recovery_checklist(
+            report, recovery_observations=enriched, as_of_unix_s=as_of_unix_s,
+        )
     except ProviderInspectionError:
         raise
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError,
@@ -1035,4 +1408,7 @@ def inspect_provider_state(composition: ProviderComposition, binding: RootBindin
         raise ProviderInspectionError("provider:inspection_invalid") from exc
 
 
-__all__ = ["INSPECTION_FORMAT", "ProviderInspectionError", "inspect_provider_state"]
+__all__ = [
+    "INSPECTION_FORMAT", "RECOVERY_FORMAT", "ProviderInspectionError",
+    "inspect_provider_state", "project_recovery_checklist",
+]

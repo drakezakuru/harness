@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+import sqwidix.nextgen_provider_inspection as provider_inspection
+
 from sqwidix.config import ModelConfig
 from sqwidix.atomic_write import file_identity
 from sqwidix.cli import main
@@ -1294,6 +1296,66 @@ def test_readonly_private_record_roundtrip_closes_every_descriptor(tmp_path):
     assert _file_descriptors() == descriptors_before
     assert target.read_bytes() == original and receipt.read_bytes() == receipt_before
     assert not list(target.parent.glob("*.tmp"))
+
+    timed = transport._validate_persisted_record(
+        json.loads(raw), budget.receipt(), 1, include_recovery_timing=True,
+    )
+    assert set(timed) == set(projected) | {
+        "observed_at_unix_s", "retry_after_hint_only", "retry_eligibility",
+    }
+    assert {name: timed[name] for name in projected} == projected
+    assert timed["retry_after_hint_only"] is True
+    assert timed["retry_eligibility"] == "owner_reconcile_and_new_ack_required"
+    assert type(timed["observed_at_unix_s"]) is int
+    assert 0 <= timed["observed_at_unix_s"] <= transport.MAX_OBSERVED_AT_UNIX_S
+    for hidden in ("allocation", "next_attempt_authorization", "new_attempt_exact_bindings",
+                   "model_verified", "automatic_retry", "path", "identity", "receipt"):
+        assert hidden not in timed
+    with pytest.raises(ValueError, match="record_invalid"):
+        transport._validate_persisted_record(
+            json.loads(raw), budget.receipt(), 1, include_recovery_timing=1,
+        )
+    assert _file_descriptors() == descriptors_before
+    assert target.read_bytes() == original and receipt.read_bytes() == receipt_before
+
+
+def test_recovery_timing_validation_is_bounded_and_hint_only(tmp_path):
+    transport, budget, _receipt, target, identity = _reader_case(tmp_path)
+    original = target.read_bytes()
+    record = json.loads(original)
+    projected = transport._validate_persisted_record(
+        record, budget.receipt(), 1, include_recovery_timing=True,
+    )
+    checklist = provider_inspection._retry_hint(projected, projected["observed_at_unix_s"] + 10)
+    assert checklist["retry_after_seconds"] == 10.0
+    assert checklist["retry_after_hint_only"] is True
+    assert checklist["not_before_unix_s"] == projected["observed_at_unix_s"] + 10
+    assert checklist["elapsed"] is True
+    assert checklist["usage_uncertain"] is True
+
+    record["observed_at_unix_s"] = None
+    without_timestamp = transport._validate_persisted_record(
+        record, budget.receipt(), 1, include_recovery_timing=True,
+    )
+    assert without_timestamp["observed_at_unix_s"] is None
+    assert without_timestamp["retry_after_hint_only"] is True
+    unavailable = provider_inspection._retry_hint(without_timestamp, 0)
+    assert unavailable["timing_status"] == "observation-time-unavailable"
+    assert unavailable["not_before_unix_s"] is None and unavailable["elapsed"] is None
+
+    record["observed_at_unix_s"] = transport.MAX_OBSERVED_AT_UNIX_S
+    overflow = transport._validate_persisted_record(
+        record, budget.receipt(), 1, include_recovery_timing=True,
+    )
+    unavailable = provider_inspection._retry_hint(overflow, transport.MAX_OBSERVED_AT_UNIX_S)
+    assert unavailable["timing_status"] == "deadline-out-of-bounds"
+    assert unavailable["not_before_unix_s"] is None and unavailable["elapsed"] is None
+    record["observed_at_unix_s"] = 2**2000
+    with pytest.raises(ValueError, match="record_invalid"):
+        transport._validate_persisted_record(
+            record, budget.receipt(), 1, include_recovery_timing=True,
+        )
+    assert target.read_bytes() == original
 
 
 def test_readonly_absence_creates_no_parent_or_fake_zero_and_closes_descriptors(tmp_path):
