@@ -146,7 +146,7 @@ def _validate_timestamp(value: Any) -> str:
         raise _Reject("invalid_timestamp")
     try:
         _dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ")
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise _Reject("invalid_timestamp") from exc
     return value
 
@@ -159,9 +159,13 @@ def _scope_dict(workspace_id: str, user_id: str, profile_id: str) -> dict[str, s
     }
 
 
-def _scope_filename(scope: dict[str, str]) -> str:
+def _scope_digest(scope: dict[str, str]) -> str:
     tagged = {"tag": _SCOPE_TAG, "scope": scope}
-    return f"scope-{_sha256(_canonical_bytes(tagged))}.json"
+    return _sha256(_canonical_bytes(tagged))
+
+
+def _scope_filename(scope: dict[str, str]) -> str:
+    return f"scope-{_scope_digest(scope)}.json"
 
 
 def _source_ref(kind: str, value: Any) -> str:
@@ -212,6 +216,8 @@ class FactDraft:
     text: str
     basis: FactBasis
     provenance: FactProvenance
+    # Optional owner-supplied metadata; excluded from legacy fact identity.
+    expires_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -255,6 +261,7 @@ class FactRecord:
     updated_at: str
     updated_revision: int
     tombstone: Tombstone | None
+    expires_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -265,6 +272,32 @@ class ProjectedFact:
     provenance: FactProvenance
     created_revision: int
     updated_revision: int
+
+
+@dataclass(frozen=True)
+class RecallActive:
+    """One exact, unexpired fact at an operator-selected observation time."""
+
+    scope_sha256: str
+    head: MemoryHead
+    as_of: str
+    fact: ProjectedFact
+    expires_at: str | None
+    status: ClassVar[str] = "recall_active"
+
+
+@dataclass(frozen=True)
+class RecallExpired:
+    """An expired view with no fact text, provenance, or mutation authority."""
+
+    scope_sha256: str
+    head: MemoryHead
+    as_of: str
+    fact_id: str
+    created_revision: int
+    updated_revision: int
+    expires_at: str
+    status: ClassVar[str] = "recall_expired"
 
 
 @dataclass(frozen=True)
@@ -374,6 +407,7 @@ class UntrustedProjection:
 
 
 LoadResult = MissingEmpty | PresentEmpty | Available | MemoryUnavailable
+RecallResult = RecallActive | RecallExpired | MemoryUnavailable
 MutationResult = MutationReceipt | Conflict | MemoryUnavailable | WriteUnknown
 
 
@@ -434,6 +468,8 @@ def _validate_draft(value: Any, evidence: Any) -> tuple[FactDraft, str]:
     _bounded_string(value.text, MAX_FACT_BYTES, "invalid_fact", display=True, outer_whitespace=True)
     _validate_basis(value.basis)
     _validate_provenance(value.provenance)
+    if value.expires_at is not None:
+        _validate_timestamp(value.expires_at)
     if not isinstance(evidence, TrustedSourceEvidence) or type(evidence.content) is not bytes:
         raise _Reject("source_evidence_required")
     if not 1 <= len(evidence.content) <= MAX_EVIDENCE_BYTES:
@@ -558,7 +594,7 @@ def _request_sha(
 
 def _record_dict(record: FactRecord) -> dict[str, Any]:
     tombstone = record.tombstone
-    return {
+    value = {
         "approval_ref": record.approval_ref,
         "basis": _basis_dict(record.basis),
         "created_at": record.created_at,
@@ -575,6 +611,10 @@ def _record_dict(record: FactRecord) -> dict[str, Any]:
         "updated_at": record.updated_at,
         "updated_revision": record.updated_revision,
     }
+    # Absence, not null, is the canonical non-expiring representation.
+    if record.expires_at is not None:
+        value["expires_at"] = record.expires_at
+    return value
 
 
 def _document_dict(document: _Document) -> dict[str, Any]:
@@ -596,15 +636,18 @@ def _serialize_document(document: _Document) -> bytes:
 
 
 def _parse_record(value: Any, scope: dict[str, str], document_revision: int) -> FactRecord:
-    _exact_keys(value, {
+    required = {
         "fact_id", "text", "basis", "provenance", "approval_ref", "created_at",
         "created_revision", "updated_at", "updated_revision", "tombstone",
-    })
+    }
+    if type(value) is not dict or set(value) not in (required, required | {"expires_at"}):
+        raise _Reject("invalid_structure")
     _exact_keys(value["basis"], {"candidate_sha", "input_sha256"})
     basis = _validate_basis(FactBasis(**value["basis"]))
     _exact_keys(value["provenance"], {"source_kind", "source_ref", "quote", "source_sha256", "quote_sha256"})
     provenance = _validate_provenance(FactProvenance(**value["provenance"]))
-    draft = FactDraft(value["text"], basis, provenance)
+    expires_at = _validate_timestamp(value["expires_at"]) if "expires_at" in value else None
+    draft = FactDraft(value["text"], basis, provenance, expires_at)
     _bounded_string(value["text"], MAX_FACT_BYTES, "invalid_fact", display=True, outer_whitespace=True)
     fact_id = _validate_fact_id(value["fact_id"])
     if fact_id != _fact_id(scope, draft):
@@ -650,6 +693,7 @@ def _parse_record(value: Any, scope: dict[str, str], document_revision: int) -> 
         updated_at=updated_at,
         updated_revision=updated_revision,
         tombstone=tombstone,
+        expires_at=expires_at,
     )
 
 
@@ -999,6 +1043,61 @@ class ScopedHandle:
 
     get = load
 
+    def recall(
+        self,
+        fact_id: str,
+        *,
+        as_of: str,
+        head: MemoryHead | None = None,
+    ) -> RecallResult:
+        """Observe one exact fact without writes, inference, or a clock fallback.
+
+        Expiry changes only this view.  Missing, forgotten, mismatched, and
+        corrupt states fail closed; an expired result deliberately omits text.
+        """
+        with self._local_lock:
+            try:
+                if self._configuration_error is not None:
+                    raise _Reject(self._configuration_error)
+                checked_fact_id = _validate_fact_id(fact_id)
+                checked_as_of = _validate_timestamp(as_of)
+                checked_head = None if head is None else _validate_head(head)
+                loaded = self.load()
+                if isinstance(loaded, MemoryUnavailable):
+                    return loaded
+                if not isinstance(loaded, (MissingEmpty, PresentEmpty, Available)):
+                    raise _Reject("invalid_load_result")
+                if checked_head is not None and not _same_head(checked_head, loaded.head):
+                    return MemoryUnavailable(
+                        "head_mismatch", loaded.head.raw_sha256, loaded.head,
+                    )
+                found = [record for record in loaded.records if record.fact_id == checked_fact_id]
+                if not found:
+                    return MemoryUnavailable(
+                        "fact_not_found", loaded.head.raw_sha256, loaded.head,
+                    )
+                record = found[0]
+                if record.tombstone is not None:
+                    return MemoryUnavailable(
+                        "fact_forgotten", loaded.head.raw_sha256, loaded.head,
+                    )
+                scope_sha256 = _scope_digest(self._scope)
+                if record.expires_at is not None and record.expires_at <= checked_as_of:
+                    return RecallExpired(
+                        scope_sha256,
+                        loaded.head,
+                        checked_as_of,
+                        record.fact_id,
+                        record.created_revision,
+                        record.updated_revision,
+                        record.expires_at,
+                    )
+                return RecallActive(
+                    scope_sha256, loaded.head, checked_as_of, _projected(record), record.expires_at,
+                )
+            except (_Reject, ValueError, TypeError, UnicodeError, OverflowError) as exc:
+                return self._failure_from(exc)
+
     def put_fact(
         self,
         head: MemoryHead,
@@ -1018,6 +1117,10 @@ class ScopedHandle:
                 approval = _validate_approval(approval_ref)
                 mutation = _validate_mutation_id(mutation_id)
                 checked_context = _validate_context(context)
+                payload = {"draft": _draft_dict(checked_draft)}
+                if checked_draft.expires_at is not None:
+                    # Legacy no-expiry request hashes remain byte-identical.
+                    payload["expires_at"] = checked_draft.expires_at
                 request = _PutRequest(
                     checked_draft,
                     evidence_sha,
@@ -1025,8 +1128,7 @@ class ScopedHandle:
                     mutation,
                     checked_context,
                     _request_sha(
-                        "put_fact", self._scope, head, approval, mutation, checked_context,
-                        {"draft": _draft_dict(checked_draft)},
+                        "put_fact", self._scope, head, approval, mutation, checked_context, payload,
                     ),
                 )
             except (_Reject, UnicodeError, ValueError, TypeError) as exc:
@@ -1248,6 +1350,7 @@ class ScopedHandle:
             updated_at=now,
             updated_revision=new_revision,
             tombstone=None,
+            expires_at=request.draft.expires_at,
         )
         return _Document(
             self._scope,
@@ -1287,6 +1390,7 @@ class ScopedHandle:
                 updated_at=now,
                 updated_revision=new_revision,
                 tombstone=Tombstone(now, new_revision, approval_ref),
+                expires_at=record.expires_at,
             ))
         return _Document(
             self._scope,
@@ -1501,6 +1605,8 @@ __all__ = [
     "MutationReceipt",
     "PresentEmpty",
     "ProjectedFact",
+    "RecallActive",
+    "RecallExpired",
     "ScopedHandle",
     "Tombstone",
     "TrustedSourceEvidence",
