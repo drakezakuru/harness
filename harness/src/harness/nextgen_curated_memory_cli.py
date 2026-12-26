@@ -2,7 +2,8 @@
 
 The operator supplies every scope and mutation field.  This module deliberately
 has no configuration discovery, source-file access, provider integration, or
-automatic projection.  Stored fact text and evidence never appear in output.
+automatic projection.  Only exact-target recall emits curated fact text;
+evidence, raw provenance, and private paths never appear in output.
 """
 from __future__ import annotations
 
@@ -29,6 +30,9 @@ from .nextgen_curated_memory import (
     MutationContext,
     MutationReceipt,
     PresentEmpty,
+    ProjectedFact,
+    RecallActive,
+    RecallExpired,
     TrustedSourceEvidence,
     WriteUnknown,
     open_scope,
@@ -39,6 +43,9 @@ _MAX_OUTPUT_BYTES = 8192
 _MAX_HEAD_TOKEN_CHARS = 192
 _DECIMAL_RE = re.compile(r"[0-9]{1,19}\Z")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+_CANDIDATE_RE = re.compile(r"[0-9a-f]{40}\Z")
+_FACT_ID_RE = re.compile(r"fact-[0-9a-f]{64}\Z")
+_TIMESTAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\Z")
 _INVALID_REQUEST_REASONS = frozenset({
     "invalid_approval_ref",
     "invalid_basis",
@@ -53,6 +60,7 @@ _INVALID_REQUEST_REASONS = frozenset({
     "invalid_provenance",
     "invalid_quote",
     "invalid_source_ref",
+    "invalid_timestamp",
     "noncanonical_unicode",
     "quote_digest_mismatch",
     "quote_not_in_evidence",
@@ -121,11 +129,17 @@ def _parser() -> argparse.ArgumentParser:
     put.add_argument("--quote", required=True)
     put.add_argument("--candidate-sha", required=True)
     put.add_argument("--input-sha256", required=True)
+    put.add_argument("--expires-at")
     _mutation_context(put)
     forget = commands.add_parser("forget")
     _common(forget)
     forget.add_argument("--fact-id", required=True)
     _mutation_context(forget)
+    recall = commands.add_parser("recall")
+    _common(recall)
+    recall.add_argument("--fact-id", required=True)
+    recall.add_argument("--as-of", required=True)
+    recall.add_argument("--head-token")
     return parser
 
 
@@ -216,12 +230,14 @@ def _unavailable_summary(
     failure: MemoryUnavailable,
     *,
     mutation: bool,
+    input_validated: bool = False,
 ) -> tuple[dict[str, Any], int]:
     if not isinstance(failure, MemoryUnavailable):
         raise _OutputError("unsafe_result_failure")
     status = _result_status(failure, "memory_unavailable")
     reason = _safe_reason(failure.reason)
-    invalid = mutation and reason in _INVALID_REQUEST_REASONS
+    invalid_input = mutation or (input_validated and failure.raw_sha256 is None)
+    invalid = invalid_input and reason in _INVALID_REQUEST_REASONS
     summary: dict[str, Any] = {
         "head_token": None if failure.head is None else _encode_head(failure.head),
         "raw_sha256": _safe_digest(failure.raw_sha256),
@@ -310,6 +326,113 @@ def _context(arguments: argparse.Namespace) -> MutationContext:
     )
 
 
+def _safe_timestamp(value: Any) -> str:
+    if type(value) is not str or _TIMESTAMP_RE.fullmatch(value) is None:
+        raise _OutputError("unsafe_result_timestamp")
+    return value
+
+
+def _safe_fact_id(value: Any) -> str:
+    if type(value) is not str or _FACT_ID_RE.fullmatch(value) is None:
+        raise _OutputError("unsafe_result_fact_id")
+    return value
+
+
+def _safe_revision(value: Any) -> int:
+    if type(value) is not int or not 1 <= value <= MAX_REVISION:
+        raise _OutputError("unsafe_result_revision")
+    return value
+
+
+def _safe_fact_text(value: Any) -> str:
+    if type(value) is not str or not value:
+        raise _OutputError("unsafe_result_fact_text")
+    try:
+        encoded = value.encode("utf-8")
+    except UnicodeError as exc:
+        raise _OutputError("unsafe_result_fact_text") from exc
+    if len(encoded) > MAX_FACT_BYTES:
+        raise _OutputError("unsafe_result_fact_text")
+    return value
+
+
+def _recall_summary(result: RecallActive | RecallExpired) -> dict[str, Any]:
+    raw_sha256 = _safe_digest(result.head.raw_sha256)
+    scope_sha256 = _safe_digest(result.scope_sha256)
+    if raw_sha256 is None or scope_sha256 is None:
+        raise _OutputError("unsafe_recall_binding")
+    common: dict[str, Any] = {
+        "as_of": _safe_timestamp(result.as_of),
+        "command": "recall",
+        "disposition": "advisory",
+        "format": _FORMAT,
+        "head_token": _encode_head(result.head),
+        "mode": "read_only",
+        "owner_action_required": True,
+        "raw_sha256": raw_sha256,
+        "revision": result.head.revision,
+        "scope_sha256": scope_sha256,
+    }
+    if isinstance(result, RecallActive):
+        _result_status(result, "recall_active")
+        fact = result.fact
+        if not isinstance(fact, ProjectedFact) or not isinstance(fact.basis, FactBasis):
+            raise _OutputError("unsafe_result_fact")
+        if type(fact.basis.candidate_sha) is not str \
+                or _CANDIDATE_RE.fullmatch(fact.basis.candidate_sha) is None:
+            raise _OutputError("unsafe_result_basis")
+        created_revision = _safe_revision(fact.created_revision)
+        updated_revision = _safe_revision(fact.updated_revision)
+        expires_at = None if result.expires_at is None else _safe_timestamp(result.expires_at)
+        common.update({
+            "created_revision": created_revision,
+            "expires_at": expires_at,
+            "fact": {
+                "basis": {
+                    "candidate_sha": fact.basis.candidate_sha,
+                    "input_sha256": _safe_digest(fact.basis.input_sha256),
+                },
+                "text": _safe_fact_text(fact.text),
+            },
+            "fact_id": _safe_fact_id(fact.fact_id),
+            "status": "recall_active",
+            "updated_revision": updated_revision,
+        })
+    elif isinstance(result, RecallExpired):
+        _result_status(result, "recall_expired")
+        created_revision = _safe_revision(result.created_revision)
+        updated_revision = _safe_revision(result.updated_revision)
+        common.update({
+            "created_revision": created_revision,
+            "expires_at": _safe_timestamp(result.expires_at),
+            "fact_id": _safe_fact_id(result.fact_id),
+            "status": "recall_expired",
+            "updated_revision": updated_revision,
+        })
+    else:
+        raise _OutputError("unsafe_recall_result")
+    if common["updated_revision"] < common["created_revision"] \
+            or common["updated_revision"] > result.head.revision:
+        raise _OutputError("unsafe_result_revision")
+    return common
+
+
+def _recall_outcome(result: Any) -> tuple[dict[str, Any], int]:
+    if isinstance(result, MemoryUnavailable):
+        summary, code = _unavailable_summary(result, mutation=False, input_validated=True)
+        return {
+            "command": "recall",
+            "disposition": "advisory",
+            "format": _FORMAT,
+            "mode": "read_only",
+            "owner_action_required": True,
+            **summary,
+        }, code
+    if not isinstance(result, (RecallActive, RecallExpired)):
+        raise _OutputError("unsafe_recall_result")
+    return _recall_summary(result), 0
+
+
 def _mutation_outcome(
     command: str,
     result: Any,
@@ -375,6 +498,16 @@ def _dispatch(arguments: argparse.Namespace, stream: Any) -> tuple[dict[str, Any
             raise _OutputError("unsafe_load_result")
         return {"command": command, "format": _FORMAT, **_state_summary(loaded)}, 0
 
+    if command == "recall":
+        _require_empty_stdin(stream)
+        selected_head = None if arguments.head_token is None else _decode_head(arguments.head_token)
+        result = _open(arguments).recall(
+            arguments.fact_id,
+            as_of=arguments.as_of,
+            head=selected_head,
+        )
+        return _recall_outcome(result)
+
     if command == "put":
         source = _read_evidence(stream)
         _argument_utf8(arguments.text, reason="invalid_fact", limit=MAX_FACT_BYTES)
@@ -413,6 +546,7 @@ def _dispatch(arguments: argparse.Namespace, stream: Any) -> tuple[dict[str, Any
                 hashlib.sha256(source).hexdigest(),
                 hashlib.sha256(quote_bytes).hexdigest(),
             ),
+            expires_at=arguments.expires_at,
         )
         result = handle.put_fact(
             selected_head,
