@@ -88,6 +88,7 @@ _STABLE_FAILURE_CODES = frozenset({
     "program.unknown", "review.inconclusive", "review.rejected", "review.repair_required",
     "review.verification_required", "source_dirty", "termination_unconfirmed",
 })
+_DETERMINISTIC_NONPASS_CODES = frozenset({"review.rejected"})
 _MAX_DATABASE_BYTES = 64 * 1024 * 1024
 _MAX_RECORDS = 256
 _MAX_EVIDENCE_FILES = 256
@@ -973,6 +974,13 @@ def _boolean_object(value: object, fields: set[str]) -> bool:
     )
 
 
+def _exhausted_budget(source: dict[str, Any]) -> bool:
+    """Recognize the actual full reservation boundary plus a denial count."""
+    return source["receipt_present"] \
+        and source["reserved_attempts"] == source["planned_limit"] \
+        and source["blocked_attempts"] > 0
+
+
 def _validate_recovery_source(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Check the typed fields used by the advisory projection, without I/O."""
     if type(report.get("mode")) is not str \
@@ -1012,6 +1020,9 @@ def _validate_recovery_source(report: dict[str, Any]) -> dict[str, dict[str, Any
             or set(limits["provider_calls_by_role"]) != set(ROLES):
         _fail("provider:recovery_source_invalid")
     sources: dict[str, dict[str, Any]] = {}
+    outcome_roles = report["outcome_counts_by_role"]
+    if type(outcome_roles) is not dict or set(outcome_roles) != set(ROLES):
+        _fail("provider:recovery_source_invalid")
     for role in ROLES:
         limit = limits["provider_calls_by_role"][role]
         view = report["usage"]["roles"][role]
@@ -1063,10 +1074,19 @@ def _validate_recovery_source(report: dict[str, Any]) -> dict[str, dict[str, Any
             or type(failure["code"]) is not str
             or failure["code"] not in _STABLE_FAILURE_CODES | {"unknown"}
             or failure["retry_after_s"] is not None
+            or ((failure["kind"] == "provider_call_limit")
+                != (failure["code"] == "provider_call_limit"))
     ):
         _fail("provider:recovery_source_invalid")
+    if failure is not None and failure["kind"] == "provider_call_limit" and not any(
+            _exhausted_budget(source) for source in sources.values()
+    ):
+        # A root exhaustion claim without the exact bounded counter proof is an
+        # inconsistency, not an unavailable permission hint or a nominal zero.
+        _fail("provider:recovery_source_invalid")
     if report["model_verified"] and (
-            report["task_status"] != TaskStatus.REVIEWED.value
+            failure is not None or report["reaped"] is not True
+            or report["task_status"] != TaskStatus.REVIEWED.value
             or report["attempt_status"] != AttemptStatus.REVIEWED.value
             or not candidate["present"] or candidate["pending"] or not outbox["present"] \
             or outbox["unknown"] or any(source["outcomes"]["accepted"] != 1 for source in sources.values())
@@ -1212,12 +1232,15 @@ def project_recovery_checklist(report: dict[str, Any], *, recovery_observations:
         )
         failure = report["failure"]
         budget_limit = failure is not None and failure["kind"] == "provider_call_limit" \
-            and any(sources[role]["receipt_present"] and sources[role]["blocked_attempts"] > 0
-                    for role in ROLES)
+            and any(_exhausted_budget(sources[role]) for role in ROLES)
+        legacy_incomplete = any(
+            sources[role]["receipt_present"] and sources[role]["transport_incomplete"] > 0
+            for role in ROLES
+        )
         specific_reissue = next_attempt_evidence or budget_limit
-        # A blocked budget requires reconciliation before any new permission,
-        # even when no transport record supplies uncertainty metadata.
-        reconcile = uncertain or budget_limit
+        # Unconfirmed legacy transport and a proven budget denial both require
+        # reconciliation before any later owner decision or permission metadata.
+        reconcile = uncertain or legacy_incomplete or budget_limit
         accepted = report["model_verified"] and report["candidate"]["present"] \
             and report["candidate"]["accepted"] and not report["candidate"]["pending"] \
             and report["outbox"]["present"] and report["outbox"]["accepted"] \
@@ -1226,7 +1249,8 @@ def project_recovery_checklist(report: dict[str, Any], *, recovery_observations:
             and report["attempt_status"] == AttemptStatus.REVIEWED.value \
             and all(sources[role]["outcomes"]["accepted"] == 1 for role in ROLES)
         nonpass_evidence = any(sources[role]["outcomes"]["nonpass"] == 1 for role in ROLES)
-        nonpass = nonpass_evidence and failure is not None and failure["code"] != "unknown"
+        nonpass = nonpass_evidence and failure is not None \
+            and failure["code"] in _DETERMINISTIC_NONPASS_CODES
         pending = report["candidate"]["pending"] or report["outbox"]["unknown"] \
             or report["task_status"] in {
                 TaskStatus.QUEUED.value, TaskStatus.RUNNING.value, TaskStatus.REVIEW_WAIT.value,
@@ -1249,7 +1273,9 @@ def project_recovery_checklist(report: dict[str, Any], *, recovery_observations:
             source = sources[role]
             outcomes = source["outcomes"]
             outcome = next(name for name in OUTCOMES if outcomes[name] == 1)
-            if any(record["usage_uncertain"] for record in observations[role]):
+            if any(record["usage_uncertain"] for record in observations[role]) \
+                    or source["receipt_present"] and source["transport_incomplete"] > 0 \
+                    or budget_limit and _exhausted_budget(source):
                 role_decision = "manual-reconcile"
             elif outcome == "accepted" and accepted:
                 role_decision = "review"

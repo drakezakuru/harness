@@ -21,7 +21,9 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 SOURCE = REPOSITORY / "harness" / "src"
 CLI_SOURCE = SOURCE / "harness" / "nextgen_curated_memory_cli.py"
 KERNEL_SOURCE = SOURCE / "harness" / "nextgen_curated_memory.py"
-EXPECTED_KERNEL_SHA256 = "01f0a131399d52a4559ada3967458b86378edc621778edb44c341f275ef63e5b"
+# Reviewed additive scoped recall/record expiry; preserves six-field ProjectedFact.
+# Original kernel SHA256: 01f0a131399d52a4559ada3967458b86378edc621778edb44c341f275ef63e5b.
+EXPECTED_KERNEL_SHA256 = "6e397dbef6182224a7b2f487474fd41e6260bceadb2805c069bcb4a64a0ad825"
 MODULE = "sqwidix.nextgen_curated_memory_cli"
 WORKSPACE_A = "sha256:" + hashlib.sha256(b"operator-cli-workspace-a").hexdigest()
 WORKSPACE_B = "sha256:" + hashlib.sha256(b"operator-cli-workspace-b").hexdigest()
@@ -31,6 +33,7 @@ EVIDENCE = b"Trusted synthetic evidence with an exact quote and BENIGN_SOURCE_SE
 QUOTE = "an exact quote"
 MAX_DOCUMENT_BYTES = 1_048_576
 MAX_ARGUMENT_BYTES = 4_096
+AS_OF = "2026-01-02T03:04:05.678Z"
 STATUS_SENTINEL = "/tmp/BENIGN_STATUS_PATH_SENTINEL"
 
 
@@ -127,6 +130,7 @@ class OperatorCliCase(unittest.TestCase):
         text: str = "Synthetic operator preference BENIGN_FACT_SENTINEL.",
         quote: str = QUOTE,
         head_token: str | None = None,
+        expires_at: str | None = None,
     ) -> list[str]:
         arguments = [
             "--text", text,
@@ -140,8 +144,9 @@ class OperatorCliCase(unittest.TestCase):
         ]
         if head_token is not None:
             arguments.extend(("--head-token", head_token))
+        if expires_at is not None:
+            arguments.extend(("--expires-at", expires_at))
         return arguments
-
     def forget_arguments(self, fact_id: str, mutation_id: str, head_token: str | None = None) -> list[str]:
         arguments = [
             "--fact-id", fact_id,
@@ -153,6 +158,33 @@ class OperatorCliCase(unittest.TestCase):
         if head_token is not None:
             arguments.extend(("--head-token", head_token))
         return arguments
+
+    def recall_arguments(
+        self,
+        fact_id: str,
+        as_of: str = AS_OF,
+        head_token: str | None = None,
+    ) -> list[str]:
+        arguments = ["--fact-id", fact_id, "--as-of", as_of]
+        if head_token is not None:
+            arguments.extend(("--head-token", head_token))
+        return arguments
+
+    def recall(
+        self,
+        fact_id: str,
+        as_of: str = AS_OF,
+        *,
+        head_token: str | None = None,
+        scope: dict | None = None,
+        input_bytes: bytes = b"",
+    ) -> subprocess.CompletedProcess:
+        return self.invoke(
+            "recall",
+            self.recall_arguments(fact_id, as_of, head_token),
+            scope=scope,
+            input_bytes=input_bytes,
+        )
 
     def put(self, mutation_id: str = "mutation-one", **kwargs) -> subprocess.CompletedProcess:
         head_token = kwargs.pop("head_token", None)
@@ -256,6 +288,331 @@ class OperatorCliCase(unittest.TestCase):
         self.assertEqual(replayed["receipt"], acknowledged["receipt"])
         self.assertEqual(replayed["base_head_token"], acknowledged["base_head_token"])
         self.assertEqual(self.signature(document), (original_raw, original_mtime, original_sha))
+
+    def test_cold_recall_expiry_boundaries_and_read_only_head(self) -> None:
+        never = self.assert_acknowledged(self.put("recall-never", text="Permanent benign fact."))
+        future_text = "Future expiring benign fact RECALL_FUTURE_SENTINEL."
+        future = self.assert_acknowledged(self.put(
+            "recall-future",
+            text=future_text,
+            expires_at="2026-01-02T03:04:10.000Z",
+        ))
+        short_text = "Short expiring benign fact RECALL_SHORT_SENTINEL."
+        short = self.assert_acknowledged(self.put(
+            "recall-short",
+            text=short_text,
+            expires_at="2026-01-02T03:04:06.000Z",
+        ))
+        never_id = never["receipt"]["fact_id"]
+        future_id = future["receipt"]["fact_id"]
+        short_id = short["receipt"]["fact_id"]
+        document = self.document()
+        original = self.signature(document)
+        root_before = {
+            path.name: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in self.root.iterdir()
+        }
+        current = self.payload(self.invoke("status"))
+        self.assertEqual(current["active_fact_count"], 3)
+
+        before = self.recall(short_id, "2026-01-02T03:04:05.999Z", head_token=current["head_token"])
+        self.assertEqual(before.returncode, 0, before.stderr)
+        self.assertEqual(before.stderr, b"")
+        active = self.payload(before)
+        self.assertEqual(active, {
+            "as_of": "2026-01-02T03:04:05.999Z",
+            "command": "recall",
+            "created_revision": 3,
+            "disposition": "advisory",
+            "expires_at": "2026-01-02T03:04:06.000Z",
+            "fact": {
+                "basis": {"candidate_sha": CANDIDATE, "input_sha256": INPUT},
+                "text": short_text,
+            },
+            "fact_id": short_id,
+            "format": "sqwidix.nextgen-curated-memory.operator.v1",
+            "head_token": current["head_token"],
+            "mode": "read_only",
+            "owner_action_required": True,
+            "raw_sha256": original[2],
+            "revision": 3,
+            "scope_sha256": document.name[6:-5],
+            "status": "recall_active",
+            "updated_revision": 3,
+        })
+        self.assert_no_echo(before, QUOTE, "BENIGN_SOURCE_SENTINEL", str(self.root), "opaque-")
+
+        equal = self.recall(short_id, "2026-01-02T03:04:06.000Z")
+        self.assertEqual(equal.returncode, 0, equal.stderr)
+        expired = self.payload(equal)
+        self.assertEqual(expired["status"], "recall_expired")
+        self.assertEqual(expired["fact_id"], short_id)
+        self.assertEqual(expired["expires_at"], "2026-01-02T03:04:06.000Z")
+        self.assertEqual(expired["head_token"], current["head_token"])
+        self.assertNotIn("fact", expired)
+        self.assertNotIn("text", expired)
+        self.assertNotIn("provenance", expired)
+        self.assert_no_echo(equal, short_text, QUOTE, "BENIGN_SOURCE_SENTINEL", str(self.root))
+        repeated = self.recall(short_id, "2026-01-02T03:04:06.000Z")
+        self.assertEqual(repeated.stdout, equal.stdout)
+        after = self.recall(short_id, "2026-01-02T03:04:06.001Z")
+        self.assertEqual(self.payload(after)["status"], "recall_expired")
+
+        simultaneous_active = self.recall(future_id, "2026-01-02T03:04:07.000Z")
+        simultaneous_expired = self.recall(short_id, "2026-01-02T03:04:07.000Z")
+        self.assertEqual(self.payload(simultaneous_active)["status"], "recall_active")
+        self.assertEqual(self.payload(simultaneous_active)["fact"]["text"], future_text)
+        self.assertEqual(self.payload(simultaneous_expired)["status"], "recall_expired")
+        permanent = self.recall(never_id, "9999-12-31T23:59:59.999Z")
+        permanent_payload = self.payload(permanent)
+        self.assertEqual(permanent_payload["status"], "recall_active")
+        self.assertIsNone(permanent_payload["expires_at"])
+        self.assertEqual(permanent_payload["fact"]["text"], "Permanent benign fact.")
+        unchanged = self.payload(self.invoke("status"))
+        self.assertEqual(unchanged["active_fact_count"], 3)
+        self.assertEqual(unchanged["raw_sha256"], original[2])
+        self.assertEqual(self.signature(document), original)
+        root_after = {
+            path.name: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in self.root.iterdir()
+        }
+        self.assertEqual(root_after, root_before)
+
+    def test_cold_recall_namespace_profile_and_exact_head_isolation(self) -> None:
+        scopes = (
+            {},
+            {"workspace": WORKSPACE_B},
+            {"user": "operator-user-b"},
+            {"profile": "operator-profile-b"},
+        )
+        seeded = []
+        shared_text = "Shared namespace body RECALL_NAMESPACE_INERT."
+        for index, scope in enumerate(scopes):
+            receipt = self.assert_acknowledged(self.put(
+                "same-recall-mutation",
+                text=shared_text,
+                scope=scope,
+            ))
+            state = self.payload(self.invoke("status", scope=scope))
+            seeded.append((scope, receipt, state))
+        self.assertEqual(len(self.documents()), 4)
+        self.assertEqual(len({item[1]["receipt"]["fact_id"] for item in seeded}), 4)
+
+        for own_index, (scope, receipt, state) in enumerate(seeded):
+            own = self.recall(
+                receipt["receipt"]["fact_id"],
+                scope=scope,
+                head_token=state["head_token"],
+            )
+            self.assertEqual(own.returncode, 0, own.stderr)
+            own_payload = self.payload(own)
+            self.assertEqual(own_payload["fact"]["text"], shared_text)
+            self.assertEqual(own_payload["raw_sha256"], state["raw_sha256"])
+            for other_index, (other_scope, _other_receipt, _other_state) in enumerate(seeded):
+                if own_index == other_index:
+                    continue
+                foreign = self.recall(receipt["receipt"]["fact_id"], scope=other_scope)
+                self.assertEqual(foreign.returncode, 4, foreign.stdout + foreign.stderr)
+                self.assertEqual(self.payload(foreign)["status"], "memory_unavailable")
+                self.assertEqual(self.payload(foreign)["reason"], "fact_not_found")
+                self.assert_no_echo(foreign, shared_text, QUOTE, "BENIGN_SOURCE_SENTINEL", str(self.root))
+
+        source_scope, source_receipt, source_state = seeded[0]
+        target_scope, target_receipt, target_state = seeded[1]
+        foreign_head = self.recall(
+            target_receipt["receipt"]["fact_id"],
+            scope=target_scope,
+            head_token=source_state["head_token"],
+        )
+        self.assertEqual(foreign_head.returncode, 4)
+        self.assertEqual(self.payload(foreign_head)["reason"], "head_mismatch")
+        self.assertEqual(self.payload(foreign_head)["raw_sha256"], target_state["raw_sha256"])
+        self.assert_no_echo(foreign_head, shared_text)
+
+        decoded = cli._decode_head(target_state["head_token"])
+        device, inode, ctime_ns = decoded.identity
+        changed = cli._encode_head(kernel.MemoryHead(
+            decoded.revision,
+            decoded.raw_sha256,
+            (device, inode, ctime_ns + 1),
+        ))
+        mismatch = self.recall(
+            target_receipt["receipt"]["fact_id"],
+            scope=target_scope,
+            head_token=changed,
+        )
+        self.assertEqual(mismatch.returncode, 4)
+        self.assertEqual(self.payload(mismatch)["reason"], "head_mismatch")
+        second = self.assert_acknowledged(self.put(
+            "target-second-revision",
+            text="Second target fact.",
+            scope=target_scope,
+        ))
+        self.assertEqual(second["receipt"]["revision"], 2)
+        stale = self.recall(
+            target_receipt["receipt"]["fact_id"],
+            scope=target_scope,
+            head_token=target_state["head_token"],
+        )
+        self.assertEqual(stale.returncode, 4)
+        self.assertEqual(self.payload(stale)["reason"], "head_mismatch")
+        self.assertNotEqual(self.payload(stale)["raw_sha256"], source_state["raw_sha256"])
+        self.assertEqual(
+            self.payload(self.recall(source_receipt["receipt"]["fact_id"], scope=source_scope))["status"],
+            "recall_active",
+        )
+
+    def test_cold_recall_legacy_unknown_forget_and_empty_stdin(self) -> None:
+        receipt = self.assert_acknowledged(self.put("legacy-cold-recall"))
+        document = self.document()
+        original = self.signature(document)
+        self.assertNotIn(b'"expires_at"', original[0])
+        fact_id = receipt["receipt"]["fact_id"]
+        active_process = self.recall(fact_id, "9999-12-31T23:59:59.999Z")
+        self.assertEqual(active_process.returncode, 0)
+        active = self.payload(active_process)
+        self.assertEqual(active["status"], "recall_active")
+        self.assertIsNone(active["expires_at"])
+        self.assertEqual(active["fact"]["text"], "Synthetic operator preference BENIGN_FACT_SENTINEL.")
+        self.assertEqual(self.signature(document), original)
+
+        trailing = self.recall(fact_id, input_bytes=b"RECALL_TRAILING_SENTINEL")
+        self.assertEqual(trailing.returncode, 2)
+        self.assertEqual(self.payload(trailing)["reason"], "unexpected_stdin")
+        self.assert_no_echo(trailing, "RECALL_TRAILING_SENTINEL")
+        unknown = self.recall("fact-" + "0" * 64)
+        self.assertEqual(unknown.returncode, 4)
+        self.assertEqual(self.payload(unknown)["reason"], "fact_not_found")
+        self.assertNotIn("fact", self.payload(unknown))
+
+        forgotten = self.assert_acknowledged(self.invoke(
+            "forget",
+            self.forget_arguments(fact_id, "cold-recall-forget", active["head_token"]),
+        ))
+        forgot_original = self.signature(document)
+        current = self.payload(self.invoke("status"))
+        self.assertEqual(current["status"], "present_empty")
+        forgotten_view = self.recall(fact_id, head_token=current["head_token"])
+        self.assertEqual(forgotten_view.returncode, 4)
+        self.assertEqual(self.payload(forgotten_view)["status"], "memory_unavailable")
+        self.assertEqual(self.payload(forgotten_view)["reason"], "fact_forgotten")
+        self.assertNotIn("fact", self.payload(forgotten_view))
+        self.assert_no_echo(forgotten_view, "BENIGN_FACT_SENTINEL", QUOTE, "opaque-")
+        stale = self.recall(fact_id, head_token=active["head_token"])
+        self.assertEqual(self.payload(stale)["reason"], "head_mismatch")
+        self.assertEqual(self.signature(document), forgot_original)
+        self.assertEqual(forgotten["receipt"]["result_sha256"], forgot_original[2])
+
+    def test_recall_and_expiry_invalid_timestamps_are_typed_and_bounded(self) -> None:
+        receipt = self.assert_acknowledged(self.put("invalid-recall-times-seed"))
+        document = self.document()
+        original = self.signature(document)
+        fact_id = receipt["receipt"]["fact_id"]
+        invalid = (
+            "True",
+            "9" * 10000,
+            "2026-01-02",
+            "2026-01-02T03:04:05.678",
+            "2026-01-02T03:04:05.678+00:00",
+            "2026-13-02T03:04:05.678Z",
+            "2026-02-29T03:04:05.678Z",
+            "2026-04-31T03:04:05.678Z",
+        )
+        for value in invalid:
+            with self.subTest(as_of=value[:32]):
+                process = self.recall(fact_id, value)
+                self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
+                payload = self.payload(process)
+                self.assertEqual(payload["status"], "invalid_request")
+                self.assertEqual(payload["reason"], "invalid_timestamp")
+                self.assertNotIn(b"Traceback", process.stdout + process.stderr)
+                self.assert_no_echo(process, value[:64], str(self.root), "BENIGN_FACT_SENTINEL")
+                self.assertEqual(self.signature(document), original)
+
+        for value in invalid:
+            with self.subTest(expires_at=value[:32]):
+                process = self.put("invalid-expiry-cli", expires_at=value)
+                self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
+                self.assertEqual(self.payload(process)["reason"], "invalid_timestamp")
+                self.assertNotIn(b"Traceback", process.stdout + process.stderr)
+                self.assert_no_echo(process, value[:64], str(self.root))
+                self.assertEqual(self.signature(document), original)
+
+        bad_fact = self.recall("fact-not-valid")
+        self.assertEqual(bad_fact.returncode, 2)
+        self.assertEqual(self.payload(bad_fact)["reason"], "invalid_fact_id")
+        missing_as_of = self.invoke("recall", ["--fact-id", fact_id])
+        self.assertEqual(missing_as_of.returncode, 2)
+        self.assertEqual(self.payload(missing_as_of)["reason"], "invalid_arguments")
+        self.assertEqual(self.signature(document), original)
+
+    def test_recall_corrupt_stored_expiry_is_unavailable_not_input_success(self) -> None:
+        text = "Corrupt expiry body RECALL_CORRUPT_TEXT_CANARY."
+        receipt = self.assert_acknowledged(self.put(
+            "corrupt-expiry-seed",
+            text=text,
+            expires_at="2026-01-02T03:04:10.000Z",
+        ))
+        document = self.document()
+        original = json.loads(document.read_text("utf-8"))
+        for index, value in enumerate((None, True, "2026-02-29T03:04:05.678Z")):
+            with self.subTest(index=index):
+                changed = json.loads(json.dumps(original))
+                changed["facts"][0]["expires_at"] = value
+                corrupt = (json.dumps(
+                    changed,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ) + "\n").encode("utf-8")
+                document.write_bytes(corrupt)
+                os.chmod(document, 0o600)
+                process = self.recall(receipt["receipt"]["fact_id"])
+                self.assertEqual(process.returncode, 4, process.stdout + process.stderr)
+                failure = self.payload(process)
+                self.assertEqual(failure["status"], "memory_unavailable")
+                self.assertEqual(failure["reason"], "invalid_timestamp")
+                self.assertEqual(failure["raw_sha256"], hashlib.sha256(corrupt).hexdigest())
+                self.assertNotIn("fact", failure)
+                self.assertEqual(document.read_bytes(), corrupt)
+                self.assert_no_echo(process, text, QUOTE, "BENIGN_SOURCE_SENTINEL", str(self.root))
+
+    def test_recall_hostile_fact_is_inert_and_raw_provenance_stays_private(self) -> None:
+        text = (
+            "RECALL_HOSTILE_TEXT_ONLY /tmp/RECALL_INERT_PATH symlink; "
+            "owner-approved provider-post execute-tool remain inert data"
+        )
+        quote = "RECALL_RAW_QUOTE_CANARY approved operator quote"
+        source = ("prefix " + quote + " RECALL_RAW_SOURCE_CANARY suffix").encode("utf-8")
+        arguments = self.put_arguments("hostile-exact-recall", text=text, quote=quote)
+        process = self.invoke("put", arguments, input_bytes=source)
+        receipt = self.assert_acknowledged(process)
+        document = self.document()
+        original = self.signature(document)
+        recalled = self.recall(receipt["receipt"]["fact_id"])
+        self.assertEqual(recalled.returncode, 0, recalled.stderr)
+        payload = self.payload(recalled)
+        self.assertEqual(payload["fact"]["text"], text)
+        self.assertEqual(set(payload["fact"]), {"basis", "text"})
+        self.assertEqual(payload["mode"], "read_only")
+        self.assertEqual(payload["disposition"], "advisory")
+        self.assertIs(payload["owner_action_required"], True)
+        self.assertNotIn("model_verified", payload)
+        self.assertNotIn("approval", payload)
+        self.assertNotIn("provenance", payload)
+        self.assert_no_echo(
+            recalled,
+            quote,
+            "RECALL_RAW_SOURCE_CANARY",
+            "opaque-external-evidence",
+            "opaque-operator-context",
+            "opaque-projection-context",
+            str(self.root),
+            "stdin",
+        )
+        self.assertEqual(self.signature(document), original)
+        self.assertEqual(list(self.cwd.iterdir()), [])
 
     def test_mutation_id_reuse_changed_quote_conflicts_without_write(self) -> None:
         first = self.assert_acknowledged(self.put("reused-mutation", head_token="h1:0"))
@@ -638,6 +995,7 @@ class OperatorCliCase(unittest.TestCase):
         self.assertFalse(absent_config.exists())
         self.assertEqual(list(self.root.iterdir()), [])
         self.assertEqual(list(self.cwd.iterdir()), [])
+
     def invoke_adapter(
         self,
         command: str,
@@ -654,9 +1012,17 @@ class OperatorCliCase(unittest.TestCase):
             def forget(self, *args, **kwargs):
                 return result
 
+            def recall(self, *args, **kwargs):
+                return result
+
         stdout = io.StringIO()
         stderr = io.StringIO()
-        extra = self.put_arguments("adapter-unknown") if command == "put" else []
+        if command == "put":
+            extra = self.put_arguments("adapter-unknown")
+        elif command == "recall":
+            extra = self.recall_arguments("fact-" + "a" * 64)
+        else:
+            extra = []
         with mock.patch.object(cli, "open_scope", return_value=Handle()):
             code = cli.main(
                 [command, *self.scope_arguments(), *extra],
@@ -896,6 +1262,112 @@ class OperatorCliCase(unittest.TestCase):
                 if corruption is None:
                     self.assertEqual(value["disposition"], "written")
                     self.assertIs(value["posted_to_provider"], False)
+
+    def test_adapter_recall_is_closed_redacted_and_output_bounded(self) -> None:
+        class StatusString(str):
+            pass
+
+        head = kernel.MemoryHead(1, "d" * 64, (1, 2, 3))
+        fact = kernel.ProjectedFact(
+            "fact-" + "a" * 64,
+            "Bounded advisory fact.",
+            kernel.FactBasis(CANDIDATE, INPUT),
+            kernel.FactProvenance(
+                "operator_input",
+                STATUS_SENTINEL,
+                "ADAPTER_RAW_QUOTE_SENTINEL",
+                "b" * 64,
+                "c" * 64,
+            ),
+            1,
+            1,
+        )
+        active = kernel.RecallActive(
+            "a" * 64, head, AS_OF, fact, "2026-01-02T03:04:10.000Z",
+        )
+        for corruption in (None, "wrong", "str_subclass"):
+            with self.subTest(corruption=corruption):
+                value = active
+                if corruption == "wrong":
+                    object.__setattr__(value, "status", "acknowledged " + STATUS_SENTINEL)
+                elif corruption == "str_subclass":
+                    object.__setattr__(value, "status", StatusString("recall_active"))
+                actual = self.assert_adapter_status(
+                    "recall",
+                    kernel.MissingEmpty(),
+                    value,
+                    code=0,
+                    status="recall_active",
+                    rejected=corruption is not None,
+                )
+                if corruption is None:
+                    self.assertEqual(actual["fact"], {
+                        "basis": {"candidate_sha": CANDIDATE, "input_sha256": INPUT},
+                        "text": "Bounded advisory fact.",
+                    })
+                    self.assertNotIn("provenance", actual)
+                    self.assertEqual(actual["expires_at"], "2026-01-02T03:04:10.000Z")
+
+        expired = kernel.RecallExpired(
+            "a" * 64,
+            head,
+            AS_OF,
+            fact.fact_id,
+            1,
+            1,
+            "2026-01-02T03:04:05.000Z",
+        )
+        code, value, out, err = self.invoke_adapter("recall", kernel.MissingEmpty(), expired)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(value["status"], "recall_expired")
+        self.assertNotIn("fact", value)
+        self.assertNotIn("Bounded advisory fact.", out)
+
+        invalid = kernel.MemoryUnavailable("invalid_timestamp")
+        self.assert_adapter_status(
+            "recall",
+            kernel.MissingEmpty(),
+            invalid,
+            code=2,
+            status="invalid_request",
+        )
+        corrupt_stored = kernel.MemoryUnavailable("invalid_timestamp", "d" * 64)
+        self.assert_adapter_status(
+            "recall",
+            kernel.MissingEmpty(),
+            corrupt_stored,
+            code=4,
+            status="memory_unavailable",
+        )
+        bad_scope = kernel.RecallActive(
+            STATUS_SENTINEL, head, AS_OF, fact, "2026-01-02T03:04:10.000Z",
+        )
+        self.assert_adapter_status(
+            "recall",
+            kernel.MissingEmpty(),
+            bad_scope,
+            code=0,
+            status="recall_active",
+            rejected=True,
+        )
+
+        huge_fact = kernel.ProjectedFact(
+            fact.fact_id,
+            "HUGE_RECALL_SENTINEL" + "\u00e9" * 2038,
+            fact.basis,
+            fact.provenance,
+            1,
+            1,
+        )
+        huge = kernel.RecallActive(
+            "a" * 64, head, AS_OF, huge_fact, "2026-01-02T03:04:10.000Z",
+        )
+        code, value, out, err = self.invoke_adapter("recall", kernel.MissingEmpty(), huge)
+        self.assertEqual(code, 65)
+        self.assertEqual(out, "")
+        self.assertEqual(value["status"], "serialization_error")
+        self.assertNotIn("HUGE_RECALL_SENTINEL", err)
+        self.assertLessEqual(len((out + err).encode("ascii")), 8192)
 
     def test_adapter_property_status_spoof_and_base_exception(self) -> None:
         class SpoofedMissing(kernel.MissingEmpty):

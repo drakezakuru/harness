@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import inspect
 import json
 import multiprocessing as mp
 import os
@@ -33,6 +34,8 @@ from sqwidix.nextgen_curated_memory import (
     MutationContext,
     MutationReceipt,
     PresentEmpty,
+    RecallActive,
+    RecallExpired,
     TrustedSourceEvidence,
     UntrustedProjection,
     WriteUnknown,
@@ -50,7 +53,7 @@ QUOTE = "an exact quote"
 FIXED_TIME = dt.datetime(2026, 1, 2, 3, 4, 5, 678000, tzinfo=dt.timezone.utc)
 
 
-def _draft(tag: str = "alpha") -> FactDraft:
+def _draft(tag: str = "alpha", *, expires_at: str | None = None) -> FactDraft:
     return FactDraft(
         text=f"Synthetic {tag} preference.",
         basis=FactBasis(CANDIDATE_A, INPUT_A),
@@ -61,6 +64,7 @@ def _draft(tag: str = "alpha") -> FactDraft:
             hashlib.sha256(EVIDENCE).hexdigest(),
             hashlib.sha256(QUOTE.encode("utf-8")).hexdigest(),
         ),
+        expires_at=expires_at,
     )
 
 
@@ -415,6 +419,9 @@ class StrictDocumentTests(KernelCase):
                     lambda: handle.forget(
                         before.head, before.facts[0].fact_id, approval_ref="opaque", mutation_id="corrupt-forget",
                         context=_context("forget")),
+                    lambda: handle.recall(
+                        before.facts[0].fact_id, as_of="2026-01-02T03:04:05.678Z",
+                    ),
                 ):
                     outcome = self.assert_unavailable(action())
                     self.assertEqual(outcome.raw_sha256, expected_sha)
@@ -680,6 +687,365 @@ class IsolationReplayAndProjectionTests(KernelCase):
         self.assertEqual(len(final.records), 1)
         self.assertIsNotNone(final.records[0].tombstone)
         self.assertFalse(source.exists())
+
+
+class RecallTests(KernelCase):
+    def test_expiry_boundaries_exact_projection_and_immutable_storage(self) -> None:
+        never = self.put(draft=_draft("never-expires"), mutation_id="recall-never")
+        self.assertIsInstance(never, MutationReceipt, never)
+        future = self.put(
+            draft=_draft("future-expiry", expires_at="2026-01-02T03:04:10.000Z"),
+            mutation_id="recall-future",
+        )
+        self.assertIsInstance(future, MutationReceipt, future)
+        short = self.put(
+            draft=_draft("short-expiry", expires_at="2026-01-02T03:04:06.000Z"),
+            mutation_id="recall-short",
+        )
+        self.assertIsInstance(short, MutationReceipt, short)
+        loaded = self.handle.load()
+        self.assertIsInstance(loaded, Available, loaded)
+        by_id = {receipt.fact_id: receipt for receipt in (never, future, short)}
+        self.assertEqual({fact.fact_id for fact in loaded.facts}, set(by_id))
+        original_raw = self.document.read_bytes()
+        original_mtime = self.document.stat().st_mtime_ns
+        original_head = loaded.head
+        original_projection = self.handle.project_untrusted(original_head, posted_to_provider=False)
+        self.assertIsInstance(original_projection, UntrustedProjection)
+
+        before = self.handle.recall(short.fact_id, as_of="2026-01-02T03:04:05.999Z")
+        self.assertIsInstance(before, RecallActive, before)
+        self.assertEqual(before.fact.text, _draft("short-expiry").text)
+        self.assertEqual(before.head, original_head)
+        self.assertEqual(before.scope_sha256, self.document.name.removeprefix("scope-").removesuffix(".json"))
+        equal = self.handle.recall(short.fact_id, as_of="2026-01-02T03:04:06.000Z")
+        self.assertIsInstance(equal, RecallExpired, equal)
+        after = self.handle.recall(short.fact_id, as_of="2026-01-02T03:04:06.001Z")
+        self.assertIsInstance(after, RecallExpired, after)
+        self.assertNotEqual(equal, after)
+        for expired in (equal, after):
+            self.assertEqual(expired.fact_id, short.fact_id)
+            self.assertEqual(expired.expires_at, "2026-01-02T03:04:06.000Z")
+            self.assertEqual(expired.head, original_head)
+            self.assertFalse(hasattr(expired, "fact"))
+            self.assertFalse(hasattr(expired, "text"))
+            self.assertFalse(hasattr(expired, "provenance"))
+
+        simultaneous_active = self.handle.recall(future.fact_id, as_of="2026-01-02T03:04:07.000Z")
+        simultaneous_expired = self.handle.recall(short.fact_id, as_of="2026-01-02T03:04:07.000Z")
+        self.assertIsInstance(simultaneous_active, RecallActive)
+        self.assertEqual(simultaneous_active.expires_at, "2026-01-02T03:04:10.000Z")
+        self.assertIsInstance(simultaneous_expired, RecallExpired)
+        permanent = self.handle.recall(never.fact_id, as_of="9999-12-31T23:59:59.999Z")
+        self.assertIsInstance(permanent, RecallActive)
+        self.assertIsNone(permanent.expires_at)
+        self.assertEqual(permanent.fact.text, _draft("never-expires").text)
+        self.assertEqual(
+            permanent,
+            self.handle.recall(never.fact_id, as_of="9999-12-31T23:59:59.999Z"),
+        )
+        unchanged = self.handle.load()
+        self.assertIsInstance(unchanged, Available)
+        self.assertEqual(unchanged.head, original_head)
+        self.assertEqual(len(unchanged.records), 3)
+        self.assertEqual(len(unchanged.facts), 3)
+        self.assertEqual(
+            original_projection,
+            self.handle.project_untrusted(original_head, posted_to_provider=False),
+        )
+        self.assertEqual(self.document.read_bytes(), original_raw)
+        self.assertEqual(self.document.stat().st_mtime_ns, original_mtime)
+
+    def test_legacy_absent_expiry_bytes_projection_and_reopen_are_unchanged(self) -> None:
+        receipt = self.put(mutation_id="legacy-recall")
+        self.assertIsInstance(receipt, MutationReceipt)
+        loaded = self.handle.load()
+        self.assertIsInstance(loaded, Available)
+        original_raw = self.document.read_bytes()
+        self.assertNotIn(b'"expires_at"', original_raw)
+        self.assertEqual(original_raw, _canonical(json.loads(original_raw)))
+        reopened = self.open().load()
+        self.assertEqual(reopened, loaded)
+        self.assertIsNone(loaded.records[0].expires_at)
+        self.assertEqual(tuple(loaded.facts[0].__dataclass_fields__), (
+            "fact_id", "text", "basis", "provenance", "created_revision", "updated_revision",
+        ))
+        active = self.handle.recall(receipt.fact_id, as_of="9999-12-31T23:59:59.999Z")
+        self.assertIsInstance(active, RecallActive)
+        self.assertIsNone(active.expires_at)
+        self.assertEqual(active.fact, loaded.facts[0])
+        self.assertEqual(
+            self.handle.recall(
+                receipt.fact_id,
+                as_of="9999-12-31T23:59:59.999Z",
+                head=loaded.head,
+            ),
+            active,
+        )
+        byte_replay = self.put(head=MemoryHead(0, None, None), mutation_id="legacy-recall")
+        self.assertEqual(byte_replay, receipt)
+        self.assertEqual(self.document.read_bytes(), original_raw)
+
+    def test_namespace_isolation_and_foreign_heads_fail_closed(self) -> None:
+        scopes = (
+            (WORKSPACE_A, "shared-user", "profile-one"),
+            (WORKSPACE_A, "shared-user", "profile-two"),
+            (WORKSPACE_A, "other-user", "profile-one"),
+            (WORKSPACE_B, "shared-user", "profile-one"),
+        )
+        seeded = []
+        for index, (workspace, user, profile) in enumerate(scopes):
+            handle = self.open(workspace=workspace, user=user, profile=profile)
+            receipt = self.put(handle, draft=_draft("shared-body"), mutation_id=f"namespace-{index}")
+            self.assertIsInstance(receipt, MutationReceipt, receipt)
+            document = self.root / handle._filename
+            seeded.append((handle, receipt, document))
+        self.assertEqual(len({receipt.fact_id for _handle, receipt, _document in seeded}), len(scopes))
+
+        for index, (handle, receipt, document) in enumerate(seeded):
+            active = handle.recall(receipt.fact_id, as_of="2026-01-02T03:04:06.000Z")
+            self.assertIsInstance(active, RecallActive, active)
+            self.assertEqual(active.fact.text, _draft("shared-body").text)
+            self.assertEqual(active.scope_sha256, document.name[6:-5])
+            for other_index, (other, _other_receipt, _other_document) in enumerate(seeded):
+                if index == other_index:
+                    continue
+                missing = other.recall(receipt.fact_id, as_of="2026-01-02T03:04:06.000Z")
+                self.assert_unavailable(missing)
+                self.assertEqual(missing.reason, "fact_not_found")
+                mismatched = other.recall(
+                    other.load().facts[0].fact_id,
+                    as_of="2026-01-02T03:04:06.000Z",
+                    head=active.head,
+                )
+                self.assert_unavailable(mismatched)
+                self.assertEqual(mismatched.reason, "head_mismatch")
+
+        source_handle, _source_receipt, source_document = seeded[0]
+        target_handle, target_receipt, target_document = seeded[1]
+        original_target = target_document.read_bytes()
+        target_document.write_bytes(source_document.read_bytes())
+        os.chmod(target_document, 0o600)
+        wrong = target_handle.recall(target_receipt.fact_id, as_of="2026-01-02T03:04:06.000Z")
+        self.assert_unavailable(wrong)
+        self.assertEqual(wrong.reason, "wrong_scope")
+        self.assertNotEqual(target_document.read_bytes(), original_target)
+        own = source_handle.recall(
+            next(receipt.fact_id for handle, receipt, _path in seeded if handle is source_handle),
+            as_of="2026-01-02T03:04:06.000Z",
+        )
+        self.assertIsInstance(own, RecallActive)
+
+    def test_exact_head_unknown_id_and_forget_never_reactivate(self) -> None:
+        receipt = self.put(
+            draft=_draft("forget-expiring", expires_at="2026-01-02T03:04:10.000Z"),
+            mutation_id="recall-forget-seed",
+        )
+        self.assertIsInstance(receipt, MutationReceipt)
+        loaded = self.handle.load()
+        self.assertIsInstance(loaded, Available)
+        exact = self.handle.recall(
+            receipt.fact_id, as_of="2026-01-02T03:04:06.000Z", head=loaded.head,
+        )
+        self.assertIsInstance(exact, RecallActive)
+        device, inode, ctime_ns = loaded.head.identity
+        mismatched = self.handle.recall(
+            receipt.fact_id,
+            as_of="2026-01-02T03:04:06.000Z",
+            head=MemoryHead(loaded.head.revision, loaded.head.raw_sha256, (device, inode, ctime_ns + 1)),
+        )
+        self.assert_unavailable(mismatched)
+        self.assertEqual(mismatched.reason, "head_mismatch")
+        unknown_id = "fact-" + "0" * 64
+        unknown = self.handle.recall(unknown_id, as_of="2026-01-02T03:04:06.000Z")
+        self.assert_unavailable(unknown)
+        self.assertEqual(unknown.reason, "fact_not_found")
+
+        forgotten = self.handle.forget(
+            loaded.head,
+            receipt.fact_id,
+            approval_ref="opaque-recall-forget",
+            mutation_id="recall-forget",
+            context=_context("recall-forget"),
+        )
+        self.assertIsInstance(forgotten, MutationReceipt)
+        current = self.handle.load()
+        self.assertIsInstance(current, PresentEmpty)
+        raw = self.document.read_bytes()
+        stale = self.handle.recall(
+            receipt.fact_id, as_of="2026-01-02T03:04:06.000Z", head=loaded.head,
+        )
+        self.assert_unavailable(stale)
+        self.assertEqual(stale.reason, "head_mismatch")
+        forgotten_view = self.handle.recall(receipt.fact_id, as_of="2026-01-02T03:04:06.000Z")
+        self.assert_unavailable(forgotten_view)
+        self.assertEqual(forgotten_view.reason, "fact_forgotten")
+        self.assertEqual(
+            forgotten_view,
+            self.handle.recall(receipt.fact_id, as_of="2026-01-02T03:04:06.000Z"),
+        )
+        still_unknown = self.handle.recall(unknown_id, as_of="2026-01-02T03:04:06.000Z")
+        self.assertEqual(still_unknown.reason, "fact_not_found")
+        self.assertEqual(current.records[0].expires_at, "2026-01-02T03:04:10.000Z")
+        self.assertIsNotNone(current.records[0].tombstone)
+        self.assertEqual(self.document.read_bytes(), raw)
+
+    def test_operator_timestamp_expiry_and_fact_id_validation_is_bounded(self) -> None:
+        receipt = self.put(mutation_id="recall-validation-seed")
+        self.assertIsInstance(receipt, MutationReceipt)
+        raw = self.document.read_bytes()
+        invalid_timestamps = (
+            True,
+            False,
+            None,
+            1,
+            10 ** 10000,
+            "9" * 10000,
+            "2026-01-02",
+            "2026-01-02T03:04:05.678",
+            "2026-01-02T03:04:05.678+00:00",
+            "2026-13-02T03:04:05.678Z",
+            "2026-02-29T03:04:05.678Z",
+            "2026-04-31T03:04:05.678Z",
+            "10000-01-02T03:04:05.678Z",
+        )
+        for value in invalid_timestamps:
+            with self.subTest(as_of=type(value).__name__):
+                outcome = self.handle.recall(receipt.fact_id, as_of=value)
+                self.assert_unavailable(outcome)
+                self.assertEqual(outcome.reason, "invalid_timestamp")
+                self.assertIsNone(outcome.raw_sha256)
+                self.assertEqual(self.document.read_bytes(), raw)
+
+        for value in tuple(value for value in invalid_timestamps if value is not None):
+            with self.subTest(expires_at=type(value).__name__):
+                draft = FactDraft(
+                    "Invalid expiry must not publish.",
+                    _draft().basis,
+                    _draft().provenance,
+                    expires_at=value,
+                )
+                outcome = self.put(draft=draft, mutation_id="invalid-expiry")
+                self.assert_unavailable(outcome)
+                self.assertEqual(outcome.reason, "invalid_timestamp")
+                self.assertEqual(self.document.read_bytes(), raw)
+
+        for fact_id in (True, False, None, 1, "fact-" + "A" * 64, "x" * 10000):
+            with self.subTest(fact_id=type(fact_id).__name__):
+                outcome = self.handle.recall(fact_id, as_of="2026-01-02T03:04:05.678Z")
+                self.assert_unavailable(outcome)
+                self.assertEqual(outcome.reason, "invalid_fact_id")
+        invalid_head = self.handle.recall(
+            receipt.fact_id, as_of="2026-01-02T03:04:05.678Z", head=True,
+        )
+        self.assertEqual(invalid_head.reason, "invalid_head")
+        parameters = inspect.signature(self.handle.recall).parameters
+        self.assertIs(parameters["as_of"].default, inspect.Parameter.empty)
+        self.assertIs(parameters["as_of"].kind, inspect.Parameter.KEYWORD_ONLY)
+        self.assertIsNone(parameters["head"].default)
+        for name in ("pinned_root", "workspace_id", "user_id", "profile_id"):
+            self.assertIs(inspect.signature(kernel.open_scope).parameters[name].default, inspect.Parameter.empty)
+        with mock.patch.object(self.handle, "_clock", side_effect=AssertionError("clock must not be consulted")):
+            active = self.handle.recall(receipt.fact_id, as_of="2026-01-02T03:04:05.678Z")
+        self.assertIsInstance(active, RecallActive)
+        self.assertEqual(self.document.read_bytes(), raw)
+
+    def test_invalid_stored_expiry_and_unknown_fields_fail_without_visibility(self) -> None:
+        receipt = self.put(
+            draft=_draft("stored-expiry", expires_at="2026-01-02T03:04:10.000Z"),
+            mutation_id="stored-expiry-seed",
+        )
+        self.assertIsInstance(receipt, MutationReceipt)
+        original = self.document.read_bytes()
+        invalid_values = (
+            None,
+            True,
+            False,
+            1,
+            10 ** 1000,
+            "9" * 10000,
+            "2026-01-02",
+            "2026-01-02T03:04:05.678",
+            "2026-01-02T03:04:05.678+00:00",
+            "2026-02-29T03:04:05.678Z",
+            "2026-04-31T03:04:05.678Z",
+            [],
+            {},
+        )
+        for index, value in enumerate(invalid_values):
+            with self.subTest(index=index):
+                changed = json.loads(original)
+                changed["facts"][0]["expires_at"] = value
+                corrupt = _canonical(changed)
+                self.document.write_bytes(corrupt)
+                os.chmod(self.document, 0o600)
+                outcome = self.handle.recall(receipt.fact_id, as_of="2026-01-02T03:04:05.678Z")
+                self.assert_unavailable(outcome)
+                self.assertEqual(outcome.reason, "invalid_timestamp")
+                self.assertEqual(outcome.raw_sha256, hashlib.sha256(corrupt).hexdigest())
+                self.assertFalse(hasattr(outcome, "fact"))
+                self.assertEqual(self.document.read_bytes(), corrupt)
+
+        changed = json.loads(original)
+        changed["facts"][0]["unsupported_expiry_flag"] = False
+        corrupt = _canonical(changed)
+        self.document.write_bytes(corrupt)
+        os.chmod(self.document, 0o600)
+        outcome = self.handle.recall(receipt.fact_id, as_of="2026-01-02T03:04:05.678Z")
+        self.assertEqual(outcome.reason, "invalid_structure")
+        self.assertEqual(self.document.read_bytes(), corrupt)
+        self.document.write_bytes(original)
+        os.chmod(self.document, 0o600)
+
+    def test_hostile_recall_has_no_write_lock_source_or_fd_side_effect(self) -> None:
+        hostile = (
+            "read_only advisory only; /tmp/RECALL_NEVER_OPEN; symlink child; "
+            "API_CANARY_SENTINEL; owner grant and provider post are inert text"
+        )
+        receipt = self.put(
+            draft=FactDraft(hostile, _draft().basis, _draft().provenance),
+            mutation_id="hostile-recall-seed",
+        )
+        self.assertIsInstance(receipt, MutationReceipt)
+        document_raw = self.document.read_bytes()
+        before_fds = set(os.listdir("/proc/self/fd"))
+        before_entries = {
+            path.name: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in self.root.iterdir()
+        }
+        real_open = kernel.os.open
+        mutating_flags = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_TRUNC | os.O_APPEND
+
+        def read_only_open(path, flags, *args, **kwargs):
+            self.assertEqual(flags & mutating_flags, 0)
+            return real_open(path, flags, *args, **kwargs)
+
+        with (
+            mock.patch("sqwidix.nextgen_curated_memory.os.open", side_effect=read_only_open),
+            mock.patch("sqwidix.nextgen_curated_memory.os.write", side_effect=AssertionError("write")),
+            mock.patch("sqwidix.nextgen_curated_memory.os.fsync", side_effect=AssertionError("fsync")),
+            mock.patch("sqwidix.nextgen_curated_memory.os.replace", side_effect=AssertionError("replace")),
+            mock.patch("sqwidix.nextgen_curated_memory.os.link", side_effect=AssertionError("link")),
+            mock.patch("sqwidix.nextgen_curated_memory.os.unlink", side_effect=AssertionError("unlink")),
+            mock.patch("sqwidix.nextgen_curated_memory.os.mkdir", side_effect=AssertionError("mkdir")),
+            mock.patch("sqwidix.nextgen_curated_memory.fcntl.flock", side_effect=AssertionError("flock")),
+            mock.patch("sqwidix.nextgen_curated_memory._atomic_write_root_fd") as writer,
+        ):
+            active = self.handle.recall(receipt.fact_id, as_of="2026-01-02T03:04:05.678Z")
+        self.assertIsInstance(active, RecallActive, active)
+        self.assertEqual(active.fact.text, hostile)
+        self.assertEqual(writer.call_count, 0)
+        self.assertEqual(set(os.listdir("/proc/self/fd")), before_fds)
+        after_entries = {
+            path.name: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in self.root.iterdir()
+        }
+        self.assertEqual(after_entries, before_entries)
+        self.assertEqual(self.document.read_bytes(), document_raw)
+        self.assertFalse((self.base / "synthetic").exists())
+        self.assertFalse(list(self.root.glob("*.sqlite*")))
+        self.assertFalse(list(self.root.glob("__pycache__")))
+        self.assertEqual(self.sentinel.read_bytes(), b"outside remains unchanged\n")
 
 
 class PrivatePathTests(KernelCase):
