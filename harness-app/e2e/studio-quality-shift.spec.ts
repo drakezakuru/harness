@@ -9,12 +9,24 @@ const MIN = 60_000;
 const TICK = 5 * MIN;
 const NOON = Date.UTC(2026, 10, 30, 12);
 const iso = (ms: number) => new Date(ms).toISOString();
+const emittedShiftModulePath = /^\/assets\/ShiftPanel-[A-Za-z0-9_-]+\.js$/;
+const observedShiftModules = new WeakMap<Page, Set<string>>();
 
 const test = base.extend({
   page: async ({ page, context, baseURL }, use) => {
     const problems: string[] = [];
     const origin = new URL(baseURL!).origin;
     const observe = (p: Page) => {
+      const modules = new Set<string>();
+      observedShiftModules.set(p, modules);
+      p.on("response", response => {
+        const request = response.request(), url = new URL(response.url());
+        // Retain only observed script URL metadata from this build's existing local static boundary.
+        if (request.method() === "GET" && request.resourceType() === "script" && url.origin === origin
+          && !url.username && !url.password && !url.search && !url.hash && emittedShiftModulePath.test(url.pathname)) {
+          modules.add(url.href);
+        }
+      });
       p.on("pageerror", e => problems.push(e.message));
       p.on("console", msg => { if (msg.type() === "error") problems.push(msg.text()); });
       p.on("filechooser", () => problems.push("Unexpected file chooser"));
@@ -236,10 +248,24 @@ async function finishShiftPanelLoading(page: Page, card: Locator) {
   await expect(card.or(loading).first()).toBeVisible();
   if (await loading.isVisible()) {
     const before = await page.evaluate(() => Date.now());
+    let moduleURL: string | undefined;
+    await expect.poll(() => {
+      const urls = [...(observedShiftModules.get(page) ?? new Set<string>())];
+      moduleURL = urls.length === 1 ? urls[0] : undefined;
+      return urls.length;
+    }, "Exactly one same-origin emitted ShiftPanel script must identify the lazy module").toBe(1);
+    if (!moduleURL) throw new Error("Refusing an unobserved or ambiguous ShiftPanel module import");
+    const settlement = page.evaluate(async url => {
+      try { await import(url); return "fulfilled"; }
+      catch { return "rejected"; }
+    }, moduleURL);
+    // expect.poll supplies the existing 4s assertion bound even if native module loading remains pending.
+    await expect.poll(() => settlement, "The observed ShiftPanel module must resolve, not merely exist").toBe("fulfilled");
     await page.clock.runFor(0);
     expect(await page.evaluate(() => Date.now())).toBe(before);
   }
   await expect(loading).toHaveCount(0);
+  await expect(card).toBeVisible();
 }
 
 test("the composer asks before starting; the fixed local review survives RU, reload and Stop", async ({ page }, info) => {
