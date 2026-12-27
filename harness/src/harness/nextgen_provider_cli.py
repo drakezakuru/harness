@@ -1,6 +1,8 @@
-"""Foreground CLI for the explicitly trusted NextGen provider composition.
+"""Foreground CLI for explicitly trusted NextGen provider compositions.
 
-``validate`` performs no provider calls and creates no candidate. ``inspect-once``
+``prepare-once`` assembles one literal offline input set without provider or
+credential access. ``validate`` performs no provider calls and creates no
+candidate. ``inspect-once``
 only reopens already validated state/receipt evidence through read-only database
 connections, without ACK or credential access. ``run-offline``
 is restricted to literal loopback mocks. ``run-once`` is the later live boundary
@@ -26,6 +28,7 @@ from .nextgen_owner_integration import integrate_once
 from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
 from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
 from .nextgen_provider_inspection import inspect_provider_state
+from .nextgen_provider_preparation import prepare_once
 from .nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
 from .nextgen_provider_runtime import (
     ACK_FORMAT, CONFIG_FORMAT, DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError,
@@ -352,6 +355,8 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
 
 
 def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
+    if arguments.command == "prepare-once":
+        return prepare_once(arguments)
     if arguments.command == "integrate-once":
         composition = _composition(arguments.composition, arguments.harness_config)
         state = _state_path(arguments.state_dir, Path(composition.source_repository))
@@ -443,6 +448,28 @@ def _parser() -> argparse.ArgumentParser:
             )
         if name in {"validate", "run-offline", "run-once"}:
             command.add_argument("--pair-reviews", action="store_true", default=False)
+    prepare = commands.add_parser(
+        "prepare-once", help="Assemble one literal offline-loopback provider input set",
+    )
+    sources = prepare.add_mutually_exclusive_group(required=True)
+    sources.add_argument("--source-repository", help="Existing canonical private prebound source")
+    sources.add_argument("--fixture-root", help="New private Git fixture to create, or exact replay")
+    prepare.add_argument("--branch", required=True)
+    prepare.add_argument("--program-id", required=True)
+    prepare.add_argument("--task-id", required=True)
+    prepare.add_argument("--target", required=True, help="One new relative unprotected target path")
+    prepare.add_argument("--content", required=True, help="Exact bounded UTF-8 target content")
+    prepare.add_argument("--base-url", required=True, help="Literal loopback OpenAI-compatible base URL")
+    prepare.add_argument("--model", required=True, help="Explicit offline mock model identity")
+    prepare.add_argument("--key-file", required=True, help="Canonical owned 0600 key reference; bytes not read")
+    prepare.add_argument("--seconds", default="30", help="Finite route/task seconds in the existing 0.001..300 bounds")
+    prepare.add_argument("--output-dir", required=True, help="Dedicated private directory for three new outputs")
+    prepare.add_argument("--state-dir", required=True, help="Selected future run state; not created by preparation")
+    for name in ("live-ack", "decision-ref", "fallback-url", "fallback-model", "fallback-key-file",
+                 "retry-max", "max-tokens", "model-profile", "goal", "config-extra"):
+        prepare.add_argument("--" + name, default=None, help=argparse.SUPPRESS)
+    for name in ("resume", "model-verified"):
+        prepare.add_argument("--" + name, action="store_true", default=False, help=argparse.SUPPRESS)
     integrate = commands.add_parser(
         "integrate-once", help="Inspect or explicitly fast-forward one reviewed detached candidate",
     )
