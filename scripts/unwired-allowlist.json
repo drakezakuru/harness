@@ -44,6 +44,11 @@
     "since": "0.1.51",
     "wire_by": null
   },
+  "harness.nextgen_owner_integration": {
+    "reason": "Explicit owner-gated reviewed-candidate integration invoked through python -m sqwidix.nextgen_provider_cli integrate-once and covered by real private Git/CLI tests; its allowlisted module-main parent is not followed by the static import graph.",
+    "since": "0.1.51",
+    "wire_by": null
+  },
   "harness.offline_worker": {
     "reason": "Stage-three simulator (explicitly not a deployable worker); exercised only by tests and harness.persistent_worker.",
     "since": "0.1.4.5",

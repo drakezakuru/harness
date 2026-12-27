@@ -62,6 +62,26 @@ harness plan ingest --root DIR [--root DIR]... [--out FILE] [--json] [--gate-all
 Пакет имеет строгую схему и digest; повторная запись в `--out` при неизменных
 исходниках не меняет файл. Сеть и модель не используются.
 
+## NextGen: owner integration reviewed candidate
+
+`python3 -B -m sqwidix.nextgen_provider_cli integrate-once` сначала только читает
+уже принятый detached candidate. Нужно явно указать `--composition`, `--state-dir`,
+`--destination` (канонический исходный prebound repository) и `--branch`
+(не `main`/`master`). Без `--apply` Git, SQL, outbox и owner receipt не меняются.
+
+Только явный вызов доверенным локальным оператором с `--apply` выполняет один
+`git merge --ff-only` точного reviewed candidate. Этот CLI-жест владельца не
+является криптографической аутентификацией и не возникает из вывода модели или
+child/provider. Маршрут не принимает `--live-ack`/`--resume`, не читает live ACK,
+не разрешает credentials и не вызывает provider/model/catalog.
+
+Исторические review/outbox records остаются неизменными. Отдельный canonical
+owner-integration outcome в private state (`0700`/`0600`) фиксирует candidate,
+review, до/после HEAD/tree и target hash; `model_verified` всегда `false`.
+Повтор безопасен только при полном совпадении Git и успешного receipt. После
+мутации при ошибке проверки/receipt результат — `applied_receipt_unconfirmed`,
+без автоматического rollback или повторного Git mutation.
+
 ## Проектные команды CLI
 
 ```bash

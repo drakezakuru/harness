@@ -22,6 +22,7 @@ from typing import Any
 from .atomic_write import atomic_write_text
 from .model import validate_provider_call_receipt
 from .nextgen_policy import PolicyError, prebind_root
+from .nextgen_owner_integration import integrate_once
 from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
 from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
 from .nextgen_provider_inspection import inspect_provider_state
@@ -351,6 +352,11 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
 
 
 def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
+    if arguments.command == "integrate-once":
+        composition = _composition(arguments.composition, arguments.harness_config)
+        state = _state_path(arguments.state_dir, Path(composition.source_repository))
+        return integrate_once(composition, state, destination=arguments.destination,
+                              branch=arguments.branch, apply=arguments.apply)
     if arguments.command == "inspect-once":
         if arguments.as_of_unix_s is not None and not arguments.recovery:
             raise ProviderCliError("provider:recovery_clock_requires_recovery")
@@ -437,6 +443,20 @@ def _parser() -> argparse.ArgumentParser:
             )
         if name in {"validate", "run-offline", "run-once"}:
             command.add_argument("--pair-reviews", action="store_true", default=False)
+    integrate = commands.add_parser(
+        "integrate-once", help="Inspect or explicitly fast-forward one reviewed detached candidate",
+    )
+    integrate.add_argument("--composition", required=True)
+    integrate.add_argument("--harness-config", default=DEFAULT_HARNESS_CONFIG)
+    integrate.add_argument("--state-dir", required=True)
+    integrate.add_argument("--destination", required=True,
+                           help="Canonical original prebound repository, never a borrowed worktree")
+    integrate.add_argument("--branch", required=True,
+                           help="Declared non-default branch matching the original composition")
+    integrate.add_argument("--apply", action="store_true", default=False,
+                           help="Explicit owner gesture; without it the command is strictly read-only")
+    integrate.add_argument("--live-ack", default="", help=argparse.SUPPRESS)
+    integrate.add_argument("--resume", action="store_true", help=argparse.SUPPRESS)
     return parser
 
 
@@ -453,13 +473,21 @@ def main(argv=None, *, stdout=None, stderr=None) -> int:
     stderr = sys.stderr if stderr is None else stderr
     try:
         arguments = _parser().parse_args(sys.argv[1:] if argv is None else list(argv))
+        if arguments.command == "integrate-once" and arguments.live_ack:
+            raise ProviderConfigError("owner:live_ack_forbidden")
+        if arguments.command == "integrate-once" and arguments.resume:
+            raise ProviderConfigError("owner:resume_forbidden")
         if arguments.command in {"validate", "inspect-once", "run-offline", "stop", "status"} \
                 and (arguments.live_ack or arguments.resume):
             raise ProviderConfigError("provider:unexpected_ack_or_resume")
         if arguments.command == "run-offline" and not _composition(
                 arguments.composition, arguments.harness_config).offline:
             raise ProviderConfigError("provider:offline_mode_required")
-        print(canonical(_dispatch(arguments)).decode("utf-8"), file=stdout)
+        result = _dispatch(arguments)
+        print(canonical(result).decode("utf-8"), file=stdout)
+        if arguments.command == "integrate-once" \
+                and result.get("decision") == "applied_receipt_unconfirmed":
+            return 2
         return 0
     except (ProviderConfigError, ProviderCliError, PolicyError, WorkError, OSError, ValueError, TypeError) as exc:
         print(canonical({"error": _safe_error(exc)}).decode("utf-8"), file=stderr)
