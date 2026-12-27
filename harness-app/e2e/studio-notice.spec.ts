@@ -188,7 +188,7 @@ test.describe("Russian cycle outcome", () => {
     await expect(notice.getByRole("button", { name: "Скрыть", exact: true })).toBeVisible();
     await page.reload();
     await openCycleDetails(page);
-    await expect(page.getByRole("region", { name: /^Cycle status|Статус цикла$/ })).toContainText("completed");
+    await expect(page.getByRole("region", { name: /^Cycle status|Статус цикла$/ })).toContainText("Завершён");
     await expect(page.getByTestId("cycle-outcome-notice")).toHaveCount(0);
   });
 });
