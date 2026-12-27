@@ -17,6 +17,7 @@ import { PREVIEW_FOLDER, runForFolder, useOptionalCycle } from "../cycle/store";
 
 import { useStudio } from "../studio";
 import { useI18n, useMessage } from "../i18n";
+import { useQualityShift } from "../quality/useQualityShift";
 import { chatCount } from "./chatCounts";
 import CycleFeed from "./CycleFeed";
 import AgentFace from "../components/AgentFace";
@@ -30,6 +31,10 @@ import { cycleAgentTabId, cycleTabId } from "./cycleTabs";
 import "../styles/chat.css";
 
 const ShiftPanel = lazy(() => import("../quality/ShiftPanel"));
+function ShiftPanelLoadingStatus() {
+  const { shift } = useQualityShift(), { t } = useI18n();
+  return shift ? <p role="status">{t("Loading local QA…", "Загрузка локальной проверки…")}</p> : null;
+}
 const MarkdownView = lazy(() => import("../components/MarkdownView"));
 const CheckpointRail = lazy(() => import("./CheckpointRail"));
 const FileClaimBadge = lazy(() => import("./FileClaimBadge"));
@@ -398,7 +403,7 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
       {!!lastCycle?.suggestions?.length && !cycle?.midCycleLocked && <SuggestionChips chips={lastCycle.suggestions} onSelect={prompt => studio.setDraft(prompt)} />}
       {current?.checkpointStep !== undefined && <small>{t(`Durable checkpoint: step ${current.checkpointStep}`, `Сохранённая точка: шаг ${current.checkpointStep}`)}</small>}
       <CyclePanel folderId={studio.folderId} folderName={folderName} threadId={thread?.id ?? "default"} />
-      <Suspense fallback={null}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}
+      <Suspense fallback={<ShiftPanelLoadingStatus />}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}
       {current && waitingForDecision(current) && !["starting", "recovering", "stopping"].includes(current.state)
         ? <DecisionSlot run={current} />
         : <Composer narrow={tab !== null} />}
