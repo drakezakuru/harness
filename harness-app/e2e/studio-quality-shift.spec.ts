@@ -113,9 +113,60 @@ async function qaLifecycleObservations(page: Page) {
     const records = Reflect.get(window, key) as { stage: string; at: number | null }[] | unknown;
     if (!Array.isArray(records)) return [];
     const allowed = new Set(stages);
-    return records.filter(entry => entry && allowed.has(entry.stage) &&
+    return records.slice(0, 64).filter(entry => entry && allowed.has(entry.stage) &&
       (entry.at === null || (typeof entry.at === "number" && Number.isFinite(entry.at))));
   }, { key: lifecycleRecordsKey, stages: lifecycleStages });
+}
+async function qaRenderInvocations(page: Page) {
+  // Only exact, bounded invocation records are returned; lifecycle records remain a separate type.
+  return page.evaluate(key => {
+    const records = Reflect.get(window, key) as unknown;
+    if (!Array.isArray(records)) return [];
+    const observations: { kind: "render-entry"; branch: "proposal" | "summary" | "empty"; at: number | null }[] = [];
+    for (const value of records.slice(0, 64)) {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+      const entry = value as Record<string, unknown>, keys = Object.keys(entry);
+      if (keys.length !== 3 || !["kind", "branch", "at"].every(key => keys.includes(key))) continue;
+      const branch = entry.branch, at = entry.at;
+      if (entry.kind !== "render-entry" || (branch !== "proposal" && branch !== "summary" && branch !== "empty")) continue;
+      if (at !== null && (typeof at !== "number" || !Number.isFinite(at))) continue;
+      observations.push({ kind: "render-entry", branch, at });
+    }
+    return observations;
+  }, lifecycleRecordsKey);
+}
+async function qaDiagnosticSequence(page: Page) {
+  // Preserve shared-buffer order without exposing any payload other than known diagnostic enums.
+  return page.evaluate(({ key, stages }) => {
+    const records = Reflect.get(window, key) as unknown;
+    if (!Array.isArray(records)) return [];
+    const allowed = new Set(stages), sequence: string[] = [];
+    for (const value of records.slice(0, 64)) {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+      const entry = value as Record<string, unknown>, at = entry.at;
+      if (at !== null && (typeof at !== "number" || !Number.isFinite(at))) continue;
+      if (typeof entry.stage === "string" && allowed.has(entry.stage)) {
+        sequence.push(entry.stage);
+        continue;
+      }
+      const keys = Object.keys(entry), branch = entry.branch;
+      if (keys.length === 3 && ["kind", "branch", "at"].every(key => keys.includes(key)) &&
+        entry.kind === "render-entry" && (branch === "proposal" || branch === "summary" || branch === "empty")) {
+        sequence.push(`render-entry:${branch}`);
+      }
+    }
+    return sequence;
+  }, { key: lifecycleRecordsKey, stages: lifecycleStages });
+}
+async function logQAPanelObservations(page: Page) {
+  try {
+    const [lifecycle, renderInvocations] = await Promise.all([qaLifecycleObservations(page), qaRenderInvocations(page)]);
+    console.log("qa-lifecycle-observations: " + JSON.stringify(lifecycle));
+    console.log("qa-render-invocations: " + JSON.stringify(renderInvocations));
+  } catch {
+    console.log("qa-lifecycle-observations: unavailable");
+    console.log("qa-render-invocations: unavailable");
+  }
 }
 const diagnosticRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -263,9 +314,14 @@ function expectCheckpointReadable(snapshot: QualityShift) {
 }
 
 async function start(page: Page) {
-  await send(page, COMMAND);
-  await button(proposal(page), "Start local QA").click();
-  await expect(button(shift(page), "Stop local QA")).toBeVisible();
+  try {
+    await send(page, COMMAND);
+    await button(proposal(page), "Start local QA").click();
+    await expect(button(shift(page), "Stop local QA")).toBeVisible();
+  } catch (error) {
+    await logQAPanelObservations(page);
+    throw error;
+  }
 }
 async function inlineAboveComposer(card: Locator, field: Locator) {
   const [box, input] = await Promise.all([card.boundingBox(), field.boundingBox()]);
@@ -303,11 +359,7 @@ async function finishShiftPanelLoading(page: Page, card: Locator) {
     await expect(loading).toHaveCount(0);
     await expect(card).toBeVisible();
   } catch (error) {
-    try {
-      console.log("qa-lifecycle-observations: " + JSON.stringify(await qaLifecycleObservations(page)));
-    } catch {
-      console.log("qa-lifecycle-observations: unavailable");
-    }
+    await logQAPanelObservations(page);
     throw error;
   }
 }
@@ -444,15 +496,24 @@ test("a bare command in a thread saves a generic objective, never the thread or 
   await expect(editor(page)).toHaveValue(draft);
 });
 
-test("diagnostic marks follow lazy completion and the real panel commit", async ({ page }) => {
+test("diagnostic marks follow lazy completion, render entry and the real panel commit", async ({ page }) => {
   await start(page); // The real QA region and Stop control must be visible before reading diagnostics.
-  const observations = await qaLifecycleObservations(page), stages = observations.map(entry => entry.stage);
+  const [observations, invocations, sequence] = await Promise.all([qaLifecycleObservations(page), qaRenderInvocations(page), qaDiagnosticSequence(page)]);
+  const stages = observations.map(entry => entry.stage);
   expect(observations.length).toBeLessThanOrEqual(64);
+  expect(invocations.length).toBeLessThanOrEqual(64);
   const factory = stages.indexOf("lazy-factory"), fulfilled = stages.indexOf("lazy-fulfilled"), committed = stages.indexOf("summary-commit");
   expect(factory).toBeGreaterThanOrEqual(0);
   expect(fulfilled).toBeGreaterThan(factory);
   expect(committed).toBeGreaterThan(fulfilled);
   expect(stages).not.toContain("lazy-rejected");
+  expect(invocations.some(entry => entry.branch === "summary")).toBe(true);
+  const tracedFactory = sequence.indexOf("lazy-factory"), tracedFulfilled = sequence.indexOf("lazy-fulfilled");
+  const tracedEntry = sequence.indexOf("render-entry:summary"), tracedCommit = sequence.indexOf("summary-commit");
+  expect(tracedFactory).toBeGreaterThanOrEqual(0);
+  expect(tracedFulfilled).toBeGreaterThan(tracedFactory);
+  expect(tracedEntry).toBeGreaterThan(tracedFulfilled);
+  expect(tracedCommit).toBeGreaterThan(tracedEntry);
   const before = await checkpoint(page);
   await button(shift(page), "Stop local QA").click();
   const after = await checkpoint(page);

@@ -5,6 +5,7 @@ import { isValidShiftObjective, parseShiftCommand, PASS_INTERVAL_MS, reconcileSh
 const KEY = "harness.studio.quality-session.v1";
 export type QualityShiftLifecycleStage = "lazy-factory" | "lazy-fulfilled" | "lazy-rejected" |
   "proposal-commit" | "proposal-cleanup" | "summary-commit" | "summary-cleanup" | "empty-commit" | "empty-cleanup";
+export type QualityShiftRenderBranch = "proposal" | "summary" | "empty";
 // Only an exact true from the local fixture enables observation. Garbage or absence is a no-op,
 // and this flag is never a readiness, authority or controller input.
 type LifecycleGlobal = typeof globalThis & {
@@ -13,6 +14,7 @@ type LifecycleGlobal = typeof globalThis & {
 };
 const lifecycleRecords = "__SQWIDIX_QA_LIFECYCLE_RECORDS__";
 const lifecycleStages = new Set<QualityShiftLifecycleStage>(["lazy-factory", "lazy-fulfilled", "lazy-rejected", "proposal-commit", "proposal-cleanup", "summary-commit", "summary-cleanup", "empty-commit", "empty-cleanup"]);
+type RenderEntryRecord = { kind: "render-entry"; branch: QualityShiftRenderBranch; at: number | null };
 export function qualityShiftLifecycleDiagnosticsEnabled() {
   return (globalThis as LifecycleGlobal).__SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__ === true;
 }
@@ -23,6 +25,16 @@ export function markQualityShiftLifecycle(stage: QualityShiftLifecycleStage) {
   if (!Array.isArray(records) || records.length >= 64 || !lifecycleStages.has(stage)) return;
   const monotonic = performance.now();
   records.push({ stage, at: Number.isFinite(monotonic) ? Math.round(monotonic * 1000) / 1000 : null });
+}
+export function markQualityShiftRenderEntry(branch: QualityShiftRenderBranch) {
+  if (!qualityShiftLifecycleDiagnosticsEnabled()) return;
+  const records = (globalThis as LifecycleGlobal)[lifecycleRecords];
+  // Invocation is not a commit or readiness signal; it shares only the fixture's bounded channel.
+  if (!Array.isArray(records) || records.length >= 64 ||
+    (branch !== "proposal" && branch !== "summary" && branch !== "empty")) return;
+  const monotonic = performance.now();
+  const entry: RenderEntryRecord = { kind: "render-entry", branch, at: Number.isFinite(monotonic) ? Math.round(monotonic * 1000) / 1000 : null };
+  records.push(entry);
 }
 type Proposal = NonNullable<ReturnType<typeof parseShiftCommand>>;
 type PersistenceError = "save" | "clear" | null;
