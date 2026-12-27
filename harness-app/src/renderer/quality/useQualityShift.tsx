@@ -5,15 +5,24 @@ import { isValidShiftObjective, parseShiftCommand, PASS_INTERVAL_MS, reconcileSh
 const KEY = "harness.studio.quality-session.v1";
 export type QualityShiftLifecycleStage = "lazy-factory" | "lazy-fulfilled" | "lazy-rejected" |
   "proposal-commit" | "proposal-cleanup" | "summary-commit" | "summary-cleanup" | "empty-commit" | "empty-cleanup";
-const lifecyclePrefix = "sqwidix:local-qa:lifecycle:";
 // Only an exact true from the local fixture enables observation. Garbage or absence is a no-op,
 // and this flag is never a readiness, authority or controller input.
-type LifecycleGlobal = typeof globalThis & { __SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__?: unknown };
+type LifecycleGlobal = typeof globalThis & {
+  __SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__?: unknown;
+  __SQWIDIX_QA_LIFECYCLE_RECORDS__?: unknown;
+};
+const lifecycleRecords = "__SQWIDIX_QA_LIFECYCLE_RECORDS__";
+const lifecycleStages = new Set<QualityShiftLifecycleStage>(["lazy-factory", "lazy-fulfilled", "lazy-rejected", "proposal-commit", "proposal-cleanup", "summary-commit", "summary-cleanup", "empty-commit", "empty-cleanup"]);
 export function qualityShiftLifecycleDiagnosticsEnabled() {
   return (globalThis as LifecycleGlobal).__SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__ === true;
 }
 export function markQualityShiftLifecycle(stage: QualityShiftLifecycleStage) {
-  if (qualityShiftLifecycleDiagnosticsEnabled()) performance.mark(`${lifecyclePrefix}${stage}`);
+  if (!qualityShiftLifecycleDiagnosticsEnabled()) return;
+  const records = (globalThis as LifecycleGlobal)[lifecycleRecords];
+  // Only a present fixture-provisioned array is written. Missing/invalid/full input deliberately skips.
+  if (!Array.isArray(records) || records.length >= 64 || !lifecycleStages.has(stage)) return;
+  const monotonic = performance.now();
+  records.push({ stage, at: Number.isFinite(monotonic) ? Math.round(monotonic * 1000) / 1000 : null });
 }
 type Proposal = NonNullable<ReturnType<typeof parseShiftCommand>>;
 type PersistenceError = "save" | "clear" | null;
