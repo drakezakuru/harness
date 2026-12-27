@@ -14,6 +14,7 @@ const MAX_RUN_KEY_CHARS = MAX_ID_PART_CHARS * 3 + 16;
 type TerminalKind = Extract<CycleState, "completed" | "stopped" | "error" | "crashed">;
 type StoredRecord = { key: string; seq: number; kind: TerminalKind; dismissed: boolean };
 type Notice = StoredRecord & { id: string };
+type StorageState = { available: boolean; records: StoredRecord[]; duplicateKeys: ReadonlySet<string> };
 
 const outcomeCopy: Record<TerminalKind, readonly [string, string]> = {
   completed: ["Cycle completed", "Цикл завершён"],
@@ -75,40 +76,62 @@ function storedRecord(value: unknown): StoredRecord | null {
   return { key: record.key, seq, kind, dismissed: record.dismissed };
 }
 
-function readRecords(): { available: boolean; records: StoredRecord[] } {
+function readRecords(): StorageState {
   try {
     const raw = window.localStorage.getItem(CYCLE_OUTCOME_STORAGE_KEY);
-    if (raw === null) return { available: true, records: [] };
-    if (utf8Bytes(raw) > MAX_STORAGE_BYTES) return { available: false, records: [] };
+    if (raw === null) return { available: true, records: [], duplicateKeys: new Set<string>() };
+    if (utf8Bytes(raw) > MAX_STORAGE_BYTES) return { available: false, records: [], duplicateKeys: new Set<string>() };
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { available: false, records: [] };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { available: false, records: [], duplicateKeys: new Set<string>() };
     const envelope = parsed as Record<string, unknown>;
-    if (envelope.v !== 1 || !Array.isArray(envelope.records)) return { available: false, records: [] };
+    if (envelope.v !== 1 || !Array.isArray(envelope.records)) return { available: false, records: [], duplicateKeys: new Set<string>() };
     const records: StoredRecord[] = [];
+    const seenKeys = new Set<string>();
     const duplicateKeys = new Set<string>();
     for (const item of envelope.records) {
       const record = storedRecord(item);
       if (!record) continue;
-      if (records.some(existing => existing.key === record.key)) duplicateKeys.add(record.key);
-      else records.push(record);
+      if (seenKeys.has(record.key)) duplicateKeys.add(record.key);
+      else seenKeys.add(record.key);
+      records.push(record);
     }
-    return { available: true, records: records.filter(record => !duplicateKeys.has(record.key)).slice(-MAX_RECORDS) };
+    return { available: true, records, duplicateKeys };
   } catch {
-    return { available: false, records: [] };
+    return { available: false, records: [], duplicateKeys: new Set<string>() };
   }
 }
 
-function writeRecords(records: StoredRecord[]): boolean {
+function writeRecords(records: StoredRecord[], required?: StoredRecord): boolean {
   try {
-    let bounded = records.slice(-MAX_RECORDS);
-    let serialized = JSON.stringify({ v: 1, records: bounded }) ?? "";
-    while (bounded.length > 1 && utf8Bytes(serialized) > MAX_STORAGE_BYTES) {
-      bounded = bounded.slice(1);
-      serialized = JSON.stringify({ v: 1, records: bounded }) ?? "";
+    const seen = new Set<string>();
+    const duplicateKeys = new Set<string>();
+    for (const record of records) {
+      if (seen.has(record.key)) duplicateKeys.add(record.key);
+      else seen.add(record.key);
     }
-    if (utf8Bytes(serialized) > MAX_STORAGE_BYTES) return false;
-    window.localStorage.setItem(CYCLE_OUTCOME_STORAGE_KEY, serialized);
-    return true;
+    if (duplicateKeys.size > MAX_RECORDS) return false;
+
+    // A duplicate group is a durable ambiguity fence, not duplicate task identities to merge
+    // or evict. Bound ordinary records by unique key while preserving whole duplicate groups.
+    const ordinaryKeys: string[] = [];
+    for (const record of records) {
+      if (!duplicateKeys.has(record.key) && !ordinaryKeys.includes(record.key)) ordinaryKeys.push(record.key);
+    }
+    const retainedKeys = ordinaryKeys.slice(-Math.max(0, MAX_RECORDS - duplicateKeys.size));
+    const retained = new Set(retainedKeys);
+    while (true) {
+      const bounded = records.filter(record => duplicateKeys.has(record.key) || retained.has(record.key));
+      if (required && !bounded.some(record => record.key === required.key && record.seq === required.seq
+        && record.kind === required.kind && record.dismissed === required.dismissed)) return false;
+      const serialized = JSON.stringify({ v: 1, records: bounded }) ?? "";
+      if (utf8Bytes(serialized) <= MAX_STORAGE_BYTES) {
+        window.localStorage.setItem(CYCLE_OUTCOME_STORAGE_KEY, serialized);
+        return true;
+      }
+      const oldest = retainedKeys.shift();
+      if (oldest === undefined) return false;
+      retained.delete(oldest);
+    }
   } catch {
     return false;
   }
@@ -121,29 +144,31 @@ function upsert(records: StoredRecord[], next: StoredRecord): StoredRecord[] {
 /** Record a terminal baseline without presenting it as a new outcome. */
 function retainBaseline(key: string, seq: number, kind: TerminalKind): void {
   const stored = readRecords();
-  if (!stored.available) return;
+  if (!stored.available || stored.duplicateKeys.has(key)) return;
   const previous = stored.records.find(record => record.key === key);
   if (previous && previous.seq >= seq) return;
-  writeRecords(upsert(stored.records, { key, seq, kind, dismissed: false }));
+  const next = { key, seq, kind, dismissed: false };
+  writeRecords(upsert(stored.records, next), next);
 }
 
 /** Mark a fresh transition handled before making it visible. */
 function retainFresh(key: string, seq: number, kind: TerminalKind): Notice | "duplicate" | null {
   const stored = readRecords();
-  if (!stored.available) return null;
+  if (!stored.available || stored.duplicateKeys.has(key)) return null;
   const previous = stored.records.find(record => record.key === key);
   if (previous && previous.seq >= seq) return "duplicate";
   const record = { key, seq, kind, dismissed: false };
-  if (!writeRecords(upsert(stored.records, record))) return null;
+  if (!writeRecords(upsert(stored.records, record), record)) return null;
   return { ...record, id: eventId(key, seq) };
 }
 
 function persistDismissal(notice: Notice): void {
   const stored = readRecords();
-  if (!stored.available) return;
+  if (!stored.available || stored.duplicateKeys.has(notice.key)) return;
   const current = stored.records.find(record => record.key === notice.key);
   if (!current || current.seq !== notice.seq || current.kind !== notice.kind) return;
-  writeRecords(upsert(stored.records, { ...current, dismissed: true }));
+  const dismissed = { ...current, dismissed: true };
+  writeRecords(upsert(stored.records, dismissed), dismissed);
 }
 
 export function CycleOutcomeNotice({ kind, onDismiss }: { kind: TerminalKind; onDismiss: () => void }) {

@@ -211,6 +211,40 @@ describe("CycleOutcomeNotice wired to CycleProvider and realCycleReducer", () =>
     expect(stored()?.records).toEqual([{ key: keyFor(CYCLE, FOLDER, "sha256:foreign-token"), seq: 2, kind: "completed", dismissed: false }]);
   });
 
+  it("rejects duplicate handled identities without discarding unrelated persisted history", async () => {
+    const handled = { key: keyFor(CYCLE), seq: 2, kind: "completed", dismissed: true };
+    const unrelated = { key: keyFor("cycle-other", "other-folder", "sha256:other"), seq: 7, kind: "completed", dismissed: true };
+    const raw = JSON.stringify({ v: 1, records: [handled, handled, unrelated] });
+    localStorage.setItem(CYCLE_OUTCOME_STORAGE_KEY, raw);
+    const desktop = fixture([row(CYCLE, "running", 1), row("cycle-independent", "running", 4)]);
+    const view = await mount(desktop);
+
+    // Actual public path: running@1 becomes completed@2 even though that canonical
+    // outcome was already handled. Corrupt duplicate history must not be forgotten.
+    desktop.emit(CYCLE, 2, "finished", { partial: false, stop_reason: "finish" });
+    expect(notice()).toBeNull();
+    expect(localStorage.getItem(CYCLE_OUTCOME_STORAGE_KEY)).toBe(raw);
+    expect(stored()?.records).toContainEqual(unrelated);
+
+    // A genuinely new run in the same folder retains the other task's ambiguity fence
+    // and the unrelated record while following its normal present/dismiss contract.
+    desktop.emit("cycle-independent", 5, "finished", { partial: false, stop_reason: "finish" });
+    expect(notice()?.getAttribute("data-cycle-outcome")).toBe("completed");
+    let records = stored()!.records;
+    expect(records.filter(record => record.key === handled.key)).toEqual([handled, handled]);
+    expect(records).toContainEqual(unrelated);
+    expect(records).toContainEqual({ key: keyFor("cycle-independent"), seq: 5, kind: "completed", dismissed: false });
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    records = stored()!.records;
+    expect(records.filter(record => record.key === handled.key)).toEqual([handled, handled]);
+    expect(records).toContainEqual(unrelated);
+    expect(records).toContainEqual({ key: keyFor("cycle-independent"), seq: 5, kind: "completed", dismissed: true });
+
+    view.unmount();
+    await mount(fixture([row(CYCLE, "completed", 2), row("cycle-independent", "completed", 5)]));
+    expect(notice()).toBeNull();
+  });
+
   it("preserves unrelated valid records and never reflects hostile payload fields", async () => {
     const unrelated = { key: keyFor("cycle-other", "other-folder", "sha256:other"), seq: 7, kind: "completed", dismissed: true };
     localStorage.setItem(CYCLE_OUTCOME_STORAGE_KEY, JSON.stringify({ v: 1, records: [unrelated, { key: 4, seq: true }] }));
