@@ -63,6 +63,25 @@ const test = base.extend({
     await page.clock.install({ time: new Date(NOON - MIN) });
     await page.clock.pauseAt(new Date(NOON));
     await page.goto("/");
+    const bootstrap = await page.evaluate(sentinel => {
+      const flag = Reflect.get(window, "__SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__") === true;
+      const result = { flag, markWritten: false, readCount: -1, finiteTimestamp: false, ownMarkCleared: false };
+      try {
+        performance.mark(sentinel); // One test-owned primitive, never a QA stage or readiness event.
+        result.markWritten = true;
+        const entries = performance.getEntriesByName(sentinel, "mark");
+        result.readCount = entries.length;
+        result.finiteTimestamp = entries.length === 1 && Number.isFinite(entries[0]?.startTime);
+      } catch { /* Report only the bounded platform fields below. */ }
+      try {
+        performance.clearMarks(sentinel);
+        result.ownMarkCleared = performance.getEntriesByName(sentinel, "mark").length === 0;
+      } catch { /* A failed native cleanup remains false in the bounded result. */ }
+      return result;
+    }, "sqwidix:local-qa:bootstrap-sentinel");
+    expect(bootstrap, "Local QA diagnostics must round-trip the runtime flag and one fixture-owned sentinel").toEqual({
+      flag: true, markWritten: true, readCount: 1, finiteTimestamp: true, ownMarkCleared: true,
+    });
     await use(page);
     expect(problems, "Only local static assets and boot metadata are allowed").toEqual([]);
   },
