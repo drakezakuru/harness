@@ -6,7 +6,7 @@ import ShiftPanel from "../../src/renderer/quality/ShiftPanel";
 import { collectChecks } from "../../src/renderer/quality/checks";
 import { PASS_INTERVAL_MS, recordPass, startShift, stopShift, type Observation } from "../../src/renderer/quality/shift";
 const { hook } = vi.hoisted(() => ({ hook: vi.fn() }));
-vi.mock("../../src/renderer/quality/useQualityShift", () => ({ useQualityShift: hook }));
+vi.mock("../../src/renderer/quality/useQualityShift", () => ({ markQualityShiftLifecycle: () => {}, useQualityShift: hook }));
 const at = Date.UTC(2026, 10, 30, 14, 30);
 const sample: Observation[] = [
   { id: "language", status: "pass", detail: "en" },
