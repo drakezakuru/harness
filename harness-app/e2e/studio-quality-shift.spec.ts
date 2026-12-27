@@ -352,8 +352,9 @@ async function finishShiftPanelLoading(page: Page, card: Locator) {
     }, moduleURL);
     // expect.poll supplies the existing 4s assertion bound even if native module loading remains pending.
     await expect.poll(() => settlement, "The observed ShiftPanel module must resolve, not merely exist").toBe("fulfilled");
-    await page.clock.runFor(0);
-    expect(await page.evaluate(() => Date.now())).toBe(before);
+    // Drive the explicit 300 ms Suspense fallback-retry throttle, not a convenience wait.
+    await page.clock.runFor(300);
+    expect(await page.evaluate(() => Date.now())).toBe(before + 300);
   }
   try {
     await expect(loading).toHaveCount(0);
