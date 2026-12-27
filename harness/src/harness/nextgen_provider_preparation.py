@@ -285,7 +285,12 @@ def _harness_bytes(route: ProviderRoute) -> bytes:
     ))).encode("utf-8")
 
 
-def _publish(descriptor: int, name: str, raw: bytes) -> None:
+def _file_fingerprint(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+            info.st_mode, info.st_uid, info.st_gid, info.st_nlink)
+
+
+def _publish(descriptor: int, name: str, raw: bytes) -> tuple[bytes, tuple[int, ...]]:
     if name not in MANAGED_OUTPUTS:
         raise ProviderConfigError("provider:prepare_output_name")
     opened = -1
@@ -324,14 +329,44 @@ def _publish(descriptor: int, name: str, raw: bytes) -> None:
             if b"".join(chunks) != raw:
                 raise ProviderConfigError("provider:prepare_output_conflict")
         latest = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-        if (latest.st_dev, latest.st_ino, latest.st_size, latest.st_mtime_ns) != (
-                info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns):
+        if _file_fingerprint(latest) != _file_fingerprint(info):
             raise ProviderConfigError("provider:prepare_output_changed")
         os.fsync(descriptor)
+        return raw, _file_fingerprint(latest)
     except ProviderConfigError:
         raise
     except OSError as exc:
         raise ProviderConfigError("provider:prepare_output_unavailable") from exc
+    finally:
+        if opened >= 0:
+            os.close(opened)
+
+
+def _read_published(descriptor: int, name: str, raw: bytes,
+                    fingerprint: tuple[int, ...]) -> None:
+    """Reopen one pinned output and compare exact bytes and identity, with bounded IO."""
+    opened = -1
+    try:
+        opened = os.open(name, os.O_RDONLY | _FLAGS, dir_fd=descriptor)
+        if _file_fingerprint(os.fstat(opened)) != fingerprint:
+            raise ProviderConfigError("provider:prepare_output_changed")
+        chunks = []
+        remaining = len(raw) + 1
+        while remaining:
+            chunk = os.read(opened, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        if b"".join(chunks) != raw or _file_fingerprint(os.fstat(opened)) != fingerprint:
+            raise ProviderConfigError("provider:prepare_output_changed")
+        latest = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        if _file_fingerprint(latest) != fingerprint:
+            raise ProviderConfigError("provider:prepare_output_changed")
+    except ProviderConfigError:
+        raise
+    except OSError as exc:
+        raise ProviderConfigError("provider:prepare_output_changed") from exc
     finally:
         if opened >= 0:
             os.close(opened)
@@ -423,12 +458,16 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
     composition_raw = _composition_bytes(probe)
     harness_raw = _harness_bytes(route)
     descriptor = _open_output(output, create=True, expected=output_identity)
+    publications = {}
     try:
-        _publish(descriptor, "composition.json", composition_raw)
-        _publish(descriptor, "harness.toml", harness_raw)
+        publications["composition.json"] = _publish(descriptor, "composition.json", composition_raw)
+        publications["harness.toml"] = _publish(descriptor, "harness.toml", harness_raw)
         composition_path = output / "composition.json"
         harness_path = output / "harness.toml"
         composition, binding = _validated(composition_path, harness_path)
+        if _composition_bytes(composition) != composition_raw \
+                or _harness_bytes(composition.primary) != harness_raw:
+            raise ProviderConfigError("provider:prepare_output_changed")
         files = []
         for name, kind, raw in (("composition.json", "canonical-json", composition_raw),
                                 ("harness.toml", "toml", harness_raw)):
@@ -465,14 +504,33 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
         report_raw = canonical(report)
         if len(report_raw) > 65536:
             raise ProviderConfigError("provider:prepare_report_bounds")
-        _publish(descriptor, "prepare-report.json", report_raw)
+        publications["prepare-report.json"] = _publish(descriptor, "prepare-report.json", report_raw)
+        saved, saved_raw, _saved_path = read_private_json(output / "prepare-report.json")
+        if saved != report or saved_raw != report_raw:
+            raise ProviderConfigError("provider:prepare_report_readback")
+        final_composition, final_binding = _validated(composition_path, harness_path)
+        if final_composition != composition or final_binding != binding:
+            raise ProviderConfigError("provider:prepare_output_changed")
+        report_binding = (
+            report["config_digest"], report["route_sha256"], report["source_repository"],
+            report["source_branch"], report["source_sha"], report["source_tree_sha256"],
+            report["target"], report["target_bytes"], report["target_sha256"],
+        )
+        final_binding_fields = (
+            final_composition.config_digest, final_composition.route_digest,
+            final_composition.source_repository, final_composition.branch,
+            final_composition.base_sha, final_composition.base_tree, final_composition.target,
+            len(final_composition.content.encode("utf-8")),
+            hashlib.sha256(final_composition.content.encode("utf-8")).hexdigest(),
+        )
+        if report_binding != final_binding_fields:
+            raise ProviderConfigError("provider:prepare_output_changed")
+        # Agreement is established at this final validated point, not guaranteed
+        # after return against a same-owner writer or across the whole filesystem.
+        for name, (raw, fingerprint) in publications.items():
+            _read_published(descriptor, name, raw, fingerprint)
     finally:
         os.close(descriptor)
-    saved, saved_raw, _saved_path = read_private_json(output / "prepare-report.json")
-    if saved != report or saved_raw != report_raw:
-        raise ProviderConfigError("provider:prepare_report_readback")
-    # One final actual parse/source validation precedes any success result.
-    _validated(composition_path, harness_path)
     return report
 
 

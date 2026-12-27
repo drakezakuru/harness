@@ -15,6 +15,7 @@ from unittest import mock
 import pytest
 
 import sqwidix.nextgen_provider_preparation as preparation
+from sqwidix.atomic_write import atomic_write_bytes
 from sqwidix.nextgen_program_store import CandidateRef, GenerationReview
 from sqwidix.nextgen_provider_cli import _clean_binding, _composition, main
 from sqwidix.nextgen_provider_runtime import read_private_json
@@ -536,3 +537,119 @@ def test_changed_replay_and_manual_budget_or_body_tamper_fail_closed(tmp_path):
         _typed_error(_invoke(case["args"]), "provider:prepare_output_conflict")
         assert json.loads(case["composition"].read_bytes())["content"] == "tampered exact body\n"
         assert not case["state"].exists() and provider.calls == []
+
+
+def test_public_late_valid_composition_replacement_is_not_reported_as_success(tmp_path):
+    """A valid replacement between real validations must fail, never reshape the report."""
+    with LoopbackProvider() as provider:
+        source, original_head, original_tree, _binding, _program, _branch = source_repository(tmp_path)
+        source.chmod(0o700)
+        arguments = _args(tmp_path, provider, existing=source)
+        rc, out, err = _invoke(arguments)
+        assert rc == 0, err
+        original_report = json.loads(out)
+        output = Path(original_report["report_path"]).parent
+        composition_path = Path(original_report["composition_path"])
+        original_raw = composition_path.read_bytes()
+        alternate_body = "second different exact body\n"
+        alternate = json.loads(original_raw)
+        alternate["content"] = alternate_body
+        alternate_raw = canonical(alternate)
+        # Prove the alternate bytes themselves are valid through a separate private file.
+        alternate_path = output.parent / "alternate-composition.json"
+        alternate_path.write_bytes(alternate_raw)
+        alternate_path.chmod(0o600)
+        alternate_composition = _composition(
+            str(alternate_path), original_report["harness_config_path"])
+        assert alternate_composition.content == alternate_body
+        assert alternate_composition.config_digest != original_report["config_digest"]
+        source_commits = git(source, "rev-list", "--count", "HEAD")
+        real_validated = preparation._validated
+        validation_calls = 0
+
+        def replace_after_first_validation(composition, harness):
+            nonlocal validation_calls
+            result = real_validated(composition, harness)
+            validation_calls += 1
+            if validation_calls == 1:
+                atomic_write_bytes(
+                    composition_path, alternate_raw, workspace=output, mode=0o600,
+                    expected_base_sha256=hashlib.sha256(original_raw).hexdigest(),
+                )
+            return result
+
+        with mock.patch.object(preparation, "_validated", replace_after_first_validation):
+            result = _invoke(arguments)
+        loaded_replacement = _composition(
+            str(composition_path), original_report["harness_config_path"])
+        if result[0] != 2:
+            raise AssertionError({
+                "old_false_success": True,
+                "public_returncode": result[0],
+                "validation_calls": validation_calls,
+                "actual_body": json.loads(composition_path.read_bytes())["content"],
+                "reported_config_digest": original_report["config_digest"],
+                "loaded_config_digest": loaded_replacement.config_digest,
+                "report_file_hash_matches_actual": hashlib.sha256(original_raw).hexdigest() ==
+                hashlib.sha256(composition_path.read_bytes()).hexdigest(),
+            })
+        _typed_error(result, "provider:prepare_output_changed")
+        assert alternate_body not in result[2] and str(tmp_path) not in result[2]
+        assert validation_calls == 2
+        assert composition_path.read_bytes() == alternate_raw
+        assert json.loads(composition_path.read_bytes())["content"] == alternate_body
+        assert loaded_replacement.config_digest == alternate_composition.config_digest
+        assert (output / "prepare-report.json").read_bytes() == canonical(original_report)
+        assert git(source, "rev-parse", "HEAD") == original_head
+        assert git(source, "rev-parse", "HEAD^{tree}") == original_tree
+        assert git(source, "rev-list", "--count", "HEAD") == source_commits
+        assert not Path(original_report["state_dir"]).exists() and provider.calls == []
+
+        # Deliberate test restoration is separate from the refused command: the
+        # command itself never repairs the replacement or emits a success report.
+        atomic_write_bytes(
+            composition_path, original_raw, workspace=output, mode=0o600,
+            expected_base_sha256=hashlib.sha256(alternate_raw).hexdigest(),
+        )
+        rc, replay_out, replay_err = _invoke(arguments)
+        assert rc == 0, replay_err
+        assert replay_out.encode() == canonical(original_report) + b"\n"
+        restored = _composition(str(composition_path), original_report["harness_config_path"])
+        assert restored.config_digest == original_report["config_digest"]
+        assert restored.route_digest == original_report["route_sha256"]
+        assert composition_path.read_bytes() == original_raw
+        assert (output / "prepare-report.json").read_bytes() == canonical(original_report)
+        assert git(source, "rev-list", "--count", "HEAD") == source_commits
+        assert not Path(original_report["state_dir"]).exists() and provider.calls == []
+
+        # A valid same-route TOML change has the same composition/route digest;
+        # exact raw bytes and inode identity still have to be enforced.
+        harness_path = Path(original_report["harness_config_path"])
+        original_harness = harness_path.read_bytes()
+        changed_harness = original_harness + b"# valid same-route replacement\n"
+        validation_calls = 0
+
+        def replace_harness_after_first_validation(composition, harness):
+            nonlocal validation_calls
+            result = real_validated(composition, harness)
+            validation_calls += 1
+            if validation_calls == 1:
+                atomic_write_bytes(
+                    harness_path, changed_harness, workspace=output, mode=0o600,
+                    expected_base_sha256=hashlib.sha256(original_harness).hexdigest(),
+                )
+            return result
+
+        with mock.patch.object(preparation, "_validated", replace_harness_after_first_validation):
+            harness_result = _invoke(arguments)
+        _typed_error(harness_result, "provider:prepare_output_changed")
+        assert validation_calls == 2 and harness_path.read_bytes() == changed_harness
+        same_route = _composition(str(composition_path), str(harness_path))
+        assert same_route.config_digest == original_report["config_digest"]
+        assert same_route.route_digest == original_report["route_sha256"]
+        assert (output / "prepare-report.json").read_bytes() == canonical(original_report)
+        assert git(source, "rev-parse", "HEAD") == original_head
+        assert git(source, "rev-list", "--count", "HEAD") == source_commits
+        assert not Path(original_report["state_dir"]).exists() and provider.calls == []
+        alternate_path.unlink()
+    assert not provider.thread.is_alive()
