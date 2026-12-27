@@ -112,6 +112,55 @@ candidate требует нижеописанного отдельного `--ap
 нужен отдельный существующий owner-ACK flow; preparation его не создаёт и не
 подтверждает живую модель.
 
+### NextGen: proposal для будущего live owner ACK
+
+`prepare-live-once` использует тот же bounded compositor, но не offline fixture и не
+live admission. Все маршрутные значения выбирает владелец: model/base URL/key file не
+наследуются из River identity или ambient profile. Секунды ограничены `0.001..30`;
+steps/cycles и существующие call entitlements не меняются.
+
+```bash
+python3 -B -m sqwidix.nextgen_provider_cli prepare-live-once \
+  --source-repository /private/live/source \
+  --branch impl/nextgen-owner-choice \
+  --program-id owner-program --task-id owner-task \
+  --target artifacts/exact.txt --content $'точное содержимое\n' \
+  --base-url "$OWNER_BASE_URL" --model "$OWNER_MODEL" \
+  --key-file "$OWNER_KEY_FILE" --seconds 30 \
+  --output-dir /private/live/proposal --state-dir /private/live/state \
+  --upstream-base-sha "$OWNER_UPSTREAM_SHA" \
+  --upstream-base-tree "$OWNER_UPSTREAM_TREE" \
+  --proposal-ack-id owner-proposal-001 \
+  --proposal-ack-path /private/live/future-ack/owner.json
+```
+
+Source должен уже существовать как canonical private `0700` non-fixture prebound root.
+Его настоящий HEAD обязан иметь указанный upstream SHA единственным родителем, его
+tree должен совпадать с указанным upstream tree, а единственной Git-дельтой между
+родителем и HEAD — обычный canonical `.nextgen-prebound-root.json` с точными
+root/program id и `fixture=false`. Проверяется только эта реальная Git-lineage, а не
+публичная upstream-аутентичность имени. Marker не создаётся и не становится ACK.
+
+Команда пишет `composition.json`, `harness.toml` и отдельный формат report
+`nextgen.provider-live-proposal.v1` в dedicated private output по тем же правилам
+`0600`/`0700` и exact replay. `offline=false`, `ready_for_owner_ack=true` появляется
+только после проверок, при этом `live_admission_granted=false`, provider/model
+readiness не проверены, calls/state/candidate/ACK не создаются. Key file проверяется
+только по metadata; его bytes и future ACK не читаются. Существующий ACK path,
+пересечения с source/output/state, resume/fallback/pair/token/profile/config aliases
+отклоняются.
+
+Report содержит настоящий `_ack_command`: `run-once --composition … --harness-config …
+--state-dir … --live-ack …`, digest и ограничения всех полей будущего ACK, но nested
+contract сам не является ACK. Обычный `validate` возвращает `live-ack-required` без
+provider calls или secret resolution. Spending run возможен только после отдельного
+решения и настоящего ACK владельца; proposal/ack id/path сами разрешения не дают.
+
+Литеральная задача остаётся write→finish: две JSON-реплики/действия помещаются в
+существующие два builder calls. Обычная последовательность read→targeted write→finish
+требует три builder replies и в этот allowance не помещается; наличие read в списке
+разрешённых инструментов не является доказательством read/write выполнения.
+
 Ниже `integrate-once --apply` применяет reviewed candidate только при соблюдении
 его существующего инварианта non-group/other-writable target; для checkout в shell
 с более широким umask используйте обычный `umask 022` до run/apply, как и в

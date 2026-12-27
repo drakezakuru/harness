@@ -1,8 +1,9 @@
 """Foreground CLI for explicitly trusted NextGen provider compositions.
 
 ``prepare-once`` assembles one literal offline input set without provider or
-credential access. ``validate`` performs no provider calls and creates no
-candidate. ``inspect-once``
+credential access. ``prepare-live-once`` assembles a distinct owner-ACK proposal
+from an existing private binding, still without provider, credential, or ACK access.
+``validate`` performs no provider calls and creates no candidate. ``inspect-once``
 only reopens already validated state/receipt evidence through read-only database
 connections, without ACK or credential access. ``run-offline``
 is restricted to literal loopback mocks. ``run-once`` is the later live boundary
@@ -28,7 +29,7 @@ from .nextgen_owner_integration import integrate_once
 from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
 from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
 from .nextgen_provider_inspection import inspect_provider_state
-from .nextgen_provider_preparation import prepare_once
+from .nextgen_provider_preparation import prepare_live_once, prepare_once
 from .nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
 from .nextgen_provider_runtime import (
     ACK_FORMAT, CONFIG_FORMAT, DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError,
@@ -357,6 +358,8 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
 def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
     if arguments.command == "prepare-once":
         return prepare_once(arguments)
+    if arguments.command == "prepare-live-once":
+        return prepare_live_once(arguments)
     if arguments.command == "integrate-once":
         composition = _composition(arguments.composition, arguments.harness_config)
         state = _state_path(arguments.state_dir, Path(composition.source_repository))
@@ -466,10 +469,44 @@ def _parser() -> argparse.ArgumentParser:
     prepare.add_argument("--output-dir", required=True, help="Dedicated private directory for three new outputs")
     prepare.add_argument("--state-dir", required=True, help="Selected future run state; not created by preparation")
     for name in ("live-ack", "decision-ref", "fallback-url", "fallback-model", "fallback-key-file",
-                 "retry-max", "max-tokens", "model-profile", "goal", "config-extra"):
+                 "retry-max", "max-tokens", "model-profile", "global-profile", "goal", "config-extra",
+                 "secret-config", "upstream-base-sha", "upstream-base-tree", "proposal-ack-id", "proposal-ack-path"):
         prepare.add_argument("--" + name, default=None, help=argparse.SUPPRESS)
-    for name in ("resume", "model-verified"):
+    for name in ("resume", "model-verified", "pair-reviews"):
         prepare.add_argument("--" + name, action="store_true", default=False, help=argparse.SUPPRESS)
+    live = commands.add_parser(
+        "prepare-live-once", help="Assemble one literal live proposal; owner ACK remains separate",
+    )
+    live.add_argument("--source-repository", required=True,
+                      help="Existing canonical 0700 private prebound source; never a new fixture")
+    live.add_argument("--fixture-root", default=None, help=argparse.SUPPRESS)
+    live.add_argument("--branch", required=True)
+    live.add_argument("--program-id", required=True)
+    live.add_argument("--task-id", required=True)
+    live.add_argument("--target", required=True, help="One new relative unprotected target path")
+    live.add_argument("--content", required=True, help="Exact bounded UTF-8 target content")
+    live.add_argument("--base-url", required=True, help="Explicit owner-selected OpenAI-compatible URL")
+    live.add_argument("--model", required=True, help="Explicit owner-selected model identity")
+    live.add_argument("--key-file", required=True, help="Canonical owned 0600 key reference; bytes not read")
+    live.add_argument("--seconds", default="30", help="Finite route/task seconds in the 0.001..30 proposal bounds")
+    live.add_argument("--output-dir", required=True, help="Dedicated private directory for three new outputs")
+    live.add_argument("--state-dir", required=True, help="Selected future run state; not created by preparation")
+    live.add_argument("--upstream-base-sha", required=True,
+                      help="Caller-designated actual direct parent commit of the private marker commit")
+    live.add_argument("--upstream-base-tree", required=True,
+                      help="Caller-designated tree verified against that actual parent commit")
+    live.add_argument("--proposal-ack-id", required=True,
+                      help="Future ACK identifier only; does not create or grant an ACK")
+    live.add_argument("--proposal-ack-path", required=True,
+                      help="Canonical absent future ACK path; never opened or created here")
+    for name in (
+        "live-ack", "decision-ref", "fallback-url", "fallback-model", "fallback-key-file",
+        "retry-max", "max-tokens", "model-profile", "global-profile", "goal", "config-extra",
+        "secret-config",
+    ):
+        live.add_argument("--" + name, default=None, help=argparse.SUPPRESS)
+    for name in ("resume", "model-verified", "pair-reviews"):
+        live.add_argument("--" + name, action="store_true", default=False, help=argparse.SUPPRESS)
     integrate = commands.add_parser(
         "integrate-once", help="Inspect or explicitly fast-forward one reviewed detached candidate",
     )
