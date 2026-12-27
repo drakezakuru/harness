@@ -228,7 +228,8 @@ async function inlineAboveComposer(card: Locator, field: Locator) {
   expect(Math.min(box!.x + box!.width, input!.x + input!.width)).toBeGreaterThan(Math.max(box!.x, input!.x));
 }
 async function finishShiftPanelLoading(page: Page, card: Locator) {
-  const loading = chat(page).getByRole("status").filter({ hasText: /^(Loading local QA…|Загрузка локальной проверки…)$/ });
+  const loading = page.locator(".hc-chat").getByRole("status").filter({ hasText: /^(Loading local QA…|Загрузка локальной проверки…)$/ });
+  // `.hc-chat` is the actual EN/RU task container; pending UI is a status, not a named QA region.
   // The real readiness boundary is the fallback disappearing when the lazy component commits.
   // pauseAt holds deferred callbacks; flush only currently due work with zero milliseconds of
   // advancement so the QA epoch and pass counts cannot be advanced as a timing workaround.
