@@ -229,9 +229,15 @@ async function inlineAboveComposer(card: Locator, field: Locator) {
 }
 async function finishShiftPanelLoading(page: Page, card: Locator) {
   const loading = chat(page).getByRole("status").filter({ hasText: /^(Loading local QA…|Загрузка локальной проверки…)$/ });
-  // The authentic boundary is the fallback disappearing when the lazy component commits. Never
-  // advance the QA clock for module loading; the actual region and strict checkpoints are asserted below.
+  // The real readiness boundary is the fallback disappearing when the lazy component commits.
+  // pauseAt holds deferred callbacks; flush only currently due work with zero milliseconds of
+  // advancement so the QA epoch and pass counts cannot be advanced as a timing workaround.
   await expect(card.or(loading).first()).toBeVisible();
+  if (await loading.isVisible()) {
+    const before = await page.evaluate(() => Date.now());
+    await page.clock.runFor(0);
+    expect(await page.evaluate(() => Date.now())).toBe(before);
+  }
   await expect(loading).toHaveCount(0);
 }
 
