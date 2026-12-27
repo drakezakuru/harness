@@ -2,6 +2,42 @@
   "version": 1,
   "skills": [
     {
+      "name": "blockout-first",
+      "description": "Greybox/примитивы до арта и полировки. Проверяй масштабы, тайминги и ощущения на коробках и заглушках, чтобы переделки стоили дёшево.",
+      "tags": [
+        "blockout",
+        "greybox",
+        "prototype",
+        "games",
+        "ui",
+        "layout",
+        "прототип",
+        "примитивы",
+        "итерации"
+      ],
+      "path": "blockout-first",
+      "sha256": "fe408bccbf5a404f9bbbdb5b93fb79878c4e067fd9e7430eb635e49b00aa5773",
+      "visibility": "public"
+    },
+    {
+      "name": "core-loop-check",
+      "description": "Быстрая проверка ядра продукта (зачем в это играть / пользоваться) до инвестиций в авторизацию, админку, подписки, оплату и визуальную полировку.",
+      "tags": [
+        "product",
+        "core-loop",
+        "mvp",
+        "fun",
+        "value",
+        "games",
+        "продукт",
+        "ядро",
+        "проверка"
+      ],
+      "path": "core-loop-check",
+      "sha256": "dbb8a9c1d4358a8e6d43d6274461e88b7cb9f0db561b2cdaa13efddb4cdaa6d6",
+      "visibility": "public"
+    },
+    {
       "name": "dopamine",
       "description": "Живой русский стиль для чата, чейнджлогов и README — результат вперёд, без канцелярита и пересказа файлов; проверка фактов, тесты и безопасность не отменяются.",
       "tags": [
@@ -19,6 +55,79 @@
       ],
       "path": "dopamine",
       "sha256": "0d0d89c37e53265d47a188218ec846dfd6f83b3c08f1eba69f425e5e7dbb3595",
+      "visibility": "public"
+    },
+    {
+      "name": "impact-check",
+      "description": "Проверка blast radius и миграции состояния перед правкой логики, схемы, баланса, тарифов или апгрейдов. Учитывай уже сохранённые данные и предыдущие версии.",
+      "tags": [
+        "impact",
+        "migration",
+        "state",
+        "database",
+        "schema",
+        "compatibility",
+        "миграция",
+        "состояние",
+        "схема"
+      ],
+      "path": "impact-check",
+      "sha256": "a45220db61cdc7b958d82524055d4a0080235742874896443e1c15bcbadf94a7",
+      "visibility": "public"
+    },
+    {
+      "name": "negative-test-gate",
+      "description": "Обязательные негативные тесты рядом с позитивными. Для любой механики с уроном, i-frames, авторизацией, оплатой, подписками или правами проверяй и когда должно сработать, и когда НЕ должно сработать.",
+      "tags": [
+        "testing",
+        "negative-test",
+        "qa",
+        "security",
+        "auth",
+        "billing",
+        "проверка",
+        "тесты",
+        "гейт"
+      ],
+      "path": "negative-test-gate",
+      "sha256": "6783c0336ab47ce769d08056fc7a1e9f42e97d697f2d281a989637fbe988e739",
+      "visibility": "public"
+    },
+    {
+      "name": "tuning-panel",
+      "description": "Временная dev-панель с ползунками (F5/оверлей) для живой подгонки физики, анимаций, таймингов и визуальных параметров вместо бесконечного пинг-понга промптами. После выбора значений — зашить константы и убрать панель.",
+      "tags": [
+        "tuning",
+        "debug",
+        "sliders",
+        "physics",
+        "animation",
+        "ui",
+        "f5",
+        "ползунки",
+        "настройка",
+        "дев"
+      ],
+      "path": "tuning-panel",
+      "sha256": "e5a29ad277d5673e12707b554ca68450d9d77b986b86aecadde47f77214c3220",
+      "visibility": "public"
+    },
+    {
+      "name": "vertical-slice-gate",
+      "description": "Лок целевого стека/движка до запуска роя и полировки. Сначала пустой запускаемый скелет в правильном стеке, подтверждение запуска пользователем, и только потом фичи, сюжет и субагенты.",
+      "tags": [
+        "gate",
+        "architecture",
+        "stack",
+        "vertical-slice",
+        "swarm",
+        "games",
+        "гейт",
+        "стек",
+        "прототип"
+      ],
+      "path": "vertical-slice-gate",
+      "sha256": "47f980abde4a36121087b37bce2b72a326c76db3454f3f48e1d956a556fcea76",
       "visibility": "public"
     },
     {

@@ -1,0 +1,14 @@
+slug: impact-check
+title: Проверка blast radius и миграций
+version: 1
+origin: curated
+pinned: false
+disabled: false
+tags: [миграция, состояние, схема, impact, compatibility]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  Перед изменением правил, тарифов, баланса или схемы БД проверь, как хранится состояние (факт действия или вычисленное значение), что будет со старыми данными и какие модули задеты.

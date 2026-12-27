@@ -329,3 +329,141 @@ class SwarmNarrator:
         finally:
             os.close(dir_fd)
         return dest
+
+
+@dataclass(frozen=True)
+class ChurnAlert:
+    """Алерт о повторной переработке одного и того же файла (A20: шаги и секунды, без токенов)."""
+
+    kind: str  # file_churn
+    path: str
+    count: int
+    threshold: int
+    workers: tuple[str, ...]
+    action: str  # pause_and_review
+    message: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "path": self.path,
+            "count": self.count,
+            "threshold": self.threshold,
+            "workers": list(self.workers),
+            "action": self.action,
+            "message": self.message,
+        }
+
+
+@dataclass
+class _ChurnEvent:
+    ts: float
+    worker: str
+    step: int | None
+
+
+class ChurnTracker:
+    """Детектор churn (бесконечных переделок одного файла) для координатора роя.
+
+    A20: лимиты задаются только количеством правок (шагов) и временным окном (`window_s`).
+    """
+
+    def __init__(
+        self,
+        *,
+        threshold: int = 3,
+        window_s: float = 1800.0,
+        cooldown_edits: int = 2,
+    ) -> None:
+        if threshold < 2:
+            raise ValueError("threshold must be >= 2")
+        if window_s <= 0:
+            raise ValueError("window_s must be > 0")
+        if cooldown_edits < 1:
+            raise ValueError("cooldown_edits must be >= 1")
+        self.threshold = threshold
+        self.window_s = window_s
+        self.cooldown_edits = cooldown_edits
+        self._events: dict[str, list[_ChurnEvent]] = {}
+        self._last_alert_count: dict[str, int] = {}
+
+    @staticmethod
+    def _norm_path(path: str) -> str:
+        raw = str(path or "").strip().replace("\\", "/")
+        while raw.startswith("./"):
+            raw = raw[2:]
+        return raw
+
+    def _prune(self, norm: str, now_ts: float) -> list[_ChurnEvent]:
+        cutoff = now_ts - self.window_s
+        kept = [ev for ev in self._events.get(norm, ()) if ev.ts >= cutoff]
+        if kept:
+            self._events[norm] = kept
+        else:
+            self._events.pop(norm, None)
+            self._last_alert_count.pop(norm, None)
+        return kept
+
+    def record_edit(
+        self,
+        path: str,
+        *,
+        worker: str = "",
+        step: int | None = None,
+        now_ts: float | None = None,
+    ) -> ChurnAlert | None:
+        """Зафиксировать правку файла и вернуть `ChurnAlert` при достижении порога."""
+        norm = self._norm_path(path)
+        if not norm:
+            return None
+        ts = time.time() if now_ts is None else float(now_ts)
+        events = self._prune(norm, ts)
+        events.append(_ChurnEvent(ts=ts, worker=str(worker or "").strip(), step=step))
+        self._events[norm] = events
+        count = len(events)
+        if count < self.threshold:
+            return None
+        last = self._last_alert_count.get(norm)
+        if last is not None and (count - last) < self.cooldown_edits:
+            return None
+        self._last_alert_count[norm] = count
+        workers = tuple(dict.fromkeys(ev.worker for ev in events if ev.worker))
+        who = f" ({', '.join(workers)})" if workers else ""
+        return ChurnAlert(
+            kind="file_churn",
+            path=norm,
+            count=count,
+            threshold=self.threshold,
+            workers=workers,
+            action="pause_and_review",
+            message=(
+                f"@coordinator [churn] {norm} переписан {count} раз за {int(self.window_s)}с{who}; "
+                "остановитесь и проверьте спеку/границы перед следующей правкой."
+            ),
+        )
+
+    def hot_paths(self, *, now_ts: float | None = None) -> list[dict[str, Any]]:
+        """Вернуть файлы, достигшие или превысившие порог churn в текущем окне."""
+        ts = time.time() if now_ts is None else float(now_ts)
+        out: list[dict[str, Any]] = []
+        for norm in sorted(list(self._events)):
+            events = self._prune(norm, ts)
+            if len(events) >= self.threshold:
+                out.append(
+                    {
+                        "path": norm,
+                        "count": len(events),
+                        "workers": list(dict.fromkeys(ev.worker for ev in events if ev.worker)),
+                    }
+                )
+        out.sort(key=lambda item: (-item["count"], item["path"]))
+        return out
+
+    def reset(self, path: str | None = None) -> None:
+        if path is None:
+            self._events.clear()
+            self._last_alert_count.clear()
+            return
+        norm = self._norm_path(path)
+        self._events.pop(norm, None)
+        self._last_alert_count.pop(norm, None)

@@ -1,0 +1,14 @@
+slug: tuning-panel
+title: Временная F5-панель настройки
+version: 1
+origin: curated
+pinned: false
+disabled: false
+tags: [tuning, sliders, f5, physics, animation, ui]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  При повторной подгонке числовых параметров (физика, анимации, тайминги) сделай временный dev-оверлей с ползунками, Reset и Copy JSON. После выбора значений зашей константы и убери панель.

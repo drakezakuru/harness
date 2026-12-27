@@ -1,0 +1,14 @@
+slug: vertical-slice-gate
+title: Лок целевого стека (vertical slice)
+version: 1
+origin: curated
+pinned: false
+disabled: false
+tags: [гейт, стек, архитектура, vertical-slice, swarm]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  Перед запуском роя или полировки собери пустой запускаемый скелет в точном целевом стеке и подтверди запуск. Не подменяй движок или фреймворк молча.

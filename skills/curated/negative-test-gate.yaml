@@ -1,0 +1,14 @@
+slug: negative-test-gate
+title: Позитивные и негативные тесты
+version: 1
+origin: curated
+pinned: true
+disabled: false
+tags: [тесты, negative-test, гейт, security, auth]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  Для механик с уроном, i-frames, авторизацией, оплатой, подписками или правами проверяй оба пути: happy path (разрешено/защищено) и минимум 1-2 negative path (рано/поздно/отказ/ошибка).

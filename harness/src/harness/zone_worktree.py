@@ -363,3 +363,62 @@ def maybe_cleanup(
 
 
 maybeCleanup = maybe_cleanup
+
+
+@dataclass(frozen=True)
+class VariantTournamentPlan:
+    """A/B sandbox plan: N isolated worktrees from the same ``base_sha``, never auto-merged."""
+
+    run_id: str
+    base_sha: str
+    variants: tuple[ZoneWorktreePlan, ...]
+    merge_allowed: bool = False
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "run_id": self.run_id,
+            "base_sha": self.base_sha,
+            "merge_allowed": self.merge_allowed,
+            "variants": [variant.as_dict() for variant in self.variants],
+        }
+
+
+def plan_variant_tournament(
+    base_sha: str,
+    run_id: str,
+    variant_ids: tuple[str, ...] | list[str],
+    worktrees_root: Path,
+) -> VariantTournamentPlan:
+    """Plan an isolated A/B tournament of 2+ competing variants from one ``base_sha``.
+
+    Each variant gets its own branch ``variants/<run_id>/<variant_id>`` and directory under
+    ``worktrees_root`` so the user can switch and compare without merging drafts together.
+    """
+    if not isinstance(base_sha, str) or _SHA_RE.fullmatch(base_sha) is None:
+        raise ZoneWorktreeError("base_sha")
+    run = _safe_part(run_id, "run_id")
+    if not isinstance(variant_ids, (list, tuple)) or len(variant_ids) < 2:
+        raise ZoneWorktreeError("variant_ids_min_2")
+    plans: list[ZoneWorktreePlan] = []
+    seen: set[str] = set()
+    for raw_id in variant_ids:
+        vid = _safe_part(raw_id, "variant_id")
+        if vid in seen:
+            raise ZoneWorktreeError(f"duplicate_variant_id:{vid}")
+        seen.add(vid)
+        plans.append(
+            plan_zone_worktree(
+                base_sha,
+                run,
+                vid,
+                worktrees_root,
+                branch=f"variants/{run}/{vid}",
+                directory=vid,
+            )
+        )
+    return VariantTournamentPlan(
+        run_id=run,
+        base_sha=base_sha,
+        variants=tuple(plans),
+        merge_allowed=False,
+    )

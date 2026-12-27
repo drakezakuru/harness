@@ -1,0 +1,14 @@
+slug: blockout-first
+title: Blockout до полировки
+version: 1
+origin: curated
+pinned: false
+disabled: false
+tags: [blockout, greybox, прототип, примитивы]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  Для карт, сцен и UI сначала собирай примитивы (коробки/заглушки) и проверяй темп и ощущения в секундах/действиях. Декор, арт и микро-анимации — только после утверждения формы.

@@ -1,0 +1,14 @@
+slug: core-loop-check
+title: Проверка ядра продукта
+version: 1
+origin: curated
+pinned: false
+disabled: false
+tags: [продукт, core-loop, mvp, ценность]
+applies:
+  swarms: [roy, harness]
+  models: []
+  tools: []
+conflicts_with: []
+instructions: |
+  До сборки авторизации, админки, подписок и полировки проверь ядро продукта на минимальном прототипе: одно ключевое действие, риск/кайф/ценность и честный вердикт — цепляет или переделываем ядро.
