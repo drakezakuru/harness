@@ -62,6 +62,61 @@ harness plan ingest --root DIR [--root DIR]... [--out FILE] [--json] [--gate-all
 Пакет имеет строгую схему и digest; повторная запись в `--out` при неизменных
 исходниках не меняет файл. Сеть и модель не используются.
 
+## NextGen: подготовка одной offline provider-задачи
+
+`python3 -B -m sqwidix.nextgen_provider_cli prepare-once` собирает **действующие
+входы** для одного уже известного литерального содержимого файла, а не шаблон
+чек-листа и не интерпретатор произвольной цели. Пример:
+
+```bash
+python3 -B -m sqwidix.nextgen_provider_cli prepare-once \
+  --fixture-root /private/offline/source \
+  --branch impl/nextgen-provider-loopback \
+  --program-id provider-loopback-test --task-id provider-task \
+  --target harness/tests/nextgen_provider_live_example.txt \
+  --content $'точное содержимое файла\n' \
+  --base-url http://127.0.0.1:18080/v1 --model mock-primary \
+  --key-file /private/offline/primary.key \
+  --seconds 30 --output-dir /private/offline/input --state-dir /private/offline/state
+```
+
+Вместо `--fixture-root` можно явно выбрать `--source-repository`: существующий
+канонический private prebound Git root с нужной non-default веткой и чистым,
+включая ignored, состоянием. `--fixture-root` должен быть новым каталогом; команда
+создаёт в нём ровно один реальный commit с benign seed и committed
+`.nextgen-prebound-root.json`, затем получает HEAD/tree из Git. Маркер содержит
+`fixture=false`, потому что далее используется обычный **non-fixture provider
+intent**. Это не `load_fixture_config`: отдельная deterministic-fixture authority
+не выдаётся, и `model_verified` остаётся `false`.
+
+URL обязан быть literal loopback HTTP, model задаётся явно и не выводится из River
+profile. Для `key_file` проверяются только canonical path/UID/type/link/mode/size;
+содержимое ключа и live ACK preparation не читает. Единственный prepared
+`decision_ref` — `offline:loopback-mock:pass`, без fallback/retry/resume и без
+`max_tokens`. Бюджет остаётся существующим: заданные seconds (по умолчанию 30),
+4 steps, 1 cycle.
+
+В dedicated `--output-dir` атомарно/эксклюзивно создаются `composition.json`,
+`harness.toml` и canonical `prepare-report.json` (`0600`, каталог `0700`). Пути
+source/output/state должны быть абсолютными, каноническими и непересекающимися.
+State на этом этапе не создаётся. Report содержит source HEAD/tree, config/route
+и target hashes и modes, но не task body и не секреты. `provider_calls=0`,
+`credentials_read=false`, live admission не выдан и provider/model readiness не
+заявляется. Точный replay сравнивает все bytes и не делает новый commit; частичные,
+изменённые или конфликтующие outputs не перезаписываются и не чинятся молча.
+
+Далее используются обычные публичные команды с этими файлами: `validate` (ноль
+provider calls), `run-offline` (только объявленный loopback mock),
+`inspect-once`, затем `integrate-once` без `--apply` для чтения. Применение reviewed
+candidate требует нижеописанного отдельного `--apply`. Для live/provider сценария
+нужен отдельный существующий owner-ACK flow; preparation его не создаёт и не
+подтверждает живую модель.
+
+Ниже `integrate-once --apply` применяет reviewed candidate только при соблюдении
+его существующего инварианта non-group/other-writable target; для checkout в shell
+с более широким umask используйте обычный `umask 022` до run/apply, как и в
+существующих owner-integration fixtures.
+
 ## NextGen: owner integration reviewed candidate
 
 `python3 -B -m sqwidix.nextgen_provider_cli integrate-once` сначала только читает
