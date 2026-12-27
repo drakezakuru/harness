@@ -250,7 +250,8 @@ _RECORD_KINDS = _KINDS | {"unknown"}
 
 
 def _validate_persisted_record(
-    value: object, snapshot: object, attempt_ordinal: object,
+    value: object, snapshot: object, attempt_ordinal: object, *,
+    include_recovery_timing: bool = False,
 ) -> dict[str, object]:
     """Validate and minimally project a record against its allocation lineage.
 
@@ -318,7 +319,11 @@ def _validate_persisted_record(
                 or type(value.get("retry_after_hint_only")) is not bool \
                 or value.get("retry_after_hint_only") != (retry_after is not None):
             raise ValueError("provider_transport_failure:authority")
-        return {
+        # Timing and eligibility are derived only after the complete sealed
+        # record has passed the same lineage and authority checks as before.
+        # This opt-in view never exposes allocation, identity, path, ACK, or
+        # authorization fields and grants neither retry nor budget authority.
+        projected = {
             "attempt_ordinal": attempt_ordinal,
             "kind": kind,
             "http_status": status,
@@ -326,6 +331,15 @@ def _validate_persisted_record(
             "usage_uncertain": uncertain,
             "response_field_observed": response_observed,
         }
+        if include_recovery_timing is True:
+            projected.update(
+                observed_at_unix_s=observed_at,
+                retry_after_hint_only=value["retry_after_hint_only"],
+                retry_eligibility=eligibility,
+            )
+        elif include_recovery_timing is not False:
+            raise ValueError("provider_transport_failure:recovery_projection")
+        return projected
     except (KeyError, TypeError, ValueError, OverflowError):
         # No parser text, stored value, provider path, or allocation detail is
         # suitable for the public inspection error channel.

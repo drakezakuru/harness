@@ -25,6 +25,7 @@ from .nextgen_policy import PolicyError, prebind_root
 from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
 from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
 from .nextgen_provider_inspection import inspect_provider_state
+from .nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
 from .nextgen_provider_runtime import (
     ACK_FORMAT, CONFIG_FORMAT, DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError,
     ProviderRoute, load_provider_routes, read_private_json,
@@ -351,8 +352,22 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
 
 def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
     if arguments.command == "inspect-once":
+        if arguments.as_of_unix_s is not None and not arguments.recovery:
+            raise ProviderCliError("provider:recovery_clock_requires_recovery")
+        as_of = None
+        if arguments.as_of_unix_s is not None:
+            # Bound the decimal text before int conversion as well as the typed
+            # epoch. argparse itself remains unchanged for every other command.
+            raw_clock = arguments.as_of_unix_s
+            if not isinstance(raw_clock, str) or re.fullmatch(r"[0-9]{1,12}", raw_clock) is None:
+                raise ProviderCliError("provider:recovery_clock_invalid")
+            as_of = int(raw_clock)
+            if not 0 <= as_of <= MAX_OBSERVED_AT_UNIX_S:
+                raise ProviderCliError("provider:recovery_clock_invalid")
         composition, binding, state = _load(arguments)
-        return inspect_provider_state(composition, binding, state)
+        return inspect_provider_state(
+            composition, binding, state, recovery=arguments.recovery, as_of_unix_s=as_of,
+        )
     if arguments.command == "validate":
         # Explicit pair validation is configuration-only, including no secret
         # resolution. The legacy default validation flow remains byte-stable.
@@ -413,6 +428,13 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--state-dir", required=True)
         command.add_argument("--live-ack", default="")
         command.add_argument("--resume", action="store_true")
+        if name == "inspect-once":
+            command.add_argument(
+                "--recovery", "--recovery-checklist", action="store_true", default=False,
+            )
+            command.add_argument(
+                "--as-of-unix-s", "--operator-as-of-unix-s", dest="as_of_unix_s", default=None,
+            )
         if name in {"validate", "run-offline", "run-once"}:
             command.add_argument("--pair-reviews", action="store_true", default=False)
     return parser

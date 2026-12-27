@@ -1,6 +1,7 @@
 """Offline read-only inspection tests; all providers are loopback fixtures."""
 from __future__ import annotations
 
+import copy
 import base64
 import hashlib
 import json
@@ -16,11 +17,16 @@ import io as string_io
 
 import pytest
 
-from sqwidix.model import ModelUnavailable
+from sqwidix.model import (
+    ModelUnavailable, ProviderCallEntitlement, ProviderCallLimit, validate_provider_call_receipt,
+)
 from sqwidix.nextgen_policy import NextGenPolicy, PinnedStateDirectory
 from sqwidix.nextgen_provider_adapter import provider_grant, provider_intent
 from sqwidix.nextgen_provider_cli import _composition, main
-from sqwidix.nextgen_provider_inspection import INSPECTION_FORMAT, ProviderInspectionError
+from sqwidix.nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
+from sqwidix.nextgen_provider_inspection import (
+    INSPECTION_FORMAT, RECOVERY_FORMAT, ProviderInspectionError, project_recovery_checklist,
+)
 import sqwidix.nextgen_provider_inspection as provider_inspection
 from sqwidix.nextgen_review_models import canonical
 from sqwidix.nextgen_store import NextGenStore
@@ -80,12 +86,37 @@ def _forbidden_calls(monkeypatch):
         monkeypatch.setattr(target, forbidden)
 
 
-def _inspect(case):
+def _inspect(case, *extra):
     before, stdout, stderr = None, string_io.StringIO(), string_io.StringIO()
     args = ["inspect-once", "--composition", str(case["composition"]),
-            "--harness-config", str(case["harness"]), "--state-dir", str(case["state"])]
+            "--harness-config", str(case["harness"]), "--state-dir", str(case["state"]), *extra]
     before = main(args, stdout=stdout, stderr=stderr)
     return before, stdout.getvalue(), stderr.getvalue()
+
+
+def _recovery(case, report, *extra):
+    original = copy.deepcopy(report)
+    rc, text, error = _inspect(case, *extra)
+    assert rc == 0 and error == "", error
+    envelope = json.loads(text)
+    assert envelope["format"] == RECOVERY_FORMAT
+    assert envelope["read_only"] is True and envelope["execution"] == "none"
+    assert envelope["owner_decision_required"] is True
+    assert envelope["report"] == original == report
+    assert envelope["source_report_sha256"] == hashlib.sha256(canonical(original)).hexdigest()
+    assert len(canonical(envelope)) <= 40 * 1024
+    assert [item["role"] for item in envelope["recovery_checklist"]["checkpoints"]] == [
+        "builder", "technical", "client",
+    ]
+    permission = envelope["recovery_checklist"]["permission"]
+    assert permission["metadata_only"] is True and permission["availability"] == "not-evaluated"
+    assert permission["live_ack_consumed_by_inspection"] is False
+    assert permission["after_reconcile"] == (
+        "reissue-specific-permission-required" if permission["specific_reissue_required"] else "none"
+    )
+    _assert_public_json(case, text)
+    assert "INVALID_API_KEY" not in text and "/root" not in text
+    return envelope
 
 
 def _assert_public_json(case, text: str):
@@ -177,6 +208,16 @@ def test_planned_only_has_unknown_usage_and_no_mutation(tmp_path, monkeypatch):
     assert (rc_again, out_again, err_again) == (0, out, "")
     assert _snapshot(case["state"]) == before
 
+    envelope = _recovery(case, report, "--recovery")
+    checklist = envelope["recovery_checklist"]
+    assert checklist["decision"] == "inspection"
+    assert checklist["manual_reconcile_required"] is False
+    assert checklist["permission"]["specific_reissue_required"] is False
+    assert [item["role_ordinal"] for item in checklist["checkpoints"]] == [0, 1, 2]
+    assert all(item["reserved_attempts"] is None and item["outcome"] == "planned"
+               and item["failure_records"] == [] for item in checklist["checkpoints"])
+    assert _snapshot(case["state"]) == before
+
 
 def test_complete_accepted_loopback_fixture_is_lineage_verified(tmp_path, monkeypatch):
     with LoopbackProvider() as provider:
@@ -210,6 +251,26 @@ def test_complete_accepted_loopback_fixture_is_lineage_verified(tmp_path, monkey
         "availability": "not_recorded", "records": [],
     } for role in ("builder", "technical", "client"))
     _assert_public_json(case, out)
+    assert _snapshot(case["state"]) == before
+
+    envelope = _recovery(case, report, "--recovery-checklist", "--as-of-unix-s", "110")
+    assert envelope["recovery_checklist"]["decision"] == "review"
+    assert envelope["report"]["model_verified"] is True
+    assert all(item["decision"] == "review" and item["outcome"] == "accepted"
+               for item in envelope["recovery_checklist"]["checkpoints"])
+    assert _snapshot(case["state"]) == before
+
+    missing = copy.deepcopy(report)
+    role = missing["usage"]["roles"]["builder"]
+    role["receipt_present"] = False
+    role["failure_observations"]["availability"] = "unavailable"
+    for name in ("reserved_attempts", "transport_started", "transport_completed",
+                 "transport_incomplete", "blocked_attempts", "unknown"):
+        role[name] = None
+        missing["usage"]["total"][name] = None
+    missing["usage"]["total"]["receipts_present"] = 2
+    with pytest.raises(ProviderInspectionError, match="recovery_source_invalid"):
+        project_recovery_checklist(missing)
     assert _snapshot(case["state"]) == before
 
 
@@ -264,6 +325,59 @@ def test_failed_builder_receipt_is_decoded_without_echo_or_inferred_retry(tmp_pa
     assert "invalid_api_key" not in out and str(synthetic) not in out
     assert _snapshot(case["state"]) == before
 
+    envelope = _recovery(case, report, "--recovery")
+    checklist = envelope["recovery_checklist"]
+    assert checklist["decision"] == "manual-reconcile"
+    assert checklist["manual_reconcile_required"] is True
+    assert checklist["checkpoints"][0]["decision"] == "manual-reconcile"
+    assert checklist["permission"]["specific_reissue_required"] is False
+    observation = checklist["checkpoints"][0]["failure_records"][0]
+    assert observation["retry_eligibility"] == "configuration_refusal_no_retry"
+    assert observation["http_status"] == 401 and observation["usage_uncertain"] is False
+    assert observation["timing_status"] == "retry-hint-unavailable"
+    assert observation["not_before_unix_s"] is None and observation["elapsed"] is None
+    assert _snapshot(case["state"]) == before
+
+
+def test_unknown_nonpass_remains_unknown_and_incomplete_usage_reconciles(tmp_path, monkeypatch):
+    with LoopbackProvider("review-auth") as provider:
+        case = case_files(tmp_path, provider)
+        rc, _out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+    _forbidden_calls(monkeypatch)
+    before = _snapshot(case["state"])
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    report = json.loads(out)
+    assert any(counts["nonpass"] == 1 for counts in report["outcome_counts_by_role"].values())
+    assert report["failure"]["code"] == "unknown"
+    assert any(view["receipt_present"] and view["transport_incomplete"] > 0
+               for view in report["usage"]["roles"].values())
+    envelope = _recovery(case, report, "--recovery")
+    assert envelope["recovery_checklist"]["decision"] == "manual-reconcile"
+    assert envelope["recovery_checklist"]["manual_reconcile_required"] is True
+    assert envelope["owner_decision_required"] is True
+    assert envelope["execution"] == "none"
+    assert envelope["report"]["model_verified"] is False
+    for item in envelope["recovery_checklist"]["checkpoints"]:
+        if item["outcome"] != "nonpass":
+            continue
+        role = item["role"]
+        incomplete = report["usage"]["roles"][role]["transport_incomplete"]
+        assert item["decision"] == ("manual-reconcile" if incomplete else "unknown-not-ready")
+
+    # Exercise the explicit typed stable reason without interpreting the real
+    # legacy unknown reason as either a provider status or a rejection detail.
+    deterministic = copy.deepcopy(report)
+    deterministic["failure"] = {"kind": "unknown", "code": "review.rejected", "retry_after_s": None}
+    projected = project_recovery_checklist(deterministic)
+    # Deterministic nonpass does not erase the same real incomplete usage.
+    assert projected["recovery_checklist"]["decision"] == "manual-reconcile"
+    assert projected["recovery_checklist"]["manual_reconcile_required"] is True
+    assert projected["execution"] == "none" and projected["owner_decision_required"] is True
+    assert projected["report"]["model_verified"] is False
+    assert _snapshot(case["state"]) == before
+
 
 def _failed_builder_case(tmp_path: Path):
     with LoopbackProvider("auth") as provider:
@@ -274,7 +388,7 @@ def _failed_builder_case(tmp_path: Path):
     return case
 
 
-def test_sealed_typed_503_retry_and_response_metadata_are_projected_not_health(tmp_path):
+def test_sealed_typed_503_retry_and_response_metadata_are_projected_not_health(tmp_path, monkeypatch):
     case = _failed_builder_case(tmp_path)
 
     def server_failure(record, _receipt):
@@ -282,6 +396,7 @@ def test_sealed_typed_503_retry_and_response_metadata_are_projected_not_health(t
             kind="server_error", http_status=503, retry_after_seconds=10.0,
             usage_uncertain=True, response_field_observed=True,
             retry_eligibility="owner_reconcile_and_new_ack_required", retry_after_hint_only=True,
+            observed_at_unix_s=100,
         )
 
     _rewrite_builder_failure(case, server_failure)
@@ -301,6 +416,46 @@ def test_sealed_typed_503_retry_and_response_metadata_are_projected_not_health(t
     assert report["model_verified"] is False and report["failure"]["retry_after_s"] is None
     assert "healthy" not in out and "provider_health" not in out
     _assert_public_json(case, out)
+    assert _snapshot(case["state"]) == before
+
+    _forbidden_calls(monkeypatch)
+    for operator_clock, elapsed, timing in (
+        (None, None, "operator-clock-unavailable"),
+        (99, None, "operator-clock-before-observation"),
+        (106, False, "available"), (109, False, "available"), (110, True, "available"),
+    ):
+        args = ["--recovery"] if operator_clock is None else [
+            "--recovery", "--as-of-unix-s", str(operator_clock),
+        ]
+        envelope = _recovery(case, report, *args)
+        checklist = envelope["recovery_checklist"]
+        assert checklist["decision"] == "manual-reconcile"
+        assert checklist["manual_reconcile_required"] is True
+        assert checklist["permission"]["specific_reissue_required"] is True
+        assert checklist["permission"]["after_reconcile"] == "reissue-specific-permission-required"
+        record = checklist["checkpoints"][0]["failure_records"][0]
+        assert record == {
+            "attempt_ordinal": 1, "kind": "server_error", "http_status": 503,
+            "usage_uncertain": True, "response_field_observed": True,
+            "retry_after_seconds": 10.0, "retry_after_hint_only": True,
+            "retry_eligibility": "owner_reconcile_and_new_ack_required",
+            "observed_at_unix_s": 100,
+            "not_before_unix_s": 110 if timing == "available" else None,
+            "timing_status": timing, "elapsed": elapsed,
+        }
+        assert _snapshot(case["state"]) == before
+
+    assert set(report["usage"]["roles"]["builder"]["failure_observations"]["records"][0]) == {
+        "attempt_ordinal", "kind", "http_status", "retry_after_seconds",
+        "usage_uncertain", "response_field_observed",
+    }
+    relative_only = project_recovery_checklist(report)
+    relative_record = relative_only["recovery_checklist"]["checkpoints"][0]["failure_records"][0]
+    assert relative_record["observed_at_unix_s"] is None
+    assert relative_record["retry_after_hint_only"] is None
+    assert relative_record["retry_eligibility"] == "unavailable"
+    assert relative_record["not_before_unix_s"] is None and relative_record["elapsed"] is None
+    assert relative_only["recovery_checklist"]["manual_reconcile_required"] is True
     assert _snapshot(case["state"]) == before
 
 
@@ -325,6 +480,14 @@ def test_sealed_incomplete_usage_and_response_unknown_remain_distinct(tmp_path, 
     assert record["attempt_ordinal"] == 1
     _assert_public_json(case, out)
 
+    envelope = _recovery(case, json.loads(out), "--recovery", "--as-of-unix-s", "1000")
+    record = envelope["recovery_checklist"]["checkpoints"][0]["failure_records"][0]
+    assert record["http_status"] is None and record["retry_after_seconds"] is None
+    assert record["response_field_observed"] is response
+    assert record["not_before_unix_s"] is None and record["elapsed"] is None
+    assert record["timing_status"] == "retry-hint-unavailable"
+    assert envelope["recovery_checklist"]["decision"] == "manual-reconcile"
+
 
 def test_legacy_sealed_attempt_without_sidecar_is_not_zero_calls_or_receipts(tmp_path):
     case = _failed_builder_case(tmp_path)
@@ -339,6 +502,15 @@ def test_legacy_sealed_attempt_without_sidecar_is_not_zero_calls_or_receipts(tmp
     assert builder["transport_incomplete"] == 1
     assert builder["failure_observations"] == {"availability": "not_recorded", "records": []}
     assert report["model_verified"] is False and report["candidate"]["present"] is False
+    assert _snapshot(case["state"]) == before
+
+    envelope = _recovery(case, report, "--recovery")
+    assert envelope["recovery_checklist"]["decision"] == "manual-reconcile"
+    assert envelope["recovery_checklist"]["manual_reconcile_required"] is True
+    assert envelope["recovery_checklist"]["checkpoints"][0]["decision"] == "manual-reconcile"
+    assert envelope["recovery_checklist"]["permission"]["specific_reissue_required"] is False
+    assert envelope["recovery_checklist"]["checkpoints"][0]["failure_records"] == []
+    assert envelope["recovery_checklist"]["checkpoints"][0]["transport_incomplete"] == 1
     assert _snapshot(case["state"]) == before
 
 
@@ -464,6 +636,14 @@ def test_reviewers_use_typed_lineage_not_reverse_filename_order(tmp_path, monkey
     _assert_public_json(case, out)
     assert _snapshot(case["state"]) == before
 
+    envelope = _recovery(case, report, "--recovery")
+    checkpoints = envelope["recovery_checklist"]["checkpoints"]
+    assert [(item["role"], item["failure_records"][0]["http_status"])
+            for item in checkpoints[1:]] == [("technical", 500), ("client", 500)]
+    assert checkpoints[0]["outcome"] == "candidate_pending"
+    assert all(item["decision"] == "manual-reconcile" for item in checkpoints[1:])
+    assert _snapshot(case["state"]) == before
+
 
 def test_transport_completion_without_candidate_is_not_model_verified(tmp_path):
     with LoopbackProvider("auth") as provider:
@@ -497,6 +677,12 @@ def test_transport_completion_without_candidate_is_not_model_verified(tmp_path):
     assert report["outbox"]["accepted"] is False
     assert _snapshot(case["state"]) == before
 
+    envelope = _recovery(case, report, "--recovery")
+    assert envelope["report"]["model_verified"] is False
+    assert envelope["recovery_checklist"]["decision"] == "unknown-not-ready"
+    assert envelope["recovery_checklist"]["checkpoints"][0]["transport_completed"] == 1
+    assert _snapshot(case["state"]) == before
+
 
 def test_live_configuration_needs_no_ack_or_credentials_for_inspection(tmp_path, monkeypatch):
     case = _case(tmp_path)
@@ -513,6 +699,12 @@ def test_live_configuration_needs_no_ack_or_credentials_for_inspection(tmp_path,
     report = json.loads(out)
     assert report["mode"] == "live-ack-not-consumed"
     assert report["model_verified"] is False and report["queued"] is True
+    assert not (case["state"] / "live-acks").exists()
+    assert _snapshot(case["state"]) == before
+
+    envelope = _recovery(case, report, "--recovery")
+    assert envelope["report"]["mode"] == "live-ack-not-consumed"
+    assert envelope["recovery_checklist"]["permission"]["specific_reissue_required"] is False
     assert not (case["state"] / "live-acks").exists()
     assert _snapshot(case["state"]) == before
 
@@ -766,6 +958,12 @@ def test_unsafe_journal_sidecars_fail_closed_around_reads(tmp_path, monkeypatch,
         before = after_plant["snapshot"]
     assert _snapshot(case["state"]) == before
 
+    rc, out, err = _inspect(case, "--recovery")
+    assert (rc, out, json.loads(err)["error"]) == (2, "", "provider:private_state_required")
+    if stage == "after":
+        before = after_plant["snapshot"]
+    assert _snapshot(case["state"]) == before
+
 
 def test_public_inspection_rejects_database_path_replacement_after_read(tmp_path, monkeypatch):
     case = _case(tmp_path)
@@ -830,4 +1028,324 @@ def test_close_fstat_failure_closes_connection_and_preserves_typed_error(tmp_pat
     assert SENSITIVE_CANARY not in err
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         captured["connection"].execute("SELECT 1")
+    assert _snapshot(case["state"]) == before
+
+
+def test_recovery_operator_clock_refusals_are_typed_and_do_not_read_state(tmp_path, monkeypatch):
+    case = _case(tmp_path)
+    _planned(case)
+    _forbidden_calls(monkeypatch)
+    before = _snapshot(case["state"])
+    for clock in (True, False, -1, 1.0, "1", MAX_OBSERVED_AT_UNIX_S + 1, 2**2000):
+        source = copy.deepcopy(json.loads(_inspect(case)[1]))
+        original = copy.deepcopy(source)
+        with pytest.raises(ProviderInspectionError) as error:
+            project_recovery_checklist(source, as_of_unix_s=clock)
+        assert str(error.value) == "provider:recovery_clock_invalid"
+        assert source == original
+
+    for clock in ("True", "-1", "1.0", "1" * 5000, str(MAX_OBSERVED_AT_UNIX_S + 1)):
+        rc, out, err = _inspect(case, "--recovery", "--as-of-unix-s", clock)
+        assert rc == 2 and out == ""
+        assert json.loads(err)["error"] == "provider:recovery_clock_invalid"
+    rc, out, err = _inspect(case, "--as-of-unix-s", "1")
+    assert rc == 2 and out == ""
+    assert json.loads(err)["error"] == "provider:recovery_clock_requires_recovery"
+    for flag in (("--live-ack", "/root/protected-ack"), ("--resume",)):
+        rc, out, err = _inspect(case, "--recovery", *flag)
+        assert rc == 2 and out == ""
+        assert json.loads(err)["error"] == "provider:unexpected_ack_or_resume"
+    assert not (case["state"] / "live-acks").exists()
+    assert _snapshot(case["state"]) == before
+
+
+def test_recovery_invalid_source_and_bounds_never_normalize_or_leak(tmp_path, monkeypatch):
+    case = _case(tmp_path)
+    _planned(case)
+    source = json.loads(_inspect(case)[1])
+    original = copy.deepcopy(source)
+    for field, invalid in (
+        ("reserved_attempts", True), ("transport_started", 2**2000),
+        ("transport_completed", -1), ("transport_incomplete", "unknown"),
+    ):
+        source["usage"]["roles"]["builder"][field] = invalid
+        with pytest.raises(ProviderInspectionError) as error:
+            project_recovery_checklist(source)
+        assert str(error.value) in {"provider:inspection_report", "provider:recovery_source_invalid"}
+        assert "2**2000" not in str(error.value)
+        source = copy.deepcopy(original)
+    source["task_status"] = SENSITIVE_CANARY
+    with pytest.raises(ProviderInspectionError) as error:
+        project_recovery_checklist(source)
+    assert SENSITIVE_CANARY not in str(error.value)
+    source = copy.deepcopy(original)
+    monkeypatch.setattr(provider_inspection, "RECOVERY_MAX_BYTES", 1)
+    with pytest.raises(ProviderInspectionError, match="recovery_bounds"):
+        project_recovery_checklist(source)
+    assert source == original
+
+
+def test_recovery_matches_observations_and_pure_projection_does_no_io(tmp_path, monkeypatch):
+    case = _failed_builder_case(tmp_path)
+    before = _snapshot(case["state"])
+    report = json.loads(_inspect(case)[1])
+    _forbidden_calls(monkeypatch)
+    envelope = _recovery(case, report, "--recovery", "--as-of-unix-s", "110")
+    observations = {role: [] for role in ("builder", "technical", "client")}
+    for checkpoint in envelope["recovery_checklist"]["checkpoints"]:
+        for record in checkpoint["failure_records"]:
+            observations[checkpoint["role"]].append({
+                name: record[name] for name in (
+                    "attempt_ordinal", "kind", "http_status", "retry_after_seconds",
+                    "usage_uncertain", "response_field_observed", "observed_at_unix_s",
+                    "retry_after_hint_only", "retry_eligibility",
+                )
+            })
+    original_report, original_observations = copy.deepcopy(report), copy.deepcopy(observations)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("pure recovery projection reached a reader")
+
+    monkeypatch.setattr(provider_inspection, "_readonly_database", forbidden)
+    monkeypatch.setattr(provider_inspection, "_read_private_transport_failure", forbidden)
+    monkeypatch.setattr(provider_inspection.os, "open", forbidden)
+    same = project_recovery_checklist(report, recovery_observations=observations, as_of_unix_s=110)
+    assert same == envelope
+    assert same["source_report_sha256"] == envelope["source_report_sha256"]
+    assert same["report"] == report == original_report
+    assert observations == original_observations
+    later = project_recovery_checklist(report, recovery_observations=observations, as_of_unix_s=111)
+    assert later["operator_as_of_unix_s"] == 111
+    # Ledger reconciliation does not change with the operator-only clock.
+    assert report["usage"]["roles"]["builder"]["receipt_present"] is True
+    assert report["usage"]["roles"]["builder"]["transport_incomplete"] == 1
+    assert later["recovery_checklist"]["decision"] == "manual-reconcile"
+    assert later["recovery_checklist"]["manual_reconcile_required"] is True
+    assert later["recovery_checklist"]["checkpoints"][0]["decision"] == "manual-reconcile"
+    assert later["recovery_checklist"]["permission"]["specific_reissue_required"] is False
+    observations["builder"][0]["http_status"] = 200
+    with pytest.raises(ProviderInspectionError, match="recovery_observations_invalid"):
+        project_recovery_checklist(report, recovery_observations=observations, as_of_unix_s=110)
+    assert _snapshot(case["state"]) == before
+
+
+@pytest.fixture(scope="module")
+def _verified_recovery_source(tmp_path_factory):
+    root = tmp_path_factory.mktemp("verified-recovery-source")
+    with LoopbackProvider() as provider:
+        case = case_files(root, provider)
+        rc, _out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    report = json.loads(out)
+    assert report["model_verified"] is True
+    assert report["candidate"]["accepted"] is True and report["outbox"]["accepted"] is True
+    assert report["failure"] is None and report["reaped"] is True
+    return case, report, _snapshot(case["state"])
+
+
+def _assert_recovery_source_rejected(case, report, before, *, exact_code=False):
+    original = copy.deepcopy(report)
+    with pytest.raises(ProviderInspectionError) as error:
+        project_recovery_checklist(report)
+    code = str(error.value)
+    if exact_code:
+        assert code == "provider:recovery_source_invalid"
+    else:
+        assert code in {"provider:inspection_report", "provider:recovery_source_invalid",
+                        "provider:recovery_invalid"}
+    _assert_public_json(case, code)
+    assert report == original
+    assert _snapshot(case["state"]) == before
+
+
+def test_recovery_rejects_extra_and_missing_outcome_roles(_verified_recovery_source):
+    case, verified, before = _verified_recovery_source
+    rogue = copy.deepcopy(verified)
+    rogue["outcome_counts_by_role"]["rogue-reviewer"] = {
+        **{name: 0 for name in ("planned", "reserved", "candidate_pending", "accepted", "nonpass", "unknown")},
+        "accepted": 1,
+    }
+    _assert_recovery_source_rejected(case, rogue, before, exact_code=True)
+    for role in ("builder", "technical", "client"):
+        missing = copy.deepcopy(verified)
+        del missing["outcome_counts_by_role"][role]
+        _assert_recovery_source_rejected(case, missing, before)
+
+
+@pytest.mark.parametrize("failure", [
+    {"kind": "unknown", "code": "unknown", "retry_after_s": None},
+    {"kind": "unknown", "code": "program.unknown", "retry_after_s": None},
+    {"kind": "provider_call_limit", "code": "review.rejected", "retry_after_s": None},
+    {"kind": "unknown", "code": "provider_call_limit", "retry_after_s": None},
+])
+def test_recovery_rejects_verified_source_with_current_or_mismatched_failure(
+        _verified_recovery_source, failure):
+    case, verified, before = _verified_recovery_source
+    corrupted = copy.deepcopy(verified)
+    corrupted["failure"] = failure
+    _assert_recovery_source_rejected(case, corrupted, before, exact_code=True)
+
+
+def test_verified_history_without_current_failure_retains_owner_review(_verified_recovery_source):
+    case, verified, before = _verified_recovery_source
+    report = copy.deepcopy(verified)
+    report["usage"]["roles"]["builder"]["failure_observations"] = {
+        "availability": "observed",
+        "records": [{
+            "attempt_ordinal": 1, "kind": "access_denied", "http_status": 401,
+            "retry_after_seconds": None, "usage_uncertain": False,
+            "response_field_observed": True,
+        }],
+    }
+    original = copy.deepcopy(report)
+    expected_digest = hashlib.sha256(canonical(report)).hexdigest()
+    envelope = project_recovery_checklist(report)
+    assert envelope["source_report_sha256"] == expected_digest
+    assert envelope["report"] == report == original
+    assert envelope["report"]["model_verified"] is True and envelope["report"]["failure"] is None
+    assert envelope["recovery_checklist"]["decision"] == "review"
+    assert envelope["recovery_checklist"]["permission"]["specific_reissue_required"] is False
+    assert _snapshot(case["state"]) == before
+
+
+def test_nonpass_requires_an_exact_typed_rejection_reason(tmp_path, monkeypatch):
+    case = _reason_fixture(tmp_path, "review")
+    _forbidden_calls(monkeypatch)
+    cases = (
+        ("program.unknown", "unknown-not-ready"),
+        ("review.inconclusive", "unknown-not-ready"),
+        ("termination_unconfirmed", "unknown-not-ready"),
+        ("unknown", "unknown-not-ready"),
+        ("builder_timeout", "unknown-not-ready"),
+        ("review.repair_required", "unknown-not-ready"),
+        ("review.rejected", "stop-integration-decision"),
+    )
+    for reason, expected in cases:
+        _set_record_reason(case, "review", reason)
+        before = _snapshot(case["state"])
+        rc, out, err = _inspect(case)
+        assert rc == 0, (reason, err)
+        report = json.loads(out)
+        assert report["failure"] == {"kind": "unknown", "code": reason, "retry_after_s": None}
+        assert report["model_verified"] is False
+        assert all(view["transport_incomplete"] in (None, 0)
+                   for view in report["usage"]["roles"].values())
+        assert not any(record["usage_uncertain"]
+                       for view in report["usage"]["roles"].values()
+                       for record in view["failure_observations"]["records"])
+        _assert_public_json(case, out)
+        envelope = _recovery(case, report, "--recovery")
+        checklist = envelope["recovery_checklist"]
+        assert checklist["decision"] == expected, reason
+        assert checklist["manual_reconcile_required"] is False
+        assert [(item["role"], item["role_ordinal"]) for item in checklist["checkpoints"]] == [
+            ("builder", 0), ("technical", 1), ("client", 2),
+        ]
+        assert any(item["outcome"] == "nonpass" for item in checklist["checkpoints"])
+        assert all(item["decision"] == expected
+                   for item in checklist["checkpoints"] if item["outcome"] == "nonpass")
+        assert _snapshot(case["state"]) == before
+
+    # Even the supported deterministic rejection cannot override an incomplete
+    # validated usage ledger or imply a fresh permission from that uncertainty.
+    incomplete = copy.deepcopy(report)
+    view = incomplete["usage"]["roles"]["builder"]
+    assert view["receipt_present"] and view["transport_started"] > 0
+    view["transport_completed"] -= 1
+    view["transport_incomplete"] = view["unknown"] = 1
+    for name in ("transport_completed", "transport_incomplete", "unknown"):
+        values = [uncertain[name] for uncertain in incomplete["usage"]["roles"].values()]
+        incomplete["usage"]["total"][name] = sum(values) if all(value is not None for value in values) else None
+    projected = project_recovery_checklist(incomplete)
+    checklist = projected["recovery_checklist"]
+    assert checklist["decision"] == "manual-reconcile"
+    assert checklist["manual_reconcile_required"] is True
+    assert checklist["checkpoints"][0]["decision"] == "manual-reconcile"
+    assert checklist["permission"]["specific_reissue_required"] is False
+
+
+def _budget_counter_projection(tmp_path):
+    """Seed exact existing-budget counters, then project a fresh report copy."""
+    case = _case(tmp_path)
+    _planned(case)
+    report = json.loads(_inspect(case)[1])
+    before = _snapshot(case["state"])
+    path = tmp_path / "private-budget" / "builder-receipt.json"
+    budget = ProviderCallEntitlement("builder", 2).create(receipt_path=path)
+    for _ in range(2):
+        budget.reserve()
+        budget.transport_started()
+        budget.transport_completed()
+    with pytest.raises(ProviderCallLimit) as denial:
+        budget.reserve()
+    receipt = validate_provider_call_receipt(budget.receipt(), expected_role="builder")
+    assert receipt == denial.value.receipt
+    assert (receipt["reserved_attempts"], receipt["blocked_attempts"],
+            receipt["remaining_allocation"]) == (2, 1, 0)
+    view = report["usage"]["roles"]["builder"]
+    view["receipt_present"] = True
+    for name in ("reserved_attempts", "transport_started", "transport_completed",
+                 "transport_incomplete", "blocked_attempts"):
+        view[name] = receipt[name]
+    view["unknown"] = view["transport_incomplete"]
+    view["failure_observations"] = {"availability": "not_recorded", "records": []}
+    report["usage"]["total"]["receipts_present"] = 1
+    for name in ("reserved_attempts", "transport_started", "transport_completed",
+                 "transport_incomplete", "blocked_attempts", "unknown"):
+        report["usage"]["total"][name] = None
+    report["failure"] = {
+        "kind": "provider_call_limit", "code": "provider_call_limit", "retry_after_s": None,
+    }
+    return case, report, receipt, before
+
+
+def test_budget_limit_requires_exact_quota_and_denial_evidence(tmp_path):
+    case, report, receipt, before = _budget_counter_projection(tmp_path)
+    assert receipt["transport_completed"] == report["usage"]["roles"]["builder"]["transport_completed"]
+    original = copy.deepcopy(report)
+    projected = project_recovery_checklist(report)
+    checklist = projected["recovery_checklist"]
+    assert checklist["decision"] == "manual-reconcile"
+    assert checklist["manual_reconcile_required"] is True
+    assert checklist["permission"] == {
+        "specific_reissue_required": True,
+        "after_reconcile": "reissue-specific-permission-required",
+        "metadata_only": True, "availability": "not-evaluated",
+        "live_ack_consumed_by_inspection": False,
+    }
+    assert projected["source_report_sha256"] == hashlib.sha256(canonical(original)).hexdigest()
+    assert projected["report"] == original
+    assert checklist["checkpoints"][0]["decision"] == "manual-reconcile"
+    assert all(item["decision"] == "inspection" for item in checklist["checkpoints"][1:])
+    assert _snapshot(case["state"]) == before
+
+    partial = copy.deepcopy(report)
+    view = partial["usage"]["roles"]["builder"]
+    view.update(reserved_attempts=1, transport_started=1, transport_completed=1,
+                transport_incomplete=0, unknown=0, blocked_attempts=1)
+    _assert_recovery_source_rejected(case, partial, before, exact_code=True)
+    # A sum matching the limit is not an exhaustion reservation proof.
+    assert view["reserved_attempts"] + view["blocked_attempts"] == view["planned_limit"]
+
+    no_denial = copy.deepcopy(report)
+    no_denial["usage"]["roles"]["builder"]["blocked_attempts"] = 0
+    _assert_recovery_source_rejected(case, no_denial, before, exact_code=True)
+
+
+def test_partial_budget_limit_source_is_rejected_without_quota_proof(tmp_path):
+    case = _failed_builder_case(tmp_path)
+    report = json.loads(_inspect(case)[1])
+    original = copy.deepcopy(report)
+    before = _snapshot(case["state"])
+    # A pure typed projection fixture: an actual historical partial receipt
+    # must not be promoted to a full-quota denial or fresh-permission evidence.
+    report["usage"]["roles"]["builder"]["blocked_attempts"] = 1
+    report["failure"] = {"kind": "provider_call_limit", "code": "provider_call_limit", "retry_after_s": None}
+    with pytest.raises(ProviderInspectionError, match="^provider:recovery_source_invalid$") as error:
+        project_recovery_checklist(report)
+    _assert_public_json(case, str(error.value))
+    assert report["usage"]["total"]["blocked_attempts"] is None
+    assert report != original and original["failure"]["kind"] == "unknown"
     assert _snapshot(case["state"]) == before
