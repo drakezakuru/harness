@@ -245,6 +245,23 @@ describe("CycleOutcomeNotice wired to CycleProvider and realCycleReducer", () =>
     expect(notice()).toBeNull();
   });
 
+  it("refuses ordinary admission when 32 fenced identities exhaust capacity", async () => {
+    const records = Array.from({ length: 32 }, (_, index) => ({
+      key: keyFor(`ambiguous-${index}`, `folder-${index}`, `token-${index}`),
+      seq: 1, kind: "completed", dismissed: true,
+    })).flatMap(record => [record, record]);
+    expect(records).toHaveLength(64);
+    const raw = JSON.stringify({ v: 1, records });
+    expect(new TextEncoder().encode(raw).length).toBeLessThan(32_768);
+    localStorage.setItem(CYCLE_OUTCOME_STORAGE_KEY, raw);
+    const desktop = fixture([row(CYCLE, "running", 1)]);
+    await mount(desktop);
+
+    desktop.emit(CYCLE, 2, "finished", { partial: false, stop_reason: "finish" });
+    expect(notice()).toBeNull();
+    expect(localStorage.getItem(CYCLE_OUTCOME_STORAGE_KEY)).toBe(raw);
+  });
+
   it("preserves unrelated valid records and never reflects hostile payload fields", async () => {
     const unrelated = { key: keyFor("cycle-other", "other-folder", "sha256:other"), seq: 7, kind: "completed", dismissed: true };
     localStorage.setItem(CYCLE_OUTCOME_STORAGE_KEY, JSON.stringify({ v: 1, records: [unrelated, { key: 4, seq: true }] }));

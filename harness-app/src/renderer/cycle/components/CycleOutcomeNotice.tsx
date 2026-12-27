@@ -117,7 +117,8 @@ function writeRecords(records: StoredRecord[], required?: StoredRecord): boolean
     for (const record of records) {
       if (!duplicateKeys.has(record.key) && !ordinaryKeys.includes(record.key)) ordinaryKeys.push(record.key);
     }
-    const retainedKeys = ordinaryKeys.slice(-Math.max(0, MAX_RECORDS - duplicateKeys.size));
+    const capacity = Math.max(0, MAX_RECORDS - duplicateKeys.size);
+    const retainedKeys = capacity === 0 ? [] : ordinaryKeys.slice(-capacity);
     const retained = new Set(retainedKeys);
     while (true) {
       const bounded = records.filter(record => duplicateKeys.has(record.key) || retained.has(record.key));
