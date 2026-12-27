@@ -296,6 +296,7 @@ async function finishShiftPanelLoading(page: Page, card: Locator) {
     }, moduleURL);
     // expect.poll supplies the existing 4s assertion bound even if native module loading remains pending.
     await expect.poll(() => settlement, "The observed ShiftPanel module must resolve, not merely exist").toBe("fulfilled");
+    await page.evaluate(() => Promise.resolve());
     await page.clock.runFor(0);
     expect(await page.evaluate(() => Date.now())).toBe(before);
   }
