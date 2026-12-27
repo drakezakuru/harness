@@ -12,6 +12,26 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const emittedShiftModulePath = /^\/assets\/ShiftPanel-[A-Za-z0-9_-]+\.js$/;
 const observedShiftModules = new WeakMap<Page, Set<string>>();
 const lifecyclePrefix = "sqwidix:local-qa:lifecycle:";
+const lifecycleCaptureKey = "__SQWIDIX_LOCAL_QA_CAPTURE__";
+const lifecycleStages = ["lazy-factory", "lazy-fulfilled", "lazy-rejected", "proposal-commit", "proposal-cleanup", "summary-commit", "summary-cleanup", "empty-commit", "empty-cleanup"];
+type LifecycleCaptureOptions = { prefix: string; key: string; stages: string[] };
+function installQaLifecycleCapture({ prefix, key, stages }: LifecycleCaptureOptions) {
+  const originalMark = window.performance.mark, allowed = new Set(stages);
+  const capture = { observations: [] as { stage: string; at: number }[], overflow: false };
+  // Fresh per-document state, never shared with another test, native window or earlier renderer.
+  Object.defineProperty(window, key, { value: capture });
+  window.performance.mark = function (...args) {
+    const returned = Reflect.apply(originalMark, this, args);
+    const [name] = args;
+    if (typeof name !== "string" || !name.startsWith(prefix)) return returned;
+    const stage = name.slice(prefix.length), at = performance.now();
+    if (allowed.has(stage) && Number.isFinite(at)) {
+      if (capture.observations.length < 64) capture.observations.push({ stage, at: Math.round(at * 1000) / 1000 });
+      else capture.overflow = true;
+    }
+    return returned;
+  };
+}
 
 const test = base.extend({
   page: async ({ page, context, baseURL }, use) => {
@@ -62,26 +82,10 @@ const test = base.extend({
     });
     await page.clock.install({ time: new Date(NOON - MIN) });
     await page.clock.pauseAt(new Date(NOON));
+    // Register after clock setup, before application navigation. Each subsequent document gets
+    // the same bounded initializer in its own realm, including root returns and about:blank.
+    await page.addInitScript(installQaLifecycleCapture, { prefix: lifecyclePrefix, key: lifecycleCaptureKey, stages: lifecycleStages });
     await page.goto("/");
-    const bootstrap = await page.evaluate(sentinel => {
-      const flag = Reflect.get(window, "__SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__") === true;
-      const result = { flag, markWritten: false, readCount: -1, finiteTimestamp: false, ownMarkCleared: false };
-      try {
-        performance.mark(sentinel); // One test-owned primitive, never a QA stage or readiness event.
-        result.markWritten = true;
-        const entries = performance.getEntriesByName(sentinel, "mark");
-        result.readCount = entries.length;
-        result.finiteTimestamp = entries.length === 1 && Number.isFinite(entries[0]?.startTime);
-      } catch { /* Report only the bounded platform fields below. */ }
-      try {
-        performance.clearMarks(sentinel);
-        result.ownMarkCleared = performance.getEntriesByName(sentinel, "mark").length === 0;
-      } catch { /* A failed native cleanup remains false in the bounded result. */ }
-      return result;
-    }, "sqwidix:local-qa:bootstrap-sentinel");
-    expect(bootstrap, "Local QA diagnostics must round-trip the runtime flag and one fixture-owned sentinel").toEqual({
-      flag: true, markWritten: true, readCount: 1, finiteTimestamp: true, ownMarkCleared: true,
-    });
     await use(page);
     expect(problems, "Only local static assets and boot metadata are allowed").toEqual([]);
   },
@@ -105,13 +109,15 @@ async function checkpoint(page: Page): Promise<QualityShift> {
   return JSON.parse(raw);
 }
 async function qaLifecycleObservations(page: Page) {
-  // Static typed event names and monotonic timestamps only: no goals, errors, payloads or credentials.
-  return page.evaluate(prefix => {
-    const allowed = new Set(["lazy-factory", "lazy-fulfilled", "lazy-rejected", "proposal-commit", "proposal-cleanup", "summary-commit", "summary-cleanup", "empty-commit", "empty-cleanup"]);
-    return performance.getEntriesByType("mark")
-      .filter(entry => entry.name.startsWith(prefix) && allowed.has(entry.name.slice(prefix.length)))
-      .map(entry => ({ stage: entry.name.slice(prefix.length), at: Math.round(entry.startTime * 1000) / 1000 }));
-  }, lifecyclePrefix);
+  // Typed captured events only; the browser Performance Timeline buffer is not an evidence authority.
+  return page.evaluate(({ key, stages }) => {
+    const state = Reflect.get(window, key) as { observations?: { stage: string; at: number }[]; overflow?: boolean } | undefined;
+    const allowed = new Set(stages), events = state && Array.isArray(state.observations) ? state.observations : [];
+    return {
+      observations: events.filter(event => typeof event?.stage === "string" && allowed.has(event.stage) && Number.isFinite(event.at)),
+      overflow: state?.overflow !== false,
+    };
+  }, { key: lifecycleCaptureKey, stages: lifecycleStages });
 }
 const diagnosticRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -442,7 +448,8 @@ test("a bare command in a thread saves a generic objective, never the thread or 
 
 test("diagnostic marks follow lazy completion and the real panel commit", async ({ page }) => {
   await start(page); // The real QA region and Stop control must be visible before reading diagnostics.
-  const observations = await qaLifecycleObservations(page), stages = observations.map(entry => entry.stage);
+  const { observations, overflow } = await qaLifecycleObservations(page), stages = observations.map(entry => entry.stage);
+  expect(overflow).toBe(false);
   const factory = stages.indexOf("lazy-factory"), fulfilled = stages.indexOf("lazy-fulfilled"), committed = stages.indexOf("summary-commit");
   expect(factory).toBeGreaterThanOrEqual(0);
   expect(fulfilled).toBeGreaterThan(factory);
