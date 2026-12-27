@@ -1,10 +1,10 @@
-"""Assemble one literal, offline-only provider composition from explicit owner inputs.
+"""Assemble one literal offline input or live owner-ACK proposal.
 
-The optional fixture root is a newly created, private, one-commit Git worktree. Its
-``.nextgen-prebound-root.json`` deliberately says ``fixture=false``: this is the
-non-fixture *provider intent* binding required by the provider runtime, not the
-separate deterministic ``load_fixture_config`` authority path. Preparation never
-resolves credentials, selects a profile, calls a model, or grants live admission.
+The optional offline fixture root is a newly created, private, one-commit Git worktree.
+Live preparation instead requires an existing private prebound source whose sole
+delta from its explicit upstream parent is ``.nextgen-prebound-root.json``. Neither
+path resolves credentials, selects a profile, calls a model, creates an ACK, or
+grants live admission.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import os
 import re
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from .atomic_write import ToolError, atomic_write_bytes
@@ -23,23 +24,30 @@ from .nextgen_policy import (
 )
 from .nextgen_provider_adapter import provider_grant, provider_intent
 from .nextgen_provider_runtime import (
-    CONFIG_FORMAT, ProviderComposition, ProviderConfigError, ProviderRoute,
+    ACK_FORMAT, CONFIG_FORMAT, ProviderComposition, ProviderConfigError, ProviderRoute,
     _check_secret_reference, read_private_json,
 )
 from .nextgen_review_models import canonical
 from .nextgen_work import SCHEMA_VERSION, WorkError
 
 PREPARATION_FORMAT = "nextgen.provider-preparation.v1"
+LIVE_PROPOSAL_FORMAT = "nextgen.provider-live-proposal.v1"
 DECISION_REF = "offline:loopback-mock:pass"
 MARKER = ".nextgen-prebound-root.json"
 SEED = "harness/tests/README"
 SEED_BYTES = b"NextGen provider preparation fixture seed\n"
 MANAGED_OUTPUTS = frozenset({"composition.json", "harness.toml", "prepare-report.json"})
 _IDENTIFIER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z").fullmatch
+_ACK_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z").fullmatch
+_SHA_RE = re.compile(r"[0-9a-f]{40}\Z").fullmatch
 _NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?\Z").fullmatch
 _REJECTED_OPTIONS = (
     "live_ack", "decision_ref", "fallback_url", "fallback_model", "fallback_key_file",
-    "retry_max", "max_tokens", "model_profile", "goal", "config_extra",
+    "retry_max", "max_tokens", "model_profile", "global_profile", "goal", "config_extra",
+    "secret_config",
+)
+_LIVE_ONLY_OPTIONS = (
+    "upstream_base_sha", "upstream_base_tree", "proposal_ack_id", "proposal_ack_path",
 )
 _FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | _FLAGS
@@ -252,13 +260,13 @@ def _created_fixture_shape(root: Path, program_id: str) -> None:
 
 def _probe(source: Path, branch: str, program_id: str, task_id: str, target: str,
            content: Any, seconds: float, route: ProviderRoute, *, sha: str = "0" * 40,
-           tree: str = "0" * 40) -> ProviderComposition:
+           tree: str = "0" * 40, decision_ref: str = DECISION_REF) -> ProviderComposition:
     if not isinstance(target, str) or any(char in target for char in "*?[]") or _protected(target):
         raise ProviderConfigError("provider:prepare_target")
     return ProviderComposition(
         source_repository=str(source), branch=branch, base_sha=sha, base_tree=tree,
         program_id=program_id, task_id=task_id, target=target, content=content,
-        seconds=seconds, decision_ref=DECISION_REF, config_digest="0" * 64, primary=route,
+        seconds=seconds, decision_ref=decision_ref, config_digest="0" * 64, primary=route,
     )
 
 
@@ -372,7 +380,9 @@ def _read_published(descriptor: int, name: str, raw: bytes,
             os.close(opened)
 
 
-def _validated(composition_path: Path, harness_path: Path) -> tuple[ProviderComposition, Any]:
+def _validated(composition_path: Path, harness_path: Path, *, proposal_ack_id: str | None = None,
+               upstream_base_sha: str | None = None,
+               upstream_base_tree: str | None = None) -> tuple[ProviderComposition, Any]:
     # Resolve the existing public CLI's actual loaders only at this live call edge;
     # importing them here at module import time would be a circular module import.
     from .nextgen_provider_cli import _clean_binding, _composition
@@ -384,21 +394,96 @@ def _validated(composition_path: Path, harness_path: Path) -> tuple[ProviderComp
     target = safe_rooted_path(binding, composition.target)
     if target.exists() or target.is_symlink():
         raise ProviderConfigError("provider:prepare_target_conflict")
-    if not composition.offline or composition.fallback is not None \
-            or composition.decision_ref != DECISION_REF or composition.budget.steps != 4 \
-            or composition.budget.cycles != 1:
-        raise ProviderConfigError("provider:prepare_offline_only")
+    if proposal_ack_id is None:
+        if not composition.offline or composition.fallback is not None \
+                or composition.decision_ref != DECISION_REF or composition.budget.steps != 4 \
+                or composition.budget.cycles != 1:
+            raise ProviderConfigError("provider:prepare_offline_only")
+    else:
+        if composition.offline or composition.fallback is not None \
+                or composition.decision_ref != "owner:one-time-live:" + proposal_ack_id \
+                or composition.budget.steps != 4 or composition.budget.cycles != 1:
+            raise ProviderConfigError("provider:prepare_live_proposal_only")
+        if upstream_base_sha is None or upstream_base_tree is None:
+            raise ProviderConfigError("provider:prepare_live_upstream_required")
+        _live_lineage(binding, upstream_base_sha, upstream_base_tree)
     return composition, binding
 
 
+def _bounded_sha(value: Any, label: str) -> str:
+    if not isinstance(value, str) or _SHA_RE(value) is None:
+        raise ProviderConfigError("provider:prepare_" + label)
+    return value
+
+
+def _live_lineage(binding: Any, upstream_base_sha: str, upstream_base_tree: str) -> None:
+    """Prove only the actual Git lineage; caller-supplied upstream naming is not verified."""
+    source = binding.path
+    parents = _git(source, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    if parents != [binding.base_sha, upstream_base_sha] \
+            or _git(source, "rev-parse", upstream_base_sha + "^{commit}") != upstream_base_sha \
+            or _git(source, "rev-parse", upstream_base_sha + "^{tree}") != upstream_base_tree \
+            or _git(source, "diff", "--name-only", upstream_base_sha, "HEAD", "--") != MARKER:
+        raise ProviderConfigError("provider:prepare_live_source_lineage")
+    head_entry = _git(source, "ls-tree", "HEAD", "--", MARKER)
+    upstream_entry = _git(source, "ls-tree", upstream_base_sha, "--", MARKER)
+    if not head_entry.startswith("100644 blob ") \
+            or upstream_entry and not upstream_entry.startswith("100644 blob "):
+        raise ProviderConfigError("provider:prepare_live_marker_type")
+    marker = safe_rooted_path(binding, MARKER, allow_missing=False, must_exist=True)
+    if marker.read_bytes() != _marker_bytes(source, binding.program_id):
+        raise ProviderConfigError("provider:prepare_live_marker_binding")
+
+
+def _secret_metadata(route: ProviderRoute) -> dict[str, Any]:
+    # This deliberately performs only the existing descriptor/metadata check.
+    _check_secret_reference(route.key_file)
+    info = os.stat(route.key_file, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode) \
+            or info.st_uid != _current_uid() or info.st_nlink != 1 \
+            or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 65536:
+        raise ProviderConfigError("provider:private_secret_file_required")
+    return {"type": "regular-file", "mode": "0600", "uid": info.st_uid,
+            "bytes": info.st_size, "nlink": info.st_nlink, "content_read": False}
+
+
+def _validate_proposal_ack_path(path: Path) -> None:
+    # A pre-existing path is never opened: only a fresh future ACK can satisfy it.
+    if path.exists() or path.is_symlink():
+        raise ProviderConfigError("provider:prepare_proposal_ack_exists")
+    parent, _info = _open_chain(path.parent, owned_final=False)
+    os.close(parent)
+
+
+def _live_command(composition_path: Path, harness_path: Path, state: Path, ack_path: Path) -> list[str]:
+    from .nextgen_provider_cli import _ack_command
+
+    return _ack_command(SimpleNamespace(
+        command="run-once", composition=str(composition_path), harness_config=str(harness_path),
+        state_dir=str(state), live_ack=str(ack_path), resume=False,
+    ))
+
+
 def prepare_once(arguments: Any) -> dict[str, Any]:
-    """Create or exactly replay one validated offline input set; no provider/ACK access."""
+    return _prepare(arguments, live=False)
+
+
+def prepare_live_once(arguments: Any) -> dict[str, Any]:
+    """Create/replay a proposal only; never read/create an ACK or resolve credentials."""
+    return _prepare(arguments, live=True)
+
+
+def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
+    """Shared offline/proposal chassis; live preparation still creates no provider state."""
     if any(getattr(arguments, name, None) is not None for name in _REJECTED_OPTIONS) \
-            or getattr(arguments, "resume", False) or getattr(arguments, "model_verified", False):
+            or not live and any(getattr(arguments, name, None) is not None for name in _LIVE_ONLY_OPTIONS) \
+            or getattr(arguments, "resume", False) or getattr(arguments, "model_verified", False) \
+            or getattr(arguments, "pair_reviews", False):
         raise ProviderConfigError("provider:prepare_option_unsupported")
     selected = getattr(arguments, "source_repository", None)
     fixture = getattr(arguments, "fixture_root", None)
-    if (selected is None) == (fixture is None):
+    if live and (selected is None or fixture is not None) \
+            or not live and (selected is None) == (fixture is None):
         raise ProviderConfigError("provider:prepare_source_selection")
     source = _path(selected if selected is not None else fixture, "source_path")
     output = _path(getattr(arguments, "output_dir", None), "output_path")
@@ -411,12 +496,32 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
     program_id = _identifier(getattr(arguments, "program_id", None), "program_id")
     task_id = _identifier(getattr(arguments, "task_id", None), "task_id")
     seconds = _number(getattr(arguments, "seconds", None), "seconds")
+    decision_ref = DECISION_REF
+    proposal_ack_id = None
+    proposal_ack_path = None
+    upstream_base_sha = None
+    upstream_base_tree = None
+    if live:
+        if seconds > 30:
+            raise ProviderConfigError("provider:prepare_seconds")
+        proposal_ack_id = getattr(arguments, "proposal_ack_id", None)
+        if not isinstance(proposal_ack_id, str) or _ACK_ID_RE(proposal_ack_id) is None:
+            raise ProviderConfigError("provider:prepare_proposal_ack_id")
+        decision_ref = "owner:one-time-live:" + proposal_ack_id
+        proposal_ack_path = _path(getattr(arguments, "proposal_ack_path", None), "proposal_ack_path")
+        if any(_related(proposal_ack_path, path) for path in (source, output, state)):
+            raise ProviderConfigError("provider:prepare_paths_overlap")
+        _validate_proposal_ack_path(proposal_ack_path)
+        upstream_base_sha = _bounded_sha(getattr(arguments, "upstream_base_sha", None), "upstream_base_sha")
+        upstream_base_tree = _bounded_sha(getattr(arguments, "upstream_base_tree", None), "upstream_base_tree")
     route = ProviderRoute(getattr(arguments, "base_url", None), getattr(arguments, "model", None),
-                          getattr(arguments, "key_file", None), seconds, offline=True)
-    # Metadata/descriptor validation only: no key bytes are read by this command.
-    _check_secret_reference(route.key_file)
+                          getattr(arguments, "key_file", None), seconds, offline=not live)
+    # Metadata/descriptor validation only: no key bytes are read by either command.
+    key_metadata = _secret_metadata(route) if live else None
+    if not live:
+        _check_secret_reference(route.key_file)
     probe = _probe(source, branch, program_id, task_id, getattr(arguments, "target", None),
-                   getattr(arguments, "content", None), seconds, route)
+                   getattr(arguments, "content", None), seconds, route, decision_ref=decision_ref)
     if fixture is not None and (probe.target in {MARKER, SEED, "harness", "harness/tests"}
                                 or probe.target.startswith(MARKER + "/")
                                 or probe.target.startswith(SEED + "/")):
@@ -440,15 +545,19 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
         _created_fixture_shape(source, program_id)
     _source_descriptor, source_info = _open_chain(source)
     os.close(_source_descriptor)
-    if creating and stat.S_IMODE(source_info.st_mode) != 0o700:
+    if (creating or live) and stat.S_IMODE(source_info.st_mode) != 0o700:
         raise ProviderConfigError("provider:prepare_private_directory")
     binding = prebind_root(source, program_id=program_id, branch=branch)
     probe = _probe(source, branch, program_id, task_id, probe.target, probe.content,
                    seconds, route, sha=binding.base_sha,
-                   tree=_git(source, "rev-parse", "HEAD^{tree}"))
+                   tree=_git(source, "rev-parse", "HEAD^{tree}"), decision_ref=decision_ref)
     # Reuse the public composition's actual source/base/tree/cleanliness checks before writes.
     from .nextgen_provider_cli import _clean_binding
     binding = _clean_binding(probe)
+    if live:
+        assert proposal_ack_id is not None and upstream_base_sha is not None \
+            and upstream_base_tree is not None
+        _live_lineage(binding, upstream_base_sha, upstream_base_tree)
     NextGenPolicy(provider_grant(probe), max_pending_candidates=1).validate_intent(
         provider_intent(binding, probe))
     target = safe_rooted_path(binding, probe.target)
@@ -457,6 +566,10 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
 
     composition_raw = _composition_bytes(probe)
     harness_raw = _harness_bytes(route)
+    validation = {} if not live else {
+        "proposal_ack_id": proposal_ack_id, "upstream_base_sha": upstream_base_sha,
+        "upstream_base_tree": upstream_base_tree,
+    }
     descriptor = _open_output(output, create=True, expected=output_identity)
     publications = {}
     try:
@@ -464,7 +577,7 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
         publications["harness.toml"] = _publish(descriptor, "harness.toml", harness_raw)
         composition_path = output / "composition.json"
         harness_path = output / "harness.toml"
-        composition, binding = _validated(composition_path, harness_path)
+        composition, binding = _validated(composition_path, harness_path, **validation)
         if _composition_bytes(composition) != composition_raw \
                 or _harness_bytes(composition.primary) != harness_raw:
             raise ProviderConfigError("provider:prepare_output_changed")
@@ -501,6 +614,72 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
             "state_dir": str(state), "report_path": str(output / "prepare-report.json"),
             "files": files,
         }
+        if live:
+            assert proposal_ack_id is not None and proposal_ack_path is not None \
+                and upstream_base_sha is not None and upstream_base_tree is not None \
+                and key_metadata is not None
+            future_command = _live_command(composition_path, harness_path, state, proposal_ack_path)
+            roles = {item.role: item.limit for item in composition.call_entitlements}
+            report = {
+                "format": LIVE_PROPOSAL_FORMAT, "proposal_command": "prepare-live-once",
+                "command": future_command, "status": "ready-for-owner-ack",
+                "offline": False, "decision_ref": decision_ref,
+                "provider_transport": "configured-openai-compatible", "provider_calls": 0,
+                "ready_for_owner_ack": True, "model_verified": False,
+                "model_health_verified": False, "provider_readiness_verified": False,
+                "credentials_read": False, "live_admission_granted": False,
+                "live_admission": "required-separate-owner-ack-not-created-not-consumed",
+                "candidate_created": False, "state_created_by_prepare": False,
+                "ack_created_by_prepare": False, "ack_read_by_prepare": False,
+                "source_repository": composition.source_repository, "source_branch": composition.branch,
+                "source_kind": "existing-private-binding", "source_sha": composition.base_sha,
+                "source_tree_sha256": composition.base_tree,
+                "upstream_base_sha": upstream_base_sha, "upstream_base_tree": upstream_base_tree,
+                "source_base_relation": "direct-parent-marker-only", "source_delta": [MARKER],
+                "source_marker": MARKER, "source_marker_fixture": False,
+                "source_marker_sha256": binding.marker_sha256,
+                "program_id": composition.program_id, "task_id": composition.task_id,
+                "target": composition.target, "target_bytes": len(content_bytes),
+                "target_sha256": hashlib.sha256(content_bytes).hexdigest(),
+                "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
+                "call_entitlements": {"roles": roles, "total": sum(roles.values())},
+                "builder_protocol": {
+                    "task_shape": "literal-write-then-finish", "literal_actions": ["write", "finish"],
+                    "minimum_builder_provider_calls": 2,
+                    "builder_provider_call_limit": roles["builder"],
+                    "builder_payload_steps": composition.executor_payload()["limits"]["steps"],
+                    "two_action_shape_fits_builder_allowance": roles["builder"] >= 2,
+                    "ordinary_read_write_finish_minimum_builder_calls": 3,
+                    "ordinary_read_write_finish_supported": False,
+                    "read_before_write_required_by_intent": False,
+                    "ordinary_read_write_claimed": False,
+                },
+                "config_digest": composition.config_digest, "route_sha256": composition.route_digest,
+                "primary_route": {
+                    **composition.primary.as_dict(), "offline": False,
+                    "key_file_metadata": key_metadata,
+                },
+                "composition_path": str(composition_path), "harness_config_path": str(harness_path),
+                "state_dir": str(state), "report_path": str(output / "prepare-report.json"),
+                "proposal_ack_id": proposal_ack_id, "proposal_ack_path": str(proposal_ack_path),
+                "owner_ack_contract": {
+                    "format": "nextgen.provider-live-ack-contract.v1",
+                    "required_ack_format": ACK_FORMAT,
+                    "required_fields": [
+                        "format", "ack_id", "source_repository", "branch", "base_sha", "base_tree",
+                        "target", "budget", "route_sha256", "config_digest", "one_time", "command",
+                    ],
+                    "ack_id": proposal_ack_id, "source_repository": composition.source_repository,
+                    "branch": composition.branch, "base_sha": composition.base_sha,
+                    "base_tree": composition.base_tree, "target": composition.target,
+                    "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
+                    "route_sha256": composition.route_digest,
+                    "config_digest": composition.config_digest,
+                    # Not a boolean: this nested constraint is deliberately not an ACK sample.
+                    "one_time": "required-true", "command": future_command,
+                },
+                "files": files,
+            }
         report_raw = canonical(report)
         if len(report_raw) > 65536:
             raise ProviderConfigError("provider:prepare_report_bounds")
@@ -508,7 +687,7 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
         saved, saved_raw, _saved_path = read_private_json(output / "prepare-report.json")
         if saved != report or saved_raw != report_raw:
             raise ProviderConfigError("provider:prepare_report_readback")
-        final_composition, final_binding = _validated(composition_path, harness_path)
+        final_composition, final_binding = _validated(composition_path, harness_path, **validation)
         if final_composition != composition or final_binding != binding:
             raise ProviderConfigError("provider:prepare_output_changed")
         report_binding = (
@@ -534,4 +713,4 @@ def prepare_once(arguments: Any) -> dict[str, Any]:
     return report
 
 
-__all__ = ["PREPARATION_FORMAT", "prepare_once"]
+__all__ = ["LIVE_PROPOSAL_FORMAT", "PREPARATION_FORMAT", "prepare_live_once", "prepare_once"]
