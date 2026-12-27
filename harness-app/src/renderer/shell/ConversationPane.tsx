@@ -17,7 +17,7 @@ import { PREVIEW_FOLDER, runForFolder, useOptionalCycle } from "../cycle/store";
 
 import { useStudio } from "../studio";
 import { useI18n, useMessage } from "../i18n";
-import { useQualityShift } from "../quality/useQualityShift";
+import { markQualityShiftLifecycle, qualityShiftLifecycleDiagnosticsEnabled, useQualityShift } from "../quality/useQualityShift";
 import { chatCount } from "./chatCounts";
 import CycleFeed from "./CycleFeed";
 import AgentFace from "../components/AgentFace";
@@ -30,7 +30,17 @@ import { appendQuoteToDraft, getSelectedTextWithin } from "./quoteSelection";
 import { cycleAgentTabId, cycleTabId } from "./cycleTabs";
 import "../styles/chat.css";
 
-const ShiftPanel = lazy(() => import("../quality/ShiftPanel"));
+const ShiftPanel = lazy(() => {
+  const diagnostics = qualityShiftLifecycleDiagnosticsEnabled();
+  if (diagnostics) markQualityShiftLifecycle("lazy-factory");
+  const request = import("../quality/ShiftPanel");
+  // Observational side reactions only. React receives the original Promise and owns component readiness.
+  if (diagnostics) void request.then(
+    () => markQualityShiftLifecycle("lazy-fulfilled"),
+    () => markQualityShiftLifecycle("lazy-rejected"),
+  );
+  return request;
+});
 function ShiftPanelLoadingStatus() {
   const { shift } = useQualityShift(), { t } = useI18n();
   return shift ? <p role="status">{t("Loading local QA…", "Загрузка локальной проверки…")}</p> : null;

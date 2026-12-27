@@ -3,6 +3,18 @@ import { collectChecks } from "./checks";
 import { isValidShiftObjective, parseShiftCommand, PASS_INTERVAL_MS, reconcileShift, recordPass, restoreShift, startShift, stopShift, type QualityShift } from "./shift";
 
 const KEY = "harness.studio.quality-session.v1";
+export type QualityShiftLifecycleStage = "lazy-factory" | "lazy-fulfilled" | "lazy-rejected" |
+  "proposal-commit" | "proposal-cleanup" | "summary-commit" | "summary-cleanup" | "empty-commit" | "empty-cleanup";
+const lifecyclePrefix = "sqwidix:local-qa:lifecycle:";
+// Only an exact true from the local fixture enables observation. Garbage or absence is a no-op,
+// and this flag is never a readiness, authority or controller input.
+type LifecycleGlobal = typeof globalThis & { __SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__?: unknown };
+export function qualityShiftLifecycleDiagnosticsEnabled() {
+  return (globalThis as LifecycleGlobal).__SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__ === true;
+}
+export function markQualityShiftLifecycle(stage: QualityShiftLifecycleStage) {
+  if (qualityShiftLifecycleDiagnosticsEnabled()) performance.mark(`${lifecyclePrefix}${stage}`);
+}
 type Proposal = NonNullable<ReturnType<typeof parseShiftCommand>>;
 type PersistenceError = "save" | "clear" | null;
 interface Controller {
