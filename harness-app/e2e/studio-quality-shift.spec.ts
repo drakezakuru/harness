@@ -227,6 +227,13 @@ async function inlineAboveComposer(card: Locator, field: Locator) {
   expect(box!.y + box!.height, "QA must not cover the composer").toBeLessThanOrEqual(input!.y);
   expect(Math.min(box!.x + box!.width, input!.x + input!.width)).toBeGreaterThan(Math.max(box!.x, input!.x));
 }
+async function finishShiftPanelLoading(page: Page, card: Locator) {
+  const loading = chat(page).getByRole("status").filter({ hasText: /^(Loading local QA…|Загрузка локальной проверки…)$/ });
+  // The authentic boundary is the fallback disappearing when the lazy component commits. Never
+  // advance the QA clock for module loading; the actual region and strict checkpoints are asserted below.
+  await expect(card.or(loading).first()).toBeVisible();
+  await expect(loading).toHaveCount(0);
+}
 
 test("the composer asks before starting; the fixed local review survives RU, reload and Stop", async ({ page }, info) => {
   const history = page.getByRole("log");
@@ -309,7 +316,7 @@ test("the composer asks before starting; the fixed local review survives RU, rel
   await page.reload(); // A new renderer of the same tab, not a seeded checkpoint.
   expect(await checkpoint(page)).toEqual(second);
   await page.waitForLoadState("domcontentloaded");
-  await page.clock.runFor(100);
+  await finishShiftPanelLoading(page, ru);
   await expect(ru).toBeVisible();
   await expect(button(ru, "Остановить локальную проверку")).toBeVisible();
   expect(await checkpoint(page)).toEqual(second);
@@ -396,8 +403,8 @@ test("nine actual five-minute callbacks sample changing DOM widths and compact o
   };
   await page.reload();
   await page.waitForLoadState("domcontentloaded");
-  await page.clock.runFor(100);
   const restoredCard = shift(page);
+  await finishShiftPanelLoading(page, restoredCard);
   try {
     await expect(button(restoredCard, "Local QA Active")).toBeVisible({ timeout: 10_000 });
   } catch (error) {
@@ -450,6 +457,7 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
   await page.clock.runFor(20 * MIN);
   await page.goto("/");
   try {
+    await finishShiftPanelLoading(page, shift(page));
     await expect(button(shift(page), "Stop local QA")).toBeVisible();
   } catch (error) {
     try {
@@ -480,6 +488,7 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
   await page.clock.runFor(130 * MIN); // Reopen past the original deadline: not even one catch-up pass.
   await page.goto("/");
   try {
+    await finishShiftPanelLoading(page, shift(page));
     await button(shift(page), "Local QA Completed").click();
   } catch (error) {
     try {
@@ -507,8 +516,8 @@ test("hidden and unloaded renderers do not backfill; a closed tab does not hand 
   await page.reload(); // A wall-clock correction cannot resurrect the observed completion.
   expect(await checkpoint(page)).toEqual(completed);
   await page.waitForLoadState("domcontentloaded");
-  await page.clock.runFor(100);
   try {
+    await finishShiftPanelLoading(page, shift(page));
     await expect(button(shift(page), "Local QA Completed")).toBeVisible({ timeout: 10_000 });
   } catch (error) {
     try {

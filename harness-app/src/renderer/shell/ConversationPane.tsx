@@ -398,7 +398,7 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
       {!!lastCycle?.suggestions?.length && !cycle?.midCycleLocked && <SuggestionChips chips={lastCycle.suggestions} onSelect={prompt => studio.setDraft(prompt)} />}
       {current?.checkpointStep !== undefined && <small>{t(`Durable checkpoint: step ${current.checkpointStep}`, `Сохранённая точка: шаг ${current.checkpointStep}`)}</small>}
       <CyclePanel folderId={studio.folderId} folderName={folderName} threadId={thread?.id ?? "default"} />
-      <Suspense fallback={null}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}
+      <Suspense fallback={<p role="status">{t("Loading local QA…", "Загрузка локальной проверки…")}</p>}><ShiftPanel contextId={thread?.id ?? `empty:${studio.folderId ?? "local"}`} /></Suspense><ApprovalSlot studio={studio} permission={permission} />{btw && <BtwPopover entry={btw.entry} onClose={btw.close} />}
       {current && waitingForDecision(current) && !["starting", "recovering", "stopping"].includes(current.state)
         ? <DecisionSlot run={current} />
         : <Composer narrow={tab !== null} />}
