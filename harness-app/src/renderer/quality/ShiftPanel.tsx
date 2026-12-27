@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "re
 import { ChevronDown, ListChecks } from "lucide-react";
 import { useI18n, type Language } from "../i18n";
 import { isValidShiftObjective, MAX_OBJECTIVE_LENGTH, PASS_INTERVAL_MS, type Observation, type QualityShift } from "./shift";
-import { markQualityShiftLifecycle, useQualityShift } from "./useQualityShift";
+import { markQualityShiftLifecycle, markQualityShiftRenderEntry, useQualityShift } from "./useQualityShift";
 import { useBeforeLeave } from "../studio/useBeforeLeave";
 import "./shift-panel.css";
 
@@ -163,6 +163,7 @@ function Summary({ shift, open, setOpen, requestId, contextId, stop, clear, chec
 export default function ShiftPanel({ contextId = "" }: { contextId?: string }) {
   const controller = useQualityShift();
   const branch = controller.proposal && controller.shift?.status !== "active" ? "proposal" : controller.shift ? "summary" : "empty";
+  markQualityShiftRenderEntry(branch);
   useLayoutEffect(() => {
     // Layout effects run after this component's real commit; the fallback cannot produce this mark.
     markQualityShiftLifecycle(`${branch}-commit`);
