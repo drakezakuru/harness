@@ -160,6 +160,7 @@ jobs:
           path: |
             harness-app/dist/e2e-results/studio-quality-shift-*/test-failed-*.png
             harness-app/dist/e2e-results/studio-quality-shift-*/error-context.md
+            harness-app/dist/e2e-results/studio-quality-shift-*/trace.zip
 
   desktop-native:
     runs-on: ubuntu-24.04
