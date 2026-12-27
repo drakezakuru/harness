@@ -11,6 +11,8 @@ const NOON = Date.UTC(2026, 10, 30, 12);
 const iso = (ms: number) => new Date(ms).toISOString();
 const emittedShiftModulePath = /^\/assets\/ShiftPanel-[A-Za-z0-9_-]+\.js$/;
 const observedShiftModules = new WeakMap<Page, Set<string>>();
+const lifecycleRecordsKey = "__SQWIDIX_QA_LIFECYCLE_RECORDS__";
+const lifecycleStages = ["lazy-factory", "lazy-fulfilled", "lazy-rejected", "proposal-commit", "proposal-cleanup", "summary-commit", "summary-cleanup", "empty-commit", "empty-cleanup"];
 
 const test = base.extend({
   page: async ({ page, context, baseURL }, use) => {
@@ -46,6 +48,12 @@ const test = base.extend({
     // Exercise the real desktop-aware renderer, but give it no native capabilities.
     // Only the two read-only boot probes, once per document, can get an in-memory reply.
     await context.addInitScript(() => {
+      // Enable bounded lifecycle observations only. This is never a mounted/ready flag.
+      Object.defineProperty(window, "__SQWIDIX_QA_LIFECYCLE_DIAGNOSTICS__", { value: true });
+      const records: { stage: string; at: number | null }[] = [];
+      Object.defineProperty(window, "__SQWIDIX_QA_LIFECYCLE_RECORDS__", { value: records });
+      const monotonic = performance.now();
+      records.push({ stage: "bootstrap-sentinel", at: Number.isFinite(monotonic) ? Math.round(monotonic * 1000) / 1000 : null });
       const boot = new Set(["app.info", "folder.list"]);
       Object.defineProperty(window, "harnessDesktop", { value: {
         rpc: async ({ type, op }: { type: string; op?: string }) => {
@@ -60,6 +68,23 @@ const test = base.extend({
     await page.clock.install({ time: new Date(NOON - MIN) });
     await page.clock.pauseAt(new Date(NOON));
     await page.goto("/");
+    // Prove this fixture realm's typed channel by consuming only its own one explicit sentinel.
+    const bootstrap = await page.evaluate(({ key, sentinel }) => {
+      const records = Reflect.get(window, key) as { stage?: unknown; at?: unknown }[] | unknown;
+      if (!Array.isArray(records)) return { bufferArray: false, readCount: -1, fieldsValid: false, ownSentinelRemoved: false };
+      let readCount = 0, fieldsValid = true;
+      for (let index = records.length - 1; index >= 0; index--) {
+        const entry = records[index];
+        if (!entry || entry.stage !== sentinel) continue;
+        if (Object.keys(entry).length !== 2 || (entry.at !== null && (typeof entry.at !== "number" || !Number.isFinite(entry.at)))) fieldsValid = false;
+        readCount++;
+        records.splice(index, 1);
+      }
+      return { bufferArray: true, readCount, fieldsValid, ownSentinelRemoved: records.every(entry => !entry || entry.stage !== sentinel) };
+    }, { key: lifecycleRecordsKey, sentinel: "bootstrap-sentinel" });
+    expect(bootstrap, "Local QA fixture needs exactly one typed bootstrap record, not a readiness mark").toEqual({
+      bufferArray: true, readCount: 1, fieldsValid: true, ownSentinelRemoved: true,
+    });
     await use(page);
     expect(problems, "Only local static assets and boot metadata are allowed").toEqual([]);
   },
@@ -81,6 +106,16 @@ async function checkpoint(page: Page): Promise<QualityShift> {
   const raw = await stored(page);
   if (!raw) throw new Error("Expected a local QA checkpoint in this tab's sessionStorage");
   return JSON.parse(raw);
+}
+async function qaLifecycleObservations(page: Page) {
+  // Read typed records synchronously from this document, never the native Performance Timeline.
+  return page.evaluate(({ key, stages }) => {
+    const records = Reflect.get(window, key) as { stage: string; at: number | null }[] | unknown;
+    if (!Array.isArray(records)) return [];
+    const allowed = new Set(stages);
+    return records.filter(entry => entry && allowed.has(entry.stage) &&
+      (entry.at === null || (typeof entry.at === "number" && Number.isFinite(entry.at))));
+  }, { key: lifecycleRecordsKey, stages: lifecycleStages });
 }
 const diagnosticRecord = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -264,8 +299,17 @@ async function finishShiftPanelLoading(page: Page, card: Locator) {
     await page.clock.runFor(0);
     expect(await page.evaluate(() => Date.now())).toBe(before);
   }
-  await expect(loading).toHaveCount(0);
-  await expect(card).toBeVisible();
+  try {
+    await expect(loading).toHaveCount(0);
+    await expect(card).toBeVisible();
+  } catch (error) {
+    try {
+      console.log("qa-lifecycle-observations: " + JSON.stringify(await qaLifecycleObservations(page)));
+    } catch {
+      console.log("qa-lifecycle-observations: unavailable");
+    }
+    throw error;
+  }
 }
 
 test("the composer asks before starting; the fixed local review survives RU, reload and Stop", async ({ page }, info) => {
@@ -398,6 +442,21 @@ test("a bare command in a thread saves a generic objective, never the thread or 
   const raw = await stored(page);
   for (const text of [title, draft, "work 15 min", "No agent was started"]) expect(raw).not.toContain(text);
   await expect(editor(page)).toHaveValue(draft);
+});
+
+test("diagnostic marks follow lazy completion and the real panel commit", async ({ page }) => {
+  await start(page); // The real QA region and Stop control must be visible before reading diagnostics.
+  const observations = await qaLifecycleObservations(page), stages = observations.map(entry => entry.stage);
+  expect(observations.length).toBeLessThanOrEqual(64);
+  const factory = stages.indexOf("lazy-factory"), fulfilled = stages.indexOf("lazy-fulfilled"), committed = stages.indexOf("summary-commit");
+  expect(factory).toBeGreaterThanOrEqual(0);
+  expect(fulfilled).toBeGreaterThan(factory);
+  expect(committed).toBeGreaterThan(fulfilled);
+  expect(stages).not.toContain("lazy-rejected");
+  const before = await checkpoint(page);
+  await button(shift(page), "Stop local QA").click();
+  const after = await checkpoint(page);
+  expect(after).toMatchObject({ status: "stopped", deadline: before.deadline, passes: before.passes, history: before.history });
 });
 
 test("nine actual five-minute callbacks sample changing DOM widths and compact only the oldest passes", async ({ page }) => {
