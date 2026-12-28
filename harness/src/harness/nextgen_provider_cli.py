@@ -29,7 +29,7 @@ from .nextgen_owner_integration import integrate_once
 from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
 from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
 from .nextgen_provider_inspection import inspect_provider_state
-from .nextgen_provider_preparation import prepare_live_once, prepare_once
+from .nextgen_provider_preparation import _live_ack_values, prepare_live_once, prepare_once
 from .nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
 from .nextgen_provider_runtime import (
     ACK_FORMAT, CONFIG_FORMAT, DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError,
@@ -124,22 +124,40 @@ def _ack_command(arguments: argparse.Namespace) -> list[str]:
     return command
 
 
+def _same_json_value(raw: Any, expected: Any) -> bool:
+    """Recursively require one exact JSON type and value, never numeric coercion."""
+    if type(raw) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return raw.keys() == expected.keys() and all(
+            _same_json_value(raw[name], value) for name, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return len(raw) == len(expected) and all(
+            _same_json_value(raw_item, expected_item)
+            for raw_item, expected_item in zip(raw, expected)
+        )
+    return raw == expected
+
+
+def _matches_live_ack(raw: Any, composition: ProviderComposition, command: list[str]) -> bool:
+    """Pure strict admission comparison; performs no ACK, state or credential IO."""
+    if not isinstance(raw, dict):
+        return False
+    comparisons = _live_ack_values(composition, command)
+    expected = {"format", "ack_id", "one_time", *comparisons}
+    ack_id = raw.get("ack_id")
+    return set(raw) == expected and raw.get("format") == ACK_FORMAT \
+        and raw.get("one_time") is True and not composition.offline \
+        and isinstance(ack_id, str) \
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", ack_id) is not None \
+        and composition.decision_ref == "owner:one-time-live:" + ack_id \
+        and all(_same_json_value(raw.get(name), value) for name, value in comparisons.items())
+
+
 def _consume_live_ack(arguments: argparse.Namespace, composition: ProviderComposition, state: Path) -> str:
     raw, raw_bytes, _path = read_private_json(arguments.live_ack)
-    expected = {"format", "ack_id", "source_repository", "branch", "base_sha", "base_tree",
-                "target", "budget", "route_sha256", "config_digest", "one_time", "command"}
-    budget = {"seconds": composition.seconds, "steps": 4, "cycles": 1}
-    comparisons = {
-        "source_repository": composition.source_repository, "branch": composition.branch,
-        "base_sha": composition.base_sha, "base_tree": composition.base_tree,
-        "target": composition.target, "budget": budget, "route_sha256": composition.route_digest,
-        "config_digest": composition.config_digest, "command": _ack_command(arguments),
-    }
-    if set(raw) != expected or raw.get("format") != ACK_FORMAT or raw.get("one_time") is not True \
-            or composition.offline or not isinstance(raw.get("ack_id"), str) \
-            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", raw["ack_id"]) is None \
-            or composition.decision_ref != "owner:one-time-live:" + raw["ack_id"] \
-            or any(raw.get(name) != value for name, value in comparisons.items()):
+    if not _matches_live_ack(raw, composition, _ack_command(arguments)):
         raise ProviderConfigError("provider:live_ack_mismatch")
     acknowledgements = state / "live-acks"
     # Create the validated root before a nested child. ``parents=True`` applies
@@ -499,8 +517,13 @@ def _parser() -> argparse.ArgumentParser:
     live.add_argument("--branch", required=True)
     live.add_argument("--program-id", required=True)
     live.add_argument("--task-id", required=True)
-    live.add_argument("--target", required=True, help="One new relative unprotected target path")
+    live.add_argument("--target", required=True,
+                      help="One relative unprotected literal-new or explicitly bound existing target")
     live.add_argument("--content", required=True, help="Exact bounded UTF-8 target content")
+    live.add_argument(
+        "--target-edit-source-sha256", default=None,
+        help="Bind exact existing target bytes; enables a targeted live proposal, never live admission",
+    )
     live.add_argument("--base-url", required=True, help="Explicit owner-selected OpenAI-compatible URL")
     live.add_argument("--model", required=True, help="Explicit owner-selected model identity")
     live.add_argument("--key-file", required=True, help="Canonical owned 0600 key reference; bytes not read")

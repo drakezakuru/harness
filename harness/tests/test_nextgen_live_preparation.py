@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import io
 import json
@@ -19,7 +20,9 @@ from sqwidix.config import MODEL_KEY
 from sqwidix.loop import parse_action
 from sqwidix.nextgen_policy import prebind_root
 from sqwidix.nextgen_provider_adapter import provider_intent
-from sqwidix.nextgen_provider_cli import _ack_command, _clean_binding, _composition, main
+from sqwidix.nextgen_provider_cli import (
+    _ack_command, _clean_binding, _composition, _matches_live_ack, main,
+)
 from sqwidix.nextgen_provider_preparation import LIVE_PROPOSAL_FORMAT
 from sqwidix.nextgen_provider_runtime import ACK_FORMAT, ProviderComposition, read_private_json
 from sqwidix.nextgen_review_models import canonical
@@ -28,6 +31,9 @@ BRANCH = "impl/nextgen-live-proposal-test"
 PROGRAM = "owner-live-proposal-test"
 TASK = "owner-literal-task"
 TARGET = "artifacts/exact.txt"
+EDIT_TARGET = "artifacts/README"
+EDIT_ORIGINAL = b"upstream parent seed\n"
+EDIT_CONTENT = "bounded targeted live replacement\n"
 CONTENT = "exact bounded proposal artifact\n"
 ACK_ID = "owner-proposal:001"
 MARKER = ".nextgen-prebound-root.json"
@@ -68,15 +74,23 @@ def forbid_provider_ack_and_secret_access(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", forbidden)
 
 
-def source_fixture(root: Path, *, extra_delta: bool = False) -> dict[str, object]:
+def source_fixture(root: Path, *, extra_delta: bool = False,
+                   target_bytes: bytes | None = EDIT_ORIGINAL,
+                   target_link: Path | None = None) -> dict[str, object]:
     root.mkdir(mode=0o700)
     upstream = root / "upstream"
     upstream.mkdir(mode=0o700)
     git(upstream, "init", "-q", "-b", "main")
     (upstream / ".gitignore").write_text("ignored.tmp\n", encoding="utf-8")
     (upstream / "artifacts").mkdir()
-    (upstream / "artifacts" / "README").write_text("upstream parent seed\n", encoding="utf-8")
-    git(upstream, "add", ".gitignore", "artifacts/README")
+    tracked = [".gitignore"]
+    if target_link is not None:
+        (upstream / EDIT_TARGET).symlink_to(target_link)
+        tracked.append(EDIT_TARGET)
+    elif target_bytes is not None:
+        (upstream / EDIT_TARGET).write_bytes(target_bytes)
+        tracked.append(EDIT_TARGET)
+    git(upstream, "add", "--", *tracked)
     commit(upstream, "caller-designated upstream parent")
     upstream_sha = git(upstream, "rev-parse", "HEAD")
     upstream_tree = git(upstream, "rev-parse", "HEAD^{tree}")
@@ -100,7 +114,7 @@ def source_fixture(root: Path, *, extra_delta: bool = False) -> dict[str, object
     }
 
 
-def proposal_args(case: dict[str, object]) -> list[str]:
+def proposal_args(case: dict[str, object], *, targeted: bool = False) -> list[str]:
     root = Path(case["root"])
     keys = root / "keys"
     keys.mkdir(mode=0o700)
@@ -109,7 +123,7 @@ def proposal_args(case: dict[str, object]) -> list[str]:
     key.chmod(0o600)
     ack_parent = root / "future-ack"
     ack_parent.mkdir(mode=0o700)
-    return [
+    arguments = [
         "prepare-live-once", "--source-repository", str(case["source"]),
         "--branch", BRANCH, "--program-id", PROGRAM, "--task-id", TASK,
         "--target", TARGET, "--content", CONTENT,
@@ -120,6 +134,11 @@ def proposal_args(case: dict[str, object]) -> list[str]:
         "--upstream-base-tree", str(case["upstream_tree"]),
         "--proposal-ack-id", ACK_ID, "--proposal-ack-path", str(ack_parent / "owner.json"),
     ]
+    if targeted:
+        arguments[arguments.index("--target") + 1] = EDIT_TARGET
+        arguments[arguments.index("--content") + 1] = EDIT_CONTENT
+        arguments.extend(["--target-edit-source-sha256", hashlib.sha256(EDIT_ORIGINAL).hexdigest()])
+    return arguments
 
 
 def invoke(arguments: list[str]) -> tuple[int, str, str]:
@@ -237,6 +256,7 @@ def test_public_live_proposal_replay_and_secret_free_validation(tmp_path):
     assert contract["route_sha256"] == report["route_sha256"]
 
     assert report["budget"] == {"seconds": 30.0, "steps": 4, "cycles": 1}
+    assert "target_edit" not in report and "target_edit" not in report["owner_ack_contract"]
     assert report["call_entitlements"] == {
         "roles": {"builder": 2, "technical": 1, "client": 1}, "total": 4,
     }
@@ -305,6 +325,208 @@ def test_public_live_proposal_replay_and_secret_free_validation(tmp_path):
     assert output_bytes(arguments) == before
     assert not state.exists() and not ack_path.exists() and not (source / TARGET).exists()
     assert_source_unchanged(case)
+
+
+def _memory_ack(contract: dict[str, object]) -> dict[str, object]:
+    """Create an in-memory-only comparison value; never an ACK file or lifecycle."""
+    values = {name: value for name, value in contract.items() if name not in {
+        "format", "required_ack_format", "required_fields", "ack_id", "one_time",
+    }}
+    return {"format": ACK_FORMAT, "ack_id": ACK_ID, "one_time": True, **values}
+
+
+def test_public_live_targeted_edit_proposal_and_secret_free_validation(tmp_path):
+    case = source_fixture(tmp_path / "targeted-positive")
+    arguments = proposal_args(case, targeted=True)
+    source = Path(case["source"])
+    rc, out, err = invoke(arguments)
+    assert rc == 0, err
+    report = json.loads(out)
+    expected_edit = {
+        "format": "nextgen.provider-target-edit.v1",
+        "source_sha256": hashlib.sha256(EDIT_ORIGINAL).hexdigest(),
+        "steps": 5, "cycles": 1, "builder_calls": 3, "technical_calls": 1, "client_calls": 1,
+    }
+    assert report["format"] == LIVE_PROPOSAL_FORMAT and report["target_edit"] == expected_edit
+    assert report["source_sha"] == case["head"] and report["source_tree_sha256"] == case["tree"]
+    assert report["target"] == EDIT_TARGET and report["target_bytes"] == len(EDIT_CONTENT.encode())
+    assert report["target_sha256"] == hashlib.sha256(EDIT_CONTENT.encode()).hexdigest()
+    assert report["budget"] == {"seconds": 30.0, "steps": 5, "cycles": 1}
+    assert report["call_entitlements"] == {
+        "roles": {"builder": 3, "technical": 1, "client": 1}, "total": 5,
+    }
+    protocol = report["builder_protocol"]
+    assert protocol["target_edit_actions"] == ["read", "write", "finish"]
+    assert protocol["target"] == EDIT_TARGET
+    assert protocol["target_sha256"] == report["target_sha256"]
+    assert protocol["target_bytes"] == report["target_bytes"]
+    assert protocol["minimum_builder_provider_calls"] == 3
+    assert protocol["builder_provider_call_limit"] == 3 and protocol["builder_payload_steps"] == 3
+    assert protocol["read_before_write_required_by_intent"] is True
+    assert protocol["full_current_target_read_required"] is True
+    assert protocol["stale_or_changed_target_rejected_before_write_and_finish"] is True
+    assert protocol["execution"] == "future-separate-owner-ack-only"
+    assert protocol["ordinary_read_write_finish_supported"] is True
+    assert protocol["ordinary_read_write_claimed"] is False and protocol["provider_health_claimed"] is False
+    contract = report["owner_ack_contract"]
+    assert set(contract["required_fields"]) == ACK_FIELDS | {"target_edit"}
+    assert contract["budget"] == report["budget"]
+    assert contract["target_edit"] == {**expected_edit, "builder_protocol": protocol}
+    assert report["live_admission_granted"] is False and report["credentials_read"] is False
+    assert report["provider_calls"] == 0 and report["model_verified"] is False
+    assert report["model_health_verified"] is False and report["provider_readiness_verified"] is False
+    assert report["candidate_created"] is False and report["state_created_by_prepare"] is False
+    assert report["ack_created_by_prepare"] is False and report["ack_read_by_prepare"] is False
+    assert EDIT_CONTENT not in json.dumps(report) and "metadata-only-test-value" not in json.dumps(report)
+    assert (source / EDIT_TARGET).read_bytes() == EDIT_ORIGINAL
+    assert not Path(report["proposal_ack_path"]).exists() and not Path(report["state_dir"]).exists()
+
+    composition = _composition(report["composition_path"], report["harness_config_path"])
+    assert composition.offline is False and composition.target_edit is not None
+    assert composition.budget.steps == 5 and composition.budget.cycles == 1
+    assert tuple(item.limit for item in composition.call_entitlements) == (3, 1, 1)
+    assert composition.executor_payload()["limits"] == {"steps": 3, "seconds": 30.0, "cycles": 1}
+    assert "Read only " + EDIT_TARGET in composition.target_edit_goal()
+    assert "max_tokens" not in json.dumps(composition.executor_payload())
+    composition.validate_source_target(source)
+
+    rc, validation_out, validation_err = invoke([
+        "validate", "--composition", report["composition_path"],
+        "--harness-config", report["harness_config_path"], "--state-dir", report["state_dir"],
+    ])
+    assert rc == 0, validation_err
+    validated = json.loads(validation_out)
+    assert validated["mode"] == "live-ack-required" and validated["provider_calls"] == 0
+    assert validated["candidate_created"] is False and validated["config_digest"] == report["config_digest"]
+    assert validated["source_sha"] == case["head"] and validated["source_tree_sha256"] == case["tree"]
+    assert validated["target"] == EDIT_TARGET and "pair_reviews" not in validated
+    assert not Path(report["state_dir"]).exists()
+
+    before = output_bytes(arguments)
+    rc, replay_out, replay_err = invoke(arguments)
+    assert rc == 0, replay_err
+    assert replay_out == out and output_bytes(arguments) == before
+    saved, saved_raw, _path = read_private_json(report["report_path"])
+    assert saved == report and saved_raw == canonical(report)
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in Path(report["report_path"]).parent.iterdir())
+    assert (source / EDIT_TARGET).read_bytes() == EDIT_ORIGINAL
+    assert not Path(report["proposal_ack_path"]).exists() and not Path(report["state_dir"]).exists()
+    assert_source_unchanged(case)
+
+
+@pytest.mark.parametrize("shape,expected", [
+    ("wrong-hash", "provider:target_edit_source_sha256"),
+    ("missing", "provider:target_edit_source_unreadable"),
+    ("invalid-utf8", "provider:target_edit_utf8"),
+    ("oversize", "provider:target_edit_source_unreadable"),
+    ("symlink", "provider:target_edit_source_unreadable"),
+    ("hardlink", "provider:target_edit_source_unreadable"),
+    ("permission", None),
+    ("traversal", None),
+])
+def test_public_live_targeted_source_failures_never_create_proposal(tmp_path, shape, expected):
+    if shape == "permission" and os.geteuid() == 0:
+        pytest.skip("root does not enforce ordinary target read permission bits")
+    root = tmp_path / shape
+    link = root / "foreign-target" if shape == "symlink" else None
+    target_bytes = {
+        "missing": None, "invalid-utf8": b"\xff\xfe", "oversize": b"x" * 1025,
+    }.get(shape, EDIT_ORIGINAL)
+    case = source_fixture(root, target_bytes=target_bytes, target_link=link)
+    if link is not None:
+        link.write_bytes(EDIT_ORIGINAL)
+    arguments = proposal_args(case, targeted=True)
+    if shape == "wrong-hash":
+        arguments[arguments.index("--target-edit-source-sha256") + 1] = "0" * 64
+    elif shape == "traversal":
+        arguments[arguments.index("--target") + 1] = "../outside"
+    elif shape == "hardlink":
+        os.link(Path(case["source"]) / EDIT_TARGET, root / "hardlink-alias")
+    elif shape == "permission":
+        (Path(case["source"]) / EDIT_TARGET).chmod(0)
+    actual_error = typed_error(arguments, expected)
+    if shape == "permission":
+        assert actual_error in {"provider:source_dirty", "provider:target_edit_source_unreadable"}
+        (Path(case["source"]) / EDIT_TARGET).chmod(0o644)
+    assert_no_proposal_effects(case, arguments)
+    if (Path(case["source"]) / EDIT_TARGET).is_file() and shape != "symlink":
+        assert (Path(case["source"]) / EDIT_TARGET).read_bytes() == target_bytes
+
+
+def test_future_ack_schema_is_strict_in_memory_without_ack_io(tmp_path):
+    targeted_case = source_fixture(tmp_path / "targeted-ack-shape")
+    targeted_args = proposal_args(targeted_case, targeted=True)
+    rc, targeted_out, targeted_err = invoke(targeted_args)
+    assert rc == 0, targeted_err
+    targeted_report = json.loads(targeted_out)
+    targeted = _composition(targeted_report["composition_path"], targeted_report["harness_config_path"])
+    targeted_ack = _memory_ack(targeted_report["owner_ack_contract"])
+    assert _matches_live_ack(targeted_ack, targeted, targeted_report["command"]) is True
+
+    missing_edit = dict(targeted_ack)
+    missing_edit.pop("target_edit")
+    assert _matches_live_ack(missing_edit, targeted, targeted_report["command"]) is False
+    legacy_budget = json.loads(json.dumps(targeted_ack))
+    legacy_budget["budget"]["steps"] = 4
+    assert _matches_live_ack(legacy_budget, targeted, targeted_report["command"]) is False
+    legacy_record = json.loads(json.dumps(targeted_ack))
+    legacy_record["target_edit"]["steps"] = 4
+    assert _matches_live_ack(legacy_record, targeted, targeted_report["command"]) is False
+    changed_source = json.loads(json.dumps(targeted_ack))
+    changed_source["target_edit"]["source_sha256"] = "0" * 64
+    assert _matches_live_ack(changed_source, targeted, targeted_report["command"]) is False
+    write_first = json.loads(json.dumps(targeted_ack))
+    write_first["target_edit"]["builder_protocol"]["target_edit_actions"] = ["write", "finish"]
+    assert _matches_live_ack(write_first, targeted, targeted_report["command"]) is False
+    wrong_types = [
+        (("budget", "cycles"), True),
+        (("budget", "steps"), 5.0),
+        (("budget", "seconds"), 30),
+        (("target_edit", "cycles"), True),
+        (("target_edit", "steps"), 5.0),
+        (("target_edit", "builder_calls"), 3.0),
+        (("target_edit", "technical_calls"), True),
+        (("target_edit", "client_calls"), True),
+        (("target_edit", "builder_protocol", "minimum_builder_provider_calls"), 3.0),
+        (("target_edit", "builder_protocol", "read_before_write_required_by_intent"), 1),
+        (("target_edit", "builder_protocol", "full_current_target_read_required"), 1),
+        (("target_edit", "builder_protocol", "stale_or_changed_target_rejected_before_write_and_finish"), 1),
+    ]
+    for path, wrong_value in wrong_types:
+        changed = copy.deepcopy(targeted_ack)
+        cursor = changed
+        for part in path[:-1]:
+            cursor = cursor[part]
+        cursor[path[-1]] = wrong_value
+        changed = json.loads(canonical(changed))
+        assert _matches_live_ack(changed, targeted, targeted_report["command"]) is False, path
+    wrong_list = copy.deepcopy(targeted_ack)
+    wrong_list["target_edit"]["builder_protocol"]["target_edit_actions"] = "read,write,finish"
+    assert _matches_live_ack(wrong_list, targeted, targeted_report["command"]) is False
+    wrong_list_item = copy.deepcopy(targeted_ack)
+    wrong_list_item["target_edit"]["builder_protocol"]["target_edit_actions"][0] = 1
+    assert _matches_live_ack(wrong_list_item, targeted, targeted_report["command"]) is False
+
+    literal_case = source_fixture(tmp_path / "literal-ack-shape")
+    literal_args = proposal_args(literal_case)
+    rc, literal_out, literal_err = invoke(literal_args)
+    assert rc == 0, literal_err
+    literal_report = json.loads(literal_out)
+    literal = _composition(literal_report["composition_path"], literal_report["harness_config_path"])
+    literal_ack = _memory_ack(literal_report["owner_ack_contract"])
+    assert _matches_live_ack(literal_ack, literal, literal_report["command"]) is True
+    for name, wrong_value in (("cycles", True), ("steps", 4.0), ("seconds", 30)):
+        legacy_wrong_type = copy.deepcopy(literal_ack)
+        legacy_wrong_type["budget"][name] = wrong_value
+        legacy_wrong_type = json.loads(canonical(legacy_wrong_type))
+        assert _matches_live_ack(legacy_wrong_type, literal, literal_report["command"]) is False, name
+    literal_with_target = dict(literal_ack)
+    literal_with_target["target_edit"] = targeted_ack["target_edit"]
+    assert _matches_live_ack(literal_with_target, literal, literal_report["command"]) is False
+    assert _matches_live_ack(targeted_ack, literal, literal_report["command"]) is False
+    for args in (targeted_args, literal_args):
+        assert not Path(value(args, "--state-dir")).exists()
+        assert not Path(value(args, "--proposal-ack-path")).exists()
 
 
 @pytest.mark.parametrize("overrides,extra", [
