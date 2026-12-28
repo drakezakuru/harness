@@ -526,17 +526,20 @@ def test_public_target_edit_prepare_rejects_invalid_source_or_target(
     assert not provider.thread.is_alive()
 
 
-def test_public_target_edit_rejects_impossible_budget_and_wrong_mode_before_state(
-        tmp_path, monkeypatch):
+def test_public_target_edit_budget_and_owner_mode_boundaries_before_state(tmp_path, monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("composition validation reached a forbidden secret/provider/ACK operation")
+
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", forbidden)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.ProviderComposition.assert_credentials", forbidden)
+    monkeypatch.setattr("sqwidix.nextgen_provider_cli._consume_live_ack", forbidden)
+    monkeypatch.setattr("sqwidix.nextgen_provider_cli.trusted_provider_runner", forbidden)
+    monkeypatch.setattr("socket.socket.connect", forbidden)
+    monkeypatch.setattr("socket.create_connection", forbidden)
     with TargetEditLoopbackProvider() as provider:
         source, _head, _tree, _binding, _program, _branch = source_repository(tmp_path)
         source.chmod(0o700)
         arguments = _target_edit_args(tmp_path, provider, source)
-        monkeypatch.setattr(
-            "sqwidix.nextgen_provider_runtime.read_secret_file",
-            lambda *_args, **_kwargs: (_ for _ in ()).throw(
-                AssertionError("invalid composition must fail before key resolution")),
-        )
         rc, out, err = _invoke(arguments)
         assert rc == 0, err
         report = json.loads(out)
@@ -545,21 +548,33 @@ def test_public_target_edit_rejects_impossible_budget_and_wrong_mode_before_stat
             "harness": Path(report["harness_config_path"]), "state": Path(report["state_dir"]),
         }
         original = case["composition"].read_bytes()
-        for mutation, expected in (
-            ({"target_edit.steps": 4}, "provider:target_edit_budget"),
-            ({"decision_ref": "owner:one-time-live:not-used"}, "provider:route_mode"),
-        ):
-            changed = json.loads(original)
-            for dotted, value in mutation.items():
-                if "." in dotted:
-                    parent, name = dotted.split(".")
-                    changed[parent][name] = value
-                else:
-                    changed[dotted] = value
-            case["composition"].write_bytes(canonical(changed))
-            case["composition"].chmod(0o600)
-            _typed_error(_command(case, "validate"), expected)
-            assert not case["state"].exists() and provider.calls == []
+        raw = json.loads(original)
+
+        changed = dict(raw)
+        changed["target_edit"] = dict(raw["target_edit"], steps=4)
+        case["composition"].write_bytes(canonical(changed))
+        case["composition"].chmod(0o600)
+        _typed_error(_command(case, "validate"), "provider:target_edit_budget")
+        assert not case["state"].exists() and provider.calls == []
+
+        changed = dict(raw, decision_ref="owner:one-time-live:not-used")
+        case["composition"].write_bytes(canonical(changed))
+        case["composition"].chmod(0o600)
+        rc, validation_out, validation_err = _command(case, "validate")
+        assert rc == 0, validation_err
+        validated = json.loads(validation_out)
+        assert validated["mode"] == "live-ack-required" and validated["provider_calls"] == 0
+        assert validated["candidate_created"] is False and validated["source_sha"] == report["source_sha"]
+        assert validated["source_tree_sha256"] == report["source_tree_sha256"]
+        assert validated["target"] == EDIT_TARGET
+        owner = _composition(str(case["composition"]), str(case["harness"]))
+        assert owner.target_edit is not None and owner.budget.steps == 5 and owner.budget.cycles == 1
+        assert tuple(item.limit for item in owner.call_entitlements) == (3, 1, 1)
+        assert not case["state"].exists() and provider.calls == []
+
+        _typed_error(_command(case, "run-offline"), "provider:offline_mode_required")
+        assert not case["state"].exists() and provider.calls == [] and provider.builder_calls == 0
+        assert case["composition"].read_bytes() == canonical(changed)
         case["composition"].write_bytes(original)
         case["composition"].chmod(0o600)
         assert (source / EDIT_TARGET).read_bytes() == EDIT_ORIGINAL
