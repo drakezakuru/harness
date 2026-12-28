@@ -447,7 +447,7 @@ for (const expected of [LEGACY_DARK, LEGACY_LIGHT]) {
   });
 }
 
-test("legacy dark inverse foreground paints stop, switch knobs and the selected checkbox mark", async ({ page }) => {
+test("legacy dark inverse foreground paints stop and switch knobs", async ({ page }) => {
   await setupStoredPreferences(page, { theme: "dark", fontSize: 14, codeFontSize: 13 });
   await launchMockup(page, "Пресеты сессий: модель хранения", { mockup: "running" });
   const stop = page.locator(".hc-send.hc-send-stop");
@@ -468,7 +468,12 @@ test("legacy dark inverse foreground paints stop, switch knobs and the selected 
   await expectSwitch(settings.getByRole("switch", { name: "Включён: general" }), true);
   await settings.getByRole("button", { name: "Назад к работе" }).click();
   await expect(settings).toHaveCount(0);
+});
 
+test("legacy dark inverse foreground paints the selected checkbox mark", async ({ page }) => {
+  // No launched cycle: this is the same enabled factory state as the existing full-access test.
+  await setupStoredPreferences(page, { theme: "dark", fontSize: 14, codeFontSize: 13 });
+  await expect(modeChip(page)).toBeEnabled();
   await pickMode(page, "Полный доступ");
   const modal = page.getByRole("dialog");
   const checkbox = modal.getByRole("checkbox");
