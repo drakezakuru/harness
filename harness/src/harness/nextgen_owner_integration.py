@@ -425,6 +425,9 @@ def _receipt_view(receipt: dict[str, Any], persisted: tuple[str, str] | None,
 def _report(prepared: _Prepared, decision: str, *, integrated: bool,
             requires_owner_apply: bool, receipt_view: dict[str, Any] | None = None) -> dict[str, Any]:
     view = receipt_view or _receipt_view(None, None)
+    candidate = prepared.candidate
+    source = prepared.initial
+    at_parent = source["head_sha"] == candidate.parent_base_sha
     return {
         "command": "integrate-once",
         "format": REPORT_FORMAT,
@@ -435,9 +438,49 @@ def _report(prepared: _Prepared, decision: str, *, integrated: bool,
         "owner_identity_cryptographically_verified": False,
         "provider_calls": 0,
         "model_verified": False,
-        "candidate_sha": prepared.candidate.candidate_sha,
+        "candidate_sha": candidate.candidate_sha,
         "candidate_tree_sha": prepared.snapshot.tree_sha,
-        "generation_id": prepared.candidate.generation_id,
+        "candidate_ref": candidate.to_dict(),
+        "candidate_diff_sha256": hashlib.sha256(prepared.snapshot.diff).hexdigest(),
+        "generation_id": candidate.generation_id,
+        "config_digest": prepared.composition.config_digest,
+        "source": dict(source),
+        "destination": {
+            "repository": prepared.composition.source_repository,
+            "branch": prepared.composition.branch,
+        },
+        # Reaching this view means _prepare already proved these exact gates.
+        # Eligibility describes the admission snapshot, never a new merge grant.
+        "fast_forward": {
+            "eligible": at_parent,
+            "evaluated_at": "admission",
+            "basis": "source-head-matches-reviewed-parent" if at_parent
+            else "source-head-matches-reviewed-candidate",
+            "direct_parent_verified": True,
+            "single_commit_verified": True,
+            "base_tree_verified": True,
+            "candidate_tree_verified": True,
+            "changed_paths": [prepared.composition.target],
+        },
+        "review": {
+            "verdict": prepared.review.verdict,
+            "result_sha256": prepared.review.result_sha256,
+            "artifact_sha256": prepared.review.artifact_sha256,
+            "input_sha256": candidate.input_sha256,
+            "body_sha256": candidate.body_sha256,
+            "tail_sha256": candidate.tail_sha256,
+            "roles": [
+                {"role": "technical", "session_id": prepared.review.technical_session_id},
+                {"role": "client", "session_id": prepared.review.client_session_id},
+            ],
+        },
+        "target": {
+            "path": prepared.composition.target,
+            "git_mode": prepared.target_entry["git_mode"],
+            "blob_oid": prepared.target_entry["blob_oid"],
+            "sha256": hashlib.sha256(prepared.target_bytes).hexdigest(),
+            "bytes": len(prepared.target_bytes),
+        },
         "outbox": _outbox_evidence(prepared.current["outbox"]),
         **view,
     }
