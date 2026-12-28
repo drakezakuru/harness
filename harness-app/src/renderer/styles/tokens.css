@@ -93,7 +93,7 @@
   --fg-3: #8c8c8c;
 
   --primary: #00a6f4;
-  --primary-fg: #ffffff;
+  --primary-fg: #171717;
   --ok: #00c950;
   --warn: #f0b100;
   --bad: #fb2c36;
@@ -148,7 +148,7 @@
   --fg-3: #707070;
 
   --primary: #00bcff;
-  /* Legacy light keeps the blue accent; white on it is 2.2:1, so the label is ink instead (9.5:1). */
+  /* Legacy light keeps the blue accent; white on it is 2.2:1, so the label is ink instead (8.23:1). */
   --primary-fg: #171717;
   --ok: #00a63e;
   --warn: #d08700;
