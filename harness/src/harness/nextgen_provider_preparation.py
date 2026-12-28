@@ -1,4 +1,4 @@
-"""Assemble one literal offline input or live owner-ACK proposal.
+"""Assemble one literal or explicitly targeted offline input or live owner-ACK proposal.
 
 The optional offline fixture root is a newly created, private, one-commit Git worktree.
 Live preparation instead requires an existing private prebound source whose sole
@@ -281,6 +281,79 @@ def _target_edit_json(target_edit: ProviderTargetEdit) -> dict[str, Any]:
     }
 
 
+def _targeted_builder_protocol(composition: ProviderComposition) -> dict[str, Any]:
+    """Derive the sole targeted read→write→finish contract from typed input."""
+    target_edit = composition.target_edit
+    if target_edit is None:
+        raise ProviderConfigError("provider:target_edit_binding")
+    roles = {item.role: item.limit for item in composition.call_entitlements}
+    content_bytes = composition.content.encode("utf-8")
+    payload_steps = composition.executor_payload()["limits"]["steps"]
+    if composition.budget.steps != 5 or composition.budget.cycles != 1 \
+            or roles != {"builder": 3, "technical": 1, "client": 1} or payload_steps != 3:
+        raise ProviderConfigError("provider:target_edit_budget")
+    return {
+        "task_shape": "targeted-read-write-finish",
+        "target_edit_actions": ["read", "write", "finish"],
+        "target": composition.target,
+        "target_bytes": len(content_bytes),
+        "target_sha256": hashlib.sha256(content_bytes).hexdigest(),
+        "write_content": "exact-bounded-utf8-replacement-bytes",
+        "write_scope": "same-existing-target-only",
+        "minimum_builder_provider_calls": 3,
+        "builder_provider_call_limit": roles["builder"],
+        "builder_payload_steps": payload_steps,
+        "ordinary_read_write_finish_minimum_builder_calls": 3,
+        "ordinary_read_write_finish_supported": True,
+        "ordinary_read_write_claimed": False,
+        "read_before_write_required_by_intent": True,
+        "full_current_target_read_required": True,
+        "stale_or_changed_target_rejected_before_write_and_finish": True,
+        "execution": "future-separate-owner-ack-only",
+        "provider_health_claimed": False,
+    }
+
+
+def _live_ack_values(composition: ProviderComposition, command: list[str]) -> dict[str, Any]:
+    """Build the sole legacy or conditional targeted future-ACK comparison shape."""
+    values = {
+        "source_repository": composition.source_repository, "branch": composition.branch,
+        "base_sha": composition.base_sha, "base_tree": composition.base_tree,
+        "target": composition.target,
+        "budget": {"seconds": composition.seconds, "steps": composition.budget.steps,
+                   "cycles": composition.budget.cycles},
+        "route_sha256": composition.route_digest,
+        "config_digest": composition.config_digest,
+        "command": command,
+    }
+    if composition.target_edit is not None:
+        values["target_edit"] = {
+            **_target_edit_json(composition.target_edit),
+            "builder_protocol": _targeted_builder_protocol(composition),
+        }
+    return values
+
+
+def _owner_ack_contract(composition: ProviderComposition, command: list[str],
+                        proposal_ack_id: str) -> dict[str, Any]:
+    values = _live_ack_values(composition, command)
+    required_fields = [
+        "format", "ack_id", "source_repository", "branch", "base_sha", "base_tree",
+        "target", "budget", "route_sha256", "config_digest", "one_time", "command",
+    ]
+    if composition.target_edit is not None:
+        required_fields.append("target_edit")
+    return {
+        "format": "nextgen.provider-live-ack-contract.v1",
+        "required_ack_format": ACK_FORMAT,
+        "required_fields": required_fields,
+        "ack_id": proposal_ack_id,
+        **values,
+        # Not a boolean: this nested constraint is deliberately not an ACK sample.
+        "one_time": "required-true",
+    }
+
+
 def _composition_bytes(probe: ProviderComposition) -> bytes:
     raw = {
         "format": CONFIG_FORMAT, "source_repository": probe.source_repository,
@@ -410,8 +483,6 @@ def _validated(composition_path: Path, harness_path: Path, *, proposal_ack_id: s
         if target.exists() or target.is_symlink():
             raise ProviderConfigError("provider:prepare_target_conflict")
     else:
-        if proposal_ack_id is not None:
-            raise ProviderConfigError("provider:target_edit_offline_only")
         composition.validate_source_target(binding.path)
     expected_steps = 4 if composition.target_edit is None else 5
     if proposal_ack_id is None:
@@ -422,7 +493,7 @@ def _validated(composition_path: Path, harness_path: Path, *, proposal_ack_id: s
     else:
         if composition.offline or composition.fallback is not None \
                 or composition.decision_ref != "owner:one-time-live:" + proposal_ack_id \
-                or composition.budget.steps != 4 or composition.budget.cycles != 1:
+                or composition.budget.steps != expected_steps or composition.budget.cycles != 1:
             raise ProviderConfigError("provider:prepare_live_proposal_only")
         if upstream_base_sha is None or upstream_base_tree is None:
             raise ProviderConfigError("provider:prepare_live_upstream_required")
@@ -503,8 +574,6 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
     selected = getattr(arguments, "source_repository", None)
     fixture = getattr(arguments, "fixture_root", None)
     target_edit_source_sha256 = getattr(arguments, "target_edit_source_sha256", None)
-    if target_edit_source_sha256 is not None and live:
-        raise ProviderConfigError("provider:target_edit_offline_only")
     if target_edit_source_sha256 is not None and (selected is None or fixture is not None):
         raise ProviderConfigError("provider:prepare_target_edit_source_required")
     if live and (selected is None or fixture is not None) \
@@ -656,6 +725,23 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
                 and key_metadata is not None
             future_command = _live_command(composition_path, harness_path, state, proposal_ack_path)
             roles = {item.role: item.limit for item in composition.call_entitlements}
+            if composition.target_edit is None:
+                builder_protocol = {
+                    "task_shape": "literal-write-then-finish", "literal_actions": ["write", "finish"],
+                    "minimum_builder_provider_calls": 2,
+                    "builder_provider_call_limit": roles["builder"],
+                    "builder_payload_steps": composition.executor_payload()["limits"]["steps"],
+                    "two_action_shape_fits_builder_allowance": roles["builder"] >= 2,
+                    "ordinary_read_write_finish_minimum_builder_calls": 3,
+                    "ordinary_read_write_finish_supported": False,
+                    "read_before_write_required_by_intent": False,
+                    "ordinary_read_write_claimed": False,
+                }
+            else:
+                builder_protocol = _targeted_builder_protocol(composition)
+            owner_ack_contract = _owner_ack_contract(
+                composition, future_command, proposal_ack_id,
+            )
             report = {
                 "format": LIVE_PROPOSAL_FORMAT, "proposal_command": "prepare-live-once",
                 "command": future_command, "status": "ready-for-owner-ack",
@@ -677,19 +763,10 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
                 "program_id": composition.program_id, "task_id": composition.task_id,
                 "target": composition.target, "target_bytes": len(content_bytes),
                 "target_sha256": hashlib.sha256(content_bytes).hexdigest(),
-                "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
+                "budget": {"seconds": composition.seconds, "steps": composition.budget.steps,
+                           "cycles": composition.budget.cycles},
                 "call_entitlements": {"roles": roles, "total": sum(roles.values())},
-                "builder_protocol": {
-                    "task_shape": "literal-write-then-finish", "literal_actions": ["write", "finish"],
-                    "minimum_builder_provider_calls": 2,
-                    "builder_provider_call_limit": roles["builder"],
-                    "builder_payload_steps": composition.executor_payload()["limits"]["steps"],
-                    "two_action_shape_fits_builder_allowance": roles["builder"] >= 2,
-                    "ordinary_read_write_finish_minimum_builder_calls": 3,
-                    "ordinary_read_write_finish_supported": False,
-                    "read_before_write_required_by_intent": False,
-                    "ordinary_read_write_claimed": False,
-                },
+                "builder_protocol": builder_protocol,
                 "config_digest": composition.config_digest, "route_sha256": composition.route_digest,
                 "primary_route": {
                     **composition.primary.as_dict(), "offline": False,
@@ -698,24 +775,11 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
                 "composition_path": str(composition_path), "harness_config_path": str(harness_path),
                 "state_dir": str(state), "report_path": str(output / "prepare-report.json"),
                 "proposal_ack_id": proposal_ack_id, "proposal_ack_path": str(proposal_ack_path),
-                "owner_ack_contract": {
-                    "format": "nextgen.provider-live-ack-contract.v1",
-                    "required_ack_format": ACK_FORMAT,
-                    "required_fields": [
-                        "format", "ack_id", "source_repository", "branch", "base_sha", "base_tree",
-                        "target", "budget", "route_sha256", "config_digest", "one_time", "command",
-                    ],
-                    "ack_id": proposal_ack_id, "source_repository": composition.source_repository,
-                    "branch": composition.branch, "base_sha": composition.base_sha,
-                    "base_tree": composition.base_tree, "target": composition.target,
-                    "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
-                    "route_sha256": composition.route_digest,
-                    "config_digest": composition.config_digest,
-                    # Not a boolean: this nested constraint is deliberately not an ACK sample.
-                    "one_time": "required-true", "command": future_command,
-                },
+                "owner_ack_contract": owner_ack_contract,
                 "files": files,
             }
+        if composition.target_edit is not None:
+            report["target_edit"] = _target_edit_json(composition.target_edit)
         report_raw = canonical(report)
         if len(report_raw) > 65536:
             raise ProviderConfigError("provider:prepare_report_bounds")

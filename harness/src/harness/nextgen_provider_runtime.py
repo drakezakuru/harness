@@ -227,7 +227,7 @@ def load_provider_routes(path: str | Path, *, offline: bool) -> tuple[ProviderRo
 
 @dataclass(frozen=True)
 class ProviderTargetEdit:
-    """Explicit numeric and source-byte binding for one offline targeted edit."""
+    """Explicit numeric and source-byte binding for one targeted edit."""
 
     format: str
     source_sha256: str
@@ -312,8 +312,6 @@ class ProviderComposition:
             raise ProviderConfigError("provider:live_fallback_not_bounded")
         if self.target_edit is not None and type(self.target_edit) is not ProviderTargetEdit:
             raise ProviderConfigError("provider:target_edit_binding")
-        if self.target_edit is not None and not self.offline:
-            raise ProviderConfigError("provider:target_edit_offline_only")
         if self.call_entitlements is None:
             object.__setattr__(self, "call_entitlements", DEFAULT_PROVIDER_CALL_ENTITLEMENTS
                                if self.target_edit is None else (

@@ -547,7 +547,7 @@ def test_public_target_edit_rejects_impossible_budget_and_wrong_mode_before_stat
         original = case["composition"].read_bytes()
         for mutation, expected in (
             ({"target_edit.steps": 4}, "provider:target_edit_budget"),
-            ({"decision_ref": "owner:one-time-live:not-used"}, "provider:target_edit_offline_only"),
+            ({"decision_ref": "owner:one-time-live:not-used"}, "provider:route_mode"),
         ):
             changed = json.loads(original)
             for dotted, value in mutation.items():

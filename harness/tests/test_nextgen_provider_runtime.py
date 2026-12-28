@@ -655,7 +655,7 @@ def test_target_edit_rejects_wrong_format_or_numeric_or_schema_binding(name, val
         ProviderTargetEdit.from_dict(fields)
 
 
-def test_target_edit_role_counts_are_explicit_and_live_mode_is_forbidden(tmp_path):
+def test_target_edit_role_counts_are_explicit_and_live_mode_is_typed(tmp_path):
     bound = ProviderTargetEdit.from_dict(_target_edit_fields())
     legacy = composition(tmp_path)
     assert legacy.budget.steps == 4 and legacy.executor_payload()["limits"]["steps"] == 2
@@ -668,8 +668,10 @@ def test_target_edit_role_counts_are_explicit_and_live_mode_is_forbidden(tmp_pat
     assert tuple(item.limit for item in opted.call_entitlements) == (3, 1, 1)
     assert opted.selected_input() == legacy.selected_input()
     assert "max_tokens" not in json.dumps(opted.executor_payload())
-    with pytest.raises(ProviderConfigError, match="provider:target_edit_offline_only"):
-        replace(composition(tmp_path, live=True), target_edit=bound)
+    live = replace(composition(tmp_path, live=True), call_entitlements=None, target_edit=bound)
+    assert live.offline is False and live.budget.steps == 5 and live.budget.cycles == 1
+    assert live.executor_payload()["limits"] == {"steps": 3, "seconds": 30.0, "cycles": 1}
+    assert tuple(item.limit for item in live.call_entitlements) == (3, 1, 1)
 
 
 def test_target_edit_path_traversal_is_rejected_before_provider_or_state(tmp_path):
