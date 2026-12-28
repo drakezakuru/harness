@@ -110,7 +110,9 @@ describe("Followup queue", () => {
     const runningBefore = transport.listAll()[0];
     expect(runningBefore).toMatchObject({
       goal: "Primary run",
-      permission: "careful",
+      state: "running",
+      permission: "ask",
+      approval: "careful",
       phase: "build",
       budget: { seconds: 600, steps: 12 },
     });
