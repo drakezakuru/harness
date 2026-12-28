@@ -21,7 +21,9 @@ from sqwidix.llm_profiles import (
     resolve_profile,
     switch_profile,
 )
-from sqwidix.loop import Deps, run_task
+from sqwidix.loop import Deps, resume_task, run_task
+from sqwidix.model import ModelError
+from sqwidix.session import Session, SessionError
 from sqwidix.tui import LocalOfflineSwarmdeckClient
 from sqwidix.tui.chat_repl import ChatReplState, _handle_slash
 
@@ -184,3 +186,166 @@ def test_chat_model_profile_is_validated_before_it_is_applied(catalog_server: ob
 
     _handle_slash(state, "/model gpt-5-mini", out.append)
     assert state.model_override == "gpt-5-mini" and state.model_profile is None
+
+
+def cp(cfg, sid="s1"):
+    return json.loads((Path(cfg.session.dir) / sid / "checkpoint.json").read_text(encoding="utf-8"))
+
+
+def _switched_profile_checkpoint(tmp_path, sid="s-profile"):
+    """Drive a real switch_llm checkpoint, then change only the trusted config."""
+    work_route = ModelConfig(base_url="http://127.0.0.1:9/work/v1", model="work-saved")
+    cfg = make_config(
+        tmp_path,
+        model={"base_url": "http://127.0.0.1:9/old-default/v1", "model": "default-old"},
+        profiles={"work": {
+            "base_url": work_route.base_url,
+            "model": work_route.model,
+        }},
+    )
+    primary = FakeModel([act("switch_llm", profile="work")])
+    switched = FakeModel([ModelError("fixture interruption")])
+    seen = []
+
+    def switcher(name):
+        seen.append(name)
+        return SwitchResult(True, "fixture switch", model=switched, config=work_route, name=name)
+
+    deps, _ = make_deps(primary, llm_switch=switcher)
+    report = run_task(cfg, deps, "profile resume fixture", sid)
+    assert report.stop_reason == "model_error"
+    assert seen == ["work"] and len(primary.calls) == 1 and len(switched.calls) == 1
+    assert cp(cfg, sid)["model_route"] == "profile:work"
+
+    # The checkpoint retains the identifier only. Resume resolves the current
+    # trusted route, not a serialized transport or a stale model configuration.
+    work_now = replace(work_route, base_url="http://127.0.0.1:9/work-now/v1", model="work-current")
+    resumed_cfg = replace(
+        cfg,
+        model=ModelConfig(base_url="http://127.0.0.1:9/new-default/v1", model="default-current"),
+        model_profiles={"work": work_now},
+    )
+    assert cp(resumed_cfg, sid)["model_route"] == "profile:work"
+    return resumed_cfg, work_now
+
+
+def test_resume_restores_saved_profile_before_loop_build_without_probe(tmp_path, monkeypatch):
+    cfg, work_route = _switched_profile_checkpoint(tmp_path)
+    default_model = FakeModel([act("finish", summary="wrong default")])
+    work_model = FakeModel([act("finish", summary="resumed work")])
+    built_routes = []
+    probe_calls = []
+
+    def build_route(route):
+        built_routes.append(route)
+        return work_model
+
+    def forbidden_probe(*args, **kwargs):
+        probe_calls.append((args, kwargs))
+        raise AssertionError("resume must not probe a profile catalog")
+
+    monkeypatch.setattr("sqwidix.loop.build_profile_model", build_route)
+    monkeypatch.setattr("sqwidix.llm_profiles.probe_profile", forbidden_probe)
+    deps, _ = make_deps(default_model)
+    report = resume_task(cfg, deps, "s-profile")
+
+    assert (len(built_routes), len(default_model.calls), len(work_model.calls)) == (1, 0, 1)
+    assert built_routes == [work_route]
+    assert probe_calls == []
+    assert default_model.calls == []
+    assert len(work_model.calls) == 1
+    assert (report.stop_reason, report.summary) == ("finish", "resumed work")
+    assert cp(cfg, "s-profile")["model_route"] == "profile:work"
+
+
+def test_resume_missing_profile_fails_before_loop_model_build(tmp_path, monkeypatch):
+    cfg, _ = _switched_profile_checkpoint(tmp_path)
+    cfg = replace(cfg, model_profiles={})
+    default_model = FakeModel([])
+    build_calls = []
+
+    def forbidden_build(*args, **kwargs):
+        build_calls.append((args, kwargs))
+        raise AssertionError("default loop/model build reached before profile validation")
+
+    monkeypatch.setattr("sqwidix.loop._build", forbidden_build)
+    deps, _ = make_deps(default_model)
+    with pytest.raises(ProfileError, match="work"):
+        resume_task(cfg, deps, "s-profile")
+    assert build_calls == [] and default_model.calls == []
+
+
+@pytest.mark.parametrize("route", ["profile:", "profile", "profile:work:extra", 17])
+def test_resume_rejects_malformed_saved_route_before_loop_model_build(tmp_path, monkeypatch, route):
+    cfg, _ = _switched_profile_checkpoint(tmp_path)
+    session = Session(Path(cfg.session.dir), "s-profile")
+    saved = cp(cfg, "s-profile")
+    saved["model_route"] = route
+    session.write_checkpoint(saved)
+
+    def forbidden_build(*args, **kwargs):
+        raise AssertionError("default loop/model build reached for malformed model_route")
+
+    monkeypatch.setattr("sqwidix.loop._build", forbidden_build)
+    deps, _ = make_deps(FakeModel([]))
+    with pytest.raises((ProfileError, SessionError)):
+        resume_task(cfg, deps, "s-profile")
+
+
+def test_resume_explicit_model_override_wins_without_resolving_saved_profile(tmp_path, monkeypatch):
+    cfg, _ = _switched_profile_checkpoint(tmp_path)
+    cfg = replace(cfg, model_profiles={})
+    default_model = FakeModel([])
+    override_model = FakeModel([act("finish", summary="explicit override")])
+    override_ids = []
+
+    def role_factory(model_id):
+        override_ids.append(model_id)
+        return override_model, replace(cfg.model, model=model_id)
+
+    def forbidden_profile_build(route):
+        raise AssertionError("saved profile must not displace the explicit resume override")
+
+    monkeypatch.setattr("sqwidix.loop.build_profile_model", forbidden_profile_build)
+    deps, _ = make_deps(default_model, model_override="operator-model", role_model_factory=role_factory)
+    report = resume_task(cfg, deps, "s-profile")
+
+    assert override_ids == ["operator-model"]
+    assert report.summary == "explicit override"
+    assert default_model.calls == [] and len(override_model.calls) == 1
+    assert cp(cfg, "s-profile")["model_route"] == "main"
+
+
+@pytest.mark.parametrize("route", [None, "", "main", "architect", "editor"])
+def test_resume_null_and_legacy_routes_keep_default_model_semantics(tmp_path, monkeypatch, route):
+    cfg, _ = _switched_profile_checkpoint(tmp_path)
+    session = Session(Path(cfg.session.dir), "s-profile")
+    saved = cp(cfg, "s-profile")
+    saved["model_route"] = route
+    session.write_checkpoint(saved)
+    default_model = FakeModel([act("finish", summary="legacy default")])
+
+    def forbidden_profile_build(route):
+        raise AssertionError("legacy resume must not construct a profile transport")
+
+    monkeypatch.setattr("sqwidix.loop.build_profile_model", forbidden_profile_build)
+    deps, _ = make_deps(default_model)
+    report = resume_task(cfg, deps, "s-profile")
+
+    assert report.summary == "legacy default" and len(default_model.calls) == 1
+    assert cp(cfg, "s-profile")["model_route"] == "main"
+
+
+def test_new_session_uses_current_default_not_another_sessions_profile(tmp_path, monkeypatch):
+    cfg, _ = _switched_profile_checkpoint(tmp_path)
+    default_model = FakeModel([act("finish", summary="fresh default")])
+
+    def forbidden_profile_build(route):
+        raise AssertionError("a fresh session must not inherit a persisted profile route")
+
+    monkeypatch.setattr("sqwidix.loop.build_profile_model", forbidden_profile_build)
+    deps, _ = make_deps(default_model)
+    report = run_task(cfg, deps, "fresh task", "s-fresh")
+
+    assert report.summary == "fresh default" and len(default_model.calls) == 1
+    assert cp(cfg, "s-fresh")["model_route"] == "main"

@@ -117,7 +117,7 @@ from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
 from .model_orchestrator import Complexity, estimate_complexity
-from .llm_profiles import build_profile_model
+from .llm_profiles import build_profile_model, resolve_profile
 # Phase G modules are imported relatively: the reviewed legacy-identifier inventory of this
 # file (scripts/rename_guard.py) counts absolute `harness` imports.
 from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact, micro_compact_observations
@@ -4392,6 +4392,27 @@ def resume_task(cfg: Config, deps: Deps, session_id: str) -> Report:
         return _resume_claimed(cfg, deps, session, store, hm)
 
 
+def _resume_profile_selection(cfg: Config, deps: Deps,
+                              cp: dict[str, Any]) -> tuple[Config, Deps, tuple[Model, ModelConfig, str] | None]:
+    """Select the trusted saved profile before any default loop/model construction.
+
+    An explicit programmatic resume override wins without resolving the saved
+    profile. Legacy checkpoints and ordinary new sessions retain their old path.
+    A saved profile is only a configuration identifier: resume never probes it.
+    """
+    saved_route = cp.get("model_route")
+    if saved_route in (None, "", "main", "architect", "editor"):
+        return cfg, deps, None
+    if not isinstance(saved_route, str) or not saved_route.startswith("profile:"):
+        raise SessionError("чекпоинт сессии: некорректный model_route")
+    if deps.model_override:
+        return cfg, deps, None
+    profile_route = resolve_profile(cfg, saved_route[len("profile:"):])
+    profile_model = build_profile_model(profile_route)
+    return (replace(cfg, model=profile_route), replace(deps, model=profile_model),
+            (profile_model, profile_route, saved_route))
+
+
 def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: Any) -> Report:
     session_id = session.id
     session.observer = deps.observer
@@ -4459,11 +4480,23 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
         if saved_goal is not None:
             effective_deps = replace(effective_deps, goal=saved_goal)
     # Права и порождение строятся по роли из чекпоинта (и по deps.children), а не по умолчанию «lead».
+    # Restore budget/role/permission inputs first; route selection still precedes
+    # _build, whose default model is supplied by the caller and must not displace
+    # a trusted profile saved by switch_llm. No catalog/probe is involved here.
+    cfg, effective_deps, resume_profile = _resume_profile_selection(cfg, effective_deps, cp)
     loop = _build(cfg, effective_deps, session, elapsed=_budget_prior(cp, "elapsed_s", session_id),
                   usd=_budget_prior(cp, "usd", session_id),
                   tokens=_budget_prior(cp, "tokens_total", session_id, integer=True),
                   cycles=_budget_prior(cp, "cycles", session_id, integer=True),
                   unknown=_budget_prior(cp, "budget_unknown_calls", session_id, integer=True), role=role)
+    if resume_profile is not None:
+        profile_model, profile_route, saved_route = resume_profile
+        previous_model = str(getattr(loop.model_config, "model", "") or "")
+        loop.model, loop.model_config, loop.model_route = profile_model, profile_route, saved_route
+        loop.s.model = profile_model
+        loop.s.cfg = replace(loop.s.cfg, model=profile_route)
+        if previous_model != str(profile_route.model):
+            loop._prefix_pin.transition(REASON_CHANGE_MODEL, model=profile_route.model, step=loop.step)
     loop.goal = cp["goal"]
     loop.restore(cp)
     recovery = recover_interrupted_session(session)
