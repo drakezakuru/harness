@@ -1052,7 +1052,7 @@ class NextGenStore:
             conn.execute("UPDATE attempts SET review_json=? WHERE attempt_id=?", (dump(verdict), lease.attempt_id))
         self._execute(resolve, write=True)
 
-    def _fence_attempt(self, conn, lease: AttemptLease) -> AttemptRecord:
+    def _fence_attempt_lineage(self, conn, lease: AttemptLease, *, terminal_process: bool = False) -> tuple[AttemptRecord, TaskRecord]:
         registry = conn.execute("SELECT run_id,epoch,owner_json,expires FROM runs WHERE singleton=1").fetchone()
         if registry is None or registry["run_id"] != lease.run_id or registry["epoch"] != lease.run_epoch:
             raise StoreError("run:stale_or_not_owned")
@@ -1064,7 +1064,15 @@ class NextGenStore:
         program = conn.execute("SELECT intent_json FROM intake WHERE task_id=?", (lease.task_id,)).fetchone()
         if program is None or attempt.intent_json != program[0]:
             raise StoreError("attempt:intent_lineage")
-        if (attempt.status not in (AttemptStatus.PREPARED, AttemptStatus.RETRY_WAIT, AttemptStatus.IMPLEMENTING, AttemptStatus.VERIFYING,
+        exact_attempt = (attempt.attempt_id, attempt.task_id, attempt.lease_epoch,
+                         attempt.run_id, attempt.run_epoch, attempt.task_revision) == (
+                         lease.attempt_id, lease.task_id, lease.epoch,
+                         lease.run_id, lease.run_epoch, lease.task_revision)
+        budget_blocked = terminal_process and exact_attempt \
+            and attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED \
+            and task.reason == "attempt.budget_exhausted" and task.active_attempt_id is None \
+            and task.lease_epoch == 0 and (task.run_id, task.run_epoch) == (lease.run_id, lease.run_epoch)
+        if (not budget_blocked and (attempt.status not in (AttemptStatus.PREPARED, AttemptStatus.RETRY_WAIT, AttemptStatus.IMPLEMENTING, AttemptStatus.VERIFYING,
                                   AttemptStatus.WHOLE_BODY_REVIEW, AttemptStatus.TAIL_REREVIEW)
                 or tuple((attempt.attempt_id, attempt.task_id, attempt.lease_epoch,
                           task.run_id if task.status is TaskStatus.REVIEW_WAIT else attempt.run_id,
@@ -1072,11 +1080,59 @@ class NextGenStore:
                           attempt.task_revision))
                 != (lease.attempt_id, lease.task_id, lease.epoch, lease.run_id, lease.run_epoch, lease.task_revision)
                 or task.active_attempt_id != attempt.attempt_id or task.lease_epoch != lease.epoch
-                or task.lease_epoch <= 0):
+                or task.lease_epoch <= 0)):
             raise StoreError("attempt:stale_or_wrong_task")
         if task.status is not TaskStatus.REVIEW_WAIT and attempt.owner.pid != os.getpid() and not self.pid_alive(attempt.owner):
             conn.execute("UPDATE attempts SET active=0,status='stale' WHERE attempt_id=?", (attempt.attempt_id,))
             raise StoreError("attempt:owner_uncertain")
+        return attempt, task
+
+    def _checkpoint_terminal_process(self, lease: AttemptLease, process) -> None:
+        """Fence only matching stopped-builder evidence after a task deadline.
+
+        No caller payload reaches candidate/review admission through this
+        helper. Run/attempt/epoch/task/owner/intent checks are retained. The
+        only additional accepted phase is the exact durable budget-blocked
+        state emitted by the ordinary exhausted fence; only ``_remaining``
+        itself is not consulted again.
+        """
+        from .nextgen_program_store import ComponentEvidence
+        if not isinstance(lease, AttemptLease) or type(process) is not ComponentEvidence:
+            raise StoreError("program:terminal_process_contract")
+        def stopped(conn):
+            attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
+            observation, evidence = process.observation, process.evidence
+            generation = digest_json({"run_id": lease.run_id, "run_epoch": lease.run_epoch,
+                "attempt_id": lease.attempt_id, "lease_epoch": lease.epoch, "task_id": lease.task_id,
+                "intent_digest": task.intent.intent_digest, "parent_base_sha": task.intent.parent_base_sha})
+            registered = conn.execute("SELECT component,correlation_id FROM component_processes "
+                "WHERE attempt_id=? AND identity_json=?", (lease.attempt_id,
+                    canonical_json(observation.identity.to_dict()))).fetchone()
+            pending = conn.execute("SELECT pending_json FROM attempts WHERE attempt_id=?",
+                                   (lease.attempt_id,)).fetchone()[0]
+            blocked = attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED
+            if (not blocked
+                    or task.candidate_digest is not None
+                    or pending is not None or attempt.result_json is not None
+                    or attempt.review_json is not None or registered is None
+                    or registered["component"] != "builder"
+                    or registered["correlation_id"] != "generation:" + lease.attempt_id
+                    or observation.component != "builder"
+                    or observation.request_id != "gen-" + lease.attempt_id
+                    or observation.correlation_id != "generation:" + lease.attempt_id
+                    or observation.generation_id != generation
+                    or observation.identity != evidence.identity
+                    or observation.argv_sha256 != evidence.argv_sha256
+                    or observation.started_wall_seconds != evidence.started_wall_seconds
+                    or observation.started_monotonic != evidence.started_monotonic
+                    or evidence.candidate_sha != task.intent.parent_base_sha
+                    or not evidence.waiter_observed_exit or not evidence.group_reaped):
+                raise StoreError("program:terminal_process_fencing")
+            return attempt
+        self._execute(stopped)
+
+    def _fence_attempt(self, conn, lease: AttemptLease) -> AttemptRecord:
+        attempt, task = self._fence_attempt_lineage(conn, lease)
         if not self._remaining(conn, task):
             conn.execute("UPDATE attempts SET active=0,status='blocked' WHERE attempt_id=?", (attempt.attempt_id,))
             self._block_without_process(conn, None, task, "attempt.budget_exhausted")
@@ -1210,8 +1266,26 @@ class NextGenStore:
             if evidence.observation.request_id != "gen-" + lease.attempt_id \
                     or evidence.observation.identity not in registered:
                 raise StoreError("program:nonpass_process_identity")
-        self.program().records(lease)
         def finish(conn):
+            # Choose the terminal path without first executing the ordinary
+            # fence's blocking writes and then catching its exception.
+            attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
+            history = self.program().records(lease)
+            budget_blocked = attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED
+            if budget_blocked:
+                if len(nonpass.processes) != 1:
+                    raise StoreError("program:terminal_nonpass_process")
+                self._checkpoint_terminal_process(lease, nonpass.processes[0])
+                saved = [item["record"] for item in history if item["kind"] == "nonpass"]
+                exits = [item["record"] for item in history
+                         if item["kind"] == "process" and "evidence" in item["record"]]
+                if saved != [nonpass.to_dict()] or exits != [nonpass.processes[0].to_dict()] \
+                        or any(item["kind"] == "candidate" for item in history):
+                    raise StoreError("program:terminal_nonpass_record")
+                # The ordinary exhausted fence has already durably blocked
+                # this exact attempt. Only validate/fill its sidecar truth;
+                # never fabricate another attempt, retry or legacy result.
+                return
             self._fence_attempt(conn, lease)
             task = self._typed_task(conn, lease.task_id)
             if task.status is not TaskStatus.RUNNING:
@@ -1220,8 +1294,10 @@ class NextGenStore:
                                  else "unknown", None, nonpass.reason or "program.nonpass")
         # generate() has already committed the exact non-pass sidecar record.
         # Recovery/exception paths use fail_generation below instead of replaying
-        # an identical record under a new lease.
-        self._execute(finish, write=True)
+        # an identical record under a new lease. Admission also keeps the
+        # terminal sidecar and parent outcome from being interleaved.
+        with self.program().review_admission():
+            self._execute(finish, write=True)
 
     def fail_generation(self, lease: AttemptLease, reason: str) -> None:
         """UNKNOWN for a dispatched unavailable component; never a candidate."""

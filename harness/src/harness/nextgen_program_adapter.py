@@ -531,6 +531,8 @@ class NextGenProgramAdapter:
             "task_id": identity_lease.task_id, "intent_digest": intent_digest, "parent_base_sha": base})
         self.registry = []
         self._interrupt_recorded = False
+        self._terminal_kinds = set()
+        self._terminal_nonpass_recorded = False
         self._admissions.clear()
 
         current = next(item for item in parent.store.attempts(lease.task_id)
@@ -627,6 +629,62 @@ class NextGenProgramAdapter:
             if item["record"] == record and item["exit"] is None and code is not None:
                 item.update(exit=code, ended=time.time(), ended_monotonic=time.monotonic())
 
+    def _append_terminated(self, kind, record, process):
+        """Append only exact, already-stopped builder failure bookkeeping.
+
+        The ordinary lifecycle uses its strict fence. This scoped fence is
+        used only after an exhausted *task wall* verdict (or its exact durable
+        budget-blocked state), never for stale run/attempt/owner/policy
+        failures. It cannot create work or a candidate.
+        """
+        from .nextgen_program_store import ComponentEvidence
+        if type(process) is not ComponentEvidence \
+                or process.observation.component != "builder" \
+                or process.observation.request_id != "gen-" + self.lease.attempt_id \
+                or process.observation.correlation_id != self.correlation \
+                or process.observation.generation_id != self.generation_id \
+                or not process.evidence.waiter_observed_exit \
+                or not process.evidence.group_reaped \
+                or process.evidence.identity != process.observation.identity \
+                or process.evidence.argv_sha256 != process.observation.argv_sha256 \
+                or process.evidence.started_wall_seconds != process.observation.started_wall_seconds \
+                or process.evidence.started_monotonic != process.observation.started_monotonic:
+            raise NextGenProgramError("program:terminal_stop_unconfirmed")
+        if kind == "process":
+            expected = {"observation": process.observation.to_dict(), "evidence": process.evidence.to_dict()}
+            if record != expected:
+                raise NextGenProgramError("program:terminal_record_payload")
+        elif kind == "nonpass" and type(record) is GenerationNonpass:
+            if record.processes != (process,):
+                raise NextGenProgramError("program:terminal_record_payload")
+        else:
+            raise NextGenProgramError("program:terminal_record_type")
+        if kind in self._terminal_kinds or len(self._terminal_kinds) >= 2:
+            raise NextGenProgramError("program:terminal_record_duplicate")
+
+        def fence(lease):
+            if lease != self.lease:
+                raise NextGenProgramError("program:terminal_record_lineage")
+            history = self.records.records(lease)
+            if any(item["kind"] == "candidate" for item in history):
+                raise NextGenProgramError("program:terminal_candidate_conflict")
+            exits = [item["record"] for item in history
+                     if item["kind"] == "process" and "evidence" in item["record"]]
+            nonpasses = [item["record"] for item in history if item["kind"] == "nonpass"]
+            if nonpasses or kind == "process" and exits \
+                    or kind == "nonpass" and exits != [process.to_dict()]:
+                raise NextGenProgramError("program:terminal_record_order")
+            # This repeats all non-time lineage/ownership checks. Only the
+            # already-recorded matching builder and exact stop proof are in
+            # scope; new/progress, review and candidate fences stay unchanged.
+            self.parent.store._checkpoint_terminal_process(lease, process)
+
+        digest = self.records.append(self.lease, kind, record, fence=fence)
+        self._terminal_kinds.add(kind)
+        if kind == "nonpass":
+            self._terminal_nonpass_recorded = True
+        return digest
+
     def _close_process(self, identity, process, *, record=None):
         handle = next((item for item in self.registry if item["record"].identity == identity), None)
         if handle is None and record is not None:
@@ -651,10 +709,16 @@ class NextGenProgramAdapter:
             if record is not None:
                 self.registry.append(handle)
             try:
-                self.records.append(self.lease, "process", {
-                    "observation": handle["record"].to_dict(), "evidence": handle["evidence"].to_dict()})
-            except WorkError:
-                return False
+                payload = {"observation": handle["record"].to_dict(), "evidence": handle["evidence"].to_dict()}
+                component = ComponentEvidence(handle["record"], handle["evidence"])
+                self.records.append(self.lease, "process", payload)
+            except WorkError as exc:
+                if str(exc) != "attempt:budget_exhausted":
+                    return False
+                try:
+                    self._append_terminated("process", payload, component)
+                except WorkError:
+                    return False
         return clean
 
     def _processes(self):
@@ -670,6 +734,11 @@ class NextGenProgramAdapter:
         for item in tuple(self.registry):
             result = self._close_process(item["record"].identity, item["process"]) and result
         if self.parent is not None and self.lease is not None and not self._interrupt_recorded:
+            if self._terminal_nonpass_recorded:
+                # The exact exit and non-pass are already durable. Repeating
+                # parent cleanup must not append another terminal outcome.
+                self._interrupt_recorded = True
+                return result
             try:
                 self.records.append(self.lease, "interrupted", {"cleanup": "confirmed" if result else "unknown"})
                 self._interrupt_recorded = True
@@ -776,7 +845,22 @@ class NextGenProgramAdapter:
                 else "rejected" if built.status == "rejected" else "unknown"
             reason = re.sub(r"[^a-z0-9_.-]+", ".", built.reason.lower()).strip(".")[:160] or "builder_nonpass"
             nonpass = GenerationNonpass(self.generation_id, status, reason, evidence, **reference)
-            self.records.append(self.lease, "nonpass", nonpass)
+            if "process" in self._terminal_kinds:
+                # The first exhausted append has already produced the exact
+                # budget-blocked parent state. Do not invoke its ordinary fence
+                # again just to turn that known state into a different error.
+                if len(evidence) != 1:
+                    raise NextGenProgramError("program:terminal_stop_unconfirmed")
+                self._append_terminated("nonpass", nonpass, evidence[0])
+            else:
+                try:
+                    self.records.append(self.lease, "nonpass", nonpass)
+                except WorkError as exc:
+                    if str(exc) != "attempt:budget_exhausted":
+                        raise
+                    if len(evidence) != 1:
+                        raise NextGenProgramError("program:terminal_stop_unconfirmed") from exc
+                    self._append_terminated("nonpass", nonpass, evidence[0])
             return nonpass
         path = Path(built.execution_result_path)
         raw_bytes = path.read_bytes()
