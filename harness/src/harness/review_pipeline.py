@@ -953,6 +953,14 @@ def _read_process_receipt(directory: Path, read: ReadSnapshot, *,
 
 
 
+_REVIEW_TRUNCATED_FINISH_REASONS = frozenset({"length", "model_max", "tool_calls"})
+# Only this reviewer boundary rejects unrecognized terminal labels. Existing
+# producer handling for every other finish label remains deliberately unchanged.
+_REVIEW_RECOGNIZED_FINISH_REASONS = _REVIEW_TRUNCATED_FINISH_REASONS | frozenset({
+    "stop", "safety", "recitation", "content_filter", "blocklist",
+})
+
+
 class SessionReviewer:
     """One ``ReviewerSession`` per call; its short diff summary is not this API."""
 
@@ -988,8 +996,12 @@ class SessionReviewer:
             observed_route = RouteIdentity(observed.provider_identity, observed.model_identity)
             _assert_observed_route(profile, observed.provider_identity, observed.model_identity,
                                    observed.fallback_identities)
-            if observed.reply.finish_reason in ("length", "model_max", "tool_calls"):
+            finish_reason = observed.reply.finish_reason
+            if finish_reason in _REVIEW_TRUNCATED_FINISH_REASONS:
                 raise ReviewError("review_output_truncated")
+            if isinstance(finish_reason, str) and finish_reason \
+                    and finish_reason not in _REVIEW_RECOGNIZED_FINISH_REASONS:
+                raise ReviewError("review_output_finish_unknown")
             self._route = observed
             # ``parse_findings_envelope`` deliberately has a lossy legacy
             # non-JSON fallback. Typed review evidence cannot use that path.
@@ -1685,11 +1697,9 @@ class ReviewPipeline:
                                 decisions[profile.view] = self._one(spec, profile, read, evidence, deadline, token)
                             except ReviewError as exc:
                                 errors.append(profile.view + ":" + exc.code)
-                                if exc.code == "review_output_exceeded":
-                                    # This attempt is already irreversibly non-pass.
-                                    # Another reviewer cannot make the over-cap evidence
-                                    # reviewable; do not spawn a second child merely to
-                                    # repeat the bounded output/termination failure.
+                                if exc.code in {"review_output_exceeded", "review_output_finish_unknown"}:
+                                    # Neither over-cap nor unknown-terminal evidence can
+                                    # become admissible through another fresh model call.
                                     break
                     status = self._combine(decisions, evidence, errors)
                     attempt = ReviewAttempt(candidate_sha=read.candidate.candidate_sha, input_sha256=read.input_sha256,
@@ -1700,6 +1710,11 @@ class ReviewPipeline:
                                             reasons=tuple(errors), verification_receipt=evidence.receipt_path,
                                             verification_receipt_sha256=evidence.receipt_sha256)
                     attempts.append(attempt)
+                    if any(reason.endswith(":review_output_finish_unknown") for reason in errors):
+                        # An unrecognized terminal label is stable inconclusive
+                        # evidence, not authorization for a later review cycle.
+                        return self._nonpass(
+                            spec, current, "inconclusive", ["review_evidence_nonpass", *errors], attempts)
                     if status == "accepted":
                         # Closing fence: candidate unreadable/new SHA immediately
                         # before the result must never inherit the earlier opinions.

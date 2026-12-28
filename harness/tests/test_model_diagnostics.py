@@ -226,6 +226,54 @@ def test_model_limits_accept_off_and_reject_legacy_token_caps():
                 parse({"model": {field: value}})
 
 
+def test_streamed_reply_tolerates_syntactically_valid_extension_chunks(monkeypatch):
+    payload = b"".join((
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+        b"data: {\"provider_extension\":{\"opaque\":[1,true,null]},\"choices\":[]}\n\n",
+        b"data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}\n\n",
+        b"data: [DONE]\n\n",
+    ))
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: _Stream(payload))
+    reply = HttpModel(ModelConfig(model="picked", stream=True)).complete([])
+    assert reply.text == "Hello"
+    assert reply.finish_reason == "stop"
+
+
+def test_malformed_sse_is_typed_failure_without_retry_fallback_or_action(monkeypatch):
+    action = json.dumps({"action": "write", "params": {"path": "must-not-run.txt", "content": "x"}})
+    canary = "RAW_MALFORMED_SSE_CANARY_DO_NOT_RECORD"
+    payload = b"".join((
+        b"data: " + json.dumps({"choices": [{"delta": {"content": action}}]}).encode() + b"\n\n",
+        b"data: {" + canary.encode() + b": not-json}\n\n",
+        _sse({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+    ))
+    calls = []
+
+    def request(req, timeout):
+        calls.append(json.loads(req.data)["model"])
+        if calls == ["primary"]:
+            return _Stream(payload)
+        return _Stream(_sse({"choices": [{"delta": {"content": action}, "finish_reason": "stop"}]}))
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    primary = ModelConfig(model="primary", stream=True)
+    fallback = ModelConfig(model="fallback", stream=True)
+    model = ResilientModel(
+        HttpModel(primary, wait_window_s=30.0, sleep=lambda _s: None), primary,
+        max_retries=3, sleep=lambda _s: None,
+        fallbacks=[FallbackRoute(HttpModel(fallback), fallback, "fallback", owner_approved=True)],
+    )
+    with pytest.raises(ModelUnavailable) as caught:
+        model.complete([])
+    failure = caught.value
+    assert failure.kind == "stream_partial"
+    assert failure.usage_uncertain is True
+    assert failure.fallback_allowed is False and failure.retryable is False
+    assert failure.reason == "malformed_sse:json_decode:line=3"
+    assert canary not in str(failure) and "not-json" not in str(failure)
+    assert calls == ["primary"]
+
+
 class _Stream(io.BytesIO):
     headers = {"Content-Type": "text/event-stream"}
 
