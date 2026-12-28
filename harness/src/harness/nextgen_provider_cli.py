@@ -33,7 +33,7 @@ from .nextgen_provider_preparation import prepare_live_once, prepare_once
 from .nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
 from .nextgen_provider_runtime import (
     ACK_FORMAT, CONFIG_FORMAT, DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError,
-    ProviderRoute, load_provider_routes, read_private_json,
+    ProviderRoute, ProviderTargetEdit, load_provider_routes, read_private_json,
 )
 from .nextgen_review_artifact import ReviewArtifact, _git, assert_reviewable_text
 from .nextgen_review_models import canonical
@@ -51,7 +51,8 @@ def _composition(composition_path: str, harness_path: str) -> ProviderCompositio
     raw, raw_bytes, _path = read_private_json(composition_path)
     expected = {"format", "source_repository", "branch", "base_sha", "base_tree", "program_id",
                 "task_id", "target", "content", "seconds", "decision_ref"}
-    if set(raw) != expected or raw.get("format") != CONFIG_FORMAT:
+    if set(raw) - expected - {"target_edit"} or set(raw) != expected | ({"target_edit"} if "target_edit" in raw else set()) \
+            or raw.get("format") != CONFIG_FORMAT:
         raise ProviderConfigError("provider:composition_schema")
     reject_budget_aliases(raw)
     offline = isinstance(raw.get("decision_ref"), str) and raw["decision_ref"].startswith("offline:loopback-mock:")
@@ -64,6 +65,8 @@ def _composition(composition_path: str, harness_path: str) -> ProviderCompositio
         "route_sha256": route_digest,
     })).hexdigest()
     fields = {name: raw[name] for name in expected - {"format"}}
+    if "target_edit" in raw:
+        fields["target_edit"] = ProviderTargetEdit.from_dict(raw["target_edit"])
     return ProviderComposition(**fields, config_digest=config_digest, primary=primary, fallback=fallback)
 
 
@@ -102,6 +105,9 @@ def _load(arguments: argparse.Namespace, *, credentials: bool = False):
     composition = _composition(arguments.composition, arguments.harness_config)
     binding = _clean_binding(composition)
     state = _state_path(arguments.state_dir, binding.path)
+    if composition.target_edit is not None:
+        # Prove exact source bytes before credentials, model construction or state creation.
+        composition.validate_source_target(binding.path)
     if credentials and (composition.offline or arguments.command == "run-offline"):
         composition.assert_credentials()
     # Also validates title/input bounds before any process or state mutation.
@@ -225,8 +231,10 @@ def _provider_call_usage(store: NextGenStore, composition: ProviderComposition) 
             "roles": roles, "total": total}
 
 
-def _assert_accepted_call_usage(usage: dict[str, Any]) -> None:
-    expected = {"builder": 2, "technical": 1, "client": 1}
+def _assert_accepted_call_usage(usage: dict[str, Any], composition: ProviderComposition) -> None:
+    expected = {"builder": 3 if composition.target_edit is not None else 2,
+                "technical": 1, "client": 1}
+    expected_total = sum(expected.values())
     for role, count in expected.items():
         entry = usage["roles"][role]
         if len(entry["receipts"]) != 1 or entry["reserved_attempts"] != count \
@@ -234,8 +242,8 @@ def _assert_accepted_call_usage(usage: dict[str, Any]) -> None:
                 or entry["remaining_allocation"] != 0:
             raise ProviderCliError("provider:accepted_call_usage_mismatch")
     total = usage["total"]
-    if total["reserved_attempts"] != 4 or total["transport_started"] != 4 \
-            or total["transport_completed"] != 4 or total["transport_incomplete"] != 0 \
+    if total["reserved_attempts"] != expected_total or total["transport_started"] != expected_total \
+            or total["transport_completed"] != expected_total or total["transport_incomplete"] != 0 \
             or total["blocked_attempts"] != 0 or total["exhaustion_count"] != 0 \
             or total["remaining_allocation"] != 0:
         raise ProviderCliError("provider:accepted_call_usage_mismatch")
@@ -302,7 +310,7 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
         raise ProviderCliError("provider:reviewed_without_detached_handoff")
     provider_call_usage = _provider_call_usage(store, composition)
     if accepted:
-        _assert_accepted_call_usage(provider_call_usage)
+        _assert_accepted_call_usage(provider_call_usage, composition)
     source_head_after = _git(composition.source_repository and Path(composition.source_repository),
                              "rev-parse", "HEAD", text=True).strip()
     source_status_after = _git(Path(composition.source_repository), "status", "--porcelain=v1",
@@ -343,7 +351,8 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
         "review_result_sha256": "" if review is None else review.result_sha256,
         "route_receipts": route_receipts,
         "routes": routes,
-        "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
+        "budget": {"seconds": composition.seconds, "steps": composition.budget.steps,
+                   "cycles": composition.budget.cycles},
         "live_ack_sha256": live_ack_sha256,
         "provider_transport": "literal-loopback-mock" if composition.offline else "configured-openai-compatible",
         "provider_call_usage": provider_call_usage,

@@ -836,7 +836,8 @@ def _verified_candidate(state: dict[str, Any], execution, review, accepted_revie
     if outbox.payload != expected_payload or outbox.status not in {"pending", "sending", "sent"}:
         return False
     _validate_execution_result(execution, root, composition)
-    expected = {"builder": 2, "technical": 1, "client": 1}
+    expected = {"builder": 3 if composition.target_edit is not None else 2,
+                "technical": 1, "client": 1}
     for role, count in expected.items():
         receipt = receipts.get(role)
         if receipt is None or receipt["limit"] != count \
@@ -1458,7 +1459,8 @@ def inspect_provider_state(composition: ProviderComposition, binding: RootBindin
             "state_present": True,
             "mode": "offline-loopback" if composition.offline else "live-ack-not-consumed",
             "planned_limits": {
-                "seconds": composition.seconds, "steps": 4, "cycles": 1,
+                "seconds": composition.seconds, "steps": composition.budget.steps,
+                "cycles": composition.budget.cycles,
                 "provider_calls_by_role": {role: composition.call_entitlement(role).limit for role in ROLES},
             },
             "task_status": task.status.value,
