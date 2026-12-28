@@ -25,7 +25,7 @@ from .nextgen_policy import (
 from .nextgen_provider_adapter import provider_grant, provider_intent
 from .nextgen_provider_runtime import (
     ACK_FORMAT, CONFIG_FORMAT, ProviderComposition, ProviderConfigError, ProviderRoute,
-    _check_secret_reference, read_private_json,
+    ProviderTargetEdit, TARGET_EDIT_FORMAT, _check_secret_reference, read_private_json,
 )
 from .nextgen_review_models import canonical
 from .nextgen_work import SCHEMA_VERSION, WorkError
@@ -260,23 +260,37 @@ def _created_fixture_shape(root: Path, program_id: str) -> None:
 
 def _probe(source: Path, branch: str, program_id: str, task_id: str, target: str,
            content: Any, seconds: float, route: ProviderRoute, *, sha: str = "0" * 40,
-           tree: str = "0" * 40, decision_ref: str = DECISION_REF) -> ProviderComposition:
+           tree: str = "0" * 40, decision_ref: str = DECISION_REF,
+           target_edit: ProviderTargetEdit | None = None) -> ProviderComposition:
     if not isinstance(target, str) or any(char in target for char in "*?[]") or _protected(target):
         raise ProviderConfigError("provider:prepare_target")
     return ProviderComposition(
         source_repository=str(source), branch=branch, base_sha=sha, base_tree=tree,
         program_id=program_id, task_id=task_id, target=target, content=content,
         seconds=seconds, decision_ref=decision_ref, config_digest="0" * 64, primary=route,
+        target_edit=target_edit,
     )
 
 
+def _target_edit_json(target_edit: ProviderTargetEdit) -> dict[str, Any]:
+    return {
+        "format": target_edit.format, "source_sha256": target_edit.source_sha256,
+        "steps": target_edit.steps, "cycles": target_edit.cycles,
+        "builder_calls": target_edit.builder_calls,
+        "technical_calls": target_edit.technical_calls, "client_calls": target_edit.client_calls,
+    }
+
+
 def _composition_bytes(probe: ProviderComposition) -> bytes:
-    return canonical({
+    raw = {
         "format": CONFIG_FORMAT, "source_repository": probe.source_repository,
         "branch": probe.branch, "base_sha": probe.base_sha, "base_tree": probe.base_tree,
         "program_id": probe.program_id, "task_id": probe.task_id, "target": probe.target,
         "content": probe.content, "seconds": probe.seconds, "decision_ref": probe.decision_ref,
-    })
+    }
+    if probe.target_edit is not None:
+        raw["target_edit"] = _target_edit_json(probe.target_edit)
+    return canonical(raw)
 
 
 def _quoted(value: str) -> str:
@@ -392,11 +406,17 @@ def _validated(composition_path: Path, harness_path: Path, *, proposal_ack_id: s
     NextGenPolicy(provider_grant(composition), max_pending_candidates=1).validate_intent(
         provider_intent(binding, composition))
     target = safe_rooted_path(binding, composition.target)
-    if target.exists() or target.is_symlink():
-        raise ProviderConfigError("provider:prepare_target_conflict")
+    if composition.target_edit is None:
+        if target.exists() or target.is_symlink():
+            raise ProviderConfigError("provider:prepare_target_conflict")
+    else:
+        if proposal_ack_id is not None:
+            raise ProviderConfigError("provider:target_edit_offline_only")
+        composition.validate_source_target(binding.path)
+    expected_steps = 4 if composition.target_edit is None else 5
     if proposal_ack_id is None:
         if not composition.offline or composition.fallback is not None \
-                or composition.decision_ref != DECISION_REF or composition.budget.steps != 4 \
+                or composition.decision_ref != DECISION_REF or composition.budget.steps != expected_steps \
                 or composition.budget.cycles != 1:
             raise ProviderConfigError("provider:prepare_offline_only")
     else:
@@ -482,6 +502,11 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
         raise ProviderConfigError("provider:prepare_option_unsupported")
     selected = getattr(arguments, "source_repository", None)
     fixture = getattr(arguments, "fixture_root", None)
+    target_edit_source_sha256 = getattr(arguments, "target_edit_source_sha256", None)
+    if target_edit_source_sha256 is not None and live:
+        raise ProviderConfigError("provider:target_edit_offline_only")
+    if target_edit_source_sha256 is not None and (selected is None or fixture is not None):
+        raise ProviderConfigError("provider:prepare_target_edit_source_required")
     if live and (selected is None or fixture is not None) \
             or not live and (selected is None) == (fixture is None):
         raise ProviderConfigError("provider:prepare_source_selection")
@@ -514,6 +539,9 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
         _validate_proposal_ack_path(proposal_ack_path)
         upstream_base_sha = _bounded_sha(getattr(arguments, "upstream_base_sha", None), "upstream_base_sha")
         upstream_base_tree = _bounded_sha(getattr(arguments, "upstream_base_tree", None), "upstream_base_tree")
+    target_edit = None if target_edit_source_sha256 is None else ProviderTargetEdit(
+        TARGET_EDIT_FORMAT, target_edit_source_sha256, 5, 1, 3, 1, 1,
+    )
     route = ProviderRoute(getattr(arguments, "base_url", None), getattr(arguments, "model", None),
                           getattr(arguments, "key_file", None), seconds, offline=not live)
     # Metadata/descriptor validation only: no key bytes are read by either command.
@@ -521,7 +549,8 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
     if not live:
         _check_secret_reference(route.key_file)
     probe = _probe(source, branch, program_id, task_id, getattr(arguments, "target", None),
-                   getattr(arguments, "content", None), seconds, route, decision_ref=decision_ref)
+                   getattr(arguments, "content", None), seconds, route, decision_ref=decision_ref,
+                   target_edit=target_edit)
     if fixture is not None and (probe.target in {MARKER, SEED, "harness", "harness/tests"}
                                 or probe.target.startswith(MARKER + "/")
                                 or probe.target.startswith(SEED + "/")):
@@ -545,12 +574,13 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
         _created_fixture_shape(source, program_id)
     _source_descriptor, source_info = _open_chain(source)
     os.close(_source_descriptor)
-    if (creating or live) and stat.S_IMODE(source_info.st_mode) != 0o700:
+    if (creating or live or probe.target_edit is not None) and stat.S_IMODE(source_info.st_mode) != 0o700:
         raise ProviderConfigError("provider:prepare_private_directory")
     binding = prebind_root(source, program_id=program_id, branch=branch)
     probe = _probe(source, branch, program_id, task_id, probe.target, probe.content,
                    seconds, route, sha=binding.base_sha,
-                   tree=_git(source, "rev-parse", "HEAD^{tree}"), decision_ref=decision_ref)
+                   tree=_git(source, "rev-parse", "HEAD^{tree}"), decision_ref=decision_ref,
+                   target_edit=target_edit)
     # Reuse the public composition's actual source/base/tree/cleanliness checks before writes.
     from .nextgen_provider_cli import _clean_binding
     binding = _clean_binding(probe)
@@ -561,8 +591,11 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
     NextGenPolicy(provider_grant(probe), max_pending_candidates=1).validate_intent(
         provider_intent(binding, probe))
     target = safe_rooted_path(binding, probe.target)
-    if target.exists() or target.is_symlink():
-        raise ProviderConfigError("provider:prepare_target_conflict")
+    if probe.target_edit is None:
+        if target.exists() or target.is_symlink():
+            raise ProviderConfigError("provider:prepare_target_conflict")
+    else:
+        probe.validate_source_target(source)
 
     composition_raw = _composition_bytes(probe)
     harness_raw = _harness_bytes(route)
@@ -607,13 +640,16 @@ def _prepare(arguments: Any, *, live: bool) -> dict[str, Any]:
             "program_id": composition.program_id, "task_id": composition.task_id,
             "target": composition.target, "target_bytes": len(content_bytes),
             "target_sha256": hashlib.sha256(content_bytes).hexdigest(),
-            "budget": {"seconds": composition.seconds, "steps": 4, "cycles": 1},
+            "budget": {"seconds": composition.seconds, "steps": composition.budget.steps,
+                       "cycles": composition.budget.cycles},
             "config_digest": composition.config_digest, "route_sha256": composition.route_digest,
             "primary_route": {**composition.primary.as_dict(), "offline": True},
             "composition_path": str(composition_path), "harness_config_path": str(harness_path),
             "state_dir": str(state), "report_path": str(output / "prepare-report.json"),
             "files": files,
         }
+        if composition.target_edit is not None:
+            report["target_edit"] = _target_edit_json(composition.target_edit)
         if live:
             assert proposal_ack_id is not None and proposal_ack_path is not None \
                 and upstream_base_sha is not None and upstream_base_tree is not None \

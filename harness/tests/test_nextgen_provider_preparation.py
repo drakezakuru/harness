@@ -28,7 +28,25 @@ from test_nextgen_provider_composition import LoopbackProvider, git, source_repo
 BRANCH = "impl/nextgen-provider-loopback"
 TARGET = "harness/tests/nextgen_provider_live_example.txt"
 CONTENT = "exact prepared offline artifact: 40 bounded bytes!\n"
+EDIT_TARGET = "harness/tests/README"
+EDIT_ORIGINAL = b"existing target parent\n"
+EDIT_CONTENT = "bounded targeted replacement\n"
 SECRET = "offline-test-" + "value"
+
+
+class TargetEditLoopbackProvider(LoopbackProvider):
+    """Three explicit builder actions through the ordinary loopback transport."""
+
+    def _builder_reply(self) -> str:
+        self.builder_calls += 1
+        actions = (
+            {"action": "read", "params": {"path": EDIT_TARGET}},
+            {"action": "write", "params": {"path": EDIT_TARGET, "content": EDIT_CONTENT}},
+            {"action": "finish", "params": {
+                "summary": "bounded read edit complete", "limitations": "loopback mock only",
+            }},
+        )
+        return json.dumps(actions[self.builder_calls - 1])
 
 
 def _invoke(arguments: list[str]):
@@ -62,6 +80,17 @@ def _args(root: Path, provider: LoopbackProvider | None = None, *, existing: Pat
 
 def _value(arguments: list[str], name: str) -> str:
     return arguments[arguments.index(name) + 1]
+
+
+def _target_edit_args(root: Path, provider: LoopbackProvider, source: Path, *,
+                      source_sha256: str | None = None, target: str = EDIT_TARGET) -> list[str]:
+    arguments = _args(root, provider, existing=source, content=EDIT_CONTENT)
+    arguments[arguments.index("--target") + 1] = target
+    arguments.extend([
+        "--target-edit-source-sha256",
+        hashlib.sha256(EDIT_ORIGINAL).hexdigest() if source_sha256 is None else source_sha256,
+    ])
+    return arguments
 
 
 def _prepared(root: Path, provider: LoopbackProvider):
@@ -325,6 +354,217 @@ def test_existing_prebound_source_prepares_without_reading_secret_body(tmp_path,
         assert git(source, "rev-list", "--count", "HEAD") == "2"
         assert provider.calls == [] and not Path(report["state_dir"]).exists()
         assert not (source / TARGET).exists()
+
+
+def test_public_target_edit_prepare_validate_run_offline(tmp_path, monkeypatch):
+    with TargetEditLoopbackProvider() as provider:
+        source, head, tree, _binding, _program, _branch = source_repository(tmp_path)
+        source.chmod(0o700)
+        arguments = _target_edit_args(tmp_path, provider, source)
+        with monkeypatch.context() as no_credentials:
+            no_credentials.setattr(
+                "sqwidix.nextgen_provider_runtime.read_secret_file",
+                lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                    AssertionError("prepare and replay must not resolve key bytes")),
+            )
+            first = _invoke(arguments)
+            replay = _invoke(arguments)
+        assert first[0] == replay[0] == 0, first[2] + replay[2]
+        assert first[1] == replay[1] and first[2] == replay[2] == ""
+        report = json.loads(first[1])
+        expected_edit = {
+            "format": "nextgen.provider-target-edit.v1",
+            "source_sha256": hashlib.sha256(EDIT_ORIGINAL).hexdigest(),
+            "steps": 5, "cycles": 1, "builder_calls": 3, "technical_calls": 1, "client_calls": 1,
+        }
+        assert report["source_kind"] == "existing-prebound-source"
+        assert report["source_sha"] == head and report["source_tree_sha256"] == tree
+        assert report["target_edit"] == expected_edit
+        assert report["budget"] == {"seconds": 30.0, "steps": 5, "cycles": 1}
+        assert report["target_bytes"] == len(EDIT_CONTENT.encode())
+        assert report["target_sha256"] == hashlib.sha256(EDIT_CONTENT.encode()).hexdigest()
+        assert report["credentials_read"] is False and report["state_created_by_prepare"] is False
+        assert provider.calls == [] and provider.builder_calls == 0
+        assert (source / EDIT_TARGET).read_bytes() == EDIT_ORIGINAL
+        assert git(source, "rev-parse", "HEAD") == head
+        assert git(source, "status", "--porcelain=v1", "--untracked-files=all",
+                   "--ignored=matching") == ""
+
+        case = {
+            "args": arguments, "report": report,
+            "output": Path(_value(arguments, "--output-dir")),
+            "composition": Path(report["composition_path"]),
+            "harness": Path(report["harness_config_path"]),
+            "state": Path(report["state_dir"]), "source": source,
+        }
+        raw, raw_bytes, _path = read_private_json(case["composition"])
+        assert raw_bytes == case["composition"].read_bytes()
+        assert raw["target_edit"] == expected_edit
+        composition = _composition(str(case["composition"]), str(case["harness"]))
+        assert composition.target_edit is not None
+        assert composition.target_edit.source_sha256 == expected_edit["source_sha256"]
+        assert composition.budget.steps == 5 and composition.budget.cycles == 1
+        assert composition.executor_payload()["limits"] == {"steps": 3, "seconds": 30.0, "cycles": 1}
+        assert tuple(item.limit for item in composition.call_entitlements) == (3, 1, 1)
+        assert "Read only " + EDIT_TARGET in composition.target_edit_goal()
+        assert "max_tokens" not in json.dumps(composition.executor_payload())
+        assert not case["state"].exists()
+        output_before = _output_bytes(case)
+
+        validations = [_command(case, "validate") for _ in range(2)]
+        for rc, out, err in validations:
+            assert rc == 0, err
+            validated = json.loads(out)
+            assert validated["provider_calls"] == 0
+            assert validated["source_sha"] == head and validated["target"] == EDIT_TARGET
+            assert validated["config_digest"] == report["config_digest"]
+        assert validations[0][1] == validations[1][1]
+        assert not case["state"].exists() and provider.calls == []
+        assert _output_bytes(case) == output_before
+
+        rc, out, err = _command(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "detached-reviewed-not-integrated"
+        assert receipt["budget"] == {"seconds": 30.0, "steps": 5, "cycles": 1}
+        assert receipt["provider_call_usage"]["total"] == {
+            "limit": 5, "reserved_attempts": 5, "transport_started": 5, "transport_completed": 5,
+            "transport_incomplete": 0, "blocked_attempts": 0, "exhaustion_count": 0,
+            "remaining_allocation": 0,
+        }
+        assert {role: entry["reserved_attempts"]
+                for role, entry in receipt["provider_call_usage"]["roles"].items()} == {
+                    "builder": 3, "technical": 1, "client": 1,
+                }
+        assert provider.builder_calls == 3
+        assert provider.calls == [
+            ("mock-primary", "builder"), ("mock-primary", "builder"),
+            ("mock-primary", "builder"), ("mock-primary", "review"),
+            ("mock-primary", "review"),
+        ]
+        assert provider.forbidden == []
+        assert (source / EDIT_TARGET).read_bytes() == EDIT_ORIGINAL
+        assert hashlib.sha256((source / EDIT_TARGET).read_bytes()).hexdigest() == \
+            expected_edit["source_sha256"]
+        assert git(source, "rev-parse", "HEAD") == head
+        assert git(source, "status", "--porcelain=v1", "--untracked-files=all",
+                   "--ignored=matching") == ""
+
+        with NextGenStore(case["state"], readonly=True) as store:
+            deliveries = store.outbox(pending_only=False)
+        assert len(deliveries) == 1
+        artifact = ReviewArtifact(Path(
+            deliveries[0].payload["candidate_ref"]["artifact_path"]
+        )).validated_read()
+        candidate = Path(artifact.candidate.candidate_path)
+        candidate_target = candidate / EDIT_TARGET
+        assert candidate_target.read_bytes() == EDIT_CONTENT.encode()
+        assert hashlib.sha256(candidate_target.read_bytes()).hexdigest() == report["target_sha256"]
+        assert artifact.candidate.parent_sha == head
+        assert artifact.candidate.candidate_sha == receipt["candidate_sha"]
+        assert git(source, "diff", "--name-only", head, artifact.candidate.candidate_sha) == EDIT_TARGET
+        assert b"-existing target parent" in artifact.candidate.diff
+        assert b"+bounded targeted replacement" in artifact.candidate.diff
+        builder = json.loads(artifact.candidate.builder_body)
+        assert builder["delegate"]["steps"] == 3 and builder["delegate"]["cycles"] == 1
+
+        state_before = _state_bytes(case)
+        calls = list(provider.calls)
+        rc, out, err = _invoke(arguments)
+        assert rc == 0, err
+        assert out == first[1] and _output_bytes(case) == output_before
+        assert _state_bytes(case) == state_before and provider.calls == calls
+        assert (source / EDIT_TARGET).read_bytes() == EDIT_ORIGINAL
+    assert not provider.thread.is_alive()
+
+
+@pytest.mark.parametrize("shape,expected", [
+    ("wrong-hash", "provider:target_edit_source_sha256"),
+    ("malformed-hash", "provider:target_edit_binding"),
+    ("fixture", "provider:prepare_target_edit_source_required"),
+    ("non-private-source", "provider:prepare_private_directory"),
+    ("missing-target", "provider:target_edit_source_unreadable"),
+    ("glob-target", "provider:prepare_target"),
+])
+def test_public_target_edit_prepare_rejects_invalid_source_or_target(
+        tmp_path, monkeypatch, shape, expected):
+    with TargetEditLoopbackProvider() as provider:
+        source = None
+        if shape == "fixture":
+            arguments = _args(tmp_path, provider, content=EDIT_CONTENT)
+            arguments[arguments.index("--target") + 1] = EDIT_TARGET
+            arguments.extend([
+                "--target-edit-source-sha256", hashlib.sha256(EDIT_ORIGINAL).hexdigest(),
+            ])
+        else:
+            source, head, _tree, _binding, _program, _branch = source_repository(tmp_path)
+            source.chmod(0o755 if shape == "non-private-source" else 0o700)
+            source_sha256 = {
+                "wrong-hash": "0" * 64,
+                "malformed-hash": "A" * 64,
+            }.get(shape)
+            target = "harness/tests/absent.txt" if shape == "missing-target" else EDIT_TARGET
+            if shape == "glob-target":
+                target = "harness/tests/*.txt"
+            arguments = _target_edit_args(
+                tmp_path, provider, source, source_sha256=source_sha256, target=target,
+            )
+        monkeypatch.setattr(
+            "sqwidix.nextgen_provider_runtime.read_secret_file",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("invalid prepare must not resolve key bytes")),
+        )
+        _typed_error(_invoke(arguments), expected)
+        assert not Path(_value(arguments, "--state-dir")).exists()
+        assert not Path(_value(arguments, "--output-dir")).exists()
+        assert provider.calls == [] and provider.builder_calls == 0 and provider.forbidden == []
+        if source is not None:
+            assert (source / EDIT_TARGET).read_bytes() == EDIT_ORIGINAL
+            assert git(source, "rev-parse", "HEAD") == head
+            assert git(source, "status", "--porcelain=v1", "--untracked-files=all",
+                       "--ignored=matching") == ""
+    assert not provider.thread.is_alive()
+
+
+def test_public_target_edit_rejects_impossible_budget_and_wrong_mode_before_state(
+        tmp_path, monkeypatch):
+    with TargetEditLoopbackProvider() as provider:
+        source, _head, _tree, _binding, _program, _branch = source_repository(tmp_path)
+        source.chmod(0o700)
+        arguments = _target_edit_args(tmp_path, provider, source)
+        monkeypatch.setattr(
+            "sqwidix.nextgen_provider_runtime.read_secret_file",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("invalid composition must fail before key resolution")),
+        )
+        rc, out, err = _invoke(arguments)
+        assert rc == 0, err
+        report = json.loads(out)
+        case = {
+            "composition": Path(report["composition_path"]),
+            "harness": Path(report["harness_config_path"]), "state": Path(report["state_dir"]),
+        }
+        original = case["composition"].read_bytes()
+        for mutation, expected in (
+            ({"target_edit.steps": 4}, "provider:target_edit_budget"),
+            ({"decision_ref": "owner:one-time-live:not-used"}, "provider:target_edit_offline_only"),
+        ):
+            changed = json.loads(original)
+            for dotted, value in mutation.items():
+                if "." in dotted:
+                    parent, name = dotted.split(".")
+                    changed[parent][name] = value
+                else:
+                    changed[dotted] = value
+            case["composition"].write_bytes(canonical(changed))
+            case["composition"].chmod(0o600)
+            _typed_error(_command(case, "validate"), expected)
+            assert not case["state"].exists() and provider.calls == []
+        case["composition"].write_bytes(original)
+        case["composition"].chmod(0o600)
+        assert (source / EDIT_TARGET).read_bytes() == EDIT_ORIGINAL
+        assert provider.forbidden == []
+    assert not provider.thread.is_alive()
 
 
 @pytest.mark.parametrize("overrides,extra", [

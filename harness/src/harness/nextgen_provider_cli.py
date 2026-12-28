@@ -472,8 +472,12 @@ def _parser() -> argparse.ArgumentParser:
     prepare.add_argument("--branch", required=True)
     prepare.add_argument("--program-id", required=True)
     prepare.add_argument("--task-id", required=True)
-    prepare.add_argument("--target", required=True, help="One new relative unprotected target path")
+    prepare.add_argument("--target", required=True, help="One relative unprotected target path")
     prepare.add_argument("--content", required=True, help="Exact bounded UTF-8 target content")
+    prepare.add_argument(
+        "--target-edit-source-sha256", default=None,
+        help="Bind an existing source target's exact 64-hex SHA-256; enables offline read-write-finish",
+    )
     prepare.add_argument("--base-url", required=True, help="Literal loopback OpenAI-compatible base URL")
     prepare.add_argument("--model", required=True, help="Explicit offline mock model identity")
     prepare.add_argument("--key-file", required=True, help="Canonical owned 0600 key reference; bytes not read")
