@@ -81,6 +81,10 @@ class LocalConfiguredGateway:
                               profile.provider_identity, profile.model_identity)
         if mode == "bad":
             return RouteReply(ModelReply(""), profile.provider_identity, profile.model_identity)
+        finish_reason = None
+        if mode.startswith("finish:"):
+            finish_reason = mode.removeprefix("finish:")
+            mode = "pass"
         findings = []
         if mode == "reject":
             mode = "fail"
@@ -111,7 +115,7 @@ class LocalConfiguredGateway:
         row["tail_sha256"] = artifact["tail_sha256"]
         provider, model = self.observed.get(profile.view,
                                             (profile.provider_identity, profile.model_identity))
-        return RouteReply(ModelReply(json.dumps(row)), provider, model,
+        return RouteReply(ModelReply(json.dumps(row), finish_reason=finish_reason), provider, model,
                           self.observed_fallbacks.get(profile.view, (
                               (RouteIdentity("configured.client", "fallback.client"),)
                               if profile.view == "client" else ())))
@@ -372,6 +376,51 @@ def test_one_reject_owner_or_inconclusive_never_accepts(fixture, mode):
     modes = {"technical": "reject" if mode == "reject" else "owner" if mode == "owner" else "bad"}
     result = ReviewPipeline(SessionReviewer(LocalConfiguredGateway(modes))).review(spec(tmp, artifact.path), artifact)
     assert result.status == ("repair_required" if mode == "reject" else "blocked_owner" if mode == "owner" else "inconclusive")
+
+
+def test_unknown_terminal_finish_is_inconclusive_at_combined_mount_boundary(fixture):
+    tmp, repo, artifact = fixture
+    gateway = LocalConfiguredGateway({"technical": "finish:provider-future-terminal"})
+    configuration = spec(tmp, artifact.path, cycles=3)
+    pipeline = ReviewPipeline(SessionReviewer(gateway))
+
+    result = pipeline.review(configuration, artifact)
+
+    assert result.status == "inconclusive"
+    assert not result.mountable
+    assert "technical:review_output_finish_unknown" in result.reasons
+    process_root = tmp / "state" / "review" / "processes"
+    claims = list((tmp / "state" / "review" / "sessions").glob("*.json"))
+    assert len(claims) == 1
+    assert len(list(process_root.iterdir())) == 1
+    assert result.budget.steps_reported == 1 and result.budget.remaining_cycles == 2
+    claim = json.loads(claims[0].read_text(encoding="utf-8"))
+    assert claim["state"] == "failed" and claim["reason"] == "review_output_finish_unknown"
+    resumed = pipeline.review(configuration, artifact)
+    assert resumed.as_dict() == result.as_dict()
+    assert len(list(process_root.iterdir())) == 1
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "safety", "recitation", "content_filter", "blocklist"])
+def test_recognized_terminal_finish_preserves_valid_combined_acceptance(fixture, finish_reason):
+    tmp, repo, artifact = fixture
+    gateway = LocalConfiguredGateway({
+        "technical": "finish:" + finish_reason,
+        "client": "finish:" + finish_reason,
+    })
+    result = ReviewPipeline(SessionReviewer(gateway)).review(spec(tmp, artifact.path), artifact)
+    assert result.status == "accepted", result.reasons
+    assert result.mountable
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "model_max", "tool_calls"])
+def test_recognized_truncating_finish_preserves_typed_nonpass(fixture, finish_reason):
+    tmp, repo, artifact = fixture
+    gateway = LocalConfiguredGateway({"technical": "finish:" + finish_reason})
+    result = ReviewPipeline(SessionReviewer(gateway)).review(spec(tmp, artifact.path), artifact)
+    assert result.status == "inconclusive"
+    assert not result.mountable
+    assert "technical:review_output_truncated" in result.reasons
 
 
 def test_both_reject_and_both_pass_with_hidden_failure_are_not_accepted(fixture):
