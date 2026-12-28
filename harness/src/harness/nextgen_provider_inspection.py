@@ -600,9 +600,53 @@ def _failed_builder_receipt(
     return receipt
 
 
+def _observed_failed_builder_receipt(
+    observations: tuple[ComponentObservation, ...], root: Path, attempt: AttemptRecord,
+    *, expected_generation_id: str | None,
+    transport_records: dict[int, dict[str, Any]] | None = None,
+    include_recovery_timing: bool = False,
+) -> dict[str, Any] | None:
+    """Bind one orphan observation to exact sealed evidence, without durable writes."""
+    request = "gen-" + attempt.attempt_id
+    if expected_generation_id is None or len(observations) != 1:
+        return None
+    observation = observations[0]
+    if type(observation) is not ComponentObservation:
+        _fail("provider:composition_lineage")
+    if observation.component != "builder" or observation.request_id != request \
+            or observation.generation_id != expected_generation_id \
+            or observation.correlation_id != "generation:" + attempt.attempt_id:
+        return None
+    expected_result = root / "executor" / request / "results" / (request + ".json")
+    raw, _digest, _info = read_composition_file(root, expected_result.relative_to(root))
+    result = _object(raw, "provider:composition_lineage")
+    statuses = {"rejected": "rejected", "cancelled": "cancelled", "inconclusive": "unknown"}
+    if raw.rstrip(b"\n") != canonical(result) or set(result) != _RESULT_FIELDS \
+            or result.get("format") != "nextgen.execution-result.v1" \
+            or result.get("request_id") != request or result.get("status") not in statuses \
+            or any(result.get(name) != "" for name in (
+                "candidate_sha", "artifact_path", "builder_provider_identity", "builder_model_identity",
+            )) or not isinstance(result.get("reason"), str) \
+            or not 0 < len(result["reason"]) <= 160:
+        _fail("provider:composition_lineage")
+    # A local read-only reference supplies only the digest input required by the
+    # existing strict gate. It is never appended as GenerationNonpass evidence.
+    observed = GenerationNonpass(
+        observation.generation_id, statuses[result["status"]], result["reason"],
+        result_path=str(expected_result),
+        result_sha256=hashlib.sha256(canonical(result)).hexdigest(),
+    )
+    return _failed_builder_receipt(
+        observed, root, attempt, transport_records=transport_records,
+        include_recovery_timing=include_recovery_timing,
+    )
+
+
 def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
            nonpass: GenerationNonpass | None, execution, processes,
-           composition: ProviderComposition, *, include_recovery_timing: bool = False) -> tuple[
+           composition: ProviderComposition, *, include_recovery_timing: bool = False,
+           observations: tuple[ComponentObservation, ...] = (),
+           expected_generation_id: str | None = None) -> tuple[
                dict[str, Any], dict[str, Any] | None, dict[str, dict[str, Any]],
            ]:
     receipts: dict[str, dict[str, Any]] = {}
@@ -623,6 +667,15 @@ def _usage(root: Path, attempt: AttemptRecord | None, candidate, review,
         failed = _failed_builder_receipt(
             nonpass, root, attempt, transport_records=sealed,
             include_recovery_timing=include_recovery_timing,
+        )
+        if failed is not None:
+            receipts["builder"] = failed
+            sources["builder"] = {"anchor": None, "receipt_identity": None, "sealed": sealed}
+    elif execution is None and review is None and observations:
+        sealed = {}
+        failed = _observed_failed_builder_receipt(
+            observations, root, attempt, expected_generation_id=expected_generation_id,
+            transport_records=sealed, include_recovery_timing=include_recovery_timing,
         )
         if failed is not None:
             receipts["builder"] = failed
@@ -1349,10 +1402,20 @@ def inspect_provider_state(composition: ProviderComposition, binding: RootBindin
             records, current["task"])
         processes = _combined_processes(execution, process_evidence)
         root = state / "composition"
+        inspected_attempt: AttemptRecord | None = current["attempt"]
+        inspected_task: TaskRecord = current["task"]
+        expected_generation_id = None if inspected_attempt is None else digest_json({
+            "run_id": inspected_attempt.run_id, "run_epoch": inspected_attempt.run_epoch,
+            "attempt_id": inspected_attempt.attempt_id, "lease_epoch": inspected_attempt.lease_epoch,
+            "task_id": inspected_attempt.task_id, "intent_digest": inspected_task.intent.intent_digest,
+            "parent_base_sha": inspected_task.intent.parent_base_sha,
+        })
+        builder_observations = tuple(item for item in observations if item.component == "builder")
         receipts, accepted_review, sources = _usage(
             root, current["attempt"], execution.candidate if execution is not None else None,
             review, nonpass, execution, processes, composition,
-            include_recovery_timing=recovery,
+            include_recovery_timing=recovery, observations=builder_observations,
+            expected_generation_id=expected_generation_id,
         )
         transport_observations = _transport_observations(
             receipts, sources, include_recovery_timing=recovery,

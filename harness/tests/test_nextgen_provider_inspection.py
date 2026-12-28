@@ -24,12 +24,15 @@ from sqwidix.nextgen_policy import NextGenPolicy, PinnedStateDirectory
 from sqwidix.nextgen_provider_adapter import provider_grant, provider_intent
 from sqwidix.nextgen_provider_cli import _composition, main
 from sqwidix.nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
+from sqwidix.nextgen_program_store import COMPOSITION_VERSION, ComponentObservation
 from sqwidix.nextgen_provider_inspection import (
     INSPECTION_FORMAT, RECOVERY_FORMAT, ProviderInspectionError, project_recovery_checklist,
 )
 import sqwidix.nextgen_provider_inspection as provider_inspection
 from sqwidix.nextgen_review_models import canonical
 from sqwidix.nextgen_store import NextGenStore
+from sqwidix.nextgen_supervisor import ProcessIdentityPort
+from sqwidix.nextgen_work import ProcessIdentity, digest_json
 from test_nextgen_provider_composition import LoopbackProvider, case_files, invoke
 
 
@@ -386,6 +389,306 @@ def _failed_builder_case(tmp_path: Path):
         assert rc == 0, err
         assert provider.calls
     return case
+
+
+def _orphaned_builder_case(tmp_path: Path, *, observation_requests=("gen-attempt-1",),
+                           generation_mismatch=False, correlation="generation:attempt-1"):
+    """Sealed-timeout-derived orphan: no execution/review/non-pass is ever appended."""
+    case = _case(tmp_path)
+    composition = _planned(case)
+    with NextGenStore(case["state"], pid_alive=lambda identity: True) as store:
+        run = store.acquire_run("run-orphaned-sealed-observation", ProcessIdentityPort().current())
+        claim = store.claim(run)
+        assert claim is not None and claim.lease.attempt_id == "attempt-1"
+        lease = claim.lease
+        store.prepare_execution(lease, {claim.task.intent.evidence_paths[0]: None})
+        generation_id = digest_json({
+            "run_id": lease.run_id, "run_epoch": lease.run_epoch, "attempt_id": lease.attempt_id,
+            "lease_epoch": lease.epoch, "task_id": lease.task_id,
+            "intent_digest": claim.task.intent.intent_digest,
+            "parent_base_sha": claim.task.intent.parent_base_sha,
+        })
+        for index, request_id in enumerate(observation_requests):
+            identity = ProcessIdentity(999999 - index, str(index + 1))
+            observed_generation = digest_json({"foreign": generation_id}) \
+                if generation_mismatch and index == 0 else generation_id
+            observation = ComponentObservation(
+                COMPOSITION_VERSION, observed_generation, "builder", request_id, correlation,
+                identity, identity.pid,
+                hashlib.sha256(canonical(["fixture-builder", request_id, index])).hexdigest(),
+                float(index + 1), float(index + 1),
+            )
+            store.record_component_process(
+                lease, identity, component="builder", correlation_id=correlation,
+            )
+            store.program().append(lease, "process", observation)
+        assert [item["kind"] for item in store.program().records(lease)] == [
+            "process" for _item in observation_requests
+        ]
+
+    request = "gen-attempt-1"
+    attempt_root = case["state"] / "composition" / "executor" / request
+    results = attempt_root / "results"
+    evidence = attempt_root / "evidence"
+    for directory in (attempt_root.parent, attempt_root, results, evidence):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        directory.chmod(0o700)
+    result_path = results / (request + ".json")
+    evidence_path = evidence / (request + ".json")
+    # Safe typed values and exact receipt bytes derive from the observed timeout.
+    # Only these two absolute result references are canonically fixture-rerooted.
+    result = {
+        "format": "nextgen.execution-result.v1", "request_id": request,
+        "status": "inconclusive", "reason": "builder_timeout",
+        "budget": {
+            "allocated_seconds": 29.588402077089995, "remaining_seconds": 0.0,
+            "allocated_cycles": 1, "remaining_cycles": 1,
+            "steps_reported": 0, "remaining_steps": 4, "stop_reason": "builder_timeout",
+        },
+        "artifact_path": "", "candidate_sha": "", "builder_provider_identity": "",
+        "builder_model_identity": "", "diagnostic_path": str(evidence_path),
+        "execution_result_path": str(result_path),
+    }
+    result_path.write_bytes(canonical(result))
+    result_path.chmod(0o600)
+    receipt = validate_provider_call_receipt({
+        "format": "nextgen.provider-call-allocation.v1", "role": "builder", "limit": 2,
+        "scope": "process-local", "reserved_attempts": 2, "transport_started": 2,
+        "transport_completed": 1, "transport_incomplete": 1, "blocked_attempts": 0,
+        "exhaustion_count": 0, "remaining_allocation": 0,
+    }, expected_role="builder")
+    raw_receipt = canonical(receipt)
+    # These are the actual safe sealed receipt facts: two transport starts are not
+    # duplicate ComponentObservations and do not imply a finished model artifact.
+    assert len(raw_receipt) == 259
+    assert hashlib.sha256(raw_receipt).hexdigest() == \
+        "b96fc82785f509a0464680bb488f438feb13f73e00cedaf5cd8ac7452eb62bae"
+    proof = {
+        "format": "nextgen.failed-attempt-evidence.v1", "request_id": request,
+        "execution_state": "terminated", "candidate_retained": False,
+        "files": [{
+            "path": "runtime/provider-call-receipt.json", "bytes": len(raw_receipt),
+            "sha256": hashlib.sha256(raw_receipt).hexdigest(),
+            "content_base64": base64.b64encode(raw_receipt).decode("ascii"),
+        }],
+    }
+    evidence_path.write_bytes(canonical(proof))
+    evidence_path.chmod(0o600)
+    assert composition.seconds == 30.0
+    return case, result_path, evidence_path
+
+
+def _assert_orphan_unknown(case):
+    before = _snapshot(case["state"])
+    rc, out, err = _inspect(case)
+    assert rc == 0 and err == ""
+    report = json.loads(out)
+    builder = report["usage"]["roles"]["builder"]
+    assert builder["receipt_present"] is False
+    assert report["usage"]["total"]["receipts_present"] == 0
+    assert builder["transport_incomplete"] is None
+    assert report["usage"]["total"]["transport_incomplete"] is None
+    assert report["model_verified"] is False and report["reaped"] is not True
+    assert _snapshot(case["state"]) == before
+    return report
+
+
+def _assert_orphan_rejected(case, expected_error=None):
+    before = _snapshot(case["state"])
+    rc, out, err = _inspect(case)
+    assert rc == 2 and out == ""
+    error = json.loads(err)["error"]
+    assert error.startswith("provider:")
+    if expected_error is not None:
+        assert error == expected_error
+    _assert_public_json(case, err)
+    assert _snapshot(case["state"]) == before
+
+
+def test_orphaned_observed_timeout_projects_sealed_receipt_without_success(tmp_path):
+    case, result_path, evidence_path = _orphaned_builder_case(tmp_path)
+    before = _snapshot(case["state"])
+    source = Path(provider_inspection.__file__)
+    source_before = hashlib.sha256(source.read_bytes()).hexdigest()
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    report = json.loads(out)
+    builder = report["usage"]["roles"]["builder"]
+    assert builder == {
+        "planned_limit": 2, "receipt_present": True, "reserved_attempts": 2,
+        "transport_started": 2, "transport_completed": 1, "transport_incomplete": 1,
+        "unknown": 1, "blocked_attempts": 0,
+        "failure_observations": {"availability": "not_recorded", "records": []},
+    }
+    assert report["usage"]["total"] == {
+        "planned_limit": 4, "receipts_present": 1, "reserved_attempts": None,
+        "transport_started": None, "transport_completed": None, "transport_incomplete": None,
+        "unknown": None, "blocked_attempts": None,
+    }
+    assert report["outcome_counts_by_role"]["builder"]["unknown"] == 1
+    assert report["model_verified"] is False and report["reaped"] is False
+    assert report["candidate"] == {"present": False, "accepted": False, "pending": False}
+    assert report["outbox"] == {"present": False, "accepted": False, "pending": False, "unknown": False}
+    assert report["task_status"] == "running" and report["attempt_status"] == "implementing"
+    assert result_path.is_file() and evidence_path.is_file()
+    _assert_public_json(case, out)
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == source_before
+    assert _snapshot(case["state"]) == before
+
+    envelope = _recovery(case, report, "--recovery")
+    assert envelope["recovery_checklist"]["decision"] == "manual-reconcile"
+    assert envelope["recovery_checklist"]["manual_reconcile_required"] is True
+    assert envelope["recovery_checklist"]["checkpoints"][0]["transport_incomplete"] == 1
+    assert envelope["recovery_checklist"]["checkpoints"][0]["decision"] == "manual-reconcile"
+    assert _snapshot(case["state"]) == before
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"observation_requests": ()},
+    {"observation_requests": ("gen-foreign",)},
+    {"observation_requests": ("gen-attempt-1", "gen-attempt-1")},
+    {"observation_requests": ("gen-attempt-1", "gen-foreign")},
+    {"generation_mismatch": True},
+    {"correlation": "foreign-correlation"},
+], ids=["unscoped-orphan", "request-mismatch", "duplicate", "ambiguous", "generation", "correlation"])
+def test_orphaned_receipt_requires_exactly_one_scoped_builder_observation(tmp_path, kwargs):
+    case, _result_path, _evidence_path = _orphaned_builder_case(tmp_path, **kwargs)
+    report = _assert_orphan_unknown(case)
+    assert report["candidate"]["present"] is False and report["outbox"]["present"] is False
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("request_id", "gen-foreign"),
+    ("format", "nextgen.untrusted-result.v1"),
+    ("reason", ""),
+    ("reason", None),
+    ("status", "candidate_ready"),
+    ("status", "accepted"),
+    ("status", True),
+    ("candidate_sha", "a" * 40),
+    ("artifact_path", "/foreign/candidate"),
+    ("builder_provider_identity", "foreign-provider"),
+    ("builder_model_identity", "foreign-model"),
+    ("execution_result_path", "relative/result.json"),
+    ("execution_result_path", "/foreign/result.json"),
+    ("diagnostic_path", "../evidence/gen-attempt-1.json"),
+    ("diagnostic_path", "/foreign/evidence.json"),
+])
+def test_orphaned_receipt_rejects_noncanonical_success_and_path_claims(tmp_path, field, value):
+    case, result_path, _evidence_path = _orphaned_builder_case(tmp_path)
+    result = json.loads(result_path.read_bytes())
+    result[field] = value
+    result_path.write_bytes(canonical(result))
+    result_path.chmod(0o600)
+    _assert_orphan_rejected(case)
+
+
+@pytest.mark.parametrize("field", [
+    "candidate_sha", "artifact_path", "builder_provider_identity", "builder_model_identity",
+])
+@pytest.mark.parametrize("value", [None, False, 0, [], {}, " "],
+                         ids=["null", "false", "zero", "empty-list", "empty-dict", "whitespace"])
+def test_orphaned_receipt_requires_literal_empty_admission_strings(tmp_path, field, value):
+    case, result_path, _evidence_path = _orphaned_builder_case(tmp_path)
+    result = json.loads(result_path.read_bytes())
+    result[field] = value
+    result_path.write_bytes(canonical(result))
+    result_path.chmod(0o600)
+    _assert_orphan_rejected(case, "provider:composition_lineage")
+
+
+def test_orphaned_receipt_rejects_missing_admission_field(tmp_path):
+    case, result_path, _evidence_path = _orphaned_builder_case(tmp_path)
+    result = json.loads(result_path.read_bytes())
+    result.pop("candidate_sha")
+    result_path.write_bytes(canonical(result))
+    result_path.chmod(0o600)
+    _assert_orphan_rejected(case, "provider:composition_lineage")
+
+
+def test_orphaned_receipt_rejects_malformed_and_noncanonical_result(tmp_path):
+    for index, raw in enumerate((b'{"format":', b'{}', b'{"format":"nextgen.execution-result.v1",}')):
+        nested = tmp_path / str(index)
+        nested.mkdir(mode=0o700)
+        case, result_path, _evidence_path = _orphaned_builder_case(nested)
+        result_path.write_bytes(raw)
+        result_path.chmod(0o600)
+        _assert_orphan_rejected(case)
+
+
+def test_orphaned_receipt_rejects_surviving_unconfirmed_attempt_diagnostic(tmp_path):
+    case, result_path, _evidence_path = _orphaned_builder_case(tmp_path)
+    result = json.loads(result_path.read_bytes())
+    result["diagnostic_path"] = str(result_path.parents[1])
+    result_path.write_bytes(canonical(result))
+    result_path.chmod(0o600)
+    _assert_orphan_unknown(case)
+
+
+@pytest.mark.parametrize("field", ["execution_result_path", "diagnostic_path"])
+def test_orphaned_receipt_rejects_noncanonical_dotdot_alias(tmp_path, field):
+    case, result_path, evidence_path = _orphaned_builder_case(tmp_path)
+    result = json.loads(result_path.read_bytes())
+    canonical_path = result_path if field == "execution_result_path" else evidence_path
+    alias = canonical_path.parent / ".." / canonical_path.parent.name / canonical_path.name
+    assert str(alias) != str(canonical_path)
+    result[field] = str(alias)
+    result_path.write_bytes(canonical(result))
+    result_path.chmod(0o600)
+    _assert_orphan_rejected(case)
+
+
+@pytest.mark.parametrize("target", ["result", "evidence"])
+def test_orphaned_receipt_missing_expected_file_fails_closed(tmp_path, target):
+    case, result_path, evidence_path = _orphaned_builder_case(tmp_path)
+    (result_path if target == "result" else evidence_path).unlink()
+    _assert_orphan_rejected(case)
+
+
+def test_orphaned_receipt_rejects_noncanonical_envelope_and_bad_digest(tmp_path):
+    for change in ("noncanonical", "digest", "base64", "duplicate", "malformed"):
+        nested = tmp_path / change
+        nested.mkdir(mode=0o700)
+        case, _result_path, evidence_path = _orphaned_builder_case(nested)
+        proof = json.loads(evidence_path.read_bytes())
+        if change == "noncanonical":
+            raw = json.dumps(proof).encode()
+        elif change == "malformed":
+            raw = b'{"files":'
+        else:
+            entry = proof["files"][0]
+            if change == "digest":
+                entry["sha256"] = "0" * 64
+            elif change == "base64":
+                entry["content_base64"] = "%%%"
+            elif change == "duplicate":
+                proof["files"].append(copy.deepcopy(entry))
+            raw = canonical(proof)
+        evidence_path.write_bytes(raw)
+        evidence_path.chmod(0o600)
+        _assert_orphan_rejected(case)
+
+
+def test_orphaned_receipt_missing_receipt_remains_unknown(tmp_path):
+    case, _result_path, evidence_path = _orphaned_builder_case(tmp_path)
+    proof = json.loads(evidence_path.read_bytes())
+    proof["files"] = []
+    evidence_path.write_bytes(canonical(proof))
+    evidence_path.chmod(0o600)
+    _assert_orphan_unknown(case)
+
+
+@pytest.mark.parametrize("target", ["result", "evidence"])
+def test_orphaned_receipt_rejects_symlink_alias_without_following_it(tmp_path, target):
+    case, result_path, evidence_path = _orphaned_builder_case(tmp_path)
+    regular = result_path if target == "result" else evidence_path
+    external = tmp_path / ("external-" + target + ".json")
+    external.write_bytes(regular.read_bytes())
+    external.chmod(0o600)
+    regular.unlink()
+    regular.symlink_to(external)
+    _assert_orphan_rejected(case)
+    assert external.is_file() and not external.is_symlink()
 
 
 def test_sealed_typed_503_retry_and_response_metadata_are_projected_not_health(tmp_path, monkeypatch):
