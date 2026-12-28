@@ -1,18 +1,24 @@
 """Real-child composition tests; all model routes are local deterministic fixtures."""
+import hashlib
 import json
 import os
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from sqwidix.model import ModelReply
 from sqwidix.nextgen_policy import FIXTURE_MARKER, NextGenPolicy, bind_fixture_root
-from sqwidix.nextgen_program_adapter import FixtureReviewerGateway, NextGenProgramAdapter
+from sqwidix.nextgen_program_adapter import (
+    FixtureReviewerGateway, NextGenProgramAdapter, NextGenProgramError,
+)
+from sqwidix.nextgen_program_store import GenerationNonpass
 from sqwidix.nextgen_review_artifact import ReviewArtifact
 from sqwidix.nextgen_review_models import Budget
-from sqwidix.nextgen_store import NextGenStore
+from sqwidix.nextgen_store import NextGenStore, StoreError
 from sqwidix.nextgen_supervisor import ProgramRunner
 from sqwidix.nextgen_work import (
     AttemptBudget, AttemptLease, OwnerGrant, RetryPolicy, StopSemantics, TaskStatus, WorkIntent, canonical_json,
@@ -35,6 +41,12 @@ class _RejectSecretGateway(FixtureReviewerGateway):
             "evidence": self.sentinel, "suggested_fix": "never promote raw reviewer output"}]
         return RouteReply(ModelReply(json.dumps(raw)), observed.provider_identity, observed.model_identity,
                           observed.fallback_identities)
+
+
+def hanging_program_builder(spec, candidate: Path, state: Path):
+    """A local child whose real process group is terminated by its owner."""
+    time.sleep(30)
+    raise AssertionError("the owned timeout must terminate this fixture child")
 
 
 class IsolatedProgram(unittest.TestCase):
@@ -132,6 +144,176 @@ class IsolatedProgram(unittest.TestCase):
 
 
 class ProgramAdapterTest(IsolatedProgram):
+    def prepare_timeout(self, *, claim=True):
+        """Spend the real task wall budget in the registered builder child."""
+        self.intent = replace(self.intent, budget=replace(self.intent.budget, seconds=1.0))
+        self.runner = ProgramRunner(self.binding, self.policy, (self.intent,),
+            "sha256:" + "a" * 64, store=self.store, program_adapter=self.adapter)
+        if claim:
+            self.prepare()
+        else:
+            self.runner.start()
+        original_spec = self.adapter._spec
+        def hanging_spec(request):
+            return replace(original_spec(request),
+                           runtime_adapter="test_nextgen_program_adapter:hanging_program_builder")
+        self.adapter._spec = hanging_spec
+
+    def test_builder_timeout_preserves_process_exit_and_canonical_nonpass(self):
+        self.prepare_timeout()
+        result_path = (Path(self.temp.name) / "state" / "composition" / "executor" /
+            ("gen-" + self.claim.lease.attempt_id) / "results" / ("gen-" + self.claim.lease.attempt_id + ".json"))
+        try:
+            nonpass = self.adapter.generate(self.runner, self.claim)
+        except Exception as exc:
+            history = self.store.program().records(self.claim.lease)
+            observed = [{"pid": item["record"].identity.pid, "pgid": item["record"].pgid,
+                "returncode": item["process"].poll(), "group_reaped": item["evidence"].group_reaped,
+                "waiter_observed_exit": item["evidence"].waiter_observed_exit}
+                for item in self.adapter.registry if item["evidence"] is not None]
+            self.fail("timeout returned " + type(exc).__name__ + ": " + str(exc) +
+                "; sidecar kinds=" + repr([item["kind"] for item in history]) +
+                "; process exit=" + repr(observed) +
+                "; sealed result=" + (result_path.read_text() if result_path.is_file() else "MISSING"))
+
+        self.assertIsInstance(nonpass, GenerationNonpass)
+        self.assertEqual(nonpass.status, "unknown")
+        self.assertIn(nonpass.reason, {"builder_timeout", "executor_deadline_exceeded"})
+        sealed = json.loads(result_path.read_text())
+        self.assertEqual(sealed["status"], "inconclusive")
+        self.assertEqual(sealed["reason"], nonpass.reason)
+        self.assertFalse(sealed["candidate_sha"])
+        self.assertFalse(sealed["artifact_path"])
+        self.assertEqual(nonpass.result_path, str(result_path.resolve()))
+        self.assertEqual(nonpass.result_sha256,
+                         hashlib.sha256(result_path.read_bytes().rstrip(b"\n")).hexdigest())
+        diagnostic = json.loads(Path(sealed["diagnostic_path"]).read_text())
+        self.assertEqual(diagnostic["execution_state"], "terminated")
+        self.assertFalse(diagnostic["candidate_retained"])
+
+        history = self.store.program().records(self.claim.lease)
+        exits = [item["record"] for item in history
+                 if item["kind"] == "process" and "evidence" in item["record"]]
+        nonpasses = [item["record"] for item in history if item["kind"] == "nonpass"]
+        self.assertEqual(len(exits), 1)
+        self.assertEqual(nonpasses, [nonpass.to_dict()])
+        self.assertEqual(GenerationNonpass.from_dict(nonpasses[0]), nonpass)
+        self.assertFalse(any(item["kind"] == "candidate" for item in history))
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+        self.assertEqual(len(nonpass.processes), 1)
+        component = nonpass.processes[0]
+        self.assertEqual(component.to_dict(), exits[0])
+        self.assertTrue(component.evidence.waiter_observed_exit)
+        self.assertTrue(component.evidence.group_reaped)
+        self.assertNotEqual(component.evidence.exit_code, 0)
+        self.assertEqual(component.observation.component, "builder")
+        self.assertEqual(component.observation.identity, self.store.component_processes(self.claim.lease.attempt_id)[0])
+        self.assertEqual(component.observation.pgid, component.observation.identity.pid)
+        from sqwidix.nextgen_supervisor import ProcessIdentityPort
+        self.assertFalse(ProcessIdentityPort().alive(component.observation.identity))
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(component.observation.pgid, 0)
+
+        digests = [item["record_digest"] for item in history]
+        for _repeat in range(2):
+            self.assertTrue(self.adapter.interrupt())
+            self.assertEqual([item["record_digest"] for item in self.store.program().records(self.claim.lease)],
+                             digests)
+        with self.assertRaisesRegex(NextGenProgramError, "program:terminal_record_duplicate"):
+            self.adapter._append_terminated("process", component.to_dict(), component)
+        for label, stale in (("epoch", replace(self.claim.lease, epoch=self.claim.lease.epoch + 1)),
+                             ("attempt", replace(self.claim.lease, attempt_id="attempt-stale")),
+                             ("task", replace(self.claim.lease, task_id="task-stale")),
+                             ("run", replace(self.claim.lease, run_epoch=self.claim.lease.run_epoch + 1))):
+            with self.subTest(stale_lease=label), self.assertRaises(StoreError):
+                self.store._checkpoint_terminal_process(stale, component)
+        self.assertEqual([item["record_digest"] for item in self.store.program().records(self.claim.lease)],
+                         digests)
+        # The accepted-candidate path did not acquire any late-write right.
+        with self.assertRaises(StoreError):
+            self.store.program().append(self.claim.lease, "candidate", {"untrusted": "terminal-noop"})
+        with self.assertRaises(StoreError):
+            self.adapter.generate(self.runner, self.claim)
+        self.assertEqual(len(self.adapter.registry), 1)
+
+        parent_task = self.store.task(self.intent.task_id)
+        parent_attempts = self.store.attempts(self.intent.task_id)
+        parent_events = self.store.events()
+        for _repeat in range(2):
+            self.store.record_generation_nonpass(self.claim.lease, nonpass)
+            self.assertEqual(self.store.task(self.intent.task_id), parent_task)
+            self.assertEqual(self.store.attempts(self.intent.task_id), parent_attempts)
+            self.assertEqual(self.store.events(), parent_events)
+        self.assertEqual(parent_task.status, TaskStatus.BLOCKED)
+        self.assertEqual(parent_task.reason, "attempt.budget_exhausted")
+        self.assertEqual(len(parent_attempts), 1)
+        self.assertFalse(self.runner.execute_once(self.runner._run))
+        self.assertFalse(self.store.outbox())
+        self.assertEqual([item["record_digest"] for item in self.store.program().records(self.claim.lease)],
+                         digests)
+
+    def test_runner_timeout_closes_with_one_attempt_and_no_retry_or_outbox(self):
+        self.prepare_timeout(claim=False)
+        self.assertTrue(self.runner.execute_once(self.runner._run))
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.BLOCKED)
+        self.assertEqual(len(self.store.attempts(self.intent.task_id)), 1)
+        history = self.store.program().records(self.adapter.lease)
+        self.assertEqual(len([item for item in history if item["kind"] == "nonpass"]), 1)
+        self.assertEqual(len([item for item in history
+                              if item["kind"] == "process" and "evidence" in item["record"]]), 1)
+        self.assertFalse(any(item["kind"] == "candidate" for item in history))
+        self.assertFalse(self.store.outbox())
+        digests = [item["record_digest"] for item in history]
+        for _repeat in range(2):
+            self.assertTrue(self.adapter.interrupt())
+            self.assertFalse(self.runner.execute_once(self.runner._run))
+            self.assertEqual([item["record_digest"] for item in self.store.program().records(self.adapter.lease)],
+                             digests)
+        self.assertEqual(len(self.adapter.registry), 1)
+
+    def test_unknown_timeout_disposition_never_becomes_terminal_proof(self):
+        self.prepare_timeout()
+        self.runner.processes.cleanup = lambda *_args, **_kwargs: False
+        with self.assertRaisesRegex(NextGenProgramError, "program:process_disposition_unknown"):
+            self.adapter.generate(self.runner, self.claim)
+        history = self.store.program().records(self.claim.lease)
+        self.assertEqual([item["kind"] for item in history], ["process"])
+        self.assertEqual(len(self.adapter.registry), 1)
+        proof = self.adapter.registry[0]["evidence"]
+        self.assertTrue(proof.waiter_observed_exit)
+        self.assertFalse(proof.group_reaped)
+        self.assertFalse(any(item["kind"] in {"candidate", "nonpass"} for item in history))
+        self.assertFalse(self.adapter.interrupt())
+        self.assertEqual([item["record_digest"] for item in self.store.program().records(self.claim.lease)],
+                         [item["record_digest"] for item in history])
+        self.assertFalse(self.store.outbox())
+
+    def test_missing_parent_wait_observation_never_becomes_terminal_proof(self):
+        self.prepare_timeout()
+        real_processes = self.adapter._processes
+        def missing_wait_observation():
+            for item in self.adapter.registry:
+                process = item["process"]
+                process.poll = lambda: None
+                def no_matching_wait(*_args, **_kwargs):
+                    raise subprocess.TimeoutExpired("owned-fixture", 0)
+                process.wait = no_matching_wait
+            return real_processes()
+        self.adapter._processes = missing_wait_observation
+        with self.assertRaisesRegex(NextGenProgramError, "program:process_disposition_unknown"):
+            self.adapter.generate(self.runner, self.claim)
+        history = self.store.program().records(self.claim.lease)
+        self.assertEqual([item["kind"] for item in history], ["process"])
+        proof = self.adapter.registry[0]["evidence"]
+        self.assertFalse(proof.waiter_observed_exit)
+        self.assertEqual(proof.exit_code, -1)
+        self.assertFalse(any(item["kind"] in {"candidate", "nonpass"} for item in history))
+        self.assertFalse(self.store.outbox())
+
     def test_real_builder_records_detached_candidate(self):
         self.prepare()
         execution = self.adapter.generate(self.runner, self.claim)
