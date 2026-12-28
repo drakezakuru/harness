@@ -108,6 +108,12 @@ describe("Followup queue", () => {
     const steer = vi.spyOn(transport, "steer");
     const updateLimits = vi.spyOn(transport, "updateLimits");
     const runningBefore = transport.listAll()[0];
+    expect(runningBefore).toMatchObject({
+      goal: "Primary run",
+      permission: "careful",
+      phase: "build",
+      budget: { seconds: 600, steps: 12 },
+    });
     const { api } = renderQueue(transport);
 
     act(() => {
@@ -173,6 +179,7 @@ describe("Followup queue", () => {
     expect(api().cancelFollowup("sha256:edit", "thr-other", a!.id)).toBe(false);
     expect(api().cancelFollowup("sha256:edit", "thr-edit", "missing")).toBe(false);
     expect(api().enqueueFollowup("sha256:edit", "thr-edit", "x".repeat(20_001))).toBe(false);
+    expect(api().enqueueFollowup("sha256:edit", "thr-edit", "bad\0goal")).toBe(false);
     expect(api().followupsFor("sha256:edit", "thr-edit").items).toEqual(before);
 
     // The editor passes its original value as a compare-and-swap token against stale saves.
@@ -182,9 +189,20 @@ describe("Followup queue", () => {
     act(() => {
       expect(api().editFollowup("sha256:edit", "thr-edit", a!.id, "Newest edit", "Goal A")).toBe(true);
     });
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Queued follow-up text" }));
     fireEvent.click(screen.getByRole("button", { name: "Save edit" }));
     expect(api().followupsFor("sha256:edit", "thr-edit").items.map(item => item.goal)).toEqual(["Newest edit", "Goal B"]);
     expect(api().followupsFor("sha256:edit", "thr-edit").items.map(item => item.id)).toEqual(before.map(item => item.id));
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Queued follow-up text" }) as HTMLTextAreaElement).value).toBe("Stale editor save");
+
+    // Discard is local-only; reopening starts from the latest committed queue text.
+    fireEvent.click(screen.getByRole("button", { name: "Discard editing" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Edit follow-up" })[0]!);
+    expect((screen.getByRole("textbox", { name: "Queued follow-up text" }) as HTMLTextAreaElement).value).toBe("Newest edit");
+    fireEvent.change(screen.getByRole("textbox", { name: "Queued follow-up text" }), { target: { value: "Discard this draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Discard editing" }));
+    expect(api().followupsFor("sha256:edit", "thr-edit").items).toEqual(before.map(item => item.id === a!.id ? { ...item, goal: "Newest edit" } : item));
   });
 
   it("does not resurrect a popped item or write from stale callbacks after unmount", () => {
@@ -216,6 +234,8 @@ describe("Followup queue", () => {
     const disposedEdit = api().editFollowup;
     const disposedCancel = api().cancelFollowup;
     const disposedEnqueue = api().enqueueFollowup;
+    const disposedPop = api().popNextFollowup;
+    const disposedUnfreeze = api().unfreezeFollowups;
     view.unmount();
     expect(disposedEdit("sha256:edit", "thr-edit", pending!.id, "Late write", "After unmount")).toBe(false);
     expect(disposedCancel("sha256:edit", "thr-edit", pending!.id)).toBe(false);
@@ -223,6 +243,8 @@ describe("Followup queue", () => {
     const nextOwner = renderQueue(new FakeCycleTransport());
     expect(disposedEdit("sha256:edit", "thr-edit", pending!.id, "Late write", "After unmount")).toBe(false);
     expect(disposedCancel("sha256:edit", "thr-edit", pending!.id)).toBe(false);
+    expect(disposedPop("sha256:edit", "thr-edit")).toBeNull();
+    disposedUnfreeze("sha256:edit", "thr-edit");
     expect(window.localStorage.getItem("sqwidix:followup_queue_v1")).toBe(persistedBefore);
     expect(nextOwner.api().followupsFor("sha256:edit", "thr-edit").items.map(item => item.goal)).toEqual(["After unmount"]);
   });
@@ -249,6 +271,12 @@ describe("Followup queue", () => {
     act(() => { popped = api().popNextFollowup("sha256:edit", "thr-edit"); });
     expect(popped).toBeNull();
     expect(api().followupsFor("sha256:edit", "thr-edit").items.map(item => item.id)).toEqual([a!.id]);
+
+    act(() => { api().unfreezeFollowups("sha256:edit", "thr-edit"); });
+    expect(api().followupsFor("sha256:edit", "thr-edit").frozen).toBe(false);
+    act(() => { popped = api().popNextFollowup("sha256:edit", "thr-edit"); });
+    expect(popped).toBe("Edited while pending");
+    expect(api().followupsFor("sha256:edit", "thr-edit").items).toEqual([]);
   });
 
   it("exposes the same queue actions with localized accessible names at a narrow viewport", () => {

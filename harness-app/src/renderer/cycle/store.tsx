@@ -13,6 +13,7 @@ import { DesktopClient, RpcError, newId } from "../api/client";
 import { launchParams } from "../api/cycle";
 import type { BridgeEvent } from "../../shared/ipc";
 import { UUID_RE, type OperationName } from "../../shared/contract";
+import { MAX_LAUNCH_TEXT_BYTES } from "../../shared/cycle-launch";
 import { isTerminalCycle, newRealRun, realCycleReducer } from "./reducer";
 import { CycleSeqDeduper, reconnectBackoffMs } from "./connection";
 import type { FakeCycleTransport, FakeScenarioHooks } from "./fake-core";
@@ -125,6 +126,13 @@ function saveQueues(state: StoredQueueState): void {
   }
 }
 
+/** Queue text is local UI payload, never a launch, grant, or engine instruction. */
+function normalizeFollowupGoal(goal: string): string | null {
+  const trimmed = goal.trim();
+  if (!trimmed || trimmed.includes("\0")) return null;
+  return new TextEncoder().encode(trimmed).length <= MAX_LAUNCH_TEXT_BYTES ? trimmed : null;
+}
+
 export interface CycleContextValue {
   engineMode: "fake" | "real";
   client: DesktopClient | null;
@@ -157,6 +165,9 @@ export interface CycleContextValue {
   updateCycleDiff: (cycleId: string, entries: CycleRunSnapshot["cycleDiff"]) => void;
   followupsFor: (folderToken: string, threadId: string) => { items: FollowupTask[]; frozen: boolean };
   enqueueFollowup: (folderToken: string, threadId: string, goal: string) => boolean;
+  /** Edit an exact pending row; originalGoal prevents saving over a newer edit or another row. */
+  editFollowup: (folderToken: string, threadId: string, id: string, goal: string, originalGoal: string) => boolean;
+  cancelFollowup: (folderToken: string, threadId: string, id: string) => boolean;
   unfreezeFollowups: (folderToken: string, threadId: string) => void;
   /** Pops the next queued follow-up goal so the caller can place it in the composer or launch it. */
   popNextFollowup: (folderToken: string, threadId: string) => string | null;
@@ -270,6 +281,12 @@ export function CycleProvider({
   const [queues, setQueues] = useState<StoredQueueState>(loadQueues);
   const [composerRequest, setComposerRequest] = useState<string | null>(null);
   const queuesRef = useRef(queues);
+  const queueAlive = useRef(true);
+
+  useEffect(() => {
+    queueAlive.current = true;
+    return () => { queueAlive.current = false; };
+  }, []);
 
   useEffect(() => {
     setFakeRuns(fakeTransport?.listAll() ?? []);
@@ -364,14 +381,16 @@ export function CycleProvider({
     activeCycle && !isTerminalCycle(activeCycle.state),
   );
 
-  const updateQueues = useCallback((getNext: (previous: StoredQueueState) => StoredQueueState) => {
+  // Mutate only the latest owner-local ref; stale callbacks cannot write after disposal.
+  const updateQueues = useCallback((getNext: (previous: StoredQueueState) => StoredQueueState): boolean => {
+    if (!queueAlive.current) return false;
     const previous = queuesRef.current;
     const next = getNext(previous);
-    if (next !== previous) {
-      queuesRef.current = next;
-      setQueues(next);
-      saveQueues(next);
-    }
+    if (next === previous) return false;
+    queuesRef.current = next;
+    setQueues(next);
+    saveQueues(next);
+    return true;
   }, []);
 
   // Freeze follow-up queues automatically when active cycle hits stopped / error / crashed / budget_exceeded.
@@ -544,12 +563,46 @@ export function CycleProvider({
   );
 
   const enqueueFollowup = useCallback((folderToken: string, threadId: string, goal: string): boolean => {
-    const trimmed = goal.trim();
-    if (!trimmed) return false;
+    const trimmed = normalizeFollowupGoal(goal);
+    if (trimmed === null || !queueAlive.current) return false;
     const key = `${folderToken}:${threadId}`, existing = queuesRef.current.items[key] ?? [];
     if (existing.length >= MAX_FOLLOWUPS) return false;
-    updateQueues(prev => ({ ...prev, items: { ...prev.items, [key]: [...existing, { id: newId(), goal: trimmed, createdAt: Date.now() }] } }));
-    return true;
+    const item = { id: newId(), goal: trimmed, createdAt: Date.now() };
+    return updateQueues(prev => {
+      const current = prev.items[key] ?? [];
+      if (current.length >= MAX_FOLLOWUPS) return prev;
+      return { ...prev, items: { ...prev.items, [key]: [...current, item] } };
+    });
+  }, [updateQueues]);
+
+  const editFollowup = useCallback((folderToken: string, threadId: string, id: string, goal: string, originalGoal: string): boolean => {
+    const trimmed = normalizeFollowupGoal(goal);
+    if (trimmed === null || !queueAlive.current) return false;
+    const key = `${folderToken}:${threadId}`;
+    return updateQueues(prev => {
+      const current = prev.items[key] ?? [];
+      const index = current.findIndex(item => item.id === id);
+      const pending = index >= 0 ? current[index] : undefined;
+      // Only an unchanged still-pending row may be replaced; popped work has no queue entry.
+      if (!pending || pending.goal !== originalGoal) return prev;
+      const next = [...current];
+      next[index] = { ...pending, goal: trimmed };
+      // Spread prev untouched, including frozen and all other queue scopes.
+      return { ...prev, items: { ...prev.items, [key]: next } };
+    });
+  }, [updateQueues]);
+
+  const cancelFollowup = useCallback((folderToken: string, threadId: string, id: string): boolean => {
+    if (!queueAlive.current) return false;
+    const key = `${folderToken}:${threadId}`;
+    return updateQueues(prev => {
+      const current = prev.items[key] ?? [];
+      const index = current.findIndex(item => item.id === id);
+      if (index < 0) return prev;
+      const next = [...current];
+      next.splice(index, 1);
+      return { ...prev, items: { ...prev.items, [key]: next } };
+    });
   }, [updateQueues]);
 
   const unfreezeFollowups = useCallback((folderToken: string, threadId: string) => {
@@ -558,11 +611,12 @@ export function CycleProvider({
   }, [updateQueues]);
 
   const popNextFollowup = useCallback((folderToken: string, threadId: string): string | null => {
+    if (!queueAlive.current) return null;
     const key = `${folderToken}:${threadId}`, state = queuesRef.current;
     const next = state.items[key]?.[0];
     if (!next || state.frozen[key] || midCycleLocked) return null;
-    updateQueues(prev => ({ ...prev, items: { ...prev.items, [key]: (prev.items[key] ?? []).filter(item => item.id !== next.id) } }));
-    return next.goal;
+    const removed = updateQueues(prev => ({ ...prev, items: { ...prev.items, [key]: (prev.items[key] ?? []).filter(item => item.id !== next.id) } }));
+    return removed ? next.goal : null;
   }, [midCycleLocked, updateQueues]);
 
   const value: CycleContextValue = {
@@ -594,6 +648,8 @@ export function CycleProvider({
     updateCycleDiff,
     followupsFor,
     enqueueFollowup,
+    editFollowup,
+    cancelFollowup,
     unfreezeFollowups,
     popNextFollowup,
     composerRequest,
