@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import io
 import json
@@ -477,6 +478,34 @@ def test_future_ack_schema_is_strict_in_memory_without_ack_io(tmp_path):
     write_first = json.loads(json.dumps(targeted_ack))
     write_first["target_edit"]["builder_protocol"]["target_edit_actions"] = ["write", "finish"]
     assert _matches_live_ack(write_first, targeted, targeted_report["command"]) is False
+    wrong_types = [
+        (("budget", "cycles"), True),
+        (("budget", "steps"), 5.0),
+        (("budget", "seconds"), 30),
+        (("target_edit", "cycles"), True),
+        (("target_edit", "steps"), 5.0),
+        (("target_edit", "builder_calls"), 3.0),
+        (("target_edit", "technical_calls"), True),
+        (("target_edit", "client_calls"), True),
+        (("target_edit", "builder_protocol", "minimum_builder_provider_calls"), 3.0),
+        (("target_edit", "builder_protocol", "read_before_write_required_by_intent"), 1),
+        (("target_edit", "builder_protocol", "full_current_target_read_required"), 1),
+        (("target_edit", "builder_protocol", "stale_or_changed_target_rejected_before_write_and_finish"), 1),
+    ]
+    for path, wrong_value in wrong_types:
+        changed = copy.deepcopy(targeted_ack)
+        cursor = changed
+        for part in path[:-1]:
+            cursor = cursor[part]
+        cursor[path[-1]] = wrong_value
+        changed = json.loads(canonical(changed))
+        assert _matches_live_ack(changed, targeted, targeted_report["command"]) is False, path
+    wrong_list = copy.deepcopy(targeted_ack)
+    wrong_list["target_edit"]["builder_protocol"]["target_edit_actions"] = "read,write,finish"
+    assert _matches_live_ack(wrong_list, targeted, targeted_report["command"]) is False
+    wrong_list_item = copy.deepcopy(targeted_ack)
+    wrong_list_item["target_edit"]["builder_protocol"]["target_edit_actions"][0] = 1
+    assert _matches_live_ack(wrong_list_item, targeted, targeted_report["command"]) is False
 
     literal_case = source_fixture(tmp_path / "literal-ack-shape")
     literal_args = proposal_args(literal_case)
@@ -486,6 +515,11 @@ def test_future_ack_schema_is_strict_in_memory_without_ack_io(tmp_path):
     literal = _composition(literal_report["composition_path"], literal_report["harness_config_path"])
     literal_ack = _memory_ack(literal_report["owner_ack_contract"])
     assert _matches_live_ack(literal_ack, literal, literal_report["command"]) is True
+    for name, wrong_value in (("cycles", True), ("steps", 4.0), ("seconds", 30)):
+        legacy_wrong_type = copy.deepcopy(literal_ack)
+        legacy_wrong_type["budget"][name] = wrong_value
+        legacy_wrong_type = json.loads(canonical(legacy_wrong_type))
+        assert _matches_live_ack(legacy_wrong_type, literal, literal_report["command"]) is False, name
     literal_with_target = dict(literal_ack)
     literal_with_target["target_edit"] = targeted_ack["target_edit"]
     assert _matches_live_ack(literal_with_target, literal, literal_report["command"]) is False

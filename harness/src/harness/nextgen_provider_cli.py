@@ -124,6 +124,22 @@ def _ack_command(arguments: argparse.Namespace) -> list[str]:
     return command
 
 
+def _same_json_value(raw: Any, expected: Any) -> bool:
+    """Recursively require one exact JSON type and value, never numeric coercion."""
+    if type(raw) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return raw.keys() == expected.keys() and all(
+            _same_json_value(raw[name], value) for name, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return len(raw) == len(expected) and all(
+            _same_json_value(raw_item, expected_item)
+            for raw_item, expected_item in zip(raw, expected)
+        )
+    return raw == expected
+
+
 def _matches_live_ack(raw: Any, composition: ProviderComposition, command: list[str]) -> bool:
     """Pure strict admission comparison; performs no ACK, state or credential IO."""
     if not isinstance(raw, dict):
@@ -136,7 +152,7 @@ def _matches_live_ack(raw: Any, composition: ProviderComposition, command: list[
         and isinstance(ack_id, str) \
         and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", ack_id) is not None \
         and composition.decision_ref == "owner:one-time-live:" + ack_id \
-        and all(raw.get(name) == value for name, value in comparisons.items())
+        and all(_same_json_value(raw.get(name), value) for name, value in comparisons.items())
 
 
 def _consume_live_ack(arguments: argparse.Namespace, composition: ProviderComposition, state: Path) -> str:
