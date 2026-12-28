@@ -692,7 +692,7 @@ class HttpModel:
         content_parts = 0
         reasoning_chars = 0
         done = False
-        for raw in resp:
+        for line_number, raw in enumerate(resp, start=1):
             line = raw.strip()
             if not line.startswith(b"data:"):
                 continue
@@ -704,8 +704,17 @@ class HttpModel:
                 continue
             try:
                 chunk = json.loads(payload)
-            except ValueError:
-                continue
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                # A completed SSE marker cannot make an earlier malformed data
+                # frame disappear. Keep this in the existing terminal stream
+                # taxonomy: no raw payload, retry, fallback, or assembled reply.
+                error_kind = "json_decode" if isinstance(exc, json.JSONDecodeError) else "utf8_decode"
+                if buf is not None:
+                    buf.discard()
+                raise ModelUnavailable(
+                    usage_uncertain=True, kind="stream_partial",
+                    reason=f"malformed_sse:{error_kind}:line={line_number}",
+                ) from None
             if response_id is None and isinstance(chunk.get("id"), str) and chunk["id"]:
                 response_id = chunk["id"]
             if isinstance(chunk.get("usage"), dict):
