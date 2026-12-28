@@ -11,34 +11,67 @@ import { expect, test, type Locator, type Page, type TestInfo } from "@playwrigh
 const THEMES = { dark: "zai-dark", light: "zai-light" } as const;
 type Theme = keyof typeof THEMES;
 type Rgba = [number, number, number, number];
+type ColorProperty = "backgroundColor" | "color" | "borderRightColor";
+type PreferenceFixture = { theme: string; fontSize: number; codeFontSize: number };
+
+const INK: Rgba = [23, 23, 23, 1];
+const WHITE: Rgba = [255, 255, 255, 1];
+const CONTRAST_EPSILON = 1e-4;
 
 test.use({ locale: "ru-RU" });
 
-async function setup(page: Page, theme: Theme) {
-  await page.addInitScript(([value]) => {
+async function setupStoredPreferences(page: Page, preferences: PreferenceFixture) {
+  await page.addInitScript(value => {
     try {
-      localStorage.setItem("harness.studio.preferences.v1", JSON.stringify({ theme: value, fontSize: 14, codeFontSize: 13 }));
+      localStorage.setItem("harness.studio.preferences.v1", JSON.stringify(value));
       localStorage.setItem("harness.studio.language.v1", "ru");
     } catch { /* storage is optional */ }
-  }, [THEMES[theme]]);
+  }, preferences);
   await page.goto("/");
   await expect(page.locator("#root")).not.toBeEmpty();
 }
 
-async function color(target: Locator, prop: "backgroundColor" | "color"): Promise<Rgba> {
-  return target.evaluate((el, p) => {
+async function setup(page: Page, theme: Theme) {
+  await setupStoredPreferences(page, { theme: THEMES[theme], fontSize: 14, codeFontSize: 13 });
+}
+
+async function color(target: Locator, property: ColorProperty, pseudo?: string): Promise<Rgba> {
+  return target.evaluate((el, { property, pseudo }) => {
+    const css = getComputedStyle(el, pseudo)[property as "color"];
+    // Chromium preserves fractional color-mix channels in rgb()/color(srgb). Keep that precision for
+    // contrast arithmetic; the canvas remains the resolver for any other computed color serialization.
+    const functional = (normalized: RegExpExecArray | null, legacy: RegExpExecArray | null): Rgba | null => {
+      const body = normalized?.[1] ?? legacy?.[1];
+      if (!body) return null;
+      const [main = "", slashAlpha] = body.split("/").map(part => part.trim());
+      const comma = main.includes(",");
+      const parts = (comma ? main.split(",") : main.trim().split(/\s+/)).map(part => part.trim());
+      const alphaText = slashAlpha ?? (comma && parts.length === 4 ? parts.pop() : "1") ?? "1";
+      if (parts.length !== 3) return null;
+      const multiplier = normalized ? 255 : 1;
+      const channels = parts.map(part => part.endsWith("%") ? parseFloat(part) * 2.55 : Number(part) * multiplier);
+      const alpha = alphaText.endsWith("%") ? parseFloat(alphaText) / 100 : Number(alphaText);
+      if (![...channels, alpha].every(Number.isFinite)) return null;
+      const clamp = (value: number, max: number) => Math.max(0, Math.min(max, value));
+      return [clamp(channels[0]!, 255), clamp(channels[1]!, 255), clamp(channels[2]!, 255), clamp(alpha, 1)];
+    };
+    const parsed = functional(/^color\(\s*srgb\s+([^)]+)\)$/i.exec(css), /^rgba?\(([^)]+)\)$/i.exec(css));
+    if (parsed) return parsed;
     const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
-    const css = getComputedStyle(el)[p as "color"];
     ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = "#000"; ctx.fillStyle = css; ctx.fillRect(0, 0, 1, 1);
     const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
-    return [r!, g!, b!, a! / 255] as [number, number, number, number];
-  }, prop);
+    return [r!, g!, b!, a! / 255] as Rgba;
+  }, { property, pseudo });
 }
 const luminance = ([r, g, b]: Rgba) => {
   const lin = (v: number) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 };
 const contrast = (a: Rgba, b: Rgba) => { const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m) as [number, number]; return (x + 0.05) / (y + 0.05); };
+const expectContrastTarget = (actual: number, target: number, label: string) => {
+  expect(actual, `${label}: WCAG AA`).toBeGreaterThanOrEqual(4.5);
+  expect(Math.abs(actual - target), `${label}: expected ${target}`).toBeLessThanOrEqual(CONTRAST_EPSILON);
+};
 
 async function snap(page: Page, info: TestInfo, name: string) {
   const body = await page.screenshot({ animations: "disabled" });
@@ -56,14 +89,57 @@ async function expectCanvasTone(sidebar: Locator, canvas: Locator, theme: Theme)
   else expect(luminance(can), "canvas is lighter than the sidebar").toBeGreaterThan(luminance(side));
 }
 
-/** Primary button is inverse: its fill is the text colour and its label is the canvas colour. */
+/** Neutral primary is intentionally inverse; the legacy accent themes have their own exact pairs below. */
 async function expectInversePrimary(button: Locator, canvas: Locator, theme: Theme) {
   const [bg, fg, can] = [await color(button, "backgroundColor"), await color(button, "color"), await color(canvas, "backgroundColor")];
   expect(bg[3], "primary fill").toBe(1);
-  if (theme === "dark") expect(luminance(bg), "light fill in the dark theme").toBeGreaterThan(0.7);
-  else expect(luminance(bg), "dark fill in the light theme").toBeLessThan(0.05);
+  if (theme === "dark") {
+    expect(bg, "zai-dark keeps its white fill").toEqual(WHITE);
+    expect(fg, "zai-dark keeps its ink label").toEqual([17, 17, 17, 1]);
+  } else {
+    expect(bg, "zai-light keeps its ink fill").toEqual([17, 17, 17, 1]);
+    expect(fg, "zai-light keeps its white label").toEqual(WHITE);
+  }
   expect(contrast(bg, fg), "label contrast").toBeGreaterThanOrEqual(7);
+  expect(Math.abs(contrast(bg, fg) - 18.883061), "neutral inverse pair").toBeLessThanOrEqual(CONTRAST_EPSILON);
   expect(contrast(bg, can), "fill stands out of the canvas").toBeGreaterThanOrEqual(7);
+}
+
+type LegacyAccentExpectation = {
+  theme: "dark" | "light";
+  background: Rgba;
+  normal: number;
+  hover: number;
+  whiteNormal: number;
+  whiteHover: number;
+};
+const LEGACY_DARK: LegacyAccentExpectation = {
+  theme: "dark", background: [0, 166, 244, 1], normal: 6.625462, hover: 7.130979, whiteNormal: 2.705900, whiteHover: 2.514079,
+};
+const LEGACY_LIGHT: LegacyAccentExpectation = {
+  theme: "light", background: [0, 188, 255, 1], normal: 8.227417, hover: 6.599472, whiteNormal: 2.179036, whiteHover: 2.716557,
+};
+
+/** Measures an actual enabled legacy-primary control in normal and hover states, with white as a same-fill control. */
+async function expectLegacyAccentPrimary(button: Locator, expected: LegacyAccentExpectation, selector: string) {
+  await expect(button).toBeVisible();
+  await expect(button).toBeEnabled();
+  const bg = await color(button, "backgroundColor"), fg = await color(button, "color");
+  expect(bg, `${selector}: unchanged enabled accent`).toEqual(expected.background);
+  // Check contrast before the expected foreground so the old white-on-blue defect reports its actual ratio.
+  expectContrastTarget(contrast(fg, bg), expected.normal, `${selector}: normal`);
+  expect(fg, `${selector}: existing native ink`).toEqual(INK);
+  await button.hover();
+  const hoverBg = await color(button, "backgroundColor"), hoverFg = await color(button, "color");
+  expectContrastTarget(contrast(hoverFg, hoverBg), expected.hover, `${selector}: hover`);
+  expect(hoverFg, `${selector}: hover keeps existing native ink`).toEqual(INK);
+
+  // Equivalent bad-before controls use the very same rendered fills; no element or theme is substituted.
+  const whiteNormal = contrast(WHITE, bg), whiteHover = contrast(WHITE, hoverBg);
+  expect(Math.abs(whiteNormal - expected.whiteNormal), `${selector}: old white normal control`).toBeLessThanOrEqual(CONTRAST_EPSILON);
+  expect(Math.abs(whiteHover - expected.whiteHover), `${selector}: old white hover control`).toBeLessThanOrEqual(CONTRAST_EPSILON);
+  expect(whiteNormal, `${selector}: old white on normal accent must fail AA`).toBeLessThan(4.5);
+  expect(whiteHover, `${selector}: old white on hover accent must fail AA`).toBeLessThan(4.5);
 }
 
 async function openSettings(page: Page, tab: string) {
@@ -357,6 +433,71 @@ for (const theme of ["dark", "light"] as const) {
     });
   });
 }
+
+for (const expected of [LEGACY_DARK, LEGACY_LIGHT]) {
+  test(`legacy ${expected.theme} primary foreground keeps exact computed normal and hover contrast`, async ({ page }) => {
+    await setupStoredPreferences(page, { theme: expected.theme, fontSize: 14, codeFontSize: 13 });
+    await launchMockup(page, "Пресеты сессий: модель хранения", { mockup: "ask" });
+    const card = page.getByRole("region", { name: /^(Owner question|Вопрос владельцу)$/ });
+    await expect(card).toBeVisible();
+    await expectLegacyAccentPrimary(
+      card.locator(".hc-decide-actions .sq-btn-p"), expected,
+      `${expected.theme} .hc-decide-actions .sq-btn-p`,
+    );
+  });
+}
+
+test("legacy dark inverse foreground paints stop, switch knobs and the selected checkbox mark", async ({ page }) => {
+  await setupStoredPreferences(page, { theme: "dark", fontSize: 14, codeFontSize: 13 });
+  await launchMockup(page, "Пресеты сессий: модель хранения", { mockup: "running" });
+  const stop = page.locator(".hc-send.hc-send-stop");
+  await expect(stop).toHaveAttribute("aria-label", "Остановить");
+  await expectLegacyAccentPrimary(stop, LEGACY_DARK, "dark .hc-send.hc-send-stop");
+
+  const settings = await openSettings(page, "Субагенты и права");
+  const expectSwitch = async (control: Locator, disabled: boolean) => {
+    await expect(control).toHaveAttribute("aria-checked", "true");
+    if (disabled) await expect(control).toBeDisabled(); else await expect(control).toBeEnabled();
+    const track = await color(control, "backgroundColor");
+    const knob = await color(control, "backgroundColor", "::after");
+    expect(track, "switch retains the legacy blue track").toEqual(LEGACY_DARK.background);
+    expect(knob, "switch knob uses primary foreground").toEqual(INK);
+    expectContrastTarget(contrast(knob, track), LEGACY_DARK.normal, "legacy dark active switch knob");
+  };
+  await expectSwitch(settings.getByRole("switch", { name: "Включён: Разведчик" }), false);
+  await expectSwitch(settings.getByRole("switch", { name: "Включён: general" }), true);
+  await settings.getByRole("button", { name: "Назад к работе" }).click();
+  await expect(settings).toHaveCount(0);
+
+  await pickMode(page, "Полный доступ");
+  const modal = page.getByRole("dialog");
+  const checkbox = modal.getByRole("checkbox");
+  const confirm = modal.getByRole("button", { name: "Включить", exact: true });
+  const mark = modal.locator(".sq-check");
+  await expect(modal.getByRole("note")).toBeVisible();
+  await expect(checkbox).not.toBeChecked();
+  await expect(confirm).toBeDisabled();
+  await checkbox.check();
+  await expect(checkbox).toBeChecked();
+  await expect(confirm).toBeEnabled();
+  await expect(mark).toHaveAttribute("data-on", "true");
+  await expect(mark).toHaveAttribute("aria-hidden", "true");
+  const fill = await color(mark, "backgroundColor");
+  const stroke = await color(mark, "borderRightColor", "::after");
+  expect(fill, "selected checkbox retains the legacy blue fill").toEqual(LEGACY_DARK.background);
+  expect(stroke, "selected checkbox mark uses primary foreground").toEqual(INK);
+  expectContrastTarget(contrast(stroke, fill), LEGACY_DARK.normal, "legacy dark selected checkbox mark");
+});
+
+test("an unknown stored theme id falls back to zai-dark without rewriting ordinary fixture preferences", async ({ page }) => {
+  const fixture: PreferenceFixture = { theme: "unknown-id", fontSize: 17, codeFontSize: 16 };
+  await setupStoredPreferences(page, fixture);
+  const root = page.locator("html");
+  await expect(root).toHaveAttribute("data-theme", "zai-dark");
+  expect(await root.evaluate(el => el.style.getPropertyValue("--ui-font-size"))).toBe("17px");
+  expect(await root.evaluate(el => el.style.getPropertyValue("--code-font-size"))).toBe("16px");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("harness.studio.preferences.v1")!))).toEqual(fixture);
+});
 
 /** W046-17: no English copy on the Z5 screens in Russian (identifiers, paths and model ids are verbatim). */
 test.describe("ru copy on settings, editor and preset dialog", () => {
