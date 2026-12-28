@@ -29,11 +29,13 @@ from sqwidix.nextgen_provider_inspection import (
     INSPECTION_FORMAT, RECOVERY_FORMAT, ProviderInspectionError, project_recovery_checklist,
 )
 import sqwidix.nextgen_provider_inspection as provider_inspection
+from sqwidix.nextgen_review_artifact import ReviewArtifact
 from sqwidix.nextgen_review_models import canonical
 from sqwidix.nextgen_store import NextGenStore
 from sqwidix.nextgen_supervisor import ProcessIdentityPort
 from sqwidix.nextgen_work import ProcessIdentity, digest_json
 from test_nextgen_provider_composition import LoopbackProvider, case_files, invoke
+from test_nextgen_provider_runtime import ReadEditProvider, _read_edit_case
 
 
 LOOPBACK_URL = "http://127.0.0.1:9/v1"
@@ -173,6 +175,32 @@ def _assert_record_rejected(case):
     assert _snapshot(case["state"]) == before
 
 
+def _completed_target_edit_case(tmp_path: Path):
+    original = b"existing target parent\n"
+    replacement = b"bounded targeted replacement\n"
+    assert (len(original), len(replacement)) == (23, 29)
+    tmp_path.chmod(0o700)
+    with ReadEditProvider() as provider:
+        case = _read_edit_case(provider, tmp_path, content=replacement.decode("ascii"))
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "detached-reviewed-not-integrated"
+        assert receipt["budget"] == {"seconds": 30.0, "steps": 5, "cycles": 1}
+        calls = list(provider.calls)
+        assert provider.forbidden == []
+        case["provider_url"] = provider.url
+    assert calls == [
+        ("mock-primary", "builder"),
+        ("mock-primary", "builder"),
+        ("mock-primary", "builder"),
+        ("mock-primary", "review"),
+        ("mock-primary", "review"),
+    ]
+    assert (case["source"] / "harness/tests/README").read_bytes() == original
+    return case, receipt
+
+
 def test_planned_only_has_unknown_usage_and_no_mutation(tmp_path, monkeypatch):
     case = _case(tmp_path)
     _planned(case)
@@ -275,6 +303,139 @@ def test_complete_accepted_loopback_fixture_is_lineage_verified(tmp_path, monkey
     with pytest.raises(ProviderInspectionError, match="recovery_source_invalid"):
         project_recovery_checklist(missing)
     assert _snapshot(case["state"]) == before
+
+
+def test_completed_target_edit_has_five_clean_transports_and_read_only_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    case, receipt = _completed_target_edit_case(tmp_path)
+    original = b"existing target parent\n"
+    replacement = b"bounded targeted replacement\n"
+    with NextGenStore(case["state"], readonly=True) as store:
+        deliveries = store.outbox(pending_only=False)
+    assert len(deliveries) == 1
+    artifact = ReviewArtifact(Path(deliveries[0].payload["candidate_ref"]["artifact_path"])).validated_read()
+    candidate_target = Path(artifact.candidate.candidate_path) / "harness/tests/README"
+    assert candidate_target.read_bytes() == replacement
+    assert hashlib.sha256(candidate_target.read_bytes()).hexdigest() == hashlib.sha256(replacement).hexdigest()
+    assert artifact.candidate.parent_sha == case["head"]
+    assert artifact.candidate.candidate_sha == receipt["candidate_sha"]
+
+    _forbidden_calls(monkeypatch)
+    state_before = _snapshot(case["state"])
+    source_before = _snapshot(case["source"])
+    rc, out, err = _inspect(case)
+    assert rc == 0, err
+    report = json.loads(out)
+    assert report["format"] == INSPECTION_FORMAT
+    assert report["mode"] == "offline-loopback"
+    assert report["read_only"] is True and report["state_present"] is True
+    assert report["planned_limits"] == {
+        "seconds": 30.0, "steps": 5, "cycles": 1,
+        "provider_calls_by_role": {"builder": 3, "technical": 1, "client": 1},
+    }
+    assert report["task_status"] == report["attempt_status"] == "reviewed"
+    assert report["queued"] is False and report["reaped"] is True
+    assert report["candidate"] == {"present": True, "accepted": True, "pending": False}
+    assert report["outbox"] == {"present": True, "accepted": True, "pending": True, "unknown": False}
+    # This is acceptance of the sealed offline mock fixture, not live model health.
+    assert report["model_verified"] is True and report["failure"] is None
+    assert report["usage"]["total"] == {
+        "planned_limit": 5, "receipts_present": 3, "reserved_attempts": 5,
+        "transport_started": 5, "transport_completed": 5, "transport_incomplete": 0,
+        "unknown": 0, "blocked_attempts": 0,
+    }
+    for role, count in (("builder", 3), ("technical", 1), ("client", 1)):
+        assert report["usage"]["roles"][role] == {
+            "planned_limit": count, "receipt_present": True, "reserved_attempts": count,
+            "transport_started": count, "transport_completed": count, "transport_incomplete": 0,
+            "unknown": 0, "blocked_attempts": 0,
+            "failure_observations": {"availability": "not_recorded", "records": []},
+        }
+        assert report["outcome_counts_by_role"][role] == {
+            "planned": 0, "reserved": 0, "candidate_pending": 0,
+            "accepted": 1, "nonpass": 0, "unknown": 0,
+        }
+    _assert_public_json(case, out)
+    assert _snapshot(case["state"]) == state_before
+    assert _snapshot(case["source"]) == source_before
+
+    assert _inspect(case) == (0, out, "")
+    envelope = _recovery(case, report, "--recovery")
+    checklist = envelope["recovery_checklist"]
+    assert checklist["decision"] == "review" and checklist["manual_reconcile_required"] is False
+    assert [item["reserved_attempts"] for item in checklist["checkpoints"]] == [3, 1, 1]
+    assert all(item["decision"] == "review" and item["outcome"] == "accepted"
+               for item in checklist["checkpoints"])
+    assert (case["source"] / "harness/tests/README").read_bytes() == original
+    assert _snapshot(case["state"]) == state_before
+    assert _snapshot(case["source"]) == source_before
+
+
+def test_completed_legacy_and_target_edit_states_cannot_cross_modes(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    target_case, _target_receipt = _completed_target_edit_case(tmp_path)
+    original = b"existing target parent\n"
+    replacement = b"bounded targeted replacement\n"
+    legacy_body = copy.deepcopy(target_case["body"])
+    assert legacy_body.pop("target_edit")["format"] == "nextgen.provider-target-edit.v1"
+    legacy_body["target"] = "harness/tests/nextgen_provider_live_example.txt"
+    assert not (target_case["source"] / legacy_body["target"]).exists()
+    legacy_composition = tmp_path / "legacy-composition.json"
+    legacy_composition.write_bytes(canonical(legacy_body))
+    legacy_composition.chmod(0o600)
+
+    with LoopbackProvider() as provider:
+        provider.target_content = replacement.decode("ascii")
+        harness_text = target_case["harness"].read_text()
+        assert target_case["provider_url"] in harness_text
+        legacy_harness = tmp_path / "legacy-harness.toml"
+        legacy_harness.write_text(harness_text.replace(target_case["provider_url"], provider.url))
+        legacy_harness.chmod(0o600)
+        legacy_case = {
+            **target_case,
+            "composition": legacy_composition,
+            "harness": legacy_harness,
+            "state": tmp_path / "legacy-state",
+            "body": legacy_body,
+            "provider_url": provider.url,
+        }
+        rc, out, err, _args = invoke(legacy_case, "run-offline")
+        assert rc == 0, err
+        legacy_receipt = json.loads(out)["receipt"]
+        assert legacy_receipt["final_disposition"] == "detached-reviewed-not-integrated"
+        assert legacy_receipt["budget"] == {"seconds": 30.0, "steps": 4, "cycles": 1}
+        assert provider.calls == [
+            ("mock-primary", "builder"), ("mock-primary", "builder"),
+            ("mock-primary", "review"), ("mock-primary", "review"),
+        ]
+        assert provider.forbidden == []
+
+    _forbidden_calls(monkeypatch)
+    before = _snapshot(tmp_path)
+    rc, out, err = _inspect(legacy_case)
+    assert rc == 0, err
+    legacy_control = json.loads(out)
+    assert legacy_control["planned_limits"]["provider_calls_by_role"] == {
+        "builder": 2, "technical": 1, "client": 1,
+    }
+    assert legacy_control["usage"]["total"]["transport_completed"] == 4
+    assert legacy_control["model_verified"] is True
+
+    # Both accepted runs use the same clean source and real receipts for their declared target.
+    # Neither configuration may adopt the other mode's state and call allocation lineage.
+    for configured, evidence in ((target_case, legacy_case), (legacy_case, target_case)):
+        crossed = {**configured, "state": evidence["state"]}
+        rc, out, err = _inspect(crossed)
+        assert rc == 2 and out == ""
+        assert json.loads(err)["error"] == "provider:state_lineage"
+        _assert_public_json(configured, err)
+        _assert_public_json(evidence, err)
+        assert _snapshot(tmp_path) == before
+        assert (target_case["source"] / "harness/tests/README").read_bytes() == original
 
 
 def test_failed_builder_receipt_is_decoded_without_echo_or_inferred_retry(tmp_path, monkeypatch):
