@@ -177,13 +177,59 @@ class ReadEditProvider(LoopbackProvider):
 
     def _builder_reply(self) -> str:
         self.builder_calls += 1
+        first_read = {"path": "harness/tests/README"}
+        style = getattr(self, "read_style", "plain")
+        if style == "hashline":
+            first_read["hashline"] = True
+        elif style == "full-limit":
+            first_read["limit"] = 1024
+        elif style == "hashline-range":
+            first_read.update(hashline=True, start_line=1, end_line=999)
+        elif style != "plain":
+            raise AssertionError("unknown fixture read style")
         actions = (
-            {"action": "read", "params": {"path": "harness/tests/README"}},
+            {"action": "read", "params": first_read},
             {"action": "write", "params": {
                 "path": "harness/tests/README", "content": self.target_content,
             }},
             {"action": "finish", "params": {
                 "summary": "bounded read edit complete", "limitations": "loopback mock only",
+            }},
+        )
+        return json.dumps(actions[self.builder_calls - 1])
+
+
+class WriteFirstProvider(ReadEditProvider):
+    """Adversarial write → read → finish script through the ordinary real runtime."""
+
+    def _builder_reply(self) -> str:
+        self.builder_calls += 1
+        actions = (
+            {"action": "write", "params": {
+                "path": "harness/tests/README", "content": self.target_content,
+            }},
+            {"action": "read", "params": {"path": "harness/tests/README"}},
+            {"action": "finish", "params": {
+                "summary": "write first must not pass", "limitations": "loopback mock only",
+            }},
+        )
+        return json.dumps(actions[self.builder_calls - 1])
+
+
+class ReadFailureProvider(ReadEditProvider):
+    """One failed or insufficient target read followed by a write attempt."""
+
+    def _builder_reply(self) -> str:
+        if self.builder_calls == 0 and getattr(self, "before_first_action", None) is not None:
+            self.before_first_action()
+        self.builder_calls += 1
+        actions = (
+            self.first_read,
+            {"action": "write", "params": {
+                "path": "harness/tests/README", "content": self.target_content,
+            }},
+            {"action": "finish", "params": {
+                "summary": "no successful full target read", "limitations": "loopback mock only",
             }},
         )
         return json.dumps(actions[self.builder_calls - 1])
@@ -249,10 +295,117 @@ def _read_edit_case(provider: ReadEditProvider, tmp_path: Path, *, content: str)
     return case
 
 
-def test_versioned_read_write_finish_produces_reviewed_candidate_and_exact_diff(tmp_path):
+def _builder_transcript(case) -> str:
+    session_path = case["state"] / "composition/executor/gen-attempt-1/gen-attempt-1/runtime/sessions/builder-gen-attempt-1-0/transcript.jsonl"
+    if session_path.exists():
+        return session_path.read_text()
+    evidence_path = case["state"] / "composition/executor/gen-attempt-1/evidence/gen-attempt-1.json"
+    evidence = json.loads(evidence_path.read_bytes())
+    return next(base64.b64decode(entry["content_base64"]).decode()
+                for entry in evidence["files"] if entry["path"].endswith("transcript.jsonl"))
+
+
+def test_versioned_write_first_cannot_read_after_and_finish_with_candidate(tmp_path):
+    with WriteFirstProvider() as provider:
+        case = _read_edit_case(provider, tmp_path, content="bounded targeted replacement\n")
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0 or rc == 2 and "attempt:budget_exhausted" in err, (rc, out, err)
+        with NextGenStore(case["state"], readonly=True) as store:
+            assert not store.outbox(pending_only=False)
+        session_path = case["state"] / "composition/executor/gen-attempt-1/gen-attempt-1/runtime/sessions/builder-gen-attempt-1-0/session.jsonl"
+        if session_path.exists():
+            session_raw = session_path.read_bytes()
+            transcript_raw = session_path.with_name("transcript.jsonl").read_bytes()
+        else:
+            evidence_path = case["state"] / "composition/executor/gen-attempt-1/evidence/gen-attempt-1.json"
+            evidence = json.loads(evidence_path.read_bytes())
+            entries = {entry["path"]: base64.b64decode(entry["content_base64"])
+                       for entry in evidence["files"]}
+            session_raw = next(raw for path, raw in entries.items() if path.endswith("session.jsonl"))
+            transcript_raw = next(raw for path, raw in entries.items() if path.endswith("transcript.jsonl"))
+        session = [json.loads(line) for line in session_raw.splitlines()]
+        actions = [(entry.get("step"), entry.get("action"), entry.get("note"))
+                   for entry in session if entry.get("action") in {"read", "write"}]
+        assert actions[0] == (1, "write", "ошибка"), actions
+        transcript = transcript_raw.decode()
+        assert "provider:target_read_required" in transcript
+        assert (case["source"] / "harness/tests/README").read_bytes() == b"existing target parent\n"
+        inspected_rc, inspected_out, inspected_err, _args = invoke(case, "inspect-once")
+        assert inspected_rc == 0, inspected_err
+        inspected = json.loads(inspected_out)
+        assert inspected["model_verified"] is False
+        assert inspected["candidate"] == {"present": False, "accepted": False, "pending": False}
+        assert inspected["outbox"]["accepted"] is False
+
+
+@pytest.mark.parametrize("shape", [
+    "foreign", "traversal", "malformed_range", "partial_read", "partial_hashline",
+    "missing_target", "symlink_target",
+])
+def test_versioned_failed_or_nonfull_read_cannot_unlock_write(tmp_path, shape):
+    with ReadFailureProvider() as provider:
+        case = _read_edit_case(provider, tmp_path, content="bounded targeted replacement\n")
+        target = "harness/tests/README"
+        provider.first_read = {"action": "read", "params": {"path": target}}
+        if shape == "foreign":
+            provider.first_read["params"]["path"] = "README"
+        elif shape == "traversal":
+            provider.first_read["params"]["path"] = "../README"
+        elif shape == "malformed_range":
+            provider.first_read["params"].update(hashline=True, start_line=3, end_line=2)
+        elif shape == "partial_read":
+            provider.first_read["params"]["limit"] = 1
+        elif shape == "partial_hashline":
+            provider.first_read["params"].update(hashline=True, start_line=2)
+        extra_leak = None
+        if shape in {"missing_target", "symlink_target"}:
+            sentinel = case["source"].parent / "outside-read-sentinel.txt"
+            extra_leak = "outside bytes must not leak"
+            sentinel.write_text(extra_leak, encoding="utf-8")
+
+            def before_first_action():
+                allocations = list((case["state"] / "composition/work/gen-attempt-1").glob("epoch-*"))
+                assert len(allocations) == 1
+                candidate_target = allocations[0] / target
+                candidate_target.unlink()
+                if shape == "symlink_target":
+                    candidate_target.symlink_to(sentinel)
+
+            provider.before_first_action = before_first_action
+
+        rc, out, err, _args = invoke(case, "run-offline")
+        assert rc == 0, err
+        receipt = json.loads(out)["receipt"]
+        assert receipt["final_disposition"] == "nonpass-not-integrated", receipt
+        with NextGenStore(case["state"], readonly=True) as store:
+            assert not store.outbox(pending_only=False)
+        transcript = _builder_transcript(case)
+        if shape == "symlink_target":
+            assert "provider:target_read_required" in transcript or "denied: " in transcript
+        else:
+            assert "provider:target_read_required" in transcript
+        if shape == "foreign":
+            assert "provider:target_read_forbidden" in transcript
+            assert "offline base\n" not in transcript
+        if extra_leak is not None:
+            assert extra_leak not in transcript
+        assert provider.calls == [("mock-primary", "builder")] * 3
+        assert provider.forbidden == []
+        assert (case["source"] / target).read_bytes() == b"existing target parent\n"
+        inspected_rc, inspected_out, inspected_err, _args = invoke(case, "inspect-once")
+        assert inspected_rc == 0, inspected_err
+        inspected = json.loads(inspected_out)
+        assert inspected["model_verified"] is False
+        assert inspected["candidate"] == {"present": False, "accepted": False, "pending": False}
+        assert inspected["outbox"]["accepted"] is False
+
+
+@pytest.mark.parametrize("read_style", ["plain", "hashline", "full-limit", "hashline-range"])
+def test_versioned_read_write_finish_produces_reviewed_candidate_and_exact_diff(tmp_path, read_style):
     original = b"existing target parent\n"
     replacement = "bounded targeted replacement\n"
     with ReadEditProvider() as provider:
+        provider.read_style = read_style
         case = _read_edit_case(provider, tmp_path, content=replacement)
         rc, out, err, _args = invoke(case, "run-offline")
         assert rc == 0, err

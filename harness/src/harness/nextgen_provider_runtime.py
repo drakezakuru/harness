@@ -928,20 +928,44 @@ def _target_edit_port_factories(cfg: Config, deps, candidate: Path, relative: st
             raise ProviderConfigError("provider:target_edit_session")
 
         class BoundedTargetPort(LocalPort):
-            def read(self, path: str, offset: int = 0, limit: int | None = None, *,
-                     start_line: int | None = None, end_line: int | None = None) -> str:
+            def _read_allowed(self, path: str) -> str:
                 root, rel = self._to_rel_and_root(path, allow_artifacts=False, allow_skills=False)
                 if root != self._ws or rel != relative:
                     raise ToolError("provider:target_read_forbidden")
-                return super().read(path, offset=offset, limit=limit,
+                return rel
+
+            def _mark_successful_read(self, rel: str, *, offset: int = 0, limit: int | None = None,
+                                      start_line: int | None = None, end_line: int | None = None) -> None:
+                # This full-slice check is not itself authorization. It runs only
+                # after the ordinary target read completed successfully, retains
+                # no bytes, and never imports the parent's preimage check as proof.
+                raw, _digest, _info = safe_open_read_bytes(self._ws, rel, max_bytes=1024)
+                text = raw.decode("utf-8")
+                if start_line is not None or end_line is not None:
+                    lines = text.splitlines(keepends=True)
+                    chunk = "".join(lines[(start_line or 1) - 1:end_line])
+                else:
+                    start = max(offset, 0)
+                    end = None if limit is None else start + limit
+                    chunk = text[start:end]
+                if chunk == text:
+                    self._provider_target_read = True
+
+            def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+                     start_line: int | None = None, end_line: int | None = None) -> str:
+                rel = self._read_allowed(path)
+                result = super().read(path, offset=offset, limit=limit,
                                     start_line=start_line, end_line=end_line)
+                self._mark_successful_read(rel, offset=offset, limit=limit,
+                                           start_line=start_line, end_line=end_line)
+                return result
 
             def read_hashlines(self, path: str, *,
                                start_line: int | None = None, end_line: int | None = None) -> str:
-                root, rel = self._to_rel_and_root(path, allow_artifacts=False, allow_skills=False)
-                if root != self._ws or rel != relative:
-                    raise ToolError("provider:target_read_forbidden")
-                return super().read_hashlines(path, start_line=start_line, end_line=end_line)
+                rel = self._read_allowed(path)
+                result = super().read_hashlines(path, start_line=start_line, end_line=end_line)
+                self._mark_successful_read(rel, start_line=start_line, end_line=end_line)
+                return result
 
             def write_path(self, path: str) -> str:
                 rel = super().write_path(path)
@@ -950,18 +974,22 @@ def _target_edit_port_factories(cfg: Config, deps, candidate: Path, relative: st
                 return rel
 
             def _write(self, path, content, expected, expect_missing, transaction=None):
+                if not self._provider_target_read:
+                    raise ToolError("provider:target_read_required")
                 if not isinstance(content, str) or len(content.encode("utf-8")) > 1024:
                     raise ToolError("provider:target_write_size")
                 assert_reviewable_text(content)
                 return super()._write(path, content, expected, expect_missing, transaction)
 
-        return BoundedTargetPort(
+        port = BoundedTargetPort(
             candidate, session, browser=None, web=None, children=children,
             protected=(session.dir,), read_tracker=read_tracker,
             vision=bool(getattr(cfg.model, "vision", False)),
             file_claims=deps.file_claims, worker_id=f"{session.id}.root",
             tab_id=session.id, skill_roots=(),
         )
+        port._provider_target_read = False
+        return port
 
     return session_factory, port_factory
 
