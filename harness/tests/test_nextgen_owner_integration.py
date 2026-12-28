@@ -167,6 +167,57 @@ def test_public_help_and_no_apply_are_strictly_read_only(accepted):
     assert report["model_verified"] is False
     assert report["owner_identity_cryptographically_verified"] is False
     assert report["receipt"] is None and report["receipt_path"] is None
+    assert report.keys() >= {
+        "candidate_ref", "candidate_diff_sha256", "config_digest", "source", "destination",
+        "fast_forward", "review", "target",
+    }
+    candidate = case["candidate"]
+    composition = provider_cli._composition(case["composition"], case["harness"])
+    current = owner._read_main_state(case["state"], composition, case["binding"])
+    records = owner._read_records(case["state"], current["attempt"])
+    _execution, review, _nonpass, _reservations, _observations, _processes = owner._typed_records(
+        records, current["task"])
+    assert report["candidate_ref"] == candidate.to_dict()
+    assert report["candidate_diff_sha256"] == hashlib.sha256(case["artifact"].candidate.diff).hexdigest()
+    assert report["config_digest"] == composition.config_digest
+    assert report["source"] == {
+        "head_sha": case["head"], "tree_sha": case["tree"],
+        "branch": case["body"]["branch"], "status_clean": True,
+    }
+    assert report["destination"] == {
+        "repository": str(case["source"]), "branch": case["body"]["branch"],
+    }
+    assert report["fast_forward"] == {
+        "eligible": True,
+        "evaluated_at": "admission",
+        "basis": "source-head-matches-reviewed-parent",
+        "direct_parent_verified": True,
+        "single_commit_verified": True,
+        "base_tree_verified": True,
+        "candidate_tree_verified": True,
+        "changed_paths": [TARGET],
+    }
+    assert report["review"] == {
+        "verdict": "accepted",
+        "result_sha256": review.result_sha256,
+        "artifact_sha256": review.artifact_sha256,
+        "input_sha256": candidate.input_sha256,
+        "body_sha256": candidate.body_sha256,
+        "tail_sha256": candidate.tail_sha256,
+        "roles": [
+            {"role": "technical", "session_id": review.technical_session_id},
+            {"role": "client", "session_id": review.client_session_id},
+        ],
+    }
+    target_entry = next(item for item in case["artifact"].candidate.files if item["path"] == TARGET)
+    target_bytes = ARTIFICIAL_CONTENT.encode()
+    assert report["target"] == {
+        "path": TARGET,
+        "git_mode": target_entry["git_mode"],
+        "blob_oid": target_entry["blob_oid"],
+        "sha256": hashlib.sha256(target_bytes).hexdigest(),
+        "bytes": len(target_bytes),
+    }
     assert report["outbox"] == {
         "delivery_id": case["delivery"].delivery_id,
         "payload_digest": case["delivery"].payload_digest,
@@ -269,45 +320,52 @@ def test_owner_destination_dirty_and_ack_rejections_have_no_effects(accepted):
         (str(case["source"]), "impl/nextgen-other-owner-branch"),
     ]
     for destination, branch in scenarios:
-        result = _public(case, _argv(case, destination=destination, branch=branch, apply=True))
-        assert result.returncode == 2
-        assert json.loads(result.stderr)["error"].startswith("owner:")
-        _assert_unapplied(case, state_before)
+        for apply in (False, True):
+            result = _public(case, _argv(case, destination=destination, branch=branch, apply=apply))
+            assert result.returncode == 2
+            assert json.loads(result.stderr)["error"].startswith("owner:")
+            _assert_unapplied(case, state_before)
 
     symlink = case["source"].parent / "borrowed-destination"
     symlink.symlink_to(case["source"], target_is_directory=True)
-    result = _public(case, _argv(case, destination=str(symlink), apply=True))
-    assert _typed_error(result) == "owner:destination_mismatch"
-    _assert_unapplied(case, state_before)
+    for apply in (False, True):
+        result = _public(case, _argv(case, destination=str(symlink), apply=apply))
+        assert _typed_error(result) == "owner:destination_mismatch"
+        _assert_unapplied(case, state_before)
 
     untracked = case["source"] / "owner-integration-untracked.tmp"
-    untracked.write_text("owned private dirty fixture\n")
-    result = _public(case, _argv(case, apply=True))
-    assert _typed_error(result) == "owner:source_branch_or_dirty"
-    untracked.unlink()
-    _assert_unapplied(case, state_before)
+    for apply in (False, True):
+        untracked.write_text("owned private dirty fixture\n")
+        result = _public(case, _argv(case, apply=apply))
+        assert _typed_error(result) == "owner:source_branch_or_dirty"
+        untracked.unlink()
+        _assert_unapplied(case, state_before)
 
     outside = case["source"].parent / "outside-owner-target"
     outside.write_text("must remain unchanged\n")
     target = case["source"] / TARGET
-    target.symlink_to(outside)
-    result = _public(case, _argv(case, apply=True))
-    assert result.returncode == 2
-    target.unlink()
-    assert outside.read_text() == "must remain unchanged\n"
-    _assert_unapplied(case, state_before)
+    for apply in (False, True):
+        target.symlink_to(outside)
+        result = _public(case, _argv(case, apply=apply))
+        assert result.returncode == 2
+        target.unlink()
+        assert outside.read_text() == "must remain unchanged\n"
+        _assert_unapplied(case, state_before)
     assert _outbox_snapshot(case) == outbox_before
 
     case["source"].chmod(0o775)
-    result = _public(case, _argv(case, apply=True))
-    assert _typed_error(result) == "owner:destination_shared_directory"
+    for apply in (False, True):
+        result = _public(case, _argv(case, apply=apply))
+        assert _typed_error(result) == "owner:destination_shared_directory"
+        _assert_unapplied(case, state_before)
     case["source"].chmod(0o700)
     _assert_unapplied(case, state_before)
 
-    unknown = _public(case, _argv(case, apply=True) + ["--unexpected-owner-field"])
-    assert unknown.returncode == 2
-    assert "unrecognized arguments" in unknown.stderr
-    _assert_unapplied(case, state_before)
+    for apply in (False, True):
+        unknown = _public(case, _argv(case, apply=apply) + ["--unexpected-owner-field"])
+        assert unknown.returncode == 2
+        assert "unrecognized arguments" in unknown.stderr
+        _assert_unapplied(case, state_before)
 
 
 def test_wrong_source_head_and_tampered_outbox_fail_closed(accepted):
@@ -320,11 +378,12 @@ def test_wrong_source_head_and_tampered_outbox_fail_closed(accepted):
     moved_head = git(case["source"], "rev-parse", "HEAD")
     assert moved_head != case["head"]
     state_before = _state_fingerprint(case)
-    result = _public(case, _argv(case, apply=True))
-    assert _typed_error(result) == "owner:source_base_mismatch"
-    assert git(case["source"], "rev-parse", "HEAD") == moved_head
-    assert _state_fingerprint(case) == state_before
-    assert not (case["state"] / "owner-integration").exists()
+    for apply in (False, True):
+        result = _public(case, _argv(case, apply=apply))
+        assert _typed_error(result) == "owner:source_base_mismatch"
+        assert git(case["source"], "rev-parse", "HEAD") == moved_head
+        assert _state_fingerprint(case) == state_before
+        assert not (case["state"] / "owner-integration").exists()
 
     database = case["state"] / "state.sqlite3"
     connection = sqlite3.connect(database)
@@ -338,11 +397,12 @@ def test_wrong_source_head_and_tampered_outbox_fail_closed(accepted):
     finally:
         connection.close()
     tampered_state = _state_fingerprint(case)
-    rejected = _public(case, _argv(case, apply=True))
-    assert rejected.returncode == 2
-    assert git(case["source"], "rev-parse", "HEAD") == moved_head
-    assert _state_fingerprint(case) == tampered_state
-    assert not (case["state"] / "owner-integration").exists()
+    for apply in (False, True):
+        rejected = _public(case, _argv(case, apply=apply))
+        assert _typed_error(rejected) == "provider:state_lineage"
+        assert git(case["source"], "rev-parse", "HEAD") == moved_head
+        assert _state_fingerprint(case) == tampered_state
+        assert not (case["state"] / "owner-integration").exists()
 
 
 def test_tampered_artifact_and_candidate_graph_fail_before_git(accepted, monkeypatch):
@@ -357,11 +417,12 @@ def test_tampered_artifact_and_candidate_graph_fail_before_git(accepted, monkeyp
         raise ReviewError("candidate_must_have_exactly_one_parent")
 
     monkeypatch.setattr(owner, "_direct_parent", multiple_parents)
-    rc, out, err = _local(case, _argv(case, apply=True))
-    assert rc == 2 and not out
-    assert json.loads(err)["error"] == "candidate_must_have_exactly_one_parent"
-    assert calls == 1
-    _assert_unapplied(case, state_before)
+    for apply in (False, True):
+        rc, out, err = _local(case, _argv(case, apply=apply))
+        assert rc == 2 and not out
+        assert json.loads(err)["error"] == "candidate_must_have_exactly_one_parent"
+        _assert_unapplied(case, state_before)
+    assert calls == 2
     monkeypatch.setattr(owner, "_direct_parent", original_direct_parent)
 
     body = Path(case["candidate"].artifact_path).parent / "body.json"
@@ -370,12 +431,13 @@ def test_tampered_artifact_and_candidate_graph_fail_before_git(accepted, monkeyp
     body.write_bytes(original + b" ")
     body.chmod(0o400)
     tampered_state = _state_fingerprint(case)
-    result = _public(case, _argv(case, apply=True))
-    assert result.returncode == 2
-    assert body.read_bytes() == original + b" "
-    assert _state_fingerprint(case) == tampered_state
-    assert git(case["source"], "rev-parse", "HEAD") == case["head"]
-    assert not (case["source"] / TARGET).exists()
+    for apply in (False, True):
+        result = _public(case, _argv(case, apply=apply))
+        assert result.returncode == 2
+        assert body.read_bytes() == original + b" "
+        assert _state_fingerprint(case) == tampered_state
+        assert git(case["source"], "rev-parse", "HEAD") == case["head"]
+        assert not (case["source"] / TARGET).exists()
 
 
 def test_merge_refusal_without_mutation_has_no_receipt(accepted, monkeypatch):
@@ -512,10 +574,11 @@ def test_real_nonaccepted_review_cannot_be_owner_applied(tmp_path):
                 assert store.outbox(pending_only=False) == []
             case["loopback_calls"] = len(provider.calls)
             state_before = _state_fingerprint(case)
-            rejected = _public(case, _argv(case, apply=True))
-            assert _typed_error(rejected) == "owner:accepted_review_required"
-            _assert_unapplied(case, state_before)
-            with NextGenStore(case["state"], readonly=True) as store:
-                assert store.outbox(pending_only=False) == []
+            for apply in (False, True):
+                rejected = _public(case, _argv(case, apply=apply))
+                assert _typed_error(rejected) == "owner:accepted_review_required"
+                _assert_unapplied(case, state_before)
+                with NextGenStore(case["state"], readonly=True) as store:
+                    assert store.outbox(pending_only=False) == []
     finally:
         os.umask(previous_umask)
