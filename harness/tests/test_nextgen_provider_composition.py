@@ -27,7 +27,7 @@ import sqwidix.review_pipeline as review_pipeline_module
 from sqwidix.nextgen_program_adapter import NextGenProgramAdapter, NextGenProgramError, _ParentReviewPipeline
 from sqwidix.nextgen_program_store import GenerationReview
 from sqwidix.nextgen_provider_adapter import trusted_provider_runner
-from sqwidix.nextgen_provider_runtime import ProviderReviewerGateway
+from sqwidix.nextgen_provider_runtime import ProviderConfigError, ProviderReviewerGateway
 from sqwidix.nextgen_provider_cli import _composition, main
 from sqwidix.nextgen_review_artifact import ReviewArtifact
 from sqwidix.nextgen_review_models import ReviewError, canonical
@@ -582,6 +582,44 @@ def ack_for(case, args):
         "route_sha256": composition.route_digest, "config_digest": composition.config_digest,
         "one_time": True, "command": args,
     }
+
+
+def test_live_ack_makes_new_state_root_private_before_nested_consumption(tmp_path):
+    with LoopbackProvider() as provider:
+        case = case_files(tmp_path, provider, live=True)
+        private_parent = tmp_path / "private-state-parent"
+        private_parent.mkdir(mode=0o700)
+        case["state"] = private_parent / "state"
+        ack_path = tmp_path / "valid-ack.json"
+        arguments = provider_cli._parser().parse_args([
+            "run-once", "--composition", str(case["composition"]),
+            "--harness-config", str(case["harness"]), "--state-dir", str(case["state"]),
+            "--live-ack", str(ack_path),
+        ])
+        ack_bytes = canonical(ack_for(case, provider_cli._ack_command(arguments)))
+        ack_path.write_bytes(ack_bytes)
+        ack_path.chmod(0o600)
+        previous_umask = os.umask(0o002)
+        try:
+            composition, _binding, state = provider_cli._load(arguments)
+            consumed = provider_cli._consume_live_ack(arguments, composition, state)
+            import hashlib
+            assert consumed == hashlib.sha256(ack_bytes.rstrip(b"\n")).hexdigest()
+            assert stat.S_IMODE(state.stat().st_mode) == 0o700
+            assert stat.S_IMODE((state / "live-acks").stat().st_mode) == 0o700
+            composition.assert_credentials()
+            with NextGenStore(state) as store:
+                assert store.status() is not None
+            assert stat.S_IMODE((state / "state.sqlite3").stat().st_mode) == 0o600
+            proof, _raw, _path = provider_cli.read_private_json(state / "live-acks" / "offline-ack.json")
+            assert proof["disposition"] == "consumed-before-any-provider-call"
+            assert proof["ack_sha256"] == consumed
+            with pytest.raises(ProviderConfigError, match="live_ack_already_consumed"):
+                provider_cli._consume_live_ack(arguments, composition, state)
+        finally:
+            os.umask(previous_umask)
+        assert provider.calls == []
+        assert_parent_clean(case)
 
 
 def test_live_ack_mismatch_and_replay_never_make_a_provider_call(tmp_path):

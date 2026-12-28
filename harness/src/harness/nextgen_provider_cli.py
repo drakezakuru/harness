@@ -136,6 +136,9 @@ def _consume_live_ack(arguments: argparse.Namespace, composition: ProviderCompos
             or any(raw.get(name) != value for name, value in comparisons.items()):
         raise ProviderConfigError("provider:live_ack_mismatch")
     acknowledgements = state / "live-acks"
+    # Create the validated root before a nested child. ``parents=True`` applies
+    # the requested mode only to the leaf, not to newly created parent folders.
+    _private_directory(state)
     _private_directory(acknowledgements)
     marker = acknowledgements / (raw["ack_id"] + ".json")
     proof = {"format": "nextgen.provider-live-ack-consumption.v1", "ack_id": raw["ack_id"],
