@@ -64,15 +64,21 @@ describe("Durable conversation persistence", () => {
     expect(written[0]?.[1]).toContain("Newest fake draft");
     expect(written[0]?.[1]).not.toContain("First fake draft");
     expect(written[0]?.[0]).toBe(key);
+    act(() => vi.advanceTimersByTime(500));
+    expect(conversationWrites(write)).toHaveLength(1);
+    expect(written[0]?.[1]).toContain("Newest fake draft");
   });
 
   it("BASELINE: shows a sanitized local quota warning without exposing the draft or storage exception", () => {
     vi.useFakeTimers();
     const view = mountStudio();
     act(() => view.result.current.announce("Separate ordinary notice"));
-    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation((name) => {
+    const originalWrite = Storage.prototype.setItem.bind(window.localStorage);
+    const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation((name, value) => {
       if (name === key) throw new DOMException("Raw fake quota detail", "QuotaExceededError");
+      originalWrite(name, value);
     });
+    const preserved = window.localStorage.getItem(key);
 
     act(() => view.result.current.setDraft("Private fake draft body"));
     act(() => vi.advanceTimersByTime(500));
@@ -81,15 +87,23 @@ describe("Durable conversation persistence", () => {
     expect(view.result.current.notice).toMatch(/not saved|не сохран/i);
     expect(view.result.current.notice).not.toContain("Raw fake quota detail");
     expect(view.result.current.notice).not.toContain("Private fake draft body");
-    expect(window.localStorage.getItem(key)).toBeNull();
+    expect(preserved?.includes("Private fake draft body")).not.toBe(true);
+    expect(window.localStorage.getItem(key)).toBe(preserved);
+    expect(view.result.current.draft).toBe("Private fake draft body");
   });
 
   it("BASELINE: preserves malformed stored bytes and performs no mount write", () => {
+    vi.useFakeTimers();
     const malformed = '{"stored":[],"pinned":[],"drafts":{"empty:local":"DO_NOT_LOG_RAW"},';
     window.localStorage.setItem(key, malformed);
     const write = vi.spyOn(Storage.prototype, "setItem");
 
     mountStudio();
+    expect({ raw: window.localStorage.getItem(key), writes: conversationWrites(write).length }).toEqual({
+      raw: malformed,
+      writes: 0,
+    });
+    act(() => vi.advanceTimersByTime(500));
     expect({ raw: window.localStorage.getItem(key), writes: conversationWrites(write).length }).toEqual({
       raw: malformed,
       writes: 0,
