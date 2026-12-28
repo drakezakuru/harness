@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .atomic_write import atomic_write_text
+from .atomic_write import atomic_write_text, safe_open_read_bytes
 from .config import Config, ConfigError, ModelConfig, load, parse, read_secret_file
 from .model import (
     FallbackModel, HttpModel, ModelDeadline, ModelError, ModelUnavailable,
@@ -29,6 +29,7 @@ from .nextgen_program_store import CandidateRef, ComponentEvidence, read_composi
 from .nextgen_review_artifact import assert_reviewable_text
 from .nextgen_review_models import Budget, ReviewError, ReviewerProfile, RouteIdentity, canonical
 from .nextgen_work import WorkIntent, WorkError, canonical_json, load_json_object, validate_paths
+from .port import ToolError
 from .review_pipeline import ReviewCall, ReviewSpec, RouteReply, TrustedCheck
 
 PROVIDER_BUILDER_ADAPTER = "sqwidix.nextgen_provider_runtime:configured_provider_builder"
@@ -36,6 +37,8 @@ PROVIDER_ACTION = "provider.detached_build"
 PROVIDER_TOOL = "provider.openai-compatible"
 PROVIDER_IDENTITY = "openai-compatible"
 CONFIG_FORMAT = "nextgen.provider-composition.v1"
+TARGET_EDIT_FORMAT = "nextgen.provider-target-edit.v1"
+PROVIDER_TARGET_EDIT_GOAL_PREFIX = "Bounded target edit nextgen.provider-target-edit.v1; source_sha256="
 ACK_FORMAT = "nextgen.provider-live-ack.v1"
 DEFAULT_HARNESS_CONFIG = "/home/ubuntu/.config/sqwidix/harness.toml"
 DEFAULT_PROVIDER_CALL_ENTITLEMENTS = (
@@ -223,6 +226,42 @@ def load_provider_routes(path: str | Path, *, offline: bool) -> tuple[ProviderRo
 
 
 @dataclass(frozen=True)
+class ProviderTargetEdit:
+    """Explicit numeric and source-byte binding for one offline targeted edit."""
+
+    format: str
+    source_sha256: str
+    steps: int
+    cycles: int
+    builder_calls: int
+    technical_calls: int
+    client_calls: int
+
+    def __post_init__(self) -> None:
+        if self.format != TARGET_EDIT_FORMAT \
+                or not isinstance(self.source_sha256, str) \
+                or re.fullmatch(r"[0-9a-f]{64}", self.source_sha256) is None:
+            raise ProviderConfigError("provider:target_edit_binding")
+        expected = (5, 1, 3, 1, 1)
+        actual = (self.steps, self.cycles, self.builder_calls, self.technical_calls, self.client_calls)
+        if any(type(value) is not int for value in actual) or actual != expected:
+            raise ProviderConfigError("provider:target_edit_budget")
+
+    @classmethod
+    def from_dict(cls, value: Any) -> ProviderTargetEdit:
+        if not isinstance(value, dict) or set(value) != {
+                "format", "source_sha256", "steps", "cycles", "builder_calls",
+                "technical_calls", "client_calls"}:
+            raise ProviderConfigError("provider:target_edit_schema")
+        try:
+            return cls(**value)
+        except (TypeError, ValueError) as exc:
+            if isinstance(exc, ProviderConfigError):
+                raise
+            raise ProviderConfigError("provider:target_edit_schema") from exc
+
+
+@dataclass(frozen=True)
 class ProviderComposition:
     """Typed trusted parent configuration; never deserialized from candidate intake."""
 
@@ -239,7 +278,8 @@ class ProviderComposition:
     config_digest: str
     primary: ProviderRoute
     fallback: ProviderRoute | None = None
-    call_entitlements: tuple[ProviderCallEntitlement, ...] = DEFAULT_PROVIDER_CALL_ENTITLEMENTS
+    call_entitlements: tuple[ProviderCallEntitlement, ...] | None = None
+    target_edit: ProviderTargetEdit | None = None
 
     def __post_init__(self) -> None:
         source = Path(self.source_repository)
@@ -270,10 +310,25 @@ class ProviderComposition:
             # This trusted construction fence precedes acknowledgement handling,
             # model construction and every credential/secret resolver.
             raise ProviderConfigError("provider:live_fallback_not_bounded")
+        if self.target_edit is not None and type(self.target_edit) is not ProviderTargetEdit:
+            raise ProviderConfigError("provider:target_edit_binding")
+        if self.target_edit is not None and not self.offline:
+            raise ProviderConfigError("provider:target_edit_offline_only")
+        if self.call_entitlements is None:
+            object.__setattr__(self, "call_entitlements", DEFAULT_PROVIDER_CALL_ENTITLEMENTS
+                               if self.target_edit is None else (
+                                   ProviderCallEntitlement("builder", 3),
+                                   ProviderCallEntitlement("technical", 1),
+                                   ProviderCallEntitlement("client", 1),
+                               ))
         if type(self.call_entitlements) is not tuple \
                 or tuple(item.role if type(item) is ProviderCallEntitlement else "" for item in self.call_entitlements) \
-                != ("builder", "technical", "client") \
-                or self.call_entitlements[0].limit > 2 \
+                != ("builder", "technical", "client"):
+            raise ProviderConfigError("provider:call_entitlements")
+        if self.target_edit is not None:
+            if tuple(item.limit for item in self.call_entitlements) != (3, 1, 1):
+                raise ProviderConfigError("provider:target_edit_budget")
+        elif self.call_entitlements[0].limit > 2 \
                 or any(item.limit > 1 for item in self.call_entitlements[1:]) \
                 or sum(item.limit for item in self.call_entitlements) > 4:
             raise ProviderConfigError("provider:call_entitlements")
@@ -297,7 +352,25 @@ class ProviderComposition:
 
     @property
     def budget(self) -> Budget:
+        if self.target_edit is not None:
+            return Budget(seconds=self.seconds, steps=self.target_edit.steps, cycles=self.target_edit.cycles)
         return Budget(seconds=self.seconds, steps=4, cycles=1)
+
+    def validate_source_target(self, source: Path) -> None:
+        if self.target_edit is not None:
+            _read_parent_target(source, self.base_sha, self.target,
+                                expected_sha256=self.target_edit.source_sha256)
+
+    def target_edit_goal(self) -> str:
+        if self.target_edit is None:
+            raise ProviderConfigError("provider:target_edit_binding")
+        return (
+            PROVIDER_TARGET_EDIT_GOAL_PREFIX + self.target_edit.source_sha256
+            + "; Read only " + self.target
+            + " first, then replace only that same existing UTF-8 target with the exact content below and return finish. "
+            + "Do not read or write any other path or call shell. Exact content JSON: "
+            + json.dumps(self.content, ensure_ascii=True)
+        )
 
     def selected_input(self) -> dict[str, str]:
         return {"target": self.target, "content": self.content}
@@ -307,7 +380,7 @@ class ProviderComposition:
                 or intent.task_id != self.task_id or intent.branch != self.branch \
                 or intent.parent_base_sha != self.base_sha or intent.grant.decision_ref != self.decision_ref \
                 or intent.owned_paths != (self.target,) or intent.evidence_paths != (self.target,) \
-                or intent.budget.steps != 4 or intent.budget.cycles != 1 \
+                or intent.budget.steps != self.budget.steps or intent.budget.cycles != self.budget.cycles \
                 or intent.budget.seconds != self.seconds or intent.retry.max_attempts != 1:
             raise ProviderConfigError("provider:intent_binding")
         try:
@@ -339,7 +412,8 @@ class ProviderComposition:
             "workspace": {"root": "."},
             "session": {"dir": "sessions", "checkpoint_every": 1},
             "git": {"auto_commit": "per_task", "message": "auto", "trailer": False},
-            "limits": {"steps": 2, "seconds": self.seconds, "cycles": 1},
+            "limits": {"steps": 3 if self.target_edit is not None else 2,
+                       "seconds": self.seconds, "cycles": 1},
             "network": {"mode": "deny", "allowed_hosts": []},
             "skills": {"enabled": False},
             "heartbeat": {"interval_s": "off"},
@@ -614,7 +688,8 @@ def read_provider_call_admissions(root: Path, composition: ProviderComposition, 
         actual_review_names = {path.name for path in (root / review_root).iterdir()}
         if actual_review_names != expected_review_names:
             raise ProviderCallAdmissionError()
-        expected = {"builder": 2, "technical": 1, "client": 1}
+        expected = {"builder": 3 if composition.target_edit is not None else 2,
+                    "technical": 1, "client": 1}
         for item in observations:
             count = expected[item.role]
             receipt = item.receipt
@@ -795,6 +870,112 @@ class ProviderReviewerGateway:
         return RouteReply(reply, observed.provider_identity, observed.model_identity, fallbacks)
 
 
+def _read_parent_target(root: Path, parent_sha: str, relative: str, *,
+                        expected_sha256: str | None = None) -> tuple[bytes, str]:
+    """Pin one UTF-8 target to its exact parent Git bytes before any model turn."""
+    try:
+        raw, digest, info = safe_open_read_bytes(root, relative, max_bytes=1024)
+        if info.st_uid != os.getuid():
+            raise ProviderConfigError("provider:target_edit_source_unreadable")
+    except (OSError, ToolError) as exc:
+        raise ProviderConfigError("provider:target_edit_source_unreadable") from exc
+    try:
+        text = raw.decode("utf-8")
+        assert_reviewable_text(text)
+    except (UnicodeError, ReviewError, ValueError) as exc:
+        raise ProviderConfigError("provider:target_edit_utf8") from exc
+    try:
+        from .nextgen_review_artifact import _git
+
+        tree = _git(root, "ls-tree", "-z", parent_sha, "--", relative)
+        suffix = b"\t" + relative.encode("utf-8") + b"\0"
+        if not tree.startswith(b"100644 blob ") or not tree.endswith(suffix) \
+                or len(tree) != len("100644 blob " + "0" * 40) + len(suffix):
+            raise ProviderConfigError("provider:target_edit_parent")
+        base = _git(root, "show", parent_sha + ":" + relative)
+    except ProviderConfigError:
+        raise
+    except (OSError, ReviewError, ValueError, UnicodeError) as exc:
+        raise ProviderConfigError("provider:target_edit_parent") from exc
+    if len(base) > 1024 or raw != base:
+        raise ProviderConfigError("provider:target_edit_parent")
+    if expected_sha256 is not None and (len(expected_sha256) != 64 \
+            or any(char not in "0123456789abcdef" for char in expected_sha256) \
+            or digest != expected_sha256):
+        raise ProviderConfigError("provider:target_edit_source_sha256")
+    return raw, digest
+
+
+def _target_edit_port_factories(cfg: Config, deps, candidate: Path, relative: str):
+    """Use ordinary LocalPort mechanics but allow reads/writes on one path only."""
+    from .code_search import ReadTracker
+    from .session import Session
+    from .tools import LocalPort
+
+    if deps.port_factory is not None:
+        raise ProviderConfigError("provider:target_edit_port_factory")
+    holder = {}
+    read_tracker = ReadTracker()
+
+    def session_factory(base: Path, session_id: str):
+        session = (deps.session_factory or Session)(base, session_id)
+        holder["session"] = session
+        return session
+
+    def port_factory(children):
+        session = holder.get("session")
+        if session is None:
+            raise ProviderConfigError("provider:target_edit_session")
+
+        class BoundedTargetPort(LocalPort):
+            def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+                     start_line: int | None = None, end_line: int | None = None) -> str:
+                root, rel = self._to_rel_and_root(path, allow_artifacts=False, allow_skills=False)
+                if root != self._ws or rel != relative:
+                    raise ToolError("provider:target_read_forbidden")
+                return super().read(path, offset=offset, limit=limit,
+                                    start_line=start_line, end_line=end_line)
+
+            def read_hashlines(self, path: str, *,
+                               start_line: int | None = None, end_line: int | None = None) -> str:
+                root, rel = self._to_rel_and_root(path, allow_artifacts=False, allow_skills=False)
+                if root != self._ws or rel != relative:
+                    raise ToolError("provider:target_read_forbidden")
+                return super().read_hashlines(path, start_line=start_line, end_line=end_line)
+
+            def write_path(self, path: str) -> str:
+                rel = super().write_path(path)
+                if rel != relative:
+                    raise ToolError("provider:target_write_forbidden")
+                return rel
+
+            def _write(self, path, content, expected, expect_missing, transaction=None):
+                if not isinstance(content, str) or len(content.encode("utf-8")) > 1024:
+                    raise ToolError("provider:target_write_size")
+                assert_reviewable_text(content)
+                return super()._write(path, content, expected, expect_missing, transaction)
+
+        return BoundedTargetPort(
+            candidate, session, browser=None, web=None, children=children,
+            protected=(session.dir,), read_tracker=read_tracker,
+            vision=bool(getattr(cfg.model, "vision", False)),
+            file_claims=deps.file_claims, worker_id=f"{session.id}.root",
+            tab_id=session.id, skill_roots=(),
+        )
+
+    return session_factory, port_factory
+
+
+def _goal_target_edit_digest(goal: str) -> str | None:
+    if not goal.startswith(PROVIDER_TARGET_EDIT_GOAL_PREFIX):
+        return None
+    digest, separator, instructions = goal[len(PROVIDER_TARGET_EDIT_GOAL_PREFIX):].partition(";")
+    if re.fullmatch(r"[0-9a-f]{64}", digest) is None or not separator \
+            or not instructions.startswith(" Read only ") or " Exact content JSON: " not in instructions:
+        raise ProviderConfigError("provider:target_edit_goal")
+    return digest
+
+
 def configured_provider_builder(spec, candidate: Path, state: Path):
     """Use the existing configured factory, then narrow tools to one file only."""
     from .nextgen_executor import configured_builder
@@ -807,12 +988,26 @@ def configured_provider_builder(spec, candidate: Path, state: Path):
         raise ProviderConfigError("provider:target")
     relative = target["target"]
     validate_paths((relative,))
+    edit_digest = _goal_target_edit_digest(spec.goal)
+    if edit_digest is not None:
+        entitlement = getattr(spec, "provider_call_entitlement", None)
+        if type(entitlement) is not ProviderCallEntitlement or entitlement.role != "builder" \
+                or entitlement.limit != 3 or spec.budget.steps != 5 or spec.budget.cycles != 1:
+            raise ProviderConfigError("provider:target_edit_budget")
+        repair_digest = _read_parent_target(
+            candidate, spec.parent_sha, relative, expected_sha256=edit_digest,
+        )[1]
+    else:
+        repair_digest = None
     cfg, deps = configured_builder(spec, candidate, state)
     if not isinstance(cfg, Config) or not isinstance(deps, Deps):
         raise ProviderConfigError("provider:builder_factory")
     entitlement = getattr(spec, "provider_call_entitlement", None)
-    if type(entitlement) is not ProviderCallEntitlement or entitlement.role != "builder" or entitlement.limit > 2:
+    if type(entitlement) is not ProviderCallEntitlement or entitlement.role != "builder" \
+            or edit_digest is None and entitlement.limit > 2:
         raise ProviderConfigError("provider:builder_call_entitlement")
+    if edit_digest is not None and (cfg.limits.steps != 3 or cfg.limits.cycles != 1):
+        raise ProviderConfigError("provider:target_edit_budget")
     if cfg.fallback_model is not None or cfg.mini_model is not None \
             or cfg.architect_model is not None or cfg.editor_model is not None or cfg.model_profiles:
         raise ProviderConfigError("provider:extra_routes_disabled")
@@ -831,7 +1026,7 @@ def configured_provider_builder(spec, candidate: Path, state: Path):
         non_interactive=True,
         allowed_tools=frozenset({"write", "read", "finish"}),
         repair_target=relative,
-        repair_digest=None,
+        repair_digest=repair_digest,
         route_model_factory=None,
         mini_model=None,
         llm_switch=None,
@@ -850,11 +1045,15 @@ def configured_provider_builder(spec, candidate: Path, state: Path):
         autonomous=False,
         workspace_trusted=True,
     )
+    if edit_digest is not None:
+        session_factory, port_factory = _target_edit_port_factories(cfg, deps, candidate, relative)
+        narrowed = replace(narrowed, session_factory=session_factory, port_factory=port_factory)
     return cfg, narrowed
 
 
 __all__ = [
     "ACK_FORMAT", "CONFIG_FORMAT", "DEFAULT_HARNESS_CONFIG", "PROVIDER_ACTION", "PROVIDER_BUILDER_ADAPTER",
     "PROVIDER_IDENTITY", "PROVIDER_TOOL", "ProviderComposition", "ProviderConfigError", "ProviderReviewerGateway",
-    "ProviderRoute", "configured_provider_builder", "load_provider_routes", "read_private_json",
+    "ProviderRoute", "ProviderTargetEdit", "TARGET_EDIT_FORMAT", "configured_provider_builder", "load_provider_routes",
+    "read_private_json",
 ]

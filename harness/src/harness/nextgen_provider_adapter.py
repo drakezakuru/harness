@@ -43,6 +43,9 @@ def provider_intent(binding: RootBinding, composition: ProviderComposition) -> W
         + "Do not call shell or write any other path. Exact content JSON: "
         + json.dumps(composition.content, ensure_ascii=True)
     )
+    if composition.target_edit is not None:
+        composition.validate_source_target(binding.path)
+        title = composition.target_edit_goal()
     return WorkIntent(
         program_id=composition.program_id,
         task_id=composition.task_id,
@@ -62,7 +65,7 @@ def provider_intent(binding: RootBinding, composition: ProviderComposition) -> W
         tools=(PROVIDER_TOOL,),
         parent_base_sha=composition.base_sha,
         evidence_paths=(composition.target,),
-        budget=AttemptBudget(composition.seconds, 4, 1),
+        budget=AttemptBudget(composition.seconds, composition.budget.steps, composition.budget.cycles),
         retry=RetryPolicy(max_attempts=1, backoff_seconds=0.0),
         stop=StopSemantics(cancel_grace_seconds=0.2, pause_between_attempts=False),
         accepted_intent=True,
