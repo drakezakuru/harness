@@ -624,7 +624,7 @@ def _observed_failed_builder_receipt(
     if raw.rstrip(b"\n") != canonical(result) or set(result) != _RESULT_FIELDS \
             or result.get("format") != "nextgen.execution-result.v1" \
             or result.get("request_id") != request or result.get("status") not in statuses \
-            or any(result.get(name) for name in (
+            or any(result.get(name) != "" for name in (
                 "candidate_sha", "artifact_path", "builder_provider_identity", "builder_model_identity",
             )) or not isinstance(result.get("reason"), str) \
             or not 0 < len(result["reason"]) <= 160:

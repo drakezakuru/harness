@@ -493,12 +493,14 @@ def _assert_orphan_unknown(case):
     return report
 
 
-def _assert_orphan_rejected(case):
+def _assert_orphan_rejected(case, expected_error=None):
     before = _snapshot(case["state"])
     rc, out, err = _inspect(case)
     assert rc == 2 and out == ""
     error = json.loads(err)["error"]
     assert error.startswith("provider:")
+    if expected_error is not None:
+        assert error == expected_error
     _assert_public_json(case, err)
     assert _snapshot(case["state"]) == before
 
@@ -579,6 +581,29 @@ def test_orphaned_receipt_rejects_noncanonical_success_and_path_claims(tmp_path,
     result_path.write_bytes(canonical(result))
     result_path.chmod(0o600)
     _assert_orphan_rejected(case)
+
+
+@pytest.mark.parametrize("field", [
+    "candidate_sha", "artifact_path", "builder_provider_identity", "builder_model_identity",
+])
+@pytest.mark.parametrize("value", [None, False, 0, [], {}, " "],
+                         ids=["null", "false", "zero", "empty-list", "empty-dict", "whitespace"])
+def test_orphaned_receipt_requires_literal_empty_admission_strings(tmp_path, field, value):
+    case, result_path, _evidence_path = _orphaned_builder_case(tmp_path)
+    result = json.loads(result_path.read_bytes())
+    result[field] = value
+    result_path.write_bytes(canonical(result))
+    result_path.chmod(0o600)
+    _assert_orphan_rejected(case, "provider:composition_lineage")
+
+
+def test_orphaned_receipt_rejects_missing_admission_field(tmp_path):
+    case, result_path, _evidence_path = _orphaned_builder_case(tmp_path)
+    result = json.loads(result_path.read_bytes())
+    result.pop("candidate_sha")
+    result_path.write_bytes(canonical(result))
+    result_path.chmod(0o600)
+    _assert_orphan_rejected(case, "provider:composition_lineage")
 
 
 def test_orphaned_receipt_rejects_malformed_and_noncanonical_result(tmp_path):
