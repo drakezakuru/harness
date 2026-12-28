@@ -14,6 +14,11 @@ type Invoke = Extract<RpcRequest, {type:"invoke"}>;
 function reply(op:string, frame:CliFrame, override:Partial<InvokeResult> = {}): RpcResponse {
   return {ok:true, data:{ok:true, op, frames:[{type:op, staging_id:stage, ...frame}], exitCode:0, text:"", ...override} satisfies InvokeResult};
 }
+function deferred<T>() {
+  let resolve!: (value:T) => void, reject!: (reason:unknown) => void;
+  const promise = new Promise<T>((res,rej) => { resolve=res; reject=rej; });
+  return {promise,resolve,reject};
+}
 const fullApply = {status:"complete", applied:[path], errors:[], rollback_id:id};
 const fullRollback = {status:"rolled_back", applied:[path], errors:[]};
 beforeEach(() => localStorage.clear());
@@ -44,6 +49,68 @@ function setup(intercept?: (r:Invoke) => RpcResponse | Promise<RpcResponse> | un
     async rollback() { act(() => result.current.requestRollback()); await act(async () => result.current.resolveApproval(true)); },
   };
 }
+
+it("keeps only the newest preview when older native work finishes last", async () => {
+  const older = deferred<RpcResponse>(), newer = deferred<RpcResponse>();
+  let previews = 0;
+  const h = setup(r => r.op === "sync.preview" ? (++previews === 1 ? older.promise : newer.promise) : undefined);
+  await waitFor(() => expect(h.result.current.folderId).toBe(folder.id));
+  let finishA!: Promise<void>, finishB!: Promise<void>;
+  act(() => { finishA = h.result.current.preview(); });
+  const epochA = h.result.current.reviewEpoch;
+  act(() => { finishB = h.result.current.preview(); });
+  const epochB = h.result.current.reviewEpoch;
+  expect(epochB).toBeGreaterThan(epochA);
+  await act(async () => { newer.resolve(reply("sync.preview", {files:["newer.ts"]})); await finishB; });
+  expect(h.result.current.diffs).toEqual([{path:"newer.ts",status:"candidate"}]);
+  expect(h.result.current.diffOrigin).toBe("preview");
+  expect(h.result.current.reviewEpoch).toBe(epochB);
+  act(() => h.result.current.announce({en:"Newer preview ready",ru:"Новый предпросмотр готов"}));
+  act(() => h.result.current.setLanguage("ru"));
+  expect(h.result.current.notice).toBe("Новый предпросмотр готов");
+  const tab = h.result.current.tab;
+  await act(async () => { older.resolve(reply("sync.preview", {files:["older.ts"]})); await finishA; });
+  expect(h.result.current.diffs).toEqual([{path:"newer.ts",status:"candidate"}]);
+  expect(h.result.current.diffOrigin).toBe("preview");
+  expect(h.result.current.reviewEpoch).toBe(epochB);
+  expect(h.result.current.notice).toBe("Новый предпросмотр готов");
+  expect(h.result.current.tab).toBe(tab);
+  act(() => h.result.current.setLanguage("en"));
+  expect(h.result.current.notice).toBe("Newer preview ready");
+  act(() => h.result.current.requestApply(["older.ts","newer.ts"]));
+  expect(h.result.current.approval).toBeNull();
+  expect(h.calls.map(r => r.op)).toEqual(["sync.preview","sync.preview"]);
+});
+
+it.each(["valid", "malformed", "rejected"])("keeps a newest fail-closed staging outcome when older preview completion is %s", async completion => {
+  const older = deferred<RpcResponse>();
+  const h = setup(r => {
+    if (r.op === "sync.preview") return older.promise;
+    if (r.op === "sync.diff") return reply(r.op, {staging_id:"other-stage",entries:[row]});
+  });
+  await waitFor(() => expect(h.result.current.folderId).toBe(folder.id));
+  act(() => h.result.current.setStagingId(stage));
+  let finishA!: Promise<void>;
+  act(() => { finishA = h.result.current.preview(); });
+  await act(() => h.result.current.readStaging());
+  expect(h.result.current.notice).toContain("different staging ID");
+  expect(h.result.current.diffOrigin).toBe("staging");
+  expect(h.result.current.diffs).toEqual([]);
+  const epochB = h.result.current.reviewEpoch, tab = h.result.current.tab;
+  await act(async () => {
+    if (completion === "rejected") older.reject(new Error("make-believe old bridge failure"));
+    else older.resolve(reply("sync.preview", completion === "valid" ? {files:["older.ts"]} : {files:null}));
+    await finishA;
+  });
+  expect(h.result.current.notice).toContain("different staging ID");
+  expect(h.result.current.diffOrigin).toBe("staging");
+  expect(h.result.current.diffs).toEqual([]);
+  expect(h.result.current.reviewEpoch).toBe(epochB);
+  expect(h.result.current.tab).toBe(tab);
+  act(() => h.result.current.requestApply([path]));
+  expect(h.result.current.approval).toBeNull();
+  expect(h.calls.map(r => r.op)).toEqual(["sync.preview","sync.diff"]);
+});
 
 it("translates pending local confirmations and outcomes without reissuing any write or translating paths", async () => {
   const h = setup(); await h.stage(); const {result, calls} = h;
