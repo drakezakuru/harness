@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { newId } from "../api/client";
 import { copy, textFor, useI18n, type Copy, type Language } from "../i18n";
-import type { StudioMessage, StudioThread } from "./types";
+import type { AgentStatus, StudioMessage, StudioThread } from "./types";
+import { createConversationPersistence, restoreConversation, type PersistenceIssue } from "./conversationPersistence";
 
 const CONV_STORAGE_KEY = "sqwidix:conversations_v1";
 
@@ -26,33 +27,87 @@ interface PersistedConversations {
 }
 
 const models = ["Local review", "Local notes"];
+const roles: readonly StudioMessage["role"][] = ["user", "assistant", "tool", "thought", "card"];
+const agentStatuses: readonly AgentStatus[] = ["idle", "running", "waiting", "done", "failed", "stopped"];
 
-function loadPersisted(): PersistedConversations {
-  try {
-    const raw = window.localStorage.getItem(CONV_STORAGE_KEY);
-    if (!raw) return { stored: [], pinned: [], drafts: {}, model: models[0]! };
-    const parsed = JSON.parse(raw) as Partial<PersistedConversations>;
-    const stored = Array.isArray(parsed.stored)
-      ? parsed.stored.map((t) => ({ ...t, running: false })) // interrupted timer runs are not active after reload
-      : [];
-    const pinned = Array.isArray(parsed.pinned) ? parsed.pinned.filter((x): x is string => typeof x === "string") : [];
-    const drafts =
-      parsed.drafts && typeof parsed.drafts === "object" && !Array.isArray(parsed.drafts)
-        ? (parsed.drafts as Record<string, string>)
-        : {};
-    const model = typeof parsed.model === "string" && models.includes(parsed.model) ? parsed.model : models[0]!;
-    return { stored, pinned, drafts, model };
-  } catch {
-    return { stored: [], pinned: [], drafts: {}, model: models[0]! };
-  }
+function shape(value: unknown, required: readonly string[], optional: readonly string[] = []): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const allowed = new Set([...required, ...optional]);
+  return Object.keys(value).every(key => allowed.has(key))
+    && required.every(key => Object.prototype.hasOwnProperty.call(value, key));
 }
 
-function savePersisted(data: PersistedConversations): void {
-  try {
-    window.localStorage.setItem(CONV_STORAGE_KEY, JSON.stringify(data));
-  } catch {
-    // ignore storage failures in private browsing or tight quotas
-  }
+function localized(value: unknown): value is Copy {
+  return typeof value === "string" || (shape(value, ["en", "ru"])
+    && typeof value.en === "string" && typeof value.ru === "string");
+}
+
+function validCard(value: unknown): boolean {
+  return shape(value, ["title", "html"], ["actions", "interactive", "requireHumanGesture"])
+    && localized(value.title) && localized(value.html)
+    && (value.actions === undefined || (Array.isArray(value.actions) && value.actions.every(action =>
+      shape(action, ["label", "payload"], ["requiresHumanGesture"])
+      && localized(action.label) && localized(action.payload)
+      && (action.requiresHumanGesture === undefined || typeof action.requiresHumanGesture === "boolean"))))
+    && (value.interactive === undefined || typeof value.interactive === "boolean")
+    && (value.requireHumanGesture === undefined || typeof value.requireHumanGesture === "boolean");
+}
+
+function validMessage(value: unknown): value is StoredMessage {
+  const suggestions = (entry: unknown) => shape(entry, ["label", "prompt"], ["description", "blocking"])
+    && typeof entry.label === "string" && typeof entry.prompt === "string"
+    && (entry.description === undefined || typeof entry.description === "string")
+    && (entry.blocking === undefined || entry.blocking === false);
+  return shape(value, ["id", "role", "text"], ["seconds", "agent", "card", "suggestions"])
+    && typeof value.id === "string" && roles.includes(value.role as StudioMessage["role"]) && localized(value.text)
+    && (value.seconds === undefined || (typeof value.seconds === "number" && Number.isFinite(value.seconds) && value.seconds >= 0))
+    && (value.agent === undefined || typeof value.agent === "string")
+    && (value.card === undefined || validCard(value.card))
+    && (value.suggestions === undefined || (Array.isArray(value.suggestions) && value.suggestions.every(suggestions)));
+}
+
+function validThread(value: unknown): value is StoredThread {
+  return shape(value, ["id", "title", "folderId", "updated", "running", "messages", "agents", "completed", "total"])
+    && typeof value.id === "string" && localized(value.title)
+    && (value.folderId === null || typeof value.folderId === "string")
+    && typeof value.updated === "number" && Number.isFinite(value.updated) && value.updated >= 0
+    && typeof value.running === "boolean"
+    && Array.isArray(value.messages) && value.messages.every(validMessage)
+    && Array.isArray(value.agents) && value.agents.every(agent => shape(agent, ["name", "status"])
+      && typeof agent.name === "string" && agentStatuses.includes(agent.status as AgentStatus))
+    && typeof value.completed === "number" && Number.isInteger(value.completed) && value.completed >= 0
+    && typeof value.total === "number" && Number.isInteger(value.total) && value.total >= 0;
+}
+
+/** Current V1 always writes these four fields; unknown or partial objects are not accepted as conversations. */
+function validatePersisted(value: unknown): PersistedConversations | null {
+  if (!shape(value, ["stored", "pinned", "drafts", "model"])) return null;
+  if (!Array.isArray(value.stored) || !value.stored.every(validThread)) return null;
+  if (!Array.isArray(value.pinned) || value.pinned.some(pin => typeof pin !== "string")) return null;
+  if (!value.drafts || typeof value.drafts !== "object" || Array.isArray(value.drafts)) return null;
+  const draftEntries = Object.entries(value.drafts);
+  if (draftEntries.some(([, text]) => typeof text !== "string")) return null;
+  if (typeof value.model !== "string" || !models.includes(value.model)) return null;
+  return {
+    stored: value.stored.map(thread => ({ ...thread, running: false })), // interrupted runs do not resume on restore
+    pinned: [...value.pinned] as string[],
+    drafts: Object.fromEntries(draftEntries) as Record<string, string>,
+    model: value.model,
+  };
+}
+
+const emptyPersisted = (): PersistedConversations => ({ stored: [], pinned: [], drafts: {}, model: models[0]! });
+
+function loadPersisted() {
+  const restored = restoreConversation(CONV_STORAGE_KEY, validatePersisted);
+  const data = restored.value ?? emptyPersisted();
+  return {
+    data,
+    restoredValue: restored.status === "valid" ? restored.serialized : null,
+    snapshot: JSON.stringify(data),
+    status: restored.status,
+    code: restored.code,
+  };
 }
 
 function message(role: StudioMessage["role"], text: Copy): StoredMessage {
@@ -102,19 +157,25 @@ export function useConversations(
   folderId: string | null,
   switchFolder: (id: string | null) => void,
   dismiss: () => void,
+  onPersistenceIssue: (issue: PersistenceIssue | null) => void = () => {},
 ) {
   const { language } = useI18n();
   const initial = useMemo(() => loadPersisted(), []);
-  const [stored, setThreads] = useState<StoredThread[]>(() => initial.stored);
+  const [stored, setThreads] = useState<StoredThread[]>(() => initial.data.stored);
   const threads = useMemo(() => stored.map((t) => displayThread(t, language)), [stored, language]);
-  const [pinned, setPinned] = useState<string[]>(() => initial.pinned);
-  const [drafts, setDrafts] = useState<Record<string, string>>(() => initial.drafts);
-  const [model, setModelName] = useState(() => initial.model);
+  const [pinned, setPinned] = useState<string[]>(() => initial.data.pinned);
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => initial.data.drafts);
+  const [model, setModelName] = useState(() => initial.data.model);
   const [history, setHistory] = useState<{ places: Place[]; at: number }>({
     places: [{ thread: null, folder: folderId }],
     at: 0,
   });
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const persistence = useRef<ReturnType<typeof createConversationPersistence> | null>(null);
+  const issueListener = useRef(onPersistenceIssue);
+  const dirty = useRef(false);
+  issueListener.current = onPersistenceIssue;
+  const serialized = useMemo(() => JSON.stringify({ stored, pinned, drafts, model }), [stored, pinned, drafts, model]);
 
   useEffect(() => {
     const active = timers.current;
@@ -125,8 +186,25 @@ export function useConversations(
   }, []);
 
   useEffect(() => {
-    savePersisted({ stored, pinned, drafts, model });
-  }, [stored, pinned, drafts, model]);
+    if (initial.code) issueListener.current(initial.code);
+    const writer = createConversationPersistence({
+      key: CONV_STORAGE_KEY,
+      restoredValue: initial.restoredValue,
+      onIssueChange: issue => issueListener.current(issue),
+    });
+    persistence.current = writer;
+    return () => {
+      writer.dispose();
+      if (persistence.current === writer) persistence.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    // Restoration, including StrictMode and an invalid fallback, never counts as a user edit.
+    if (!dirty.current && serialized === initial.snapshot) return;
+    dirty.current = true;
+    persistence.current?.schedule(serialized);
+  }, [serialized, initial.snapshot]);
 
   const id = history.places[history.at]!.thread;
   const thread = threads.find((t) => t.id === id) ?? null;
@@ -341,6 +419,7 @@ export function useConversations(
     draft,
     setDraft,
     hasComposerDrafts,
+    persistenceRestore: { status: initial.status, code: initial.code },
     model,
     models,
     setModel: (name: string) => {

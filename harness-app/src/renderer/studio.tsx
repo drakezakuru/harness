@@ -5,6 +5,7 @@ import { CycleProvider } from "./cycle/store";
 import { DesktopClient, newId, type DesktopApiLike } from "./api/client";
 import { copy, CopyError, errorCopy, textFor, useI18n, type Copy } from "./i18n";
 import { useConversations } from "./studio/conversations";
+import type { PersistenceIssue } from "./studio/conversationPersistence";
 import { useStudioDiffDrafts } from "./components/studioDiffDrafts";
 import { useBackendsRegistry } from "./studio/backends";
 import { usePreferences, validResources } from "./studio/preferences";
@@ -16,10 +17,23 @@ export type * from "./studio/types";
 
 type PendingApproval = Omit<Approval, "title" | "detail"> & { title: Copy; detail: Copy };
 const exampleFolderName = copy("Example project", "Пример проекта");
+const restoreWarning = copy(
+  "Local conversation was not restored. Existing local data was left unchanged; make an explicit edit to save a new valid record.",
+  "Локальный диалог не восстановлен. Существующие локальные данные не изменены; для сохранения новой корректной записи нужно явное изменение.",
+);
+const persistenceWarnings: Record<PersistenceIssue, Copy> = {
+  "invalid-schema-v1": restoreWarning,
+  "storage-read-failed": restoreWarning,
+  "write-failed": copy(
+    "Local draft not saved. The latest draft stays pending in this window; a later edit or page lifecycle flush can retry saving.",
+    "Черновик не сохранён. Последняя версия остаётся в этом окне; сохранение можно повторить следующим изменением или при смене жизненного цикла страницы.",
+  ),
+};
 function useStudioState(client: DesktopClient | null) {
   const {language, t} = useI18n();
   const [info,setInfo] = useState<AppInfo|null>(null), [folders,setFolders] = useState<FolderDto[]>([]);
   const [folderId,setFolderId] = useState<string|null>(null), [notice,setNotice] = useState<Copy|null>(null);
+  const [persistenceIssue,setPersistenceIssue] = useState<PersistenceIssue|null>(null);
   const currentFolder = useRef(folderId);
   // A slow initial folder.list must not undo choices made while the dialog was open.
   const unbound = useRef(new Set<string>());
@@ -63,7 +77,13 @@ function useStudioState(client: DesktopClient | null) {
     if (currentFolder.current === id) return;
     review.reset(); currentFolder.current = id; setFolderId(id);
   }
-  const {stopThread,exampleThread,openFolderHome,...chat} = useConversations(folderId,id => switchFolder(folders.some(f => f.id === id) ? id : null),dismiss);
+  const reportPersistenceIssue = useCallback((issue: PersistenceIssue | null) => setPersistenceIssue(issue), []);
+  const {stopThread,exampleThread,openFolderHome,...chat} = useConversations(
+    folderId,
+    id => switchFolder(folders.some(f => f.id === id) ? id : null),
+    dismiss,
+    reportPersistenceIssue,
+  );
   const diffDrafts = useStudioDiffDrafts(chat.thread?.id ?? null,folderId,review.diffOrigin,review.stagingId,review.reviewEpoch,review.diffs);
   const hasLineDrafts = [...diffDrafts.files.values()].some(file => [...file.texts.values()].some(text => text.trim().length > 0));
   useBeforeLeave(chat.hasComposerDrafts || hasLineDrafts);
@@ -150,6 +170,9 @@ function useStudioState(client: DesktopClient | null) {
     if(item?.running) ask("studio",copy("Stop the local example?", "Остановить локальный пример?"),item.title,()=>stopThread(id));
   }
   const visibleApproval: Approval|null = approval && {...approval,title:textFor(approval.title,language),detail:textFor(approval.detail,language)};
+  const persistenceNotice = persistenceIssue === null ? null : persistenceWarnings[persistenceIssue];
+  const visibleNotices = [notice, persistenceNotice].filter((value): value is Copy => value !== null);
+  const visibleNotice = visibleNotices.length ? visibleNotices.map(value => textFor(value, language)).join("\n") : null;
   function submit(...args: Parameters<typeof chat.submit>) {
     const target = chat.submit(...args);
     if (target && !chat.thread) diffDrafts.attachToNewThread(target);
@@ -160,7 +183,7 @@ function useStudioState(client: DesktopClient | null) {
     client,native:!!client,info,folders:visibleFolders,folderId,folderName:visibleFolders.find(f=>f.id===folderId)?.name??t("Local studio","Локальная студия"),chooseFolder,forgetFolder,
     selectFolder:(id:string)=>{ if(id!==currentFolder.current && folders.some(f=>f.id===id)){ openFolderHome(id); switchFolder(id); } },sidebar,toggleSidebar:()=>setSidebar(s=>!s),
     settings,openSettings:(section="general")=>{setPalette(false);setSettings(section);},closeSettings:()=>setSettings(null),palette,setPalette,
-    approval:visibleApproval,resolveApproval,permissionMode,setPermissionMode,notice:notice === null ? null : textFor(notice, language),clearNotice:()=>setNotice(null),loadResources,requestResources,requestStopThread,
+    approval:visibleApproval,resolveApproval,permissionMode,setPermissionMode,notice:visibleNotice,clearNotice:()=>{setNotice(null);setPersistenceIssue(null);},loadResources,requestResources,requestStopThread,
     backends,
     announce,
     openExample:()=>{exampleThread();review.openExample();} };
