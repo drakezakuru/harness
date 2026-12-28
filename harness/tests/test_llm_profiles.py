@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import io
 import json
 import threading
 from dataclasses import replace
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from conftest import FakeModel, act, make_config, make_deps
+from sqwidix.cli import EXIT_USAGE, main as cli_main
 from sqwidix.config import Config, ConfigError, ModelConfig, SessionConfig, WorkspaceConfig, parse
 from sqwidix.config_dump import config_to_dict, dump_toml
 from sqwidix.llm_profiles import (
@@ -24,6 +26,7 @@ from sqwidix.llm_profiles import (
 from sqwidix.loop import Deps, resume_task, run_task
 from sqwidix.model import ModelError
 from sqwidix.session import Session, SessionError
+from sqwidix.subagent_registry import SubagentRegistry
 from sqwidix.tui import LocalOfflineSwarmdeckClient
 from sqwidix.tui.chat_repl import ChatReplState, _handle_slash
 
@@ -270,7 +273,7 @@ def test_resume_missing_profile_fails_before_loop_model_build(tmp_path, monkeypa
 
     monkeypatch.setattr("sqwidix.loop._build", forbidden_build)
     deps, _ = make_deps(default_model)
-    with pytest.raises(ProfileError, match="work"):
+    with pytest.raises(SessionError, match="work"):
         resume_task(cfg, deps, "s-profile")
     assert build_calls == [] and default_model.calls == []
 
@@ -349,3 +352,143 @@ def test_new_session_uses_current_default_not_another_sessions_profile(tmp_path,
 
     assert report.summary == "fresh default" and len(default_model.calls) == 1
     assert cp(cfg, "s-fresh")["model_route"] == "main"
+
+
+def _save_phase(cfg, phase):
+    session = Session(Path(cfg.session.dir), "s-profile")
+    saved = cp(cfg, "s-profile")
+    saved["phase"] = phase
+    session.write_checkpoint(saved)
+
+
+@pytest.mark.parametrize(("phase", "route_kind"), [("plan", "architect"), ("build", "editor")])
+def test_resume_saved_profile_suppresses_competing_root_phase_route(tmp_path, monkeypatch, phase, route_kind):
+    cfg, work_route = _switched_profile_checkpoint(tmp_path)
+    competing_route = ModelConfig(
+        base_url=f"http://127.0.0.1:9/{route_kind}/v1", model=f"{route_kind}-current",
+    )
+    cfg = replace(
+        cfg,
+        architect_model=competing_route if route_kind == "architect" else None,
+        editor_model=competing_route if route_kind == "editor" else None,
+    )
+    _save_phase(cfg, phase)
+    default_model = FakeModel([])
+    work_model = FakeModel([act("finish", summary="profile kept")])
+    events = []
+
+    def build_route(route):
+        events.append(("profile", route.model))
+        return work_model
+
+    def forbidden_root_factory(route):
+        events.append((route_kind, route.model))
+        raise ConfigError("forbidden competing root factory")
+
+    def forbidden_probe(*args, **kwargs):
+        raise AssertionError("resume must not probe or switch through the catalog")
+
+    monkeypatch.setattr("sqwidix.loop.build_profile_model", build_route)
+    monkeypatch.setattr("sqwidix.llm_profiles.probe_profile", forbidden_probe)
+    monkeypatch.setattr("sqwidix.llm_profiles.switch_profile", forbidden_probe)
+    deps, _ = make_deps(default_model, route_model_factory=forbidden_root_factory)
+    before = cp(cfg, "s-profile")
+    try:
+        report = resume_task(cfg, deps, "s-profile")
+    except ConfigError as exc:
+        pytest.fail(f"competing construction events={events}: {exc}")
+
+    assert events == [("profile", work_route.model)]
+    assert default_model.calls == [] and len(work_model.calls) == 1
+    assert report.summary == "profile kept"
+    after = cp(cfg, "s-profile")
+    assert after["model_route"] == "profile:work"
+    for key in ("role", "permission_mode", "goal", "phase"):
+        assert after[key] == before[key]
+
+
+def test_resume_profile_preserves_original_factory_for_legitimate_child(tmp_path, monkeypatch):
+    cfg, work_route = _switched_profile_checkpoint(tmp_path)
+    competing_route = ModelConfig(base_url="http://127.0.0.1:9/editor/v1", model="editor-current")
+    cfg = replace(cfg, editor_model=competing_route)
+    registry = SubagentRegistry.load()
+    registry.save_custom(
+        {
+            "name": "profile-child",
+            "title": "Profile Child",
+            "description": "Uses the trusted work profile",
+            "prompt": "Finish the child fixture.",
+            "read_only": False,
+            "model": "work",
+            "output": "summary",
+        },
+        target_dir=tmp_path / "roles",
+    )
+    root_model = FakeModel([
+        act("spawn", role="profile-child", goal="run the child fixture"),
+        act("wait_children"),
+        act("finish", summary="root and child finished"),
+    ])
+    child_model = FakeModel([act(
+        "finish",
+        summary="child finished",
+        report={"summary": "child finished", "files": [], "openQuestions": []},
+    )])
+    default_model = FakeModel([])
+    events = []
+
+    def build_route(route):
+        events.append(("profile", route.model))
+        return root_model
+
+    def original_factory(route):
+        events.append(("factory", route.model))
+        if route is competing_route:
+            raise ConfigError("forbidden competing root factory")
+        return child_model, route
+
+    monkeypatch.setattr("sqwidix.loop.build_profile_model", build_route)
+    deps, _ = make_deps(default_model, registry=registry, route_model_factory=original_factory)
+    report = resume_task(cfg, deps, "s-profile")
+
+    assert report.stop_reason == "finish"
+    assert events == [("profile", work_route.model), ("factory", work_route.model)]
+    assert len(root_model.calls) == 3 and len(child_model.calls) == 1
+    assert default_model.calls == []
+    assert cp(cfg, "s-profile")["model_route"] == "profile:work"
+
+
+def test_cli_missing_saved_profile_is_a_normal_session_error_without_traceback(tmp_path):
+    cfg, _ = _switched_profile_checkpoint(tmp_path)
+    cfg = replace(cfg, model_profiles={})
+    config_path = tmp_path / "resume.toml"
+    config_path.write_text(dump_toml(cfg), encoding="utf-8")
+    default_model = FakeModel([])
+    deps, _ = make_deps(default_model)
+    stdout, stderr = io.StringIO(), io.StringIO()
+
+    code = cli_main(
+        ["run", "--offline", "--resume", "s-profile", "--config", str(config_path)],
+        deps=deps,
+        stdin=io.StringIO(),
+        stdout=stdout,
+        stderr=stderr,
+        environ={},
+    )
+
+    assert code == EXIT_USAGE
+    assert "work" in stderr.getvalue()
+    assert "Traceback" not in stderr.getvalue()
+    assert default_model.calls == []
+
+
+def test_resume_does_not_translate_profile_constructor_errors(tmp_path, monkeypatch):
+    cfg, _ = _switched_profile_checkpoint(tmp_path)
+
+    def fail_constructor(route):
+        raise ConfigError("constructor sentinel")
+
+    monkeypatch.setattr("sqwidix.loop.build_profile_model", fail_constructor)
+    deps, _ = make_deps(FakeModel([]))
+    with pytest.raises(ConfigError, match="constructor sentinel"):
+        resume_task(cfg, deps, "s-profile")

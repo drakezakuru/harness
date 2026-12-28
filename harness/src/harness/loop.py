@@ -117,7 +117,7 @@ from harness.validation_policy import VALIDATION_POLICY_TEXT
 
 from harness.memory_runtime import MemoryRuntime
 from .model_orchestrator import Complexity, estimate_complexity
-from .llm_profiles import build_profile_model, resolve_profile
+from .llm_profiles import ProfileError, build_profile_model, resolve_profile
 # Phase G modules are imported relatively: the reviewed legacy-identifier inventory of this
 # file (scripts/rename_guard.py) counts absolute `harness` imports.
 from .compaction import SUMMARY_MARKER, SummaryError, agentic_compact, micro_compact_observations
@@ -825,7 +825,7 @@ class AgentLoop:
     def __init__(self, shared: Shared, *, agent_id: str, role: str, goal: str, depth: int,
                  allowed: frozenset[str], port: ToolPort | None = None, transport: ChildTransport | None = None,
                  limits: Limits | None = None, per_invocation_model: str | None = None,
-                 instruction_prefix: str = "") -> None:
+                 instruction_prefix: str = "", preserve_root_model: bool = False) -> None:
         self.s, self.agent_id, self.role, self.goal, self.depth = shared, agent_id, role, goal, depth
         self.role_spec: RoleSpec = shared.registry.get(role)
         # S133-06: общий реестр и каталог действий (встроенные + зарегистрированные плагинами).
@@ -914,7 +914,7 @@ class AgentLoop:
         if profile_route is not None:
             # Same spelling as the interactive profile switch; session presets read it back.
             self.model_route = f"profile:{profile_name}"
-        if depth == 0 and not explicit_role_or_inv and shared.route_model_factory is not None:
+        if depth == 0 and not preserve_root_model and not explicit_role_or_inv and shared.route_model_factory is not None:
             route = (shared.cfg.architect_model if self.phase == PHASE_PLAN
                      else shared.cfg.editor_model)
             if route is not None:
@@ -4253,7 +4253,8 @@ class Deps:
 
 
 def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, usd: float = 0.0,
-           tokens: int = 0, cycles: int = 0, unknown: int = 0, role: str = "lead") -> AgentLoop:
+           tokens: int = 0, cycles: int = 0, unknown: int = 0, role: str = "lead",
+           preserve_root_model: bool = False) -> AgentLoop:
     registry = deps.registry or default_registry(Path(cfg.workspace.root))
     try:
         spec = registry.get(role)
@@ -4311,7 +4312,8 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
     shared.memory = deps.memory
     if deps.children is None and deps.mini_model is not None and cfg.mini_model is not None:
         shared.mini_route = deps.mini_model, cfg.mini_model
-    return AgentLoop(shared, agent_id="root", role=role, goal="", depth=0, allowed=allowed, transport=deps.children)
+    return AgentLoop(shared, agent_id="root", role=role, goal="", depth=0, allowed=allowed,
+                     transport=deps.children, preserve_root_model=preserve_root_model)
 
 
 def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str = "lead") -> Report:
@@ -4407,7 +4409,12 @@ def _resume_profile_selection(cfg: Config, deps: Deps,
         raise SessionError("чекпоинт сессии: некорректный model_route")
     if deps.model_override:
         return cfg, deps, None
-    profile_route = resolve_profile(cfg, saved_route[len("profile:"):])
+    try:
+        profile_route = resolve_profile(cfg, saved_route[len("profile:"):])
+    except ProfileError as exc:
+        # Only the trusted identifier lookup is a session-compat error. Transport
+        # construction and unrelated ConfigError subclasses keep their old behavior.
+        raise SessionError(str(exc)) from exc
     profile_model = build_profile_model(profile_route)
     return (replace(cfg, model=profile_route), replace(deps, model=profile_model),
             (profile_model, profile_route, saved_route))
@@ -4488,7 +4495,8 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
                   usd=_budget_prior(cp, "usd", session_id),
                   tokens=_budget_prior(cp, "tokens_total", session_id, integer=True),
                   cycles=_budget_prior(cp, "cycles", session_id, integer=True),
-                  unknown=_budget_prior(cp, "budget_unknown_calls", session_id, integer=True), role=role)
+                  unknown=_budget_prior(cp, "budget_unknown_calls", session_id, integer=True), role=role,
+                  preserve_root_model=resume_profile is not None)
     if resume_profile is not None:
         profile_model, profile_route, saved_route = resume_profile
         previous_model = str(getattr(loop.model_config, "model", "") or "")
