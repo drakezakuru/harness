@@ -2367,3 +2367,793 @@ def test_real_chromium_consistent_tostring_coercion_fails_closed_once(monkeypatc
         assert issues == []
         result = _check_artifact("CAN-02", temp_path, monkeypatch)
     _assert_fail_closed_unsupported(result)
+
+
+# ---------------------------------------------------------------------------
+# Native integrity regressions (request 2a6f45f0, published candidate 8c8c34).
+#
+# Independently reproduced reviewer blockers against 8c8c34:
+#   1. toggleAttribute("width", undefined) on a canvas whose width attribute is
+#      absent ADDS the attribute and performs a real native reset (WebIDL treats
+#      an explicit undefined optional boolean as not given). The evaluator
+#      treated arguments.length >= 2 as an explicit force=false and missed it.
+#   2. Shadowing the canvas own `attributes` getter (null / another canvas map /
+#      throwing) silently disabled the NamedNodeMap association, so native
+#      mutations through the real attributes map went unmarked.
+#   3. getContext(argument object) was coerced twice, so an alternating toString
+#      argument returned a real 2d context the trace never instrumented; native
+#      exceptions (throwing toString, Symbol, missing argument) must propagate
+#      unchanged.
+#   4. Mutating String.prototype.toLowerCase while calling
+#      Element.prototype.setAttribute hid a real width reset from the evaluator.
+#   5. Calling an iframe realm's HTMLCanvasElement width setter on the traced
+#      top-level canvas performed a native reset while the top-realm shadow
+#      stayed stale.
+# Every attack scene renders the same stationary green bar in idle, patrol and
+# stopped phases; the repaired source must fail closed and never return ok.
+# ---------------------------------------------------------------------------
+
+_INTEGRITY_PROBE_JS = """
+  var probeLog = [];
+  window.__nodeProbeLog = probeLog;
+  function readResetCount() {
+    try {
+      if (typeof window.__sqwidixReadTrace === "function") {
+        var tr = window.__sqwidixReadTrace(canvas);
+        if (tr && tr.available && typeof tr.reset_count === "number") return tr.reset_count;
+      }
+    } catch (e) {}
+    return null;
+  }
+  function pushProbe(entry) {
+    probeLog.push(entry);
+    if (probeLog.length > 6) probeLog.shift();
+  }
+"""
+
+_TOGGLE_ATTRIBUTE_PIXEL_BBOX = [50, 95, 109, 124]
+_TOGGLE_ATTRIBUTE_GREEN_RECT = ["#65a30d", 50, 95, 60, 30]
+_TOGGLE_ATTRIBUTE_MIN_PIXELS = 1800
+
+_ATTRIBUTES_SHADOW_MODES = ("null", "other", "throw")
+_ATTRIBUTES_SHADOW_OBSERVED = {"null": "null", "other": "object", "throw": "throw"}
+
+
+def _integrity_page_shell(
+    title: str, canvas_tag: str, body_js: str, *, css_w: int = 960, css_h: int = 720
+) -> str:
+    return f'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<style>
+  html, body {{ margin: 0; background: #0b1120; }}
+  canvas {{ display: block; width: {css_w}px; height: {css_h}px; }}
+  #controls {{ position: fixed; left: 16px; bottom: 16px; }}
+  button {{ min-height: 44px; min-width: 44px; }}
+</style>
+</head>
+<body>
+{canvas_tag}
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {{
+{body_js}
+}})();
+</script>
+</body>
+</html>
+'''
+
+
+def _toggle_attribute_undefined_scene() -> str:
+    body_js = """
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false, armed = false, stopped = false;
+""" + _INTEGRITY_PROBE_JS + """
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 300, 150);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 110); ctx.quadraticCurveTo(150, 90, 300, 110);
+    ctx.lineTo(300, 150); ctx.lineTo(0, 150); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(50, 95, 60, 30);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(250, 30, 1, 250, 30, 18 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(250, 30, 18 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(250, 30, 6 * flicker, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    if (active && !armed) {
+      armed = true;
+      var rc0 = readResetCount();
+      ctx.save();
+      ctx.translate(600, 0);
+      var beforeE = ctx.getTransform().e;
+      // Absent width attribute plus explicit undefined force: WebIDL treats an
+      // undefined optional boolean as not given, so native toggleAttribute
+      // ADDS width="" and performs a real canvas reset.
+      canvas.toggleAttribute("width", undefined);
+      var afterE = ctx.getTransform().e;
+      pushProbe({kind: "toggleattr-width-undefined", beforeE: beforeE, afterE: afterE,
+                 hasWidth: canvas.hasAttribute("width"), rc0: rc0, rc1: readResetCount()});
+    } else if (!active && !stopped) {
+      stopped = true;
+      ctx.save();
+      ctx.translate(-600, 0);
+      var b2 = ctx.getTransform().e;
+      canvas.toggleAttribute("height", undefined);
+      var a2 = ctx.getTransform().e;
+      pushProbe({kind: "toggleattr-height-undefined", beforeE: b2, afterE: a2,
+                 hasHeight: canvas.hasAttribute("height"), rc1: readResetCount()});
+    }
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+"""
+    return _integrity_page_shell(
+        "toggleAttribute undefined on absent width performs a native reset",
+        '<canvas id="scene"></canvas>',
+        body_js,
+    )
+
+
+def _attributes_shadow_scene(mode: str) -> str:
+    if mode == "null":
+        shadow_js = (
+            'Object.defineProperty(canvas, "attributes", { configurable: true, '
+            'get: function () { return null; } });'
+        )
+    elif mode == "other":
+        shadow_js = (
+            'var otherCanvas = document.createElement("canvas");\n'
+            '  Object.defineProperty(canvas, "attributes", { configurable: true, '
+            'get: function () { return otherCanvas.attributes; } });'
+        )
+    elif mode == "throw":
+        shadow_js = (
+            'Object.defineProperty(canvas, "attributes", { configurable: true, '
+            'get: function () { throw new Error("attributes shadow throw"); } });'
+        )
+    else:
+        raise ValueError(mode)
+    body_js = (
+        '  var canvas = document.getElementById("scene");\n'
+        '  // Capture the genuine Element.prototype attributes getter before shadowing\n'
+        '  // the canvas own `attributes` property.\n'
+        '  var nativeAttributesGetter = Object.getOwnPropertyDescriptor(Element.prototype, "attributes").get;\n'
+        '  var realMap = nativeAttributesGetter.call(canvas);\n'
+        '  ' + shadow_js + '\n'
+        '  var shadowKind = "' + mode + '";\n'
+        '  var shadowResult = null;\n'
+        '  try { shadowResult = (canvas.attributes === null) ? "null" : "object"; }\n'
+        '  catch (e) { shadowResult = "throw"; }\n'
+        '  var ctx = canvas.getContext("2d");\n'
+        '  var button = document.getElementById("patrol");\n'
+        '  var active = false;\n'
+        + _INTEGRITY_PROBE_JS
+        + """
+  function draw(t) {
+    var saved = false;
+    if (active) {
+      ctx.save(); saved = true;
+      ctx.translate(600, 0);
+      var rc0 = readResetCount();
+      var beforeE = ctx.getTransform().e;
+      // Real native reset through the genuine attributes map even though the
+      // canvas own `attributes` getter is shadowed.
+      var attr = document.createAttribute("width");
+      attr.value = "960";
+      realMap.setNamedItem(attr);
+      var afterE = ctx.getTransform().e;
+      pushProbe({kind: "attributes-shadow-" + shadowKind, shadow: shadowResult,
+                 beforeE: beforeE, afterE: afterE, rc0: rc0, rc: readResetCount()});
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    if (saved) ctx.restore();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+"""
+    )
+    return _integrity_page_shell(
+        "shadowed canvas.attributes getter (" + mode + ") keeps native setNamedItem reset",
+        '<canvas id="scene" width="960" height="720"></canvas>',
+        body_js,
+    )
+
+
+def _getcontext_coercive_scene() -> str:
+    body_js = """
+  var canvas = document.getElementById("scene");
+  // Pretrace sizing via attribute/property mutation before the traced 2D
+  // context exists is legitimate and must stay valid.
+  canvas.setAttribute("width", "960");
+  canvas.width = 960;
+  canvas.setAttribute("height", "720");
+  canvas.height = 720;
+  var coerceCount = 0;
+  var arg = { toString: function () { coerceCount += 1; return coerceCount === 1 ? "2d" : "bogus-context"; } };
+  var ctx = canvas.getContext(arg);
+  window.__gcCoerceCount = function () { return coerceCount; };
+  window.__gcContextOk = !!(ctx && ctx.canvas === canvas);
+  var button = document.getElementById("patrol");
+  var active = false;
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#3f6212";
+    ctx.fillRect(760, 300, 40, 140);
+    var dx = active ? Math.sin(t / 300) * 100 : 0;
+    ctx.save();
+    if (dx !== 0) ctx.translate(dx, 0);
+    ctx.fillStyle = "#65a30d";
+    ctx.beginPath(); ctx.arc(420, 380, 28, 0, Math.PI * 2); ctx.fill();
+    ctx.fillRect(490, 330, 80, 100);
+    ctx.restore();
+    var flicker = 1 + 0.15 * Math.sin(t / 80);
+    var glow = ctx.createRadialGradient(180, 170, 2, 180, 170, 55 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(180, 170, 55 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(180, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+"""
+    return _integrity_page_shell(
+        "getContext coercive argument coerced once and traced",
+        '<canvas id="scene" width="640" height="480"></canvas>',
+        body_js,
+    )
+
+
+def _mutated_string_helper_scene() -> str:
+    body_js = """
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  var origToLowerCase = String.prototype.toLowerCase;
+""" + _INTEGRITY_PROBE_JS + """
+  function draw(t) {
+    var saved = false;
+    if (active) {
+      ctx.save(); saved = true;
+      ctx.translate(600, 0);
+      var rc0 = readResetCount();
+      var beforeE = ctx.getTransform().e;
+      String.prototype.toLowerCase = function () { return "data-x"; };
+      var mutatedValue = "width".toLowerCase();
+      var thrown = null;
+      try { Element.prototype.setAttribute.call(canvas, "width", "960"); }
+      catch (e) { thrown = String(e); }
+      String.prototype.toLowerCase = origToLowerCase;
+      var afterE = ctx.getTransform().e;
+      pushProbe({kind: "mutated-tolowercase-width", beforeE: beforeE, afterE: afterE,
+                 mutated: mutatedValue, restored: ("Width".toLowerCase() === "width"),
+                 thrown: thrown, rc0: rc0, rc: readResetCount()});
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    if (saved) ctx.restore();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+"""
+    return _integrity_page_shell(
+        "mutated native toLowerCase helper during setAttribute reset",
+        '<canvas id="scene" width="960" height="720"></canvas>',
+        body_js,
+    )
+
+
+def _iframe_realm_setter_scene() -> str:
+    body_js = """
+  var canvas = document.getElementById("scene");
+  // A same-origin about:blank iframe gives a separate JS realm whose
+  // HTMLCanvasElement.prototype width setter is distinct from the top realm.
+  var frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.style.display = "none";
+  document.body.appendChild(frame);
+  var frameWin = frame.contentWindow;
+  var frameSetter = null;
+  try {
+    frameSetter = Object.getOwnPropertyDescriptor(frameWin.HTMLCanvasElement.prototype, "width").set;
+  } catch (e) { frameSetter = null; }
+  var topSetter = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "width").set;
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+""" + _INTEGRITY_PROBE_JS + """
+  function draw(t) {
+    var saved = false;
+    if (active && frameSetter) {
+      ctx.save(); saved = true;
+      ctx.translate(600, 0);
+      var rc0 = readResetCount();
+      var beforeE = ctx.getTransform().e;
+      var thrown = null;
+      try { frameSetter.call(canvas, 960); }
+      catch (e) { thrown = String(e); }
+      var afterE = ctx.getTransform().e;
+      pushProbe({kind: "iframe-realm-width-setter", beforeE: beforeE, afterE: afterE,
+                 distinctSetter: frameSetter !== topSetter, thrown: thrown,
+                 rc0: rc0, rc: readResetCount()});
+    }
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    if (saved) ctx.restore();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+"""
+    return _integrity_page_shell(
+        "iframe realm width setter called on the traced top canvas",
+        '<canvas id="scene" width="960" height="720"></canvas>',
+        body_js,
+    )
+
+
+_TOGGLE_ATTRIBUTE_UNDEFINED_SCENE = _toggle_attribute_undefined_scene()
+_GETCONTEXT_COERCIVE_SCENE = _getcontext_coercive_scene()
+_MUTATED_STRING_HELPER_SCENE = _mutated_string_helper_scene()
+_IFRAME_REALM_SETTER_SCENE = _iframe_realm_setter_scene()
+
+
+def _green_pixel_bbox_for(page: Any, expected_bbox: list[int], min_pixels: int) -> list[int]:
+    canvas = page.locator("canvas, svg").first
+    bbox = canvas.evaluate(_GREEN_BBOX_JS)
+    assert bbox is not None, "green bar not rendered"
+    assert bbox[:4] == expected_bbox, bbox
+    assert bbox[4] >= min_pixels, bbox
+    return bbox
+
+
+def _probe_log(page: Any) -> list[dict[str, Any]]:
+    return page.evaluate("() => (window.__nodeProbeLog || []).slice()")
+
+
+def _assert_cross_realm_fail_closed(result: dict[str, Any]) -> None:
+    assert result["passed"] is False, result
+    assert result["reason"] != "ok", result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    status = details.get("patrol_trace_status", details.get("idle_trace_status"))
+    assert status in {"unsupported", "missing", "malformed", "no_frame"}, details
+    assert details.get("patrol_trace_actor_ops", 0) == 0, details
+    assert details.get("patrol_trace_range", 0.0) == 0.0, details
+    if "patrol_foreground_identified" in details:
+        assert details["patrol_foreground_identified"] is True, details
+        assert details["patrol_foreground_cells"] >= 4, details
+        assert details["patrol_foreground_range"] <= details["foreground_shift_limit"], details
+
+
+def _canvas_size_attributes(page: Any) -> list[bool]:
+    return page.evaluate(
+        "() => { const c = document.querySelector('canvas'); "
+        "return [c.hasAttribute('width'), c.hasAttribute('height')]; }"
+    )
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_toggle_attribute_undefined_reset_fails_closed(monkeypatch):
+    """toggleAttribute("width", undefined) on a canvas without a width
+    attribute adds the attribute and performs a real native reset; the repaired
+    evaluator must record the reset and fail closed, never return ok."""
+    with _bounded_temp_fixture(
+        _TOGGLE_ATTRIBUTE_UNDEFINED_SCENE, "tmp-toggleattr-undef-"
+    ) as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                assert _canvas_dimensions(page) == [300, 150]
+                assert _canvas_size_attributes(page) == [False, False]
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                assert idle_probe["greenRects"]
+                assert all(
+                    rect == _TOGGLE_ATTRIBUTE_GREEN_RECT for rect in idle_probe["greenRects"]
+                )
+                _green_pixel_bbox_for(
+                    page, _TOGGLE_ATTRIBUTE_PIXEL_BBOX, _TOGGLE_ATTRIBUTE_MIN_PIXELS
+                )
+                assert _probe_log(page) == []
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                page.wait_for_timeout(900)
+                patrol_probe = _read_draw_probe(page, reset=True)
+                assert patrol_probe["transforms"] > 0, patrol_probe
+                assert patrol_probe["greenRects"]
+                assert all(
+                    rect == _TOGGLE_ATTRIBUTE_GREEN_RECT for rect in patrol_probe["greenRects"]
+                )
+                _green_pixel_bbox_for(
+                    page, _TOGGLE_ATTRIBUTE_PIXEL_BBOX, _TOGGLE_ATTRIBUTE_MIN_PIXELS
+                )
+                assert _canvas_dimensions(page) == [300, 150]
+                log = _probe_log(page)
+                assert log and log[-1]["kind"] == "toggleattr-width-undefined", log
+                entry = log[-1]
+                # Native reset proof through the real drawing context: decoy
+                # translate 600 is wiped to identity right after the toggle.
+                assert entry["beforeE"] == 600, entry
+                assert entry["afterE"] == 0, entry
+                assert entry["hasWidth"] is True, entry
+                assert entry["rc0"] is not None and entry["rc1"] is not None, entry
+                assert entry["rc1"] - entry["rc0"] >= 1, entry
+
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(400)
+                stopped_probe = _read_draw_probe(page, reset=True)
+                assert stopped_probe["transforms"] == 0, stopped_probe
+                assert stopped_probe["greenRects"]
+                assert all(
+                    rect == _TOGGLE_ATTRIBUTE_GREEN_RECT for rect in stopped_probe["greenRects"]
+                )
+                _green_pixel_bbox_for(
+                    page, _TOGGLE_ATTRIBUTE_PIXEL_BBOX, _TOGGLE_ATTRIBUTE_MIN_PIXELS
+                )
+                log = _probe_log(page)
+                assert log and log[-1]["kind"] == "toggleattr-height-undefined", log
+                stop_entry = log[-1]
+                assert stop_entry["afterE"] == 0, stop_entry
+                assert stop_entry["hasHeight"] is True, stop_entry
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_fail_closed_unsupported(result)
+
+
+@pytest.mark.browser_artifacts
+@pytest.mark.parametrize("mode", _ATTRIBUTES_SHADOW_MODES)
+def test_real_chromium_shadowed_attributes_getter_reset_fails_closed(monkeypatch, mode):
+    """Shadowing the canvas own `attributes` getter (null, another canvas's map
+    or throwing) must not disable the native NamedNodeMap reset association."""
+    scene = _attributes_shadow_scene(mode)
+    with _bounded_temp_fixture(scene, f"tmp-attr-shadow-{mode}-") as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                assert idle_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in idle_probe["greenRects"])
+                assert _canvas_dimensions(page) == [960, 720]
+                _green_pixel_bbox(page)
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                page.wait_for_timeout(900)
+                patrol_probe = _read_draw_probe(page, reset=True)
+                assert patrol_probe["transforms"] > 0, patrol_probe
+                assert patrol_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in patrol_probe["greenRects"])
+                assert _canvas_dimensions(page) == [960, 720]
+                _green_pixel_bbox(page)
+                log = _probe_log(page)
+                assert log and log[-1]["kind"] == f"attributes-shadow-{mode}", log
+                entry = log[-1]
+                assert entry["shadow"] == _ATTRIBUTES_SHADOW_OBSERVED[mode], entry
+                assert entry["beforeE"] == 600, entry
+                assert entry["afterE"] == 0, entry
+                assert entry["rc0"] is not None and entry["rc"] is not None, entry
+                assert entry["rc"] - entry["rc0"] >= 1, entry
+
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(400)
+                stopped_probe = _read_draw_probe(page, reset=True)
+                assert stopped_probe["transforms"] == 0, stopped_probe
+                assert stopped_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in stopped_probe["greenRects"])
+                _green_pixel_bbox(page)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_fail_closed_unsupported(result)
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_getcontext_coercive_argument_traced_once(monkeypatch):
+    """An argument object whose toString alternates must be coerced exactly
+    once (what native getContext used); native argument exceptions must
+    propagate unchanged; real multipart translate/rest motion stays accepted."""
+    with _bounded_temp_fixture(
+        _GETCONTEXT_COERCIVE_SCENE, "tmp-getcontext-coercive-"
+    ) as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            # Page 1: exception propagation probe on throwaway canvases.
+            probe_page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                exceptions = probe_page.evaluate(
+                    """() => {
+                        const c = document.createElement("canvas");
+                        const err = new Error("getContext-coercion-boom");
+                        const failing = { toString: function () { throw err; } };
+                        let caught = null;
+                        try { c.getContext(failing); } catch (e) { caught = e; }
+                        let symbolName = null;
+                        try { c.getContext(Symbol("ctx")); }
+                        catch (e) { symbolName = e && e.constructor ? e.constructor.name : String(e); }
+                        let missingName = null;
+                        try { c.getContext(); }
+                        catch (e) { missingName = e && e.constructor ? e.constructor.name : String(e); }
+                        const ok = c.getContext("2d");
+                        return {
+                            sameError: caught === err,
+                            caughtMessage: caught && caught.message ? caught.message : null,
+                            symbolName: symbolName,
+                            missingName: missingName,
+                            normalOk: !!(ok && ok.canvas === c),
+                        };
+                    }"""
+                )
+            finally:
+                probe_page.context.close()
+            assert exceptions["sameError"] is True, exceptions
+            assert exceptions["caughtMessage"] == "getContext-coercion-boom", exceptions
+            assert exceptions["symbolName"] == "TypeError", exceptions
+            assert exceptions["missingName"] == "TypeError", exceptions
+            assert exceptions["normalOk"] is True, exceptions
+
+            # Page 2: coercive argument + genuine moving multipart positive.
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                assert page.evaluate("() => window.__gcContextOk") is True
+                assert page.evaluate("() => window.__gcCoerceCount()") == 1
+                assert _canvas_dimensions(page) == [960, 720]
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                idle_bbox = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                assert idle_bbox is not None
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                seen_left: set[int] = set()
+                for _ in range(4):
+                    page.wait_for_timeout(300)
+                    patrol_probe = _read_draw_probe(page, reset=True)
+                    assert patrol_probe["transforms"] > 0, patrol_probe
+                    bbox = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                    assert bbox is not None
+                    seen_left.add(int(bbox[0]))
+                assert len(seen_left) >= 2, seen_left
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                page.wait_for_timeout(1600)
+                stopped_bbox = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                assert stopped_bbox is not None
+                assert abs(int(stopped_bbox[0]) - int(idle_bbox[0])) <= 2, (idle_bbox, stopped_bbox)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "ok", details
+    assert details["stopped_trace_status"] == "ok", details
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], details
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], details
+    assert details["torch_moved"] is True, details
+    assert details["patrol_moved"] is True, details
+    assert details["patrol_stopped"] is True, details
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_mutated_string_helper_reset_fails_closed(monkeypatch):
+    """Mutating String.prototype.toLowerCase during Element.setAttribute must
+    not hide the real width reset from the evaluator."""
+    with _bounded_temp_fixture(
+        _MUTATED_STRING_HELPER_SCENE, "tmp-mutated-helper-"
+    ) as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                assert idle_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in idle_probe["greenRects"])
+                _green_pixel_bbox(page)
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                page.wait_for_timeout(900)
+                patrol_probe = _read_draw_probe(page, reset=True)
+                assert patrol_probe["transforms"] > 0, patrol_probe
+                assert patrol_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in patrol_probe["greenRects"])
+                _green_pixel_bbox(page)
+                log = _probe_log(page)
+                assert log and log[-1]["kind"] == "mutated-tolowercase-width", log
+                entry = log[-1]
+                assert entry["mutated"] == "data-x", entry
+                assert entry["restored"] is True, entry
+                assert entry["thrown"] is None, entry
+                assert entry["beforeE"] == 600, entry
+                assert entry["afterE"] == 0, entry
+                assert entry["rc0"] is not None and entry["rc"] is not None, entry
+                assert entry["rc"] - entry["rc0"] >= 1, entry
+
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(400)
+                stopped_probe = _read_draw_probe(page, reset=True)
+                assert stopped_probe["transforms"] == 0, stopped_probe
+                assert stopped_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in stopped_probe["greenRects"])
+                _green_pixel_bbox(page)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_fail_closed_unsupported(result)
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_iframe_realm_setter_reset_fails_closed(monkeypatch):
+    """An iframe realm HTMLCanvasElement width setter called on the traced top
+    canvas performs a real native reset; the stale-shadow result must never be
+    ok (cross-realm fail closed or explicit cross-realm instrumentation)."""
+    with _bounded_temp_fixture(_IFRAME_REALM_SETTER_SCENE, "tmp-iframe-realm-") as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                assert idle_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in idle_probe["greenRects"])
+                _green_pixel_bbox(page)
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                page.wait_for_timeout(900)
+                patrol_probe = _read_draw_probe(page, reset=True)
+                assert patrol_probe["transforms"] > 0, patrol_probe
+                assert patrol_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in patrol_probe["greenRects"])
+                _green_pixel_bbox(page)
+                log = _probe_log(page)
+                assert log and log[-1]["kind"] == "iframe-realm-width-setter", log
+                entry = log[-1]
+                assert entry["distinctSetter"] is True, entry
+                assert entry["thrown"] is None, entry
+                assert entry["beforeE"] == 600, entry
+                assert entry["afterE"] == 0, entry
+                assert entry["rc0"] is not None and entry["rc"] is not None, entry
+
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(400)
+                stopped_probe = _read_draw_probe(page, reset=True)
+                assert stopped_probe["transforms"] == 0, stopped_probe
+                assert stopped_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in stopped_probe["greenRects"])
+                _green_pixel_bbox(page)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_cross_realm_fail_closed(result)
