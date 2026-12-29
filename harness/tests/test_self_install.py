@@ -79,9 +79,9 @@ class FakeRemote:
                     digest = hashlib.sha256(self.files[full].encode("utf-8")).hexdigest()
                     lines.append(f"{digest}  {rel}")
             return subprocess.CompletedProcess(argv, 0, stdout="\n".join(lines), stderr="")
-        if command.startswith("cat "):
-            path = shlex.split(command)[1]
-            return subprocess.CompletedProcess(argv, 0, stdout=self.files.get(path, ""), stderr="")
+        if command.startswith("if [ ! -e "):
+            path = shlex.split(command)[4]
+            return _receipt_read_process(argv, path, self.files)
         return subprocess.CompletedProcess(argv, 1, stdout="", stderr="unknown command")
 
     def _script(self, script: str) -> None:
@@ -667,10 +667,12 @@ def test_receipt_secret_fields_and_remote_errors_do_not_echo(tmp_path: Path, cap
             self.mode = mode
 
         def runner(self, argv, **kwargs):
-            if argv[-1].startswith("cat "):
+            if argv[-1].startswith("if [ ! -e "):
                 if self.mode == "exit":
                     return subprocess.CompletedProcess(argv, 1, stdout="", stderr=f"remote failed {secret}")
-                return subprocess.CompletedProcess(argv, 0, stdout='{"broken": "' + secret, stderr="")
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout="harness-receipt:present\n" + '{"broken": "' + secret, stderr=""
+                )
             return super().runner(argv, **kwargs)
 
     for mode in ("exit", "json"):
@@ -680,3 +682,134 @@ def test_receipt_secret_fields_and_remote_errors_do_not_echo(tmp_path: Path, cap
         assert rc == EXIT_UNAVAILABLE
         assert secret not in captured.out and secret not in captured.err
         assert "Traceback" not in captured.err
+
+
+def _receipt_read_process(argv, path: str, files: dict[str, str]):
+    if path not in files:
+        return subprocess.CompletedProcess(argv, 0, stdout="harness-receipt:absent\n", stderr="")
+    return subprocess.CompletedProcess(
+        argv, 0, stdout="harness-receipt:present\n" + files[path], stderr=""
+    )
+
+
+def test_receipt_absent_empty_and_safe_install_ids(tmp_path: Path):
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    install_id = "inst-0123456789ab"
+    with pytest.raises(SelfInstallError, match="install receipt not found"):
+        installer.verify(install_id)
+    with pytest.raises(SelfInstallError, match="install receipt not found"):
+        installer.rollback(install_id, execute=True)
+    assert remote.mutations() == 0 and len(remote.calls) == 2
+
+    files = (ManagedFile("etc/worker.toml", "runtime\n"),)
+    preview = installer.apply(files, execute=False)
+    assert preview["status"] == "preview" and remote.mutations() == 0
+    installed = installer.apply(files, execute=True)
+    assert installed["status"] == "installed"
+    assert installer.verify(installed["install_id"])["in_sync"] is True
+    assert installer.apply(files, execute=True)["status"] == "unchanged"
+
+    calls = len(remote.calls)
+    for bad in ("../escape", "inst-0123456789AB", "inst-0123456789abc", "inst-0123456789a/", ""):
+        with pytest.raises(SelfInstallError, match="invalid install ID"):
+            installer.verify(bad)
+        with pytest.raises(SelfInstallError, match="invalid install ID"):
+            installer.rollback(bad, execute=True)
+        assert len(remote.calls) == calls
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "returncode", "match"),
+    [
+        ("harness-receipt:present\n", "", 0, "install receipt is empty"),
+        ("harness-receipt:present\n \n\t", "", 0, "install receipt is empty"),
+        ("harness-receipt:present\nnull", "", 0, "unexpected shape"),
+        ("harness-receipt:present\n[\"not-a-receipt\"]", "", 0, "unexpected shape"),
+        ("", "", 0, "unexpected response"),
+        ("unknown\n", "", 0, "unexpected response"),
+        ("", "install receipt is unreadable", 4, "install receipt is unreadable"),
+        ("", "install receipt is not a regular file", 3, "not a regular file"),
+        ("harness-receipt:present\n", "cat: simulated read failure", 1, "remote call exited 1"),
+        ("", "cat: simulated read failure", 1, "remote call exited 1"),
+    ],
+    ids=["empty", "whitespace", "null-json", "list-json", "no-response", "unexpected-response",
+         "unreadable", "not-regular", "exit-after-marker", "exit-empty"],
+)
+def test_receipt_read_failures_fail_closed_and_keep_apply_guard(
+    tmp_path: Path, stdout: str, stderr: str, returncode: int, match: str
+):
+    class FailingReceiptRemote(FakeRemote):
+        def runner(self, argv, **kwargs):
+            if argv[-1].startswith("if [ ! -e "):
+                return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
+            return super().runner(argv, **kwargs)
+
+    remote = FailingReceiptRemote()
+    installer = _installer(tmp_path, remote)
+    install_id = "inst-0123456789ab"
+    files = (ManagedFile("etc/worker.toml", "runtime\n"),)
+    with pytest.raises(SelfInstallError, match=match):
+        installer.verify(install_id)
+    with pytest.raises(SelfInstallError, match=match):
+        installer.rollback(install_id, execute=True)
+    assert remote.mutations() == 0
+
+    plan = build_plan(installer.target, files, {})
+    remote.files[_receipt_path(plan.install_id)] = json.dumps(_receipt_doc(installer, plan.install_id))
+    mutations_before = remote.mutations()
+    with pytest.raises(SelfInstallError, match=match):
+        installer.apply(files, execute=True)
+    assert remote.mutations() == mutations_before
+
+
+def test_receipt_read_shell_distinguishes_absent_empty_and_wrong_type(tmp_path: Path):
+    class LocalShellReceiptRemote(FakeRemote):
+        def runner(self, argv, **kwargs):
+            command = argv[-1]
+            if command.startswith("if [ ! -e "):
+                proc = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False)
+                return subprocess.CompletedProcess(argv, proc.returncode, proc.stdout, proc.stderr)
+            return super().runner(argv, **kwargs)
+
+    remote = LocalShellReceiptRemote()
+    _, key, hosts = _env(tmp_path)
+    workspace = tmp_path / "worker"
+    target = InstallTarget(host="198.51.100.7", user="worker", workspace=str(workspace),
+                           fingerprint=FINGERPRINT, port=2222)
+    installer = SelfInstaller(target, runner=remote.runner, key_file=key, known_hosts_file=hosts)
+    install_id = "inst-0123456789ab"
+    path = workspace / ".harness-install" / f"{install_id}.json"
+
+    with pytest.raises(SelfInstallError, match="install receipt not found"):
+        installer.verify(install_id)
+
+    path.parent.mkdir(parents=True)
+    path.write_text("", encoding="utf-8")
+    with pytest.raises(SelfInstallError, match="install receipt is empty"):
+        installer.verify(install_id)
+
+    path.write_text(" \n\t\n", encoding="utf-8")
+    with pytest.raises(SelfInstallError, match="install receipt is empty"):
+        installer.verify(install_id)
+
+    path.write_text(json.dumps(_receipt_doc(installer, install_id)), encoding="utf-8")
+    check = installer.verify(install_id)
+    assert check["status"] == "active" and check["in_sync"] is False
+    assert check["drift"] == ["etc/worker.toml"]
+
+    if os.geteuid() != 0:
+        path.chmod(0o000)
+        with pytest.raises(SelfInstallError, match="install receipt is unreadable"):
+            installer.verify(install_id)
+        path.chmod(0o600)
+
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(SelfInstallError, match="not a regular file"):
+        installer.verify(install_id)
+    path.rmdir()
+    path.symlink_to(workspace / "receipt-target.json")
+    with pytest.raises(SelfInstallError, match="not a regular file"):
+        installer.verify(install_id)
+    assert remote.mutations() == 0
