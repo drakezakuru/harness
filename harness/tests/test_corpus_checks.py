@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -161,30 +162,85 @@ _CASE3_IDLE_PAIRS = ((1339, 41), (1339, 41), (1338, 40))
 _CASE3_PATROL_PAIRS = ((6179, 100), (6179, 100), (6180, 99))
 
 
-def _canvas_stage(pairs: tuple[tuple[int, int], ...], *, cell_tol: int = 10) -> list[list[int]]:
-    """Build four dark RGB frames with the requested pair total delta and changed channels."""
-    current = [0] * _CANVAS_CHANNELS
-    frames = [list(current)]
-    for total_delta, changed in pairs:
-        assert 0 <= changed <= _CANVAS_CHANNELS
-        base = (cell_tol + 1) * changed
-        spread = _CANVAS_CHANNELS - changed
-        remainder = total_delta - base
-        assert remainder >= 0
-        if spread == 0:
-            assert remainder == 0
+_CANVAS_BACKGROUND = (60, 40, 70)
+_CANVAS_ACTOR_COLOR = (101, 163, 13)
+_CANVAS_ACTOR_ORIGIN = (8, 17)
+_CANVAS_CELL_TOL = 10
+
+
+def _canvas_actor_cells(origin_x: int, origin_y: int = _CANVAS_ACTOR_ORIGIN[1]) -> set[tuple[int, int]]:
+    return {
+        (origin_x, origin_y),
+        (origin_x + 1, origin_y),
+        (origin_x, origin_y + 1),
+        (origin_x + 1, origin_y + 1),
+    }
+
+
+def _canvas_stage(
+    pairs: tuple[tuple[int, int], ...],
+    actor_positions: tuple[int, ...],
+) -> list[list[int]]:
+    """Build four RGB frames with the requested pair delta/channels and a green actor."""
+    assert len(actor_positions) == len(pairs) + 1
+    union_actor: set[tuple[int, int]] = set()
+    for origin_x in actor_positions:
+        union_actor |= _canvas_actor_cells(origin_x)
+    available_channels: list[int] = []
+    for y in range(36):
+        for x in range(48):
+            if (x, y) in union_actor:
+                continue
+            index = (y * 48 + x) * 3
+            available_channels.extend((index, index + 2))
+    cursor = 0
+    changes: dict[int, int] = {}
+
+    def frame_for(cells: set[tuple[int, int]]) -> list[int]:
+        frame: list[int] = []
+        for y in range(36):
+            for x in range(48):
+                red, green, blue = (
+                    _CANVAS_ACTOR_COLOR if (x, y) in cells else _CANVAS_BACKGROUND
+                )
+                frame.extend((red, green, blue))
+        for index, delta in changes.items():
+            frame[index] += delta
+        return frame
+
+    frames = [frame_for(_canvas_actor_cells(actor_positions[0]))]
+    actor_delta = sum(
+        abs(_CANVAS_ACTOR_COLOR[channel] - _CANVAS_BACKGROUND[channel])
+        for channel in range(3)
+    )
+    for index, (total_delta, changed) in enumerate(pairs):
+        old_cells = _canvas_actor_cells(actor_positions[index])
+        new_cells = _canvas_actor_cells(actor_positions[index + 1])
+        changed_actor_cells = len(old_cells - new_cells) + len(new_cells - old_cells)
+        actor_channels = changed_actor_cells * 3
+        actor_total = changed_actor_cells * actor_delta
+        background_channels = changed - actor_channels
+        background_total = total_delta - actor_total
+        assert background_channels >= 0 and background_total >= 0
+        if background_channels:
+            assert (
+                (_CANVAS_CELL_TOL + 1) * background_channels
+                <= background_total
+                <= 170 * background_channels
+            )
+            share, extra = divmod(
+                background_total - (_CANVAS_CELL_TOL + 1) * background_channels,
+                background_channels,
+            )
+            for offset in range(background_channels):
+                channel_index = available_channels[cursor]
+                cursor += 1
+                changes[channel_index] = changes.get(channel_index, 0) + (
+                    _CANVAS_CELL_TOL + 1 + share + (1 if offset < extra else 0)
+                )
         else:
-            assert remainder <= cell_tol * spread
-        nxt = list(current)
-        for index in range(changed):
-            nxt[index] += cell_tol + 1
-        if spread:
-            share, extra = divmod(remainder, spread)
-            for offset in range(spread):
-                nxt[changed + offset] += share + (1 if offset < extra else 0)
-        assert all(0 <= value <= 255 for value in nxt)
-        frames.append(nxt)
-        current = nxt
+            assert background_total == 0
+        frames.append(frame_for(new_cells))
     return frames
 
 
@@ -192,14 +248,28 @@ def _canvas_case_frames(
     idle_pairs: tuple[tuple[int, int], ...],
     patrol_pairs: tuple[tuple[int, int], ...],
     *,
+    patrol_moves_actor: bool = True,
     moving_stopped: bool = False,
 ) -> list[list[int]]:
-    stopped = (
-        [[0] * _CANVAS_CHANNELS, [20] * _CANVAS_CHANNELS,
-         [0] * _CANVAS_CHANNELS, [20] * _CANVAS_CHANNELS]
-        if moving_stopped else _canvas_stage(idle_pairs)
-    )
-    return _canvas_stage(idle_pairs) + _canvas_stage(patrol_pairs) + stopped
+    origin = _CANVAS_ACTOR_ORIGIN[0]
+    idle = _canvas_stage(idle_pairs, (origin,) * 4)
+    patrol_positions = (origin, origin + 2, origin + 2, origin + 2) if patrol_moves_actor else (origin,) * 4
+    patrol = _canvas_stage(patrol_pairs, patrol_positions)
+    if moving_stopped:
+        stopped: list[list[int]] = []
+        for index, origin_x in enumerate((origin, origin + 4, origin, origin + 4)):
+            background = (10, 10, 10) if index % 2 == 0 else (200, 30, 200)
+            actor = _canvas_actor_cells(origin_x)
+            frame: list[int] = []
+            for y in range(36):
+                for x in range(48):
+                    frame.extend(
+                        _CANVAS_ACTOR_COLOR if (x, y) in actor else background
+                    )
+            stopped.append(frame)
+    else:
+        stopped = _canvas_stage(idle_pairs, (origin,) * 4)
+    return idle + patrol + stopped
 
 
 class _FakeControl:
@@ -207,14 +277,20 @@ class _FakeControl:
         self,
         *,
         aria_pressed: str | None = None,
+        aria_checked: str | None = None,
         checked: bool | None = None,
         raise_on_checked: bool = False,
         page: _FakePage | None = None,
+        tag_name: str = "INPUT",
+        input_type: str = "checkbox",
     ) -> None:
         self.aria_pressed = aria_pressed
+        self.aria_checked = aria_checked
         self.checked = checked
         self.raise_on_checked = raise_on_checked
         self.page = page
+        self.tag_name = tag_name
+        self.input_type = input_type
         self.clicks = 0
 
     @property
@@ -228,13 +304,31 @@ class _FakeControl:
         return None
 
     def get_attribute(self, name: str) -> str | None:
-        return self.aria_pressed if name == "aria-pressed" else None
+        if name == "aria-pressed":
+            return self.aria_pressed
+        if name == "aria-checked":
+            return self.aria_checked
+        if name == "type":
+            return self.input_type
+        return None
 
     def evaluate(self, expression: str) -> object:
-        assert expression == "(el) => el.checked"
         if self.raise_on_checked:
-            raise RuntimeError("control is not a checkbox")
-        return self.checked
+            raise RuntimeError("control does not expose a checked property")
+        if expression == "(el) => el.checked":
+            return self.checked
+        if "tag" in expression and "checked" in expression:
+            return {
+                "tag": self.tag_name.lower(),
+                "tagName": self.tag_name,
+                "type": self.input_type.lower(),
+                "checked": self.checked,
+            }
+        if expression == "(el) => el.tagName":
+            return self.tag_name
+        if expression == "(el) => el.type":
+            return self.input_type
+        raise AssertionError(f"unexpected control expression: {expression[:80]!r}")
 
     def click(self) -> None:
         self.clicks += 1
@@ -407,6 +501,43 @@ def test_toggle_state_preserves_aria_checkbox_and_unknown_semantics(
 
 
 @pytest.mark.parametrize(
+    ("input_type", "reflected_checked"),
+    [
+        ("button", False),
+        ("button", True),
+        ("text", False),
+        ("text", True),
+        ("radio", False),
+        ("radio", True),
+    ],
+    ids=["button-false-reflection", "button-true-reflection",
+         "text-false-reflection", "text-true-reflection",
+         "radio-false-reflection", "radio-true-reflection"],
+)
+def test_toggle_state_rejects_non_checkbox_boolean_reflection(
+    input_type: str,
+    reflected_checked: bool,
+):
+    control = _FakeControl(
+        aria_pressed=None,
+        checked=reflected_checked,
+        tag_name="INPUT",
+        input_type=input_type,
+    )
+    assert corpus._toggle_state(control) is None
+
+
+def test_toggle_state_rejects_unsupported_control_checked_boolean():
+    control = _FakeControl(
+        aria_pressed=None,
+        checked=True,
+        tag_name="DIV",
+        input_type="button",
+    )
+    assert corpus._toggle_state(control) is None
+
+
+@pytest.mark.parametrize(
     ("case", "idle_pairs", "patrol_pairs", "expected_idle", "expected_patrol"),
     [
         ("case1-local-chrome", _CASE1_IDLE_PAIRS, _CASE1_PATROL_PAIRS,
@@ -444,11 +575,11 @@ def test_canvas_patrol_guard_accepts_observed_cases(
 
 
 @pytest.mark.parametrize(
-    ("idle_pairs", "patrol_pairs", "moving_stopped", "reason"),
+    ("idle_pairs", "patrol_pairs", "patrol_moves_actor", "moving_stopped", "reason"),
     [
-        (((0, 0),) * 3, ((0, 0),) * 3, False, "torch_static"),
-        (_CASE1_IDLE_PAIRS, _CASE1_IDLE_PAIRS, False, "patrol_static"),
-        (_CASE2_IDLE_PAIRS, _CASE2_PATROL_PAIRS, True, "patrol_not_stopped"),
+        (((0, 0),) * 3, ((0, 0),) * 3, False, False, "torch_static"),
+        (_CASE1_IDLE_PAIRS, _CASE1_IDLE_PAIRS, False, False, "patrol_static"),
+        (_CASE2_IDLE_PAIRS, _CASE2_PATROL_PAIRS, True, True, "patrol_not_stopped"),
     ],
     ids=["no-movement", "torch-only-no-patrol", "moving-after-stop"],
 )
@@ -457,10 +588,16 @@ def test_canvas_patrol_guard_keeps_negative_cases_failing(
     tmp_path: Path,
     idle_pairs: tuple[tuple[int, int], ...],
     patrol_pairs: tuple[tuple[int, int], ...],
+    patrol_moves_actor: bool,
     moving_stopped: bool,
     reason: str,
 ):
-    frames = _canvas_case_frames(idle_pairs, patrol_pairs, moving_stopped=moving_stopped)
+    frames = _canvas_case_frames(
+        idle_pairs,
+        patrol_pairs,
+        patrol_moves_actor=patrol_moves_actor,
+        moving_stopped=moving_stopped,
+    )
     result, _ = _run_canvas_check(monkeypatch, tmp_path, frames)
     assert result["passed"] is False, result
     assert result["reason"] == reason, result
@@ -493,3 +630,284 @@ def test_canvas_patrol_initial_control_semantics(
     stop_click = page.events.index(("click", expected_clicks))
     settle_wait = page.events.index(("wait", corpus.PATROL_SETTLE_MS))
     assert stop_click < settle_wait
+
+
+# Stateful first-party canvas scene for the guard regressions. Waits advance a
+# virtual clock, clicks change control state, and every sampled frame is drawn
+# from the current clock and control state (48x36 RGB like the real downsample).
+_STATE_SCENE_WIDTH = 48
+_STATE_SCENE_HEIGHT = 36
+_STATE_BACKGROUND = {
+    (x, y): (17, 26, 51)
+    for y in range(_STATE_SCENE_HEIGHT)
+    for x in range(_STATE_SCENE_WIDTH)
+}
+
+
+def _state_scene_frame(
+    t_ms: float,
+    *,
+    actor_x: float,
+    torch_cx: float,
+    torch_period_ms: float,
+    torch_phase_degrees: float,
+    torch_amplitude: float,
+    torch_radius: float,
+    torch_enabled: bool = True,
+    actor_enabled: bool = True,
+) -> list[int]:
+    """Render a static green actor plus a warm moving torch at time ``t_ms``."""
+    frame: list[int] = []
+    torch_x = 0.0
+    torch_y = 20.0
+    torch_reach = torch_radius + 2.0
+    if torch_enabled:
+        torch_x = torch_cx + torch_amplitude * math.sin(
+            2 * math.pi * t_ms / torch_period_ms + math.radians(torch_phase_degrees)
+        )
+    for y in range(_STATE_SCENE_HEIGHT):
+        for x in range(_STATE_SCENE_WIDTH):
+            red, green, blue = _STATE_BACKGROUND[(x, y)]
+            if actor_enabled and (x - actor_x) ** 2 + (y - 18) ** 2 <= 12:
+                red, green, blue = 101, 163, 13
+            if torch_enabled:
+                distance = math.hypot(x - torch_x, y - torch_y)
+                if distance <= torch_reach:
+                    weight = max(0.0, 1.0 - distance / torch_reach)
+                    red = min(255, red + int(240 * weight))
+                    green = min(255, green + int(180 * weight))
+                    blue = min(255, blue + int(40 * weight))
+            frame.extend((red, green, blue))
+    return frame
+
+
+class _StatefulControl:
+    def __init__(self, page: _StatefulCanvasPage, *, aria_pressed: str | None) -> None:
+        self.page = page
+        self.aria_pressed = aria_pressed
+        self.clicks = 0
+
+    @property
+    def first(self) -> _StatefulControl:
+        return self
+
+    def count(self) -> int:
+        return 1
+
+    def wait_for(self, **kwargs: object) -> None:
+        return None
+
+    def get_attribute(self, name: str) -> str | None:
+        return self.aria_pressed if name == "aria-pressed" else None
+
+    def evaluate(self, expression: str) -> object:
+        if expression == "(el) => el.checked":
+            return None  # a plain <button> has no boolean checked property
+        if "tag" in expression and "checked" in expression:
+            return {
+                "tag": "button",
+                "tagName": "BUTTON",
+                "type": "button",
+                "checked": None,
+            }
+        if expression == "(el) => el.tagName":
+            return "BUTTON"
+        if expression == "(el) => el.type":
+            return "button"
+        raise AssertionError(f"unexpected control expression: {expression[:80]!r}")
+
+    def click(self) -> None:
+        self.clicks += 1
+        if self.aria_pressed is not None:
+            self.aria_pressed = "false" if self.aria_pressed == "true" else "true"
+            self.page.active = self.aria_pressed == "true"
+        else:
+            self.page.active = not self.page.active
+        self.page.click_events.append(
+            {"click": self.clicks, "at_ms": self.page.now, "active": self.page.active}
+        )
+
+
+class _StatefulCanvas:
+    def __init__(self, page: _StatefulCanvasPage) -> None:
+        self.page = page
+
+    @property
+    def first(self) -> _StatefulCanvas:
+        return self
+
+    def count(self) -> int:
+        return 1
+
+    def wait_for(self, **kwargs: object) -> None:
+        return None
+
+    def evaluate(self, script: str) -> object:
+        if script == "(el) => el.tagName":
+            return "CANVAS"
+        if script != corpus._CANVAS_DOWNSAMPLE_JS:
+            raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
+        return self.page.render_current_frame()
+
+
+class _StatefulCanvasPage:
+    def __init__(
+        self,
+        *,
+        actor_cx: float,
+        torch_cx: float,
+        torch_phase_degrees: float,
+        torch_period_ms: float = 7200.0,
+        torch_amplitude: float = 14.0,
+        torch_radius: float = 4.0,
+        actor_motion_cells: float = 0.0,
+        actor_period_ms: float = 3600.0,
+        initial_aria: str | None = None,
+        torch_enabled: bool = True,
+        actor_enabled: bool = True,
+    ) -> None:
+        self.now = 0.0
+        self.active = initial_aria == "true"
+        self.actor_cx = actor_cx
+        self.torch_cx = torch_cx
+        self.torch_phase_degrees = torch_phase_degrees
+        self.torch_period_ms = torch_period_ms
+        self.torch_amplitude = torch_amplitude
+        self.torch_radius = torch_radius
+        self.actor_motion_cells = actor_motion_cells
+        self.actor_period_ms = actor_period_ms
+        self.torch_enabled = torch_enabled
+        self.actor_enabled = actor_enabled
+        self.frames_rendered = 0
+        self.rendered_times: list[float] = []
+        self.rendered_actor_positions: list[float] = []
+        self.click_events: list[dict[str, object]] = []
+        self.button = _StatefulControl(self, aria_pressed=initial_aria)
+        self.canvas = _StatefulCanvas(self)
+
+    def render_current_frame(self) -> list[int]:
+        actor_x = self.actor_cx
+        if self.active and self.actor_motion_cells:
+            actor_x = self.actor_cx + self.actor_motion_cells * math.sin(
+                2 * math.pi * self.now / self.actor_period_ms
+            )
+        self.frames_rendered += 1
+        self.rendered_times.append(self.now)
+        self.rendered_actor_positions.append(actor_x)
+        return _state_scene_frame(
+            self.now,
+            actor_x=actor_x,
+            torch_cx=self.torch_cx,
+            torch_period_ms=self.torch_period_ms,
+            torch_phase_degrees=self.torch_phase_degrees,
+            torch_amplitude=self.torch_amplitude,
+            torch_radius=self.torch_radius,
+            torch_enabled=self.torch_enabled,
+            actor_enabled=self.actor_enabled,
+        )
+
+    def on(self, event: str, handler: object) -> None:
+        return None
+
+    def route(self, pattern: str, handler: object) -> None:
+        return None
+
+    def goto(self, url: str, **kwargs: object) -> None:
+        return None
+
+    def get_by_role(self, role: str, name: object = None) -> object:
+        if role == "button":
+            return self.button
+        return _EmptyLocator()
+
+    def locator(self, selector: str) -> object:
+        assert selector == "canvas, svg"
+        return self.canvas
+
+    def evaluate_handle(self, script: str) -> _FakeHandle:
+        assert script == corpus._OGRE_PICK_JS
+        return _FakeHandle(None)
+
+    def wait_for_timeout(self, ms: int) -> None:
+        self.now += ms
+
+    def screenshot(self, **kwargs: object) -> bytes:
+        return b""
+
+
+def _run_stateful_canvas_check(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    page: _StatefulCanvasPage,
+) -> dict:
+    target = tmp_path / "stateful-canvas.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    return corpus.check_ogre(target)
+
+
+@pytest.mark.parametrize(
+    ("actor_cx", "torch_cx", "torch_phase_degrees"),
+    [(12.0, 36.0, 255.0), (34.0, 12.0, 75.0)],
+    ids=["actor-left-warm-torch-right-phase255",
+         "actor-right-warm-torch-left-phase75"],
+)
+def test_stateful_phase_shifted_warm_torch_with_static_actor_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    actor_cx: float,
+    torch_cx: float,
+    torch_phase_degrees: float,
+):
+    page = _StatefulCanvasPage(
+        actor_cx=actor_cx,
+        torch_cx=torch_cx,
+        torch_phase_degrees=torch_phase_degrees,
+    )
+    result = _run_stateful_canvas_check(monkeypatch, tmp_path, page)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+    assert result["details"]["idle_diff"] > 0, result
+    assert page.button.clicks >= 1
+    assert page.click_events and page.click_events[0]["active"] is True
+    assert page.frames_rendered >= 8
+
+
+def test_stateful_warm_torch_without_identifiable_actor_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _StatefulCanvasPage(
+        actor_cx=24.0,
+        torch_cx=36.0,
+        torch_phase_degrees=255.0,
+        actor_enabled=False,
+    )
+    result = _run_stateful_canvas_check(monkeypatch, tmp_path, page)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    assert page.button.clicks == 0
+
+
+def test_stateful_clickable_patrol_actor_motion_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _StatefulCanvasPage(
+        actor_cx=24.0,
+        torch_cx=36.0,
+        torch_phase_degrees=255.0,
+        actor_motion_cells=10.0,
+        initial_aria="false",
+    )
+    result = _run_stateful_canvas_check(monkeypatch, tmp_path, page)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    assert page.button.clicks == 2
+    assert [event["active"] for event in page.click_events] == [True, False]
+    idle_positions = page.rendered_actor_positions[:4]
+    patrol_positions = page.rendered_actor_positions[4:8]
+    stopped_positions = page.rendered_actor_positions[8:12]
+    assert all(position == 24.0 for position in idle_positions)
+    assert max(patrol_positions) - min(patrol_positions) > 1.0
+    assert all(position == 24.0 for position in stopped_positions)
