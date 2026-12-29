@@ -1511,10 +1511,129 @@ def _page_issues(page: Any, issues: list[dict[str, str]], allowed: str) -> None:
     page.route("**/*", route_request)
 
 
+def _watch_auxiliary_targets(
+    context: Any, page: Any, auxiliary_state: dict[str, Any]
+) -> None:
+    """Observe additional CDP page targets in the trace-owned context.
+
+    Playwright's BrowserContext ``page`` event can omit live auxiliary windows
+    created by anchor/form ``target`` + ``javascript:`` URLs.  A CDP session
+    attached to our main page reports those target creations; combing the
+    target list with ``Target.getTargets`` also catches an auxiliary page that
+    is already open before a sample is read.  Only targets in our traced
+    context (or targets whose context cannot be distinguished) are recorded,
+    and every observation is permanent fail-closed unsupported evidence.
+    """
+    new_cdp_session = getattr(context, "new_cdp_session", None)
+    if not callable(new_cdp_session):
+        if hasattr(context, "new_cdp_session"):
+            auxiliary_state["observer_error"] = True
+        return
+    try:
+        session = new_cdp_session(page)
+        send = getattr(session, "send", None)
+        on = getattr(session, "on", None)
+        if not callable(send) or not callable(on):
+            auxiliary_state["observer_error"] = True
+            return
+        info_response = send("Target.getTargetInfo")
+        info = info_response.get("targetInfo") if isinstance(info_response, dict) else None
+        main_id = info.get("targetId") if isinstance(info, dict) else None
+        if not isinstance(main_id, str) or not main_id:
+            auxiliary_state["observer_error"] = True
+            return
+        main_context_id = info.get("browserContextId") if isinstance(info, dict) else None
+
+        def consider_target(target_info: Any) -> None:
+            if auxiliary_state.get("observer_error"):
+                return
+            if not isinstance(target_info, dict):
+                auxiliary_state["observer_error"] = True
+                return
+            target_id = target_info.get("targetId")
+            if not isinstance(target_id, str) or not target_id:
+                auxiliary_state["observer_error"] = True
+                return
+            if target_id == main_id:
+                return
+            context_id = target_info.get("browserContextId")
+            if (isinstance(main_context_id, str) and main_context_id
+                    and isinstance(context_id, str) and context_id
+                    and context_id != main_context_id):
+                return
+            auxiliary_state["seen"] = True
+
+        def on_target_created(event: Any) -> None:
+            if not isinstance(event, dict):
+                auxiliary_state["observer_error"] = True
+                return
+            consider_target(event.get("targetInfo"))
+
+        def poll_targets() -> None:
+            if auxiliary_state.get("observer_error"):
+                return
+            try:
+                response = send("Target.getTargets")
+            except Exception:  # noqa: BLE001 - observer failure fails closed
+                auxiliary_state["observer_error"] = True
+                return
+            infos = response.get("targetInfos") if isinstance(response, dict) else None
+            if not isinstance(infos, list):
+                auxiliary_state["observer_error"] = True
+                return
+            for target_info in infos:
+                consider_target(target_info)
+
+        try:
+            on("Target.targetCreated", on_target_created)
+            send("Target.setDiscoverTargets", {"discover": True})
+        except Exception:  # noqa: BLE001 - observer unavailable must fail closed
+            auxiliary_state["observer_error"] = True
+            return
+        auxiliary_state["poll_targets"] = poll_targets
+    except Exception:  # noqa: BLE001 - observer setup failure must fail closed
+        auxiliary_state["observer_error"] = True
+
+
+def _refresh_auxiliary_state(auxiliary_state: dict[str, Any] | None) -> None:
+    if not auxiliary_state:
+        return
+    poll = auxiliary_state.get("poll_targets")
+    if callable(poll):
+        try:
+            poll()
+        except Exception:  # noqa: BLE001 - observer failure must fail closed
+            auxiliary_state["observer_error"] = True
+
+
 def _new_page(browser: Any, url: str, issues: list[dict[str, str]], *,
-              numerals: bool = False, canvas_trace: bool = False) -> Any:
+              numerals: bool = False, canvas_trace: bool = False,
+              auxiliary_state: dict[str, Any] | None = None) -> Any:
     context = browser.new_context(viewport={"width": 960, "height": 720})
     page = context.new_page()
+    if auxiliary_state is not None:
+        auxiliary_state.setdefault("seen", False)
+        auxiliary_state.setdefault("observer_error", False)
+        # PRE_C1_AUXILIARY_BROWSER_CONTEXT: watch the trace-owned BrowserContext
+        # for additional page targets (window.open, anchor/form target,
+        # javascript: URLs, etc.) after our own main page exists.  Every such
+        # auxiliary realm is unsupported forever, even if it closes immediately.
+        context_on = getattr(context, "on", None)
+        if callable(context_on):
+            def _on_auxiliary_page(other_page: Any) -> None:
+                try:
+                    if other_page is page:
+                        return
+                except Exception:  # noqa: BLE001 - weird fake identity
+                    return
+                auxiliary_state["seen"] = True
+            try:
+                context_on("page", _on_auxiliary_page)
+            except Exception:  # noqa: BLE001 - observer unavailable must fail closed
+                auxiliary_state["observer_error"] = True
+        elif hasattr(context, "on"):
+            auxiliary_state["observer_error"] = True
+        _watch_auxiliary_targets(context, page, auxiliary_state)
     _page_issues(page, issues, url)
     add_init_script = getattr(page, "add_init_script", None)
     if numerals:
@@ -1991,15 +2110,40 @@ def _trace_match_ops(
     return offsets
 
 
+def _trace_with_auxiliary_context(trace: Any, auxiliary_state: dict[str, Any] | None) -> Any:
+    """Attach permanent unsupported evidence when an auxiliary browsing context
+    was observed in the trace-owned Playwright BrowserContext."""
+    if not auxiliary_state:
+        return trace
+    seen = bool(auxiliary_state.get("seen"))
+    observer_error = bool(auxiliary_state.get("observer_error"))
+    if not seen and not observer_error:
+        return trace
+    code = "nested_realm_uninstrumented" if seen else "auxiliary_realm_observer_unavailable"
+    if isinstance(trace, dict):
+        updated = dict(trace)
+        existing = updated.get("unsupported")
+        if isinstance(existing, list):
+            codes = list(existing)
+            if code not in codes:
+                codes.append(code)
+        else:
+            codes = [code]
+        updated["unsupported"] = codes
+        return updated
+    return trace
+
+
 def _trace_phase_evidence(
-    traces: list[Any], baseline: list[dict[str, Any]] | None = None
+    traces: list[Any], baseline: list[dict[str, Any]] | None = None,
+    *, auxiliary_state: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     if not isinstance(traces, list) or not traces:
         return {"identified": False, "status": "missing", "range": 0.0,
                 "base_ops": None, "actor_ops": 0}
     parsed: list[list[dict[str, Any]]] = []
     for trace in traces:
-        status, ops = _trace_validate(trace)
+        status, ops = _trace_validate(_trace_with_auxiliary_context(trace, auxiliary_state))
         if status != "ok" or ops is None:
             return {"identified": False, "status": status, "range": 0.0,
                     "base_ops": baseline, "actor_ops": 0}
@@ -2060,7 +2204,9 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
-            page = _new_page(browser, url, issues, canvas_trace=True)
+            auxiliary_state: dict[str, Any] = {"seen": False, "observer_error": False}
+            page = _new_page(browser, url, issues, canvas_trace=True,
+                             auxiliary_state=auxiliary_state)
             details: dict[str, Any] = {"path": str(target)}
             button = _toggle(page, "patrol")
             if button is None:
@@ -2125,6 +2271,7 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
             elif is_canvas:
                 canvas = visual
                 idle_samples = _sample_canvas(page, canvas, 4, CANVAS_SAMPLE_MS)
+                _refresh_auxiliary_state(auxiliary_state)
                 idle_frames = [frame for frame, _ in idle_samples]
                 idle_traces = [trace for _, trace in idle_samples]
                 idle_diff, idle_cells = _pair_metrics(idle_frames)
@@ -2136,7 +2283,7 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                     idle_template = set().union(*idle_masks) if idle_masks else set()
                 idle_parts = _connected_components(idle_template) if idle_template else []
                 idle_foreground = _phase_foreground_evidence(idle_frames, idle_template, idle_parts)
-                idle_trace = _trace_phase_evidence(idle_traces)
+                idle_trace = _trace_phase_evidence(idle_traces, auxiliary_state=auxiliary_state)
                 details.update(mode="canvas-frames", idle_diff=round(idle_diff, 2),
                                idle_cells=round(idle_cells, 2),
                                idle_window_diff=round(idle_window_diff, 2),
@@ -2157,13 +2304,15 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 button.click()
                 page.wait_for_timeout(300)
                 patrol_samples = _sample_canvas(page, canvas, 4, CANVAS_SAMPLE_MS)
+                _refresh_auxiliary_state(auxiliary_state)
                 patrol_frames = [frame for frame, _ in patrol_samples]
                 patrol_traces = [trace for _, trace in patrol_samples]
                 patrol_diff, patrol_cells = _pair_metrics(patrol_frames)
                 patrol_window_diff, patrol_window_cells = _window_metrics(patrol_frames)
                 patrol_foreground = _phase_foreground_evidence(patrol_frames, idle_template, idle_parts)
                 foreground_shift_limit = max(CANVAS_FOREGROUND_MIN_SHIFT, 2 * idle_foreground["range"])
-                patrol_trace = _trace_phase_evidence(patrol_traces, idle_trace["base_ops"])
+                patrol_trace = _trace_phase_evidence(patrol_traces, idle_trace["base_ops"],
+                                                    auxiliary_state=auxiliary_state)
                 trace_shift_limit = max(CANVAS_TRACE_MIN_SHIFT, 2 * idle_trace["range"])
                 details.update(patrol_diff=round(patrol_diff, 2), patrol_cells=round(patrol_cells, 2),
                                patrol_window_diff=round(patrol_window_diff, 2),
@@ -2189,12 +2338,14 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 # back to its post before coming to rest).
                 page.wait_for_timeout(PATROL_SETTLE_MS)
                 stopped_samples = _sample_canvas(page, canvas, 4, CANVAS_SAMPLE_MS)
+                _refresh_auxiliary_state(auxiliary_state)
                 stopped_frames = [frame for frame, _ in stopped_samples]
                 stopped_traces = [trace for _, trace in stopped_samples]
                 stopped_diff, stopped_cells = _pair_metrics(stopped_frames)
                 stopped_window_diff, stopped_window_cells = _window_metrics(stopped_frames)
                 stopped_foreground = _phase_foreground_evidence(stopped_frames, idle_template, idle_parts)
-                stopped_trace = _trace_phase_evidence(stopped_traces, idle_trace["base_ops"])
+                stopped_trace = _trace_phase_evidence(stopped_traces, idle_trace["base_ops"],
+                                                     auxiliary_state=auxiliary_state)
                 details.update(stopped_diff=round(stopped_diff, 2),
                                stopped_cells=round(stopped_cells, 2),
                                stopped_window_diff=round(stopped_window_diff, 2),
@@ -2212,6 +2363,16 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
 
             if issues:
                 return _result(False, "page_errors", **details, issues=issues)
+            _refresh_auxiliary_state(auxiliary_state)
+            if auxiliary_state.get("seen") or auxiliary_state.get("observer_error"):
+                # Auxiliary page lifecycle was observed after the last trace
+                # sample; retain permanent unsupported evidence rather than ok.
+                code = ("nested_realm_uninstrumented"
+                        if auxiliary_state.get("seen") else "auxiliary_realm_observer_unavailable")
+                details.update(patrol_trace_status="unsupported",
+                               patrol_trace_actor_ops=0, patrol_trace_range=0.0,
+                               auxiliary_context_unsupported=code)
+                return _result(False, "patrol_unverified", **details, issues=issues)
             return _result(True, "ok", **details, torch_moved=True, patrol_moved=True, patrol_stopped=True)
     except Exception as exc:  # noqa: BLE001 - browser/runtime failure is an environment result
         return _result(False, "browser_error", path=str(target), error=f"{type(exc).__name__}: {exc}")
