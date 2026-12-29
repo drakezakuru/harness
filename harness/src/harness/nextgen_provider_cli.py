@@ -24,10 +24,10 @@ from typing import Any
 
 from .atomic_write import atomic_write_text
 from .model import validate_provider_call_receipt
-from .nextgen_policy import PolicyError, prebind_root
+from .nextgen_policy import NextGenPolicy, PolicyError, prebind_root
 from .nextgen_owner_integration import integrate_once
 from .nextgen_program_store import GenerationExecution, GenerationReview, read_composition_file
-from .nextgen_provider_adapter import provider_intent, trusted_provider_runner
+from .nextgen_provider_adapter import provider_grant, provider_intent, trusted_provider_runner
 from .nextgen_provider_inspection import inspect_provider_state
 from .nextgen_provider_preparation import _live_ack_values, prepare_live_once, prepare_once
 from .nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
@@ -103,15 +103,26 @@ def _private_directory(path: Path) -> None:
 
 def _load(arguments: argparse.Namespace, *, credentials: bool = False):
     composition = _composition(arguments.composition, arguments.harness_config)
+    # Bind mode to this single canonical load before any credentials, ACK or state effect.
+    if arguments.command == "run-offline" and not composition.offline:
+        raise ProviderConfigError("provider:offline_mode_required")
+    if arguments.command == "run-once" and composition.offline:
+        raise ProviderConfigError("provider:live_mode_required")
     binding = _clean_binding(composition)
     state = _state_path(arguments.state_dir, binding.path)
     if composition.target_edit is not None:
         # Prove exact source bytes before credentials, model construction or state creation.
         composition.validate_source_target(binding.path)
+    if arguments.command in {"run-offline", "run-once"}:
+        # Also validates title/input bounds and protected-target policy before
+        # any credential, ACK or state effect.
+        intent = provider_intent(binding, composition)
+        NextGenPolicy(provider_grant(composition), max_pending_candidates=1).validate_intent(intent)
     if credentials and (composition.offline or arguments.command == "run-offline"):
         composition.assert_credentials()
-    # Also validates title/input bounds before any process or state mutation.
-    provider_intent(binding, composition)
+    if arguments.command not in {"run-offline", "run-once"}:
+        # Also validates title/input bounds before any process or state mutation.
+        provider_intent(binding, composition)
     return composition, binding, state
 
 
@@ -386,6 +397,10 @@ def _run_receipt(store: NextGenStore, composition: ProviderComposition, *,
 
 
 def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
+    if arguments.command == "run-once" and arguments.pair_reviews:
+        # The old one-route acknowledgement cannot authorize pair-live. A
+        # separately reviewed two-route design and distinct ack are required.
+        raise ProviderConfigError("provider:pair_live_requires_distinct_ack")
     if arguments.command == "prepare-once":
         return prepare_once(arguments)
     if arguments.command == "prepare-live-once":
@@ -437,10 +452,6 @@ def _dispatch(arguments: argparse.Namespace) -> dict[str, Any]:
                              composition.config_digest)
             return {"command": "stop", "provider_calls": 0, **runner.stop()}
     composition, binding, state = _load(arguments, credentials=True)
-    if arguments.command == "run-once" and arguments.pair_reviews:
-        # The old one-route acknowledgement cannot authorize pair-live. A
-        # separately reviewed two-route design and distinct ack are required.
-        raise ProviderConfigError("provider:pair_live_requires_distinct_ack")
     live_ack_sha256 = _consume_live_ack(arguments, composition, state) \
         if arguments.command == "run-once" else ""
     if arguments.command == "run-once":
@@ -583,9 +594,6 @@ def main(argv=None, *, stdout=None, stderr=None) -> int:
         if arguments.command in {"validate", "inspect-once", "run-offline", "stop", "status"} \
                 and (arguments.live_ack or arguments.resume):
             raise ProviderConfigError("provider:unexpected_ack_or_resume")
-        if arguments.command == "run-offline" and not _composition(
-                arguments.composition, arguments.harness_config).offline:
-            raise ProviderConfigError("provider:offline_mode_required")
         result = _dispatch(arguments)
         print(canonical(result).decode("utf-8"), file=stdout)
         if arguments.command == "integrate-once" \
