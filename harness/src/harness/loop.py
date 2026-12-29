@@ -1179,8 +1179,10 @@ class AgentLoop:
             children = ChildManager(self._run_child, self.limits, depth=self.depth, parent_rights=self.allowed,
                                     owner=self.agent_id, budget=s.budget, cancel=s.cancel,
                                     should_stop=self._stop_requested, registry=s.registry,
+                                    workspace=s.workspace,
                                     recipe_dir=recipe_dir,
                                     on_background_result=self._on_background_result,
+                                    on_child_event=self._record_child_event,
                                     **({"max_parallel": sub_cfg.max_parallel,
                                         "max_spawns_per_call": sub_cfg.max_spawns_per_call,
                                         "max_live": sub_cfg.max_live} if sub_cfg is not None else {}))
@@ -1208,17 +1210,8 @@ class AgentLoop:
                    *, limits: Limits | None = None, per_invocation_model: str | None = None,
                    worktree: bool = False, background: bool = False,
                    task_id: str | None = None, resume_state: dict[str, Any] | None = None,
-                   zone: Any | None = None) -> ChildReport:
-        if self.s.child_observer is not None:
-            self.s.child_observer("child.started", {
-                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": redact(goal),
-                "background": background,
-                **({"task_id": task_id} if task_id is not None else {}),
-            })
-            # 0.1.4.6 contract 2: additive Desktop feed event (the legacy one above is unchanged).
-            self._emit_child_event("child_spawned", child_spawned_payload(
-                self.s.registry, child_id=child_id, parent=self.agent_id, role=role, goal=goal,
-                per_invocation_model=per_invocation_model))
+                   zone: Any | None = None,
+                   strict_worktree: bool = False, isolation_note: str | None = None) -> ChildReport:
         child_shared = self.s
         worktree_dir: Path | None = None
         if zone is not None:
@@ -1233,43 +1226,89 @@ class AgentLoop:
             child_shared = copy.copy(self.s)
             child_shared.workspace = worktree_dir
             child_shared.cfg = dc_replace(self.s.cfg, workspace=dc_replace(self.s.cfg.workspace, root=str(worktree_dir)))
-        elif worktree and (self.s.workspace / ".git").exists():
-            import copy
-            import subprocess
-            from dataclasses import replace as dc_replace
-            from .execution_base import BaseDescriptor, plan_worktree
+        elif worktree or strict_worktree:
+            strict = bool(strict_worktree)
+            if not (self.s.workspace / ".git").exists():
+                if strict:
+                    if isolation_note is None:
+                        self._record_child_event("child_isolation_failed", {
+                            "child_id": child_id, "role": role, "requested": "worktree",
+                            "fallback": None, "reason": "worktree_unavailable",
+                            "error": "worktree_unavailable",
+                        })
+                        raise ToolError(
+                            "worktree_unavailable: workspace не git-репозиторий; нужен isolation_note для shared"
+                        )
+                    # Explicit bounded note permits the visible degradation to shared.
+                    self._record_child_event("child_isolation_degraded", {
+                        "child_id": child_id, "role": role, "requested": "worktree",
+                        "fallback": "shared", "note": isolation_note, "reason": "not_git_workspace",
+                    })
+                    worktree_dir = None
+                # Legacy worktree=true outside Git keeps its documented shared fallback.
+            else:
+                import copy
+                import subprocess
+                from dataclasses import replace as dc_replace
+                from .execution_base import BaseDescriptor, plan_worktree
 
-            try:
-                head_sha = subprocess.check_output(
-                    ["git", "-C", str(self.s.workspace), "rev-parse", "HEAD"],
-                    text=True, stderr=subprocess.DEVNULL,
-                ).strip()
-                wt_root = self.s.session.dir.parent / "worktrees" / self.s.session.id
-                wt_root.mkdir(parents=True, exist_ok=True)
-                # Actual BaseDescriptor API: base_sha/files/deletions/dependencies. The worktree
-                # plan needs only the base revision and a stable base_id suffix.
-                base = BaseDescriptor(base_sha=head_sha, files=())
-                plan = plan_worktree(base, child_id.replace(".", "-"),
-                                     self.s.session.id.replace("_", "-"), wt_root)
-                for cmd in plan.commands:
-                    subprocess.run(cmd, cwd=str(self.s.workspace), check=True,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                candidate = wt_root / plan.directory
-                if not candidate.is_dir():
-                    raise RuntimeError("git worktree add не создал каталог")
-                worktree_dir = candidate
-                child_shared = copy.copy(self.s)
-                child_shared.workspace = worktree_dir
-                child_shared.cfg = dc_replace(self.s.cfg, workspace=dc_replace(self.s.cfg.workspace, root=str(worktree_dir)))
-            except Exception as exc:  # noqa: BLE001 — fallback to shared workspace, but never silently
-                LOGGER.warning("worktree isolation failed for %s: %s", child_id, type(exc).__name__)
-                self.s.session.append_step({
-                    "agent": self.agent_id, "kind": "child_worktree_failed", "child_id": child_id,
-                    "error": type(exc).__name__, "fallback": "shared_workspace",
-                })
-                self._line(f"[{child_id}] worktree-изоляция не создана ({type(exc).__name__}); "
-                           "ребёнок работает в общей рабочей папке")
-                worktree_dir = None
+                try:
+                    head_sha = subprocess.check_output(
+                        ["git", "-C", str(self.s.workspace), "rev-parse", "HEAD"],
+                        text=True, stderr=subprocess.DEVNULL,
+                    ).strip()
+                    wt_root = self.s.session.dir.parent / "worktrees" / self.s.session.id
+                    wt_root.mkdir(parents=True, exist_ok=True)
+                    # Actual BaseDescriptor API: base_sha/files/deletions/dependencies. The worktree
+                    # plan needs only the base revision and a stable base_id suffix.
+                    base = BaseDescriptor(base_sha=head_sha, files=())
+                    plan = plan_worktree(base, child_id.replace(".", "-"),
+                                         self.s.session.id.replace("_", "-"), wt_root)
+                    for cmd in plan.commands:
+                        subprocess.run(cmd, cwd=str(self.s.workspace), check=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    candidate = wt_root / plan.directory
+                    if not candidate.is_dir():
+                        raise RuntimeError("git worktree add не создал каталог")
+                except Exception as exc:  # noqa: BLE001 — strict refuses; legacy falls back visibly
+                    if strict:
+                        if isolation_note is None:
+                            self._record_child_event("child_isolation_failed", {
+                                "child_id": child_id, "role": role, "requested": "worktree",
+                                "fallback": None, "reason": "worktree_unavailable",
+                                "error": type(exc).__name__,
+                            })
+                            raise ToolError(f"worktree_unavailable: {type(exc).__name__}") from None
+                        self._record_child_event("child_isolation_degraded", {
+                            "child_id": child_id, "role": role, "requested": "worktree",
+                            "fallback": "shared", "note": isolation_note,
+                            "reason": "worktree_create_failed", "error": type(exc).__name__,
+                        })
+                        worktree_dir = None
+                    else:
+                        LOGGER.warning("worktree isolation failed for %s: %s", child_id, type(exc).__name__)
+                        self.s.session.append_step({
+                            "agent": self.agent_id, "kind": "child_worktree_failed", "child_id": child_id,
+                            "error": type(exc).__name__, "fallback": "shared_workspace",
+                        })
+                        self._line(f"[{child_id}] worktree-изоляция не создана ({type(exc).__name__}); "
+                                   "ребёнок работает в общей рабочей папке")
+                        worktree_dir = None
+                else:
+                    worktree_dir = candidate
+                    child_shared = copy.copy(self.s)
+                    child_shared.workspace = worktree_dir
+                    child_shared.cfg = dc_replace(self.s.cfg, workspace=dc_replace(self.s.cfg.workspace, root=str(worktree_dir)))
+        if self.s.child_observer is not None:
+            self.s.child_observer("child.started", {
+                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": redact(goal),
+                "background": background,
+                **({"task_id": task_id} if task_id is not None else {}),
+            })
+            # 0.1.4.6 contract 2: additive Desktop feed event (the legacy one above is unchanged).
+            self._emit_child_event("child_spawned", child_spawned_payload(
+                self.s.registry, child_id=child_id, parent=self.agent_id, role=role, goal=goal,
+                per_invocation_model=per_invocation_model))
         instruction_prefix = ""
         child_spec = self.s.registry.get(role)
         if child_spec.inject_agents_md:
@@ -3512,6 +3551,13 @@ class AgentLoop:
         # Never publish URLs, queries, selectors, or questions as progress.
         path = action.params.get("path")
         return f"{action.type} {json.dumps(redact(path), ensure_ascii=False)}" if isinstance(path, str) else action.type
+
+    def _record_child_event(self, name: str, payload: dict[str, Any]) -> None:
+        """Persist typed local-child events (isolation degradation/refusal) to session.jsonl."""
+        record: dict[str, Any] = {"agent": self.agent_id, "step": self.step, "kind": name}
+        record.update(payload)
+        record["kind"] = name
+        self.s.session.append_step(record)
 
     def _emit_child_event(self, name: str, payload: dict[str, Any]) -> None:
         """0.1.4.6 contract 2: child_* feed events; an observer failure never touches the cycle."""
