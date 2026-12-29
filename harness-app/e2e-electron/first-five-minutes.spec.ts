@@ -1,15 +1,21 @@
-import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { promisify } from "node:util";
+import { expect, test } from "@playwright/test";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
-import type { BridgeEvent, HarnessDesktopApi, RpcRequest, RpcResponse } from "../src/shared/ipc";
+import { access, lstat, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { basename, isAbsolute, join } from "node:path";
 import { messages } from "../src/renderer/i18n/messages";
+import {
+  bridge,
+  cycleEvents,
+  filesUnder,
+  launchFirstFiveElectron,
+  prepareFirstFiveWorkspace,
+  trustFirstFiveWorkspace,
+  waitFor,
+  type Frame,
+  type Native,
+} from "./support/first-five-launch";
 
 /** The app runs with `--lang=en-US`: every label the spec looks for is the dictionary's English text. */
 const L = (key: keyof typeof messages) => messages[key].en;
@@ -35,20 +41,6 @@ const L = (key: keyof typeof messages) => messages[key].en;
  * `finish` takes more indexes and shifts the whole script.
  */
 
-const here = dirname(fileURLToPath(import.meta.url));
-const appDir = join(here, "..");
-const repoRoot = join(appDir, "..");
-const require = createRequire(import.meta.url);
-const fromTest = createRequire(require.resolve("@playwright/test/package.json"));
-const fromPlaywright = createRequire(fromTest.resolve("playwright/package.json"));
-// Playwright's explicit executablePath branch does not preload its own Electron bootstrap: resolve the
-// pinned loader through pnpm links (as cycle-real-sidecar.spec.ts does).
-const loader = join(dirname(fromPlaywright.resolve("playwright-core/package.json")), "lib", "server", "electron", "loader.js");
-const run = promisify(execFile);
-
-type Frame = Record<string, unknown>;
-type Native = { app: ElectronApplication; page: Page; userData: string; events: () => Promise<Frame[]> };
-
 const act = (action: string, params: Record<string, unknown> = {}): object => ({ action, params });
 const FILE = "notes.txt";
 const BEFORE = "first line\nsecond line\n";
@@ -72,7 +64,7 @@ function cycleScript(): object[] {
 }
 
 /** `harness/tests/fixtures/mock_provider.py` as a child process: `PORT <n>` on stdout, one JSON line per call. */
-async function startMock(root: string): Promise<{ port: number; log: string; script: string; stop: () => Promise<void> }> {
+async function startMock(root: string, repoRoot: string): Promise<{ port: number; log: string; script: string; stop: () => Promise<void> }> {
   const python = process.env.SQWIDIX_E2E_PYTHON ?? join(repoRoot, "harness", ".venv", "bin", "python");
   if (!isAbsolute(python)) throw new Error("SQWIDIX_E2E_PYTHON must be an absolute path to a Python with the core's dependencies");
   const mock = join(repoRoot, "harness", "tests", "fixtures", "mock_provider.py");
@@ -109,196 +101,16 @@ async function mockCalls(log: string): Promise<Call[]> {
   return text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Call);
 }
 
-/**
- * `SQWIDIX_CLI` is one executable. The core of THIS checkout runs through the shared virtualenv interpreter
- * (its site-packages hold the dependencies) with `PYTHONPATH` on this worktree's sources, so the test
- * exercises the code of the branch and never another checkout.
- */
-async function cliWrapper(root: string): Promise<string> {
-  const python = process.env.SQWIDIX_E2E_PYTHON ?? join(repoRoot, "harness", ".venv", "bin", "python");
-  if (!isAbsolute(python)) throw new Error("SQWIDIX_E2E_PYTHON must be an absolute path");
-  await access(python, constants.X_OK);
-  const file = join(root, "bin", "sqwidix");
-  await mkdir(dirname(file), { recursive: true });
-  const src = [join(repoRoot, "harness", "src"), join(repoRoot, "harness-remote", "src")].join(":");
-  await writeFile(file, `#!/bin/sh\nexport PYTHONPATH=${JSON.stringify(src)}\nexec ${JSON.stringify(python)} -m sqwidix.cli "$@"\n`, { mode: 0o700 });
-  await chmod(file, 0o700);
-  return file;
-}
-
-/**
- * The core refuses `presets apply` in a folder it does not trust (`untrusted_workdir`: "Сначала: sqwidix trust
- * allow <workdir>"), and the desktop has no IPC for it (contract 4 has no trust operation; `folder.choose`,
- * `cycle.grant` and `cycle.start` never mark trust). So the scenario does what the owner would do — mark the
- * folder trusted through the core CLI in the SAME temporary HOME the app runs with — and checks the store on disk.
- */
-async function trustWorkspace(cli: string, root: string, workspace: string): Promise<void> {
-  const env: Record<string, string> = { HOME: join(root, "home"), PATH: process.env.PATH ?? "/usr/bin:/bin" };
-  for (const [name, leaf] of Object.entries({ XDG_CONFIG_HOME: "config", XDG_DATA_HOME: "data", XDG_STATE_HOME: "state" })) {
-    env[name] = join(root, leaf);
-  }
-  const { stdout } = await run(cli, ["trust", "allow", workspace, "--approve", "--json"], { env });
-  const decision = JSON.parse(stdout.trim().split("\n").at(-1)!) as Frame;
-  expect(decision["allowed"], `the core marked the folder trusted: ${String(decision["reason"])} / ${String(decision["discovery"])}`).toBe(true);
-  expect(decision["store"]).toBe(join(root, "home", ".sqwidix", "trusted.toml"));
-  const store = join(root, "home", ".sqwidix", "trusted.toml");
-  expect((await readFile(store, "utf8"))).toContain(workspace);
-  expect((await stat(store)).mode & 0o777).toBe(0o600);
-}
-
-async function launch(root: string, workspace: string, cli: string): Promise<Native> {
-  const env: Record<string, string> = {};
-  for (const name of ["PATH", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "LANG", "LC_ALL", "USER", "LOGNAME"]) {
-    const value = process.env[name];
-    if (value) env[name] = value;
-  }
-  for (const [name, leaf] of Object.entries({
-    HOME: "home", USERPROFILE: "home", XDG_CONFIG_HOME: "config", XDG_CACHE_HOME: "cache",
-    XDG_DATA_HOME: "data", XDG_STATE_HOME: "state", XDG_RUNTIME_DIR: "run", TMPDIR: "tmp",
-  })) {
-    env[name] = join(root, leaf);
-    await mkdir(env[name]!, { recursive: true, mode: 0o700 });
-  }
-  // An allow-listed environment: no provider keys, no proxies, no real HOME.
-  env.NO_PROXY = env.no_proxy = "127.0.0.1,localhost";
-  env.SQWIDIX_CLI = cli;
-  env.SQWIDIX_OWNER_API_BASE = "https://127.0.0.1:1";
-  const entry = join(appDir, "dist", "main", "index.cjs");
-  await access(entry).catch(() => { throw new Error("Build the app with `pnpm build` before the native E2E"); });
-  const executablePath = process.env.SQWIDIX_E2E_ELECTRON ?? require("electron") as string;
-  if (!isAbsolute(executablePath)) throw new Error("SQWIDIX_E2E_ELECTRON must be an absolute Electron binary path");
-  const { _electron } = await import("@playwright/test");
-  const app = await _electron.launch({
-    executablePath, args: ["-r", loader, "--lang=en-US", "--disable-background-networking", "--disable-setuid-sandbox", entry], cwd: appDir, env,
-    chromiumSandbox: true, timeout: 20_000,
-  });
-  try {
-    const userData = await app.evaluate(({ app: main }) => main.getPath("userData"));
-    const local = relative(root, userData);
-    if (local === ".." || local.startsWith("../") || isAbsolute(local)) throw new Error("Electron user data escaped the temporary test root");
-    // Only the test's native selections and confirmations are replaced; renderer, preload and bridge stay real.
-    await app.evaluate(({ dialog }, paths) => {
-      const d = dialog as unknown as Record<string, unknown>;
-      d.showOpenDialog = async (...args: unknown[]) => {
-        const opts = args.at(-1) as { properties?: string[] };
-        return opts?.properties?.includes("openDirectory") ? { canceled: false, filePaths: [paths.workspace] } : { canceled: true, filePaths: [] };
-      };
-      d.showMessageBox = async (...args: unknown[]) => {
-        const opts = args.at(-1) as { type?: string; buttons?: string[]; cancelId?: number };
-        // main asks with ["Cancel", "Allow once"]; the scenario accepts every native confirmation.
-        const accepted = opts?.type === "question" ? opts.buttons?.findIndex((label) => /^(allow once|allow|confirm|continue|save|apply|delete)$/i.test(label)) : undefined;
-        return { response: accepted !== undefined && accepted >= 0 ? accepted : opts?.cancelId ?? 0, checkboxChecked: false };
-      };
-    }, { workspace });
-    const page = await app.firstWindow({ timeout: 15_000 });
-    await page.waitForLoadState("domcontentloaded", { timeout: 8_000 });
-    page.setDefaultTimeout(10_000);
-    await expect.poll(() => page.evaluate(() => typeof (window as Window & { harnessDesktop?: HarnessDesktopApi }).harnessDesktop?.rpc === "function"), { timeout: 10_000 }).toBe(true);
-    await page.evaluate(() => {
-      const bridge = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
-      const recorded: Frame[] = [];
-      Object.assign(window, { __ffm: recorded });
-      bridge.onEvent((event: BridgeEvent) => { if (event.kind === "cycle") recorded.push(event.envelope); });
-    });
-    return { app, page, userData, events: () => page.evaluate(() => (window as unknown as { __ffm: Frame[] }).__ffm ?? []) };
-  } catch (error) {
-    await app.close();
-    throw error;
-  }
-}
-
-type Bridge = {
-  invoke: (op: string, params?: Record<string, unknown>, folderId?: string) => Promise<Frame>;
-  /** `folder.choose` / `folder.list` are RPC request types of their own, not `invoke` operations. */
-  chooseFolder: () => Promise<Frame | null>;
-  folders: () => Promise<Frame[]>;
-  stream: (op: string, params: Record<string, unknown>, folderId: string) => Promise<Frame>;
-  /** A mutation behind a native confirmation: `confirm.request` (auto-accepted by the stub) then the call. */
-  confirmed: (op: string, params: Record<string, unknown>, folderId?: string) => Promise<Frame | null>;
-};
-
-function bridge(page: Page): Bridge {
-  const rpc = (request: RpcRequest) => page.evaluate(async (req) => {
-    const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
-    return (await api.rpc(req as never)) as RpcResponse;
-  }, request as never);
-  const frame = (response: RpcResponse, what: string): Frame => {
-    if (!response.ok) throw new Error(`${what}: ${response.error.code} ${response.error.message ?? ""}`.trim());
-    return response.data as Frame;
-  };
-  // `invoke` answers with InvokeResult ({ ok, frames: [{ type, ... }] } | { ok: false, error }). A failed run is
-  // the core's answer and is reported as such — never returned as if it were a frame with missing fields.
-  const typed = async (op: string, pending: Promise<RpcResponse>): Promise<Frame> => {
-    const response = await pending;
-    if (response.ok) {
-      const result = response.data as Frame;
-      const frames = Array.isArray(result["frames"]) ? (result["frames"] as Frame[]) : [];
-      const found = [...frames].reverse().find((item) => item["type"] === op) ?? frames.at(-1);
-      if (!found) throw new Error(`${op}: missing typed frame in response`);
-      return found;
-    }
-    const error = (response.error ?? {}) as Frame;
-    throw new Error(`${op}: ${String(error["code"])} ${String(error["message"] ?? "")}`.trim());
-  };
-  return {
-    chooseFolder: async () => {
-      const response = await rpc({ type: "folder.choose" });
-      if (!response.ok) throw new Error(`folder.choose: ${response.error.code} ${response.error.message ?? ""}`.trim());
-      return (response.data as Frame | null) ?? null;
-    },
-    folders: async () => {
-      const response = await rpc({ type: "folder.list" });
-      if (!response.ok) throw new Error(`folder.list: ${response.error.code} ${response.error.message ?? ""}`.trim());
-      // `listFolders()` answers with the FolderDto array itself ({ id, name } rows).
-      return Array.isArray(response.data) ? (response.data as Frame[]) : [];
-    },
-    // `invoke` answers with InvokeResult ({ ok, frames: [{ type, ... }] }); return the typed frame, like invokeFrame().
-    invoke: (op, params, folderId) => typed(op, rpc({ type: "invoke", op: op as never, params, folderId })),
-    stream: async (op, params, folderId) => frame(await rpc({ type: "stream.start", op: op as never, params, folderId }), op),
-    confirmed: async (op, params, folderId) => {
-      const confirmation = frame(await rpc({ type: "confirm.request", op: op as never, params, folderId }), `confirm ${op}`);
-      if (confirmation["confirmed"] !== true || typeof confirmation["confirmationId"] !== "string") return null;
-      return typed(op, rpc({ type: "invoke", op: op as never, params, folderId, confirmationId: confirmation["confirmationId"] }));
-    },
-  };
-}
-
-async function filesUnder(dir: string): Promise<string[]> {
-  const walk = async (current: string): Promise<string[]> => {
-    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
-    const out: string[] = [];
-    for (const entry of entries) {
-      const path = join(current, entry.name);
-      if (entry.isDirectory()) out.push(...await walk(path));
-      else if (entry.isFile()) out.push(path);
-    }
-    return out;
-  };
-  return walk(dir);
-}
-
-async function waitFor<T>(read: () => Promise<T | undefined>, what: string, timeout = 30_000): Promise<T> {
-  let found: T | undefined;
-  await expect.poll(async () => { found = await read(); return found !== undefined; }, { timeout, message: `Expected ${what}` }).toBe(true);
-  return found!;
-}
-
-const cycleEvents = async (native: Native, name: string) => (await native.events()).filter((e) => e["event"] === name);
-
 test("Electron «первые 5 минут»: send → 2 subagents → question → permission → diff → save preset → apply preset", async () => {
   test.setTimeout(240_000);
-  const root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-ffm-"));
-  const workspace = join(root, "first-five-minutes");
+  const fixture = await prepareFirstFiveWorkspace();
+  const { root, workspace, cli } = fixture;
   let mock: Awaited<ReturnType<typeof startMock>> | undefined;
   let native: Native | undefined;
   try {
-    await mkdir(workspace);
-    await run("git", ["init", "-q", workspace]);
-    await writeFile(join(workspace, FILE), BEFORE);
-    await writeFile(join(workspace, "AGENTS.md"), "ПРАВИЛО-ПРОЕКТА: отвечай кратко.\n");
-    const cli = await cliWrapper(root);
-    mock = await startMock(root);
-    native = await test.step("1. Launch sandboxed Electron with a temporary HOME", () => launch(root, workspace, cli));
+    expect(fixture.trust, "prepare leaves the workspace untrusted until step 12").toBeNull();
+    mock = await startMock(root, fixture.repoRoot);
+    native = await test.step("1. Launch sandboxed Electron with a temporary HOME", () => launchFirstFiveElectron(fixture));
     const page = native.page;
     const b = bridge(page);
 
@@ -483,8 +295,68 @@ test("Electron «первые 5 минут»: send → 2 subagents → question 
     });
 
     await test.step("12. Apply the preset: a new session starts from the saved context (IPC → CLI, native confirmation)", async () => {
-      // Without trust the core answers `preset_untrusted` and creates nothing (see trustWorkspace).
-      await trustWorkspace(cli, root, workspace);
+      // The legitimate subagent save in step 3 created `~/.sqwidix` before CLI trust. Core intentionally
+      // preserves that existing directory (0755 on CI) while writing only trusted.toml as exact 0600.
+      const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+      expect(uid, "POSIX owner id is available for private profile proof").toBeDefined();
+      const rootStat = await lstat(root);
+      expect(rootStat.isDirectory(), "private root is a real directory").toBe(true);
+      expect(rootStat.isSymbolicLink(), "private root is not a symlink").toBe(false);
+      expect(rootStat.uid, "private root is owned by the current user").toBe(uid);
+      expect(rootStat.mode & 0o777, "private root mode is 0700").toBe(0o700);
+      expect((await realpath(root)), "private root is canonical").toBe(root);
+      const homeDir = join(root, "home");
+      const homeStat = await lstat(homeDir);
+      expect(homeStat.isDirectory(), "private HOME is a real directory").toBe(true);
+      expect(homeStat.isSymbolicLink(), "private HOME is not a symlink").toBe(false);
+      expect(homeStat.uid, "private HOME is owned by the current user").toBe(uid);
+      expect(homeStat.mode & 0o777, "private HOME mode is 0700").toBe(0o700);
+      const privateDir = join(homeDir, ".sqwidix");
+      const storePath = join(privateDir, "trusted.toml");
+      const dirBefore = await lstat(privateDir);
+      expect(dirBefore.isDirectory(), "pre-existing trust directory is a real directory").toBe(true);
+      expect(dirBefore.isSymbolicLink(), "pre-existing trust directory is not a symlink").toBe(false);
+      expect(dirBefore.uid, "pre-existing trust directory owner matches").toBe(uid);
+      expect(dirBefore.mode & 0o777, "subagent save left legacy .sqwidix mode 0755").toBe(0o755);
+      expect(dirBefore.mode & 0o022, "legacy trust directory has no group/world write").toBe(0);
+      expect(await realpath(privateDir), "trust directory is canonical inside private HOME").toBe(privateDir);
+      // Without trust the core answers `preset_untrusted` and creates nothing (see trustFirstFiveWorkspace).
+      await expect(lstat(storePath), "trust store does not exist before deferred step-12 trust")
+        .rejects.toMatchObject({ code: "ENOENT" });
+      const trust = await trustFirstFiveWorkspace(cli, root, workspace);
+      const dirAfter = await lstat(privateDir);
+      expect(dirAfter.mode & 0o777, "CLI trust preserves the pre-existing 0755 directory").toBe(0o755);
+      expect(trust.verified, "real CLI trust verification is observed").toBe(true);
+      expect(trust.allowed, "core allowed folder trust").toBe(true);
+      expect(trust.trusted, "core reports folder trusted").toBe(true);
+      expect(trust.storePathMatches, "CLI trust store path is the private HOME store").toBe(true);
+      expect(trust.store.exists, "private trust store exists").toBe(true);
+      expect(trust.store.regularFile, "private trust store is a regular file").toBe(true);
+      expect(trust.store.mode, "private trust store mode is 0600").toBe(0o600);
+      expect(trust.store.modeMatches, "exact file mode check remains strict").toBe(true);
+      expect(trust.store.fileOwnerMatches, "private trust store owner matches").toBe(true);
+      expect(trust.store.directoryMode, "legacy pre-existing directory mode observed").toBe(0o755);
+      expect(trust.store.directoryModeMatches, "exact 0700 dir check is truthful, not manufactured").toBe(false);
+      expect(trust.store.directoryCompatible, "legacy directory satisfies secure compatibility proof").toBe(true);
+      expect(trust.store.directoryIsDirectory, "trust directory observed as directory").toBe(true);
+      expect(trust.store.directoryNotSymlink, "trust directory is not a symlink").toBe(true);
+      expect(trust.store.directoryOwnerMatches, "trust directory owner matches").toBe(true);
+      expect(trust.store.directoryNoGroupWorldWrite, "trust directory has no group/world write").toBe(true);
+      expect(trust.store.directoryContainedInPrivateRoot, "trust directory is inside private root").toBe(true);
+      expect(trust.store.directoryContainedInPrivateHome, "trust directory is inside private HOME").toBe(true);
+      expect(trust.store.parsed, "trust store content is parsed").toBe(true);
+      expect(trust.store.containsWorkspace, "trust store contains the private workspace").toBe(true);
+      expect(trust.store.observed, "trust store filesystem observation is complete").toBe(true);
+      expect(trust.storeDirectoryCompatible, "top-level trust proof reports directory compatibility").toBe(true);
+      expect(trust.storeDirectoryMode, "top-level trust proof reports actual legacy directory mode").toBe(0o755);
+      expect(trust.storeDirectoryModeMatches, "top-level exact 0700 claim remains false for legacy directory").toBe(false);
+      expect(trust.storeFileOwnerMatches, "top-level trust proof reports file ownership").toBe(true);
+      const storeStat = await lstat(storePath);
+      expect(storeStat.isFile(), "trusted.toml is a regular file").toBe(true);
+      expect(storeStat.isSymbolicLink(), "trusted.toml is not a symlink").toBe(false);
+      expect(storeStat.uid, "trusted.toml is owned by the current user").toBe(uid);
+      expect(storeStat.mode & 0o777, "trusted.toml actual mode is 0600").toBe(0o600);
+      expect(await readFile(storePath, "utf8"), "trusted.toml records the private workspace").toContain(workspace);
       const applied = await b.confirmed("presets.apply", { presetSlug }, folderId);
       expect(applied, "the native confirmation accepted the apply").not.toBeNull();
       const session = String(applied!["session"]);
@@ -537,7 +409,7 @@ test("Electron «первые 5 минут»: send → 2 subagents → question 
     if (native) console.error(`[first-five-minutes] failure detail${await detail()}`);
     throw error;
   } finally {
-    if (native) await native.app.close().catch(() => {});
+    if (native) await native.cleanup().catch(() => {});
     if (mock) await mock.stop().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }
