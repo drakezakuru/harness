@@ -21,7 +21,7 @@ from typing import Any
 
 from .exit_codes import EXIT_CONFLICT, EXIT_OK, EXIT_PARTIAL
 from .safety import redact
-from .session import READABLE_VERSIONS
+from .session import READABLE_VERSIONS, VALID_TOOL_INTENT_STATUSES
 from .session_export_guard import (
     JournalReadResult,
     SessionExportGuardError,
@@ -1139,15 +1139,34 @@ class _Projector:
         }
 
     def _last_in_flight(self) -> dict[str, Any]:
+        latest_valid_by_intent: dict[str, tuple[int, dict[str, Any]]] = {}
+        for seq, rec in self.records:
+            if rec.get("kind") != "tool_intent":
+                continue
+            intent_id = rec.get("intent_id")
+            if not (_is_str(intent_id) and intent_id):
+                continue
+            status = rec.get("status")
+            if not (_is_str(status) and status in VALID_TOOL_INTENT_STATUSES):
+                continue
+            current = latest_valid_by_intent.get(intent_id)
+            if current is None or seq > current[0]:
+                latest_valid_by_intent[intent_id] = (seq, rec)
         candidates: list[tuple[int, dict[str, Any]]] = []
         for seq, rec in self.records:
             kind = rec.get("kind")
             if kind == "tool_intent":
+                intent_id = rec.get("intent_id")
+                if _is_str(intent_id) and intent_id:
+                    latest = latest_valid_by_intent.get(intent_id)
+                    if latest is None or latest[0] != seq:
+                        continue
                 status = rec.get("status")
                 if _is_str(status) and status in ("pending", "running", "interrupted"):
                     candidates.append((seq, rec))
             elif kind == "turn_interrupted":
                 candidates.append((seq, rec))
+        candidates.sort(key=lambda item: item[0])
         total = len(candidates)
         kept = candidates[-self.list_cap :] if self.list_cap > 0 else []
         omitted = total - len(kept)
@@ -1160,7 +1179,7 @@ class _Projector:
                 _pointer("session.jsonl", first_omitted_seq, first_kind if _is_str(first_kind) else "entries"),
             )
         entries = [self._in_flight_entry(i, seq, rec) for i, (seq, rec) in enumerate(kept)]
-        status = "present" if total > 0 else "not_recorded"
+        status = "present" if kept else "not_recorded"
         return {
             "status": status,
             "entries": entries,

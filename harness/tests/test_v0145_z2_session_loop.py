@@ -93,6 +93,91 @@ def test_session_journal_append_does_not_follow_symlink(tmp_path):
     assert target.read_text(encoding="utf-8") == "keep"
 
 
+def _private_journal_fixture(tmp_path: Path, sid: str, initial: bytes | None):
+    base = tmp_path / "sessions"
+    base.mkdir(mode=0o700)
+    os.chmod(base, 0o700)
+    sdir = base / sid
+    sdir.mkdir(mode=0o700)
+    os.chmod(sdir, 0o700)
+    journal = sdir / "session.jsonl"
+    if initial is not None:
+        journal.write_bytes(initial)
+        os.chmod(journal, 0o600)
+    return base, sdir, journal
+
+
+def test_session_journal_append_separates_valid_no_lf_tail_and_keeps_seq(tmp_path):
+    first = b'{"kind":"start","task":"old"}'
+    base, sdir, journal = _private_journal_fixture(tmp_path, "tail-valid", first)
+    transcript = sdir / "transcript.jsonl"
+    transcript.write_bytes(b'{"role":"user","content":"old"}')
+    os.chmod(transcript, 0o600)
+
+    session = Session(base, "tail-valid")
+    seen: list[int] = []
+    session.observer = lambda seq, kind, text: seen.append(seq)
+    session.append_step({"kind": "step", "agent": "root", "step": 1, "action": "read", "note": "next"})
+    raw = journal.read_bytes()
+    assert raw.startswith(first + b"\n")
+    lines = raw.split(b"\n")
+    assert lines[-1] == b"" and len(lines) == 3
+    assert json.loads(lines[0].decode("utf-8")) == {"kind": "start", "task": "old"}
+    assert json.loads(lines[1].decode("utf-8"))["note"] == "next"
+    assert seen == [2]
+    assert _mode(journal) == 0o600 and _mode(sdir) == 0o700
+
+    session.append_transcript({"role": "assistant", "content": "reply"})
+    tlines = transcript.read_bytes().split(b"\n")
+    assert tlines[-1] == b"" and len(tlines) == 3
+    assert json.loads(tlines[0].decode("utf-8")) == {"role": "user", "content": "old"}
+    assert json.loads(tlines[1].decode("utf-8")) == {"role": "assistant", "content": "reply"}
+    assert _mode(transcript) == 0o600
+
+
+def test_session_journal_append_keeps_torn_corrupt_tail_and_separates_new_row(tmp_path):
+    before = b'{"kind":"start","task":"safe"}\n{"kind":"step","task":"TORN_TAIL'
+    base, sdir, journal = _private_journal_fixture(tmp_path, "torn-tail", before)
+    synth_key = "sk-" + "abcdefghijklmnopqrstuvwxyz123456"
+    session = Session(base, "torn-tail")
+    seen: list[int] = []
+    session.observer = lambda seq, kind, text: seen.append(seq)
+    session.append_step({"kind": "step", "agent": "root", "step": 1,
+                         "note": "Authorization: Bearer " + synth_key})
+    raw = journal.read_bytes()
+    assert raw.startswith(before + b"\n") and raw[:len(before)] == before
+    lines = raw.split(b"\n")
+    assert lines[-1] == b"" and len(lines) == 4
+    assert lines[0] == b'{"kind":"start","task":"safe"}'
+    assert lines[1] == b'{"kind":"step","task":"TORN_TAIL'
+    with pytest.raises(ValueError):
+        json.loads(lines[1].decode("utf-8"))
+    row = json.loads(lines[2].decode("utf-8"))
+    assert row["kind"] == "step" and row["note"].endswith("[секрет вырезан]")
+    assert synth_key not in raw.decode("utf-8")
+    assert seen == [3]
+    assert _mode(journal) == 0o600 and _mode(sdir) == 0o700
+
+
+@pytest.mark.parametrize("initial", [None, b"", b'{"kind":"start","task":"ok"}\n'])
+def test_session_journal_append_does_not_prepend_lf_when_missing_empty_or_terminated(tmp_path, initial):
+    base, sdir, journal = _private_journal_fixture(tmp_path, "plain", initial)
+    session = Session(base, "plain")
+    seen: list[int] = []
+    session.observer = lambda seq, kind, text: seen.append(seq)
+    session.append_step({"kind": "step", "agent": "root", "step": 1, "action": "read"})
+    raw = journal.read_bytes()
+    assert not raw.startswith(b"\n")
+    if initial:
+        assert raw.startswith(initial)
+    old_lines = 0 if not initial else initial.count(b"\n") + (0 if initial.endswith(b"\n") else 1)
+    lines = raw.split(b"\n")
+    assert lines[-1] == b"" and len(lines) - 1 == old_lines + 1 and b"" not in lines[:-1]
+    assert json.loads(lines[-2].decode("utf-8"))["kind"] == "step"
+    assert seen == [old_lines + 1]
+    assert _mode(journal) == 0o600 and _mode(sdir) == 0o700
+
+
 def test_resume_hardens_old_session_and_journals_one_event(tmp_path):
     base = tmp_path / "sessions"
     sdir = base / "old"
