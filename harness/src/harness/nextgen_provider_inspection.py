@@ -382,8 +382,10 @@ def _read_records(state: Path, attempt: AttemptRecord | None) -> list[dict[str, 
 
 
 def _typed_records(records: list[dict[str, Any]], task: TaskRecord,
-                   attempt: AttemptRecord | None,
-                   expected_generation_id: str | None):
+                   attempt: AttemptRecord | None = None,
+                   expected_generation_id: str | None = None):
+    # Two-argument calls preserve the reviewer/owner helper contract: full attempt
+    # lineage checks apply when the caller supplies the inspected attempt context.
     candidates = []
     reviews = []
     nonpasses = []
@@ -401,17 +403,18 @@ def _typed_records(records: list[dict[str, Any]], task: TaskRecord,
             original = item["lease"]
             if not execution.candidate.same_lineage(original, task.intent.intent_digest, task.intent.parent_base_sha):
                 _fail("provider:composition_lineage")
-            if attempt is None or expected_generation_id is None \
-                    or (original.run_id, original.run_epoch, original.attempt_id,
-                        original.epoch, original.task_id) != (
-                        attempt.run_id, attempt.run_epoch, attempt.attempt_id,
-                        attempt.lease_epoch, attempt.task_id) \
-                    or (execution.candidate.run_id, execution.candidate.run_epoch,
-                        execution.candidate.attempt_id, execution.candidate.lease_epoch,
-                        execution.candidate.task_id, execution.candidate.generation_id) != (
-                        attempt.run_id, attempt.run_epoch, attempt.attempt_id,
-                        attempt.lease_epoch, attempt.task_id, expected_generation_id):
-                _fail("provider:composition_lineage")
+            if attempt is not None or expected_generation_id is not None:
+                if attempt is None or expected_generation_id is None \
+                        or (original.run_id, original.run_epoch, original.attempt_id,
+                            original.epoch, original.task_id) != (
+                            attempt.run_id, attempt.run_epoch, attempt.attempt_id,
+                            attempt.lease_epoch, attempt.task_id) \
+                        or (execution.candidate.run_id, execution.candidate.run_epoch,
+                            execution.candidate.attempt_id, execution.candidate.lease_epoch,
+                            execution.candidate.task_id, execution.candidate.generation_id) != (
+                            attempt.run_id, attempt.run_epoch, attempt.attempt_id,
+                            attempt.lease_epoch, attempt.task_id, expected_generation_id):
+                    _fail("provider:composition_lineage")
             candidates.append(execution)
         elif kind == "reviewed":
             try:
@@ -423,14 +426,23 @@ def _typed_records(records: list[dict[str, Any]], task: TaskRecord,
                 nonpass = GenerationNonpass.from_dict(raw)
             except (WorkError, ValueError, TypeError) as exc:
                 raise ProviderInspectionError("provider:composition_lineage") from exc
-            if attempt is None or expected_generation_id is None \
-                    or nonpass.generation_id != expected_generation_id \
-                    or (item["lease"].run_id, item["lease"].run_epoch, item["lease"].attempt_id,
-                        item["lease"].epoch, item["lease"].task_id) != (
+            lease = item["lease"]
+            if attempt is None or expected_generation_id is None:
+                expected = digest_json({
+                    "run_id": lease.run_id, "run_epoch": lease.run_epoch,
+                    "attempt_id": lease.attempt_id, "lease_epoch": lease.epoch,
+                    "task_id": lease.task_id, "intent_digest": task.intent.intent_digest,
+                    "parent_base_sha": task.intent.parent_base_sha,
+                })
+                if nonpass.generation_id != expected:
+                    _fail("provider:composition_lineage")
+            elif nonpass.generation_id != expected_generation_id \
+                    or (lease.run_id, lease.run_epoch, lease.attempt_id,
+                        lease.epoch, lease.task_id) != (
                         attempt.run_id, attempt.run_epoch, attempt.attempt_id,
                         attempt.lease_epoch, attempt.task_id) \
                     or nonpass.reason == _EXPIRED_NONPASS_REASON \
-                    and item["lease"].task_revision != attempt.task_revision:
+                    and lease.task_revision != attempt.task_revision:
                 _fail("provider:composition_lineage")
             nonpasses.append(nonpass)
         elif kind == "review_reserved":

@@ -2927,3 +2927,19 @@ def test_rehashed_boolean_schema_version_is_rejected_without_boolean_flag_loss(t
     report = _expiry_public(fixture)
     assert report["candidate"] == {"present": False, "accepted": False, "pending": False}
     assert report["model_verified"] is False
+
+
+def test_owner_two_argument_typed_records_compatibility_preserved(tmp_path):
+    fixture = _expiry_candidate_fixture(tmp_path, "pending")
+    case = fixture["case"]
+    current = provider_inspection._read_main_state(
+        case["state"], fixture["composition"], case["binding"])
+    records = provider_inspection._read_records(case["state"], current["attempt"])
+    execution, review, nonpass, reservations, observations, evidence = \
+        provider_inspection._typed_records(records, current["task"])
+    assert execution is not None and execution.candidate == fixture["candidate"]
+    assert review is None and nonpass is None
+    assert reservations == [] and observations == [] and evidence == []
+    # The full inspection path still supplies the attempt/generation context and
+    # gets the same typed result without breaking the two-argument owner helper.
+    assert _expiry_public(fixture)["candidate"]["pending"] is True
