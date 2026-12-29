@@ -425,6 +425,43 @@ class SelfInstaller:
             f"systemctl --user is-active --quiet {_UNIT_NAME}\n"
         )
 
+    def _validate_receipt(self, install_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
+        """Fail closed on malformed remote receipts before any field is consumed."""
+        if receipt.get("install_id") != install_id:
+            raise SelfInstallError("install receipt does not match the target")
+        target = receipt.get("target")
+        expected = self.target.to_dict()
+        if (not isinstance(target, dict) or set(target) != set(expected)
+                or any(type(target[key]) is not type(value) or target[key] != value
+                       for key, value in expected.items())):
+            raise SelfInstallError("install receipt does not match the target")
+        files = receipt.get("files")
+        if not isinstance(files, dict):
+            raise SelfInstallError("install receipt has an invalid files section")
+        for rel, digest in files.items():
+            if not isinstance(rel, str) or not isinstance(digest, str):
+                raise SelfInstallError("install receipt has an invalid files section")
+            try:
+                ManagedFile(rel, "")
+            except SelfInstallError:
+                raise SelfInstallError("install receipt has an invalid files section") from None
+            if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                raise SelfInstallError("install receipt has an invalid files section")
+        previous = receipt.get("previous")
+        if not isinstance(previous, dict):
+            raise SelfInstallError("install receipt has an invalid previous section")
+        for rel, entry in previous.items():
+            if not isinstance(rel, str) or rel not in files:
+                raise SelfInstallError("invalid rollback receipt")
+            if entry is None:
+                continue
+            if not isinstance(entry, dict):
+                raise SelfInstallError("install receipt has an invalid previous section")
+            digest = entry.get("sha256")
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                raise SelfInstallError("install receipt has an invalid previous section")
+        return receipt
+
     def _read_receipt(self, install_id: str) -> dict[str, Any] | None:
         command = f"cat {_q(self._receipt_path(install_id))} 2>/dev/null || true"
         out = self._remote(command, retries=self.retries)
@@ -436,7 +473,7 @@ class SelfInstaller:
             raise SelfInstallError("install receipt is not valid JSON") from None
         if not isinstance(value, dict):
             raise SelfInstallError("install receipt has an unexpected shape")
-        return value
+        return self._validate_receipt(install_id, value)
 
     def apply(
         self,

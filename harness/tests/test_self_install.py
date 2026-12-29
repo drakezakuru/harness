@@ -344,3 +344,133 @@ def test_self_install_cli_rejects_bad_key_permissions(tmp_path: Path):
     rc = main(["self-install", "plan", "--host", target.host, "--workspace", WS,
                "--fingerprint", target.fingerprint, "--key-file", str(key), "--known-hosts", str(hosts)])
     assert rc == 2
+
+
+def _receipt_doc(installer: SelfInstaller, install_id: str) -> dict:
+    return {
+        "schema": "harness.self-install.v2",
+        "install_id": install_id,
+        "status": "active",
+        "mode": MODE_SELF_INSTALL,
+        "target": installer.target.to_dict(),
+        "created_at": 0,
+        "files": {"etc/worker.toml": "a" * 64},
+        "previous": {},
+        "daemon": {"enabled": True, "unit": "harness-worker.service"},
+    }
+
+
+def _receipt_path(install_id: str) -> str:
+    return posixpath.join(WS, ".harness-install", f"{install_id}.json")
+
+
+def test_verify_and_rollback_reject_target_mismatch_before_remote_queries(tmp_path: Path):
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    result = installer.apply(execute=True)
+    install_id = result["install_id"]
+    assert installer.verify(install_id)["in_sync"] is True
+    path = _receipt_path(install_id)
+    receipt = json.loads(remote.files[path])
+
+    for key, value in (("host", "198.51.100.8"), ("port", float(installer.target.port))):
+        changed = json.loads(json.dumps(receipt))
+        changed["target"][key] = value
+        remote.files[path] = json.dumps(changed)
+        calls_before = len(remote.calls)
+        with pytest.raises(SelfInstallError, match="does not match the target"):
+            installer.verify(install_id)
+        assert len(remote.calls) == calls_before + 1
+        with pytest.raises(SelfInstallError, match="does not match the target"):
+            installer.rollback(install_id, execute=False)
+        assert len(remote.calls) == calls_before + 2
+
+    remote.files[path] = json.dumps(receipt)
+    assert installer.verify(install_id)["in_sync"] is True
+
+
+def test_receipt_rejects_malformed_files_previous_and_target(tmp_path: Path):
+    cases = [
+        ("files-list", lambda r: r.update(files=["etc/worker.toml"])),
+        ("files-none", lambda r: r.update(files=None)),
+        ("files-missing", lambda r: r.pop("files", None)),
+        ("files-bad-path", lambda r: r.update(files={"../escape": "a" * 64})),
+        ("files-bad-digest", lambda r: r.update(files={"etc/worker.toml": ["not-a-digest"]})),
+        ("files-short-digest", lambda r: r.update(files={"etc/worker.toml": "abc"})),
+        ("previous-list", lambda r: r.update(previous=["etc/worker.toml"])),
+        ("previous-none", lambda r: r.update(previous=None)),
+        ("previous-missing", lambda r: r.pop("previous", None)),
+        ("previous-bad-entry", lambda r: r.update(previous={"etc/worker.toml": "a" * 64})),
+        ("previous-missing-sha", lambda r: r.update(previous={"etc/worker.toml": {"mode": None}})),
+        ("previous-bad-sha", lambda r: r.update(previous={"etc/worker.toml": {"sha256": 12}})),
+        ("previous-unknown-file", lambda r: r.update(previous={"other/file": None})),
+        ("install-id-mismatch", lambda r: r.update(install_id="inst-000000000000")),
+        ("target-list", lambda r: r.update(target=[])),
+        ("target-missing", lambda r: r.pop("target", None)),
+        ("target-extra-key", lambda r: r["target"].update(extra="field")),
+    ]
+    for _name, mutate in cases:
+        remote = FakeRemote()
+        installer = _installer(tmp_path, remote)
+        install_id = "inst-0123456789ab"
+        receipt = _receipt_doc(installer, install_id)
+        mutate(receipt)
+        remote.files[_receipt_path(install_id)] = json.dumps(receipt)
+        mutations_before = remote.mutations()
+        with pytest.raises(SelfInstallError, match="receipt"):
+            installer.verify(install_id)
+        with pytest.raises(SelfInstallError, match="receipt"):
+            installer.rollback(install_id, execute=True)
+        assert remote.mutations() == mutations_before
+        assert len(remote.calls) == 2
+
+
+def test_legacy_v1_receipt_rolls_back_with_existing_shape(tmp_path: Path):
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    install_id = "inst-0123456789ab"
+    rel = "etc/worker.toml"
+    old_content, new_content = "old\n", "new\n"
+    remote.files[posixpath.join(WS, rel)] = new_content
+    backup = posixpath.join(WS, ".harness-install", "backups", install_id, rel.replace("/", "__"))
+    remote.files[backup] = old_content
+    receipt = {
+        "schema": "harness.self-install.v1",
+        "install_id": install_id,
+        "status": "active",
+        "mode": MODE_SELF_INSTALL,
+        "target": installer.target.to_dict(),
+        "files": {rel: hashlib.sha256(new_content.encode()).hexdigest()},
+        "previous": {rel: {"sha256": hashlib.sha256(old_content.encode()).hexdigest(), "mode": None}},
+        "unit_added": False,
+    }
+    remote.files[_receipt_path(install_id)] = json.dumps(receipt)
+    rolled = installer.rollback(install_id, execute=True)
+    assert rolled["status"] == "rolled_back" and rolled["restored"] == [rel]
+    assert remote.files[posixpath.join(WS, rel)] == old_content
+
+
+def test_receipt_errors_do_not_echo_remote_values_and_cli_returns_typed_error(tmp_path: Path, capsys):
+    from sqwidix.exit_codes import EXIT_UNAVAILABLE
+
+    secret = "sk-proj-" + "abcdefghijklmnopqrstuvwx"
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    install_id = "inst-0123456789ab"
+    receipt = _receipt_doc(installer, install_id)
+    receipt["files"] = {secret: secret}
+    remote.files[_receipt_path(install_id)] = json.dumps(receipt)
+    with pytest.raises(SelfInstallError) as excinfo:
+        installer.verify(install_id)
+    assert secret not in str(excinfo.value)
+
+    target, key, hosts = _env(tmp_path)
+    common = ["--host", target.host, "--user", target.user, "--workspace", WS,
+              "--fingerprint", target.fingerprint, "--port", "2222",
+              "--key-file", str(key), "--known-hosts", str(hosts), "--json"]
+    rc = main(["self-install", "verify", *common, "--install-id", install_id], runner=remote.runner)
+    captured = capsys.readouterr()
+    assert rc == EXIT_UNAVAILABLE
+    assert "invalid files section" in captured.err
+    assert secret not in captured.out and secret not in captured.err
+    assert "Traceback" not in captured.err and "AttributeError" not in captured.err
