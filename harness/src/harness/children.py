@@ -974,18 +974,46 @@ class ChildManager:
         atomic_write_text(self._recipe_path(task_id), text, mode=0o600, create_parents=True)
 
     def _snapshot_recipe_source(self, task_id: str) -> tuple[bool, bytes | None]:
-        """Snapshot pre-existing private recipe bytes before a spawn can mutate them."""
+        """Snapshot pre-existing private recipe bytes before a spawn can mutate them.
+
+        When the task recipe already exists, the read-only fence requires its
+        directory/file to already be private (0700/0600, owner, single link) and
+        never repairs modes; a refused source raises before any allocation or
+        event. A new recipe path in an existing non-private directory returns
+        absent here and is created private by the normal save.
+        """
         assert self._recipe_dir is not None
         self._check_recipe_dir()
         if not self._recipe_dir.exists():
             return False, None
-        self._ensure_private_recipe_dir()
+        name = f"{task_id}.json"
         try:
             dir_fd = _open_private_recipe_dir(self._recipe_dir)
         except ChildStateError as exc:
-            raise ToolError(f"child_recipe_path_invalid: {exc.code}") from None
+            # An existing non-private directory may still receive a *new* recipe
+            # path: the normal save creates/hardens private 0700/0600 without
+            # touching an existing source. Never repair it in this fence, and
+            # refuse outright when the recipe name already exists in any form.
+            raw_flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+            try:
+                raw_fd = os.open(str(self._recipe_dir), raw_flags)
+            except OSError:
+                raise ToolError(f"child_recipe_path_invalid: {exc.code}") from None
+            try:
+                info = os.fstat(raw_fd)
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+                    raise ToolError(f"child_recipe_path_invalid: {exc.code}") from None
+                try:
+                    os.stat(name, dir_fd=raw_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return False, None
+                except OSError as stat_exc:
+                    raise ToolError(f"child_recipe_path_invalid: {type(stat_exc).__name__}") from None
+                raise ToolError(f"child_recipe_path_invalid: {exc.code}") from None
+            finally:
+                os.close(raw_fd)
         try:
-            name = f"{task_id}.json"
             try:
                 os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
             except FileNotFoundError:
@@ -1002,7 +1030,13 @@ class ChildManager:
 
     def _rollback_recipe_source(self, task_id: str, *, existed: bool, raw: bytes | None,
                                 expected_text: str | None) -> None:
-        """Best-effort exact recipe rollback after a failed spawn; never globs or rmtrees."""
+        """Best-effort exact recipe rollback after a failed spawn; never globs or rmtrees.
+
+        Pre-existing bytes are restored only while the private recipe still holds
+        exactly this attempt's serialized artifact (or already holds the original
+        bytes). A missing, replaced, relinked or otherwise changed current file is
+        preserved unchanged and the caller's original error is re-raised.
+        """
         if self._recipe_dir is None:
             return
         name = f"{task_id}.json"
@@ -1013,16 +1047,6 @@ class ChildManager:
         try:
             try:
                 st_before = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-            except FileNotFoundError:
-                if existed and raw is not None:
-                    try:
-                        atomic_write_bytes(
-                            self._recipe_dir / name, raw, workspace=self._recipe_dir,
-                            mode=0o600, create_parents=True, expect_missing=True,
-                        )
-                    except (ToolError, OSError):
-                        pass
-                return
             except OSError:
                 return
             try:
@@ -1033,18 +1057,29 @@ class ChildManager:
             if ((st_before.st_dev, st_before.st_ino, st_before.st_ctime_ns, st_before.st_nlink, st_before.st_mode)
                     != (st_after.st_dev, st_after.st_ino, st_after.st_ctime_ns, st_after.st_nlink, st_after.st_mode)):
                 return
+            expected = expected_text.encode("utf-8") if isinstance(expected_text, str) else None
             if existed:
                 if raw is None or current == raw:
                     return
+                if expected is None or current != expected:
+                    return
+                # `atomic_write_bytes` needs an absolute workspace to derive the
+                # relative recipe name; abspath is lexical (no symlink resolution),
+                # and its dir_fd/O_NOFOLLOW chain rejects unsafe intermediate links.
+                workspace = Path(os.path.abspath(self._recipe_dir))
                 try:
+                    info = os.fstat(dir_fd)
+                    ws_info = os.stat(workspace, follow_symlinks=False)
+                    if (ws_info.st_dev, ws_info.st_ino) != (info.st_dev, info.st_ino):
+                        return
                     atomic_write_bytes(
-                        self._recipe_dir / name, raw, workspace=self._recipe_dir,
+                        workspace / name, raw, workspace=workspace,
                         mode=0o600, expected_base_sha256=hashlib.sha256(current).hexdigest(),
                     )
                 except (ToolError, OSError):
                     pass
                 return
-            if expected_text is None or current != expected_text.encode("utf-8"):
+            if expected is None or current != expected:
                 return
             try:
                 os.unlink(name, dir_fd=dir_fd)
@@ -1245,6 +1280,8 @@ class ChildManager:
         expected_recipe_text: str | None = None
         if task_id is not None and self._recipe_dir is not None:
             recipe_existed, recipe_raw = self._snapshot_recipe_source(task_id)
+            # Exact bytes `_save_recipe` will serialize below (same `_recipe_text`).
+            # Rollback restores/removes only this attempt artifact, never concurrent data.
             expected_recipe_text = self._recipe_text(
                 task_id, role, goal, limits=limits, model=model, worktree=worktree,
                 attempts=attempts, status="spawned", brief=brief, isolation_note=note,
