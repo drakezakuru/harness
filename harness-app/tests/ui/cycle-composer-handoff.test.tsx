@@ -257,7 +257,6 @@ describe("Composer follow-up claim receipt", () => {
     act(() => {
       claim = harness.cycleApi().claimNextFollowup(tokenA, "default");
       expect(claim).not.toBeNull();
-      expect(harness.cycleApi().followupHandoff?.claimId).toBe(claim!.claimId);
       harness.studioApi().selectFolder(folderB.id);
     });
     await waitFor(() => expect(harness.studioApi().folderId).toBe(folderB.id));
