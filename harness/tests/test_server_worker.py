@@ -380,20 +380,27 @@ def test_revoked_lease_stops_without_complete_or_ack(tmp_path):
     a = make_assignment()
     chat = GatedChat([write_action(), finish_action()], block_on=1)
     queue = FakeQueue([a])
+    lease_revoked = threading.Event()
 
     def revoke_on_beat(q, assignment):
+        # Первый beat может опередить вход чата в блокировку (heartbeat_every=0.02):
+        # до entered не отзываем; после entered фиксируем отзыв до снятия гейта,
+        # иначе исполнитель успеет завершиться без отказа lease.
+        if not chat.entered.is_set():
+            return
         q.revoked.add(assignment.run_id)
+        lease_revoked.set()
 
     queue.on_beat = revoke_on_beat
     worker = make_worker(tmp_path, queue, chat=chat, heartbeat_every=0.02)
     thread, box = run_threaded(worker)
     try:
         assert chat.entered.wait(10)
-        wait_for(lambda: len(queue.beats) >= 1)
+        assert lease_revoked.wait(10), "отзыв lease не доставлен после входа в модель"
     finally:
         chat.release.set()
     view = join(thread, box)
-    assert view["state"] == "lost"
+    assert view["state"] == "lost" and view["result"] is None
     assert not queue.completions and not queue.acks
     assert not (tmp_path / "runs" / a.task_id / "attempt-1" / "result").exists()
 
