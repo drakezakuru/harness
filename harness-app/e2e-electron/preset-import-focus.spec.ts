@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { dirname, resolve } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { messages } from "../src/renderer/i18n/messages";
 import {
@@ -218,6 +219,107 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
     }));
     expect(finalFocus.connected, "ordinary close leaves focus on a connected trigger").toBe(true);
     expect(finalFocus.inSettings, "trigger focus remains inside the still-open Settings dialog").toBe(true);
+
+    // Re-pick safety: a fresh successful archive selection replaces the archive and clears trust carried from
+    // the previous archive. A cancelled or failed pick leaves the old archive and old trust state unchanged.
+    // Synthetic archives live only in the temporary private test root; no real profile, import or trust store is used.
+    const archivesDir = join(native.root, "synthetic-preset-archives");
+    const archiveA = join(archivesDir, "synthetic-a.tar.gz");
+    const archiveB = join(archivesDir, "synthetic-b.tar.gz");
+    const invalidArchive = join(archivesDir, "synthetic-bad.zip");
+    await mkdir(archivesDir, { recursive: true, mode: 0o700 });
+    await writeFile(archiveA, Buffer.alloc(1024, 0x41), { mode: 0o600 });
+    await writeFile(archiveB, Buffer.alloc(3072, 0x42), { mode: 0o600 });
+    await writeFile(invalidArchive, Buffer.from("not a preset archive"), { mode: 0o600 });
+
+    const setArchivePicker = async (response: { kind: "file"; path: string } | { kind: "cancel" }) => {
+      await native.app.evaluate(
+        ({ dialog }, input) => {
+          const target = dialog as unknown as Record<string, unknown>;
+          target.showOpenDialog = async (...args: unknown[]) => {
+            // Keep the native picker pending briefly so busy/disabled behavior is observable.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            const options = args.at(-1) as { properties?: string[] } | undefined;
+            if (options?.properties?.includes("openDirectory")) {
+              return { canceled: false, filePaths: [input.workspace] };
+            }
+            if (input.canceled || !input.filePath) return { canceled: true, filePaths: [] };
+            return { canceled: false, filePaths: [input.filePath] };
+          };
+        },
+        {
+          workspace: native.workspace,
+          canceled: response.kind === "cancel",
+          filePath: response.kind === "file" ? response.path : null,
+        },
+      );
+    };
+
+    await trigger.click();
+    await expect(importDialog).toBeVisible();
+    await expect(chooseButton).toBeFocused();
+    await expect(importDialog.getByText("No archive selected", { exact: true })).toBeVisible();
+    await expect(trustBox).not.toBeChecked();
+    await expect(importButton).toBeDisabled();
+
+    // First native selection: synthetic archive A is accepted by real main (extension, regular file, size).
+    await setArchivePicker({ kind: "file", path: archiveA });
+    await chooseButton.click();
+    await expect(chooseButton).toBeDisabled();
+    await expect(importButton).toBeDisabled();
+    await expect(chooseButton).toBeEnabled();
+    await expect(importDialog.getByText("synthetic-a.tar.gz", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("1 KiB", { exact: true })).toBeVisible();
+    await expect(importButton).toBeEnabled();
+    await expect(trustBox).not.toBeChecked();
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+
+    // Mark archive A as trusted; Import stays enabled, but this trust must not carry over to another archive.
+    await trustBox.focus();
+    await expect(trustBox).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(trustBox).toBeChecked();
+    await expect(importButton).toBeEnabled();
+
+    // Cancelled native pick: archive A and its trusted checkbox stay unchanged.
+    await setArchivePicker({ kind: "cancel" });
+    await chooseButton.click();
+    await expect(chooseButton).toBeDisabled();
+    await expect(importButton).toBeDisabled();
+    await expect(chooseButton).toBeEnabled();
+    await expect(importDialog.getByText("synthetic-a.tar.gz", { exact: true })).toBeVisible();
+    await expect(trustBox).toBeChecked();
+    await expect(importButton).toBeEnabled();
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+
+    // Failed native pick: real main rejects the wrong extension, and archive A plus its trust state stay unchanged.
+    await setArchivePicker({ kind: "file", path: invalidArchive });
+    await chooseButton.click();
+    await expect(chooseButton).toBeDisabled();
+    await expect(importButton).toBeDisabled();
+    await expect(importDialog.getByRole("alert")).toContainText("Choose a .tar.gz, .tgz or .tar preset archive");
+    await expect(chooseButton).toBeEnabled();
+    await expect(importDialog.getByText("synthetic-a.tar.gz", { exact: true })).toBeVisible();
+    await expect(trustBox).toBeChecked();
+    await expect(importButton).toBeEnabled();
+
+    // Fresh successful re-pick of synthetic archive B: B replaces A, the old trust is cleared, Import stays enabled.
+    await setArchivePicker({ kind: "file", path: archiveB });
+    await chooseButton.click();
+    await expect(chooseButton).toBeDisabled();
+    await expect(importButton).toBeDisabled();
+    await expect(chooseButton).toBeEnabled();
+    await expect(importDialog.getByText("synthetic-b.tar.gz", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("3 KiB", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("synthetic-a.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(trustBox).not.toBeChecked();
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+    await expect(importButton).toBeEnabled();
+
+    await cancelButton.click();
+    await expect(importDialog).toHaveCount(0);
+    await expect(settings).toBeVisible();
+    await expect(trigger).toBeFocused();
   } catch (error) {
     primaryFailure = error;
   }
