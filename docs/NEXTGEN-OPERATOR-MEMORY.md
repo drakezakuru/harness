@@ -74,7 +74,16 @@ A `put` additionally requires:
 --operator-ref OPAQUE_CONTEXT
 --projection-ref OPAQUE_CONTEXT
 [--head-token EXACT_EARLIER_HEAD]
+[--expires-at YYYY-MM-DDTHH:MM:SS.mmmZ]
 ```
+
+`--expires-at` is optional. When supplied it must be a strict UTC timestamp of the
+form `YYYY-MM-DDTHH:MM:SS.mmmZ` (exactly three millisecond digits, calendar-valid
+date/time, literal `Z`); any other value is rejected as `invalid_request` with
+`reason="invalid_timestamp"` and exit 2. A fact written without `--expires-at` keeps
+the legacy shape with no expiry (`expires_at` is `null` on active recall). Expiry
+is evaluated only when `recall --as-of` observes the fact; it never deletes or
+rewrites the stored record automatically.
 
 The CLI reads operator-supplied binary evidence only from stdin, with one
 `read(MAX_DOCUMENT_BYTES + 1)` (1,048,577 bytes) through EOF. Empty, oversized,
@@ -128,6 +137,47 @@ tombstone counts while the accepted kernel retains those audit records. Forget
 does not reread or erase the original external source, does not promise secure
 erasure, and does not delete or imply a provider ledger.
 
+### `recall`
+
+`recall` requires the four common scope arguments, a `--fact-id` from an earlier
+receipt, `--as-of TIMESTAMP`, an optional `--head-token`, and empty stdin. It opens
+the scope read-only and calls `ScopedHandle.recall(...)`; it performs no memory
+write, no clock fallback, no deletion, and no provider ledger operation.
+
+`--as-of` uses the same strict UTC timestamp form as `put --expires-at`: exactly
+`YYYY-MM-DDTHH:MM:SS.mmmZ` (three fractional digits, calendar-valid date/time,
+literal `Z`). Bare dates, missing milliseconds, numeric offsets, and invalid
+calendar dates produce `invalid_request` with `reason="invalid_timestamp"` and
+exit 2. A missing or malformed fact id, missing `--as-of`, or non-empty stdin also
+exits 2 as `invalid_request`.
+
+Example with a synthetic placeholder fact id and a strict timestamp:
+
+```sh
+python -m sqwidix.nextgen_curated_memory_cli recall \
+  --root /absolute/preexisting/private-root \
+  --workspace sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --user local-operator --profile local-profile \
+  --fact-id fact-0000000000000000000000000000000000000000000000000000000000000000 \
+  --as-of 2026-01-02T03:04:06.000Z
+```
+
+A stored fact with `expires_at` is expired for the supplied `--as-of` if and only if
+`expires_at <= as_of` (the boundary is inclusive: equal timestamps are expired).
+An active result (`status="recall_active"`, exit 0) includes the bounded view with
+fact text, `fact_id`, `expires_at` (or `null` without expiry), basis digests,
+revisions, head token, revision, and scope/raw digests. An expired result
+(`status="recall_expired"`, exit 0) deliberately omits the stored fact text and
+provenance/basis, retaining only bounded identity, revision, timestamp, head and
+digest fields. Expiry changes only this read-only view; the stored record and
+audit history are not deleted or rewritten, and no purge is automatic.
+
+Unknown facts (`reason="fact_not_found"`), forgotten facts
+(`reason="fact_forgotten"`), a mismatched `--head-token` (`reason="head_mismatch"`),
+and corrupt or unavailable storage return `memory_unavailable` with exit 4 and never
+include fact text or provenance. `--head-token` on `recall` is only a read-only
+assertion of an exact earlier head; it never writes.
+
 ## Fresh heads, exact replay, and conflicts
 
 Without `--head-token`, `put` and `forget` use the head obtained from their own
@@ -170,10 +220,10 @@ exceptions produce typed generic JSON rather than a stack trace. Argparse help,
 
 | Exit | Meaning |
 |---:|---|
-| 0 | `missing_empty`, `present_empty`, `available`, confirmed write, or exact replay |
-| 2 | `invalid_request`: arguments, stdin, UTF-8/evidence/head precheck, or typed kernel field validation |
+| 0 | `missing_empty`, `present_empty`, `available`, `recall_active`, `recall_expired`, confirmed write, or exact replay |
+| 2 | `invalid_request`: arguments, stdin, UTF-8/evidence/head/timestamp precheck, or typed kernel field validation |
 | 3 | `conflict`: stale/CAS conflict or mutation ID reuse |
-| 4 | `memory_unavailable`: unsafe/unavailable state or a kernel rejection not reclassified as input syntax |
+| 4 | `memory_unavailable`: unsafe/unavailable state, `fact_not_found`, `fact_forgotten`, `head_mismatch`, or a kernel rejection not reclassified as input syntax |
 | 5 | `write_unknown`: durable publication result remains unknown; no retry occurred |
 | 65 | `serialization_error` |
 | 70 | bounded unexpected `internal_error` |
