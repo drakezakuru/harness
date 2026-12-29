@@ -217,10 +217,53 @@ _CANVAS_TRACE_SCRIPT = r"""
   const MAX_STACK = 64;
   const MAX_ABS = 1e6;
   const ACTOR_RGB = new Set(["101,163,13", "63,98,18", "54,83,20", "26,46,5"]);
+  const nativeApply = Reflect.apply;
+  const NativeString = String;
+  const nativeTrim = String.prototype.trim;
+  const nativeToLowerCase = String.prototype.toLowerCase;
+  const nativeSlice = Array.prototype.slice;
+  function toLowerPrimitive(text) {
+    // PRE_C1_IMMUTABLE_LOWERCASE: captured original lowercase so page poisoning
+    // of String.prototype.toLowerCase cannot divert size-name classification.
+    return nativeApply(nativeToLowerCase, text, []);
+  }
+  function trimPrimitive(text) {
+    return nativeApply(nativeTrim, text, []);
+  }
+  function toArrayFrom(raw) {
+    return nativeApply(nativeSlice, raw, []);
+  }
+
+  // PRE_C1_NESTED_REALM: same-origin iframe realms are either separately
+  // traced or explicitly unsupported. Child realm init marks the top realm and
+  // nested reads fail closed instead of accepting stale caller-realm shadows.
+  let nestedRealmSeen = false;
+  try {
+    Object.defineProperty(window, "__sqwidixMarkNestedRealm", {
+      value: function() { nestedRealmSeen = true; },
+      writable: false, configurable: false, enumerable: false,
+    });
+  } catch (e) {}
+  try {
+    if (window !== window.top) {
+      nestedRealmSeen = true;
+      if (window.top && typeof window.top.__sqwidixMarkNestedRealm === "function") {
+        window.top.__sqwidixMarkNestedRealm();
+      }
+    }
+  } catch (e) {}
+  function nestedRealmDetected() {
+    if (nestedRealmSeen) return true;
+    try {
+      if (window !== window.top) return true;
+      if (window.frames && window.frames.length > 0) return true;
+    } catch (e) { return true; }
+    return false;
+  }
 
   function parseColor(raw) {
     if (typeof raw !== "string") return null;
-    let s = raw.trim().toLowerCase();
+    let s = toLowerPrimitive(trimPrimitive(raw));
     if (/^#[0-9a-f]{6}$/.test(s)) {
       return [parseInt(s.slice(1,3),16), parseInt(s.slice(3,5),16), parseInt(s.slice(5,7),16), 1];
     }
@@ -290,8 +333,8 @@ _CANVAS_TRACE_SCRIPT = r"""
     return frame;
   }
   function markUnsupported(st, code, frame) {
-    st.unsupported.add(String(code));
-    if (frame) frame.unsupported.push(String(code));
+    st.unsupported.add(NativeString(code));
+    if (frame) frame.unsupported.push(NativeString(code));
   }
 
   let instrumentationIncomplete = false;
@@ -320,21 +363,18 @@ _CANVAS_TRACE_SCRIPT = r"""
     return canvasTraceStates.get(canvas) || null;
   }
 
-  // Install trace state in getContext.
-  const origGetContext = HTMLCanvasElement.prototype.getContext;
-  HTMLCanvasElement.prototype.getContext = function(type, ...args) {
-    const ctx = origGetContext.call(this, type, ...args);
-    if (ctx && String(type).toLowerCase() === "2d" && !this.__sqwidixUntraced) {
-      if (!contextTraceStates.get(ctx)) {
-        const st = makeState(this, ctx);
-        contextTraceStates.set(ctx, st);
-        canvasTraceStates.set(this, st);
-        try { if (this.attributes) attributeOwners.set(this.attributes, this); } catch (e) {}
-      }
-    }
-    return ctx;
-  };
-
+  function savedGetter(proto, prop) {
+    let desc = null;
+    try { desc = Object.getOwnPropertyDescriptor(proto, prop); } catch (e) { desc = null; }
+    if (desc && typeof desc.get === "function") return desc.get;
+    instrumentationIncomplete = true;
+    return null;
+  }
+  const nativeCanvasWidthGetter = savedGetter(HTMLCanvasElement.prototype, "width");
+  // PRE_C1_SAVED_ATTRIBUTES_GETTER: associate NamedNodeMap through the saved
+  // native Element.prototype attributes getter, never through shadowable own
+  // properties; failed brand/proof marks instrumentation incomplete.
+  const nativeAttributesGetter = savedGetter(Element.prototype, "attributes");
   const nativeHasAttribute = Element.prototype.hasAttribute;
   const nativeHasAttributeNS = Element.prototype.hasAttributeNS;
   const nativeGetAttributeNodeNS = Element.prototype.getAttributeNodeNS;
@@ -347,17 +387,49 @@ _CANVAS_TRACE_SCRIPT = r"""
       || typeof nativeGetNamedItemNS !== "function") {
     instrumentationIncomplete = true;
   }
-  function savedGetter(proto, prop) {
-    let desc = null;
-    try { desc = Object.getOwnPropertyDescriptor(proto, prop); } catch (e) { desc = null; }
-    if (desc && typeof desc.get === "function") return desc.get;
-    instrumentationIncomplete = true;
-    return null;
-  }
   const nativeAttrLocalNameGetter = savedGetter(Attr.prototype, "localName");
   const nativeAttrOwnerGetter = savedGetter(Attr.prototype, "ownerElement");
   const nativeAttrNamespaceGetter = savedGetter(Attr.prototype, "namespaceURI");
   const nativeNodeTypeGetter = savedGetter(Node.prototype, "nodeType");
+
+  // Install trace state in getContext.
+  // PRE_C1_GETCONTEXT_ONCE: brand-check first, convert the required type
+  // argument once into a primitive DOMString, and pass that primitive to the
+  // original native getContext without any post-native reclassification.
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function(type) {
+    const rawArgs = toArrayFrom(arguments);
+    let receiverOk = false;
+    if (nativeCanvasWidthGetter) {
+      try { nativeApply(nativeCanvasWidthGetter, this, []); receiverOk = true; } catch (e) { receiverOk = false; }
+    }
+    if (!receiverOk) return nativeApply(origGetContext, this, rawArgs);
+    if (rawArgs.length < 1) return nativeApply(origGetContext, this, rawArgs);
+    const rawType = rawArgs[0];
+    if (typeof rawType === "symbol") return nativeApply(origGetContext, this, rawArgs);
+    const primitiveType = NativeString(rawType);
+    rawArgs[0] = primitiveType;
+    const ctx = nativeApply(origGetContext, this, rawArgs);
+    if (ctx && primitiveType === "2d" && !this.__sqwidixUntraced) {
+      let mapOk = false;
+      if (nativeAttributesGetter) {
+        try {
+          const attrsMap = nativeApply(nativeAttributesGetter, this, []);
+          if (attrsMap && isNamedNodeMapReceiver(attrsMap)) {
+            attributeOwners.set(attrsMap, this);
+            mapOk = true;
+          }
+        } catch (e) { mapOk = false; }
+      }
+      if (!mapOk) instrumentationIncomplete = true;
+      if (!contextTraceStates.get(ctx)) {
+        const st = makeState(this, ctx);
+        contextTraceStates.set(ctx, st);
+        canvasTraceStates.set(this, st);
+      }
+    }
+    return ctx;
+  };
 
   // Native Canvas2D state reset semantics: assigning width/height (including
   // canvas.width = canvas.width), setting/removing width/height attributes via
@@ -380,8 +452,9 @@ _CANVAS_TRACE_SCRIPT = r"""
   }
   function isHTMLSizeAttribute(name) {
     // Non-namespace attribute methods on HTML elements match names ASCII
-    // case-insensitively; callers pass a primitive normalized DOMString.
-    const text = name.toLowerCase();
+    // case-insensitively; callers pass a primitive normalized DOMString and
+    // fold through the captured original lowercase function.
+    const text = toLowerPrimitive(name);
     return text === "width" || text === "height";
   }
   function isExactSizeLocalName(name) {
@@ -401,13 +474,13 @@ _CANVAS_TRACE_SCRIPT = r"""
     let ownerElement;
     let namespaceURI;
     try {
-      localName = nativeAttrLocalNameGetter.call(node);
-      ownerElement = nativeAttrOwnerGetter.call(node);
-      namespaceURI = nativeAttrNamespaceGetter.call(node);
+      localName = nativeApply(nativeAttrLocalNameGetter, node, []);
+      ownerElement = nativeApply(nativeAttrOwnerGetter, node, []);
+      namespaceURI = nativeApply(nativeAttrNamespaceGetter, node, []);
     } catch (e) {
       let nodeType = null;
       if (nativeNodeTypeGetter) {
-        try { nodeType = nativeNodeTypeGetter.call(node); } catch (e2) { nodeType = null; }
+        try { nodeType = nativeApply(nativeNodeTypeGetter, node, []); } catch (e2) { nodeType = null; }
       }
       if (nodeType === 2) {
         instrumentationIncomplete = true;
@@ -445,7 +518,7 @@ _CANVAS_TRACE_SCRIPT = r"""
       return false;
     }
     try {
-      nativeHasAttribute.call(value, "data-sqx-receiver-probe");
+      nativeApply(nativeHasAttribute, value, ["data-sqx-receiver-probe"]);
       return true;
     } catch (e) {
       return false;
@@ -457,17 +530,33 @@ _CANVAS_TRACE_SCRIPT = r"""
       return false;
     }
     try {
-      nativeMapItem.call(value, 0);
+      nativeApply(nativeMapItem, value, [0]);
       return true;
     } catch (e) {
       return false;
+    }
+  }
+  function readPresence(element, name) {
+    if (typeof nativeHasAttribute !== "function") return { ok: false, present: false };
+    try {
+      return { ok: true, present: !!nativeApply(nativeHasAttribute, element, [name]) };
+    } catch (e) {
+      return { ok: false, present: false };
+    }
+  }
+  function readPresenceNS(element, namespace, localName) {
+    if (typeof nativeHasAttributeNS !== "function") return { ok: false, present: false };
+    try {
+      return { ok: true, present: !!nativeApply(nativeHasAttributeNS, element, [namespace, localName]) };
+    } catch (e) {
+      return { ok: false, present: false };
     }
   }
   function prepareLeadingStrings(rawArgs, requiredCount, nullable) {
     if (rawArgs.length < requiredCount) {
       return { ok: false, delegateRaw: true };
     }
-    const args = Array.prototype.slice.call(rawArgs);
+    const args = toArrayFrom(rawArgs);
     for (let index = 0; index < nullable.length; index++) {
       const raw = args[index];
       if (nullable[index] && (raw === null || raw === undefined)) {
@@ -477,7 +566,7 @@ _CANVAS_TRACE_SCRIPT = r"""
       if (typeof raw === "symbol") {
         return { ok: false, delegateArgs: args };
       }
-      args[index] = String(raw);
+      args[index] = NativeString(raw);
     }
     return { ok: true, args: args };
   }
@@ -485,13 +574,13 @@ _CANVAS_TRACE_SCRIPT = r"""
     const prep = prepareLeadingStrings(rawArgs, requiredCount, nullable);
     if (!prep.ok) {
       if (prep.delegateArgs) {
-        const res = orig.apply(receiver, prep.delegateArgs);
+        const res = nativeApply(orig, receiver, prep.delegateArgs);
         instrumentationIncomplete = true;
         return { ok: false, result: res };
       }
-      return { ok: false, result: orig.apply(receiver, rawArgs) };
+      return { ok: false, result: nativeApply(orig, receiver, toArrayFrom(rawArgs)) };
     }
-    const result = orig.apply(receiver, prep.args);
+    const result = nativeApply(orig, receiver, prep.args);
     return { ok: true, args: prep.args, result: result };
   }
   function defineWrappedAccessor(proto, prop, source) {
@@ -609,103 +698,100 @@ _CANVAS_TRACE_SCRIPT = r"""
   });
   wrapMethod(Element.prototype, "removeAttribute", function(orig) {
     return function(name) {
-      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      if (!isElementReceiver(this)) return nativeApply(orig, this, toArrayFrom(arguments));
       const canvas = canvasState(this);
-      if (!canvas) return orig.apply(this, arguments);
+      if (!canvas) return nativeApply(orig, this, toArrayFrom(arguments));
       const prep = prepareLeadingStrings(arguments, 1, [false]);
       if (!prep.ok) {
         if (prep.delegateArgs) {
-          const res = orig.apply(this, prep.delegateArgs);
+          const res = nativeApply(orig, this, prep.delegateArgs);
           instrumentationIncomplete = true;
           return res;
         }
-        return orig.apply(this, arguments);
+        return nativeApply(orig, this, toArrayFrom(arguments));
       }
       const local = prep.args[0];
       const sizeName = isHTMLSizeAttribute(local);
-      let had = false;
-      let hadKnown = true;
+      let before = { ok: true, present: false };
+      if (sizeName) before = readPresence(this, local);
+      const result = nativeApply(orig, this, prep.args);
       if (sizeName) {
-        if (typeof nativeHasAttribute !== "function") {
-          hadKnown = false;
-        } else {
-          try { had = !!nativeHasAttribute.call(this, local); } catch (e) { hadKnown = false; }
+        if (!before.ok) instrumentationIncomplete = true;
+        else {
+          const after = readPresence(this, local);
+          if (!after.ok) instrumentationIncomplete = true;
+          else if (before.present && !after.present) {
+            markCanvasStateReset(this, "Element.removeAttribute");
+          }
         }
-      }
-      const result = orig.apply(this, prep.args);
-      if (sizeName) {
-        if (!hadKnown) instrumentationIncomplete = true;
-        else if (had) markCanvasStateReset(this, "Element.removeAttribute");
       }
       return result;
     };
   });
   wrapMethod(Element.prototype, "removeAttributeNS", function(orig) {
     return function(namespace, localName) {
-      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      if (!isElementReceiver(this)) return nativeApply(orig, this, toArrayFrom(arguments));
       const canvas = canvasState(this);
-      if (!canvas) return orig.apply(this, arguments);
+      if (!canvas) return nativeApply(orig, this, toArrayFrom(arguments));
       const prep = prepareLeadingStrings(arguments, 2, [true, false]);
       if (!prep.ok) {
         if (prep.delegateArgs) {
-          const res = orig.apply(this, prep.delegateArgs);
+          const res = nativeApply(orig, this, prep.delegateArgs);
           instrumentationIncomplete = true;
           return res;
         }
-        return orig.apply(this, arguments);
+        return nativeApply(orig, this, toArrayFrom(arguments));
       }
       const ns = prep.args[0];
       const local = prep.args[1];
       const sizeName = isNullNamespace(ns) && isExactSizeLocalName(local);
-      let had = false;
-      let hadKnown = true;
+      let before = { ok: true, present: false };
+      if (sizeName) before = readPresenceNS(this, ns, local);
+      const result = nativeApply(orig, this, prep.args);
       if (sizeName) {
-        if (typeof nativeHasAttributeNS !== "function") {
-          hadKnown = false;
-        } else {
-          try { had = !!nativeHasAttributeNS.call(this, ns, local); } catch (e) { hadKnown = false; }
+        if (!before.ok) instrumentationIncomplete = true;
+        else {
+          const after = readPresenceNS(this, ns, local);
+          if (!after.ok) instrumentationIncomplete = true;
+          else if (before.present && !after.present) {
+            markCanvasStateReset(this, "Element.removeAttributeNS");
+          }
         }
-      }
-      const result = orig.apply(this, prep.args);
-      if (sizeName) {
-        if (!hadKnown) instrumentationIncomplete = true;
-        else if (had) markCanvasStateReset(this, "Element.removeAttributeNS");
       }
       return result;
     };
   });
   wrapMethod(Element.prototype, "toggleAttribute", function(orig) {
     return function(name) {
-      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      if (!isElementReceiver(this)) return nativeApply(orig, this, toArrayFrom(arguments));
       const canvas = canvasState(this);
-      if (!canvas) return orig.apply(this, arguments);
+      if (!canvas) return nativeApply(orig, this, toArrayFrom(arguments));
       const prep = prepareLeadingStrings(arguments, 1, [false]);
       if (!prep.ok) {
         if (prep.delegateArgs) {
-          const res = orig.apply(this, prep.delegateArgs);
+          const res = nativeApply(orig, this, prep.delegateArgs);
           instrumentationIncomplete = true;
           return res;
         }
-        return orig.apply(this, arguments);
+        return nativeApply(orig, this, toArrayFrom(arguments));
       }
       const local = prep.args[0];
       const sizeName = isHTMLSizeAttribute(local);
-      let had = false;
-      let hadKnown = true;
+      // PRE_C1_TOGGLE_UNDEFINED_CONTRACT: optional force boolean treats
+      // explicit undefined as omitted; derive actual presence transition from
+      // saved native hasAttribute rather than pre-guessing optional semantics.
+      let before = { ok: true, present: false };
+      if (sizeName) before = readPresence(this, local);
+      const result = nativeApply(orig, this, prep.args);
       if (sizeName) {
-        if (typeof nativeHasAttribute !== "function") {
-          hadKnown = false;
-        } else {
-          try { had = !!nativeHasAttribute.call(this, local); } catch (e) { hadKnown = false; }
+        if (!before.ok) instrumentationIncomplete = true;
+        else {
+          const after = readPresence(this, local);
+          if (!after.ok) instrumentationIncomplete = true;
+          else if (before.present !== after.present) {
+            markCanvasStateReset(this, "Element.toggleAttribute");
+          }
         }
-      }
-      const forceProvided = arguments.length >= 2;
-      const forceTruthy = forceProvided ? !!arguments[1] : false;
-      const changesPresence = !forceProvided || (forceTruthy ? !had : had);
-      const result = orig.apply(this, prep.args);
-      if (sizeName) {
-        if (!hadKnown) instrumentationIncomplete = true;
-        else if (changesPresence) markCanvasStateReset(this, "Element.toggleAttribute");
       }
       return result;
     };
@@ -1273,6 +1359,19 @@ _CANVAS_TRACE_SCRIPT = r"""
   wrapCreateGradient("createLinearGradient", 4);
   wrapCreateGradient("createRadialGradient", 6);
 
+  function traceUnsupported(st, frame) {
+    const out = Array.from(st.unsupported);
+    if (frame && frame.unsupported) {
+      for (const code of frame.unsupported) {
+        if (out.indexOf(code) < 0) out.push(code);
+      }
+    }
+    if (nestedRealmDetected() && out.indexOf("nested_realm_uninstrumented") < 0) {
+      out.push("nested_realm_uninstrumented");
+    }
+    return out;
+  }
+
   // Read expression used by check_ogre.
   const readTraceFor = function(el) {
     if (instrumentationIncomplete) {
@@ -1281,17 +1380,17 @@ _CANVAS_TRACE_SCRIPT = r"""
     const st = canvasState(el);
     if (!st) return {available:false, error:"missing_trace"};
     if (!st.framesCompleted && !st.lastFrame) {
-      return {available:true, frames_completed:0, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), reset_count: st.resetCount || 0, malformed:st.malformed};
+      return {available:true, frames_completed:0, frame_id:null, draw_count:0, ops:[], unsupported:traceUnsupported(st, null), reset_count: st.resetCount || 0, malformed:st.malformed};
     }
     const f = st.lastFrame;
-    if (!f) return {available:true, frames_completed:st.framesCompleted, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), reset_count: st.resetCount || 0, malformed:st.malformed};
+    if (!f) return {available:true, frames_completed:st.framesCompleted, frame_id:null, draw_count:0, ops:[], unsupported:traceUnsupported(st, null), reset_count: st.resetCount || 0, malformed:st.malformed};
     return {
       available:true, frames_completed:st.framesCompleted, frame_id:f.id,
       draw_count:f.drawCount || 0, ops:f.ops.map(o => ({
         kind:o.kind, rgba:o.rgba, gradient:o.gradient, local:o.local.slice(),
         bbox:o.bbox.slice(), center:o.center.slice()
       })),
-      unsupported:Array.from(new Set([...st.unsupported, ...(f.unsupported || [])])),
+      unsupported:traceUnsupported(st, f),
       reset_count: st.resetCount || 0,
       malformed: !!st.malformed,
     };
