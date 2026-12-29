@@ -17,9 +17,11 @@ import pytest
 from conftest import FakeModel, act, make_config, make_deps
 from sqwidix.acp import AcpServer
 from sqwidix.acp_secrets import ClientSecretStore
-from sqwidix.actions import Action
-from sqwidix.loop import Deps, run_task
+from sqwidix.actions import Action, validate
+from sqwidix.loop import AgentLoop, Deps, _build, run_task
 from sqwidix.port import ToolPort
+from sqwidix.session import MemorySession
+from test_port_surface import RecordingPort
 
 FAKE_ACP_SECRET = "-".join(["acp", "fixture", "7Q2mZ9", "not", "a", "real", "credential"])
 FAKE_PERM_SECRET = "-".join(["acp", "fixture", "permission", "Q7m2Z9"])
@@ -253,6 +255,55 @@ def test_loop_reuses_action_tool_call_id_across_permission_lifecycle(
     assert [event["phase"] for event in write_events] == phases
     assert {event["toolCallId"] for event in write_events} == {"call-1-write"}
     assert ((tmp_path / "work" / "note.txt").exists()) is allowed
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_child_loop_pending_permission_emits_no_child_step_and_one_terminal_event(
+    tmp_path: Path, allowed: bool,
+) -> None:
+    (tmp_path / "work").mkdir()
+    cfg = make_config(tmp_path)
+    child_events: list[tuple[str, dict[str, Any]]] = []
+    action_events: list[dict[str, Any]] = []
+    port = RecordingPort()
+
+    def confirm(action: Action, label: str, reason: str) -> bool:
+        assert action.type == "write"
+        pending = [event for event in action_events if event.get("action") == "write"]
+        assert [event["phase"] for event in pending] == ["pending"]
+        assert pending[0]["toolCallId"] == "call-1-write"
+        assert not [payload for name, payload in child_events if name == "child_step"]
+        return allowed
+
+    deps, _ = make_deps(
+        FakeModel([]),
+        approval_mode="careful",
+        ephemeral=True,
+        child_observer=lambda name, payload: child_events.append((name, payload)),
+        action_observer=action_events.append,
+        confirm_action=confirm,
+    )
+    root = _build(cfg, deps, MemorySession(Path(cfg.session.dir), "child-feed"), role="coder")
+    child = AgentLoop(root.s, agent_id="child-1", role="coder", goal="write note", depth=1,
+                      allowed=frozenset({"write", "finish"}), port=port)
+    result = child._execute(validate("write", {"path": "note.txt", "content": "x"}))
+    assert result is None
+    write_events = [event for event in action_events if event.get("action") == "write"]
+    assert [event["phase"] for event in write_events] == (
+        ["pending", "start", "done"] if allowed else ["pending", "done"]
+    )
+    assert {event["toolCallId"] for event in write_events} == {"call-1-write"}
+    if allowed:
+        assert port.calls == [("write", {"path": "note.txt", "content": "x"})]
+    else:
+        assert port.calls == []
+    steps = [payload for name, payload in child_events if name == "child_step"]
+    assert len(steps) == 1
+    assert steps[0]["child_id"] == "child-1"
+    assert steps[0]["kind"] == "edit"
+    assert steps[0]["label"] == "write"
+    assert steps[0]["detail"] == "note.txt"
+    assert type(steps[0]["ms"]) is int and steps[0]["ms"] >= 0
 
 
 def test_explicit_tool_call_id_correlates_start_progress_done_notifications(tmp_path: Path) -> None:

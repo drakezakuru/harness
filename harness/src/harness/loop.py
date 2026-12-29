@@ -3658,6 +3658,8 @@ class AgentLoop:
 
     def _child_step(self, phase: str, action: Action) -> None:
         """A child's step for the Desktop feed: `start` arms the timer, `done` reports it."""
+        if phase not in {"start", "done"}:
+            return
         if self.depth == 0 or self.s.child_observer is None:
             return
         if phase == "start":
