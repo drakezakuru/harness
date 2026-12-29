@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openCycleDetails } from "./composer-launch";
+import { expectVisibleKeyboardFocusRing } from "./focus-ring";
 
 /*
  * W046-05 / W046-06 / W046-07: the chat-first launch path. There is no Start cycle form any more:
@@ -262,3 +263,369 @@ test("the greeting has no time-of-day salutation", async ({ page }) => {
   await expect(greeting).toContainText("Hello! Where shall we start?");
   await expect(greeting).not.toContainText(/Good (morning|afternoon|evening)/);
 });
+
+type TerminalEventKind = "stopped" | "completed" | "crashed";
+type NonTerminalScenario = {
+  key: "question" | "permission";
+  hooks: Record<string, unknown>;
+  region: string;
+  state: "waiting_user" | "waiting_permission";
+};
+const TERMINAL_EVENT_KINDS: readonly TerminalEventKind[] = ["stopped", "completed", "crashed"];
+const NONTERMINAL_SCENARIOS: readonly NonTerminalScenario[] = [
+  { key: "question", hooks: { emitQuestion: true }, region: "Owner question", state: "waiting_user" },
+  { key: "permission", hooks: { emitPermission: true, permissionRisk: "high" }, region: "Permission request", state: "waiting_permission" },
+];
+const BRIDGE_FOLDER_ID = "a3557a15-d28c-40dc-9cef-0920afc35747";
+const BRIDGE_FOLDER_TOKEN = "sha256:0123456789abcdef";
+const BRIDGE_QUEUE_KEY = `${BRIDGE_FOLDER_TOKEN}:default`;
+const PREVIEW_QUEUE_KEY = "sha256:localpreview0000:default";
+
+const followupRegion = (page: Page) => page.getByRole("region", { name: "Follow-up queue" });
+const queuedButton = (page: Page, count = 1) => page.getByRole("button", { name: `Queued follow-ups (${count})`, exact: true });
+const nextInComposer = (page: Page) => page.getByRole("button", { name: "Next in composer", exact: true });
+const resumeQueueButton = (page: Page) => page.getByRole("button", { name: "Resume queue", exact: true });
+const frozenBadge = (page: Page) => page.getByTestId("followup-frozen-badge");
+const claimRefused = (page: Page) => page.locator('[data-error-code="followup_claim_refused"]');
+const decisionStop = (page: Page) => page.locator(".hc-decide-tools").getByRole("button", { name: "Stop", exact: true });
+
+async function closeCycleDetails(page: Page) {
+  const close = page.getByRole("button", { name: "Close right pane", exact: true });
+  if (await close.isVisible().catch(() => false)) await close.click();
+  await expect(status(page)).toHaveCount(0);
+}
+
+async function startRunningAndQueue(page: Page, runGoal: string, queuedGoal: string) {
+  await editor(page).fill(runGoal);
+  await editor(page).press("Enter");
+  await expect(editor(page)).toHaveValue("");
+  await expect(feed(page).locator(".hc-user")).toContainText(runGoal);
+  await expect(page.locator(".hc-send.hc-send-stop")).toBeVisible();
+  await editor(page).fill(queuedGoal);
+  await editor(page).press("Enter");
+  await expect(editor(page)).toHaveValue("");
+  await expect(queuedButton(page, 1)).toBeVisible();
+}
+
+async function resumeFrozenQueue(page: Page) {
+  await expect(frozenBadge(page)).toBeVisible();
+  await resumeQueueButton(page).click();
+  await expect(frozenBadge(page)).toHaveCount(0);
+}
+
+async function stopComposerCycle(page: Page) {
+  await page.locator(".hc-send.hc-send-stop").click();
+  await expect(page.locator(".hc-send")).toHaveAttribute("aria-label", "Send");
+  await expect(editor(page)).toBeVisible();
+  await expect(frozenBadge(page)).toBeVisible();
+}
+
+async function queueEntryCount(page: Page, queueKey: string) {
+  return page.evaluate((key) => {
+    const raw = localStorage.getItem("sqwidix:followup_queue_v1");
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as { items?: Record<string, unknown[] | undefined> };
+    return parsed.items?.[key]?.length ?? 0;
+  }, queueKey);
+}
+
+async function handOffNext(page: Page, goal: string, queueKey = PREVIEW_QUEUE_KEY) {
+  await expect(nextInComposer(page)).toBeVisible();
+  await nextInComposer(page).click();
+  await expect(editor(page)).toHaveValue(goal);
+  await expect(editor(page)).toBeFocused();
+  await expect(claimRefused(page)).toHaveCount(0);
+  await expect(followupRegion(page)).toHaveCount(0);
+  await expect.poll(() => queueEntryCount(page, queueKey)).toBe(0);
+}
+
+async function resumeQueueAndHandOff(page: Page, goal: string, queueKey = PREVIEW_QUEUE_KEY) {
+  await resumeFrozenQueue(page);
+  await handOffNext(page, goal, queueKey);
+}
+
+/** Fake-engine UI path used by the ordinary Chromium renderer spec. */
+async function planBlockedStopHandoff(page: Page) {
+  const queued = "Queued next action";
+  await startRunningAndQueue(page, "Running before plan", queued);
+  await openCycleDetails(page);
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
+  await stopComposerCycle(page);
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "stopped");
+  await resumeFrozenQueue(page);
+  await expect(nextInComposer(page)).toBeVisible();
+  await closeCycleDetails(page);
+
+  await pickMode(page, "Plan only");
+  await expect(modeChip(page)).toHaveAttribute("data-mode", "plan");
+  await editor(page).fill("Plan waiting run");
+  await editor(page).press("Enter");
+  const review = page.getByRole("region", { name: "Pre-edit plan review" });
+  await expect(review).toBeVisible();
+  await openCycleDetails(page);
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "waiting_plan");
+  await expect(editor(page)).toHaveCount(0);
+  await expect(queuedButton(page, 1)).toBeVisible();
+  await expect(frozenBadge(page)).toHaveCount(0);
+  await expect(nextInComposer(page)).toHaveCount(0);
+  await expect(claimRefused(page)).toHaveCount(0);
+
+  await decisionStop(page).click();
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "stopped");
+  await expect(review).toHaveCount(0);
+  await expect(editor(page)).toBeVisible();
+  await expect(frozenBadge(page)).toBeVisible();
+  await resumeQueueAndHandOff(page, queued);
+
+  // The handed-off draft is a real composer draft and starts the next cycle on Enter.
+  await editor(page).press("Enter");
+  await expect(feed(page).locator(".hc-user")).toContainText(queued);
+}
+
+test("keyboard focus on the Message field shows a visible high-contrast focus ring", async ({ page }) => {
+  await page.goto("/");
+  const message = editor(page);
+  const look = await expectVisibleKeyboardFocusRing(page, message);
+  await test.info().attach("message-focus-ring.json", { body: JSON.stringify(look, null, 2), contentType: "application/json" });
+});
+
+test("waiting_plan blocks composer and queue handoff; stopping it opens the composer for the queued next action", async ({ page }) => {
+  await page.goto("/");
+  await planBlockedStopHandoff(page);
+});
+
+for (const scenario of NONTERMINAL_SCENARIOS) {
+  test(`nonterminal ${scenario.key} keeps the composer and queue handoff blocked until terminal stop`, async ({ page }) => {
+    const queued = `Queued before ${scenario.key}`;
+    await page.goto("/");
+    await startRunningAndQueue(page, `Running before ${scenario.key}`, queued);
+    await openCycleDetails(page);
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
+    await stopComposerCycle(page);
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "stopped");
+    await resumeFrozenQueue(page);
+    await expect(nextInComposer(page)).toBeVisible();
+    await closeCycleDetails(page);
+
+    await page.evaluate((hooks) => sessionStorage.setItem("sqwidix:fake_scenario", JSON.stringify(hooks)), scenario.hooks);
+    await editor(page).fill(`${scenario.key} blocking run`);
+    await editor(page).press("Enter");
+    const card = page.getByRole("region", { name: scenario.region });
+    await expect(card).toBeVisible();
+    await openCycleDetails(page);
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", scenario.state);
+    await expect(editor(page)).toHaveCount(0);
+    await expect(queuedButton(page, 1)).toBeVisible();
+    await expect(frozenBadge(page)).toHaveCount(0);
+    await expect(nextInComposer(page)).toHaveCount(0);
+    await expect(claimRefused(page)).toHaveCount(0);
+
+    await decisionStop(page).click();
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "stopped");
+    await expect(card).toHaveCount(0);
+    await expect(editor(page)).toBeVisible();
+    await expect(frozenBadge(page)).toBeVisible();
+    await resumeQueueAndHandOff(page, queued);
+  });
+}
+
+/** Real production renderer + real reducer/DesktopClient with only the public bridge fixture in memory. */
+async function installTerminalBridge(page: Page, terminal: TerminalEventKind, goal: string) {
+  await page.addInitScript((opts: { folderId: string; folderToken: string; terminal: TerminalEventKind; goal: string }) => {
+    const listeners = new Set<(event: unknown) => void>();
+    const emit = (event: unknown) => { for (const listener of listeners) listener(event); };
+    const folderId = opts.folderId, folderToken = opts.folderToken;
+    const queueKey = `${folderToken}:default`;
+    localStorage.setItem("sqwidix:cycles_real", "true");
+    localStorage.setItem("sqwidix:followup_queue_v1", JSON.stringify({
+      items: { [queueKey]: [{ id: "queued-terminal-1", goal: opts.goal, createdAt: 1 }] },
+      frozen: {},
+    }));
+    let rows: Array<Record<string, unknown>> = [];
+    let active: { cycle: string } | null = null;
+    let planReady = false;
+    let terminalSent = false;
+    const frame = (op: string, fields: Record<string, unknown>) => ({
+      ok: true,
+      data: { ok: true, op, exitCode: 0, frames: [{ type: op, ...fields }], text: "" },
+    });
+    const updateRow = (cycle: string, state: string, lastSeq: number, extra: Record<string, unknown> = {}) => {
+      rows = [{ cycle, folderId, folderToken, state, last_seq: lastSeq, ...extra }, ...rows.filter((row) => row.cycle !== cycle)];
+    };
+    const emitCycle = (cycle: string, event: string, seq: number, fields: Record<string, unknown> = {}) => {
+      emit({ kind: "cycle", cycle, folderId, envelope: { v: 1, event, event_id: `ev-${cycle}-${seq}`, cycle, seq, ...fields } });
+    };
+    const finish = (cycle: string) => {
+      if (terminalSent) return;
+      terminalSent = true;
+      if (opts.terminal === "completed") {
+        updateRow(cycle, "completed", 3);
+        emitCycle(cycle, "finished", 3, { partial: false, stop_reason: "finish", exit_code: 0, summary: "Fixture finished" });
+      } else if (opts.terminal === "crashed") {
+        updateRow(cycle, "crashed", 3, { resumable: false });
+        emitCycle(cycle, "error", 3, { fatal: true, code: "crash", message: "Fixture crash" });
+      } else {
+        updateRow(cycle, "stopped", 3, { resumable: true });
+        emitCycle(cycle, "stopped", 3, { reason: "user", resumable: true });
+      }
+    };
+    Object.defineProperty(globalThis, "harnessDesktop", {
+      value: {
+        onEvent(callback: (event: unknown) => void) {
+          listeners.add(callback);
+          return () => { listeners.delete(callback); };
+        },
+        async rpc(request: { type: string; op?: string; params?: Record<string, unknown>; folderId?: string }) {
+          if (request.type === "app.info") return { ok: true, data: { version: "1", platform: "linux", profile: "missing", operations: [] } };
+          if (request.type === "folder.list") return { ok: true, data: [{ id: folderId, name: "Terminal fixture" }] };
+          if (request.type === "invoke" && request.op === "cycle.status") return frame("cycle.status", { cycles: rows });
+          if (request.type === "invoke" && request.op === "presets.list") {
+            if (active && planReady && !terminalSent) finish(active.cycle);
+            return frame("presets.list", { presets: [] });
+          }
+          if (request.type === "invoke" && request.op === "cycle.grant") return frame("cycle.grant", { folderToken });
+          if (request.type === "invoke" && request.op === "cycle.stop") {
+            const requestedCycle = request.params?.cycle;
+            const cycle = typeof requestedCycle === "string" ? requestedCycle : active?.cycle ?? "";
+            finish(cycle);
+            return frame("cycle.stop", { cycle });
+          }
+          if (request.type === "invoke" && request.op === "cycle.diff") return frame("cycle.diff", { cycle: request.params?.cycle ?? "", entries: [] });
+          if (request.type === "invoke" && request.op === "cycle.rewindPoints") return frame("cycle.rewindPoints", { cycle: request.params?.cycle ?? "", points: [] });
+          if (request.type === "stream.start" && request.op === "cycle.start") {
+            const cycle = String(request.params?.cycle ?? "");
+            active = { cycle };
+            updateRow(cycle, "starting", 0);
+            setTimeout(() => {
+              emitCycle(cycle, "cycle.started", 1);
+              updateRow(cycle, "running", 1);
+              setTimeout(() => {
+                planReady = true;
+                updateRow(cycle, "waiting_plan", 2, { pending_plan: { plan_id: `pl-${cycle}`, summary: "Fixture plan", files_planned: ["notes.txt"], risks: [] } });
+                emitCycle(cycle, "plan.ready", 2, { plan_id: `pl-${cycle}`, summary: "Fixture plan", files_planned: ["notes.txt"], risks: [] });
+              }, 0);
+            }, 0);
+            return { ok: true, data: { streamId: `stream-${cycle}` } };
+          }
+          return { ok: false, error: { category: "conflict", code: "fixture", message: `Unsupported fixture request: ${request.type} ${request.op ?? ""}`, exitCode: null } };
+        },
+      },
+    });
+  }, { folderId: BRIDGE_FOLDER_ID, folderToken: BRIDGE_FOLDER_TOKEN, terminal, goal });
+}
+
+for (const terminal of TERMINAL_EVENT_KINDS) {
+  test(`real bridge terminal ${terminal} clears the plan gate and hands off the queued draft`, async ({ page }) => {
+    const goal = `Queued after ${terminal}`;
+    await installTerminalBridge(page, terminal, goal);
+    await page.goto("/");
+    await expect(page.locator(".hc-status-pill")).toContainText("Local core");
+    const message = editor(page);
+    await expect(message).toBeVisible();
+    await expect(page.locator(".hc-composer-proj .hc-folder")).toHaveText("Terminal fixture");
+    await message.fill("Real plan fixture");
+    await message.press("Enter");
+    const review = page.getByRole("region", { name: "Pre-edit plan review" });
+    await expect(review).toBeVisible();
+    await expect(feed(page).locator(".hc-user")).toContainText("Real plan fixture");
+    await expect(editor(page)).toHaveCount(0);
+    await expect(queuedButton(page, 1)).toBeVisible();
+    await expect(nextInComposer(page)).toHaveCount(0);
+    await openCycleDetails(page);
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "waiting_plan");
+
+    if (terminal === "stopped") {
+      await decisionStop(page).click();
+    } else {
+      const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await expect(settings).toBeVisible();
+      await settings.getByRole("tab", { name: "Presets", exact: true }).click();
+      await settings.getByRole("button", { name: "Refresh", exact: true }).click();
+      await expect(settings.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
+      await settings.getByRole("button", { name: /Back to work/ }).click();
+      await expect(settings).toHaveCount(0);
+    }
+
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", terminal);
+    await expect(review).toHaveCount(0);
+    await expect(editor(page)).toBeVisible();
+    await expect(queuedButton(page, 1)).toBeVisible();
+    if (terminal === "completed") {
+      await expect(frozenBadge(page)).toHaveCount(0);
+      await handOffNext(page, goal, BRIDGE_QUEUE_KEY);
+    } else {
+      await expect(frozenBadge(page)).toBeVisible();
+      await resumeQueueAndHandOff(page, goal, BRIDGE_QUEUE_KEY);
+    }
+  });
+}
+
+async function installStaleTerminalStatus(page: Page, state: TerminalEventKind, goal: string) {
+  await page.addInitScript((opts: { state: TerminalEventKind; folderId: string; folderToken: string; cycle: string; goal: string }) => {
+    localStorage.setItem("sqwidix:cycles_real", "true");
+    localStorage.setItem("sqwidix:followup_queue_v1", JSON.stringify({
+      items: { [`${opts.folderToken}:default`]: [{ id: `queued-stale-${opts.state}`, goal: opts.goal, createdAt: 1 }] },
+      frozen: {},
+    }));
+    const frame = (op: string, fields: Record<string, unknown>) => ({
+      ok: true,
+      data: { ok: true, op, exitCode: 0, frames: [{ type: op, ...fields }], text: "" },
+    });
+    const row = {
+      cycle: opts.cycle, folderId: opts.folderId, folderToken: opts.folderToken, state: opts.state, last_seq: 7,
+      pending_plan: { plan_id: "pl-stale", summary: "Stale plan", files_planned: ["notes.txt"], risks: [] },
+      pending_questions: [{ question_id: "q-stale", text: "Stale question", step: 2, branch: "main", source: "root", options: [] }],
+      pending_permission: { permission_id: "perm-stale", action: "write", reason: "Stale permission", risk: "high", files: ["notes.txt"], expires_at: "2099-01-01T00:00:00.000Z" },
+    };
+    Object.defineProperty(globalThis, "harnessDesktop", {
+      value: {
+        onEvent() { return () => {}; },
+        async rpc(request: { type: string; op?: string; params?: Record<string, unknown>; folderId?: string }) {
+          if (request.type === "app.info") return { ok: true, data: { version: "1", platform: "linux", profile: "missing", operations: [] } };
+          if (request.type === "folder.list") return { ok: true, data: [{ id: opts.folderId, name: "Terminal status fixture" }] };
+          if (request.type === "invoke" && request.op === "cycle.status") return frame("cycle.status", { cycles: [row] });
+          if (request.type === "invoke" && request.op === "presets.list") return frame("presets.list", { presets: [] });
+          if (request.type === "invoke" && request.op === "cycle.diff") return frame("cycle.diff", { cycle: opts.cycle, entries: [] });
+          if (request.type === "invoke" && request.op === "cycle.rewindPoints") return frame("cycle.rewindPoints", { cycle: opts.cycle, points: [] });
+          return { ok: false, error: { category: "conflict", code: "fixture", message: `Unsupported fixture request: ${request.type} ${request.op ?? ""}`, exitCode: null } };
+        },
+      },
+    });
+  }, { state, folderId: BRIDGE_FOLDER_ID, folderToken: BRIDGE_FOLDER_TOKEN, cycle: `cycle-stale-${state}`, goal });
+}
+
+for (const state of TERMINAL_EVENT_KINDS) {
+  test(`terminal ${state} status with stale pending items keeps the Message composer available and follows the queue freeze contract`, async ({ page }) => {
+    const goal = `Queued after stale ${state}`;
+    await installStaleTerminalStatus(page, state, goal);
+    await page.goto("/");
+    await expect(page.locator(".hc-status-pill")).toContainText("Local core");
+    await expect(page.locator(".hc-feed")).toBeVisible();
+    await expect(page.locator(".hc-composer-proj .hc-folder")).toHaveText("Terminal status fixture");
+    const message = editor(page);
+    await expect(message).toBeVisible();
+    await expect(page.locator(".hc-decide-slot")).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Pre-edit plan review" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Owner question" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Permission request" })).toHaveCount(0);
+    await expect(message).toBeEditable();
+    await expect(queuedButton(page, 1)).toBeVisible();
+    await expect.poll(() => queueEntryCount(page, BRIDGE_QUEUE_KEY)).toBe(1);
+    if (state === "completed") {
+      // Completion keeps the queue live, so Next hands the row off without an extra step.
+      await expect(frozenBadge(page)).toHaveCount(0);
+      await expect(nextInComposer(page)).toBeVisible();
+    } else {
+      // Stopped/crashed runs freeze queued follow-ups until the owner explicitly resumes the queue.
+      await expect(frozenBadge(page)).toBeVisible();
+      await expect(nextInComposer(page)).toHaveCount(0);
+    }
+    await openCycleDetails(page);
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", state);
+    if (state !== "completed") await resumeFrozenQueue(page);
+    await handOffNext(page, goal, BRIDGE_QUEUE_KEY);
+    await message.fill("Draft after stale terminal status");
+    await expect(message).toHaveValue("Draft after stale terminal status");
+  });
+}
