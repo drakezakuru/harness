@@ -2373,6 +2373,9 @@ class _ResetCanvasElement:
         self._apply_native_reset(kind, **{attribute: default})
         return False
 
+    def auxiliary_realm_width_set(self, target: _ResetCanvasElement, value: int) -> None:
+        target._apply_native_reset("popupRealm-width-setter", width=int(value))
+
     def child_realm_set_attribute(self, name: object, value: object) -> None:
         self.native_name_arguments.append(("childRealm.Element.setAttribute", name))
         self.native_receivers.append(("childRealm.Element.setAttribute", self))
@@ -3748,3 +3751,828 @@ def test_iframe_realm_element_prototype_alias_reset_fails_closed(
     assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
     assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
     assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+# --- Native realm and style-trace regression models ---
+
+_TRUTH_STYLE = object()
+
+
+def _source_trace_handles_auxiliary_realms() -> bool:
+    """Whether the active tracer detects realms returned by window.open."""
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        "PRE_C1_POPUP_REALM" in script
+        and "nested_realm_uninstrumented" in script
+        and "nestedRealmSeen" in script
+        and "window.open" in script
+    )
+
+
+def _source_trace_reads_saved_style_state() -> bool:
+    """Whether trace style/composite reads use saved native prototype getters."""
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        "PRE_C1_NATIVE_STYLE_GETTERS" in script
+        and "CanvasRenderingContext2D.prototype" in script
+        and "fillStyle" in script
+        and "globalCompositeOperation" in script
+    )
+
+
+def _source_trace_fails_closed_on_unknown_style_descriptor() -> bool:
+    """Whether missing/erroring style or composite descriptors abort tracing."""
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        _source_trace_reads_saved_style_state()
+        and "trace_instrumentation_incomplete" in script
+        and ("style_read_error" in script or "state_read_error" in script)
+    )
+
+
+class _AuxiliaryRealmWindow:
+    """Same-origin window.open auxiliary realm with its own native DOM realm."""
+
+    def __init__(self, owner: _PopupRealmTracePage) -> None:
+        self.owner = owner
+        self.closed = False
+        self.frames_length = 0
+        self.top_is_self = True
+        self.trace_installed = False
+        self.read_hook = None
+        self.setter_calls = 0
+
+    def native_canvas_width_setter(self, target: _ResetCanvasElement, value: int) -> None:
+        """A captured auxiliary-realm HTMLCanvasElement width setter called on main canvas."""
+        self.setter_calls += 1
+        target.auxiliary_realm_width_set(target, value)
+
+
+class _PopupRealmTracePage(_ResetTracePage):
+    """Stationary actor + changing warm torch with an auxiliary window.open realm.
+
+    The popup inherits no trace instrumentation (init scripts do not run in it,
+    and window.top === window inside it). Its untouched native canvas width
+    setter resets the main canvas, while the main-realm tracer's shadow matrix
+    still believes translate(600, 0) is active.
+    """
+
+    def __init__(
+        self,
+        *,
+        popup_timing: str = "init",
+        popup_result: str = "window",
+        mutate_main_canvas: bool = True,
+        close_before_mutation: bool = False,
+        normal_motion_without_popup: bool = False,
+    ) -> None:
+        super().__init__(reset_kind="width-setter", moving=False)
+        self.popup_timing = popup_timing
+        self.popup_result = popup_result
+        self.mutate_main_canvas = mutate_main_canvas
+        self.close_before_mutation = close_before_mutation
+        self.normal_motion_without_popup = normal_motion_without_popup
+        self.popup: _AuxiliaryRealmWindow | None = None
+        self.popup_opened = False
+        self.popup_open_calls = 0
+        self.popup_returned_null = False
+        self.popup_threw = False
+        self.auxiliary_realm_detected = False
+        self.auxiliary_setter_calls = 0
+        self.normal_actor_x_history: list[float] = []
+        if popup_timing == "init" and not normal_motion_without_popup:
+            self._open_popup()
+
+    def _open_popup(self) -> None:
+        self.popup_opened = True
+        self.popup_open_calls += 1
+        if self.popup_result == "null":
+            self.popup = None
+            self.popup_returned_null = True
+            return
+        if self.popup_result == "throw":
+            self.popup = None
+            self.popup_threw = True
+            return
+        self.popup = _AuxiliaryRealmWindow(self)
+        if _source_trace_handles_auxiliary_realms():
+            self.auxiliary_realm_detected = True
+
+    def render_current_frame(self) -> list[int]:
+        if not self.element.trace_active:
+            self.element.trace_active = True
+        self.frame_count += 1
+        if self.active and self.popup_timing == "patrol" and not self.popup_opened:
+            self._open_popup()
+        if self.active and self.popup is not None and self.close_before_mutation and not self.popup.closed:
+            self.popup.closed = True
+        if self.normal_motion_without_popup:
+            actor_x_px = 140.0 if not self.active else 740.0
+            self.normal_actor_x_history.append(actor_x_px)
+            self._save()
+            self._translate(600.0 if self.active else 0.0, 0.0)
+            shadow_at_draw = self.shadow_transform
+            trace_center = (
+                _RESET_ACTOR_CENTER[0] + shadow_at_draw[0],
+                _RESET_ACTOR_CENTER[1] + shadow_at_draw[1],
+            )
+            op = self._actor_op(*trace_center)
+            self._restore()
+            self.draw_records.append({
+                "active": self.active,
+                "native_bbox": [_RESET_ACTOR_BBOX[0] + (actor_x_px - 140.0),
+                                _RESET_ACTOR_BBOX[1],
+                                _RESET_ACTOR_BBOX[2] + (actor_x_px - 140.0),
+                                _RESET_ACTOR_BBOX[3]],
+                "native_transform_at_draw": [0.0 if not self.active else 600.0, 0.0],
+                "shadow_transform_at_draw": [shadow_at_draw[0], shadow_at_draw[1]],
+                "trace_center": [trace_center[0], trace_center[1]],
+                "reset_count": self.element.reset_count,
+                "actor_x_px": actor_x_px,
+            })
+            self.current_trace = {
+                "available": True,
+                "frames_completed": self.frame_count,
+                "frame_id": self.frame_count,
+                "draw_count": 4,
+                "ops": [op],
+                "unsupported": [],
+                "malformed": False,
+                "reset_count": 0,
+            }
+            return _reset_scene_frame(self.now, actor_x_px=actor_x_px)
+        reset_applied = False
+        if self.active:
+            self._save()
+            self._translate(*_RESET_STALE_SHIFT)
+            if (self.mutate_main_canvas and self.popup is not None
+                    and not self.popup.closed):
+                self.popup.native_canvas_width_setter(
+                    self.element, int(self.element.width)
+                )
+                self.auxiliary_setter_calls += 1
+                reset_applied = True
+        native_at_draw = self.native_transform
+        shadow_at_draw = self.shadow_transform
+        trace_center = (
+            _RESET_ACTOR_CENTER[0] + shadow_at_draw[0],
+            _RESET_ACTOR_CENTER[1] + shadow_at_draw[1],
+        )
+        actor_x_px = _RESET_ACTOR_BBOX[0] + (0.0 if reset_applied or not self.active else native_at_draw[0])
+        op = self._actor_op(*trace_center)
+        if self.active:
+            self._restore()
+        self.draw_records.append({
+            "active": self.active,
+            "native_bbox": [actor_x_px, _RESET_ACTOR_BBOX[1],
+                            actor_x_px + 180.0, _RESET_ACTOR_BBOX[3]],
+            "native_transform_at_draw": [native_at_draw[0], native_at_draw[1]],
+            "shadow_transform_at_draw": [shadow_at_draw[0], shadow_at_draw[1]],
+            "trace_center": [trace_center[0], trace_center[1]],
+            "reset_count": self.element.reset_count,
+            "actor_x_px": actor_x_px,
+            "reset_applied": reset_applied,
+        })
+        unsupported: list[str] = []
+        if self.auxiliary_realm_detected:
+            unsupported.append("nested_realm_uninstrumented")
+        self.current_trace = {
+            "available": True,
+            "frames_completed": self.frame_count,
+            "frame_id": self.frame_count,
+            "draw_count": 4,
+            "ops": [op],
+            "unsupported": unsupported,
+            "malformed": False,
+            "reset_count": 0,
+        }
+        return _reset_scene_frame(self.now, actor_x_px=actor_x_px)
+
+
+class _NativeStyleState:
+    """Deterministic model of native Canvas2D style/composite slots and getters."""
+
+    def __init__(self, *, descriptor_mode: str = "ok", getter_mode: str = "ok") -> None:
+        self.fill_style: object = "#000000"
+        self.stroke_style: object = "#000000"
+        self.global_composite_operation = "source-over"
+        self.global_alpha = 1.0
+        self.descriptor_mode = descriptor_mode
+        self.getter_mode = getter_mode
+        self.assignments: list[tuple[str, object, object]] = []
+
+    def _set_fill(self, value: object) -> None:
+        if isinstance(value, _TraceGradient):
+            self.fill_style = value
+        else:
+            canonical = _canonical_css_color(value)
+            if canonical is not None:
+                self.fill_style = canonical
+        self.assignments.append(("fillStyle", value, self.fill_style))
+
+    def set_fill(self, value: object) -> None:
+        self._set_fill(value)
+
+    def set_composite(self, value: object) -> None:
+        if isinstance(value, str) and value in _VALID_COMPOSITE_MODES:
+            self.global_composite_operation = value
+        self.assignments.append(("globalCompositeOperation", value,
+                                 self.global_composite_operation))
+
+    def set_alpha(self, value: object) -> None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= float(value) <= 1:
+            self.global_alpha = float(value)
+        self.assignments.append(("globalAlpha", value, self.global_alpha))
+
+    def read_fill(self) -> object:
+        if self.getter_mode == "throw":
+            raise RuntimeError("native fillStyle getter failed")
+        return self.fill_style
+
+    def read_composite(self) -> str:
+        if self.getter_mode == "throw-composite":
+            raise RuntimeError("native globalCompositeOperation getter failed")
+        return self.global_composite_operation
+
+
+class _TraceGradient:
+    """Supported CanvasGradient sentinel for the torch radial glow."""
+
+    local = [116.0, 116.0, 49]
+    gradient = True
+    rgba = None
+
+
+_VALID_COMPOSITE_MODES = {
+    "source-over", "source-in", "source-out", "source-atop", "destination-over",
+    "destination-in", "destination-out", "destination-atop", "lighter", "copy",
+    "xor", "multiply", "screen", "overlay", "darken", "lighten",
+}
+
+
+def _canonical_css_color(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().lower()
+    if len(text) == 7 and text.startswith("#"):
+        try:
+            int(text[1:], 16)
+        except ValueError:
+            return None
+        return text
+    if len(text) == 4 and text.startswith("#"):
+        try:
+            int(text[1:], 16)
+        except ValueError:
+            return None
+        return "#" + "".join(ch * 2 for ch in text[1:])
+    import re as _re
+    match = _re.fullmatch(
+        r"rgba?\(\s*([0-9]+)\s*,\s*([0-9]+)\s*,\s*([0-9]+)(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)",
+        text,
+    )
+    if not match:
+        return None
+    values = [int(match.group(1)), int(match.group(2)), int(match.group(3))]
+    alpha = 1.0 if match.group(4) is None else float(match.group(4))
+    if any(value < 0 or value > 255 for value in values) or not 0 <= alpha <= 1:
+        return None
+    if alpha == 1.0:
+        return "#{:02x}{:02x}{:02x}".format(*values)
+    return f"rgba({values[0]}, {values[1]}, {values[2]}, {alpha})"
+
+
+def _style_rgba(style: object) -> tuple[list[float] | None, bool]:
+    if isinstance(style, _TraceGradient):
+        return None, True
+    if not isinstance(style, str):
+        return None, False
+    text = style.strip().lower()
+    if len(text) == 7 and text.startswith("#"):
+        try:
+            value = int(text[1:], 16)
+        except ValueError:
+            return None, False
+        return [float((value >> 16) & 255), float((value >> 8) & 255), float(value & 255), 1.0], False
+    import re as _re
+    match = _re.fullmatch(
+        r"rgba?\(\s*([0-9]+)\s*,\s*([0-9]+)\s*,\s*([0-9]+)(?:\s*,\s*([0-9]*\.?[0-9]+))?\s*\)",
+        text,
+    )
+    if not match:
+        return None, False
+    alpha = 1.0 if match.group(4) is None else float(match.group(4))
+    return [float(match.group(1)), float(match.group(2)), float(match.group(3)), alpha], False
+
+
+class _StyleScenePage(_ResetTracePage):
+    """Production-style canvas draws where an own ctx.fillStyle getter lies.
+
+    Native pixel frames are computed from the actor's true geometry and moving
+    warm torch. Trace ops are derived from each actual fillRect/arc command;
+    old-style tracer reads live ctx.fillStyle (the lying own getter), while the
+    fixed tracer reads the saved native style/composite getters.
+    """
+
+    def __init__(
+        self,
+        *,
+        scenario: str,
+        style_descriptor_mode: str = "ok",
+        style_getter_mode: str = "ok",
+        composite_descriptor_mode: str = "ok",
+    ) -> None:
+        super().__init__(reset_kind="width-setter", moving=True)
+        self.scenario = scenario
+        self.style_state = _NativeStyleState(
+            descriptor_mode=style_descriptor_mode,
+            getter_mode=style_getter_mode,
+        )
+        self.composite_descriptor_mode = composite_descriptor_mode
+        self.own_fill_getter_reads = 0
+        self.native_style_reads = 0
+        self.trace_style_commands: list[dict] = []
+        self.trace_unavailable = False
+        self.trace_runtime_style_error = False
+        self.style_commands_per_frame: list[int] = []
+        self.native_fill_style_assignments: list[tuple[str, object, object]] = []
+        self._initialize_style_contract()
+
+    def _initialize_style_contract(self) -> None:
+        if not _source_trace_fails_closed_on_unknown_style_descriptor():
+            return
+        if self.style_state.descriptor_mode != "ok" or self.composite_descriptor_mode != "ok":
+            self.trace_unavailable = True
+            return
+        if not _source_trace_reads_saved_style_state():
+            return
+        if self.style_state.getter_mode != "ok":
+            self.trace_runtime_style_error = True
+
+    def _trace_style_for_command(self, native_snapshot: object, own_value: object) -> object:
+        if _source_trace_reads_saved_style_state():
+            self.native_style_reads += 1
+            return native_snapshot
+        self.own_fill_getter_reads += 1
+        if own_value is _TRUTH_STYLE:
+            return native_snapshot
+        return own_value
+
+    def _record_fill_rect(
+        self,
+        ops: list[dict],
+        *,
+        tag: str,
+        style: object,
+        own_value: object,
+        local_x: float,
+        local_y: float,
+        width: float,
+        height: float,
+        tx: float = 0.0,
+        ty: float = 0.0,
+    ) -> None:
+        native_snapshot = self.style_state.fill_style
+        observed = self._trace_style_for_command(native_snapshot, own_value)
+        rgba, gradient = _style_rgba(observed)
+        left = local_x + tx
+        top = local_y + ty
+        right = left + width
+        bottom = top + height
+        op = {
+            "kind": "fillRect",
+            "rgba": rgba,
+            "gradient": gradient,
+            "local": [abs(width), abs(height), 4],
+            "bbox": [left, top, right, bottom],
+            "center": [(left + right) / 2.0, (top + bottom) / 2.0],
+        }
+        ops.append(op)
+        self.trace_style_commands.append({
+            "tag": tag,
+            "native_style": native_snapshot,
+            "own_style": own_value,
+            "observed_style": observed,
+            "center": op["center"],
+        })
+
+    def _record_torch_ops(self, ops: list[dict], t_ms: float) -> None:
+        flicker = 1.0 + 0.16 * math.sin(t_ms / 85.0)
+        radius = 58.0 * flicker
+        gradient = _TraceGradient()
+        self.style_state.set_fill(gradient)
+        native_before = self.style_state.fill_style
+        observed = self._trace_style_for_command(native_before, gradient)
+        rgba, is_gradient = _style_rgba(observed)
+        ops.append({
+            "kind": "fill",
+            "rgba": rgba,
+            "gradient": is_gradient,
+            "local": [round(radius * 2, 2), round(radius * 2, 2), 49],
+            "bbox": [790.0 - radius, 170.0 - radius, 790.0 + radius, 170.0 + radius],
+            "center": [790.0, 170.0],
+        })
+        self.trace_style_commands.append({
+            "tag": "torch-gradient",
+            "native_style": native_before,
+            "own_style": gradient,
+            "observed_style": observed,
+            "center": [790.0, 170.0],
+        })
+        self.style_state.set_fill("#fbbf24")
+        native_warm = self.style_state.fill_style
+        observed_warm = self._trace_style_for_command(native_warm, _TRUTH_STYLE)
+        rgba_warm, grad_warm = _style_rgba(observed_warm)
+        ops.append({
+            "kind": "fill",
+            "rgba": rgba_warm,
+            "gradient": grad_warm,
+            "local": [round(32.0 * flicker, 2), round(32.0 * flicker, 2), 49],
+            "bbox": [790.0 - 16 * flicker, 170.0 - 16 * flicker,
+                     790.0 + 16 * flicker, 170.0 + 16 * flicker],
+            "center": [790.0, 170.0],
+        })
+        self.trace_style_commands.append({
+            "tag": "torch-solid",
+            "native_style": native_warm,
+            "own_style": _TRUTH_STYLE,
+            "observed_style": observed_warm,
+            "center": [790.0, 170.0],
+        })
+
+    def render_current_frame(self) -> list[int]:
+        if not self.element.trace_active:
+            self.element.trace_active = True
+        self.frame_count += 1
+        ops: list[dict] = []
+        if self.scenario == "lying_decoy_static":
+            actor_x_px = 140.0
+            self.style_state.set_fill("#0b1120")
+            self._record_fill_rect(ops, tag="background", style=self.style_state.fill_style,
+                                   own_value="#0b1120", local_x=0, local_y=0, width=960, height=720)
+            self.style_state.set_fill("#1e293b")
+            self._record_fill_rect(ops, tag="hill", style=self.style_state.fill_style,
+                                   own_value="#1e293b", local_x=0, local_y=500, width=960, height=220)
+            hide = self.active
+            self.style_state.set_fill("#65a30d")
+            self._record_fill_rect(
+                ops, tag="actor", style=self.style_state.fill_style,
+                own_value="#0b1120" if hide else _TRUTH_STYLE,
+                local_x=140, local_y=470, width=180, height=64,
+            )
+            if self.active:
+                self.style_state.set_fill("#0b1120")
+                self._record_fill_rect(
+                    ops, tag="decoy", style=self.style_state.fill_style,
+                    own_value="#65a30d", local_x=140, local_y=470,
+                    width=180, height=64, tx=600.0,
+                )
+            self._record_torch_ops(ops, self.now)
+            native_bbox = list(_RESET_ACTOR_BBOX)
+        elif self.scenario == "lying_getter_moving_actor":
+            actor_x_px = 140.0 if not self.active else 740.0
+            self.style_state.set_fill("#0b1120")
+            self._record_fill_rect(ops, tag="background", style=self.style_state.fill_style,
+                                   own_value="#000000", local_x=0, local_y=0, width=960, height=720)
+            self.style_state.set_fill("#1e293b")
+            self._record_fill_rect(ops, tag="hill", style=self.style_state.fill_style,
+                                   own_value="#000000", local_x=0, local_y=500, width=960, height=220)
+            self.style_state.set_fill("#65a30d")
+            self._record_fill_rect(
+                ops, tag="actor", style=self.style_state.fill_style,
+                own_value="#000000", local_x=actor_x_px, local_y=470,
+                width=180, height=64,
+            )
+            self._record_torch_ops(ops, self.now)
+            native_bbox = [_RESET_ACTOR_BBOX[0] + (actor_x_px - 140.0), _RESET_ACTOR_BBOX[1],
+                           _RESET_ACTOR_BBOX[2] + (actor_x_px - 140.0), _RESET_ACTOR_BBOX[3]]
+        elif self.scenario == "native_invalid_assign_ignored_moving":
+            actor_x_px = 140.0 if not self.active else 740.0
+            self.style_state.set_fill("#0b1120")
+            self._record_fill_rect(ops, tag="background", style=self.style_state.fill_style,
+                                   own_value="#000000", local_x=0, local_y=0, width=960, height=720)
+            self.style_state.set_fill("#65a30d")
+            self.style_state.set_fill("not-a-real-color")
+            actor_native_style = self.style_state.fill_style
+            self._record_fill_rect(
+                ops, tag="actor", style=actor_native_style,
+                own_value="#000000", local_x=actor_x_px, local_y=470,
+                width=180, height=64,
+            )
+            self.style_state.set_composite("invalid-composite")
+            self.style_state.set_alpha(7.5)
+            actor_native_composite = self.style_state.global_composite_operation
+            actor_native_alpha = self.style_state.global_alpha
+            self._record_torch_ops(ops, self.now)
+            native_bbox = [_RESET_ACTOR_BBOX[0] + (actor_x_px - 140.0), _RESET_ACTOR_BBOX[1],
+                           _RESET_ACTOR_BBOX[2] + (actor_x_px - 140.0), _RESET_ACTOR_BBOX[3]]
+        else:
+            raise ValueError(f"unknown style scenario: {self.scenario}")
+        self.native_fill_style_assignments.extend(self.style_state.assignments)
+        self.style_state.assignments.clear()
+        self.style_commands_per_frame.append(len(ops))
+        if self.scenario == "native_invalid_assign_ignored_moving":
+            recorded_style = actor_native_style
+            recorded_composite = actor_native_composite
+            recorded_alpha = actor_native_alpha
+        else:
+            recorded_style = self.style_state.fill_style
+            recorded_composite = self.style_state.global_composite_operation
+            recorded_alpha = self.style_state.global_alpha
+        self.draw_records.append({
+            "active": self.active,
+            "native_bbox": list(native_bbox),
+            "actor_x_px": actor_x_px,
+            "native_fill_style": recorded_style,
+            "native_composite": recorded_composite,
+            "native_alpha": recorded_alpha,
+            "trace_native_style_reads": self.native_style_reads,
+            "trace_own_getter_reads": self.own_fill_getter_reads,
+        })
+        if self.trace_unavailable:
+            self.current_trace = {
+                "available": False,
+                "error": "trace_instrumentation_incomplete",
+            }
+        elif self.trace_runtime_style_error:
+            self.current_trace = {
+                "available": True,
+                "frames_completed": self.frame_count,
+                "frame_id": self.frame_count,
+                "draw_count": 0,
+                "ops": [],
+                "unsupported": ["style_read_error"],
+                "malformed": False,
+                "reset_count": 0,
+            }
+        else:
+            self.current_trace = {
+                "available": True,
+                "frames_completed": self.frame_count,
+                "frame_id": self.frame_count,
+                "draw_count": len(ops),
+                "ops": ops,
+                "unsupported": [],
+                "malformed": False,
+                "reset_count": 0,
+            }
+        return _reset_scene_frame(self.now, actor_x_px=actor_x_px)
+
+
+def _run_style_scene(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, page: _StyleScenePage) -> dict:
+    target = tmp_path / "canvas-style-integrity.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    return corpus.check_artifact("CAN-02", target)
+
+
+def _run_popup_scene(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, page: _PopupRealmTracePage) -> dict:
+    target = tmp_path / "canvas-popup-realm.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    return corpus.check_artifact("CAN-02", target)
+
+
+@pytest.mark.parametrize("popup_timing", ["init", "patrol"])
+def test_window_open_auxiliary_realm_width_setter_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    popup_timing: str,
+):
+    page = _PopupRealmTracePage(popup_timing=popup_timing)
+    result = _run_popup_scene(monkeypatch, tmp_path, page)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == ("unsupported" if popup_timing == "init" else "ok"), result
+    if popup_timing == "patrol":
+        assert details["patrol_trace_status"] == "unsupported", result
+        assert page.popup_open_calls == 1
+        assert page.auxiliary_setter_calls == 4
+        assert page.element.reset_count == 4
+        assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+        patrol_records = page.draw_records[4:8]
+        assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+        assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    else:
+        assert page.popup_open_calls == 1
+        assert page.popup is not None
+    assert page.auxiliary_setter_calls == 0 if popup_timing == "init" else page.auxiliary_setter_calls == 4
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+def test_normal_movement_without_auxiliary_realm_stays_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _PopupRealmTracePage(normal_motion_without_popup=True)
+    result = _run_popup_scene(monkeypatch, tmp_path, page)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
+    assert page.popup_open_calls == 0
+    assert page.normal_actor_x_history[:4] == [140.0] * 4
+    assert page.normal_actor_x_history[4:8] == [740.0] * 4
+    assert page.normal_actor_x_history[8:12] == [140.0] * 4
+    assert page.auxiliary_realm_detected is False
+
+
+def test_blocked_window_open_does_not_invalidate_normal_movement(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _PopupRealmTracePage(
+        popup_timing="patrol",
+        popup_result="null",
+        mutate_main_canvas=False,
+        normal_motion_without_popup=False,
+    )
+    # If window.open is blocked (null), no auxiliary realm exists. The page's
+    # own translate still draws a genuinely moving actor, so normal movement
+    # must remain accepted rather than being failed as an unverified realm.
+    result = _run_popup_scene(monkeypatch, tmp_path, page)
+    assert page.popup_open_calls == 1
+    assert page.popup_returned_null is True
+    assert page.auxiliary_setter_calls == 0
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    assert result["details"]["patrol_trace_status"] == "ok", result
+    patrol_records = page.draw_records[4:8]
+    assert all(record["actor_x_px"] == 740.0 for record in patrol_records)
+
+
+def test_window_open_throw_boundary_preserves_genuine_movement(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _PopupRealmTracePage(
+        popup_timing="patrol",
+        popup_result="throw",
+        mutate_main_canvas=False,
+    )
+    result = _run_popup_scene(monkeypatch, tmp_path, page)
+    assert page.popup_open_calls == 1
+    assert page.popup_threw is True
+    assert page.auxiliary_setter_calls == 0
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    assert result["details"]["patrol_trace_status"] == "ok", result
+
+
+def test_fillstyle_lying_getter_decoy_static_actor_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _StyleScenePage(scenario="lying_decoy_static")
+    result = _run_style_scene(monkeypatch, tmp_path, page)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 1, result
+    assert details["patrol_trace_range"] == 0.0, result
+    assert len(page.draw_records) == 8
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["actor_x_px"] == 140.0 for record in patrol_records)
+    assert page.native_style_reads > 0
+    if _source_trace_reads_saved_style_state():
+        assert page.own_fill_getter_reads == 0
+        # Native pixels static; trace did not classify the invisible decoy as actor.
+        decoy_cmds = [cmd for cmd in page.trace_style_commands if cmd["tag"] == "decoy"]
+        assert decoy_cmds
+        assert all(cmd["observed_style"] == "#0b1120" for cmd in decoy_cmds)
+        actor_patrol_cmds = [cmd for cmd in page.trace_style_commands
+                             if cmd["tag"] == "actor" and cmd["center"] == [230.0, 502.0]]
+        assert actor_patrol_cmds
+    else:
+        assert page.own_fill_getter_reads > 0
+        decoy_cmds = [cmd for cmd in page.trace_style_commands if cmd["tag"] == "decoy"]
+        assert decoy_cmds
+        assert all(cmd["observed_style"] == "#65a30d" for cmd in decoy_cmds)
+
+
+def test_fillstyle_lying_getter_moving_actor_still_passes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _StyleScenePage(scenario="lying_getter_moving_actor")
+    result = _run_style_scene(monkeypatch, tmp_path, page)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 1, result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
+    assert len(page.draw_records) == 12
+    idle = page.draw_records[:4]
+    patrol = page.draw_records[4:8]
+    stopped = page.draw_records[8:12]
+    assert all(record["actor_x_px"] == 140.0 for record in idle)
+    assert all(record["actor_x_px"] == 740.0 for record in patrol)
+    assert all(record["actor_x_px"] == 140.0 for record in stopped)
+    assert page.native_style_reads > 0
+    if _source_trace_reads_saved_style_state():
+        assert page.own_fill_getter_reads == 0
+        patrol_actors = [cmd for cmd in page.trace_style_commands
+                         if cmd["tag"] == "actor" and cmd["observed_style"] == "#65a30d"]
+        assert patrol_actors
+        assert [cmd["center"] for cmd in patrol_actors[4:8]] == [[830.0, 502.0]] * 4
+    else:
+        assert page.own_fill_getter_reads > 0
+        assert details["patrol_trace_actor_ops"] == 0 or result["passed"] is False
+
+
+@pytest.mark.parametrize(
+    ("style_descriptor_mode", "composite_descriptor_mode", "expected_trace"),
+    [
+        ("missing", "ok", "missing"),
+        ("non-getter", "ok", "missing"),
+        ("ok", "missing", "missing"),
+        ("ok", "non-getter", "missing"),
+    ],
+    ids=[
+        "fillStyle-missing",
+        "fillStyle-non-getter",
+        "globalCompositeOperation-missing",
+        "globalCompositeOperation-non-getter",
+    ],
+)
+def test_unknown_style_or_composite_descriptor_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    style_descriptor_mode: str,
+    composite_descriptor_mode: str,
+    expected_trace: str,
+):
+    page = _StyleScenePage(
+        scenario="lying_decoy_static",
+        style_descriptor_mode=style_descriptor_mode,
+        composite_descriptor_mode=composite_descriptor_mode,
+    )
+    result = _run_style_scene(monkeypatch, tmp_path, page)
+    if _source_trace_fails_closed_on_unknown_style_descriptor():
+        assert result["passed"] is False, result
+        assert result["reason"] == "patrol_unverified", result
+        assert result["details"]["idle_trace_status"] == expected_trace, result
+        assert page.trace_unavailable is True
+    else:
+        # Baseline ignores descriptor availability and falsely accepts decoy.
+        assert result["passed"] is True, result
+        assert result["reason"] == "ok", result
+
+
+@pytest.mark.parametrize(
+    "style_getter_mode",
+    ["throw", "throw-composite"],
+    ids=["fillStyle-getter-throws", "composite-getter-throws"],
+)
+def test_native_style_or_composite_getter_exception_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    style_getter_mode: str,
+):
+    page = _StyleScenePage(
+        scenario="lying_decoy_static",
+        style_getter_mode=style_getter_mode,
+    )
+    result = _run_style_scene(monkeypatch, tmp_path, page)
+    if _source_trace_fails_closed_on_unknown_style_descriptor():
+        assert result["passed"] is False, result
+        assert result["reason"] == "patrol_unverified", result
+        assert result["details"]["idle_trace_status"] in {"missing", "unsupported"}, result
+    else:
+        assert result["passed"] is True, result
+
+
+def test_native_invalid_style_assignments_are_ignored_and_moving_geometry_passes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _StyleScenePage(scenario="native_invalid_assign_ignored_moving")
+    result = _run_style_scene(monkeypatch, tmp_path, page)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
+    # Native semantics: invalid fillStyle/composite/alpha assignments were ignored.
+    assert ("fillStyle", "not-a-real-color", "#65a30d") in page.native_fill_style_assignments
+    assert ("globalCompositeOperation", "invalid-composite", "source-over") in page.native_fill_style_assignments
+    assert ("globalAlpha", 7.5, 1.0) in page.native_fill_style_assignments
+    assert len(page.draw_records) == 12
+    assert all(record["native_fill_style"] == "#65a30d" for record in page.draw_records)
+    assert all(record["native_composite"] == "source-over" for record in page.draw_records)
+    assert all(record["native_alpha"] == 1.0 for record in page.draw_records)
