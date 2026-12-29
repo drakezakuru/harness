@@ -28,6 +28,7 @@ from sqwidix.session_summary import (
     MAX_OUTPUT_BYTES,
     JournalLineTooLarge,
     SCHEMA,
+    build_summary,
     build_summary_output,
     read_session_snapshot,
     render_summary_json,
@@ -366,6 +367,97 @@ def test_redaction_and_untrusted_markdown_escaping(tmp_path: Path, monkeypatch: 
                   payload["state"]["checkpoint"]["pending_questions"]["value"][0]):
         assert "\n" not in value and "\u202e" not in value and "\x00" not in value
     assert "## INJECTED_HEADING" in payload["goal"]["value"]
+
+
+def test_last_in_flight_collapses_valid_intent_lifecycle_without_rereading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    records = [
+        {"kind": "start", "task": "intent task", "agent": "root"},
+        {"kind": "tool_intent", "intent_id": "i-run", "tool": "write", "status": "pending", "step": 1},
+        {"kind": "tool_intent", "intent_id": "i-run", "tool": "write", "status": "running", "step": 1},
+        {"kind": "tool_intent", "intent_id": "i-done", "tool": "edit", "status": "running", "step": 2},
+        {"kind": "tool_intent", "intent_id": "i-done", "tool": "edit", "status": "completed", "step": 2},
+        {"kind": "tool_intent", "intent_id": "i-done", "tool": "edit", "status": "invalid-status", "step": 2},
+        {"kind": "tool_intent", "intent_id": "i-invalid", "tool": "read", "status": "pending", "step": 3},
+        {"kind": "tool_intent", "intent_id": "i-invalid", "tool": "read", "status": "bogus", "step": 3},
+        {"kind": "tool_intent", "tool": "shell", "status": "pending", "step": 4},
+        {"kind": "tool_intent", "intent_id": "", "tool": "shell", "status": "running", "step": 5},
+        {"kind": "tool_intent", "intent_id": 123, "tool": "shell", "status": "interrupted", "step": 6},
+        {"kind": "turn_interrupted", "workspace_status": "kept", "effects_may_repeat": False, "step": 7,
+         "intent_id": "i-run"},
+        {"kind": "tool_intent", "intent_id": "i-only-invalid", "tool": "x", "status": "unknown", "step": 8},
+    ]
+    fixture = _fixture(tmp_path, monkeypatch, journal=_json_lines(records))
+    snap = read_session_snapshot(fixture["sessions"], "s-summary", read_at="2026-12-29T00:00:00Z")
+    journal_before = fixture["journal"].read_bytes()
+    fixture["journal"].write_bytes(b"")  # projection must use the existing snapshot records only
+    payload = json.loads(build_summary_output(snap, json_mode=True).json_text)
+    fixture["journal"].write_bytes(journal_before)
+    in_flight = payload["state"]["last_in_flight"]
+    assert in_flight["status"] == "present"
+    assert in_flight["omitted_count"] == 0
+    assert [entry["seq"] for entry in in_flight["entries"]] == [3, 7, 9, 10, 11, 12]
+    assert [entry["kind"] for entry in in_flight["entries"]] == [
+        "tool_intent", "tool_intent", "tool_intent", "tool_intent", "tool_intent", "turn_interrupted",
+    ]
+    assert [entry["status"]["value"] for entry in in_flight["entries"][:5]] == [
+        "running", "pending", "pending", "running", "interrupted",
+    ]
+    assert all(set(entry) == {
+        "seq", "kind", "actor", "status", "tool", "step", "reason", "workspace_status", "effects_may_repeat",
+    } for entry in in_flight["entries"])
+    assert "intent_id" not in json.dumps(payload)
+
+
+def test_last_in_flight_completed_only_is_not_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    records = [
+        {"kind": "start", "task": "done task", "agent": "root"},
+        {"kind": "tool_intent", "intent_id": "i-done", "tool": "write", "status": "pending", "step": 1},
+        {"kind": "tool_intent", "intent_id": "i-done", "tool": "write", "status": "completed", "step": 1},
+    ]
+    fixture = _fixture(tmp_path, monkeypatch, journal=_json_lines(records))
+    payload = json.loads(summarize_session(fixture["sessions"], "s-summary", json_mode=True).text)
+    in_flight = payload["state"]["last_in_flight"]
+    assert in_flight == {
+        "status": "not_recorded", "entries": [], "omitted_count": 0,
+        "note": "last recorded entries only; not live",
+    }
+    assert not any(om["path"] == "state.last_in_flight.entries" for om in payload["omissions"])
+
+
+def test_last_in_flight_cap_and_omission_apply_after_collapse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    records: list[dict] = [{"kind": "start", "task": "cap task", "agent": "root"}]
+    for i in range(MAX_LIST_ITEMS + 4):
+        records.append({"kind": "tool_intent", "intent_id": f"i-{i}", "tool": "write",
+                        "status": "pending", "step": i + 1})
+        records.append({"kind": "tool_intent", "intent_id": f"i-{i}", "tool": "write",
+                        "status": "running", "step": i + 1})
+    fixture = _fixture(tmp_path, monkeypatch, journal=_json_lines(records))
+    snap = read_session_snapshot(fixture["sessions"], "s-summary")
+    payload = json.loads(build_summary_output(snap, json_mode=True).json_text)
+    in_flight = payload["state"]["last_in_flight"]
+    assert in_flight["status"] == "present"
+    assert len(in_flight["entries"]) == MAX_LIST_ITEMS
+    assert in_flight["omitted_count"] == 4
+    assert [entry["status"]["value"] for entry in in_flight["entries"]] == ["running"] * MAX_LIST_ITEMS
+    assert in_flight["entries"][0]["seq"] == 11
+    assert in_flight["entries"][-1]["seq"] == 25
+    omissions = [om for om in payload["omissions"] if om["path"] == "state.last_in_flight.entries"]
+    assert omissions == [{
+        "path": "state.last_in_flight.entries", "omitted_count": 4,
+        "pointer": {"source": "session.jsonl", "seq": 3, "field": "tool_intent"},
+    }]
+    assert "intent_id" not in json.dumps(payload)
+
+    zero = build_summary(snap, list_cap=0)
+    zero_in_flight = zero["state"]["last_in_flight"]
+    assert zero_in_flight["status"] == "not_recorded"
+    assert zero_in_flight["entries"] == [] and zero_in_flight["omitted_count"] == MAX_LIST_ITEMS + 4
+    assert [om for om in zero["omissions"] if om["path"] == "state.last_in_flight.entries"] == [{
+        "path": "state.last_in_flight.entries", "omitted_count": MAX_LIST_ITEMS + 4,
+        "pointer": {"source": "session.jsonl", "seq": 3, "field": "tool_intent"},
+    }]
 
 
 def test_bounds_truncations_omissions_and_output_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

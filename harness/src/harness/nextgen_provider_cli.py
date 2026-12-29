@@ -32,8 +32,9 @@ from .nextgen_provider_inspection import inspect_provider_state
 from .nextgen_provider_preparation import _live_ack_values, prepare_live_once, prepare_once
 from .nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
 from .nextgen_provider_runtime import (
-    ACK_FORMAT, CONFIG_FORMAT, DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError,
-    ProviderRoute, ProviderTargetEdit, load_provider_routes, read_private_json,
+    ACK_FORMAT, ACK_ID_RE, CONFIG_FORMAT, DECISION_REF_LIVE_PREFIX, DECISION_REF_OFFLINE_PREFIX,
+    DEFAULT_HARNESS_CONFIG, ProviderComposition, ProviderConfigError, ProviderRoute,
+    ProviderTargetEdit, load_provider_routes, read_private_json, require_decision_ref,
 )
 from .nextgen_review_artifact import ReviewArtifact, _git, assert_reviewable_text
 from .nextgen_review_models import canonical
@@ -54,8 +55,9 @@ def _composition(composition_path: str, harness_path: str) -> ProviderCompositio
     if set(raw) - expected - {"target_edit"} or set(raw) != expected | ({"target_edit"} if "target_edit" in raw else set()) \
             or raw.get("format") != CONFIG_FORMAT:
         raise ProviderConfigError("provider:composition_schema")
+    decision_ref = require_decision_ref(raw.get("decision_ref"))
     reject_budget_aliases(raw)
-    offline = isinstance(raw.get("decision_ref"), str) and raw["decision_ref"].startswith("offline:loopback-mock:")
+    offline = decision_ref.startswith(DECISION_REF_OFFLINE_PREFIX)
     primary, fallback = load_provider_routes(harness_path, offline=offline)
     route_digest = hashlib.sha256(canonical({
         "primary": primary.as_dict(), "fallback": None if fallback is None else fallback.as_dict(),
@@ -161,8 +163,8 @@ def _matches_live_ack(raw: Any, composition: ProviderComposition, command: list[
     return set(raw) == expected and raw.get("format") == ACK_FORMAT \
         and raw.get("one_time") is True and not composition.offline \
         and isinstance(ack_id, str) \
-        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", ack_id) is not None \
-        and composition.decision_ref == "owner:one-time-live:" + ack_id \
+        and ACK_ID_RE(ack_id) is not None \
+        and composition.decision_ref == DECISION_REF_LIVE_PREFIX + ack_id \
         and all(_same_json_value(raw.get(name), value) for name, value in comparisons.items())
 
 

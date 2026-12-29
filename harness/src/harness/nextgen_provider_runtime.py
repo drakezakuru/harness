@@ -40,6 +40,9 @@ CONFIG_FORMAT = "nextgen.provider-composition.v1"
 TARGET_EDIT_FORMAT = "nextgen.provider-target-edit.v1"
 PROVIDER_TARGET_EDIT_GOAL_PREFIX = "Bounded target edit nextgen.provider-target-edit.v1; source_sha256="
 ACK_FORMAT = "nextgen.provider-live-ack.v1"
+DECISION_REF_OFFLINE_PREFIX = "offline:loopback-mock:"
+DECISION_REF_LIVE_PREFIX = "owner:one-time-live:"
+ACK_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z").fullmatch
 DEFAULT_HARNESS_CONFIG = "/home/ubuntu/.config/sqwidix/harness.toml"
 DEFAULT_PROVIDER_CALL_ENTITLEMENTS = (
     ProviderCallEntitlement("builder", 2),
@@ -50,6 +53,21 @@ DEFAULT_PROVIDER_CALL_ENTITLEMENTS = (
 
 class ProviderConfigError(ValueError):
     """Stable, non-secret trusted-configuration failures."""
+
+
+def require_decision_ref(value: Any) -> str:
+    """Accept only exact bounded offline or owner-live decision references."""
+    if not isinstance(value, str):
+        raise ProviderConfigError("provider:decision_ref")
+    if value.startswith(DECISION_REF_OFFLINE_PREFIX):
+        suffix = value[len(DECISION_REF_OFFLINE_PREFIX):]
+    elif value.startswith(DECISION_REF_LIVE_PREFIX):
+        suffix = value[len(DECISION_REF_LIVE_PREFIX):]
+    else:
+        raise ProviderConfigError("provider:decision_ref")
+    if ACK_ID_RE(suffix) is None:
+        raise ProviderConfigError("provider:decision_ref")
+    return value
 
 
 def _read_private_bytes(path: str | Path, *, max_bytes: int = 2_000_000) -> tuple[Path, bytes]:
@@ -285,10 +303,10 @@ class ProviderComposition:
         source = Path(self.source_repository)
         if not source.is_absolute() or source.resolve(strict=False) != source:
             raise ProviderConfigError("provider:source_path")
-        for name, value in (("branch", self.branch), ("program_id", self.program_id), ("task_id", self.task_id),
-                            ("decision_ref", self.decision_ref)):
+        for name, value in (("branch", self.branch), ("program_id", self.program_id), ("task_id", self.task_id)):
             if not isinstance(value, str) or not value or len(value) > 300 or any(ord(char) < 32 for char in value):
                 raise ProviderConfigError("provider:" + name)
+        require_decision_ref(self.decision_ref)
         for name, value, size in (("base_sha", self.base_sha, 40), ("base_tree", self.base_tree, 40),
                                   ("config_digest", self.config_digest.removeprefix("sha256:"), 64)):
             if not isinstance(value, str) or len(value) != size or any(char not in "0123456789abcdef" for char in value):
@@ -336,7 +354,7 @@ class ProviderComposition:
 
     @property
     def offline(self) -> bool:
-        return self.decision_ref.startswith("offline:loopback-mock:")
+        return self.decision_ref.startswith(DECISION_REF_OFFLINE_PREFIX)
 
     @property
     def builder_provider_identity(self) -> str:

@@ -304,8 +304,13 @@ def validate_provider_call_receipt(value: Any, *, expected_role: str | None = No
     return dict(value)
 
 
+# Mirrors nextgen_transport_failure.MAX_RETRY_AFTER_SECONDS (7 days) so an
+# absurd millisecond header can never create an unbounded delay or overflow.
+_MAX_RETRY_AFTER_MS = 7 * 24 * 60 * 60 * 1000
+
+
 def _retry_after(value: str | None) -> float | None:
-    if not value or len(value) > 80:
+    if not isinstance(value, str) or not value or len(value) > 80:
         return None
     value = value.strip()
     if value.isascii() and value.isdecimal():
@@ -317,6 +322,59 @@ def _retry_after(value: str | None) -> float | None:
     except (TypeError, ValueError, OverflowError, OSError):
         pass
     return None
+
+
+def _retry_after_ms(value: str | None) -> float | None:
+    """Bounded ASCII decimal milliseconds converted to seconds; invalid is None.
+
+    Only local parsing is used. Whitespace and leading zeroes are tolerated,
+    arbitrary digits are rejected by string bounds before any integer
+    conversion, and the result shares the 7-day observation bound.
+    """
+    if not isinstance(value, str) or not value or len(value) > 80:
+        return None
+    text = value.strip()
+    if not text or not text.isascii() or not text.isdecimal():
+        return None
+    digits = text.lstrip("0") or "0"
+    limit = str(_MAX_RETRY_AFTER_MS)
+    if len(digits) > len(limit) or len(digits) == len(limit) and digits > limit:
+        return None
+    return int(digits) / 1000.0
+
+
+def _header_value(headers: Any, name: str) -> str | None:
+    """Pure case-insensitive lookup over header mapping items.
+
+    HTTPMessage and ordinary dictionaries both expose ``items()``; compare
+    exact string keys case-insensitively instead of assuming normalized names
+    or string-only mappings, and return only string values.
+    """
+    if not headers:
+        return None
+    items = getattr(headers, "items", None)
+    if callable(items):
+        target = name.lower()
+        for key, value in items():
+            if type(key) is str and isinstance(value, str) and key.lower() == target:
+                return value
+        return None
+    get = getattr(headers, "get", None)
+    if callable(get):
+        value = get(name)
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _retry_after_from_headers(headers: Any) -> float | None:
+    """Keep valid standard Retry-After precedence, else bounded Retry-After-Ms."""
+    if not headers:
+        return None
+    standard = _retry_after(_header_value(headers, "Retry-After"))
+    if standard is not None:
+        return standard
+    return _retry_after_ms(_header_value(headers, "Retry-After-Ms"))
 
 
 def _provider_code(payload: Any) -> str:
@@ -331,7 +389,7 @@ def _provider_code(payload: Any) -> str:
 
 def _provider_failure(error: urllib.error.HTTPError, model: str) -> ModelUnavailable:
     status = error.code
-    retry_after = _retry_after(error.headers.get("Retry-After")) if error.headers else None
+    retry_after = _retry_after_from_headers(error.headers)
     code = ""
     try:
         if status == 429 and error.fp is not None:
@@ -695,6 +753,18 @@ class HttpModel:
         content_parts = 0
         reasoning_chars = 0
         done = False
+
+        def malformed_shape(line_no: int) -> ModelUnavailable:
+            # Shape failures are terminal partial streams too: sanitized line
+            # reason only, no payload, no reassembled reply, and a buffered
+            # start event is discarded exactly like a JSON decode failure.
+            if buf is not None:
+                buf.discard()
+            return ModelUnavailable(
+                usage_uncertain=True, kind="stream_partial",
+                reason=f"malformed_sse:shape:line={line_no}",
+            )
+
         for line_number, raw in enumerate(resp, start=1):
             line = raw.strip()
             if not line.startswith(b"data:"):
@@ -718,13 +788,23 @@ class HttpModel:
                     usage_uncertain=True, kind="stream_partial",
                     reason=f"malformed_sse:{error_kind}:line={line_number}",
                 ) from None
+            if not isinstance(chunk, dict):
+                raise malformed_shape(line_number) from None
+            raw_choices = chunk.get("choices")
+            if raw_choices is not None and not isinstance(raw_choices, list):
+                raise malformed_shape(line_number) from None
+            if raw_choices:
+                for entry in raw_choices:
+                    if not isinstance(entry, dict):
+                        raise malformed_shape(line_number) from None
+                    entry_delta = entry.get("delta")
+                    if entry_delta is not None and not isinstance(entry_delta, dict):
+                        raise malformed_shape(line_number) from None
             if response_id is None and isinstance(chunk.get("id"), str) and chunk["id"]:
                 response_id = chunk["id"]
             if isinstance(chunk.get("usage"), dict):
                 usage = chunk["usage"]
-            choice = (chunk.get("choices") or [{}])[0]
-            if not isinstance(choice, dict):
-                continue
+            choice = (raw_choices or [{}])[0]
             delta = choice.get("delta") or {}
             piece = delta.get("content")
             if isinstance(piece, str):
@@ -788,8 +868,8 @@ class HttpModel:
                 if _provider_code(data) in {"2056", "insufficient_quota"}:
                     headers = getattr(resp, "headers", None)
                     raise ModelUnavailable(usage_uncertain=False, status=getattr(resp, "status", 200),
-                                           kind="quota_exhausted", model=self._cfg.model, retry_after_s=_retry_after(
-                                               headers.get("Retry-After") if headers else None))
+                                           kind="quota_exhausted", model=self._cfg.model,
+                                           retry_after_s=_retry_after_from_headers(headers))
             if not isinstance(data, dict):
                 raise TypeError("invalid response")
             usage = data.get("usage") or {}

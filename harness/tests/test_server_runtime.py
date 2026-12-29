@@ -165,6 +165,52 @@ def test_model_refusal_in_runtime_is_model_error(tmp_path):
     assert (report.stop_reason, report.partial, report.model_calls) == ("model_error", True, 0)
 
 
+def test_refusal_after_requested_stop_is_quiet_stopped_without_breakage(tmp_path):
+    from sqwidix.server_model import ServerModelRefused
+    from sqwidix.session import describe_step
+    work, sessions = dirs(tmp_path)
+    state = {"calls": 0, "stop": False}
+    marker = "private_refusal_MARKER_9f3"
+
+    def chat(messages):
+        state["calls"] += 1
+        state["stop"] = True
+        raise ServerModelRefused(marker)  # причину не проверяем: важно только, запрошена ли остановка
+
+    report = run_server_task(goal="g", role="coder", workdir=work, session_dir=sessions, session_id="r", chat=chat,
+                             should_stop=lambda: state["stop"])
+    rows = [json.loads(line) for line in (sessions / "r" / "session.jsonl").read_text(encoding="utf-8").splitlines()]
+    kinds = [row.get("kind") for row in rows]
+    assert (report.stop_reason, report.partial, report.model_calls) == ("stopped", True, 0)
+    assert state["calls"] == 1 and rows[-1]["kind"] == "report" and rows[-1]["stop_reason"] == "stopped"
+    assert kinds.count("breakage_report") == 0 and describe_step(rows[-1])[0] == "agent_report"
+    assert marker not in json.dumps(rows, ensure_ascii=False) and marker not in report.summary
+
+
+def test_refusal_without_requested_stop_stays_fatal_with_breakage(tmp_path):
+    from sqwidix.server_model import ServerModelRefused
+    work, sessions = dirs(tmp_path)
+    marker = "private_refusal_MARKER_9f3"
+
+    def chat(messages):
+        raise ServerModelRefused(marker)
+
+    report = run_server_task(goal="g", role="coder", workdir=work, session_dir=sessions, session_id="r", chat=chat)
+    rows = [json.loads(line) for line in (sessions / "r" / "session.jsonl").read_text(encoding="utf-8").splitlines()]
+    kinds = [row.get("kind") for row in rows]
+    assert (report.stop_reason, report.partial, report.model_calls) == ("model_error", True, 0)
+    assert "report" in kinds and "breakage_report" in kinds and rows[-1]["kind"] == "breakage_report"
+    assert "server refused the model call" in report.summary
+    assert marker not in json.dumps(rows, ensure_ascii=False) and marker not in report.summary
+
+
+def test_deps_stop_after_model_default_stays_false_for_ordinary_execution():
+    import dataclasses
+    from sqwidix.loop import Deps
+
+    assert next(f for f in dataclasses.fields(Deps) if f.name == "stop_after_model").default is False
+
+
 def test_session_must_not_overlap_workdir_and_bad_arguments(tmp_path):
     work, _ = dirs(tmp_path)
     chat = Script([])

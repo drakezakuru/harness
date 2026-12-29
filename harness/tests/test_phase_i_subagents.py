@@ -16,9 +16,11 @@ from conftest import FakeBridge, FakeModel, act, make_config, make_deps
 from sqwidix.children import (
     MAX_LIVE_CHILDREN,
     MAX_SPAWNS_PER_CALL,
+    WORKSPACE_MUTATION_TOOLS,
     ChildManager,
     ChildReport,
     ROLES,
+    is_workspace_writer,
 )
 from sqwidix.limits import Limits
 from sqwidix.loop import run_task
@@ -1036,3 +1038,196 @@ def test_direct_run_child_validates_redacts_bounds_isolation_note(tmp_path: Path
     steps = _steps(cfg, "s-direct-note")
     row = steps[-1]
     assert row["agent"] == "root" and row["step"] == 0 and row["kind"] == "child_isolation_degraded"
+
+
+# --- W1: explicit workspace-writer predicate and serialization ----------------------------
+
+def test_workspace_writer_predicate_is_explicit_and_excludes_desktop_write_risk() -> None:
+    assert WORKSPACE_MUTATION_TOOLS == frozenset({"write", "edit", "str_replace", "delete"})
+    for tool in ("write", "edit", "str_replace", "delete"):
+        assert is_workspace_writer(frozenset({tool, "finish"}))
+    assert is_workspace_writer(frozenset({"read", "edit"}))
+    excluded = (
+        "read", "grep", "search_text", "browser_open", "browser_click", "browser_type",
+        "mcp_call", "plan_write", "plan_split", "plan_run", "run_background", "stop_background",
+        "todo_write", "spawn", "wait_children", "custom_plugin_writer", "patch",
+    )
+    for tool in excluded:
+        assert tool not in WORKSPACE_MUTATION_TOOLS
+        assert not is_workspace_writer(frozenset({tool, "finish", "jev_ask"}))
+    assert not is_workspace_writer(frozenset())
+
+
+def _writer_role(tmp_path: Path, tool: str) -> tuple[SubagentRegistry, str]:
+    base = tmp_path / f"reg-{tool.replace('_', '-')}"
+    base.mkdir(parents=True, exist_ok=True)
+    name = f"writer-{tool.replace('_', '-')}"
+    return _registry(base, (name, "Пиши в workspace.", {
+        "read_only": "false", "spawnable": "true", "output": "summary",
+        "tools": f"[read, {tool}]",
+    })), name
+
+
+@pytest.mark.parametrize("tool", ["edit", "str_replace", "delete"])
+def test_workspace_writer_background_shared_refused_before_any_allocation_effect(
+        tmp_path: Path, tool: str) -> None:
+    registry, role = _writer_role(tmp_path, tool)
+    parent = frozenset(ROLES["lead"]) | {"str_replace", "delete"}
+    calls: list[str] = []
+    events: list[tuple[str, dict]] = []
+    recipes = tmp_path / f"absent-recipes-{tool}"
+    mgr = ChildManager(
+        lambda cid, role, goal, depth, rights, **kw: calls.append(cid),  # type: ignore[arg-type]
+        Limits(),
+        depth=0,
+        parent_rights=parent,
+        registry=registry,
+        recipe_dir=recipes,
+        owner_session_id="sess-bg-guard",
+        on_child_event=lambda name, payload: events.append((name, payload)),
+    )
+    with pytest.raises(ToolError, match="фоновая писательская роль"):
+        mgr.spawn(role, "пиши", background=True, task_id="bg-task")
+    assert calls == [] and events == []
+    assert mgr._counter == 0 and mgr._spawn_attempts == 0 and mgr._spawns_since_wait == 0
+    assert mgr._pending == [] and mgr._live == set() and mgr._background_threads == {}
+    assert all(mapping == {} for mapping in (
+        mgr._child_limits, mgr._child_models, mgr._child_worktrees, mgr._child_tasks,
+        mgr._child_resume, mgr._child_recipes, mgr._child_spawn, mgr._child_rights, mgr._child_mcp,
+    ))
+    assert not recipes.exists()
+    assert mgr.wait_children() == "детей нет"
+    assert calls == [] and events == []
+
+
+@pytest.mark.parametrize("tool", ["edit", "str_replace", "delete"])
+def test_shared_foreground_workspace_writer_serializes_with_blocking_runner(
+        tmp_path: Path, tool: str) -> None:
+    if tool == "edit":
+        registry = None
+        role = "coder"
+        spawn_kwargs: dict = {"requested_tools": ["edit"]}
+    else:
+        registry, role = _writer_role(tmp_path, tool)
+        spawn_kwargs = {}
+    parent = frozenset(ROLES["lead"]) | {"str_replace", "delete"}
+    started = threading.Event()
+    release = threading.Event()
+    second = threading.Event()
+    threads: dict[str, threading.Thread] = {}
+
+    def runner(cid, role, goal, depth, rights, **kw):
+        threads[cid] = threading.current_thread()
+        if cid == "root.1":
+            started.set()
+            assert release.wait(timeout=5)
+        else:
+            second.set()
+        return ChildReport(cid, role, "ok", False, "finish")
+
+    mgr = ChildManager(runner, Limits(), depth=0, parent_rights=parent, registry=registry)
+    mgr.spawn(role, "write foreground", **spawn_kwargs)
+    mgr.spawn("researcher", "read foreground")
+    worker = threading.Thread(target=mgr.wait_children, name="wait-worker", daemon=True)
+    worker.start()
+    try:
+        assert started.wait(timeout=3)
+        assert not second.wait(timeout=0.3), "non-write shared writer was not serialized"
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert threads["root.1"] is worker
+    assert "root.2" in threads and threads["root.2"] is not worker
+    assert set(mgr._results) == {"root.1", "root.2"}
+
+
+def test_background_shared_non_writer_tools_include_browser_mcp_plan_and_custom_plugin(tmp_path: Path) -> None:
+    base = tmp_path / "reg-nonwriter"
+    base.mkdir()
+    tools = ("[read, browser_click, browser_type, mcp_call, plan_write, plan_split, plan_run, "
+             "custom_plugin_action]")
+    registry = _registry(base, ("plugin-reader", "Читай и планируй.", {
+        "read_only": "false", "spawnable": "true", "output": "summary", "tools": tools,
+    }))
+    parent = frozenset(ROLES["lead"]) | {
+        "browser_click", "browser_type", "mcp_call", "plan_write", "plan_split", "plan_run",
+        "custom_plugin_action",
+    }
+    seen: list[frozenset[str]] = []
+
+    def runner(cid, role, goal, depth, rights, **kw):
+        seen.append(rights)
+        return ChildReport(cid, role, "ok", False, "finish")
+
+    mgr = ChildManager(runner, Limits(), depth=0, parent_rights=parent, registry=registry)
+    text = mgr.spawn("plugin-reader", "read only bg", background=True)
+    assert "root.1" in text and "background-result" in text
+    out = mgr.wait_children()
+    assert "root.1" in out and len(seen) == 1
+    assert {"browser_click", "browser_type", "mcp_call", "plan_write", "plan_split", "plan_run",
+            "custom_plugin_action"} <= seen[0]
+    assert not (seen[0] & WORKSPACE_MUTATION_TOOLS)
+
+
+def test_strict_non_git_background_edit_only_refuses_before_degrade(tmp_path: Path) -> None:
+    from sqwidix.loop import Deps, _build
+    from sqwidix.session import Session
+
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True)
+    calls: list[str] = []
+
+    def script(messages):
+        calls.append("model")
+        return act("finish", summary="ok")
+
+    deps = Deps(model=FakeModel(script), approval_mode="ultra", out=lambda _: None)
+    session = Session(Path(cfg.session.dir), "s-loop-edit").create()
+    loop = _build(cfg, deps, session)
+    with pytest.raises(ToolError, match="фоновая писательская роль"):
+        loop._run_child(
+            "root.1", "coder", "пиши", 1, frozenset({"edit", "finish", "jev_ask"}),
+            strict_worktree=True, background=True, isolation_note="shared разрешён",
+        )
+    assert calls == []
+    assert not (ws / "child.txt").exists()
+    steps = _steps(cfg, "s-loop-edit")
+    failed = [row for row in steps if row.get("kind") == "child_isolation_failed"]
+    assert failed and failed[0]["error"] == "background_writer_requires_worktree"
+    assert failed[0]["fallback"] is None and failed[0]["child_id"] == "root.1"
+    assert not any(row.get("kind") == "child_isolation_degraded" for row in steps)
+    assert not any(row.get("agent") == "root.1" for row in steps)
+
+
+def test_strict_git_worktree_failure_background_edit_only_refuses_without_shared_fallback(tmp_path: Path) -> None:
+    from sqwidix.loop import Deps, _build
+    from sqwidix.session import Session
+
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    _git_workspace(ws)
+    sid = "s-loop-edit-git"
+    _force_worktree_branch_conflict(cfg, ws, sid)
+    calls: list[str] = []
+
+    def script(messages):
+        calls.append("model")
+        return act("finish", summary="ok")
+
+    deps = Deps(model=FakeModel(script), approval_mode="ultra", out=lambda _: None)
+    session = Session(Path(cfg.session.dir), sid).create()
+    loop = _build(cfg, deps, session)
+    with pytest.raises(ToolError, match="фоновая писательская роль"):
+        loop._run_child(
+            "root.1", "coder", "пиши", 1, frozenset({"edit", "finish", "jev_ask"}),
+            strict_worktree=True, background=True, isolation_note="shared разрешён",
+        )
+    assert calls == []
+    steps = _steps(cfg, sid)
+    failed = [row for row in steps if row.get("kind") == "child_isolation_failed"]
+    assert failed and failed[0]["error"] == "background_writer_requires_worktree"
+    assert failed[0]["fallback"] is None
+    assert not any(row.get("kind") == "child_isolation_degraded" for row in steps)
+    assert not any(row.get("agent") == "root.1" for row in steps)
