@@ -1,7 +1,8 @@
 """Deterministic crash recovery and tool intent tracking (H08-S09-01, B30).
 
 Tracks tool execution intents with `(path, st_dev, st_ino, sha256, size)` file
-evidence and execution status (`pending`, `running`, `completed`, `interrupted`).
+evidence and execution status (`pending`, `running`, `completed`, `interrupted`,
+`failed`).
 
 On reopening an interrupted session:
 - Blind auto-replay of in-flight/unconfirmed tool calls is strictly FORBIDDEN.
@@ -26,10 +27,9 @@ from .atomic_write import (
     sha256_bytes,
 )
 from .port import ToolError
-from .session import Session, read_tool_intents
+from .session import VALID_TOOL_INTENT_STATUSES, Session, read_tool_intents
 from .write_journal import MAX_VERSION_BYTES
 
-VALID_TOOL_INTENT_STATUSES = frozenset({"pending", "running", "completed", "interrupted"})
 INFLIGHT_INTENT_STATUSES = frozenset({"pending", "running", "interrupted"})
 UNKNOWN_OUTCOME_MARKER = "unknown_outcome"
 

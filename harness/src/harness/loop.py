@@ -7,9 +7,12 @@ import hashlib
 import inspect
 import logging
 import math
+import os
 import re
+import stat
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
@@ -153,6 +156,7 @@ from .file_claims import FileClaimStore
 from .preflight import detect as detect_preflight
 from .sprint_mode import SprintPacer
 from .safety import DestructiveRefusalGuard, SHELL_ACTION_TYPES
+from .secret_paths import assert_write_path_allowed
 from .repeat_guard import RepeatGuard, ToolCallObservation
 from .instructions import INSTRUCTIONS_MARKER, SHORT_INTRO, InstructionLoader, normalize_rel, to_workspace_rel, walk_tree
 from .modes import (
@@ -208,6 +212,11 @@ TRUST_REQUIRED_TEXT = (
 
 # S136-05: примечание шага для таймаута инструмента; по нему цикл отличает таймаут от ошибки.
 TOOL_TIMEOUT_NOTE = "таймаут"
+# Terminal-definitive failure of an intent whose caught error provably left its
+# workspace target unchanged. Pre-publication journal metadata or parent dirs may
+# still exist, so this proves target state only, not zero system side effects.
+TOOL_INTENT_FAILURE_OUTCOME = "failed_target_unchanged"
+MAX_MUTATION_SNAPSHOT_BYTES = 64 * 1024 * 1024
 # S132-13: наблюдение напоминания в журнале — не длиннее; обрезка помечается явно.
 REMINDER_JOURNAL_CHARS = 1500
 
@@ -3128,6 +3137,19 @@ class AgentLoop:
         if action.type in {"write", "edit", "delete", "mcp_call"}:
             intent = {"intent_id": uuid.uuid4().hex, "tool": f"intent:{action.type}", "step": self.step}
             s.session.record_tool_intent(**intent, status="running")
+        intent_finalized = False
+        mutation_applied = False
+
+        def mark_intent_mutation() -> None:
+            nonlocal mutation_applied
+            mutation_applied = True
+
+        mcp_invoked = False
+        before_target_state = (
+            self._mutation_target_state(action)
+            if intent is not None and action.type in {"write", "edit", "delete"}
+            else None
+        )
         claimed = False
         if (s.file_claims is not None and self._local_port is not None
                 and action.type in {"write", "edit", "delete"} and isinstance(action.params.get("path"), str)):
@@ -3144,6 +3166,7 @@ class AgentLoop:
                 if s.mcp_call is None or not self.is_root or self.role_spec.read_only:
                     raise ToolError("MCP unavailable in this phase")
                 args = (action.params["server"], action.params["tool"])
+                mcp_invoked = True
                 if "arguments" in action.params:
                     arguments = action.params["arguments"]
                     result = self._call_tool(lambda: s.mcp_call(*args, arguments), action)
@@ -3161,7 +3184,8 @@ class AgentLoop:
                 s.session.append_step({"agent": self.agent_id, "step": self.step,
                                        "tool": "read", "ok": True, "chars": len(result), "hashline": True})
             elif action.type == "edit":
-                result = self._execute_edit(action)
+                result = self._execute_edit(action, on_published=mark_intent_mutation)
+                mark_intent_mutation()
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
                 rel = self._local_port.write_path(str(action.params["path"]))
                 if s.repair_target is not None and rel != s.repair_target:
@@ -3179,11 +3203,17 @@ class AgentLoop:
                     if phase == "before_write" and self._stop_requested():
                         raise ToolError("write cancelled before publication")
 
+                @contextmanager
+                def tracked_write_transaction(*args):
+                    with journal.transaction(*args, step=self.step, checkpoint_cb=checkpoint):
+                        yield
+                    mark_intent_mutation()
+
                 result = self._local_port.write_journaled(
-                    rel, action.params["content"],
-                    lambda *args: journal.transaction(*args, step=self.step, checkpoint_cb=checkpoint),
+                    rel, action.params["content"], tracked_write_transaction,
                     check_expected=s.repair_target is not None, expected=s.repair_digest,
                 )
+                mark_intent_mutation()
                 s.session.append_step({"agent": self.agent_id, "step": self.step, "tool": "write", "ok": True, "chars": len(result)})
                 self._edit_failures = 0  # a full write ends the SEARCH/REPLACE failure streak
                 if self._autocommit is not None:
@@ -3198,11 +3228,11 @@ class AgentLoop:
                     plain_write_rel = self._local_port.write_path(str(action.params["path"]))
                     self._autocommit.before_write(plain_write_rel)
                 result = self._call_tool(lambda: call(self.port, action), action)
+                if action.type in {"write", "edit", "delete"}:
+                    mark_intent_mutation()
                 if plain_write_rel is not None:
                     self._edit_failures = 0
                     self._autocommit.note_written("write", plain_write_rel)  # type: ignore[union-attr]
-            if intent is not None:
-                s.session.record_tool_intent(**intent, status="completed")
             note = "ok" + (f" (JEV: {decision.label})" if decision.label == "почти-нет" else "")
             if s.hooks is not None:
                 post_res = s.hooks.dispatch(
@@ -3212,6 +3242,9 @@ class AgentLoop:
                 )
                 if post_res.additional_context:
                     result = f"{result}\n[hook]: {post_res.additional_context}"
+            if intent is not None:
+                s.session.record_tool_intent(**intent, status="completed")
+                intent_finalized = True
         except WaitSuspended:
             self._line(f"шаг {self.step}  {label:<40} ожидание детей")
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "action": action.type, "note": "waiting_children"})
@@ -3222,6 +3255,16 @@ class AgentLoop:
             result, note = self._tool_timeout(action, exc), TOOL_TIMEOUT_NOTE
         except (ToolError, TypeError, ValueError, OSError) as exc:
             result, note = f"Ошибка инструмента: {exc}", "ошибка"
+            if (intent is not None and not intent_finalized
+                    and self._is_definitive_pre_mutation_failure(
+                        action, before_target_state,
+                        mutation_applied=mutation_applied, mcp_invoked=mcp_invoked)):
+                try:
+                    s.session.record_tool_intent(
+                        **intent, status="failed", outcome=TOOL_INTENT_FAILURE_OUTCOME)
+                    intent_finalized = True
+                except (OSError, TypeError, ValueError):
+                    LOGGER.warning("Не удалось записать tool_intent failed")
         finally:
             # A timed-out call may still be running. Keep that claim until TTL.
             if claimed and self._local_port is not None and timed_out is None:
@@ -3277,7 +3320,12 @@ class AgentLoop:
                                streak=self._tool_timeouts, limit=limit)
 
     # --- S135-02: SEARCH/REPLACE edit ---
-    def _execute_edit(self, action: Action) -> str:
+    def _execute_edit(
+        self,
+        action: Action,
+        *,
+        on_published: Callable[[], None] | None = None,
+    ) -> str:
         """Read the file, apply blocks, then publish through the same journaled atomic write."""
         s = self.s
         local = self._local_port
@@ -3302,6 +3350,8 @@ class AgentLoop:
                     message += (" Достигнут предел edit: сделай read и перепиши файл целиком "
                                 "действием write.")
                 raise ToolError(message) from None
+            if on_published is not None:
+                on_published()
             self._edit_failures = 0
             return result
         rel = local.write_path(str(action.params["path"]))
@@ -3342,13 +3392,21 @@ class AgentLoop:
                 if phase == "before_write" and self._stop_requested():
                     raise ToolError("write cancelled before publication")
 
+            @contextmanager
+            def tracked_edit_transaction(*args):
+                with journal.transaction(*args, step=self.step, checkpoint_cb=checkpoint):
+                    yield
+                if on_published is not None:
+                    on_published()
+
             result = local.write_journaled(
-                rel, new_text,
-                lambda *args: journal.transaction(*args, step=self.step, checkpoint_cb=checkpoint),
+                rel, new_text, tracked_edit_transaction,
                 check_expected=True, expected=digest,
             )
         else:
             result = local.write_checked(rel, new_text, digest)
+        if on_published is not None:
+            on_published()
         self._edit_failures = 0
         s.session.append_step({
             "agent": self.agent_id, "step": self.step, "tool": "edit", "ok": True,
@@ -4140,20 +4198,120 @@ class AgentLoop:
         lines.append(RESPONSE_STYLE_PROTOCOL_TEXT)
         self._system_reminder("+".join(kinds), "\n".join(lines))
 
-    def _workspace_file_digest(self, action: Action) -> str | None:
-        """Best-effort SHA-256 of the target file before/after a mutating action."""
-        if action.type not in MUTATING_ACTIONS:
+    def _workspace_relative_path(self, raw_path: Any) -> str | None:
+        """Normalize a model path like LocalPort.write_path; None when unsafe/outside.
+
+        Mirrors LocalPort's NFKC + backslash normalization and lexical workspace
+        containment; rejects protected/session, secret and VCS/config targets too, so
+        snapshot/digest helpers never hash anything LocalPort would not write.
+        """
+        if not isinstance(raw_path, str) or not raw_path or not raw_path.strip():
             return None
-        raw_path = action.params.get("path")
-        if not isinstance(raw_path, str) or not raw_path.strip():
+        if any(ord(ch) < 0x20 for ch in raw_path):
+            return None
+        norm = unicodedata.normalize("NFKC", raw_path)
+        check_colon = norm[2:] if (len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":") else norm
+        if ":" in check_colon:
+            return None
+        unified = norm.replace("\\", "/")
+        try:
+            root = Path(self.s.workspace).resolve()
+            p = Path(unified)
+            if not p.is_absolute():
+                parts = [part for part in p.parts if part != "."]
+                if not parts or any(part == ".." for part in parts):
+                    cand = Path(os.path.normpath(root / p))
+                    if cand == root or root not in cand.parents:
+                        return None
+                    rel = cand.relative_to(root).as_posix()
+                else:
+                    rel = "/".join(parts)
+            else:
+                cand = Path(os.path.normpath(p))
+                if cand == root or root not in cand.parents:
+                    return None
+                rel = cand.relative_to(root).as_posix()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        rel_parts = [part for part in rel.split("/") if part not in ("", ".")]
+        if not rel_parts or any(part == ".." for part in rel_parts):
+            return None
+        rel = "/".join(rel_parts)
+        try:
+            session_dir = Path(self.s.session.dir).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        target = root.joinpath(*rel_parts)
+        if target == session_dir or session_dir in target.parents:
             return None
         try:
-            candidate = (self.s.workspace / raw_path).resolve()
-            if not candidate.is_file():
-                return None
-            return hashlib.sha256(candidate.read_bytes()).hexdigest()
-        except OSError:
+            assert_write_path_allowed(rel)
+        except (ToolError, OSError, ValueError):
             return None
+        return rel
+
+    def _workspace_file_digest(self, action: Action) -> str | None:
+        """Best-effort bounded SHA-256 of a workspace-contained target file."""
+        if action.type not in MUTATING_ACTIONS:
+            return None
+        rel = self._workspace_relative_path(action.params.get("path"))
+        if rel is None:
+            return None
+        try:
+            root = Path(self.s.workspace).resolve()
+            _, digest, _ = safe_open_read_bytes(root, rel, max_bytes=MAX_MUTATION_SNAPSHOT_BYTES)
+            return digest
+        except (ToolError, OSError, RuntimeError, ValueError):
+            return None
+
+    def _mutation_target_state(self, action: Action) -> tuple[Any, ...] | None:
+        """Best-effort target snapshot used only to prove a failed mutation changed nothing.
+
+        Uses the same normalized workspace-relative path as LocalPort and a bounded
+        O_NOFOLLOW/O_NONBLOCK safe read; fails closed to None for outside/unsafe,
+        nonregular, oversize or identity-changing targets. A missing leaf or parent
+        is represented as the explicit `("missing",)` state.
+        """
+        if action.type not in {"write", "edit", "delete"}:
+            return None
+        rel = self._workspace_relative_path(action.params.get("path"))
+        if rel is None:
+            return None
+        try:
+            root = Path(self.s.workspace).resolve()
+            _, digest, st = safe_open_read_bytes(root, rel, max_bytes=MAX_MUTATION_SNAPSHOT_BYTES)
+        except ToolError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                return ("missing",)
+            return None
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return (
+            stat.S_IFMT(st.st_mode), int(st.st_dev), int(st.st_ino), int(st.st_size),
+            int(st.st_mtime_ns), int(st.st_ctime_ns), int(st.st_mode), digest,
+        )
+
+    def _is_definitive_pre_mutation_failure(
+        self,
+        action: Action,
+        before_state: tuple[Any, ...] | None,
+        *,
+        mutation_applied: bool,
+        mcp_invoked: bool,
+    ) -> bool:
+        """True only when a caught error provably left the workspace target unchanged.
+
+        Pre-publication write-journal metadata or parent directories may still exist;
+        this proof covers target state only (or an MCP call refused before invocation).
+        """
+        if mutation_applied:
+            return False
+        if action.type == "mcp_call":
+            return not mcp_invoked
+        if action.type not in {"write", "edit", "delete"} or before_state is None:
+            return False
+        after_state = self._mutation_target_state(action)
+        return after_state is not None and after_state == before_state
 
     def _classify_mutation(self, action: Action, note: str, before_digest: str | None) -> tuple[bool, bool]:
         """Return `(committed_file_change, noop_edit)` for a completed action."""
