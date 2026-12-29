@@ -170,7 +170,7 @@ export type IsolatedElectron = {
 const LIMITS = {
   main: 10_000, window: 15_000, load: 8_000, editor: 15_000, renderer: 10_000,
   bridgeProbe: 6_000, projectSetup: 15_000, snapshot: 1_500,
-  gracefulClose: 10_000, terminate: 2_000, kill: 2_000, settle: 2_000, remove: 5_000,
+  gracefulClose: 10_000, terminate: 2_000, kill: 2_000, settle: 2_000, projectCleanup: 6_000, remove: 5_000,
 } as const;
 const DEFAULT_CLI = "/bin/false";
 
@@ -679,7 +679,7 @@ async function closeAndClean(
     state.phase = "profile_cleanup";
     if (extraCleanup) {
       try {
-        await withTimeout(Promise.resolve().then(extraCleanup), LIMITS.settle, "cleanup_timeout", "Project cleanup");
+        await withTimeout(Promise.resolve().then(extraCleanup), LIMITS.projectCleanup, "cleanup_timeout", "Project cleanup");
       } catch (error) {
         addIssue(state, `project cleanup: ${errorText(error)}`);
       }
@@ -770,9 +770,11 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
     })) {
       env[name] = join(root, leaf);
       await mkdir(env[name]!, { recursive: true, mode: 0o700 });
+      await chmod(env[name]!, 0o700);
     }
     const userData = join(root, "userdata");
     await mkdir(userData, { recursive: true, mode: 0o700 });
+    await chmod(userData, 0o700);
     env.NO_PROXY = env.no_proxy = "127.0.0.1,localhost";
     env.SQWIDIX_OWNER_API_BASE = "https://127.0.0.1:1";
     let provision: NativeProjectProvision | undefined;
