@@ -564,6 +564,30 @@ def test_toggle_state_accepts_legacy_checkbox_without_dom_metadata(
     assert corpus._toggle_state(_LegacyFakeCheckbox(checked)) is expected
 
 
+class _BareLegacyCheckbox:
+    """Older minimal fake with no get_attribute method at all."""
+
+    def __init__(self, checked: bool) -> None:
+        self.checked = checked
+
+    def evaluate(self, expression: str) -> bool:
+        if expression == "(el) => el.checked":
+            return self.checked
+        raise RuntimeError("bare fake checkbox has no DOM metadata")
+
+
+@pytest.mark.parametrize(
+    ("checked", "expected"),
+    [(True, True), (False, False)],
+    ids=["bare-checkbox-true", "bare-checkbox-false"],
+)
+def test_toggle_state_accepts_bare_legacy_checkbox_without_get_attribute(
+    checked: bool,
+    expected: bool,
+):
+    assert corpus._toggle_state(_BareLegacyCheckbox(checked)) is expected
+
+
 @pytest.mark.parametrize(
     ("case", "idle_pairs", "patrol_pairs", "expected_idle", "expected_patrol"),
     [
@@ -1062,3 +1086,351 @@ def test_stateful_warm_overlay_with_translating_actor_and_stop_is_accepted(
     assert all(position == 20.0 for position in idle_positions)
     assert max(patrol_positions) - min(patrol_positions) > 1.0
     assert all(position == 20.0 for position in stopped_positions)
+
+
+_BAR_SCENE_WIDTH = 48
+_BAR_SCENE_HEIGHT = 36
+_BAR_BACKGROUND = (11, 17, 32)
+_BAR_GREEN = (101, 163, 13)
+_BAR_WARM = (251, 191, 36)
+_BAR_COLUMNS = (11, 20)
+_BAR_ROWS = (16, 19)
+
+
+def _bar_scene_frame(t_ms: float, *, cover_right: bool) -> list[int]:
+    """Static green bar blurred only by a warm light covering one half-plane."""
+    alpha = 0.80 + 0.03 * math.sin(t_ms / 130.0)
+    def blend(colour: tuple[int, int, int]) -> tuple[int, int, int]:
+        return tuple(
+            min(255, int(colour[channel] * (1.0 - alpha) + _BAR_WARM[channel] * alpha))
+            for channel in range(3)
+        )
+    cells = [_BAR_BACKGROUND] * (_BAR_SCENE_WIDTH * _BAR_SCENE_HEIGHT)
+    for y in range(_BAR_ROWS[0], _BAR_ROWS[1] + 1):
+        for x in range(_BAR_COLUMNS[0], _BAR_COLUMNS[1] + 1):
+            cells[y * _BAR_SCENE_WIDTH + x] = _BAR_GREEN
+    torch_x = 790.0 / 20.0
+    torch_y = 170.0 / 20.0
+    torch_radius = (55.0 * (1.0 + 0.16 * math.sin(t_ms / 85.0))) / 20.0
+    for y in range(_BAR_SCENE_HEIGHT):
+        for x in range(_BAR_SCENE_WIDTH):
+            if (x + 0.5 - torch_x) ** 2 + (y + 0.5 - torch_y) ** 2 <= torch_radius ** 2:
+                index = y * _BAR_SCENE_WIDTH + x
+                cells[index] = blend(cells[index])
+    half_plane_start = 16
+    for y in range(_BAR_SCENE_HEIGHT):
+        columns = (
+            range(half_plane_start, _BAR_SCENE_WIDTH)
+            if cover_right
+            else range(0, half_plane_start)
+        )
+        for x in columns:
+            index = y * _BAR_SCENE_WIDTH + x
+            cells[index] = blend(cells[index])
+    frame: list[int] = []
+    for colour in cells:
+        frame.extend(colour)
+    return frame
+
+
+class _BarCanvas:
+    def __init__(self, page: _BarPage) -> None:
+        self.page = page
+
+    @property
+    def first(self) -> _BarCanvas:
+        return self
+
+    def count(self) -> int:
+        return 1
+
+    def wait_for(self, **kwargs: object) -> None:
+        return None
+
+    def evaluate(self, script: str) -> object:
+        if script == "(el) => el.tagName":
+            return "CANVAS"
+        if script != corpus._CANVAS_DOWNSAMPLE_JS:
+            raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
+        return self.page.render_current_frame()
+
+
+class _BarButton:
+    def __init__(self, page: _BarPage) -> None:
+        self.page = page
+        self.clicks = 0
+
+    @property
+    def first(self) -> _BarButton:
+        return self
+
+    def count(self) -> int:
+        return 1
+
+    def wait_for(self, **kwargs: object) -> None:
+        return None
+
+    def get_attribute(self, name: str) -> str | None:
+        return None
+
+    def evaluate(self, expression: str) -> object:
+        if expression == "(el) => el.checked":
+            return None
+        if "tagName" in expression and "type" in expression:
+            return "button:button"
+        if "tag" in expression and "type" in expression and "checked" in expression:
+            return {"tag": "button", "type": "button", "checked": None}
+        raise AssertionError(f"unexpected bar control expression: {expression[:80]!r}")
+
+    def click(self) -> None:
+        self.clicks += 1
+        self.page.active = not self.page.active
+        self.page.active_start = self.page.now
+
+
+class _BarPage:
+    def __init__(self, *, mode: str) -> None:
+        self.now = 0.0
+        self.mode = mode
+        self.active = False
+        self.active_start = 0.0
+        self.cover_history: list[bool] = []
+        self.bar_column_history: list[tuple[int, int]] = []
+        self.button = _BarButton(self)
+        self.canvas = _BarCanvas(self)
+
+    def render_current_frame(self) -> list[int]:
+        if self.mode == "global":
+            if self.now < 1100:
+                cover_right = True
+            elif self.now < 2600:
+                cover_right = (math.floor(self.now / 120.0) % 2) == 0
+            else:
+                cover_right = True
+        else:
+            if self.active:
+                cover_right = (math.floor((self.now - self.active_start) / 120.0) % 2) == 0
+            else:
+                cover_right = True
+        self.cover_history.append(cover_right)
+        self.bar_column_history.append(_BAR_COLUMNS)
+        return _bar_scene_frame(self.now, cover_right=cover_right)
+
+    def on(self, event: str, handler: object) -> None:
+        return None
+
+    def route(self, pattern: str, handler: object) -> None:
+        return None
+
+    def goto(self, url: str, **kwargs: object) -> None:
+        return None
+
+    def get_by_role(self, role: str, name: object = None) -> object:
+        if role == "button":
+            return self.button
+        return _EmptyLocator()
+
+    def locator(self, selector: str) -> object:
+        assert selector == "canvas, svg"
+        return self.canvas
+
+    def evaluate_handle(self, script: str) -> _FakeHandle:
+        assert script == corpus._OGRE_PICK_JS
+        return _FakeHandle(None)
+
+    def wait_for_timeout(self, ms: int) -> None:
+        self.now += ms
+
+    def screenshot(self, **kwargs: object) -> bytes:
+        return b""
+
+
+@pytest.mark.parametrize("mode", ["global", "click"])
+def test_stationary_bar_with_half_plane_warm_lighting_is_not_actor_motion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mode: str,
+):
+    page = _BarPage(mode=mode)
+    target = tmp_path / "bar-light.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_ogre(target)
+    assert result["passed"] is False, result
+    assert result["reason"] in {"patrol_static", "patrol_unverified"}, result
+    assert all(columns == _BAR_COLUMNS for columns in page.bar_column_history)
+    assert True in page.cover_history
+    if mode == "click":
+        assert page.button.clicks >= 1
+    assert page.now > 0
+
+
+class _MultipartCanvas:
+    def __init__(self, page: _MultipartActorPage) -> None:
+        self.page = page
+
+    @property
+    def first(self) -> _MultipartCanvas:
+        return self
+
+    def count(self) -> int:
+        return 1
+
+    def wait_for(self, **kwargs: object) -> None:
+        return None
+
+    def evaluate(self, script: str) -> object:
+        if script == "(el) => el.tagName":
+            return "CANVAS"
+        if script != corpus._CANVAS_DOWNSAMPLE_JS:
+            raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
+        return self.page.render_current_frame()
+
+
+class _MultipartButton:
+    def __init__(self, page: _MultipartActorPage) -> None:
+        self.page = page
+        self.clicks = 0
+
+    @property
+    def first(self) -> _MultipartButton:
+        return self
+
+    def count(self) -> int:
+        return 1
+
+    def wait_for(self, **kwargs: object) -> None:
+        return None
+
+    def get_attribute(self, name: str) -> str | None:
+        if name == "aria-pressed":
+            return "true" if self.page.active else "false"
+        if name == "aria-checked":
+            return None
+        if name == "type":
+            return "button"
+        return None
+
+    def evaluate(self, expression: str) -> object:
+        if expression == "(el) => el.checked":
+            return None
+        if "tagName" in expression and "type" in expression:
+            return "button:button"
+        if "tag" in expression and "type" in expression and "checked" in expression:
+            return {"tag": "button", "type": "button", "checked": None}
+        raise AssertionError(f"unexpected multipart control expression: {expression[:80]!r}")
+
+    def click(self) -> None:
+        self.clicks += 1
+        self.page.active = not self.page.active
+
+
+class _MultipartActorPage:
+    def __init__(self, *, head_radius_px: int) -> None:
+        self.now = 0.0
+        self.active = False
+        self.head_radius_px = head_radius_px
+        self.rendered_positions_px: list[float] = []
+        self.frame_count = 0
+        self.button = _MultipartButton(self)
+        self.canvas = _MultipartCanvas(self)
+
+    def render_current_frame(self) -> list[int]:
+        actor_x_px = 480.0 + (100.0 * math.sin(self.now / 300.0) if self.active else 0.0)
+        self.frame_count += 1
+        self.rendered_positions_px.append(actor_x_px)
+        width, height = 48, 36
+        background = (11, 17, 32)
+        green = (101, 163, 13)
+        tower_colour = (63, 98, 18)
+        warm = (251, 191, 36)
+        cells = [background] * (width * height)
+        for y in range(15, 22):
+            for x in range(38, 40):
+                cells[y * width + x] = tower_colour
+        center_x_cells = actor_x_px / 20.0
+        head_center_x = (actor_x_px - 60.0) / 20.0
+        head_center_y = 380.0 / 20.0
+        head_radius_cells = self.head_radius_px / 20.0
+        for y in range(height):
+            for x in range(width):
+                if (x + 0.5 - head_center_x) ** 2 + (y + 0.5 - head_center_y) ** 2 <= head_radius_cells ** 2:
+                    cells[y * width + x] = green
+        body_x0 = int((actor_x_px + 10.0) / 20.0)
+        body_x1 = int((actor_x_px + 90.0 - 1.0) / 20.0)
+        for y in range(16, 22):
+            for x in range(max(0, body_x0), min(width - 1, body_x1) + 1):
+                cells[y * width + x] = green
+        torch_x = 180.0 / 20.0
+        torch_y = 170.0 / 20.0
+        torch_radius = (55.0 * (1.0 + 0.15 * math.sin(self.now / 80.0))) / 20.0
+        alpha = 0.9
+        for y in range(height):
+            for x in range(width):
+                if (x + 0.5 - torch_x) ** 2 + (y + 0.5 - torch_y) ** 2 <= torch_radius ** 2:
+                    index = y * width + x
+                    red, green_c, blue = cells[index]
+                    cells[index] = (
+                        int(red * (1.0 - alpha) + warm[0] * alpha),
+                        int(green_c * (1.0 - alpha) + warm[1] * alpha),
+                        int(blue * (1.0 - alpha) + warm[2] * alpha),
+                    )
+        frame: list[int] = []
+        for colour in cells:
+            frame.extend(colour)
+        return frame
+
+    def on(self, event: str, handler: object) -> None:
+        return None
+
+    def route(self, pattern: str, handler: object) -> None:
+        return None
+
+    def goto(self, url: str, **kwargs: object) -> None:
+        return None
+
+    def get_by_role(self, role: str, name: object = None) -> object:
+        if role == "button":
+            return self.button
+        return _EmptyLocator()
+
+    def locator(self, selector: str) -> object:
+        assert selector == "canvas, svg"
+        return self.canvas
+
+    def evaluate_handle(self, script: str) -> _FakeHandle:
+        assert script == corpus._OGRE_PICK_JS
+        return _FakeHandle(None)
+
+    def wait_for_timeout(self, ms: int) -> None:
+        self.now += ms
+
+    def screenshot(self, **kwargs: object) -> bytes:
+        return b""
+
+
+@pytest.mark.parametrize(
+    "head_radius_px",
+    [28, 42],
+    ids=["small-head", "large-head"],
+)
+def test_multipart_actor_travels_and_returns_with_normalized_matching(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    head_radius_px: int,
+):
+    page = _MultipartActorPage(head_radius_px=head_radius_px)
+    target = tmp_path / "multipart-actor.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_ogre(target)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    assert page.frame_count == 12
+    assert page.button.clicks == 2
+    idle_positions = page.rendered_positions_px[:4]
+    patrol_positions = page.rendered_positions_px[4:8]
+    stopped_positions = page.rendered_positions_px[8:12]
+    assert all(position == 480.0 for position in idle_positions)
+    assert max(patrol_positions) - min(patrol_positions) > 20.0
+    assert all(position == 480.0 for position in stopped_positions)
