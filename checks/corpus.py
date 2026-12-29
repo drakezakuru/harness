@@ -234,9 +234,11 @@ _CANVAS_TRACE_SCRIPT = r"""
     return nativeApply(nativeSlice, raw, []);
   }
 
-  // PRE_C1_NESTED_REALM: same-origin iframe realms are either separately
-  // traced or explicitly unsupported. Child realm init marks the top realm and
-  // nested reads fail closed instead of accepting stale caller-realm shadows.
+  // PRE_C1_NESTED_REALM / PRE_C1_POPUP_REALM: same-origin iframe and
+  // auxiliary popup realms are either separately traced or explicitly
+  // unsupported. Child realm init marks the top realm; window.open is wrapped
+  // before page JS so a raw auxiliary window can never be treated as fully
+  // instrumented. Nested reads fail closed instead of accepting stale shadows.
   let nestedRealmSeen = false;
   try {
     Object.defineProperty(window, "__sqwidixMarkNestedRealm", {
@@ -252,10 +254,37 @@ _CANVAS_TRACE_SCRIPT = r"""
       }
     }
   } catch (e) {}
+  try {
+    if (window.opener) {
+      nestedRealmSeen = true;
+      if (window.top && window.top !== window && typeof window.top.__sqwidixMarkNestedRealm === "function") {
+        window.top.__sqwidixMarkNestedRealm();
+      }
+    }
+  } catch (e) {}
+  try {
+    const origWindowOpen = window.open;
+    if (typeof origWindowOpen === "function") {
+      const wrappedWindowOpen = function() {
+        const receiver = (this === undefined || this === null) ? window : this;
+        const opened = nativeApply(origWindowOpen, receiver, toArrayFrom(arguments));
+        if (opened !== null && (typeof opened === "object" || typeof opened === "function")) {
+          nestedRealmSeen = true;
+        }
+        return opened;
+      };
+      try {
+        Object.defineProperty(window, "open", {
+          value: wrappedWindowOpen, writable: true, configurable: true, enumerable: true,
+        });
+      } catch (e) { window.open = wrappedWindowOpen; }
+    }
+  } catch (e) {}
   function nestedRealmDetected() {
     if (nestedRealmSeen) return true;
     try {
       if (window !== window.top) return true;
+      if (window.opener) return true;
       if (window.frames && window.frames.length > 0) return true;
     } catch (e) { return true; }
     return false;
@@ -391,6 +420,28 @@ _CANVAS_TRACE_SCRIPT = r"""
   const nativeAttrOwnerGetter = savedGetter(Attr.prototype, "ownerElement");
   const nativeAttrNamespaceGetter = savedGetter(Attr.prototype, "namespaceURI");
   const nativeNodeTypeGetter = savedGetter(Node.prototype, "nodeType");
+  // PRE_C1_NATIVE_STYLE_GETTERS: capture native context state accessors before
+  // page JS. Own/shadowed style or compositing getters on a context instance
+  // must never be trusted for motion evidence; missing descriptors fail closed.
+  const nativeContextProto = (typeof CanvasRenderingContext2D !== "undefined") ? CanvasRenderingContext2D.prototype : null;
+  function savedContextGetter(prop) {
+    if (!nativeContextProto) { instrumentationIncomplete = true; return null; }
+    return savedGetter(nativeContextProto, prop);
+  }
+  const nativeFillStyleGetter = savedContextGetter("fillStyle");
+  const nativeStrokeStyleGetter = savedContextGetter("strokeStyle");
+  const nativeCompositeGetter = savedContextGetter("globalCompositeOperation");
+  const nativeGlobalAlphaGetter = savedContextGetter("globalAlpha");
+  const nativeFilterGetter = savedContextGetter("filter");
+  const nativeShadowBlurGetter = savedContextGetter("shadowBlur");
+  const nativeShadowOffsetXGetter = savedContextGetter("shadowOffsetX");
+  const nativeShadowOffsetYGetter = savedContextGetter("shadowOffsetY");
+  const nativeLineWidthGetter = savedContextGetter("lineWidth");
+  const nativeLineCapGetter = savedContextGetter("lineCap");
+  const nativeLineJoinGetter = savedContextGetter("lineJoin");
+  const nativeGetLineDash = (nativeContextProto && typeof nativeContextProto.getLineDash === "function")
+    ? nativeContextProto.getLineDash : null;
+  if (typeof nativeGetLineDash !== "function") instrumentationIncomplete = true;
 
   // Install trace state in getContext.
   // PRE_C1_GETCONTEXT_ONCE: brand-check first, convert the required type
@@ -1037,10 +1088,18 @@ _CANVAS_TRACE_SCRIPT = r"""
     });
   };
 
-  // Helper to record supported drawing ops, validating state/style.
+  // Helper to record supported drawing ops, validating state/style through the
+  // saved native accessors (never shadowable own getters on the context).
   function readStyle(st, ctx, which, frame) {
+    const getter = which === "fill" ? nativeFillStyleGetter : nativeStrokeStyleGetter;
+    if (typeof getter !== "function") {
+      instrumentationIncomplete = true;
+      markUnsupported(st, "style_getter_unavailable", frame);
+      return {rgba:null, gradient:false};
+    }
     let style;
-    try { style = which === "fill" ? ctx.fillStyle : ctx.strokeStyle; } catch (e) { style = null; }
+    try { style = nativeApply(getter, ctx, []); }
+    catch (e) { markUnsupported(st, "style_read_error", frame); return {rgba:null, gradient:false}; }
     if (typeof style === "string") {
       const parsed = parseColor(style);
       if (!parsed) { markUnsupported(st, "unparsed_style", frame); return {rgba:null, gradient:false}; }
@@ -1063,16 +1122,36 @@ _CANVAS_TRACE_SCRIPT = r"""
   }
   function checkContextState(st, ctx, frame, isStroke) {
     try {
-      if (ctx.globalCompositeOperation !== "source-over") markUnsupported(st, "unsupported_composite", frame);
-      if (ctx.globalAlpha !== 1) markUnsupported(st, "unsupported_global_alpha", frame);
-      if (ctx.filter && ctx.filter !== "none") markUnsupported(st, "unsupported_filter", frame);
-      if (ctx.shadowBlur || ctx.shadowOffsetX || ctx.shadowOffsetY) markUnsupported(st, "unsupported_shadow", frame);
-      const lineDash = typeof ctx.getLineDash === "function" ? ctx.getLineDash() : [];
+      if (typeof nativeCompositeGetter !== "function"
+          || typeof nativeGlobalAlphaGetter !== "function"
+          || typeof nativeFilterGetter !== "function"
+          || typeof nativeShadowBlurGetter !== "function"
+          || typeof nativeShadowOffsetXGetter !== "function"
+          || typeof nativeShadowOffsetYGetter !== "function"
+          || typeof nativeGetLineDash !== "function"
+          || (isStroke && (typeof nativeLineWidthGetter !== "function"
+              || typeof nativeLineCapGetter !== "function"
+              || typeof nativeLineJoinGetter !== "function"))) {
+        instrumentationIncomplete = true;
+        markUnsupported(st, "context_state_getter_unavailable", frame);
+        return;
+      }
+      if (nativeApply(nativeCompositeGetter, ctx, []) !== "source-over") markUnsupported(st, "unsupported_composite", frame);
+      if (nativeApply(nativeGlobalAlphaGetter, ctx, []) !== 1) markUnsupported(st, "unsupported_global_alpha", frame);
+      const filterValue = nativeApply(nativeFilterGetter, ctx, []);
+      if (filterValue && filterValue !== "none") markUnsupported(st, "unsupported_filter", frame);
+      if (nativeApply(nativeShadowBlurGetter, ctx, [])
+          || nativeApply(nativeShadowOffsetXGetter, ctx, [])
+          || nativeApply(nativeShadowOffsetYGetter, ctx, [])) {
+        markUnsupported(st, "unsupported_shadow", frame);
+      }
+      const lineDash = nativeApply(nativeGetLineDash, ctx, []);
       if (lineDash && lineDash.length) markUnsupported(st, "unsupported_line_dash", frame);
       if (isStroke) {
-        if (!finite(ctx.lineWidth) || ctx.lineWidth <= 0) markUnsupported(st, "unsupported_line_width", frame);
-        if (!["butt","round","square"].includes(ctx.lineCap)) markUnsupported(st, "unsupported_line_cap", frame);
-        if (!["miter","round","bevel"].includes(ctx.lineJoin)) markUnsupported(st, "unsupported_line_join", frame);
+        const lineWidth = nativeApply(nativeLineWidthGetter, ctx, []);
+        if (!finite(lineWidth) || lineWidth <= 0) markUnsupported(st, "unsupported_line_width", frame);
+        if (!["butt","round","square"].includes(nativeApply(nativeLineCapGetter, ctx, []))) markUnsupported(st, "unsupported_line_cap", frame);
+        if (!["miter","round","bevel"].includes(nativeApply(nativeLineJoinGetter, ctx, []))) markUnsupported(st, "unsupported_line_join", frame);
       }
     } catch (e) { markUnsupported(st, "state_read_error", frame); }
   }
