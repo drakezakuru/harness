@@ -108,7 +108,7 @@
 .hc-chat .hc-proj-pick:hover { background: var(--hover); color: var(--fg); }
 .hc-chat .hc-composer textarea { display: block; width: 100%; min-height: 48px; max-height: min(22vh, 174px); padding: 14px 16px 6px; border: 0; border-radius: 0; background: transparent; resize: none; line-height: 1.5; scrollbar-width: thin; }
 .hc-chat .hc-composer-empty textarea { min-height: 64px; }
-.hc-chat .hc-composer textarea:focus-visible { outline: none; }
+.hc-chat .hc-composer textarea:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .hc-chat .hc-composer textarea::placeholder, .hc-chat .hc-instead input::placeholder { color: var(--fg-3); opacity: 1; }
 .hc-chat .hc-validation { margin: 3px 16px 0; color: var(--diff-del-fg); font-size: var(--text-meta); }
 .hc-chat .hc-composer-bar, .hc-chat .hc-composer-tools, .hc-chat .hc-send-group { display: flex; align-items: center; }
