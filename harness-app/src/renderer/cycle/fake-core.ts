@@ -26,6 +26,14 @@ export interface FakeScenarioHooks {
   mockup?: FakeMockupScreen;
 }
 
+/** Terminal transitions clear pending decisions just like `end()` in the real reducer. */
+function clearPendingDecisions(r: CycleRunSnapshot): void {
+  r.pendingPlan = null;
+  r.pendingQuestions = [];
+  r.pendingPermission = null;
+  r.lastUserDecision = null;
+}
+
 export type FakeMockupScreen = "running" | "ask" | "approve" | "plan";
 export const FAKE_MOCKUP_SCREENS: readonly FakeMockupScreen[] = ["running", "ask", "approve", "plan"];
 export const MOCKUP_GOAL =
@@ -324,6 +332,7 @@ export class FakeCycleTransport {
       snapshot.state = "stopped";
       snapshot.partial = true;
       snapshot.stopReason = "budget_exceeded";
+      clearPendingDecisions(snapshot);
     }
 
     this.runs.set(args.cycleId, snapshot);
@@ -464,8 +473,7 @@ export class FakeCycleTransport {
     r.aborted = mode === "interrupt" && !sc?.deferInterrupt;
     r.effect = r.aborted ? "none" : "applied";
     r.subagents = r.subagents.map((sa) => (sa.state === "running" ? { ...sa, state: "stopped" } : sa));
-    r.pendingQuestions = [];
-    r.pendingPermission = null;
+    clearPendingDecisions(r);
     r.isPausedWithCheckpoint = true;
     this.notify();
     return { ...r };
@@ -487,6 +495,7 @@ export class FakeCycleTransport {
     r.stopReason = "finish";
     r.stages = r.stages.map((s) => ({ ...s, status: "done" }));
     r.subagents = r.subagents.map((sa) => (sa.state === "running" ? { ...sa, state: "completed" } : sa));
+    clearPendingDecisions(r);
     this.notify();
     return { ...r };
   }
@@ -499,6 +508,7 @@ export class FakeCycleTransport {
     r.stopReason = "crash";
     r.recoveredWarning = "Previous cycle exited unexpectedly; recovered at checkpoint step 1.";
     r.isPausedWithCheckpoint = false;
+    clearPendingDecisions(r);
     this.notify();
     return { ...r };
   }
