@@ -20,12 +20,14 @@ from sqwidix.saved_approvals import (
     CHOICE_ALWAYS,
     CHOICE_ONCE,
     CHOICE_SESSION,
+    EVENT_DURABILITY_UNKNOWN,
     EVENT_EPOCH_CHANGED,
     EVENT_REJECTED_ALL,
     EVENT_SAVE_REFUSED,
     EVENT_SAVED,
     EVENT_STORE_ERROR,
     STORE_RELATIVE_PATH,
+    ApprovalEntry,
     ApprovalStoreError,
     ProjectApprovalStore,
     SavedApprovals,
@@ -76,16 +78,23 @@ def session_records(cfg, session_id: str = "s1") -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def _private_mkdir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
 def write_policy(cfg, text: str) -> Path:
     path = Path(cfg.workspace.root) / ".harness" / "policy.toml"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _private_mkdir(path.parent)
     path.write_text(text, encoding="utf-8")
+    os.chmod(path, 0o600)
     return path
 
 
 def write_store_payload(cfg, payload: dict) -> Path:
     path = store_file(cfg)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _private_mkdir(path.parent)
     path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
     os.chmod(path, 0o600)
     return path
@@ -158,7 +167,7 @@ def test_epoch_change_invalidates_always_without_deleting_it(tmp_path: Path) -> 
     old = make_book(cfg)
     assert old.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
     policy = Path(cfg.workspace.root) / ".harness" / "policy.toml"
-    policy.parent.mkdir(parents=True, exist_ok=True)
+    _private_mkdir(policy.parent)
     policy.write_text('[[rule]]\naction = "write"\nmatch = "prefix:docs/"\neffect = "ask"\n', encoding="utf-8")
     new = make_book(cfg)
     assert new.epoch != old.epoch
@@ -585,17 +594,17 @@ def _bad_store_setup(cfg, tmp_path: Path, kind: str) -> tuple[str, object]:
     root.mkdir(parents=True)
     path = store_file(cfg)
     if kind == "malformed-json":
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _private_mkdir(path.parent)
         path.write_bytes(b"{not json")
         os.chmod(path, 0o600)
         return "store_malformed", path
     if kind == "root-list":
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _private_mkdir(path.parent)
         path.write_bytes(b"[]")
         os.chmod(path, 0o600)
         return "store_malformed", path
     if kind == "duplicate-json":
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _private_mkdir(path.parent)
         path.write_bytes(b'{"schema":2,"schema":2,"scope":"project"}')
         os.chmod(path, 0o600)
         return "store_malformed", path
@@ -623,7 +632,7 @@ def _bad_store_setup(cfg, tmp_path: Path, kind: str) -> tuple[str, object]:
         payload = _valid_schema2_payload("e")
         target.write_text(json.dumps(payload), encoding="utf-8")
         os.chmod(target, 0o600)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _private_mkdir(path.parent)
         os.symlink(target, path)
         return "store_symlink", path
     if kind == "symlink-dir":
@@ -646,6 +655,7 @@ def _bad_store_setup(cfg, tmp_path: Path, kind: str) -> tuple[str, object]:
         os.chmod(path, 0o000)
         return "store_unreadable", path
     if kind == "directory":
+        _private_mkdir(path.parent)
         path.mkdir(parents=True, exist_ok=True)
         return "store_not_regular", path
     if kind == "world-writable-dir":
@@ -658,7 +668,7 @@ def _bad_store_setup(cfg, tmp_path: Path, kind: str) -> tuple[str, object]:
         payload = _valid_schema2_payload("e")
         target.write_text(json.dumps(payload), encoding="utf-8")
         os.chmod(target, 0o600)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _private_mkdir(path.parent)
         os.link(target, path)
         return "store_hardlink", path
     raise AssertionError(kind)
@@ -749,12 +759,14 @@ def test_policy_absent_empty_readable_and_bad_sources_are_typed(tmp_path: Path) 
     absent = policy_epoch(cfg, cfg.workspace.root)
     assert len(absent) == 64
     policy = root / ".harness" / "policy.toml"
-    policy.parent.mkdir(parents=True, exist_ok=True)
+    _private_mkdir(policy.parent)
     policy.write_text("", encoding="utf-8")
+    os.chmod(policy, 0o600)
     assert stat.S_ISREG(policy.lstat().st_mode)
     empty = policy_epoch(cfg, cfg.workspace.root)
     assert len(empty) == 64 and empty != absent
     policy.write_text(rule_text("docs/"), encoding="utf-8")
+    os.chmod(policy, 0o600)
     content = policy_epoch(cfg, cfg.workspace.root)
     assert content != empty
 
@@ -768,6 +780,7 @@ def test_policy_absent_empty_readable_and_bad_sources_are_typed(tmp_path: Path) 
 
     outside = tmp_path / "outside.toml"
     outside.write_text(rule_text("outside/"), encoding="utf-8")
+    os.chmod(outside, 0o600)
     policy.unlink()
     os.symlink(outside, policy)
     with pytest.raises(ApprovalStoreError) as excinfo:
@@ -891,3 +904,514 @@ def test_concurrent_choose_processes_preserve_both_resources(tmp_path: Path, mon
     assert sorted(item["pattern"] for item in payload["entries"]) == ["one.txt", "two.txt"]
     assert payload["generation"] == 1
     assert all(item["generation"] == 1 for item in payload["entries"])
+
+
+# --- review repair regressions: generation floor, durability, root store, recursion, symlink root, observer audit ---
+
+
+def test_generation_floor_survives_removed_store_and_rejects_old_checkpoint(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+    assert book.choose("always", write_action("note.txt"), mode_reason()) == CHOICE_ALWAYS
+    assert book.choose("session", write_action("sess.txt"), mode_reason()) == CHOICE_SESSION
+    state = book.state()
+    assert state["generation"] == 1
+    assert len(state["session"]) == 1
+    path = store_file(cfg)
+    path.unlink()
+
+    assert book.match(write_action("note.txt")) is None
+    assert book.generation == 2
+    assert book.match(write_action("sess.txt")) is None
+    assert book.session_entries == ()
+
+    result = book.choose("always", write_action("other.txt"), mode_reason())
+    assert result == CHOICE_ALWAYS
+    payload = store_payload(cfg)
+    assert payload["generation"] > 2, "после наблюдённого reset нельзя писать generation=1/2"
+    assert payload["entries"][-1]["pattern"] == "other.txt"
+    assert payload["entries"][-1]["generation"] == payload["generation"]
+
+    fresh = SavedApprovals.for_config(cfg)
+    fresh.restore(state)
+    assert fresh.session_entries == ()
+    assert fresh.match(write_action("sess.txt")) is None
+    assert fresh.match(write_action("note.txt")) is None
+    assert fresh.match(write_action("other.txt")) == CHOICE_ALWAYS
+
+    book.restore(state)
+    assert book.session_entries == ()
+    assert book.match(write_action("sess.txt")) is None
+    assert book.match(write_action("note.txt")) is None
+    assert book.match(write_action("other.txt")) == CHOICE_ALWAYS
+
+
+def test_generation_floor_heals_stale_header_rollback_and_invalidates_old_state(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+    assert book.choose("always", write_action("note.txt"), mode_reason()) == CHOICE_ALWAYS
+    backup_generation_1 = store_file(cfg).read_bytes()
+    state_generation_1 = book.state()
+
+    write_policy(cfg, rule_text("docs/"))
+    assert book.match(write_action("note.txt")) is None
+    assert book.generation == 2
+    assert store_payload(cfg)["generation"] == 2
+
+    # Наблюдённый откат файла к старому валидному заголовку generation=1 не должен оживлять грант.
+    store_file(cfg).write_bytes(backup_generation_1)
+    os.chmod(store_file(cfg), 0o600)
+    assert book.match(write_action("note.txt")) is None
+    healed = store_payload(cfg)
+    assert healed["generation"] == 3
+    assert healed["entries"][0]["generation"] == 1
+    assert book.generation == 3
+    assert book.match(write_action("note.txt")) is None
+
+    fresh = SavedApprovals.for_config(cfg)
+    assert fresh.generation == 3
+    assert fresh.match(write_action("note.txt")) is None
+    fresh.restore(state_generation_1)
+    assert fresh.session_entries == ()
+    assert fresh.match(write_action("note.txt")) is None
+    assert book.generation >= 3
+
+
+def test_direct_store_write_generation_cannot_regress_or_reuse_and_rejects_bool(tmp_path: Path) -> None:
+    root = tmp_path / "work"
+    root.mkdir(mode=0o700)
+    store = ProjectApprovalStore(root)
+    entry = ApprovalEntry("write", "path", "note.txt", epoch="ep")
+    first = store.write([entry], epoch="ep", generation=1)
+    assert first.generation == 1
+    assert first.durability_unknown is False
+    store_path = root / STORE_RELATIVE_PATH
+    before = store_path.read_bytes()
+
+    with pytest.raises(ApprovalStoreError) as excinfo:
+        store.write([entry], epoch="ep", generation=1)
+    assert excinfo.value.code == "store_generation_regression"
+    with pytest.raises(ApprovalStoreError) as excinfo:
+        store.write([entry], epoch="ep", generation=0)
+    assert excinfo.value.code == "store_invalid_argument"
+    for bad in (True, False, 1.5, "2"):
+        with pytest.raises(ApprovalStoreError) as excinfo:
+            store.write([entry], epoch="ep", generation=bad)  # type: ignore[arg-type]
+        assert excinfo.value.code == "store_invalid_argument"
+    assert store_path.read_bytes() == before
+    assert store.load().generation == 1
+
+    second = store.write([entry, ApprovalEntry("write", "path", "two.txt", epoch="ep")], epoch="ep", generation=2)
+    assert second.generation == 2
+    assert store.load().generation == 2
+
+
+def test_generation_floor_legacy_after_observed_store_never_authorizes(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+    assert book.choose("always", write_action("note.txt"), mode_reason()) == CHOICE_ALWAYS
+    state = book.state()
+    epoch = book.epoch
+    write_store_payload(cfg, {
+        "schema": 1, "scope": "project", "epoch": epoch,
+        "entries": [{"action": "write", "kind": "path", "pattern": "note.txt",
+                     "epoch": epoch, "saved_at": "2026-01-01T00:00:00Z"}],
+        "updated_at": "2026-01-01T00:00:00Z",
+    })
+    assert book.match(write_action("note.txt")) is None
+    payload = store_payload(cfg)
+    assert payload["schema"] == 2 and payload["generation"] > 1
+    assert payload["entries"][0]["legacy"] is True and payload["entries"][0]["generation"] == 0
+    assert book.match(write_action("note.txt")) is None
+    fresh = SavedApprovals.for_config(cfg)
+    fresh.restore(state)
+    assert fresh.session_entries == ()
+    assert fresh.match(write_action("note.txt")) is None
+
+
+def test_session_grant_generation_consistency_around_missing_reset(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+    assert book.choose("session", write_action("sess.txt"), mode_reason()) == CHOICE_SESSION
+    assert book.generation == 1
+    assert book.match(write_action("sess.txt")) == CHOICE_SESSION
+    # Первая запись store в непрерывной свежей линии сохраняет generation=1 и сессионный грант.
+    assert book.choose("always", write_action("note.txt"), mode_reason()) == CHOICE_ALWAYS
+    assert store_payload(cfg)["generation"] == 1
+    assert book.match(write_action("sess.txt")) == CHOICE_SESSION
+    state = book.state()
+    store_file(cfg).unlink()
+    assert book.match(write_action("sess.txt")) is None
+    assert book.generation == 2
+    assert book.choose("session", write_action("sess2.txt"), mode_reason()) == CHOICE_SESSION
+    assert book.match(write_action("sess2.txt")) == CHOICE_SESSION
+    assert book.choose("always", write_action("other.txt"), mode_reason()) == CHOICE_ALWAYS
+    payload = store_payload(cfg)
+    assert payload["generation"] == 3
+    assert book.match(write_action("sess.txt")) is None
+    assert book.match(write_action("sess2.txt")) is None, "generation сменился после reset"
+    fresh = SavedApprovals.for_config(cfg)
+    fresh.restore(state)
+    assert fresh.session_entries == ()
+    assert fresh.match(write_action("sess.txt")) is None
+
+
+def test_post_replace_directory_fsync_failure_is_consistent_availability_with_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+    real_fsync = os.fsync
+
+    def faulty_fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(5, "injected directory fsync failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", faulty_fsync)
+    result = book.choose("always", write_action("note.txt"), mode_reason())
+    monkeypatch.setattr(os, "fsync", real_fsync)
+
+    assert result == CHOICE_ALWAYS
+    assert book.store_error is None
+    assert book.durability_unknown is True
+    assert any(event.get("event") == EVENT_DURABILITY_UNKNOWN
+               and event.get("durability_unknown") is True for event in book.events)
+    saved = [event for event in book.events if event.get("event") == EVENT_SAVED]
+    assert saved and saved[-1]["durability_unknown"] is True
+    assert all(event.get("durable", False) is not True for event in book.events)
+    assert book.match(write_action("note.txt")) == CHOICE_ALWAYS
+    fresh = SavedApprovals.for_config(cfg)
+    assert fresh.store_error is None
+    assert fresh.match(write_action("note.txt")) == CHOICE_ALWAYS
+    payload = store_payload(cfg)
+    assert payload["generation"] == 1 and payload["entries"][0]["pattern"] == "note.txt"
+    assert [item.name for item in store_file(cfg).parent.iterdir()] == ["approvals.json"]
+
+
+def test_post_replace_directory_fsync_failure_direct_store_write_reports_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "work"
+    root.mkdir(mode=0o700)
+    store = ProjectApprovalStore(root)
+    real_fsync = os.fsync
+
+    def faulty_fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(5, "injected directory fsync failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", faulty_fsync)
+    outcome = store.write([ApprovalEntry("write", "path", "note.txt", epoch="ep")], epoch="ep")
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    assert outcome.durability_unknown is True
+    assert outcome.generation == 1
+    assert store.last_write_durability_unknown is True
+    snapshot = store.load()
+    assert snapshot.generation == 1 and snapshot.exists
+    assert SavedApprovals(store, epoch="ep").match(write_action("note.txt")) == CHOICE_ALWAYS
+
+
+def test_fsync_failure_before_replace_refuses_without_installed_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+
+    def fail_file_fsync(fd: int) -> None:
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(5, "injected temp fsync failure")
+        return real_fsync(fd)
+
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", fail_file_fsync)
+    result = book.choose("always", write_action("note.txt"), mode_reason())
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    assert result == CHOICE_ONCE
+    assert not store_file(cfg).exists()
+    assert book.match(write_action("note.txt")) is None
+    assert any(event.get("event") == EVENT_SAVE_REFUSED
+               and event.get("error_code") == "store_write_failed" for event in book.events)
+    assert SavedApprovals.for_config(cfg).match(write_action("note.txt")) is None
+
+
+def test_replace_failure_refuses_without_installed_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+    real_replace = os.replace
+
+    def failing_replace(*args, **kwargs):
+        raise OSError(5, "injected replace failure")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    result = book.choose("always", write_action("note.txt"), mode_reason())
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert result == CHOICE_ONCE
+    assert not store_file(cfg).exists()
+    assert book.match(write_action("note.txt")) is None
+    assert [item.name for item in store_file(cfg).parent.iterdir()] == []
+
+
+def test_post_replace_verification_mismatch_quarantines_without_deleting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+    original = ProjectApprovalStore._read_existing_locked
+    calls = {"count": 0}
+
+    def tampered(self, parent_fd: int, name: str):
+        raw, identity = original(self, parent_fd, name)
+        calls["count"] += 1
+        # Первое чтение после replace возвращает байты, не совпадающие с записанными.
+        if calls["count"] == 1:
+            return raw.replace(b"note.txt", b"evil.txt"), identity
+        return raw, identity
+
+    monkeypatch.setattr(ProjectApprovalStore, "_read_existing_locked", tampered)
+    result = book.choose("always", write_action("note.txt"), mode_reason())
+    monkeypatch.setattr(ProjectApprovalStore, "_read_existing_locked", original)
+    assert result == CHOICE_ONCE
+    assert any(event.get("event") == EVENT_SAVE_REFUSED
+               and event.get("error_code") == "store_verify_failed" for event in book.events)
+    assert not store_file(cfg).exists()
+    quarantined = [item for item in store_file(cfg).parent.iterdir() if item.name.endswith(".quarantine")]
+    assert len(quarantined) == 1
+    assert b"note.txt" in quarantined[0].read_bytes(), "непроверенный файл сохранён, не удалён"
+    assert book.match(write_action("note.txt")) is None
+    assert SavedApprovals.for_config(cfg).match(write_action("note.txt")) is None
+
+
+def test_root_custom_store_requires_private_owned_parent(tmp_path: Path) -> None:
+    for mode in (0o777, 0o775):
+        cfg = make_config(tmp_path / f"bad-{oct(mode)}", approvals={"store": "approvals.json"})
+        root = Path(cfg.workspace.root)
+        root.mkdir(parents=True, mode=0o700)
+        os.chmod(root, mode)
+        book = make_book(cfg)
+        assert book.store_error is not None and book.store_error.code == "store_nonprivate"
+        assert book.choose("always", write_action(), mode_reason()) == CHOICE_ONCE
+        assert not (root / "approvals.json").exists()
+        assert book.match(write_action()) is None
+
+    for mode in (0o700, 0o755):
+        cfg = make_config(tmp_path / f"good-{oct(mode)}", approvals={"store": "approvals.json"})
+        root = Path(cfg.workspace.root)
+        root.mkdir(parents=True, mode=0o700)
+        os.chmod(root, mode)
+        book = make_book(cfg)
+        assert book.store_error is None
+        assert book.choose("always", write_action("note.txt"), mode_reason()) == CHOICE_ALWAYS
+        path = root / "approvals.json"
+        assert path.is_file() and stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert book.match(write_action("note.txt")) == CHOICE_ALWAYS
+        assert SavedApprovals.for_config(cfg).match(write_action("note.txt")) == CHOICE_ALWAYS
+
+
+def test_nested_harness_directory_must_be_private_not_group_or_world_writable(tmp_path: Path) -> None:
+    for mode in (0o775, 0o777):
+        cfg = make_config(tmp_path / f"bad-{oct(mode)}")
+        root = Path(cfg.workspace.root)
+        root.mkdir(parents=True, mode=0o700)
+        harness = root / ".harness"
+        harness.mkdir(mode=0o700)
+        os.chmod(harness, mode)
+        book = make_book(cfg)
+        assert book.store_error is not None and book.store_error.code == "store_nonprivate"
+        assert book.choose("always", write_action(), mode_reason()) == CHOICE_ONCE
+        assert not (root / ".harness" / "approvals.json").exists()
+        assert book.match(write_action()) is None
+        with pytest.raises(ApprovalStoreError) as excinfo:
+            policy_epoch(cfg, root)
+        assert excinfo.value.code == "policy_nonprivate"
+
+
+def test_root_world_writable_ancestor_fails_closed_for_policy_and_store(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path / "root777")
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    os.chmod(root, 0o777)
+    with pytest.raises(ApprovalStoreError) as excinfo:
+        policy_epoch(cfg, root)
+    assert excinfo.value.code == "policy_nonprivate"
+    book = make_book(cfg)
+    assert book.store_error is not None and book.store_error.code == "store_nonprivate"
+    assert book.match(write_action()) is None
+
+
+def test_deep_nested_store_json_is_typed_failure_without_clobber(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    path = store_file(cfg)
+    _private_mkdir(path.parent)
+    deep = ("[" * 10000 + "]" * 10000).encode()
+    assert len(deep) >= 20_000
+    path.write_bytes(deep)
+    os.chmod(path, 0o600)
+
+    store = ProjectApprovalStore(root)
+    with pytest.raises(ApprovalStoreError) as excinfo:
+        store.load()
+    assert excinfo.value.code == "store_malformed"
+    assert "RecursionError" not in str(excinfo.value)
+    assert str(root) not in str(excinfo.value) and "[[[[" not in str(excinfo.value)
+
+    book = SavedApprovals.for_config(cfg)
+    assert book.store_error is not None and book.store_error.code == "store_malformed"
+    assert book.match(write_action()) is None
+    assert book.saved_entries == ()
+    assert book.choose("always", write_action(), mode_reason()) == CHOICE_ONCE
+    assert any(event.get("event") == EVENT_STORE_ERROR and event.get("error_code") == "store_malformed"
+               for event in book.events)
+    assert any(event.get("event") == EVENT_SAVE_REFUSED and event.get("error_code") == "store_malformed"
+               for event in book.events)
+    assert path.read_bytes() == deep
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    # Инициализация цикла с битым store не падает и не выдаёт разрешение.
+    report, asked, _ = run_with(
+        cfg,
+        [act("write", path="note.txt", content="x"), act("finish", summary="ok")],
+        "once",
+        session_id="deep-json",
+    )
+    assert report.stop_reason == "finish"
+    assert asked, "битый store не даёт сохранённого разрешения"
+    assert path.read_bytes() == deep
+
+
+def test_symlink_workspace_root_resolves_consistently_for_store_and_policy(tmp_path: Path) -> None:
+    real = tmp_path / "real-workspace"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "linked-workspace"
+    os.symlink(real, link)
+    write_policy_file = real / ".harness" / "policy.toml"
+    _private_mkdir(write_policy_file.parent)
+    write_policy_file.write_text(rule_text("docs/"), encoding="utf-8")
+    os.chmod(write_policy_file, 0o600)
+    cfg = make_config(tmp_path, workspace={"root": str(link)})
+
+    assert policy_epoch(cfg, link) == policy_epoch(cfg, real)
+    store = ProjectApprovalStore(link)
+    assert store.workspace == real.resolve()
+    assert store.path == real.resolve() / ".harness" / "approvals.json"
+    book = SavedApprovals.for_config(cfg)
+    assert book.store_error is None
+    assert book.choose("always", write_action("note.txt"), mode_reason()) == CHOICE_ALWAYS
+    assert (real / ".harness" / "approvals.json").is_file()
+    assert link.is_symlink()
+    assert book.match(write_action("note.txt")) == CHOICE_ALWAYS
+    fresh = SavedApprovals.for_config(cfg, workspace=link)
+    assert fresh.store_error is None
+    assert fresh.match(write_action("note.txt")) == CHOICE_ALWAYS
+
+    write_policy_file.write_text(rule_text("other/"), encoding="utf-8")
+    os.chmod(write_policy_file, 0o600)
+    changed = SavedApprovals.for_config(cfg)
+    assert changed.store_error is None
+    assert changed.epoch != book.epoch
+    assert changed.match(write_action("note.txt")) is None
+
+
+def test_symlink_workspace_root_does_not_loosen_file_redirects_or_nonprivate_target(tmp_path: Path) -> None:
+    real = tmp_path / "real-workspace"
+    real.mkdir(mode=0o700)
+    _private_mkdir(real / ".harness")
+    outside = tmp_path / "outside-policy.toml"
+    outside.write_text(rule_text("outside/"), encoding="utf-8")
+    os.chmod(outside, 0o600)
+    os.symlink(outside, real / ".harness" / "policy.toml")
+    link = tmp_path / "linked-workspace"
+    os.symlink(real, link)
+    cfg = make_config(tmp_path / "redirect", workspace={"root": str(link)})
+    with pytest.raises(ApprovalStoreError) as excinfo:
+        policy_epoch(cfg, link)
+    assert excinfo.value.code == "policy_symlink"
+    book = SavedApprovals.for_config(cfg)
+    assert book.store_error is not None and book.store_error.code == "policy_symlink"
+    assert book.match(write_action()) is None
+
+    os.unlink(real / ".harness" / "policy.toml")
+    os.chmod(real, 0o777)
+    with pytest.raises(ApprovalStoreError) as excinfo:
+        policy_epoch(cfg, link)
+    assert excinfo.value.code == "policy_nonprivate"
+    bad_book = SavedApprovals.for_config(cfg)
+    assert bad_book.store_error is not None and bad_book.store_error.code == "store_nonprivate"
+    assert bad_book.match(write_action()) is None
+    with pytest.raises(ApprovalStoreError):
+        ProjectApprovalStore(link).load()
+
+
+def test_second_observer_reports_moved_epoch_generation_exactly_once(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    write_policy(cfg, rule_text("docs/"))
+    first = SavedApprovals.for_config(cfg)
+    assert first.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
+    old_epoch = first.epoch
+    second = SavedApprovals.for_config(cfg)
+    assert second.match(write_action()) == CHOICE_ALWAYS
+    assert EVENT_EPOCH_CHANGED not in event_names(second)
+
+    write_policy(cfg, rule_text("other/"))
+    assert first.match(write_action()) is None
+    payload_after_first = store_file(cfg).read_bytes()
+    assert EVENT_EPOCH_CHANGED in event_names(first)
+
+    assert second.match(write_action()) is None
+    assert second.generation == first.generation
+    changed = [event for event in second.events if event.get("event") == EVENT_EPOCH_CHANGED]
+    assert len(changed) == 1
+    assert changed[0]["stored_epoch"] == old_epoch
+    assert changed[0]["epoch"] == second.epoch
+    assert changed[0]["stored_generation"] == 1
+    assert changed[0]["generation"] == 2
+    assert store_file(cfg).read_bytes() == payload_after_first, "второй наблюдатель не переписывает store"
+    # Повторное чтение неизменного заголовка не дублирует событие.
+    assert second.match(write_action()) is None
+    assert [event.get("event") for event in second.events].count(EVENT_EPOCH_CHANGED) == 1
+    assert store_file(cfg).read_bytes() == payload_after_first
+
+
+def test_invalid_fake_header_is_store_error_not_epoch_change(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True, mode=0o700)
+    book = make_book(cfg)
+    assert book.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
+    assert EVENT_EPOCH_CHANGED not in event_names(book)
+    before = store_file(cfg).read_bytes()
+    # Валидная schema2 без обязательного enabled — не переход, а типизированная ошибка.
+    fake = json.dumps({
+        "schema": 2, "scope": "project", "epoch": "fake", "generation": 99,
+        "entries": [], "updated_at": "2026-01-01T00:00:00Z",
+    }).encode()
+    store_file(cfg).write_bytes(fake)
+    os.chmod(store_file(cfg), 0o600)
+    assert book.match(write_action()) is None
+    assert EVENT_EPOCH_CHANGED not in event_names(book)
+    assert any(event.get("event") == EVENT_STORE_ERROR and event.get("error_code") == "store_malformed"
+               for event in book.events)
+    assert store_file(cfg).read_bytes() == fake
+    assert book.generation >= 1
+    store_file(cfg).write_bytes(before)
+    os.chmod(store_file(cfg), 0o600)
+    assert book.match(write_action()) == CHOICE_ALWAYS
