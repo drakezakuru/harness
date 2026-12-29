@@ -24,7 +24,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
-from .atomic_write import atomic_write_text
+from .atomic_write import atomic_write_bytes, atomic_write_text
 from harness.zone_worktree import ZoneWorktreePlan, plan_zone_worktree
 from harness.limits import Budget, Limits, child_limits, finite_limit
 from harness.port import ToolError
@@ -35,6 +35,17 @@ from harness.subagent_registry import BUILTIN_CORE_TOOLS, RoleNotFoundError, Sub
 
 ALWAYS = frozenset({"jev_ask", "finish"})
 ROLES = BUILTIN_CORE_TOOLS
+# Explicit known workspace-mutating tools for child writer policy: first-party
+# `write`/`edit` plus conservative legacy/plugin aliases already treated as
+# workspace mutations by loop/safety guards (`str_replace`, `delete`). This is
+# deliberately not Desktop risk `WRITE_TOOLS`: browser/MCP/plan actions and
+# arbitrary plugin action names do not make a child a shared-workspace writer.
+WORKSPACE_MUTATION_TOOLS = frozenset({"write", "edit", "str_replace", "delete"})
+
+
+def is_workspace_writer(tools: Iterable[str]) -> bool:
+    """Whether *tools* grants any explicit known workspace-mutating action."""
+    return any(isinstance(tool, str) and tool in WORKSPACE_MUTATION_TOOLS for tool in tools)
 
 # ---------------------------------------------------------------------------
 # 0.1.4.6 contract 2: child_spawned / child_step / child_finished stream events
@@ -764,10 +775,12 @@ class ChildManager:
             ) from None
 
     def _rollback_spawn(self, child_id: str) -> None:
-        """Откатить выделение ребёнка, если durable-событие строгой деградации не записалось."""
+        """Откатить выделение ребёнка при провале события, рецепта или старта потока."""
         with self._lock:
             self._pending = [item for item in self._pending if item[0] != child_id]
             self._live.discard(child_id)
+            self._background_threads.pop(child_id, None)
+            self._reported_background.discard(child_id)
             for mapping in (self._child_limits, self._child_models, self._child_worktrees,
                             self._child_tasks, self._child_resume, self._child_recipes,
                             self._child_spawn, self._child_rights, self._child_mcp):
@@ -901,17 +914,14 @@ class ChildManager:
             raise ToolError(f"состояние субагент-сессии {task_id}: некорректное сообщение")
         return data
 
-    def _save_recipe(self, task_id: str, role: str, goal: str, *, limits: Limits | None, model: str | None,
+    def _recipe_text(self, task_id: str, role: str, goal: str, *, limits: Limits | None, model: str | None,
                      worktree: bool, attempts: int, status: str, summary: str = "",
                      partial: bool = False, stop_reason: str = "",
                      brief: Mapping[str, Any] | None = None,
                      isolation_note: str | None = None,
                      parent_conversation_id: str | None = None,
                      effective_tools: Sequence[str] | None = None,
-                     strict_worktree: bool = False) -> None:
-        if self._recipe_dir is None:
-            return
-        self._ensure_private_recipe_dir()
+                     strict_worktree: bool = False) -> str:
         owner_session: str | None = None
         owner_agent: str | None = None
         if self._owner_session_id is not None:
@@ -943,8 +953,141 @@ class ChildManager:
             "effective_tools": sorted(set(effective_tools)) if effective_tools is not None else None,
             "strict_worktree": bool(strict_worktree),
         }
-        atomic_write_text(self._recipe_path(task_id), json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-                          mode=0o600, create_parents=True)
+        return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+    def _save_recipe(self, task_id: str, role: str, goal: str, *, limits: Limits | None, model: str | None,
+                     worktree: bool, attempts: int, status: str, summary: str = "",
+                     partial: bool = False, stop_reason: str = "",
+                     brief: Mapping[str, Any] | None = None,
+                     isolation_note: str | None = None,
+                     parent_conversation_id: str | None = None,
+                     effective_tools: Sequence[str] | None = None,
+                     strict_worktree: bool = False) -> None:
+        if self._recipe_dir is None:
+            return
+        self._ensure_private_recipe_dir()
+        text = self._recipe_text(task_id, role, goal, limits=limits, model=model, worktree=worktree,
+                                 attempts=attempts, status=status, summary=summary, partial=partial,
+                                 stop_reason=stop_reason, brief=brief, isolation_note=isolation_note,
+                                 parent_conversation_id=parent_conversation_id,
+                                 effective_tools=effective_tools, strict_worktree=strict_worktree)
+        atomic_write_text(self._recipe_path(task_id), text, mode=0o600, create_parents=True)
+
+    def _snapshot_recipe_source(self, task_id: str) -> tuple[bool, bytes | None]:
+        """Snapshot pre-existing private recipe bytes before a spawn can mutate them.
+
+        When the task recipe already exists, the read-only fence requires its
+        directory/file to already be private (0700/0600, owner, single link) and
+        never repairs modes; a refused source raises before any allocation or
+        event. A new recipe path in an existing non-private directory returns
+        absent here and is created private by the normal save.
+        """
+        assert self._recipe_dir is not None
+        self._check_recipe_dir()
+        if not self._recipe_dir.exists():
+            return False, None
+        name = f"{task_id}.json"
+        try:
+            dir_fd = _open_private_recipe_dir(self._recipe_dir)
+        except ChildStateError as exc:
+            # An existing non-private directory may still receive a *new* recipe
+            # path: the normal save creates/hardens private 0700/0600 without
+            # touching an existing source. Never repair it in this fence, and
+            # refuse outright when the recipe name already exists in any form.
+            raw_flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+            try:
+                raw_fd = os.open(str(self._recipe_dir), raw_flags)
+            except OSError:
+                raise ToolError(f"child_recipe_path_invalid: {exc.code}") from None
+            try:
+                info = os.fstat(raw_fd)
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+                    raise ToolError(f"child_recipe_path_invalid: {exc.code}") from None
+                try:
+                    os.stat(name, dir_fd=raw_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return False, None
+                except OSError as stat_exc:
+                    raise ToolError(f"child_recipe_path_invalid: {type(stat_exc).__name__}") from None
+                raise ToolError(f"child_recipe_path_invalid: {exc.code}") from None
+            finally:
+                os.close(raw_fd)
+        try:
+            try:
+                os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return False, None
+            except OSError as exc:
+                raise ToolError(f"child_recipe_path_invalid: {type(exc).__name__}") from None
+            try:
+                raw = _read_private_source(dir_fd, name, max_bytes=_MAX_RECIPE_BYTES, label="recipe")
+            except ChildStateError as exc:
+                raise ToolError(f"child_recipe_path_invalid: {exc.code}") from None
+            return True, raw
+        finally:
+            os.close(dir_fd)
+
+    def _rollback_recipe_source(self, task_id: str, *, existed: bool, raw: bytes | None,
+                                expected_text: str | None) -> None:
+        """Best-effort exact recipe rollback after a failed spawn; never globs or rmtrees.
+
+        Pre-existing bytes are restored only while the private recipe still holds
+        exactly this attempt's serialized artifact (or already holds the original
+        bytes). A missing, replaced, relinked or otherwise changed current file is
+        preserved unchanged and the caller's original error is re-raised.
+        """
+        if self._recipe_dir is None:
+            return
+        name = f"{task_id}.json"
+        try:
+            dir_fd = _open_private_recipe_dir(self._recipe_dir)
+        except (ChildStateError, OSError):
+            return
+        try:
+            try:
+                st_before = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except OSError:
+                return
+            try:
+                current = _read_private_source(dir_fd, name, max_bytes=_MAX_RECIPE_BYTES, label="recipe")
+                st_after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            except (ChildStateError, OSError):
+                return
+            if ((st_before.st_dev, st_before.st_ino, st_before.st_ctime_ns, st_before.st_nlink, st_before.st_mode)
+                    != (st_after.st_dev, st_after.st_ino, st_after.st_ctime_ns, st_after.st_nlink, st_after.st_mode)):
+                return
+            expected = expected_text.encode("utf-8") if isinstance(expected_text, str) else None
+            if existed:
+                if raw is None or current == raw:
+                    return
+                if expected is None or current != expected:
+                    return
+                # `atomic_write_bytes` needs an absolute workspace to derive the
+                # relative recipe name; abspath is lexical (no symlink resolution),
+                # and its dir_fd/O_NOFOLLOW chain rejects unsafe intermediate links.
+                workspace = Path(os.path.abspath(self._recipe_dir))
+                try:
+                    info = os.fstat(dir_fd)
+                    ws_info = os.stat(workspace, follow_symlinks=False)
+                    if (ws_info.st_dev, ws_info.st_ino) != (info.st_dev, info.st_ino):
+                        return
+                    atomic_write_bytes(
+                        workspace / name, raw, workspace=workspace,
+                        mode=0o600, expected_base_sha256=hashlib.sha256(current).hexdigest(),
+                    )
+                except (ToolError, OSError):
+                    pass
+                return
+            if expected is None or current != expected:
+                return
+            try:
+                os.unlink(name, dir_fd=dir_fd)
+                os.fsync(dir_fd)
+            except OSError:
+                pass
+        finally:
+            os.close(dir_fd)
 
     def _save_resume_state(self, task_id: str, report: ChildReport) -> None:
         if self._recipe_dir is None or report.resume_state is None:
@@ -1123,7 +1266,7 @@ class ChildManager:
             degrade_reason = "not_git_workspace"
         # Re-evaluate background-writer isolation after the effective recipe/isolation is known.
         if background:
-            if "write" in effective_rights and not worktree:
+            if is_workspace_writer(effective_rights) and not worktree:
                 raise ToolError("фоновая писательская роль требует worktree=true: родитель продолжает работу")
         if degrade_reason is not None and self._on_child_event is None:
             raise ToolError(
@@ -1132,6 +1275,19 @@ class ChildManager:
             )
         if brief is not None and not resumed_recipe:
             goal = _brief_goal(goal, brief)
+        recipe_existed = False
+        recipe_raw: bytes | None = None
+        expected_recipe_text: str | None = None
+        if task_id is not None and self._recipe_dir is not None:
+            recipe_existed, recipe_raw = self._snapshot_recipe_source(task_id)
+            # Exact bytes `_save_recipe` will serialize below (same `_recipe_text`).
+            # Rollback restores/removes only this attempt artifact, never concurrent data.
+            expected_recipe_text = self._recipe_text(
+                task_id, role, goal, limits=limits, model=model, worktree=worktree,
+                attempts=attempts, status="spawned", brief=brief, isolation_note=note,
+                parent_conversation_id=parent_id, effective_tools=effective_rights,
+                strict_worktree=bool(strict_active and worktree),
+            )
         with self._lock:
             if self._spawns_since_wait >= self._max_spawns_per_call:
                 raise ToolError(
@@ -1189,26 +1345,37 @@ class ChildManager:
             except Exception:
                 self._rollback_spawn(child_id)
                 raise
-        if task_id is not None:
-            self._save_recipe(task_id, role, goal, limits=limits, model=model, worktree=worktree,
-                              attempts=attempts, status="spawned", brief=brief,
-                              isolation_note=note, parent_conversation_id=parent_id,
-                              effective_tools=effective_rights,
-                              strict_worktree=bool(strict_active and worktree))
-        if background:
-            thread = threading.Thread(
-                target=self._background_run,
-                args=(child_id, role, goal),
-                name=f"harness-child-{child_id}",
-                daemon=True,
-            )
-            with self._lock:
-                self._background_threads[child_id] = thread
-            thread.start()
-            text = (f"ребёнок {child_id} ({role}) запущен в фоне; управление возвращено, "
-                    "итог придёт событием background-result; wait_children ждёт всех")
-        else:
-            text = f"ребёнок {child_id} ({role}) создан; результат — после wait_children"
+        try:
+            if task_id is not None:
+                self._save_recipe(task_id, role, goal, limits=limits, model=model, worktree=worktree,
+                                  attempts=attempts, status="spawned", brief=brief,
+                                  isolation_note=note, parent_conversation_id=parent_id,
+                                  effective_tools=effective_rights,
+                                  strict_worktree=bool(strict_active and worktree))
+            if background:
+                thread = threading.Thread(
+                    target=self._background_run,
+                    args=(child_id, role, goal),
+                    name=f"harness-child-{child_id}",
+                    daemon=True,
+                )
+                with self._lock:
+                    self._background_threads[child_id] = thread
+                thread.start()
+                text = (f"ребёнок {child_id} ({role}) запущен в фоне; управление возвращено, "
+                        "итог придёт событием background-result; wait_children ждёт всех")
+            else:
+                text = f"ребёнок {child_id} ({role}) создан; результат — после wait_children"
+        except BaseException:
+            try:
+                self._rollback_spawn(child_id)
+                if task_id is not None and self._recipe_dir is not None:
+                    self._rollback_recipe_source(
+                        task_id, existed=recipe_existed, raw=recipe_raw, expected_text=expected_recipe_text,
+                    )
+            except Exception:  # noqa: BLE001 — rollback failure must never mask the original error
+                pass
+            raise
         if recipe is not None:
             text += f"; сессия возобновлена по task id {task_id} (попытка {attempts})"
         return text
@@ -2300,7 +2467,7 @@ class ChildManager:
                     break
                 if self._is_stopped(child_id):
                     continue
-                is_writer = "write" in rights_by_id[child_id]
+                is_writer = is_workspace_writer(rights_by_id[child_id])
                 if is_writer and child_id not in isolated and not worktrees_by_id.get(child_id):
                     # The full read/modify/write sequence owns the shared workspace.
                     join_readers()
