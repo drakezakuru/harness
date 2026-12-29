@@ -299,6 +299,7 @@ _CANVAS_TRACE_SCRIPT = r"""
       canvas, ctx, matrix: matrixIdentity(), stack: [],
       pathLocal: [], pathWorld: [], subpathStart: null, lastLocal: null, lastWorld: null,
       unsupported: new Set(), malformed: false, lastFrame: null, framesCompleted: 0,
+      resetCount: 0,
     };
     return st;
   }
@@ -317,6 +318,91 @@ _CANVAS_TRACE_SCRIPT = r"""
     }
     return ctx;
   };
+
+  // Native Canvas2D state reset semantics: assigning width/height (including
+  // canvas.width = canvas.width) or setting/removing width/height attributes
+  // resets the native context state. Mirror that reset into the shadow state
+  // and record explicit unsupported evidence; frozen shadow geometry must not
+  // silently survive a native reset as if it were measured actor movement.
+  function markCanvasStateReset(canvas, source) {
+    const st = canvas && canvas.__sqwidixTrace;
+    if (!st) return;
+    st.matrix = matrixIdentity();
+    st.stack = [];
+    st.pathLocal = [];
+    st.pathWorld = [];
+    st.subpathStart = null;
+    st.lastLocal = null;
+    st.lastWorld = null;
+    st.resetCount = (st.resetCount || 0) + 1;
+    markUnsupported(st, "canvas_state_reset");
+  }
+  function isCanvasSizeAttribute(name) {
+    let text = "";
+    try { text = String(name).toLowerCase(); } catch (e) { return false; }
+    const colon = text.lastIndexOf(":");
+    if (colon >= 0) text = text.slice(colon + 1);
+    return text === "width" || text === "height";
+  }
+  for (const prop of ["width", "height"]) {
+    const desc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, prop);
+    if (desc && typeof desc.get === "function" && typeof desc.set === "function") {
+      Object.defineProperty(HTMLCanvasElement.prototype, prop, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: function() { return desc.get.call(this); },
+        set: function(value) {
+          markCanvasStateReset(this, prop);
+          return desc.set.call(this, value);
+        },
+      });
+    }
+  }
+  const origSetAttribute = HTMLCanvasElement.prototype.setAttribute;
+  if (typeof origSetAttribute === "function") {
+    HTMLCanvasElement.prototype.setAttribute = function(name, value) {
+      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, "setAttribute");
+      return origSetAttribute.apply(this, arguments);
+    };
+  }
+  const origSetAttributeNS = HTMLCanvasElement.prototype.setAttributeNS;
+  if (typeof origSetAttributeNS === "function") {
+    HTMLCanvasElement.prototype.setAttributeNS = function(namespace, name, value) {
+      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, "setAttributeNS");
+      return origSetAttributeNS.apply(this, arguments);
+    };
+  }
+  const origRemoveAttribute = HTMLCanvasElement.prototype.removeAttribute;
+  if (typeof origRemoveAttribute === "function") {
+    HTMLCanvasElement.prototype.removeAttribute = function(name) {
+      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, "removeAttribute");
+      return origRemoveAttribute.apply(this, arguments);
+    };
+  }
+  const origRemoveAttributeNS = HTMLCanvasElement.prototype.removeAttributeNS;
+  if (typeof origRemoveAttributeNS === "function") {
+    HTMLCanvasElement.prototype.removeAttributeNS = function(namespace, localName) {
+      if (isCanvasSizeAttribute(localName)) markCanvasStateReset(this, "removeAttributeNS");
+      return origRemoveAttributeNS.apply(this, arguments);
+    };
+  }
+  const origToggleAttribute = HTMLCanvasElement.prototype.toggleAttribute;
+  if (typeof origToggleAttribute === "function") {
+    HTMLCanvasElement.prototype.toggleAttribute = function(name) {
+      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, "toggleAttribute");
+      return origToggleAttribute.apply(this, arguments);
+    };
+  }
+  for (const method of ["setAttributeNode", "setAttributeNodeNS"]) {
+    const origMethod = HTMLCanvasElement.prototype[method];
+    if (typeof origMethod !== "function") continue;
+    HTMLCanvasElement.prototype[method] = function(node) {
+      let name = "";
+      try { name = node && (node.localName || node.name) ? (node.localName || node.name) : ""; } catch (e) { name = ""; }
+      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, method);
+      return origMethod.apply(this, arguments);
+    };
+  }
 
   // rAF wrapping for frame boundaries.
   const origRAF = window.requestAnimationFrame.bind(window);
@@ -663,10 +749,10 @@ _CANVAS_TRACE_SCRIPT = r"""
     const st = el && el.__sqwidixTrace;
     if (!st) return {available:false, error:"missing_trace"};
     if (!st.framesCompleted && !st.lastFrame) {
-      return {available:true, frames_completed:0, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), malformed:st.malformed};
+      return {available:true, frames_completed:0, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), reset_count: st.resetCount || 0, malformed:st.malformed};
     }
     const f = st.lastFrame;
-    if (!f) return {available:true, frames_completed:st.framesCompleted, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), malformed:st.malformed};
+    if (!f) return {available:true, frames_completed:st.framesCompleted, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), reset_count: st.resetCount || 0, malformed:st.malformed};
     return {
       available:true, frames_completed:st.framesCompleted, frame_id:f.id,
       draw_count:f.drawCount || 0, ops:f.ops.map(o => ({
@@ -674,6 +760,7 @@ _CANVAS_TRACE_SCRIPT = r"""
         bbox:o.bbox.slice(), center:o.center.slice()
       })),
       unsupported:Array.from(new Set([...st.unsupported, ...(f.unsupported || [])])),
+      reset_count: st.resetCount || 0,
       malformed: !!st.malformed,
     };
   };
@@ -1098,7 +1185,11 @@ def _trace_validate(trace: Any) -> tuple[str, list[dict[str, Any]] | None]:
     unsupported = trace.get("unsupported")
     if not isinstance(unsupported, list):
         return "malformed", None
-    if unsupported:
+    reset_count = trace.get("reset_count", 0)
+    if (not isinstance(reset_count, (int, float)) or isinstance(reset_count, bool)
+            or reset_count != reset_count or reset_count < 0 or abs(reset_count) > 1e9):
+        return "malformed", None
+    if unsupported or reset_count > 0:
         return "unsupported", None
     frame_id = trace.get("frame_id")
     draw_count = trace.get("draw_count")
