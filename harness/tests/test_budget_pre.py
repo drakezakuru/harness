@@ -145,8 +145,9 @@ def test_child_manager_child_limits_checkpoint_roundtrip():
     other.restore(st)
     assert other.state() == st
     foreign = {**st, "child_limits": {"root.1": {"tokens": "много"}}}
-    other.restore(foreign)
-    assert other.state() == st  # повреждённый снимок игнорируется
+    with pytest.raises(ToolError, match="child_snapshot_invalid"):
+        other.restore(foreign)
+    assert other.state() == st  # повреждённый снимок отклонён до мутации состояния
 
 
 def test_overlapping_rounds_cannot_spend_same_cycle():
@@ -579,11 +580,12 @@ def test_child_checkpoint_rejects_non_finite_or_negative_limits():
 
 
 def test_child_non_finite_limit_in_checkpoint_refuses_before_model_call(tmp_path):
-    # Повреждённый снимок детей игнорируется целиком: строгий бюджет дерева не размывается.
+    # Повреждённый снимок детей — типизированный отказ до вызова модели и без частичного restore.
     from sqwidix.children import ChildManager
 
     cfg = make_config(tmp_path, limits={"tokens": 30})
-    mgr = ChildManager(lambda *a, **k: None, Limits(), depth=0, parent_rights=frozenset({"spawn"}))
+    mgr = ChildManager(lambda *a, **k: None, Limits(), depth=0, parent_rights=frozenset({"spawn"}),
+                       owner_session_id="s1")
     mgr.spawn("coder", "x", limits=Limits(tokens=5))
     children_state = mgr.state()
     children_state["child_limits"]["root.1"] = {"tokens": float("inf"), "seconds": float("nan")}
@@ -594,8 +596,9 @@ def test_child_non_finite_limit_in_checkpoint_refuses_before_model_call(tmp_path
     })
     model = FakeModel([act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge(), RecordingNotifier())
-    report = resume_task(cfg, deps, "s1")
-    assert report.stop_reason == "tokens_exhausted" and model.calls == []
+    with pytest.raises(SessionError, match="child_snapshot_invalid"):
+        resume_task(cfg, deps, "s1")
+    assert model.calls == []
 
 
 # --- огромные целые лимиты: проверка не должна падать OverflowError --------------------------------------

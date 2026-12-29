@@ -14,7 +14,7 @@ import pytest
 
 import sqwidix.children as children_mod
 from conftest import FakeBridge, FakeModel, RecordingNotifier, act, make_deps
-from sqwidix.children import ChildManager
+from sqwidix.children import ChildManager, ChildStateError
 from sqwidix.limits import Budget, Limits
 from sqwidix.loop import resume_task
 from sqwidix.port import ToolError
@@ -512,15 +512,26 @@ def test_loop_level_waiting_children_is_not_fatal_not_success_and_exit_code_1(cf
 def test_child_manager_state_restore_roundtrip_and_foreign_ignored():
     orig_spawn = children_mod.ChildManager.spawn
     mgr = ChildManager(lambda *a: None, Limits(), depth=0, parent_rights=frozenset({"spawn"}))
-    # no_local_runner подменил spawn: вызываем настоящий через сохранённую ссылку невозможно, поэтому ставим снимок руками
-    state = {"schema_version": 1, "kind": "local", "counter": 2, "queue": [["root.1", "coder", "а"], ["root.2", "researcher", "б"]]}
-    mgr.restore(state)
-    assert mgr.state() == state
-    for foreign in (None, {}, {"kind": "server", "schema_version": 1}, {"kind": "local", "schema_version": 7}, "x",
+    # no_local_runner подменил spawn: настоящий вызов недоступен, поэтому проверяем restore/state напрямую.
+    before = mgr.state()
+    legacy_full = {"schema_version": 1, "kind": "local", "counter": 2,
+                   "queue": [["root.1", "coder", "а"], ["root.2", "researcher", "б"]]}
+    with pytest.raises(ChildStateError, match="child_snapshot_legacy_unsupported"):
+        mgr.restore(legacy_full)
+    assert mgr.state() == before
+    # Trivial legacy snapshots without queued work stay compatible and keep counters monotonic.
+    mgr.restore({"schema_version": 1, "kind": "local", "counter": 5, "queue": []})
+    assert mgr.state()["counter"] == 5 and mgr._pending == []
+    after_empty = mgr.state()
+    mgr.restore(None)  # no recorded children stays a no-op
+    assert mgr.state() == after_empty
+    for foreign in ({}, {"kind": "server", "schema_version": 1}, {"kind": "local", "schema_version": 7}, "x",
                     {"kind": "local", "schema_version": 1, "counter": "a", "queue": []},
-                    {"kind": "local", "schema_version": 1, "counter": 1, "queue": [["a", "b"]]}):
-        mgr.restore(foreign)
-        assert mgr.state() == state
+                    {"kind": "local", "schema_version": 1, "counter": 1, "queue": [["a", "b"]]},
+                    {"kind": "local", "schema_version": 2, "counter": 0, "queue": [], "pending": {}}):
+        with pytest.raises(ChildStateError):
+            mgr.restore(foreign)
+        assert mgr.state() == after_empty
     assert orig_spawn is not None
 
 
@@ -529,7 +540,37 @@ def test_child_manager_real_spawn_state(monkeypatch):
     mgr = ChildManager(lambda *a: None, Limits(), depth=0, parent_rights=frozenset({"spawn"}))
     mgr.spawn("coder", "а")
     st = mgr.state()
-    assert st == {"schema_version": 1, "kind": "local", "counter": 1, "queue": [["root.1", "coder", "а"]]}
+    assert st == {
+        "schema_version": 2,
+        "kind": "local",
+        "owner_session_id": None,
+        "owner_agent_id": "root",
+        "counter": 1,
+        "spawn_attempts": 1,
+        "queue": [["root.1", "coder", "а"]],
+        "pending": {
+            "root.1": {
+                "role": "coder",
+                "goal": "а",
+                "task_id": None,
+                "attempt": None,
+                "model": None,
+                "target": "local",
+                "worktree": False,
+                "isolation": "shared",
+                "strict_worktree": False,
+                "isolation_note": None,
+                "brief": None,
+                "parent_conversation_id": None,
+                "effective_tools": ["finish", "jev_ask"],
+                "limits": None,
+                "background": False,
+                "recipe_sha256": None,
+                "resume_state_sha256": None,
+            }
+        },
+        "child_limits": {},
+    }
     other = ChildManager(lambda *a: None, Limits(), depth=0, parent_rights=frozenset({"spawn"}))
     other.restore(st)
     assert other.state() == st
