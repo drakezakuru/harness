@@ -72,6 +72,35 @@ def test_readonly_never_creates_missing_or_empty_state(tmp_path: Path):
     assert not (tmp_path / "other").exists()
 
 
+def test_readonly_status_exposes_capacity_without_writes(tmp_path: Path):
+    from sqwidix.nextgen_policy import NextGenPolicy, bind_fixture_root
+    from sqwidix.nextgen_work import OwnerGrant, digest_json
+    from test_nextgen_store import fixture_repository, intent
+
+    root = fixture_repository(tmp_path)
+    binding = bind_fixture_root(root)
+    grant = OwnerGrant(binding.program_id, "grant-fixture", 1,
+        "fixture:out-of-band-owner-approval", ("fixture.process",),
+        ("deterministic-fixture",), ("fixtures/one.txt", "fixtures/two.txt"))
+    policy = NextGenPolicy(grant, max_pending_candidates=1)
+    directory = tmp_path / "state"
+    with NextGenStore(directory) as store:
+        store.initialize(binding, policy, (intent(binding, number=1),
+                         intent(binding, "fixtures/two.txt", number=2, owner="human:two")),
+                         digest_json({"fixture": "readonly-capacity"}))
+        before = store.status()
+        position = store.event_position()
+    assert before["capacity"] == {
+        "max_pending_candidates": 1, "pending_review_candidates": 0,
+        "new_candidate_admitted": True, "queued": 2,
+        "retry_wait": 0, "backoff_waiting": 0}
+    expected = _state_files(directory)
+    with NextGenStore(directory, readonly=True) as store:
+        assert store.status() == before
+        assert store.event_position() == position
+    assert _state_files(directory) == expected
+
+
 def test_readonly_rejects_schema_change_but_legacy_default_still_writes(tmp_path: Path):
     directory = tmp_path / "schema"
     with NextGenStore(directory) as original:

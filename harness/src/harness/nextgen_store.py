@@ -219,9 +219,27 @@ class NextGenStore:
             if str(exc) == "store:unknown_program":
                 return {"initialized": False, "status": "uninitialized"}
             raise
+        tasks = self.tasks()
+        policy = self.introspect()["policy"]
+        now = self.clock()
+        pending_review = sum(1 for task in tasks
+                             if task.status is TaskStatus.REVIEW_WAIT
+                             and task.active_attempt_id is not None
+                             and task.wait_kind is WaitKind.REVIEW)
+        capacity = {
+            "max_pending_candidates": policy.max_pending_candidates,
+            "pending_review_candidates": pending_review,
+            "new_candidate_admitted": policy.admits_candidate(pending_review),
+            "queued": sum(1 for task in tasks if task.status is TaskStatus.QUEUED),
+            "retry_wait": sum(1 for task in tasks if task.status is TaskStatus.RETRY_WAIT),
+            "backoff_waiting": sum(1 for task in tasks
+                                   if task.status is TaskStatus.RETRY_WAIT
+                                   and now < task.not_before_wall_seconds),
+        }
         return {"initialized": True, "program": asdict(snapshot),
-                "tasks": [task.to_dict() for task in self.tasks()],
-                "pending_outbox": len(self.outbox()), "integrated": False}
+                "tasks": [task.to_dict() for task in tasks],
+                "pending_outbox": len(self.outbox()), "integrated": False,
+                "capacity": capacity}
 
     def __enter__(self):
         return self
@@ -747,7 +765,8 @@ class NextGenStore:
                 raise StoreError("run:lease_expired")
             pending = conn.execute("SELECT task_id FROM tasks WHERE status='review_wait' AND active_attempt_id IS NOT NULL AND wait_kind='review'").fetchall()
             policy = self.introspect()["policy"]
-            candidates = conn.execute("SELECT * FROM tasks WHERE status IN ('queued','retry_wait') ORDER BY rowid").fetchall()
+            candidates = conn.execute(
+                "SELECT * FROM tasks WHERE status IN ('queued','retry_wait') ORDER BY priority DESC,rowid ASC").fetchall()
             eligible = []
             for row in candidates:
                 task = self.task_from_row(conn, row)
@@ -782,7 +801,9 @@ class NextGenStore:
                          "revision=revision+1,status='running',wait_kind='none',not_before_wall_seconds=0," \
                          "reason=NULL,updated_wall_seconds=? WHERE task_id=? AND revision=?",
                          (lease.attempt_id, epoch, run.run_id, run.epoch, self.clock(), task.task_id, task.revision))
-            self._event(conn, task.task_id, "attempt.claimed", {"attempt": number, "budget": intent.budget.to_dict()}, attempt_id=lease.attempt_id)
+            self._event(conn, task.task_id, "attempt.claimed",
+                        {"attempt": number, "budget": intent.budget.to_dict(), "priority": intent.priority},
+                        attempt_id=lease.attempt_id)
             return Claim(lease, self._typed_task(conn, task.task_id), self._typed_attempt(conn, lease.attempt_id))
         return self._execute(select, write=True)
 
@@ -1978,7 +1999,10 @@ class NextGenStore:
             if self.clock() < item.not_before_wall_seconds:
                 raise StoreError("outbox:not_ready")
             if item.send_attempts >= threshold:
-                raise StoreError("outbox:backpressure")
+                self._event(conn, item.task_id, "outbox.backpressure",
+                            {"id": delivery_id, "send_attempts": item.send_attempts,
+                             "threshold": threshold}, attempt_id=item.attempt_id)
+                return None
             changed = conn.execute("UPDATE outbox SET status='sending',send_attempts=send_attempts+1,"
                                    "not_before_wall_seconds=0,reason=NULL WHERE delivery_id=? "
                                    "AND send_attempts=? AND status=?", (delivery_id, item.send_attempts, item.status))
@@ -1987,7 +2011,10 @@ class NextGenStore:
             self._event(conn, item.task_id, "outbox.sending", {"id": delivery_id,
                         "send_attempt": item.send_attempts + 1}, attempt_id=item.attempt_id)
             return _outbox_row(conn.execute("SELECT * FROM outbox WHERE delivery_id=?", (delivery_id,)).fetchone())
-        return self._execute(begin, write=True)
+        result = self._execute(begin, write=True)
+        if result is None:
+            raise StoreError("outbox:backpressure")
+        return result
 
     def observe_delivery(self, delivery_id: str, outcome: str, *, reason: str | None=None,
                          threshold=32, backoff_seconds=1.0) -> OutboxDelivery:
@@ -2023,8 +2050,10 @@ class NextGenStore:
                 delivery_id, row["send_attempts"], before.status))
             if conn.execute("SELECT changes()").fetchone()[0] != 1:
                 raise StoreError("outbox:observation_fencing")
-            self._event(conn, before.task_id, "outbox." + status,
-                        {"id": delivery_id, "reconciled": reconciled_ack}, attempt_id=before.attempt_id)
+            payload = {"id": delivery_id, "reconciled": reconciled_ack}
+            if status == "dead_letter":
+                payload.update({"send_attempts": attempts, "threshold": threshold})
+            self._event(conn, before.task_id, "outbox." + status, payload, attempt_id=before.attempt_id)
             return _outbox_row(conn.execute("SELECT * FROM outbox WHERE delivery_id=?", (delivery_id,)).fetchone())
         return self._execute(observe, write=True)
 
