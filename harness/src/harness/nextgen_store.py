@@ -105,6 +105,12 @@ CREATE TABLE IF NOT EXISTS outbox (
     send_attempts INTEGER NOT NULL, not_before_wall_seconds REAL NOT NULL, reason TEXT);
 """
 _MAX_SECONDS = 10_000_000.0
+_DEADLINE_EXPIRED_REASON = "generation_deadline_expired"
+_GENERATION_RESULT_FIELDS = frozenset({
+    "format", "request_id", "status", "reason", "budget", "artifact_path",
+    "candidate_sha", "builder_provider_identity", "builder_model_identity",
+    "diagnostic_path", "execution_result_path",
+})
 
 
 def dump(record) -> str:
@@ -161,7 +167,10 @@ def find_generation_result(execution, root):
         if isinstance(exc, StoreError):
             raise
         raise StoreError("program:private_result_required") from exc
-    if hashlib.sha256(canonical_json(result).encode()).hexdigest() != execution.result_sha256:
+    canonical_bytes = canonical_json(result).encode("utf-8")
+    if raw.rstrip(b"\n") != canonical_bytes:
+        raise StoreError("program:result_digest")
+    if hashlib.sha256(raw.rstrip(b"\n")).hexdigest() != execution.result_sha256:
         raise StoreError("program:result_digest")
     if result.get("format") == "nextgen.execution-result.v1" and result.get("execution_result_path") != str(path):
         raise StoreError("program:result_identity")
@@ -807,10 +816,11 @@ class NextGenStore:
             return Claim(lease, self._typed_task(conn, task.task_id), self._typed_attempt(conn, lease.attempt_id))
         return self._execute(select, write=True)
 
-    def _remaining(self, conn, task: TaskRecord) -> bool:
+    def _remaining(self, conn, task: TaskRecord, *, now: float | None = None) -> bool:
         """The intake deadline is durable and cannot be refilled by a restart."""
         row = conn.execute("SELECT MIN(committed_wall_seconds) FROM attempts WHERE task_id=?", (task.task_id,)).fetchone()
-        return not (row and row[0] and self.clock() - self._bounded(row[0]) > task.intent.budget.seconds)
+        current = self.clock() if now is None else now
+        return not (row and row[0] and current - self._bounded(row[0]) > task.intent.budget.seconds)
 
     def _next_epoch(self, conn):
         conn.execute("UPDATE runs SET lease_counter=lease_counter+1 WHERE singleton=1")
@@ -925,12 +935,14 @@ class NextGenStore:
 
     def _composition_step_usage(self, lease: AttemptLease, execution: Any,
                                 result: Any, *, expected_correlation: str | None = None,
-                                exclude_current_reservation: bool = False) -> int:
+                                exclude_current_reservation: bool = False,
+                                records: list | None = None) -> int:
         """Revalidate the shared builder/review ledger at detached admission."""
         from .nextgen_program_store import ProgramStoreError, _step_bound
         intent = self._typed_intent_for_lease(lease)
         try:
-            return _step_bound(execution, result, self.program().records(lease), intent.budget.steps,
+            history = self.program().records(lease) if records is None else records
+            return _step_bound(execution, result, history, intent.budget.steps,
                                expected_correlation=expected_correlation,
                                exclude_current_reservation=exclude_current_reservation)
         except ProgramStoreError as exc:
@@ -961,6 +973,180 @@ class NextGenStore:
         if str(error) == "program:review_admission_fenced":
             return StoreError(str(error))
         return StoreError("store:untrusted_data")
+
+    def _generation_program_error(self, error: WorkError):
+        """Map sidecar refusals to the store's typed domain without coercion."""
+        if isinstance(error, StoreError):
+            return error
+        if str(error) in {"program:review_admission_fenced", "program:step_budget_exhausted"}:
+            return StoreError(str(error))
+        return StoreError("store:untrusted_data")
+
+    def _generation_parent_clean(self, conn, lease: AttemptLease, task: TaskRecord) -> None:
+        row = conn.execute("SELECT pending_json,result_json,review_json FROM attempts WHERE attempt_id=?",
+                           (lease.attempt_id,)).fetchone()
+        outbox = conn.execute("SELECT 1 FROM outbox WHERE task_id=? OR attempt_id=? LIMIT 1",
+                              (lease.task_id, lease.attempt_id)).fetchone()
+        if row is None or row[0] is not None or row[1] is not None or row[2] is not None \
+                or task.candidate_digest is not None or outbox is not None:
+            raise StoreError("program:generation_parent_conflict")
+
+    def _validate_builder_process(self, lease: AttemptLease, intent: Any, execution: Any, generation_id: str):
+        builder = [item for item in execution.processes if item.observation.component == "builder"]
+        if len(builder) != 1 or builder[0].observation.identity.pid <= 1:
+            raise StoreError("program:builder_evidence")
+        process = builder[0]
+        observation, evidence = process.observation, process.evidence
+        registered = self.component_processes(lease.attempt_id)
+        if any(item.pid <= 1 for item in registered) or observation.identity not in registered:
+            raise StoreError("program:unobserved_builder")
+
+        def row_for(conn):
+            return conn.execute("SELECT component,correlation_id FROM component_processes "
+                                "WHERE attempt_id=? AND identity_json=?", (lease.attempt_id,
+                                canonical_json(observation.identity.to_dict()))).fetchone()
+
+        row = self._execute(row_for)
+        if row is None:
+            raise StoreError("program:unobserved_builder")
+        if (row["component"] != "builder" or row["correlation_id"] != "generation:" + lease.attempt_id
+                or observation.component != "builder"
+                or observation.request_id != "gen-" + lease.attempt_id
+                or observation.correlation_id != "generation:" + lease.attempt_id
+                or observation.generation_id != generation_id
+                or observation.identity != evidence.identity
+                or observation.argv_sha256 != evidence.argv_sha256
+                or observation.started_wall_seconds != evidence.started_wall_seconds
+                or observation.started_monotonic != evidence.started_monotonic
+                or evidence.candidate_sha != intent.parent_base_sha
+                or type(evidence.waiter_observed_exit) is not bool or not evidence.waiter_observed_exit
+                or type(evidence.group_reaped) is not bool or not evidence.group_reaped
+                or type(evidence.exit_code) is not int):
+            raise StoreError("program:builder_evidence")
+        return process
+
+    def _checkpoint_generation_lineage(self, lease: AttemptLease) -> None:
+        """Lineage/owner/run fence for an already-admitted wall budget."""
+        if not isinstance(lease, AttemptLease):
+            raise StoreError("attempt:invalid_lease")
+        self._execute(lambda conn: self._fence_attempt_lineage(conn, lease), write=True)
+
+    def _checkpoint_terminal_nonpass(self, lease: AttemptLease) -> None:
+        """Fence a canonical non-pass onto one exact budget-blocked parent."""
+        if not isinstance(lease, AttemptLease):
+            raise StoreError("attempt:invalid_lease")
+
+        def validate(conn):
+            attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
+            if not (attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED
+                    and task.reason == "attempt.budget_exhausted"
+                    and task.active_attempt_id is None and task.lease_epoch == 0
+                    and (task.run_id, task.run_epoch) == (lease.run_id, lease.run_epoch)):
+                raise StoreError("program:terminal_nonpass_fenced")
+            self._generation_parent_clean(conn, lease, task)
+
+        self._execute(validate, write=True)
+
+    def _deadline_candidate_execution(self, lease: AttemptLease, nonpass: Any, intent: Any):
+        """Validate the exact sealed candidate_ready result for a deadline non-pass."""
+        from .nextgen_program_store import (
+            CandidateRef, GenerationExecution, read_composition_file,
+        )
+        from .nextgen_review_artifact import ReviewArtifact
+        try:
+            root = (self.directory / "composition").resolve(strict=True)
+        except (OSError, RuntimeError):
+            # A missing/replaced private composition root is an unavailable
+            # proof, never a raw path-bearing filesystem exception.
+            raise StoreError("program:nonpass_result_identity") from None
+        try:
+            result = find_generation_result(nonpass, root)
+        except StoreError as exc:
+            raise StoreError("program:nonpass_result_identity") from exc
+        expected = root / "executor" / ("gen-" + lease.attempt_id) / "results" / (
+            "gen-" + lease.attempt_id + ".json")
+        if set(result) != _GENERATION_RESULT_FIELDS \
+                or result.get("format") != "nextgen.execution-result.v1" \
+                or result.get("request_id") != "gen-" + lease.attempt_id \
+                or result.get("status") != "candidate_ready" \
+                or result.get("execution_result_path") != str(expected) \
+                or Path(nonpass.result_path) != expected \
+                or not isinstance(result.get("reason"), str) \
+                or not 0 < len(result["reason"]) <= 160 \
+                or not isinstance(result.get("builder_provider_identity"), str) \
+                or not result["builder_provider_identity"] \
+                or not isinstance(result.get("builder_model_identity"), str) \
+                or not result["builder_model_identity"]:
+            raise StoreError("program:nonpass_result_identity")
+        candidate_sha = result.get("candidate_sha")
+        artifact_value = result.get("artifact_path")
+        if not isinstance(candidate_sha, str) or len(candidate_sha) != 40 \
+                or any(char not in "0123456789abcdef" for char in candidate_sha) \
+                or not isinstance(artifact_value, str) or not artifact_value:
+            raise StoreError("program:nonpass_result_identity")
+        artifact_path = Path(artifact_value)
+        if not artifact_path.is_absolute():
+            raise StoreError("program:nonpass_result_identity")
+        try:
+            artifact_relative = artifact_path.relative_to(root)
+        except ValueError as exc:
+            raise StoreError("program:nonpass_result_identity") from exc
+        if artifact_path != root / artifact_relative:
+            raise StoreError("program:nonpass_result_identity")
+        try:
+            raw_artifact, _digest, _info = read_composition_file(root, artifact_relative)
+            artifact = ReviewArtifact(artifact_path)
+            view = artifact.validated_read()
+        except (OSError, ValueError, TypeError, KeyError, WorkError) as exc:
+            if isinstance(exc, StoreError):
+                raise
+            raise StoreError("program:nonpass_result_identity") from exc
+        if view.candidate.candidate_sha != candidate_sha \
+                or view.candidate.parent_sha != intent.parent_base_sha:
+            raise StoreError("program:nonpass_result_identity")
+        if len(nonpass.processes) != 1:
+            raise StoreError("program:nonpass_process_identity")
+        builder = nonpass.processes[0]
+        generation_id = self._generation_identity(lease)
+        observation, evidence = builder.observation, builder.evidence
+        if (observation.component != "builder" or observation.generation_id != generation_id
+                or observation.request_id != "gen-" + lease.attempt_id
+                or observation.correlation_id != "generation:" + lease.attempt_id
+                or observation.identity.pid <= 1
+                or observation.argv_sha256 != evidence.argv_sha256
+                or observation.started_wall_seconds != evidence.started_wall_seconds
+                or observation.started_monotonic != evidence.started_monotonic
+                or evidence.candidate_sha != intent.parent_base_sha
+                or type(evidence.waiter_observed_exit) is not bool or not evidence.waiter_observed_exit
+                or type(evidence.group_reaped) is not bool or not evidence.group_reaped
+                or type(evidence.exit_code) is not int):
+            raise StoreError("program:nonpass_process_identity")
+        registered = self.component_processes(lease.attempt_id)
+        if any(item.pid <= 1 for item in registered) or observation.identity not in registered:
+            raise StoreError("program:nonpass_process_identity")
+
+        def row_for(conn):
+            return conn.execute("SELECT component,correlation_id FROM component_processes "
+                                "WHERE attempt_id=? AND identity_json=?", (lease.attempt_id,
+                                canonical_json(observation.identity.to_dict()))).fetchone()
+
+        row = self._execute(row_for)
+        if row is None or row["component"] != "builder" \
+                or row["correlation_id"] != "generation:" + lease.attempt_id:
+            raise StoreError("program:nonpass_process_identity")
+        ref = CandidateRef.create(lease, intent.intent_digest, intent.parent_base_sha,
+            candidate_sha=candidate_sha, artifact_path=str(artifact_path),
+            artifact_sha256=hashlib.sha256(raw_artifact.rstrip(b"\n")).hexdigest(),
+            input_sha256=view.input_sha256, body_sha256=view.body_sha256, tail_sha256=view.tail_sha256)
+        execution = GenerationExecution(ref, (builder,), nonpass.result_sha256, nonpass.result_path)
+        try:
+            _reopened, generation_result = self._reopen_generation(execution)
+            self._composition_step_usage(lease, execution, generation_result)
+        except StoreError as exc:
+            if str(exc) == "program:step_budget_exhausted":
+                raise
+            raise StoreError("program:nonpass_result_identity") from exc
+        return execution, generation_result
 
     def review_pending(self, lease: AttemptLease) -> ReviewTransmission:
         # The shared admission fence covers reservation, duplicate-request
@@ -1198,66 +1384,105 @@ class NextGenStore:
                      "revision=revision+1,wait_kind='none',not_before_wall_seconds=0 WHERE task_id=?", (reason, task.task_id))
         self._event(conn, task.task_id, "task.blocked", {"reason": reason})
 
-    def observe_generation(self, lease: AttemptLease, execution: Any) -> None:
-        """Persist a detached candidate without manufacturing parent FileEffects."""
-        from .nextgen_program_store import CandidateRef, GenerationExecution
-        from .nextgen_review_artifact import ReviewArtifact
+    def observe_generation(self, lease: AttemptLease, execution: Any):
+        """Persist a detached candidate, or one typed expired terminal outcome.
+
+        The deadline decision uses one store-clock sample inside the shared
+        admission. A candidate is never admitted when the durable task wall
+        budget is already exhausted; the parent is blocked explicitly (no
+        raise-rollback) and the caller receives an exact unknown non-pass
+        bound to the sealed result and registered builder evidence.
+        """
+        from .nextgen_program_store import CandidateRef, GenerationExecution, GenerationNonpass
         if type(execution) is not GenerationExecution or not isinstance(execution.candidate, CandidateRef):
             raise StoreError("program:candidate_contract")
-        candidate = execution.candidate
-        intent = self._typed_intent_for_lease(lease)
-        if not candidate.same_lineage(lease, intent.intent_digest, candidate.parent_base_sha):
-            raise StoreError("program:candidate_lineage")
-        reopened, generation_result = self._reopen_generation(execution)
-        composition_records = self.program().records(lease)
-        self._composition_step_usage(lease, execution, generation_result)
-        builder = [item for item in execution.processes if item.observation.component == "builder"]
-        if len(builder) != 1 or builder[0].observation.identity.pid <= 1:
-            raise StoreError("program:builder_evidence")
-        if any(item.pid <= 1 for item in self.component_processes(lease.attempt_id)) \
-                or builder[0].observation.identity not in self.component_processes(lease.attempt_id):
-            raise StoreError("program:unobserved_builder")
-        def candidate_ready(conn):
-            self._fence_attempt(conn, lease)
-            from .nextgen_program_store import _step_bound
-            _step_bound(execution, generation_result, composition_records, intent.budget.steps)
-            attempt = self._typed_attempt(conn, lease.attempt_id)
-            task = self._typed_task(conn, lease.task_id)
-            if task.status is TaskStatus.REVIEW_WAIT and self._candidate_pending(conn, task, attempt) is not None:
-                old = self._candidate_pending(conn, task, attempt)
-                if reopened.candidate.candidate_sha == old.candidate_sha \
-                        or reopened.candidate.parent_sha != old.candidate_sha:
-                    raise StoreError("program:repair_lineage")
-            elif task.status is not TaskStatus.RUNNING:
-                raise StoreError("program:unexpected_candidate_phase")
-            pending = {"schema_version": 1, "attempt_id": lease.attempt_id,
-                       "candidate_digest": candidate.candidate_digest,
-                       "tail_sha256": read_result_digest(reopened),
-                       "observations": {"detached:" + item["path"]: item["blob_oid"] for item in reopened.candidate.files},
-                       "candidate_ref": candidate.to_dict()}
-            conn.execute("UPDATE attempts SET status='whole_body_review',pending_json=?,"
-                         "ended_wall_seconds=NULL,phase='whole_body_review',review_json=NULL "
-                         "WHERE attempt_id=? AND active=1 AND lease_epoch=? AND result_json IS NULL",
-                (canonical_json(pending), lease.attempt_id, lease.epoch))
-            if conn.execute("SELECT changes()").fetchone()[0] != 1:
-                raise StoreError("program:stale_candidate_lease")
-            conn.execute("UPDATE tasks SET status='review_wait',wait_kind='review',not_before_wall_seconds=0,"
-                         "candidate_digest=?,repeated_fingerprint=NULL,repeated_count=0,reason=NULL,"
-                         "updated_wall_seconds=?,revision=revision+1 WHERE task_id=?",
-                         (candidate.candidate_digest, self.clock(), lease.task_id))
-            if conn.execute("SELECT changes()").fetchone()[0] != 1:
-                raise StoreError("program:stale_candidate_task")
-            candidate_row = conn.execute("SELECT candidate_digest FROM tasks WHERE task_id=?", (lease.task_id,)).fetchone()
-            if candidate_row is None or candidate_row[0] != candidate.candidate_digest:
-                raise StoreError("program:stale_candidate_task")
-            self._event(conn, lease.task_id, "work.candidate_ready", {
-                "candidate": candidate.candidate_digest, "detached": True,
-                "parent_effects": "not-applicable-detached-generation"}, attempt_id=lease.attempt_id)
-        # This private sidecar is written under the exact same fence before the
-        # parent publishes the corresponding review-wait state. On a crash it is
-        # an orphan/nonpass record, never an automatically accepted candidate.
-        self.program(lease).append(lease, "candidate", execution, fence=self.checkpoint)
-        self._execute(candidate_ready, write=True)
+        try:
+            candidate = execution.candidate
+            intent = self._typed_intent_for_lease(lease)
+            if not candidate.same_lineage(lease, intent.intent_digest, candidate.parent_base_sha):
+                raise StoreError("program:candidate_lineage")
+            reopened, generation_result = self._reopen_generation(execution)
+            self._composition_step_usage(lease, execution, generation_result)
+            generation_id = self._generation_identity(lease)
+            builder = self._validate_builder_process(lease, intent, execution, generation_id)
+            nonpass = GenerationNonpass(generation_id, "unknown", _DEADLINE_EXPIRED_REASON,
+                                        (builder,), str(Path(execution.result_path)), execution.result_sha256)
+            with self.program().review_admission():
+                history = self.program().records(lease)
+                if any(item["kind"] == "candidate" for item in history):
+                    raise StoreError("program:generation_candidate_conflict")
+                if any(item["kind"] in {"nonpass", "reviewed"} for item in history):
+                    raise StoreError("program:generation_phase_conflict")
+                self._composition_step_usage(lease, execution, generation_result, records=history)
+                now = self.clock()
+
+                def inspect(conn):
+                    attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
+                    self._generation_parent_clean(conn, lease, task)
+                    blocked = attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED
+                    if not blocked and task.status is not TaskStatus.RUNNING:
+                        raise StoreError("program:unexpected_candidate_phase")
+                    return blocked, self._remaining(conn, task, now=now)
+
+                blocked, remaining = self._execute(inspect, write=True)
+                if blocked or not remaining:
+                    if not blocked:
+                        def expire(conn):
+                            attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
+                            self._generation_parent_clean(conn, lease, task)
+                            if attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED:
+                                return
+                            if task.status is not TaskStatus.RUNNING:
+                                raise StoreError("program:unexpected_candidate_phase")
+                            if self._remaining(conn, task, now=now):
+                                raise StoreError("program:generation_deadline_conflict")
+                            conn.execute("UPDATE attempts SET active=0,status='blocked' "
+                                         "WHERE attempt_id=? AND active=1 AND lease_epoch=?",
+                                         (lease.attempt_id, lease.epoch))
+                            if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                                raise StoreError("program:stale_candidate_lease")
+                            self._block_without_process(conn, None, task, "attempt.budget_exhausted")
+
+                        self._execute(expire, write=True)
+                    return nonpass
+
+                def candidate_ready(conn):
+                    attempt, task = self._fence_attempt_lineage(conn, lease)
+                    if task.status is not TaskStatus.RUNNING:
+                        raise StoreError("program:unexpected_candidate_phase")
+                    pending = {"schema_version": 1, "attempt_id": lease.attempt_id,
+                               "candidate_digest": candidate.candidate_digest,
+                               "tail_sha256": read_result_digest(reopened),
+                               "observations": {"detached:" + item["path"]: item["blob_oid"] for item in reopened.candidate.files},
+                               "candidate_ref": candidate.to_dict()}
+                    conn.execute("UPDATE attempts SET status='whole_body_review',pending_json=?,"
+                                 "ended_wall_seconds=NULL,phase='whole_body_review',review_json=NULL "
+                                 "WHERE attempt_id=? AND active=1 AND lease_epoch=? AND result_json IS NULL",
+                        (canonical_json(pending), lease.attempt_id, lease.epoch))
+                    if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                        raise StoreError("program:stale_candidate_lease")
+                    conn.execute("UPDATE tasks SET status='review_wait',wait_kind='review',not_before_wall_seconds=0,"
+                                 "candidate_digest=?,repeated_fingerprint=NULL,repeated_count=0,reason=NULL,"
+                                 "updated_wall_seconds=?,revision=revision+1 WHERE task_id=?",
+                                 (candidate.candidate_digest, self.clock(), lease.task_id))
+                    if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                        raise StoreError("program:stale_candidate_task")
+                    candidate_row = conn.execute("SELECT candidate_digest FROM tasks WHERE task_id=?", (lease.task_id,)).fetchone()
+                    if candidate_row is None or candidate_row[0] != candidate.candidate_digest:
+                        raise StoreError("program:stale_candidate_task")
+                    self._event(conn, lease.task_id, "work.candidate_ready", {
+                        "candidate": candidate.candidate_digest, "detached": True,
+                        "parent_effects": "not-applicable-detached-generation"}, attempt_id=lease.attempt_id)
+
+                # The wall decision above already succeeded under this shared
+                # admission. Append only under a lineage/owner/run fence; never
+                # re-check remaining budget or create a post-decision orphan.
+                self.program(lease).append(lease, "candidate", execution,
+                                           fence=self._checkpoint_generation_lineage)
+                self._execute(candidate_ready, write=True)
+                return None
+        except WorkError as exc:
+            raise self._generation_program_error(exc) from exc
 
     def _generation_identity(self, lease: AttemptLease) -> str:
         intent = self._typed_intent_for_lease(lease)
@@ -1268,73 +1493,167 @@ class NextGenStore:
     def record_generation_nonpass(self, lease: AttemptLease, nonpass: Any) -> None:
         """Record a real builder non-pass without adding a legacy result row."""
         from .nextgen_program_store import GenerationNonpass
-        if type(nonpass) is not GenerationNonpass \
-                or nonpass.generation_id != self._generation_identity(lease):
+        if type(nonpass) is not GenerationNonpass:
             raise StoreError("program:nonpass_lineage")
-        if nonpass.result_path:
-            result = find_generation_result(nonpass, (self.directory / "composition").resolve(strict=True))
-            if result.get("format") != "nextgen.execution-result.v1" \
-                    or result.get("request_id") != "gen-" + lease.attempt_id \
-                    or result.get("status") not in {"rejected", "cancelled", "inconclusive"} \
-                    or result.get("candidate_sha") or result.get("artifact_path") \
-                    or nonpass.status == "rejected" and result.get("status") != "rejected" \
-                    or nonpass.status == "cancelled" and result.get("status") != "cancelled" \
-                    or nonpass.status == "unknown" and result.get("status") == "candidate_ready":
+        try:
+            if nonpass.generation_id != self._generation_identity(lease):
+                raise StoreError("program:nonpass_lineage")
+            intent = self._typed_intent_for_lease(lease)
+            deadline = nonpass.status == "unknown" and nonpass.reason == _DEADLINE_EXPIRED_REASON
+            if deadline and not nonpass.result_path:
                 raise StoreError("program:nonpass_result_identity")
-        if nonpass.processes:
-            registered = self.component_processes(lease.attempt_id)
-            evidence = nonpass.processes[0]
-            if evidence.observation.request_id != "gen-" + lease.attempt_id \
-                    or evidence.observation.identity not in registered:
-                raise StoreError("program:nonpass_process_identity")
-        def finish(conn):
-            # Choose the terminal path without first executing the ordinary
-            # fence's blocking writes and then catching its exception.
-            attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
-            history = self.program().records(lease)
-            budget_blocked = attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED
-            if budget_blocked:
-                if len(nonpass.processes) != 1:
-                    raise StoreError("program:terminal_nonpass_process")
-                self._checkpoint_terminal_process(lease, nonpass.processes[0])
-                saved = [item["record"] for item in history if item["kind"] == "nonpass"]
-                exits = [item["record"] for item in history
-                         if item["kind"] == "process" and "evidence" in item["record"]]
-                if saved != [nonpass.to_dict()] or exits != [nonpass.processes[0].to_dict()] \
-                        or any(item["kind"] == "candidate" for item in history):
-                    raise StoreError("program:terminal_nonpass_record")
-                # The ordinary exhausted fence has already durably blocked
-                # this exact attempt. Only validate/fill its sidecar truth;
-                # never fabricate another attempt, retry or legacy result.
-                return
-            self._fence_attempt(conn, lease)
-            task = self._typed_task(conn, lease.task_id)
-            if task.status is not TaskStatus.RUNNING:
-                raise StoreError("program:nonpass_phase")
-            self._retry_or_block(conn, task, "inconclusive" if nonpass.status == "cancelled"
-                                 else "unknown", None, nonpass.reason or "program.nonpass")
-        # generate() has already committed the exact non-pass sidecar record.
-        # Recovery/exception paths use fail_generation below instead of replaying
-        # an identical record under a new lease. Admission also keeps the
-        # terminal sidecar and parent outcome from being interleaved.
-        with self.program().review_admission():
-            self._execute(finish, write=True)
+            deadline_candidate = False
+            if nonpass.result_path:
+                if deadline:
+                    self._deadline_candidate_execution(lease, nonpass, intent)
+                    deadline_candidate = True
+                else:
+                    try:
+                        root = (self.directory / "composition").resolve(strict=True)
+                    except (OSError, RuntimeError):
+                        raise StoreError("program:nonpass_result_identity") from None
+                    try:
+                        result = find_generation_result(nonpass, root)
+                    except StoreError as exc:
+                        raise StoreError("program:nonpass_result_identity") from exc
+                    if result.get("format") != "nextgen.execution-result.v1" \
+                            or result.get("request_id") != "gen-" + lease.attempt_id \
+                            or result.get("status") not in {"rejected", "cancelled", "inconclusive"} \
+                            or result.get("candidate_sha") or result.get("artifact_path") \
+                            or nonpass.status == "rejected" and result.get("status") != "rejected" \
+                            or nonpass.status == "cancelled" and result.get("status") != "cancelled" \
+                            or nonpass.status == "unknown" and result.get("status") == "candidate_ready":
+                        raise StoreError("program:nonpass_result_identity")
+            if nonpass.processes and not deadline_candidate:
+                registered = self.component_processes(lease.attempt_id)
+                evidence = nonpass.processes[0]
+                if evidence.observation.request_id != "gen-" + lease.attempt_id \
+                        or evidence.observation.identity not in registered:
+                    raise StoreError("program:nonpass_process_identity")
+
+            def finish(conn):
+                # Choose the terminal path without first executing the ordinary
+                # fence's blocking writes and then catching its exception.
+                now = self.clock()
+                attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
+                history = self.program().records(lease)
+                if deadline_candidate and any(item["kind"] == "candidate" for item in history):
+                    raise StoreError("program:terminal_candidate_conflict")
+                budget_blocked = attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED
+                if budget_blocked:
+                    if len(nonpass.processes) != 1:
+                        raise StoreError("program:terminal_nonpass_process")
+                    self._generation_parent_clean(conn, lease, task)
+                    self._checkpoint_terminal_process(lease, nonpass.processes[0])
+                    saved = [item["record"] for item in history if item["kind"] == "nonpass"]
+                    exits = [item["record"] for item in history
+                             if item["kind"] == "process" and "evidence" in item["record"]]
+                    if saved != [nonpass.to_dict()] or exits != [nonpass.processes[0].to_dict()] \
+                            or any(item["kind"] == "candidate" for item in history):
+                        raise StoreError("program:terminal_nonpass_record")
+                    # The ordinary exhausted fence has already durably blocked
+                    # this exact attempt. Only validate/fill its sidecar truth;
+                    # never fabricate another attempt, retry or legacy result.
+                    return
+                if deadline_candidate:
+                    if task.status is not TaskStatus.RUNNING:
+                        raise StoreError("program:nonpass_phase")
+                    self._generation_parent_clean(conn, lease, task)
+                    if self._remaining(conn, task, now=now):
+                        raise StoreError("program:nonpass_result_identity")
+                    # A sealed deadline non-pass arrives only after the parent
+                    # block and exact terminal sidecar exist. Refuse a bare
+                    # RUNNING parent without mutating it or leaving a block
+                    # with no terminal proof.
+                    raise StoreError("program:nonpass_phase")
+                self._fence_attempt(conn, lease)
+                task = self._typed_task(conn, lease.task_id)
+                if task.status is not TaskStatus.RUNNING:
+                    raise StoreError("program:nonpass_phase")
+                self._retry_or_block(conn, task, "inconclusive" if nonpass.status == "cancelled"
+                                     else "unknown", None, nonpass.reason or "program.nonpass")
+            # generate() has already committed the exact non-pass sidecar record.
+            # Recovery/exception paths use fail_generation below instead of replaying
+            # an identical record under a new lease. Admission also keeps the
+            # terminal sidecar and parent outcome from being interleaved.
+            with self.program().review_admission():
+                self._execute(finish, write=True)
+        except WorkError as exc:
+            raise self._generation_program_error(exc) from exc
 
     def fail_generation(self, lease: AttemptLease, reason: str) -> None:
         """UNKNOWN for a dispatched unavailable component; never a candidate."""
-        if not isinstance(reason, str) or not reason or len(reason) > 160:
+        if not isinstance(reason, str) or not reason or len(reason) > 160 \
+                or reason == _DEADLINE_EXPIRED_REASON:
+            # The reserved deadline reason requires the exact sealed result,
+            # builder and step proof produced by observe_generation; a generic
+            # adapter failure cannot mint it.
             reason = "program.unknown"
-        diagnostic = {"schema_version": 1, "verdict": "inconclusive",
-                      "generation_id": self._generation_identity(lease), "reason": reason,
-                      "detail": "adapter-generation-unavailable-or-invalid"}
-        self.program().append(lease, "nonpass", diagnostic, fence=self.checkpoint)
-        def fail(conn):
-            self._fence_attempt(conn, lease)
-            task = self._typed_task(conn, lease.task_id)
-            if task.status is not TaskStatus.RUNNING:
-                raise StoreError("program:generation_failure_phase")
-            self._retry_or_block(conn, task, "unknown", None, reason)
-        self._execute(fail, write=True)
+        from .nextgen_program_store import GenerationNonpass
+        try:
+            nonpass = GenerationNonpass(self._generation_identity(lease), "unknown", reason)
+            with self.program().review_admission():
+                history = self.program().records(lease)
+                if any(item["kind"] == "candidate" for item in history):
+                    raise StoreError("program:terminal_candidate_conflict")
+                saved = [item["record"] for item in history if item["kind"] == "nonpass"]
+                if saved:
+                    if saved == [nonpass.to_dict()]:
+                        return
+                    raise StoreError("program:terminal_nonpass_conflict")
+                now = self.clock()
+
+                def inspect(conn):
+                    attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
+                    if attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED:
+                        if task.reason != "attempt.budget_exhausted" or task.active_attempt_id is not None \
+                                or task.lease_epoch != 0 \
+                                or (task.run_id, task.run_epoch) != (lease.run_id, lease.run_epoch):
+                            raise StoreError("program:generation_failure_phase")
+                        self._generation_parent_clean(conn, lease, task)
+                        return "blocked"
+                    if task.status is not TaskStatus.RUNNING:
+                        raise StoreError("program:generation_failure_phase")
+                    self._generation_parent_clean(conn, lease, task)
+                    return "active" if self._remaining(conn, task, now=now) else "expired"
+
+                state = self._execute(inspect, write=True)
+                if state == "blocked":
+                    self.program().append(lease, "nonpass", nonpass, fence=self._checkpoint_terminal_nonpass)
+                    return
+                if state == "expired":
+                    def block(conn):
+                        attempt, task = self._fence_attempt_lineage(conn, lease, terminal_process=True)
+                        if attempt.status is AttemptStatus.BLOCKED and task.status is TaskStatus.BLOCKED:
+                            if task.reason != "attempt.budget_exhausted":
+                                raise StoreError("program:generation_failure_phase")
+                            return
+                        if task.status is not TaskStatus.RUNNING:
+                            raise StoreError("program:generation_failure_phase")
+                        self._generation_parent_clean(conn, lease, task)
+                        if self._remaining(conn, task, now=now):
+                            raise StoreError("program:generation_failure_phase")
+                        conn.execute("UPDATE attempts SET active=0,status='blocked' "
+                                     "WHERE attempt_id=? AND active=1 AND lease_epoch=?",
+                                     (lease.attempt_id, lease.epoch))
+                        if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                            raise StoreError("program:generation_failure_phase")
+                        self._block_without_process(conn, None, task, "attempt.budget_exhausted")
+
+                    self._execute(block, write=True)
+                    self.program().append(lease, "nonpass", nonpass, fence=self._checkpoint_terminal_nonpass)
+                    return
+                self.program().append(lease, "nonpass", nonpass, fence=self._checkpoint_generation_lineage)
+
+                def fail(conn):
+                    attempt, task = self._fence_attempt_lineage(conn, lease)
+                    if task.status is not TaskStatus.RUNNING:
+                        raise StoreError("program:generation_failure_phase")
+                    self._retry_or_block(conn, task, "unknown", None, reason)
+
+                self._execute(fail, write=True)
+        except WorkError as exc:
+            raise self._generation_program_error(exc) from exc
 
     def _generation_execution(self, lease: AttemptLease):
         """Reopen the sole immutable candidate chain for this exact attempt."""
@@ -1821,12 +2140,49 @@ class NextGenStore:
         if evidence.identity.pid < 1:
             raise StoreError("evidence:worker_identity")
 
+    def _orphan_generation_candidate(self, conn, task: TaskRecord, attempt: AttemptRecord) -> bool:
+        """Detect a candidate sidecar without the exact bound review_wait parent."""
+        composition = self.directory / "composition"
+        try:
+            os.lstat(composition / "state.sqlite3")
+            present = True
+        except FileNotFoundError:
+            present = False
+        except OSError:
+            present = True
+        if not present:
+            return False
+        lease = AttemptLease(task.task_id, attempt.attempt_id, attempt.lease_epoch,
+                             attempt.run_id, attempt.run_epoch, attempt.task_revision)
+        history = self.program().records(lease)
+        candidates = [item for item in history if item["kind"] == "candidate"]
+        if not candidates:
+            return False
+        if len(candidates) != 1 or any(item["kind"] == "nonpass" for item in history):
+            raise StoreError("program:candidate_unadmitted_conflict")
+        from .nextgen_program_store import GenerationExecution
+        execution = GenerationExecution.from_dict(candidates[0]["record"])
+        pending = (self._candidate_pending(conn, task, attempt)
+                   if task.status is TaskStatus.REVIEW_WAIT else None)
+        if pending is not None and task.status is TaskStatus.REVIEW_WAIT \
+                and pending == execution.candidate \
+                and task.candidate_digest == pending.candidate_digest:
+            return False
+        return True
+
     def _interrupt_attempt(self, conn, task: TaskRecord, reason: str) -> None:
         """Fence an attempt without erasing its observed candidate."""
         row = conn.execute("SELECT * FROM attempts WHERE attempt_id=? AND active=1", (task.active_attempt_id,)).fetchone()
         if row is None:
             conn.execute("UPDATE tasks SET active_attempt_id=NULL,run_id=NULL,run_epoch=NULL,status='queued',reason=? WHERE task_id=?",
                          (reason, task.task_id))
+            return
+        attempt = self.attempt_from_row(row)
+        if self._orphan_generation_candidate(conn, task, attempt):
+            conn.execute("UPDATE attempts SET active=0,status='blocked',pending_json=NULL,review_json=NULL "
+                         "WHERE attempt_id=?", (attempt.attempt_id,))
+            conn.execute("UPDATE tasks SET candidate_digest=NULL WHERE task_id=?", (task.task_id,))
+            self._block_without_process(conn, None, task, "recovery.candidate_unadmitted")
             return
         count = self._bounded(row["resume_count"])
         if count >= task.intent.retry.max_attempts * 2 + 1 or not self._remaining(conn, task):
@@ -2180,7 +2536,11 @@ class NextGenStore:
                 ids.append(task.task_id)
             self._event(conn, None, "recovery.completed", {"uncertain": ids, "attribution": "not_success"})
             return ids
-        return self._execute(restart, write=True)
+        try:
+            with self.program().review_admission():
+                return self._execute(restart, write=True)
+        except WorkError as exc:
+            raise self._generation_program_error(exc) from exc
 
     def event_position(self) -> int:
         return self._execute(lambda conn: conn.execute("SELECT COALESCE(MAX(sequence),0) FROM events").fetchone()[0])
