@@ -102,9 +102,13 @@ MAX_PARALLEL_CHILDREN = 4
 MAX_SPAWNS_PER_CALL = 6
 MAX_LIVE_CHILDREN = 20
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-RECIPE_SCHEMA = 1
+RECIPE_SCHEMA = 2
+LEGACY_RECIPE_SCHEMA = 1
+STATE_SCHEMA = 1
 RECIPE_KIND = "subagent-recipe"
 STATE_KIND = "subagent-state"
+RECIPE_TERMINAL_STATUSES = frozenset({"completed", "partial", "failed", "stopped"})
+OWNER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")
 
 # S134-02: child delegation surface. `cloud` needs a server transport; the local strategy
 # never falls back to a local run silently.
@@ -354,6 +358,17 @@ def _validate_parent_conversation_id(value: object) -> str | None:
     return value
 
 
+def _valid_owner_id(value: object) -> bool:
+    """Trusted owner identity is a bounded code-supplied id, never free-form metadata."""
+    return type(value) is str and OWNER_ID_RE.fullmatch(value) is not None
+
+
+def _require_trusted_owner_id(value: object, field: str) -> str:
+    if not _valid_owner_id(value):
+        raise ToolError(f"child_recipe_owner_invalid: некорректный {field}")
+    return str(value)
+
+
 def _validate_isolation_note(value: object) -> str | None:
     if value is None:
         return None
@@ -458,13 +473,19 @@ class ChildManager:
                  parent_mcp_config: Sequence[Any] | Mapping[str, Any] | None = None,
                  max_parallel: int = MAX_PARALLEL_CHILDREN,
                  max_spawns_per_call: int = MAX_SPAWNS_PER_CALL,
-                 max_live: int = MAX_LIVE_CHILDREN) -> None:
+                 max_live: int = MAX_LIVE_CHILDREN,
+                 owner_session_id: str | None = None) -> None:
         self._runner, self._limits, self._depth = runner, limits, depth
         self._rights, self._owner, self._budget = parent_rights, owner, budget
         self._cancel = cancel
         self._should_stop = should_stop
         self._registry = registry or default_registry()
         self._recipe_dir = Path(recipe_dir) if recipe_dir is not None else None
+        if owner_session_id is not None:
+            _require_trusted_owner_id(owner_session_id, "owner_session_id")
+        if self._recipe_dir is not None:
+            _require_trusted_owner_id(owner, "owner_agent_id")
+        self._owner_session_id = owner_session_id
         self._on_background_result = on_background_result
         # S134-02: workspace нужен только для честной проверки worktree→shared.
         self._workspace = Path(workspace) if workspace is not None else None
@@ -573,6 +594,14 @@ class ChildManager:
                 self._spawns_since_wait = max(0, self._spawns_since_wait - 1)
 
     # --- S134-18: recipe файлов субагент-сессий ---------------------------------------------------------
+    def _trusted_owner(self) -> tuple[str, str]:
+        """Return the code-supplied owner pair; never trust model/metadata ids."""
+        if self._recipe_dir is None or self._owner_session_id is None:
+            raise ToolError("child_recipe_owner_unknown: доверенный владелец рецепта не задан")
+        owner_session = _require_trusted_owner_id(self._owner_session_id, "owner_session_id")
+        owner_agent = _require_trusted_owner_id(self._owner, "owner_agent_id")
+        return owner_session, owner_agent
+
     def _recipe_path(self, task_id: str) -> Path:
         assert self._recipe_dir is not None
         return self._recipe_dir / f"{task_id}.json"
@@ -581,18 +610,34 @@ class ChildManager:
         assert self._recipe_dir is not None
         return self._recipe_dir / f"{task_id}.state.json"
 
+    def _check_recipe_dir(self) -> None:
+        assert self._recipe_dir is not None
+        if self._recipe_dir.is_symlink():
+            raise ToolError("child_recipe_path_invalid: каталог рецептов является симлинком")
+        if self._recipe_dir.exists() and not self._recipe_dir.is_dir():
+            raise ToolError("child_recipe_path_invalid: каталог рецептов не является каталогом")
+
     def _load_recipe(self, task_id: str) -> dict[str, Any] | None:
         if self._recipe_dir is None:
             return None
+        self._check_recipe_dir()
         path = self._recipe_path(task_id)
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ToolError(f"child_recipe_path_invalid: рецепт субагент-сессии {task_id} не является обычным файлом")
+        if not path.exists():
             return None
+        trusted_session, trusted_agent = self._trusted_owner()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ToolError(f"рецепт субагент-сессии {task_id} повреждён: {type(exc).__name__}") from None
-        if not isinstance(data, dict) or data.get("schema") != RECIPE_SCHEMA or data.get("kind") != RECIPE_KIND:
+        if not isinstance(data, dict) or data.get("kind") != RECIPE_KIND:
             raise ToolError(f"рецепт субагент-сессии {task_id} не соответствует формату")
+        schema = data.get("schema")
+        if type(schema) is not int or schema not in (LEGACY_RECIPE_SCHEMA, RECIPE_SCHEMA):
+            raise ToolError(
+                f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id} имеет неподдерживаемую схему"
+            )
         if data.get("task_id") != task_id:
             raise ToolError(f"рецепт субагент-сессии {task_id} не совпадает по task id")
         if not isinstance(data.get("role"), str) or not isinstance(data.get("goal"), str):
@@ -600,19 +645,41 @@ class ChildManager:
         attempts = data.get("attempts")
         if type(attempts) is not int or attempts < 0:
             raise ToolError(f"рецепт субагент-сессии {task_id}: некорректный счётчик попыток")
+        if schema == LEGACY_RECIPE_SCHEMA:
+            raise ToolError(
+                f"child_recipe_owner_unknown: рецепт субагент-сессии {task_id} не содержит доверенного владельца"
+            )
+        owner_session = data.get("owner_session_id")
+        owner_agent = data.get("owner_agent_id")
+        if not _valid_owner_id(owner_session) or not _valid_owner_id(owner_agent):
+            raise ToolError(
+                f"child_recipe_owner_unknown: рецепт субагент-сессии {task_id} не содержит доверенного владельца"
+            )
+        if (owner_session, owner_agent) != (trusted_session, trusted_agent):
+            raise ToolError(
+                f"child_recipe_owner_mismatch: рецепт субагент-сессии {task_id} принадлежит другому владельцу"
+            )
         return data
 
     def _load_resume_state(self, task_id: str) -> dict[str, Any] | None:
         if self._recipe_dir is None:
             return None
+        self._check_recipe_dir()
         path = self._state_path(task_id)
-        if path.is_symlink() or not path.is_file():
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ToolError(
+                f"child_resume_state_invalid: состояние субагент-сессии {task_id} не является обычным файлом"
+            )
+        if not path.exists():
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise ToolError(f"состояние субагент-сессии {task_id} повреждено: {type(exc).__name__}") from None
-        if not isinstance(data, dict) or data.get("schema") != RECIPE_SCHEMA or data.get("kind") != STATE_KIND:
+        if not isinstance(data, dict):
+            raise ToolError(f"состояние субагент-сессии {task_id} не соответствует формату")
+        schema = data.get("schema")
+        if type(schema) is not int or schema != STATE_SCHEMA or data.get("kind") != STATE_KIND:
             raise ToolError(f"состояние субагент-сессии {task_id} не соответствует формату")
         messages = data.get("messages")
         step = data.get("step")
@@ -628,14 +695,22 @@ class ChildManager:
                      partial: bool = False, stop_reason: str = "",
                      brief: Mapping[str, Any] | None = None,
                      isolation_note: str | None = None,
-                     parent_conversation_id: str | None = None) -> None:
+                     parent_conversation_id: str | None = None,
+                     effective_tools: Sequence[str] | None = None,
+                     strict_worktree: bool = False) -> None:
         if self._recipe_dir is None:
             return
+        owner_session: str | None = None
+        owner_agent: str | None = None
+        if self._owner_session_id is not None:
+            owner_session, owner_agent = self._trusted_owner()
         spec = self._registry.get(role) if self._registry.has(role) else None
         data = {
             "schema": RECIPE_SCHEMA,
             "kind": RECIPE_KIND,
             "task_id": task_id,
+            **(({"owner_session_id": owner_session, "owner_agent_id": owner_agent})
+               if owner_session is not None else {}),
             "role": role,
             "goal": goal,
             "limits": _limits_payload(limits),
@@ -653,6 +728,8 @@ class ChildManager:
             "brief": dict(brief) if brief is not None else None,
             "isolation_note": isolation_note,
             "parent_conversation_id": parent_conversation_id,
+            "effective_tools": sorted(set(effective_tools)) if effective_tools is not None else None,
+            "strict_worktree": bool(strict_worktree),
         }
         atomic_write_text(self._recipe_path(task_id), json.dumps(data, ensure_ascii=False, indent=2) + "\n",
                           mode=0o600, create_parents=True)
@@ -662,7 +739,7 @@ class ChildManager:
             return
         state = report.resume_state
         data = {
-            "schema": RECIPE_SCHEMA,
+            "schema": STATE_SCHEMA,
             "kind": STATE_KIND,
             "messages": state.get("messages", []),
             "step": int(state.get("step") or 0),
@@ -705,6 +782,16 @@ class ChildManager:
             raise ToolError("background должен быть булевым значением")
         if task_id is not None and (not isinstance(task_id, str) or not TASK_ID_RE.fullmatch(task_id)):
             raise ToolError("task_id должен быть слагом [A-Za-z0-9_.-], до 64 символов")
+        if task_id is not None:
+            # Same explicit task id already bound to a live child in this manager is a duplicate,
+            # never a second worker and never silently folded into idempotent success.
+            with self._lock:
+                duplicate_live = any(
+                    tid == task_id and (cid in self._live or any(item[0] == cid for item in self._pending))
+                    for cid, tid in self._child_tasks.items()
+                )
+                if duplicate_live:
+                    raise ToolError(f"child_task_in_progress: задача {task_id} уже выполняется")
         # S134-02: target/isolation валидируются до любых побочных эффектов.
         if not isinstance(target, str) or target not in SPAWN_TARGETS:
             raise ToolError(f"target: ожидался local|cloud, получено {target!r}")
@@ -725,26 +812,75 @@ class ChildManager:
             brief = normalize_brief(brief)
         note = _validate_isolation_note(isolation_note)
         parent_id = _validate_parent_conversation_id(parent_conversation_id)
-        # S134-18: an existing recipe wins over the new call's role/goal/limits, except
-        # that an explicit strict isolation request must never be erased by a shared recipe.
+        # S134-18: an existing owner-matched terminal recipe wins over the new call's
+        # goal/options (metadata included), except that an explicit strict isolation
+        # request must never be erased by a shared recipe.
         resume_state: dict[str, Any] | None = None
         attempts = 1
         recipe: dict[str, Any] | None = None
+        resumed_recipe = False
+        saved_effective_tools: frozenset[str] | None = None
+        saved_strict_requested = False
         if task_id is not None:
             recipe = self._load_recipe(task_id)
             if recipe is not None:
                 if recipe["role"] != role:
                     raise ToolError(f"task_id {task_id} сохранён для роли {recipe['role']!r}, не {role!r}")
-                saved_goal = recipe["goal"]
-                if not goal.strip():
-                    goal = saved_goal
+                status = recipe.get("status")
+                if type(status) is not str:
+                    raise ToolError(
+                        f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id} имеет неизвестный статус"
+                    )
+                if status == "spawned":
+                    raise ToolError(f"child_task_unresolved: задача {task_id} уже запускалась и не завершена")
+                if status not in RECIPE_TERMINAL_STATUSES:
+                    raise ToolError(
+                        f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id} имеет неизвестный статус"
+                    )
+                goal = recipe["goal"]
                 limits = _limits_from_payload(recipe.get("limits"))
-                model = recipe.get("model") if isinstance(recipe.get("model"), str) else model
-                worktree = bool(recipe.get("worktree", worktree))
-                if brief is None and isinstance(recipe.get("brief"), Mapping):
-                    brief = normalize_brief(recipe["brief"])
-                if parent_id is None:
-                    parent_id = _validate_parent_conversation_id(recipe.get("parent_conversation_id"))
+                model = recipe.get("model") if isinstance(recipe.get("model"), str) else None
+                saved_worktree = recipe.get("worktree", False)
+                if type(saved_worktree) is not bool:
+                    raise ToolError(
+                        f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id}: некорректный worktree"
+                    )
+                worktree = saved_worktree
+                saved_isolation = recipe.get("isolation", "worktree" if worktree else "shared")
+                expected_isolation = "worktree" if worktree else "shared"
+                if type(saved_isolation) is not str or saved_isolation not in SPAWN_ISOLATIONS \
+                        or saved_isolation != expected_isolation:
+                    raise ToolError(
+                        f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id}: некорректная isolation"
+                    )
+                saved_strict = recipe.get("strict_worktree", False)
+                if type(saved_strict) is not bool or (saved_strict and not worktree):
+                    raise ToolError(
+                        f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id}: некорректный strict_worktree"
+                    )
+                saved_strict_requested = saved_strict
+                saved_brief = recipe.get("brief")
+                if saved_brief is not None and not isinstance(saved_brief, Mapping):
+                    raise ToolError(
+                        f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id}: некорректный brief"
+                    )
+                brief = normalize_brief(saved_brief) if saved_brief is not None else None
+                note = _validate_isolation_note(recipe.get("isolation_note"))
+                parent_id = _validate_parent_conversation_id(recipe.get("parent_conversation_id"))
+                raw_saved_tools = recipe.get("effective_tools")
+                if raw_saved_tools is not None:
+                    if (not isinstance(raw_saved_tools, list) or len(raw_saved_tools) > 256
+                            or any(type(t) is not str or not t or len(t) > 128 for t in raw_saved_tools)):
+                        raise ToolError(
+                            f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id}: "
+                            "некорректные effective_tools"
+                        )
+                    saved_effective_tools = frozenset(raw_saved_tools)
+                    if not ALWAYS <= saved_effective_tools:
+                        raise ToolError(
+                            f"child_recipe_schema_unsupported: рецепт субагент-сессии {task_id}: "
+                            "некорректные effective_tools"
+                        )
                 saved_turns = recipe.get("max_turns")
                 if type(saved_turns) is int and saved_turns > 0:
                     base = limits if limits is not None else Limits()
@@ -752,14 +888,18 @@ class ChildManager:
                         limits = replace(base, steps=saved_turns)
                 attempts = int(recipe["attempts"]) + 1
                 resume_state = self._load_resume_state(task_id)
+                resumed_recipe = True
+        if saved_effective_tools is not None:
+            # A resumed attempt can narrow with the caller's baseline but never widen beyond saved rights.
+            effective_rights = saved_effective_tools & effective_rights
         if strict_requested:
             worktree = True
-        strict_active = strict_requested
+        strict_active = strict_requested or saved_strict_requested
         degrade_reason: str | None = None
         # Strict explicit `isolation="worktree"` fails closed outside Git, unless the
         # bounded isolation_note permits the visible degradation to shared. Legacy
         # `worktree=true` keeps its documented fallback semantics.
-        if self._workspace is not None and strict_requested \
+        if self._workspace is not None and strict_active \
                 and not (self._workspace / ".git").exists():
             if note is None:
                 raise ToolError(
@@ -777,7 +917,7 @@ class ChildManager:
                 "worktree_unavailable: событие child_isolation_degraded не сохранено: "
                 "нет durable-канала; shared fallback запрещён"
             )
-        if brief is not None:
+        if brief is not None and not resumed_recipe:
             goal = _brief_goal(goal, brief)
         with self._lock:
             if self._spawns_since_wait >= self._max_spawns_per_call:
@@ -818,9 +958,11 @@ class ChildManager:
                     "task_id": task_id, "role": role, "goal": goal,
                     "limits": limits, "model": model, "worktree": worktree, "attempts": attempts,
                     "brief": brief, "isolation_note": note, "parent_conversation_id": parent_id,
+                    "effective_tools": sorted(effective_rights),
+                    "strict_worktree": bool(strict_active and worktree),
                 }
             self._child_resume[child_id] = resume_state
-            if requested_tools is not None:
+            if requested_tools is not None or saved_effective_tools is not None:
                 self._child_rights[child_id] = effective_rights
             if self._parent_mcp_config is not None or child_mcp_config is not None:
                 self._child_mcp[child_id] = inherited_mcp
@@ -837,7 +979,9 @@ class ChildManager:
         if task_id is not None:
             self._save_recipe(task_id, role, goal, limits=limits, model=model, worktree=worktree,
                               attempts=attempts, status="spawned", brief=brief,
-                              isolation_note=note, parent_conversation_id=parent_id)
+                              isolation_note=note, parent_conversation_id=parent_id,
+                              effective_tools=effective_rights,
+                              strict_worktree=bool(strict_active and worktree))
         if background:
             thread = threading.Thread(
                 target=self._background_run,
@@ -1288,7 +1432,9 @@ class ChildManager:
                               attempts=int(recipe["attempts"]), status=str(status),
                               summary=report.summary, partial=report.partial, stop_reason=report.stop_reason,
                               brief=recipe.get("brief"), isolation_note=recipe.get("isolation_note"),
-                              parent_conversation_id=recipe.get("parent_conversation_id"))
+                              parent_conversation_id=recipe.get("parent_conversation_id"),
+                              effective_tools=recipe.get("effective_tools"),
+                              strict_worktree=bool(recipe.get("strict_worktree", False)))
             self._save_resume_state(task_id, report)
 
     def _run_batch(
