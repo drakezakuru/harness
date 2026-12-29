@@ -149,11 +149,12 @@ class ProviderCallEntitlement:
 class ProviderCallBudget:
     """Process-local atomic reservations shared by all routes in exactly one role.
 
-    The lock covers only integer transitions, never provider or receipt I/O. A
-    successful reservation is intentionally never refunded. This object is not
-    serializable: copying it to another process could create an unauthorized
-    refill, so trusted factories create a fresh child-local object from the
-    immutable entitlement instead. It provides no distributed/machine quota.
+    The lock covers integer transitions and serialized private receipt
+    publication, never provider transport I/O. A successful reservation is
+    intentionally never refunded. This object is not serializable: copying it
+    to another process could create an unauthorized refill, so trusted
+    factories create a fresh child-local object from the immutable entitlement
+    instead. It provides no distributed/machine quota.
     """
 
     def __init__(self, entitlement: ProviderCallEntitlement, *, receipt_path: str | Path | None = None) -> None:
@@ -173,7 +174,8 @@ class ProviderCallBudget:
                 raise ValueError("provider_call_receipt_path:absolute_required")
             self._receipt_path = path
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self._write(self.receipt())
+            with self._lock:
+                self._write(self._snapshot_locked())
 
     def __getstate__(self):
         raise TypeError("provider_call_budget:not_serializable")
@@ -198,6 +200,7 @@ class ProviderCallBudget:
             return self._snapshot_locked()
 
     def _write(self, snapshot: dict[str, Any]) -> None:
+        """Publish one canonical snapshot; the caller must hold ``self._lock``."""
         if self._receipt_path is None:
             return
         from .atomic_write import atomic_write_text
@@ -208,7 +211,7 @@ class ProviderCallBudget:
         with self._lock:
             self._blocked += 1
             snapshot = self._snapshot_locked()
-        self._write(snapshot)
+            self._write(snapshot)
         raise ProviderCallLimit(snapshot)
 
     def ensure_available(self) -> None:
@@ -227,23 +230,23 @@ class ProviderCallBudget:
                 self._reserved += 1
                 denied = False
                 snapshot = self._snapshot_locked()
+                self._write(snapshot)
         if denied:
             self._deny()
         assert snapshot is not None
-        self._write(snapshot)
         return snapshot["reserved_attempts"]
 
     def transport_started(self) -> None:
         with self._lock:
             self._started += 1
             snapshot = self._snapshot_locked()
-        self._write(snapshot)
+            self._write(snapshot)
 
     def transport_completed(self) -> None:
         with self._lock:
             self._completed += 1
             snapshot = self._snapshot_locked()
-        self._write(snapshot)
+            self._write(snapshot)
 
 
 class _ProviderCallResponse:
