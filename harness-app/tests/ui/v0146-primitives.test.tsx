@@ -97,10 +97,22 @@ describe("shell/feedModel (access modes, A20 budgets, durations, step grouping)"
   it("enforces A20 budgets (seconds and steps only, never tokens)", () => {
     expect(customBudget(30, "minutes")).toEqual({ seconds: 1800 });
     expect(customBudget(2, "hours")).toEqual({ seconds: 7200 });
+    expect(customBudget(24, "hours")).toEqual({ seconds: 86_400 });
+    expect(customBudget(25, "hours")).toBeNull();
+    expect(customBudget(1440, "minutes")).toEqual({ seconds: 86_400 });
+    expect(customBudget(1441, "minutes")).toBeNull();
     expect(customBudget(200, "steps")).toEqual({ steps: 200 });
+    expect(customBudget(10_000, "steps")).toEqual({ steps: 10_000 });
+    expect(customBudget(10_001, "steps")).toBeNull();
     expect(customBudget(0, "steps")).toBeNull();
+    expect(customBudget(-1, "steps")).toBeNull();
+    expect(customBudget(1.5, "steps")).toBeNull();
+    expect(customBudget(0, "minutes")).toBeNull();
     expect(customBudget(20_000, "steps")).toBeNull();
     expect(sanitizeBudget({ seconds: 1800, tokens: 5000, max_tokens: 1000 })).toEqual({ seconds: 1800 });
+    expect(sanitizeBudget({ seconds: 0, steps: 0 })).toEqual({});
+    expect(sanitizeBudget({ seconds: 86_401, steps: 10_001 })).toEqual({});
+    expect(sanitizeBudget({ seconds: 120, steps: 50, tokens: 999, max_tokens: 999 })).toEqual({ seconds: 120, steps: 50 });
     expect(budgetLabel({}, "ru")).toBe("без лимита");
     expect(budgetLabel({ seconds: 1800 }, "ru")).toBe("30 мин");
     expect(budgetLabel({ seconds: 7200 }, "en")).toBe("2 h");
@@ -140,8 +152,12 @@ describe("shell/feedModel (access modes, A20 budgets, durations, step grouping)"
     expect(waitingForDecision({ state: "waiting_plan", pendingQuestions: [], pendingPermission: null, pendingPlan: plan })).toBe(true);
     expect(waitingForDecision({ state: "waiting_plan", pendingQuestions: [], pendingPermission: null, pendingPlan: null })).toBe(true);
     expect(waitingForDecision({ state: "waiting_user", pendingQuestions: [question], pendingPermission: null, pendingPlan: null })).toBe(true);
+    expect(waitingForDecision({ state: "waiting_user", pendingQuestions: [], pendingPermission: permission, pendingPlan: null })).toBe(true);
     expect(waitingForDecision({ state: "running", pendingQuestions: [question], pendingPermission: null, pendingPlan: null })).toBe(true);
+    expect(waitingForDecision({ state: "running", pendingQuestions: [], pendingPermission: permission, pendingPlan: null })).toBe(true);
+    expect(waitingForDecision({ state: "running", pendingQuestions: [], pendingPermission: null, pendingPlan: plan })).toBe(true);
     expect(waitingForDecision({ state: "waiting_permission", pendingQuestions: [], pendingPermission: permission, pendingPlan: null })).toBe(true);
+    expect(waitingForDecision({ state: "waiting_permission", pendingQuestions: [], pendingPermission: null, pendingPlan: null })).toBe(true);
     for (const state of ["stopped", "completed", "error", "crashed"] as const) {
       expect(waitingForDecision({ state, pendingQuestions: [question], pendingPermission: permission, pendingPlan: plan })).toBe(false);
     }
