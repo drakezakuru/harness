@@ -707,3 +707,228 @@ def test_format_step_line_invalid_json_records_not_confused_with_report(tmp_path
     assert skipped == 1 and len(records) == 2
     assert "отчёт (unknown): done" in format_step_line(records[-1])
     assert "(finish)" not in format_step_line(records[-1])
+
+
+def _synthetic_credentials() -> tuple[str, str]:
+    return "Authorization: Basic " + "dXNlcjpzZWNyZXQ=", "dXNlcjpzZWNyZXQ="
+
+
+def test_format_step_line_unknown_kind_never_dumps_raw_record() -> None:
+    from sqwidix.tui import format_step_line
+
+    token, marker = _synthetic_credentials()
+    canary = "RAW_SOURCE_CANARY"
+    record = {
+        "kind": "legacy_extension",
+        "agent": "root",
+        "note": token,
+        "source": canary,
+        "payload": {"nested": token, "raw": canary},
+    }
+    line = format_step_line(record)
+    assert marker not in line and canary not in line and token not in line
+    assert "legacy_extension" not in line and "nested" not in line and '"kind"' not in line
+    assert not line.lstrip().startswith("{")
+    assert "неизвестная запись" in line
+    assert len(line) <= 200
+
+    huge = format_step_line({"kind": "legacy_extension", "agent": "root", "note": canary + "A" * 10000})
+    assert canary not in huge and "A" * 200 not in huge
+    assert len(huge) <= 200
+
+    # Unknown explicit kind never falls into the legacy action branch, even with an action key.
+    with_action = format_step_line(
+        {"kind": "legacy_extension", "agent": "root", "action": token, "note": canary, "step": token}
+    )
+    assert marker not in with_action and canary not in with_action
+    assert "неизвестная запись" in with_action
+
+    # The shared prefix also stays redacted/bounded for hostile record agent values.
+    hostile_agent = format_step_line({"kind": "legacy_extension", "agent": token, "note": canary})
+    assert marker not in hostile_agent and canary not in hostile_agent
+    assert len(hostile_agent) <= 220
+
+    # Allowlisted historical note kind stays bounded/redacted without raw JSON dump.
+    note = format_step_line({"kind": "note", "text": "sep \u2028 and \u2029 kept"})
+    assert "sep \u2028 and \u2029 kept" in note and not note.lstrip().startswith("{")
+    redacted_note = format_step_line({"kind": "note", "text": token})
+    assert marker not in redacted_note and "[секрет вырезан]" in redacted_note
+    assert len(format_step_line({"kind": "note", "text": "N" * 5000})) < 340
+
+    # Legacy action branch also rejects non-action-shaped values/step tokens.
+    bad_legacy = format_step_line({"agent": "root", "step": canary, "action": canary, "note": canary})
+    assert canary not in bad_legacy and "неизвестная запись" in bad_legacy
+    bad_action = format_step_line({"kind": "step", "action": token, "note": "ok"})
+    assert marker not in bad_action and "неизвестная запись" in bad_action
+
+    # Normal known action-bearing records keep their existing valid display.
+    step = format_step_line({"kind": "step", "action": "write", "note": "ok", "path": "src/x.py"})
+    assert "write" in step and "JEV" in step
+    legacy = format_step_line({"agent": "root", "step": 1, "action": "read", "note": "ok", "label": "да"})
+    assert "шаг 1" in legacy and "read" in legacy and "[JEV: allow]" in legacy
+
+
+def test_format_step_line_role_stop_reason_redacted_scrubbed_and_depth_validated() -> None:
+    from sqwidix.tui import format_step_line
+
+    token, marker = _synthetic_credentials()
+    role_line = format_step_line({"kind": "agent_started", "role": token, "depth": 2, "goal": "g"})
+    assert marker not in role_line and "[секрет вырезан]" in role_line
+    assert "depth=2" in role_line and "\n" not in role_line
+
+    stop_line = format_step_line({"kind": "report", "stop_reason": token, "summary": "ok"})
+    assert marker not in stop_line and "[секрет вырезан]" in stop_line
+    assert "(finish)" not in stop_line and "\n" not in stop_line
+
+    multiline = format_step_line(
+        {"kind": "report", "stop_reason": "finish\nnext\x1b[31m", "summary": "ok"}
+    )
+    assert "\n" not in multiline and "\x1b" not in multiline and "отчёт (finish" in multiline
+
+    long_role = format_step_line({"kind": "agent_started", "role": "r" * 500, "depth": 0, "goal": "g"})
+    assert "r" * 100 not in long_role and len(long_role) < 300
+
+    for bad_depth in (-1, -5, True, False, None, "2", 2.5, 100000):
+        line = format_step_line({"kind": "agent_started", "role": "coder", "depth": bad_depth, "goal": "g"})
+        assert "role=coder, depth=unknown" in line, (bad_depth, line)
+        assert "depth=-1" not in line
+    for good_depth in (0, 1, 2, 1000):
+        line = format_step_line({"kind": "agent_started", "role": "coder", "depth": good_depth, "goal": "g"})
+        assert f"role=coder, depth={good_depth}" in line
+
+
+def test_sessions_show_and_export_unknown_record_remains_bounded_without_leaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    paths = _private_root(tmp_path, monkeypatch)
+    token, marker = _synthetic_credentials()
+    canary = "RAW_SOURCE_CANARY"
+    sid = "s-legacy"
+    sdir = paths["sessions"] / sid
+    sdir.mkdir(mode=0o700)
+    raw = (
+        b'{"kind":"start","task":"private task","agent":"root"}\n'
+        + json.dumps({
+            "kind": "legacy_extension", "agent": "root", "note": token,
+            "source": canary, "blob": canary * 20,
+        }).encode() + b'\n'
+        + b'{"kind":"report","summary":"done cleanly","agent":"root","stop_reason":"finish","steps":2,"usd":0.0}\n'
+    )
+    journal = sdir / "session.jsonl"
+    journal.write_bytes(raw)
+    os.chmod(journal, 0o600)
+    before_digest = hashlib.sha256(journal.read_bytes()).hexdigest()
+    cfg = _private_local_config(paths["root"], paths["ws"], paths["sessions"])
+
+    rc, out, err = _run(["sessions", "show", sid, "--config", str(cfg)])
+    assert rc == 0 and err == ""
+    assert marker not in out and canary not in out and "legacy_extension" not in out
+    assert "{\"kind\"" not in out and "неизвестная запись" in out
+    assert "отчёт (finish): done cleanly" in out
+
+    rc_json, out_json, err_json = _run(["sessions", "show", sid, "--json", "--config", str(cfg)])
+    assert rc_json == 0 and err_json == ""
+    assert out_json == out and not out_json.lstrip().startswith("{")
+    assert marker not in out_json and canary not in out_json
+
+    rc_exp, out_exp, err_exp = _run(["sessions", "export", sid, "--config", str(cfg)])
+    assert rc_exp == 0 and err_exp == ""
+    assert marker not in out_exp and canary not in out_exp
+    assert not out_exp.lstrip().startswith("{") and "неизвестная запись" in out_exp
+    assert "- отчёт (finish): done cleanly" in out_exp
+    assert hashlib.sha256(journal.read_bytes()).hexdigest() == before_digest
+
+    rc_sum, out_sum, err_sum = _run(["sessions", "export", sid, "--summary", "--json", "--config", str(cfg)])
+    assert rc_sum == 0 and err_sum == ""
+    assert marker not in out_sum and canary not in out_sum
+    json.loads(out_sum)
+
+
+def test_sessions_server_fork_without_prompt_is_usage_error_before_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    from sqwidix import cli as cli_module
+
+    paths = _private_root(tmp_path, monkeypatch)
+    cfg = _private_server_config(paths["root"], paths["ws"], paths["sessions"])
+    valid = "00000000-0000-0000-0000-000000000103"
+    owner_calls: list[object] = []
+
+    def boom_owner(*_args, **_kwargs):
+        owner_calls.append(True)
+        raise AssertionError("owner_factory must not run for missing fork prompt")
+
+    def boom_socket(*_args, **_kwargs):
+        raise AssertionError("no socket before pure guards")
+
+    monkeypatch.setattr(cli_module, "open_owner_client", boom_owner)
+    monkeypatch.setattr(socket, "socket", boom_socket)
+    monkeypatch.setattr(socket, "create_connection", boom_socket)
+    before = _snapshot(paths["root"])
+    error_text = "ошибка: fork требует цель новой задачи (prompt)\n"
+
+    rc, out, err = _run(["sessions", "fork", valid, "--config", str(cfg)], owner_factory=boom_owner)
+    assert rc == EXIT_USAGE and out == "" and err == error_text
+    rc, out, err = _run(["sessions", "fork", valid, "--json", "--config", str(cfg)], owner_factory=boom_owner)
+    assert rc == EXIT_USAGE and out == "" and err == error_text
+
+    bad = "bad\nid"
+    rc, out, err = _run(["sessions", "fork", bad, "--config", str(cfg)], owner_factory=boom_owner)
+    assert rc == EXIT_USAGE and out == ""
+    assert err == "ошибка: серверная сессия — это UUID задачи (локальные: --offline)\n"
+    assert bad not in err
+    rc, out, err = _run(["sessions", "fork", "--config", str(cfg)], owner_factory=boom_owner)
+    assert rc == EXIT_USAGE and out == ""
+    assert err == "ошибка: нет серверных сессий (--last) или не указан id\n"
+
+    assert owner_calls == []
+    assert _snapshot(paths["root"]) == before
+
+
+def test_sessions_server_fork_with_prompt_still_reaches_fake_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _private_root(tmp_path, monkeypatch)
+    cfg = _private_server_config(paths["root"], paths["ws"], paths["sessions"])
+    valid = "00000000-0000-0000-0000-000000000103"
+    created_uuid = "00000000-0000-0000-0000-000000000202"
+
+    class _FakeOwner:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, Any]] = []
+
+        def get_task(self, sid: str) -> dict[str, Any]:
+            self.calls.append(("get_task", sid))
+            return {
+                "task_id": sid,
+                "harness_v1": {
+                    "server_id": "srv-1", "chat_session_id": "chat-1", "workspace_revision": "rev-1",
+                },
+            }
+
+        def create_task(self, command_id: str, prompt: str, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(("create_task", (command_id, prompt, kwargs)))
+            return {"task_id": created_uuid}
+
+    fake = _FakeOwner()
+    used: list[object] = []
+
+    def factory(config):
+        used.append(config)
+        return fake
+
+    rc, out, err = _run(
+        ["sessions", "fork", valid, "новая цель", "--config", str(cfg)], owner_factory=factory
+    )
+    assert rc == 0, err
+    assert len(used) == 1 and fake.calls[0] == ("get_task", valid)
+    command_id, prompt, kwargs = fake.calls[1][1]
+    assert prompt == "новая цель"
+    assert kwargs == {"node_id": "srv-1", "chat_session_id": "chat-1", "workspace_revision": "rev-1"}
+    assert out.strip() == created_uuid
+    assert "command_id=" in err and "fork: новая задача" in err
+    assert (paths["sessions"] / "server-tasks" / f"{created_uuid}.json").is_file()

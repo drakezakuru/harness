@@ -55,24 +55,52 @@ def format_jev_badge(record: Mapping[str, Any]) -> str:
     return "[JEV: ok]"
 
 
+_DISPLAY_LABEL_LIMIT = 64
+_UNKNOWN_RECORD_TEXT = "неизвестная запись (тип не поддерживается; содержимое не отображается)"
+_ACTION_RECORD_KINDS: frozenset[str] = frozenset({
+    "step",
+    "repeated_action",
+    "tool_timeout",
+    "background_start",
+    "floor_denied",
+})
+_ACTION_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
+
+
+def _safe_display_text(value: Any, *, limit: int = _DISPLAY_LABEL_LIMIT) -> str:
+    """Redact secrets, scrub non-printable/control characters and bound display text."""
+    if not isinstance(value, str):
+        return ""
+    scrubbed = "".join(ch if ch.isprintable() else " " for ch in value)
+    return redact(scrubbed).strip()[:limit]
+
+
+def _safe_display_token(value: Any, *, limit: int = _DISPLAY_LABEL_LIMIT) -> str:
+    """Safe bounded label for one field, falling back to `unknown` instead of raw data."""
+    return _safe_display_text(value, limit=limit) or "unknown"
+
+
+def _safe_display_depth(value: Any) -> str:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1000:
+        return str(value)
+    return "unknown"
+
+
 def format_step_line(record: Mapping[str, Any]) -> str:
     """Format a single `session.jsonl` record for terminal display."""
     kind = record.get("kind")
-    agent = record.get("agent", "root")
+    agent = _safe_display_text(record.get("agent", "root"))
     prefix = f"[{agent}] " if agent and agent != "root" else ""
     if kind == "start":
         return f"{prefix}старт задачи: {redact(str(record.get('task', '')))}"
     if kind == "resume":
         return f"{prefix}возобновление с шага {record.get('from_step', 0)}"
     if kind == "agent_started":
-        role = record.get("role")
-        role_text = role.strip() if isinstance(role, str) and role.strip() else "unknown"
-        depth = record.get("depth")
-        depth_text = str(depth) if isinstance(depth, int) and not isinstance(depth, bool) else "unknown"
+        role_text = _safe_display_token(record.get("role"))
+        depth_text = _safe_display_depth(record.get("depth"))
         return f"{prefix}агент запущен (role={role_text}, depth={depth_text}): {redact(str(record.get('goal', '')))}"
     if kind == "report":
-        stop_reason = record.get("stop_reason")
-        stop_text = stop_reason.strip() if isinstance(stop_reason, str) and stop_reason.strip() else "unknown"
+        stop_text = _safe_display_token(record.get("stop_reason"))
         part = " [partial]" if record.get("partial") else ""
         return (
             f"{prefix}отчёт ({stop_text}){part}: "
@@ -96,12 +124,23 @@ def format_step_line(record: Mapping[str, Any]) -> str:
             f"{prefix}поломка [{record.get('source', '?')}] {record.get('cause', '?')} ({deliv}): "
             f"{redact(str(record.get('detail', '')))}"
         )
+    if kind == "note":
+        # Allowlisted historical note kind: bounded and redacted, never raw record JSON.
+        return f"{prefix}заметка: {redact(str(record.get('text', '')))[:300]}"
     action = record.get("action")
-    if action:
+    action_kind = kind is None or (isinstance(kind, str) and kind in _ACTION_RECORD_KINDS)
+    if action and action_kind and isinstance(action, str) and _ACTION_NAME_RE.fullmatch(action):
         badge = format_jev_badge(record)
-        note = redact(str(record.get("note", "ok")))
-        return f"{prefix}шаг {record.get('step', '?')}  {action:<18} {note} {badge}"
-    return f"{prefix}{json.dumps(dict(record), ensure_ascii=False)}"
+        raw_step = record.get("step", "?")
+        if isinstance(raw_step, int) and not isinstance(raw_step, bool) and 0 <= raw_step <= 1_000_000_000:
+            step_text = str(raw_step)
+        elif isinstance(raw_step, str) and raw_step.isdigit() and len(raw_step) <= 12:
+            step_text = raw_step
+        else:
+            step_text = "?"
+        note = redact(str(record.get("note", "ok")))[:300]
+        return f"{prefix}шаг {step_text}  {action:<18} {note} {badge}"
+    return f"{prefix}{_UNKNOWN_RECORD_TEXT}"
 
 
 def format_progress_state(phase: str, *, wait_reason: str = "", cancel_reason: str = "", model: str = "") -> str:
