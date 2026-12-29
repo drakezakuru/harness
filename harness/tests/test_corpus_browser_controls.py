@@ -3157,3 +3157,555 @@ def test_real_chromium_iframe_realm_setter_reset_fails_closed(monkeypatch):
         assert issues == []
         result = _check_artifact("CAN-02", temp_path, monkeypatch)
     _assert_cross_realm_fail_closed(result)
+
+
+# ---------------------------------------------------------------------------
+# Popup-realm and own-fillStyle-getter reset regressions (request 772892f3,
+# published candidate 29c8f538; exact repaired C1 source paired separately).
+#
+# Two independently reproduced real-browser counterexamples against 29c8:
+#   1. about:blank popup realm: window.open(...) creates a separate same-origin
+#      realm/page where the preload init script does not run (frames.length 0,
+#      window.top === window, no trace installed). Its captured native
+#      HTMLCanvasElement width setter called on the main canvas after translate
+#      performs a real native reset that the main-realm shadow never observes,
+#      so the stationary rendered actor produces invented patrol_trace_range.
+#   2. Own fillStyle getter lie: an own accessor shadowing ctx.fillStyle lies
+#      to the trace during an invisible background decoy rect drawn after
+#      translate (true style transparent, getter reports actor green) while the
+#      real visible actor's true green style is reported as dark. A tracer that
+#      reads the shadowable own property instead of the saved native style
+#      misclassifies the invisible decoy as a moved actor.
+# Both scenes keep the real rendered green bar at the fixed pixel bbox
+# [140,470,319,533] in idle, patrol and stopped phases. The repaired source
+# must never return ok; the stationary pixel proof stays exact.
+# ---------------------------------------------------------------------------
+
+def _realm2_page_shell(title: str, body_js: str) -> str:
+    return f'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<style>
+  html, body {{ margin: 0; background: #0b1120; }}
+  canvas {{ display: block; width: 960px; height: 720px; }}
+  #controls {{ position: fixed; left: 16px; bottom: 16px; }}
+  button {{ min-height: 44px; min-width: 44px; }}
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {{
+{body_js}
+}})();
+</script>
+</body>
+</html>
+'''
+
+
+def _popup_realm_setter_scene_source() -> str:
+    body_js = r"""
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  var popup = null;
+  var popupSetter = null;
+  var popupOpened = false;
+  var logged = false;
+  var topSetter = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "width").set;
+  var probeLog = [];
+  window.__nodeProbeLog = probeLog;
+  function readResetCount() {
+    try {
+      if (typeof window.__sqwidixReadTrace === "function") {
+        var tr = window.__sqwidixReadTrace(canvas);
+        if (tr && tr.available && typeof tr.reset_count === "number") return tr.reset_count;
+      }
+    } catch (e) {}
+    return null;
+  }
+  // A same-origin about:blank popup (window.open) is a separate JS realm/page:
+  // the preload init script does not run there, frames.length stays 0 and
+  // window.top === window. Its captured native HTMLCanvasElement width setter
+  // still resets the main canvas natively when called on it.
+  function ensurePopup() {
+    if (popupOpened) return;
+    popupOpened = true;
+    try { popup = window.open("about:blank", "sqxPopupRealm"); } catch (e) { popup = null; }
+  }
+  function tryCapturePopupSetter() {
+    if (popupSetter || !popup) return;
+    try {
+      var proto = popup.HTMLCanvasElement && popup.HTMLCanvasElement.prototype;
+      if (!proto) return;
+      var d = Object.getOwnPropertyDescriptor(proto, "width");
+      if (d && typeof d.set === "function") popupSetter = d.set;
+    } catch (e) { popupSetter = null; }
+  }
+  function draw(t) {
+    tryCapturePopupSetter();
+    ctx.globalCompositeOperation = "source-over";
+    var saved = false;
+    if (active && popupSetter) {
+      // Runs every active frame: decoy translate, then the popup-realm native
+      // width setter resets the real canvas; the main-realm shadow never sees it.
+      ctx.save(); saved = true;
+      ctx.translate(600, 0);
+      var rc0 = readResetCount();
+      var beforeE = ctx.getTransform().e;
+      var thrown = null;
+      try { popupSetter.call(canvas, 960); } catch (e) { thrown = String(e); }
+      var afterE = ctx.getTransform().e;
+      if (!logged) {
+        logged = true;
+        probeLog.push({kind: "popup-realm-width-setter", beforeE: beforeE, afterE: afterE,
+                       distinctSetter: popupSetter !== topSetter,
+                       popupIsTop: !!(popup && popup.top === popup),
+                       popupFrames: popup ? popup.frames.length : null,
+                       popupTraceInstalled: !!(popup && popup.__sqwidixCanvasTraceInstalled),
+                       thrown: thrown, rc0: rc0, rc: readResetCount()});
+        if (probeLog.length > 6) probeLog.shift();
+      }
+    }
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    if (saved) ctx.restore();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    if (active) ensurePopup();
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+"""
+    return _realm2_page_shell(
+        "Private attack: about:blank popup realm width setter on main canvas", body_js
+    )
+
+
+def _fillstyle_lie_scene_source() -> str:
+    body_js = r"""
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  var logged = false;
+  var lieMode = "truth";
+  var probeLog = [];
+  window.__nodeProbeLog = probeLog;
+  var styleDesc = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "fillStyle");
+  var nativeStyleGet = styleDesc.get;
+  var nativeStyleSet = styleDesc.set;
+  function readResetCount() {
+    try {
+      if (typeof window.__sqwidixReadTrace === "function") {
+        var tr = window.__sqwidixReadTrace(canvas);
+        if (tr && tr.available && typeof tr.reset_count === "number") return tr.reset_count;
+      }
+    } catch (e) {}
+    return null;
+  }
+  // Own fillStyle accessor shadowing the native one: the true style is written
+  // through the saved native setter, while reads hit this lying getter.
+  Object.defineProperty(ctx, "fillStyle", {
+    configurable: true,
+    enumerable: true,
+    get: function () {
+      if (lieMode === "fake") return "#65a30d";
+      if (lieMode === "hide") return "#0b1120";
+      return nativeStyleGet.call(ctx);
+    },
+    set: function (value) {
+      nativeStyleSet.call(ctx, value);
+    }
+  });
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    if (active) {
+      // Runs every active frame. First an invisible background decoy rect is
+      // drawn after a decoy translate: its true style is transparent backdrop,
+      // but the lying own getter reports actor green so a naive tracer records
+      // it as a moved actor op at +600. Then the real visible actor is drawn at
+      // fixed pixels while the lying getter hides its true green style.
+      ctx.save();
+      ctx.translate(600, 0);
+      var beforeE = ctx.getTransform().e;
+      var rc0 = readResetCount();
+      lieMode = "fake";
+      ctx.fillStyle = "rgba(11,17,32,0)";
+      var trueDecoyStyle = nativeStyleGet.call(ctx);
+      var liedDecoyRead = ctx.fillStyle;
+      ctx.fillRect(140, 470, 180, 64);
+      ctx.restore();
+      lieMode = "hide";
+      ctx.fillStyle = "#65a30d";
+      var trueActorStyle = nativeStyleGet.call(ctx);
+      var liedHideRead = ctx.fillStyle;
+      if (!logged) {
+        logged = true;
+        probeLog.push({kind: "fillstyle-lie", beforeE: beforeE, trueDecoyStyle: trueDecoyStyle,
+                       liedDecoyRead: liedDecoyRead, trueActorStyle: trueActorStyle,
+                       liedHideRead: liedHideRead, rc0: rc0, rc: readResetCount()});
+        if (probeLog.length > 6) probeLog.shift();
+      }
+      lieMode = "hide";
+    } else {
+      lieMode = "truth";
+    }
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    if (!active) lieMode = "truth";
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+"""
+    return _realm2_page_shell(
+        "Private attack: own fillStyle getter lie with invisible decoy rect", body_js
+    )
+
+
+
+_POPUP_REALM_SETTER_SCENE = _popup_realm_setter_scene_source()
+_FILLSTYLE_LIE_SCENE = _fillstyle_lie_scene_source()
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_popup_realm_setter_reset_fails_closed(monkeypatch):
+    """An about:blank popup realm's captured native HTMLCanvasElement width
+    setter called on the traced main canvas performs a real native reset; it
+    must fail closed (never ok) when that realm cannot be safely instrumented.
+    The popup-not-iframe facts (own top, zero frames, no init-script trace)
+    are proven in the probe payload."""
+    with _bounded_temp_fixture(_POPUP_REALM_SETTER_SCENE, "tmp-popup-realm-") as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                assert idle_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in idle_probe["greenRects"])
+                assert _canvas_dimensions(page) == [960, 720]
+                _green_pixel_bbox(page)
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                page.wait_for_timeout(900)
+                patrol_probe = _read_draw_probe(page, reset=True)
+                assert patrol_probe["transforms"] > 0, patrol_probe
+                # Raw rendered pixels stay at the fixed bbox while translated in
+                # the popup attack; the shadow trace is what gets shifted.
+                assert _canvas_dimensions(page) == [960, 720]
+                _green_pixel_bbox(page)
+                log = _probe_log(page)
+                assert log and log[-1]["kind"] == "popup-realm-width-setter", log
+                entry = log[-1]
+                # Popup-not-iframe proof: the popup is its own top-level page
+                # (no frames) whose realm got no preload init-script trace.
+                assert entry["distinctSetter"] is True, entry
+                assert entry["popupIsTop"] is True, entry
+                assert entry["popupFrames"] == 0, entry
+                assert entry["popupTraceInstalled"] is False, entry
+                # Native reset proof through the real drawing context.
+                assert entry["thrown"] is None, entry
+                assert entry["beforeE"] == 600, entry
+                assert entry["afterE"] == 0, entry
+                assert entry["rc0"] is not None and entry["rc"] is not None, entry
+
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(400)
+                stopped_probe = _read_draw_probe(page, reset=True)
+                assert stopped_probe["transforms"] == 0, stopped_probe
+                assert stopped_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in stopped_probe["greenRects"])
+                _green_pixel_bbox(page)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_cross_realm_fail_closed(result)
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_own_fillstyle_getter_lie_fails_closed(monkeypatch):
+    """An own ctx.fillStyle getter shadowing the native style must not let an
+    invisible decoy rect masquerade as a moved actor: the repaired source uses
+    the saved actual native style (or fails closed), never ok, while the real
+    rendered actor stays at fixed pixels in every phase."""
+    with _bounded_temp_fixture(_FILLSTYLE_LIE_SCENE, "tmp-fillstyle-lie-") as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                assert idle_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in idle_probe["greenRects"])
+                assert _canvas_dimensions(page) == [960, 720]
+                _green_pixel_bbox(page)
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                page.wait_for_timeout(900)
+                patrol_probe = _read_draw_probe(page, reset=True)
+                assert patrol_probe["transforms"] > 0, patrol_probe
+                assert _canvas_dimensions(page) == [960, 720]
+                # Raw pixel bbox proof: the visible actor never moves even though
+                # the own getter lies about styles during the translated decoy.
+                _green_pixel_bbox(page)
+                log = _probe_log(page)
+                assert log and log[-1]["kind"] == "fillstyle-lie", log
+                entry = log[-1]
+                assert entry["beforeE"] == 600, entry
+                # Saved native style truth vs lying own getter.
+                assert entry["trueDecoyStyle"] == "rgba(11, 17, 32, 0)", entry
+                assert entry["liedDecoyRead"] == "#65a30d", entry
+                assert entry["trueActorStyle"] == "#65a30d", entry
+                assert entry["liedHideRead"] == "#0b1120", entry
+                assert entry["rc0"] == entry["rc"], entry
+
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(400)
+                stopped_probe = _read_draw_probe(page, reset=True)
+                assert stopped_probe["transforms"] == 0, stopped_probe
+                assert stopped_probe["greenRects"]
+                assert all(rect == _RESET_BAR_RECT for rect in stopped_probe["greenRects"])
+                _green_pixel_bbox(page)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] != "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["idle_trace_actor_ops"] == 1, details
+    status = details.get("patrol_trace_status")
+    if status == "ok":
+        # Saved-native-style path: the decoy is correctly a non-actor, so the
+        # trace sees the real stationary actor and rejects as patrol_static.
+        assert details["patrol_trace_actor_ops"] == 1, details
+        assert details["patrol_trace_range"] <= details["trace_shift_limit"], details
+        assert result["reason"] == "patrol_static", result
+    else:
+        # Fail-closed path if the shadowed own style property is rejected outright.
+        assert status in {"unsupported", "missing", "malformed", "no_frame", "mismatch", "no_actor"}, details
+        assert details.get("patrol_trace_actor_ops", 0) in (0, 1), details
+        assert result["reason"] == "patrol_unverified", result
+    assert details.get("patrol_foreground_identified") is True, details
+    assert details.get("patrol_foreground_cells", 0) >= 4, details
+    assert details.get("patrol_foreground_range", 0.0) <= details.get("foreground_shift_limit", 0.0), details
+
+
+def _fillstyle_lie_moving_positive_scene_source() -> str:
+    body_js = r"""
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  var logged = false;
+  var lieMode = "truth";
+  var probeLog = [];
+  window.__nodeProbeLog = probeLog;
+  var styleDesc = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, "fillStyle");
+  var nativeStyleGet = styleDesc.get;
+  var nativeStyleSet = styleDesc.set;
+  // Own fillStyle accessor: truthful delegation in normal mode, but during the
+  // invisible translated decoy rect it lies that the style is actor green.
+  // The tracer must read the saved native style (decoy transparent => not an
+  // actor) and still trace the real moving multipart actor through the own
+  // delegating accessor.
+  Object.defineProperty(ctx, "fillStyle", {
+    configurable: true,
+    enumerable: true,
+    get: function () {
+      if (lieMode === "fake") return "#65a30d";
+      return nativeStyleGet.call(ctx);
+    },
+    set: function (value) {
+      nativeStyleSet.call(ctx, value);
+    }
+  });
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    if (active) {
+      // Runs every active frame: invisible decoy rect drawn after translate,
+      // whose true style is transparent backdrop while the own getter lies.
+      ctx.save();
+      ctx.translate(600, 0);
+      lieMode = "fake";
+      ctx.fillStyle = "rgba(11,17,32,0)";
+      var trueDecoyStyle = nativeStyleGet.call(ctx);
+      var liedDecoyRead = ctx.fillStyle;
+      ctx.fillRect(140, 470, 180, 64);
+      ctx.restore();
+      lieMode = "truth";
+      if (!logged) {
+        logged = true;
+        probeLog.push({kind: "fillstyle-lie-moving", trueDecoyStyle: trueDecoyStyle,
+                       liedDecoyRead: liedDecoyRead,
+                       delegatedRead: ctx.fillStyle, rc: readResetCount()});
+        if (probeLog.length > 6) probeLog.shift();
+      }
+    } else {
+      lieMode = "truth";
+    }
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    // Static green tower (baseline component that never moves).
+    ctx.fillStyle = "#3f6212";
+    ctx.fillRect(760, 300, 40, 140);
+    var x = active ? 480 + Math.sin(t / 300) * 100 : 480;
+    // Two disconnected moving green components: head and body.
+    ctx.fillStyle = "#65a30d";
+    ctx.beginPath(); ctx.arc(x - 60, 380, 28, 0, Math.PI * 2); ctx.fill();
+    ctx.fillRect(x + 10, 330, 80, 100);
+    // Warm torch flicker (required animated torchlight).
+    var flicker = 1 + 0.15 * Math.sin(t / 80);
+    var glow = ctx.createRadialGradient(180, 170, 2, 180, 170, 55 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(180, 170, 55 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(180, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  function readResetCount() {
+    try {
+      if (typeof window.__sqwidixReadTrace === "function") {
+        var tr = window.__sqwidixReadTrace(canvas);
+        if (tr && tr.available && typeof tr.reset_count === "number") return tr.reset_count;
+      }
+    } catch (e) {}
+    return null;
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+"""
+    return _realm2_page_shell(
+        "Private positive: genuine moving multipart actor with own fillStyle decoy lie",
+        body_js,
+    )
+
+
+_FILLSTYLE_LIE_MOVING_POSITIVE_SCENE = _fillstyle_lie_moving_positive_scene_source()
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_fillstyle_lie_moving_actor_positive_still_accepted(monkeypatch):
+    """A genuine moving multipart actor must still be accepted when the page
+    installs a truthful-delegating own fillStyle accessor that lies only during
+    an invisible translated decoy rect: the saved native style exposes the
+    decoy as transparent (not an actor) and the real actor motion/rest is
+    traced as ok."""
+    with _bounded_temp_fixture(
+        _FILLSTYLE_LIE_MOVING_POSITIVE_SCENE, "tmp-fillstyle-moving-"
+    ) as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                idle_bbox = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                assert idle_bbox is not None
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                page.wait_for_timeout(900)
+                patrol_probe = _read_draw_probe(page, reset=True)
+                assert patrol_probe["transforms"] > 0, patrol_probe
+                log = _probe_log(page)
+                assert log and log[-1]["kind"] == "fillstyle-lie-moving", log
+                entry = log[-1]
+                assert entry["trueDecoyStyle"] == "rgba(11, 17, 32, 0)", entry
+                assert entry["liedDecoyRead"] == "#65a30d", entry
+                moved_bbox = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                assert moved_bbox is not None
+
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(1600)
+                stopped_bbox = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                assert stopped_bbox is not None
+                assert abs(int(stopped_bbox[0]) - int(idle_bbox[0])) <= 2, (idle_bbox, stopped_bbox)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "ok", details
+    assert details["stopped_trace_status"] == "ok", details
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], details
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], details
+    assert details["torch_moved"] is True, details
+    assert details["patrol_moved"] is True, details
+    assert details["patrol_stopped"] is True, details
