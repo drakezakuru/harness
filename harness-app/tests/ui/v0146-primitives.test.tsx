@@ -131,4 +131,19 @@ describe("shell/feedModel (access modes, A20 budgets, durations, step grouping)"
     expect(roleTitle("scout", "ru")).toBe("Разведчик");
     expect(waitingForDecision({ state: "waiting_user", pendingQuestions: [], pendingPermission: null, pendingPlan: null })).toBe(true);
   });
+
+  it("treats only nonterminal waiting or pending runs as decision-blocking", () => {
+    const question = { question_id: "q-keep", text: "Keep this question open", step: 1, branch: "main", source: "root" };
+    const permission = { permission_id: "p-keep", action: "write", reason: "Keep this request", risk: "high" as const, files: ["a.ts"], expires_at: "2099-01-01T00:00:00Z" };
+    const plan = { plan_id: "pl-keep", summary: "Keep this plan", files_planned: ["a.ts"] };
+    expect(waitingForDecision(null)).toBe(false);
+    expect(waitingForDecision({ state: "waiting_plan", pendingQuestions: [], pendingPermission: null, pendingPlan: plan })).toBe(true);
+    expect(waitingForDecision({ state: "waiting_plan", pendingQuestions: [], pendingPermission: null, pendingPlan: null })).toBe(true);
+    expect(waitingForDecision({ state: "waiting_user", pendingQuestions: [question], pendingPermission: null, pendingPlan: null })).toBe(true);
+    expect(waitingForDecision({ state: "running", pendingQuestions: [question], pendingPermission: null, pendingPlan: null })).toBe(true);
+    expect(waitingForDecision({ state: "waiting_permission", pendingQuestions: [], pendingPermission: permission, pendingPlan: null })).toBe(true);
+    for (const state of ["stopped", "completed", "error", "crashed"] as const) {
+      expect(waitingForDecision({ state, pendingQuestions: [question], pendingPermission: permission, pendingPlan: plan })).toBe(false);
+    }
+  });
 });
