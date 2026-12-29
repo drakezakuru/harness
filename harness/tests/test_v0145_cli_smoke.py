@@ -21,6 +21,8 @@ import json
 import os
 import queue
 import re
+import select
+import signal
 import stat
 import subprocess
 import sys
@@ -36,6 +38,8 @@ REPO = HARNESS.parent
 MOCK = HARNESS / "tests" / "fixtures" / "mock_provider.py"
 PYTHONPATH = os.pathsep.join([str(HARNESS / "src"), str(REPO / "harness-remote" / "src")])
 CLI_TIMEOUT = 40.0
+MOCK_START_TIMEOUT = 10.0
+MOCK_STOP_TIMEOUT = 5.0
 PROMPT_RE = re.compile(r"^(?:sqwidix> )+")
 SID_RE = re.compile(r"сессия: (\d{8}-\d{6}-[0-9a-f]+)")
 
@@ -71,6 +75,96 @@ def _clean_env(home: Path) -> dict[str, str]:
     return env
 
 
+def _process_group_exists(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _read_line_with_deadline(fd: int, timeout: float) -> bytes:
+    """Read one line from *fd* without blocking past *timeout*.
+
+    Raw ``os.read`` plus ``select`` avoids ``BufferedReader.readline`` stalling
+    on a partial line or a child that never writes its ready line.
+    """
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    while b"\n" not in data:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"no newline within {timeout:g}s: {bytes(data)!r}")
+        ready, _, _ = select.select([fd], [], [], remaining)
+        if not ready:
+            continue
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data).split(b"\n", 1)[0]
+
+
+def _read_available(stream) -> bytes:
+    if stream is None or stream.closed:
+        return b""
+    fd = stream.fileno()
+    data = bytearray()
+    while len(data) < 16_384:
+        ready, _, _ = select.select([fd], [], [], 0)
+        if not ready:
+            break
+        chunk = os.read(fd, min(4096, 16_384 - len(data)))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _kill_mock_provider(proc: subprocess.Popen, *, timeout: float) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except AttributeError:
+        if proc.poll() is None:
+            proc.kill()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise AssertionError("mock provider was not reaped after SIGKILL") from None
+    deadline = time.monotonic() + timeout
+    while _process_group_exists(proc.pid) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not _process_group_exists(proc.pid), "mock provider left a live descendant"
+
+
+def _stop_mock_provider(proc: subprocess.Popen, *, timeout: float, expect_clean: bool) -> tuple[int | None, bytes]:
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except AttributeError:
+            proc.terminate()
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        code = None
+    if code is None or _process_group_exists(proc.pid):
+        _kill_mock_provider(proc, timeout=timeout)
+        code = proc.returncode
+    stderr = _read_available(proc.stderr)
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None and not stream.closed:
+            stream.close()
+    if expect_clean:
+        assert code == 0, "mock provider did not exit cleanly on SIGTERM"
+    return code, stderr
+
+
 @contextlib.contextmanager
 def mock_provider(tmp: Path, script: list, name: str) -> Iterator[tuple[int, Path]]:
     script_path = tmp / f"{name}.json"
@@ -79,25 +173,145 @@ def mock_provider(tmp: Path, script: list, name: str) -> Iterator[tuple[int, Pat
     log_path.write_text("", encoding="utf-8")
     proc = subprocess.Popen(
         [sys.executable, "-I", str(MOCK), "--script", str(script_path), "--log", str(log_path), "--port", "0"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True, env=_clean_env(tmp),
     )
+    assert proc.stdout is not None and proc.stderr is not None
+    started = False
+    stopped = False
     try:
-        line = proc.stdout.readline()
-        assert line.startswith("PORT "), f"mock provider did not start: {line!r} {proc.stderr.read()!r}"
-        yield int(line.split()[1]), log_path
-    finally:
-        proc.terminate()
         try:
-            assert proc.wait(timeout=5) == 0, "mock provider did not exit cleanly on SIGTERM"
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-            proc.stdout.close()
-            proc.stderr.close()
+            line = _read_line_with_deadline(proc.stdout.fileno(), MOCK_START_TIMEOUT)
+        except TimeoutError as exc:
+            stopped = True
+            _code, stderr = _stop_mock_provider(proc, timeout=MOCK_STOP_TIMEOUT, expect_clean=False)
+            raise AssertionError(
+                f"mock provider did not print PORT within {MOCK_START_TIMEOUT:g}s: {exc}; stderr={stderr!r}"
+            ) from None
+        parts = line.split()
+        if len(parts) != 2 or parts[0] != b"PORT" or not parts[1].isdigit():
+            stopped = True
+            _code, stderr = _stop_mock_provider(proc, timeout=MOCK_STOP_TIMEOUT, expect_clean=False)
+            raise AssertionError(f"mock provider did not start: {line!r}; stderr={stderr!r}")
+        started = True
+        yield int(parts[1]), log_path
+    finally:
+        if not stopped:
+            _stop_mock_provider(proc, timeout=MOCK_STOP_TIMEOUT, expect_clean=started)
 
 
 def mock_log(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_mock_provider_startup_timeout_is_bounded_and_reaps_child(tmp_path, monkeypatch):
+    fake = tmp_path / "silent_mock.py"
+    fake.write_text("import time\ntime.sleep(15)\n", encoding="utf-8")
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "MOCK", fake)
+    monkeypatch.setattr(module, "MOCK_START_TIMEOUT", 0.2)
+    monkeypatch.setattr(module, "MOCK_STOP_TIMEOUT", 1.0)
+    spawned = []
+    real_popen = subprocess.Popen
+
+    def recording_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", recording_popen)
+    started = time.monotonic()
+    with pytest.raises(AssertionError, match="did not print PORT within"):
+        with mock_provider(tmp_path, [], "silent"):
+            pass
+    assert time.monotonic() - started < 10.0
+    assert len(spawned) == 1
+    child = spawned[0]
+    assert child.poll() is not None
+    assert not _process_group_exists(child.pid)
+
+
+def test_mock_provider_startup_line_handles_partial_late_and_eof(tmp_path):
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+    }
+    stalled = subprocess.Popen(
+        [sys.executable, "-I", "-c",
+         "import sys,time; sys.stdout.write('PORT '); sys.stdout.flush(); time.sleep(15)"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True, env=env,
+    )
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError) as caught:
+            _read_line_with_deadline(stalled.stdout.fileno(), 0.2)
+        assert time.monotonic() - started < 10.0
+        assert "b'PORT '" in str(caught.value)
+    finally:
+        _stop_mock_provider(stalled, timeout=5.0, expect_clean=False)
+    assert stalled.poll() is not None and not _process_group_exists(stalled.pid)
+
+    eof = subprocess.Popen(
+        [sys.executable, "-I", "-c", "pass"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True, env=env,
+    )
+    try:
+        started = time.monotonic()
+        assert _read_line_with_deadline(eof.stdout.fileno(), 10.0) == b""
+        assert time.monotonic() - started < 10.0
+    finally:
+        _stop_mock_provider(eof, timeout=5.0, expect_clean=False)
+    assert eof.poll() is not None
+
+    partial_eof = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import sys; sys.stdout.write('PORT 12'); sys.stdout.flush()"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True, env=env,
+    )
+    try:
+        assert _read_line_with_deadline(partial_eof.stdout.fileno(), 10.0) == b"PORT 12"
+    finally:
+        _stop_mock_provider(partial_eof, timeout=5.0, expect_clean=False)
+    assert partial_eof.poll() is not None
+
+    late = subprocess.Popen(
+        [sys.executable, "-I", "-c",
+         "import sys,time; sys.stdout.write('PORT '); sys.stdout.flush(); time.sleep(0.1); "
+         "print('43210', flush=True); time.sleep(15)"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True, env=env,
+    )
+    try:
+        assert _read_line_with_deadline(late.stdout.fileno(), 10.0) == b"PORT 43210"
+    finally:
+        _stop_mock_provider(late, timeout=5.0, expect_clean=False)
+    assert late.poll() is not None and not _process_group_exists(late.pid)
+
+
+def test_mock_provider_stop_escalates_and_reaps_sigterm_ignoring_child(tmp_path):
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+    }
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-c",
+         "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+         "print('PORT 1', flush=True); time.sleep(15)"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, start_new_session=True, env=env,
+    )
+    try:
+        assert _read_line_with_deadline(proc.stdout.fileno(), 10.0) == b"PORT 1"
+        started = time.monotonic()
+        code, _stderr = _stop_mock_provider(proc, timeout=0.3, expect_clean=False)
+        elapsed = time.monotonic() - started
+    finally:
+        if proc.poll() is None or _process_group_exists(proc.pid):
+            _kill_mock_provider(proc, timeout=5.0)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+    assert elapsed < 5.0
+    assert code == -signal.SIGKILL
+    assert proc.poll() is not None and not _process_group_exists(proc.pid)
 
 
 class Project:
