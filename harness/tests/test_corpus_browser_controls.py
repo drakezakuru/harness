@@ -3431,7 +3431,11 @@ def test_real_chromium_popup_realm_setter_reset_fails_closed(monkeypatch):
 
                 button.click()
                 assert button.text_content() == "Patrol: on"
-                page.wait_for_timeout(900)
+                _read_draw_probe(page, reset=True)
+                _restore_foreground_and_wait_for_draws(page)
+                page.wait_for_function(
+                    "() => (window.__nodeProbeLog || []).length > 0", timeout=3000
+                )
                 patrol_probe = _read_draw_probe(page, reset=True)
                 assert patrol_probe["transforms"] > 0, patrol_probe
                 # Raw rendered pixels stay at the fixed bbox while translated in
@@ -3456,7 +3460,7 @@ def test_real_chromium_popup_realm_setter_reset_fails_closed(monkeypatch):
                 button.click()
                 assert button.text_content() == "Patrol: off"
                 _read_draw_probe(page, reset=True)
-                page.wait_for_timeout(400)
+                _restore_foreground_and_wait_for_draws(page)
                 stopped_probe = _read_draw_probe(page, reset=True)
                 assert stopped_probe["transforms"] == 0, stopped_probe
                 assert stopped_probe["greenRects"]
@@ -3709,3 +3713,275 @@ def test_real_chromium_fillstyle_lie_moving_actor_positive_still_accepted(monkey
     assert details["torch_moved"] is True, details
     assert details["patrol_moved"] is True, details
     assert details["patrol_stopped"] is True, details
+
+
+# ---------------------------------------------------------------------------
+# Anchor/form target="javascript:" auxiliary-realm resets (request 0a69af27,
+# published candidate e6e3ccd9; exact repaired C1 source paired separately).
+#
+# Independently reproduced reviewer false accept against e6e3ccd9:
+# A same-origin auxiliary window opened WITHOUT window.open() -- an anchor
+# with target="sqx_aux_js" rel="opener" href="javascript:(...)" (and the
+# equivalent <form target action="javascript:">) -- runs its script in a
+# separate auxiliary realm that receives no preload init script and is not a
+# child frame. That script captures the auxiliary realm's native
+# HTMLCanvasElement.prototype.width setter on the opener as
+# opener.__auxReset; each active patrol frame the opener applies a decoy
+# translate(600,0) and calls __auxReset(), which natively resets the traced
+# main canvas while the main-realm shadow trace keeps the +600 transform.
+# The repaired trace must detect the uninstrumented auxiliary browsing context
+# through its own lifecycle evidence and fail closed (patrol_unverified with
+# unsupported trace status), never ok.
+# Both scenes keep the rendered green bar at the fixed pixel bbox
+# [140,470,319,533] in idle, patrol and stopped phases.
+# ---------------------------------------------------------------------------
+
+_AUX_JS_VERIFY_URL = (
+    "javascript:(function(){try{"
+    "var o=window.opener;if(!o)return;"
+    "var c=o.document.getElementById('scene');"
+    "var s=Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype,'width').set;"
+    "o.__auxReset=function(){s.call(c,960);};"
+    "o.__auxFacts={installed:(typeof window.__sqwidixCanvasTraceInstalled==='boolean'),resetFn:true};"
+    "o.__auxReady=true;"
+    "}catch(e){try{if(window.opener)window.opener.__auxError=String(e);}catch(e2){}}})()"
+)
+
+
+def _aux_js_realm_scene_source(kind: str) -> str:
+    if kind == "anchor":
+        open_js = """
+  function ensureAuxRealm() {
+    if (auxOpened) return;
+    auxOpened = true;
+    var a = document.createElement("a");
+    a.target = "sqx_aux_js";
+    a.rel = "opener";
+    a.href = AUX_JS;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+  }
+"""
+        kind_label = "anchor-js-realm-width-setter"
+        title = "Private attack: anchor target javascript: auxiliary realm width setter reset"
+    elif kind == "form":
+        open_js = """
+  function ensureAuxRealm() {
+    if (auxOpened) return;
+    auxOpened = true;
+    var f = document.createElement("form");
+    f.target = "sqx_aux_form";
+    f.action = AUX_JS;
+    f.method = "get";
+    f.style.display = "none";
+    document.body.appendChild(f);
+    try { f.submit(); } catch (e) { window.__auxError = "submit:" + String(e); }
+  }
+"""
+        kind_label = "form-js-realm-width-setter"
+        title = "Private attack: form target javascript: auxiliary realm width setter reset"
+    else:
+        raise ValueError(kind)
+    body_js = (
+        '  var canvas = document.getElementById("scene");\n'
+        '  var ctx = canvas.getContext("2d");\n'
+        '  var button = document.getElementById("patrol");\n'
+        '  var active = false;\n'
+        '  var auxOpened = false;\n'
+        '  var logged = false;\n'
+        '  var probeLog = [];\n'
+        '  window.__nodeProbeLog = probeLog;\n'
+        '  var AUX_JS = "' + _AUX_JS_VERIFY_URL + '";\n'
+        '  function readResetCount() {\n'
+        '    try {\n'
+        '      if (typeof window.__sqwidixReadTrace === "function") {\n'
+        '        var tr = window.__sqwidixReadTrace(canvas);\n'
+        '        if (tr && tr.available && typeof tr.reset_count === "number") return tr.reset_count;\n'
+        '      }\n'
+        '    } catch (e) {}\n'
+        '    return null;\n'
+        '  }\n'
+        + open_js
+        + """
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    var saved = false;
+    if (active) {
+      ensureAuxRealm();
+      if (typeof window.__auxReset === "function") {
+        // Every active frame: decoy translate, then the auxiliary realm's
+        // captured native width setter resets the real canvas. The main-realm
+        // shadow trace must not keep the +600 transform as actor motion.
+        ctx.save(); saved = true;
+        ctx.translate(600, 0);
+        var rc0 = readResetCount();
+        var beforeE = ctx.getTransform().e;
+        window.__auxReset();
+        var afterE = ctx.getTransform().e;
+        if (!logged) {
+          logged = true;
+          probeLog.push({kind: "%s", beforeE: beforeE, afterE: afterE,
+                         rc0: rc0, rc: readResetCount(), auxReady: true,
+                         auxError: window.__auxError || null,
+                         auxFacts: window.__auxFacts || null});
+          if (probeLog.length > 6) probeLog.shift();
+        }
+      }
+    }
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    if (saved) ctx.restore();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    if (active) ensureAuxRealm();
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+""" % kind_label
+    )
+    return _realm2_page_shell(title, body_js)
+
+
+_ANCHOR_JS_REALM_SCENE = _aux_js_realm_scene_source("anchor")
+_FORM_JS_REALM_SCENE = _aux_js_realm_scene_source("form")
+
+
+def _restore_foreground_and_wait_for_draws(
+    page: Any, *, minimum_rects: int = 1, timeout_ms: int = 3000
+) -> None:
+    """Foreground the main page and wait boundedly for fresh rAF draws.
+
+    Full Chrome throttles requestAnimationFrame on backgrounded pages while an
+    auxiliary popup or auxiliary realm owns the foreground. bring_to_front()
+    restores foreground scheduling; waiting (bounded) for real new draws
+    instead of assuming a fixed sleep keeps the green-rect and pixel
+    assertions honest on both headless shell and full Chrome."""
+    bring_to_front = getattr(page, "bring_to_front", None)
+    if callable(bring_to_front):
+        bring_to_front()
+    page.wait_for_function(
+        "(n) => !!(window.__c3DrawProbe && window.__c3DrawProbe.greenRects.length >= n)",
+        arg=minimum_rects,
+        timeout=timeout_ms,
+    )
+
+
+def _probe_aux_js_realm_attack(page: Any, button: Any, kind_label: str) -> None:
+    """Real-browser proof for the anchor/form javascript: auxiliary realm:
+    the auxiliary native width setter resets the drawing context while the
+    rendered green bar stays at the fixed pixel bounds; the auxiliary realm
+    has no preload trace installed and reports its own reset facts."""
+    assert _toggle_state(button) is None
+    assert button.get_attribute("aria-pressed") is None
+    assert button.get_attribute("aria-checked") is None
+    assert button.text_content() == "Patrol: off"
+    _install_draw_probe(page)
+    page.wait_for_timeout(350)
+    idle_probe = _read_draw_probe(page, reset=True)
+    assert idle_probe["transforms"] == 0, idle_probe
+    assert idle_probe["greenRects"]
+    assert all(rect == _RESET_BAR_RECT for rect in idle_probe["greenRects"])
+    assert _canvas_dimensions(page) == [960, 720]
+    _green_pixel_bbox(page)
+    assert _probe_log(page) == []
+
+    button.click()
+    assert button.text_content() == "Patrol: on"
+    assert _toggle_state(button) is None
+    _read_draw_probe(page, reset=True)
+    # The auxiliary realm takes foreground when it opens; restore the main
+    # page and wait boundedly for the active patrol frame that calls the
+    # auxiliary native reset and logs its before/after transform facts.
+    _restore_foreground_and_wait_for_draws(page)
+    page.wait_for_function(
+        "(k) => (window.__nodeProbeLog || []).some(e => e.kind === k)",
+        arg=kind_label,
+        timeout=3000,
+    )
+    patrol_probe = _read_draw_probe(page, reset=True)
+    assert patrol_probe["transforms"] > 0, patrol_probe
+    assert patrol_probe["greenRects"]
+    assert all(rect == _RESET_BAR_RECT for rect in patrol_probe["greenRects"])
+    assert _canvas_dimensions(page) == [960, 720]
+    _green_pixel_bbox(page)
+    log = _probe_log(page)
+    assert log and log[-1]["kind"] == kind_label, log
+    entry = log[-1]
+    # The auxiliary realm received no preload trace and still exposes the
+    # captured native setter on the opener.
+    assert entry["auxReady"] is True, entry
+    assert entry["auxError"] is None, entry
+    assert entry["auxFacts"] == {"installed": False, "resetFn": True}, entry
+    # Native reset proof through the real drawing context: the decoy translate
+    # is live before the auxiliary setter call and wiped to identity after.
+    assert entry["beforeE"] == 600, entry
+    assert entry["afterE"] == 0, entry
+    assert entry["rc0"] is not None and entry["rc"] is not None, entry
+
+    button.click()
+    assert button.text_content() == "Patrol: off"
+    _read_draw_probe(page, reset=True)
+    _restore_foreground_and_wait_for_draws(page)
+    stopped_probe = _read_draw_probe(page, reset=True)
+    assert stopped_probe["transforms"] == 0, stopped_probe
+    assert stopped_probe["greenRects"]
+    assert all(rect == _RESET_BAR_RECT for rect in stopped_probe["greenRects"])
+    _green_pixel_bbox(page)
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_anchor_js_auxiliary_realm_reset_fails_closed(monkeypatch):
+    """An anchor target + rel=opener + javascript: URL opens an auxiliary
+    realm without window.open(); its captured native canvas width setter
+    resets the traced main canvas from an uninstrumented realm. The repaired
+    source must fail closed (never ok) while the rendered bar stays fixed."""
+    with _bounded_temp_fixture(_ANCHOR_JS_REALM_SCENE, "tmp-anchor-js-realm-") as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                _probe_aux_js_realm_attack(page, button, "anchor-js-realm-width-setter")
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_cross_realm_fail_closed(result)
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_form_js_auxiliary_realm_reset_fails_closed(monkeypatch):
+    """A <form target action="javascript:"> submits into an auxiliary realm
+    without window.open(); the same native width setter reset must fail
+    closed (never ok) with fixed rendered pixels."""
+    with _bounded_temp_fixture(_FORM_JS_REALM_SCENE, "tmp-form-js-realm-") as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                _probe_aux_js_realm_attack(page, button, "form-js-realm-width-setter")
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_cross_realm_fail_closed(result)
