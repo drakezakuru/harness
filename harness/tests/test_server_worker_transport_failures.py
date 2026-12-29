@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import threading
+
 from test_server_worker import (
     FakeQueue,
     GatedChat,
@@ -26,13 +28,16 @@ def test_heartbeat_transport_failure_stops_as_lost(tmp_path):
     a = make_assignment()
     chat = GatedChat([write_action(), finish_action()], block_on=1)
     queue = FakeQueue([a])
+    heartbeat_failed = threading.Event()
 
     def fail_beat(q, assignment):
         # Первый beat может опередить вход чата в блокировку (heartbeat_every=0.02):
-        # до entered beat остаётся здоровым, отказ транспорта детерминированно
-        # останавливает уже идущее исполнение.
+        # до entered beat остаётся здоровым; после entered фиксируем отказ и
+        # поднимаем его до снятия гейта, иначе исполнитель успеет завершиться
+        # без heartbeat-отказа (wait на len(beats)>=1 пропускал pre-entry beat).
         if not chat.entered.is_set():
             return
+        heartbeat_failed.set()
         raise RuntimeError("транспорт очереди недоступен")
 
     queue.on_beat = fail_beat
@@ -40,7 +45,7 @@ def test_heartbeat_transport_failure_stops_as_lost(tmp_path):
     thread, box = run_threaded(worker)
     try:
         assert chat.entered.wait(10)
-        wait_for(lambda: len(queue.beats) >= 1)
+        assert heartbeat_failed.wait(10), "отказ heartbeat не доставлен после входа в чат"
     finally:
         chat.release.set()
     view = join(thread, box)
