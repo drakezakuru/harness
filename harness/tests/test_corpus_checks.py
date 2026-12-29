@@ -537,6 +537,33 @@ def test_toggle_state_rejects_unsupported_control_checked_boolean():
     assert corpus._toggle_state(control) is None
 
 
+class _LegacyFakeCheckbox:
+    """Minimal older fake: only the checked expression, no DOM metadata."""
+
+    def __init__(self, checked: bool) -> None:
+        self.checked = checked
+
+    def get_attribute(self, name: str) -> None:
+        return None
+
+    def evaluate(self, expression: str) -> bool:
+        if expression == "(el) => el.checked":
+            return self.checked
+        raise RuntimeError("legacy fake checkbox has no DOM metadata")
+
+
+@pytest.mark.parametrize(
+    ("checked", "expected"),
+    [(True, True), (False, False)],
+    ids=["legacy-checkbox-true", "legacy-checkbox-false"],
+)
+def test_toggle_state_accepts_legacy_checkbox_without_dom_metadata(
+    checked: bool,
+    expected: bool,
+):
+    assert corpus._toggle_state(_LegacyFakeCheckbox(checked)) is expected
+
+
 @pytest.mark.parametrize(
     ("case", "idle_pairs", "patrol_pairs", "expected_idle", "expected_patrol"),
     [
@@ -655,8 +682,18 @@ def _state_scene_frame(
     torch_radius: float,
     torch_enabled: bool = True,
     actor_enabled: bool = True,
+    actor_block: bool = False,
+    tower_enabled: bool = False,
+    overlay_enabled: bool = False,
+    overlay_cx: float = 24.0,
+    overlay_cy: float = 18.0,
+    overlay_period_ms: float = 6000.0,
+    overlay_phase_degrees: float = 225.0,
+    overlay_amplitude: float = 14.0,
+    overlay_radius: float = 6.0,
+    overlay_alpha: float = 0.65,
 ) -> list[int]:
-    """Render a static green actor plus a warm moving torch at time ``t_ms``."""
+    """Render a static or moving green actor, optional tower, and warm lighting."""
     frame: list[int] = []
     torch_x = 0.0
     torch_y = 20.0
@@ -665,11 +702,24 @@ def _state_scene_frame(
         torch_x = torch_cx + torch_amplitude * math.sin(
             2 * math.pi * t_ms / torch_period_ms + math.radians(torch_phase_degrees)
         )
+    overlay_x = 0.0
+    if overlay_enabled:
+        overlay_x = overlay_cx + overlay_amplitude * math.sin(
+            2 * math.pi * t_ms / overlay_period_ms
+            + math.radians(overlay_phase_degrees)
+        )
     for y in range(_STATE_SCENE_HEIGHT):
         for x in range(_STATE_SCENE_WIDTH):
             red, green, blue = _STATE_BACKGROUND[(x, y)]
-            if actor_enabled and (x - actor_x) ** 2 + (y - 18) ** 2 <= 12:
+            if tower_enabled and 34 <= x <= 37 and 8 <= y <= 28:
                 red, green, blue = 101, 163, 13
+            if actor_enabled:
+                if actor_block:
+                    in_actor = math.floor(actor_x) - 3 <= x <= math.floor(actor_x) + 2 and 14 <= y <= 20
+                else:
+                    in_actor = (x - actor_x) ** 2 + (y - 18) ** 2 <= 12
+                if in_actor:
+                    red, green, blue = 101, 163, 13
             if torch_enabled:
                 distance = math.hypot(x - torch_x, y - torch_y)
                 if distance <= torch_reach:
@@ -677,6 +727,15 @@ def _state_scene_frame(
                     red = min(255, red + int(240 * weight))
                     green = min(255, green + int(180 * weight))
                     blue = min(255, blue + int(40 * weight))
+            if overlay_enabled:
+                distance = math.hypot(x - overlay_x, y - overlay_cy)
+                if distance <= overlay_radius:
+                    alpha = overlay_alpha * max(
+                        0.0, 1.0 - distance / (overlay_radius + 1.0)
+                    )
+                    red = int(red * (1 - alpha) + 255 * alpha)
+                    green = int(green * (1 - alpha) + 190 * alpha)
+                    blue = int(blue * (1 - alpha) + 70 * alpha)
             frame.extend((red, green, blue))
     return frame
 
@@ -765,6 +824,16 @@ class _StatefulCanvasPage:
         initial_aria: str | None = None,
         torch_enabled: bool = True,
         actor_enabled: bool = True,
+        actor_block: bool = False,
+        tower_enabled: bool = False,
+        overlay_enabled: bool = False,
+        overlay_cx: float = 24.0,
+        overlay_cy: float = 18.0,
+        overlay_period_ms: float = 6000.0,
+        overlay_phase_degrees: float = 225.0,
+        overlay_amplitude: float = 14.0,
+        overlay_radius: float = 6.0,
+        overlay_alpha: float = 0.65,
     ) -> None:
         self.now = 0.0
         self.active = initial_aria == "true"
@@ -778,6 +847,16 @@ class _StatefulCanvasPage:
         self.actor_period_ms = actor_period_ms
         self.torch_enabled = torch_enabled
         self.actor_enabled = actor_enabled
+        self.actor_block = actor_block
+        self.tower_enabled = tower_enabled
+        self.overlay_enabled = overlay_enabled
+        self.overlay_cx = overlay_cx
+        self.overlay_cy = overlay_cy
+        self.overlay_period_ms = overlay_period_ms
+        self.overlay_phase_degrees = overlay_phase_degrees
+        self.overlay_amplitude = overlay_amplitude
+        self.overlay_radius = overlay_radius
+        self.overlay_alpha = overlay_alpha
         self.frames_rendered = 0
         self.rendered_times: list[float] = []
         self.rendered_actor_positions: list[float] = []
@@ -804,6 +883,16 @@ class _StatefulCanvasPage:
             torch_radius=self.torch_radius,
             torch_enabled=self.torch_enabled,
             actor_enabled=self.actor_enabled,
+            actor_block=self.actor_block,
+            tower_enabled=self.tower_enabled,
+            overlay_enabled=self.overlay_enabled,
+            overlay_cx=self.overlay_cx,
+            overlay_cy=self.overlay_cy,
+            overlay_period_ms=self.overlay_period_ms,
+            overlay_phase_degrees=self.overlay_phase_degrees,
+            overlay_amplitude=self.overlay_amplitude,
+            overlay_radius=self.overlay_radius,
+            overlay_alpha=self.overlay_alpha,
         )
 
     def on(self, event: str, handler: object) -> None:
@@ -911,3 +1000,65 @@ def test_stateful_clickable_patrol_actor_motion_is_accepted(
     assert all(position == 24.0 for position in idle_positions)
     assert max(patrol_positions) - min(patrol_positions) > 1.0
     assert all(position == 24.0 for position in stopped_positions)
+
+
+@pytest.mark.parametrize(
+    ("overlay_cx", "overlay_phase_degrees"),
+    [(24.0, 225.0), (24.0, 45.0)],
+    ids=["overlay-sweep-left-phase225", "overlay-sweep-right-phase45"],
+)
+def test_stateful_warm_overlay_with_static_actor_and_tower_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    overlay_cx: float,
+    overlay_phase_degrees: float,
+):
+    page = _StatefulCanvasPage(
+        actor_cx=20.0,
+        torch_cx=36.0,
+        torch_phase_degrees=255.0,
+        actor_block=True,
+        tower_enabled=True,
+        overlay_enabled=True,
+        overlay_cx=overlay_cx,
+        overlay_phase_degrees=overlay_phase_degrees,
+        torch_enabled=False,
+    )
+    result = _run_stateful_canvas_check(monkeypatch, tmp_path, page)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+    assert page.button.clicks >= 1
+    assert page.click_events and page.click_events[0]["active"] is True
+    assert page.frames_rendered >= 8
+    assert all(position == 20.0 for position in page.rendered_actor_positions)
+
+
+def test_stateful_warm_overlay_with_translating_actor_and_stop_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _StatefulCanvasPage(
+        actor_cx=20.0,
+        torch_cx=36.0,
+        torch_phase_degrees=255.0,
+        actor_block=True,
+        tower_enabled=True,
+        overlay_enabled=True,
+        overlay_cx=24.0,
+        overlay_phase_degrees=225.0,
+        actor_motion_cells=10.0,
+        actor_period_ms=3600.0,
+        initial_aria="false",
+        torch_enabled=False,
+    )
+    result = _run_stateful_canvas_check(monkeypatch, tmp_path, page)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    assert page.button.clicks == 2
+    assert [event["active"] for event in page.click_events] == [True, False]
+    idle_positions = page.rendered_actor_positions[:4]
+    patrol_positions = page.rendered_actor_positions[4:8]
+    stopped_positions = page.rendered_actor_positions[8:12]
+    assert all(position == 20.0 for position in idle_positions)
+    assert max(patrol_positions) - min(patrol_positions) > 1.0
+    assert all(position == 20.0 for position in stopped_positions)
