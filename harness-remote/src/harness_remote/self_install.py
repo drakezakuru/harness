@@ -60,6 +60,8 @@ _RECEIPT_V2_REQUIRED = frozenset({
 _RECEIPT_V1_REQUIRED = frozenset({
     "schema", "install_id", "status", "mode", "target", "files", "previous",
 })
+_RECEIPT_READ_ABSENT = "harness-receipt:absent\n"
+_RECEIPT_READ_PRESENT = "harness-receipt:present\n"
 
 
 def _receipt_digest_ok(value: object) -> bool:
@@ -514,12 +516,25 @@ class SelfInstaller:
         return receipt
 
     def _read_receipt(self, install_id: str) -> dict[str, Any] | None:
-        command = f"cat {_q(self._receipt_path(install_id))} 2>/dev/null || true"
+        quoted = _q(self._receipt_path(install_id))
+        command = (
+            f"if [ ! -e {quoted} ] && [ ! -L {quoted} ]; then printf '%s\\n' harness-receipt:absent; "
+            f"elif [ -L {quoted} ] || [ ! -f {quoted} ]; then "
+            "printf '%s\\n' 'install receipt is not a regular file' >&2; exit 3; "
+            f"elif [ ! -r {quoted} ]; then "
+            "printf '%s\\n' 'install receipt is unreadable' >&2; exit 4; "
+            f"else printf '%s\\n' harness-receipt:present; cat {quoted}; fi"
+        )
         out = self._remote(command, retries=self.retries)
-        if not out.strip():
+        if out == _RECEIPT_READ_ABSENT:
             return None
+        if not out.startswith(_RECEIPT_READ_PRESENT):
+            raise SelfInstallError("install receipt read returned an unexpected response")
+        content = out[len(_RECEIPT_READ_PRESENT):]
+        if not content.strip():
+            raise SelfInstallError("install receipt is empty")
         try:
-            value = json.loads(out)
+            value = json.loads(content)
         except (json.JSONDecodeError, ValueError, RecursionError):
             raise SelfInstallError("install receipt is not valid JSON") from None
         if not isinstance(value, dict):

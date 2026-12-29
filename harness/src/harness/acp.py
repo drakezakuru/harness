@@ -3,10 +3,11 @@
 Протокол — JSON-RPC 2.0, по одному JSON-объекту на строку (как у ACP/stdio):
 `initialize`, `session/new`, `session/load`, `session/cancel` (notification),
 `session/prompt` и агентские `session/update` (`agent_message_chunk`,
-`tool_call`, `tool_call_update`) плюс `session/requestPermission`.
+`tool_call`, `tool_call_update`) плюс `session/request_permission` (ACP v1).
 
 Движок не дублируется: `session/prompt` запускает обычный `run_task`; шаги
-действий приходят из `Deps.action_observer` (события start/done цикла), а
+действий приходят из `Deps.action_observer` (события pending/start/progress/done
+цикла с одним стабильным `toolCallId` на действие), а
 подтверждения — из `confirm_action` с `Action`, поэтому human-only правила
 `[approvals].human_only` проверяются прямо здесь и «разрешить всегда» их не
 обходит (`S132-07`). Секреты ACP-клиента (`S134-25`) живут только в
@@ -76,6 +77,8 @@ class AcpSession:
     cancel: CancelToken | None = None
     running: bool = False
     allow_always: set[str] = field(default_factory=set)
+    open_calls: dict[str, dict[str, str]] = field(default_factory=dict)
+    armed_call: dict[str, Any] | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
@@ -177,7 +180,10 @@ class AcpServer:
         for session in sessions:
             if session.cancel is not None:
                 session.cancel.request("interrupt", reason="eof")
-        for waiter in list(self._waiters.values()):
+        with self._state_lock:
+            waiters = list(self._waiters.values())
+            self._waiters.clear()
+        for waiter in waiters:
             waiter.event.set()
         for thread in threads:
             thread.join(timeout=5.0)
@@ -239,16 +245,19 @@ class AcpServer:
         self._cancel_waiters(session.session_id)
 
     def _resolve_response(self, message: dict[str, Any]) -> None:
-        waiter = self._waiters.get(str(message.get("id")))
-        if waiter is None:
-            return
-        waiter.message = message
-        waiter.event.set()
+        with self._state_lock:
+            waiter = self._waiters.get(str(message.get("id")))
+            if waiter is None or waiter.event.is_set():
+                return
+            waiter.message = message
+            waiter.event.set()
 
     def _cancel_waiters(self, session_id: str) -> None:
-        for key, waiter in list(self._waiters.items()):
-            if key.startswith(f"perm:{session_id}:"):
-                waiter.event.set()
+        prefix = f"perm:{session_id}:"
+        with self._state_lock:
+            waiters = [waiter for key, waiter in self._waiters.items() if key.startswith(prefix)]
+        for waiter in waiters:
+            waiter.event.set()
 
     # --- методы ------------------------------------------------------------------------------------------------
     def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
@@ -388,6 +397,8 @@ class AcpServer:
                 non_interactive=False,
             )
             report = self._run_task(self.cfg, deps, task, new_session_id())
+            self._stop_session_progress(session.session_id)
+            self._finalize_open_calls(session)
             summary = self.secrets.redact_text(report.summary)
             session.transcript.append(("user", text[:MAX_TRANSCRIPT_CHARS]))
             session.transcript.append(("assistant", summary[:MAX_TRANSCRIPT_CHARS]))
@@ -403,9 +414,12 @@ class AcpServer:
             # the owner asked to stop, so the prompt result is `cancelled`.
             self._ok(request_id, {"stopReason": "cancelled" if token.is_set else _stop_reason(report)})
         except Exception as exc:  # noqa: BLE001 — ошибка хода возвращается клиенту, сервер живёт
+            self._stop_session_progress(session.session_id)
+            self._finalize_open_calls(session)
             self._error(request_id, -32603, f"session/prompt failed: {type(exc).__name__}")
         finally:
             self._stop_session_progress(session.session_id)
+            self._finalize_open_calls(session)
             session.cancel = None
             with session.lock:
                 session.running = False
@@ -490,20 +504,85 @@ class AcpServer:
         for stop_ev in stops:
             stop_ev.set()
 
+    @staticmethod
+    def _event_call_id(event: dict[str, Any], action: str) -> str:
+        explicit = event.get("toolCallId") or event.get("tool_call_id")
+        if isinstance(explicit, str) and explicit:
+            return explicit
+        return f"call-{event.get('step', 0)}-{action}"
+
+    def _announce_tool_pending(self, session: AcpSession, call_id: str, title: str, kind: str) -> None:
+        """Emit the ACP v1 pending tool call before asking permission for its stable id."""
+        if call_id in session.open_calls:
+            return
+        session.open_calls[call_id] = {"title": title, "kind": kind, "status": "pending"}
+        self._notify("session/update", {
+            "sessionId": session.session_id,
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": call_id,
+                "title": title,
+                "kind": kind,
+                "status": "pending",
+            },
+        })
+
+    def _finalize_open_calls(self, session: AcpSession) -> None:
+        """Close every orphaned pending/in-progress call with a terminal failed update."""
+        open_calls = session.open_calls
+        session.open_calls = {}
+        session.armed_call = None
+        if not open_calls:
+            return
+        text = self.secrets.redact_text("ACP: действие не завершено (ход остановлен)")[:2000]
+        for call_id, info in open_calls.items():
+            title = self.secrets.redact_text(str(info.get("title") or ""))
+            kind = str(info.get("kind") or "other")
+            try:
+                self._notify("session/update", {
+                    "sessionId": session.session_id,
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call_id,
+                        "title": title,
+                        "kind": kind,
+                        "status": "failed",
+                        "content": [{"type": "content",
+                                     "content": {"type": "text", "text": text}}],
+                    },
+                })
+            except Exception:  # noqa: BLE001 — closing an open call must not crash shutdown
+                pass
+
     def _tool_event(self, session: AcpSession, event: dict[str, Any]) -> None:
         action = str(event.get("action") or "")
         if action in ("finish", ""):
             return
-        call_id = f"call-{event.get('step', 0)}-{action}"
+        call_id = self._event_call_id(event, action)
         title = self.secrets.redact_text(str(event.get("label") or action))
-        update: dict[str, Any] = {
-            "toolCallId": call_id,
-            "title": title,
-            "kind": _tool_kind(action),
-        }
+        kind = _tool_kind(action)
         phase = event.get("phase")
+        if phase == "pending":
+            # Armed by the loop before confirm_action; emitted to the client only when
+            # the client actually has to be asked (allow_always/saved decisions skip it).
+            session.armed_call = {"toolCallId": call_id, "title": title, "kind": kind}
+            return
         if phase == "start":
-            update.update({"sessionUpdate": "tool_call", "status": "in_progress"})
+            existing = session.open_calls.get(call_id)
+            if existing is not None:
+                existing.update({"title": title, "kind": kind, "status": "in_progress"})
+                update: dict[str, Any] = {
+                    "sessionUpdate": "tool_call_update", "toolCallId": call_id,
+                    "title": title, "kind": kind, "status": "in_progress",
+                }
+            else:
+                session.open_calls[call_id] = {"title": title, "kind": kind, "status": "in_progress"}
+                update = {
+                    "sessionUpdate": "tool_call", "toolCallId": call_id,
+                    "title": title, "kind": kind, "status": "in_progress",
+                }
+            if session.armed_call and session.armed_call.get("toolCallId") == call_id:
+                session.armed_call = None
             self._notify("session/update", {"sessionId": session.session_id, "update": update})
             if action == "wait_children":
                 self._start_wait_progress(session, call_id, title)
@@ -513,41 +592,59 @@ class AcpServer:
             if not isinstance(workers, list):
                 workers = self._active_workers_snapshot()
             elapsed = event.get("elapsed_s", 0.0)
-            update.update({
+            self._notify("session/update", {"sessionId": session.session_id, "update": {
                 "sessionUpdate": "tool_call_update",
+                "toolCallId": call_id,
+                "title": title,
+                "kind": kind,
                 "status": "in_progress",
                 "progress": {
                     "elapsed_s": round(float(elapsed), 3) if isinstance(elapsed, (int, float)) else 0.0,
                     "active_workers": workers,
                     "active_count": len(workers),
                 },
-            })
-            self._notify("session/update", {"sessionId": session.session_id, "update": update})
+            }})
             return
         self._stop_wait_progress(session.session_id, call_id)
         note = str(event.get("note") or "")
-        update.update({
+        session.open_calls.pop(call_id, None)
+        if session.armed_call and session.armed_call.get("toolCallId") == call_id:
+            session.armed_call = None
+        update = {
             "sessionUpdate": "tool_call_update",
+            "toolCallId": call_id,
+            "title": title,
+            "kind": kind,
             "status": "failed" if _failed_note(note) else "completed",
             "content": [{"type": "content",
                          "content": {"type": "text", "text": self.secrets.redact_text(note)[:2000]}}],
-        })
+        }
         self._notify("session/update", {"sessionId": session.session_id, "update": update})
 
     def _confirm(self, session: AcpSession, action: Any, label: str, reason: str) -> bool:
         human = self._policy.human_reason(action, Path(self.cfg.workspace.root)) is not None
         if not human and action.type in session.allow_always:
             return True
+        armed = session.armed_call or {}
+        call_id = armed.get("toolCallId") if isinstance(armed, dict) else None
+        if not isinstance(call_id, str) or not call_id:
+            call_id = f"call-{secrets.token_hex(6)}"
+        title = self.secrets.redact_text(label)[:200]
+        kind = _tool_kind(action.type)
+        self._announce_tool_pending(session, call_id, title, kind)
+        if session.armed_call and session.armed_call.get("toolCallId") == call_id:
+            session.armed_call = None
         request_id = f"perm:{session.session_id}:{secrets.token_hex(8)}"
         waiter = _Waiter()
-        self._waiters[request_id] = waiter
+        with self._state_lock:
+            self._waiters[request_id] = waiter
         try:
-            self._write({"id": request_id, "method": "session/requestPermission", "params": {
+            self._write({"id": request_id, "method": "session/request_permission", "params": {
                 "sessionId": session.session_id,
                 "toolCall": {
-                    "toolCallId": f"perm-{secrets.token_hex(6)}",
-                    "title": self.secrets.redact_text(label)[:200],
-                    "kind": _tool_kind(action.type),
+                    "toolCallId": call_id,
+                    "title": title,
+                    "kind": kind,
                     "status": "pending",
                 },
                 "options": [dict(option) for option in PERMISSION_OPTIONS],
@@ -575,7 +672,8 @@ class AcpServer:
                 return True
             return False
         finally:
-            self._waiters.pop(request_id, None)
+            with self._state_lock:
+                self._waiters.pop(request_id, None)
 
 
 def _stop_reason(report: Report) -> str:

@@ -1001,6 +1001,9 @@ class AgentLoop:
         self._transport = transport if depth == 0 else None  # серверные дети — только у корня
         self.children: ChildStrategy | None = None
         self.step = 0
+        # One stable action-scoped ACP toolCallId shared by pending/start/progress/done.
+        self._action_tool_call_id: str | None = None
+        self._action_announced: str | None = None
         self.protocol_errors = 0
         # P1: empty replies (finish=stop, no visible text) are their own class and
         # never count in K2; the counter is reported in result.json.
@@ -2818,6 +2821,8 @@ class AgentLoop:
     def _execute(self, action: Action, final: bool = False) -> Report | None:
         s = self.s
         self.step += 1
+        self._action_tool_call_id = f"call-{self.step}-{action.type}"
+        self._action_announced = None
         pacer = s.sprint_pacer if self.is_root else None
         if pacer is not None and pacer.enabled:
             snap = pacer.record_step(self.step)
@@ -2869,8 +2874,13 @@ class AgentLoop:
                                 True, "остановка без обходных путей; решение о продолжении за владельцем")
         if action.type in ("finish", "jev_ask"):
             self.gate.note_action(action)
-        # S134-07: the action is about to run (ACP tool_call notification).
-        self._notify_action("start", action, label)
+        # S134-07: the action is about to run (ACP tool_call notification). Local actions
+        # bypass _prepare_tool; ordinary tool calls are announced after permission checks.
+        if action.type in {
+            "finish", "jev_ask", "skill_view", "switch_llm", "stage_start", "stage_finish",
+            "todo_write", "todo_read", PLAN_WRITE_ACTION, "plan_split", "plan_run", "ask_user",
+        }:
+            self._notify_action("start", action, label)
         if action.type == "finish":
             p = action.params
             partial = bool(p.get("partial", False)) or final
@@ -3107,6 +3117,9 @@ class AgentLoop:
                 return prepared
             inner, decision = prepared
             action = Action("run_background", {"action": inner.type, "params": inner.params})
+        # S134-07: ordinary tool action confirmed and ready to run; one stable toolCallId
+        # was already armed by the pending phase when a permission prompt was needed.
+        self._notify_action("start", action, label)
         if self._stop_requested():
             return self._stopped()
         before_digest = self._workspace_file_digest(action)
@@ -3491,8 +3504,10 @@ class AgentLoop:
                     else "разрешение на текущую сессию")
                 return True
         if self.s.confirm_action is not None:
+            self._notify_action("pending", action, label)
             answer: object = self.s.confirm_action(action, label, reason)
         elif self.s.confirm is not None:
+            self._notify_action("pending", action, label)
             answer = self.s.confirm(label, reason)
         else:
             answer = False
@@ -3500,11 +3515,15 @@ class AgentLoop:
         if choice is None:
             return False
         if book is None:
+            self._action_announced = None
             return True
         effective = book.choose(choice, action, reason)
         # always может быть отклонён (deny/human_only/пол/нет ресурса): действие
         # всё равно разрешено один раз, сохранения нет — событие approval_save_refused.
-        return effective != CHOICE_REJECT
+        if effective != CHOICE_REJECT:
+            self._action_announced = None
+            return True
+        return False
 
     def _approval_block(self, action: Action, label: str, ask: str, secret: str | None) -> Report | None:
         book = getattr(self.s, "saved_approvals", None)
@@ -3653,15 +3672,25 @@ class AgentLoop:
             "detail": child_step_detail(action.params), "ms": ms,
         })
 
+    def _ensure_action_visible(self, action: Action, label: str) -> None:
+        """A terminal event always has a prior start unless a pending permission armed it."""
+        if self._action_announced is None:
+            self._notify_action("start", action, label)
+
     def _notify_action(self, phase: str, action: Action, label: str, note: str = "") -> None:
         """S134-07: событие действия для внешнего протокола (ACP); сбой наблюдателя не влияет на цикл."""
         self._child_step(phase, action)
+        if phase == "start":
+            self._action_announced = "started"
+        elif phase == "pending":
+            self._action_announced = "pending"
         hook = self.s.action_observer
         if hook is None:
             return
+        call_id = self._action_tool_call_id or f"call-{self.step}-{action.type}"
         try:
             hook({"phase": phase, "agent": self.agent_id, "step": self.step, "action": action.type,
-                  "label": label, "note": note})
+                  "label": label, "note": note, "toolCallId": call_id})
         except Exception:  # noqa: BLE001 — протокол не должен ронять исполнение
             pass
 
@@ -4151,6 +4180,7 @@ class AgentLoop:
         self._set_activity(self._progress_action(action))
         self._line(f"шаг {self.step}  {label:<40} {note}")
         # S134-07: finished action (ACP tool_call_update notification).
+        self._ensure_action_visible(action, label)
         self._notify_action("done", action, label, note)
         self.recent.append(StepRecord(label, observation[:240]))
         self.recent = self.recent[-3:]

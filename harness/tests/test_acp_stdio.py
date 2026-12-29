@@ -2,35 +2,52 @@
 
 from __future__ import annotations
 
+import io
+import itertools
 import json
 import os
 import threading
 import time
 from pathlib import Path
 from queue import Empty, Queue
+from typing import Any
 
 import pytest
 
 from conftest import FakeModel, act, make_config, make_deps
 from sqwidix.acp import AcpServer
 from sqwidix.acp_secrets import ClientSecretStore
-from sqwidix.loop import Deps
+from sqwidix.actions import Action
+from sqwidix.loop import Deps, run_task
+from sqwidix.port import ToolPort
 
 FAKE_ACP_SECRET = "-".join(["acp", "fixture", "7Q2mZ9", "not", "a", "real", "credential"])
+FAKE_PERM_SECRET = "-".join(["acp", "fixture", "permission", "Q7m2Z9"])
 
 
 class AcpClient:
     """Pseudo-terminal: два pipe-канала, сервер в потоке, клиент читает JSONL."""
 
     def __init__(self, cfg, deps: Deps, *, secrets: ClientSecretStore | None = None,
-                 permission_timeout_s: float = 5.0) -> None:
+                 permission_timeout_s: float = 5.0, approval_mode: str = "careful",
+                 clock=None, run_task_fn=None) -> None:
         self.in_r, self.in_w = os.pipe()
         self.out_r, self.out_w = os.pipe()
         self.stdin = os.fdopen(self.in_r, "r", encoding="utf-8")
         self.stdout = os.fdopen(self.out_w, "w", encoding="utf-8")
         self.secrets = secrets if secrets is not None else ClientSecretStore()
-        self.server = AcpServer(cfg, deps=deps, stdin=self.stdin, stdout=self.stdout, secrets=self.secrets,
-                                permission_timeout_s=permission_timeout_s)
+        kwargs: dict[str, Any] = {
+            "stdin": self.stdin,
+            "stdout": self.stdout,
+            "secrets": self.secrets,
+            "permission_timeout_s": permission_timeout_s,
+            "approval_mode": approval_mode,
+        }
+        if clock is not None:
+            kwargs["clock"] = clock
+        if run_task_fn is not None:
+            kwargs["run_task_fn"] = run_task_fn
+        self.server = AcpServer(cfg, deps=deps, **kwargs)
         self.thread = threading.Thread(target=self.server.serve, daemon=True)
         self.thread.start()
         self._queue: Queue[dict] = Queue()
@@ -105,10 +122,14 @@ class AcpClient:
 
 
 def _client(tmp_path: Path, model: FakeModel, *, secrets: ClientSecretStore | None = None,
-            **deps_kw) -> tuple[AcpClient, object]:
-    cfg = make_config(tmp_path)
+            approval_mode: str = "careful", permission_timeout_s: float = 5.0,
+            clock=None, run_task_fn=None, **deps_kw) -> tuple[AcpClient, object]:
+    cfg = make_config(tmp_path, **deps_kw.pop("config_sections", {}))
     deps, _ = make_deps(model, **deps_kw)
-    return AcpClient(cfg, deps, secrets=secrets), cfg
+    client = AcpClient(cfg, deps, secrets=secrets, approval_mode=approval_mode,
+                       permission_timeout_s=permission_timeout_s, clock=clock,
+                       run_task_fn=run_task_fn)
+    return client, cfg
 
 
 def _initialize(client: AcpClient) -> dict:
@@ -128,6 +149,29 @@ def _new_session(client: AcpClient, tmp_path: Path, *, servers: list | None = No
 def _prompt(client: AcpClient, session_id: str, text: str) -> int:
     return client.request("session/prompt", {"sessionId": session_id,
                                              "prompt": [{"type": "text", "text": text}]})
+
+
+def _updates(client: AcpClient, session_id: str, tool_call_id: str | None = None) -> list[dict]:
+    updates: list[dict] = []
+    for message in list(client.received):
+        if message.get("method") != "session/update":
+            continue
+        if message.get("params", {}).get("sessionId") != session_id:
+            continue
+        update = message.get("params", {}).get("update", {})
+        if tool_call_id is None or update.get("toolCallId") == tool_call_id:
+            updates.append(update)
+    return updates
+
+
+def _permission_messages(client: AcpClient) -> list[dict]:
+    return [message for message in list(client.received)
+            if message.get("method") == "session/request_permission"]
+
+
+def _assert_no_legacy_permission_method(client: AcpClient) -> None:
+    assert not any(message.get("method") == "session/requestPermission"
+                   for message in list(client.received))
 
 
 def test_initialize_and_session_methods(tmp_path: Path) -> None:
@@ -154,7 +198,7 @@ def test_initialize_and_session_methods(tmp_path: Path) -> None:
         client.close()
 
 
-def test_prompt_streams_agent_message_and_tool_calls(tmp_path: Path) -> None:
+def test_prompt_streams_agent_message_and_unpermissioned_tool_calls(tmp_path: Path) -> None:
     (tmp_path / "work").mkdir()
     (tmp_path / "work" / "a.txt").write_text("данные", encoding="utf-8")
     client, cfg = _client(tmp_path, FakeModel([act("read", path="a.txt"), act("finish", summary="готово")]))
@@ -163,29 +207,89 @@ def test_prompt_streams_agent_message_and_tool_calls(tmp_path: Path) -> None:
         session_id = _new_session(client, tmp_path)
         request_id = _prompt(client, session_id, "прочитай a.txt")
 
-        first = client.wait_method("session/update")
-        assert first["params"]["sessionId"] == session_id
-        # Collect the tool_call + tool_call_update pair.
-        updates = [first]
-        while not any(item["params"]["update"]["sessionUpdate"] == "tool_call_update" for item in updates):
-            updates.append(client.wait_method("session/update"))
-        assert any(item["params"]["update"]["sessionUpdate"] == "tool_call" for item in updates)
-        tool_update = next(item["params"]["update"] for item in updates
-                           if item["params"]["update"]["sessionUpdate"] == "tool_call_update")
-        assert tool_update["status"] == "completed"
-
         response = client.wait_response(request_id)
         assert response["result"]["stopReason"] == "end_turn"
+        assert not _permission_messages(client)
+        _assert_no_legacy_permission_method(client)
+
+        updates = _updates(client, session_id, "call-1-read")
+        # The valid no-permission protocol stays tool_call(in_progress) -> tool_call_update(completed).
+        assert [update["sessionUpdate"] for update in updates] == ["tool_call", "tool_call_update"]
+        assert updates[0]["status"] == "in_progress"
+        assert updates[1]["status"] == "completed"
+        assert not any(update.get("status") == "pending" for update in _updates(client, session_id))
+
         chunks = [item["params"]["update"]["content"]["text"] for item in client.received
                   if item.get("method") == "session/update"
                   and item["params"]["update"]["sessionUpdate"] == "agent_message_chunk"]
         assert "готово" in "".join(chunks)
         assert (Path(cfg.session.dir) / "acp" / f"{session_id}.json").is_file()
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
     finally:
         client.close()
 
 
-def test_request_permission_allow_once_and_reject(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("allowed", "phases"), [
+    (True, ["pending", "start", "done"]),
+    (False, ["pending", "done"]),
+])
+def test_loop_reuses_action_tool_call_id_across_permission_lifecycle(
+    tmp_path: Path, allowed: bool, phases: list[str],
+) -> None:
+    (tmp_path / "work").mkdir()
+    cfg = make_config(tmp_path)
+    events: list[dict[str, Any]] = []
+    deps, _ = make_deps(
+        FakeModel([act("write", path="note.txt", content="x"), act("finish", summary="ok")]),
+        approval_mode="careful",
+        action_observer=events.append,
+        confirm_action=lambda action, label, reason: allowed,
+    )
+    report = run_task(cfg, deps, "запиши note.txt", "acp-loop-id")
+    assert report.stop_reason == "finish"
+    write_events = [event for event in events if event.get("action") == "write"]
+    assert [event["phase"] for event in write_events] == phases
+    assert {event["toolCallId"] for event in write_events} == {"call-1-write"}
+    assert ((tmp_path / "work" / "note.txt").exists()) is allowed
+
+
+def test_explicit_tool_call_id_correlates_start_progress_done_notifications(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    deps, _ = make_deps(FakeModel([]))
+    stdout = io.StringIO()
+    server = AcpServer(cfg, deps=deps, stdin=io.StringIO(""), stdout=stdout,
+                       wait_progress_interval_s=0.02,
+                       active_workers_provider=lambda: [{"worker_id": "child-1"}])
+    session_id = server._request("session/new", {"cwd": str(tmp_path)})["sessionId"]
+    session = server._session(session_id)
+    assert session is not None
+    call_id = "call-7-wait_children"
+    server._tool_event(session, {"phase": "start", "action": "wait_children", "step": 7,
+                                  "label": "wait_children", "note": "", "toolCallId": call_id})
+    deadline = time.monotonic() + 2.0
+    while "progress" not in stdout.getvalue() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    server._tool_event(session, {"phase": "progress", "action": "wait_children", "step": 7,
+                                  "label": "wait_children", "note": "", "toolCallId": call_id,
+                                  "elapsed_s": 0.1, "active_workers": [{"worker_id": "child-1"}]})
+    server._tool_event(session, {"phase": "done", "action": "wait_children", "step": 7,
+                                  "label": "wait_children", "note": "ok", "toolCallId": call_id})
+    server._shutdown()
+    messages = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+    updates = [message["params"]["update"] for message in messages
+               if message.get("method") == "session/update"]
+    assert updates
+    assert {update["toolCallId"] for update in updates} == {call_id}
+    assert updates[0]["sessionUpdate"] == "tool_call"
+    assert updates[0]["status"] == "in_progress"
+    assert any("progress" in update and update["status"] == "in_progress" for update in updates)
+    assert updates[-1]["sessionUpdate"] == "tool_call_update"
+    assert updates[-1]["status"] == "completed"
+
+
+def test_request_permission_allow_once_correlates_one_tool_call_id(tmp_path: Path) -> None:
     (tmp_path / "work").mkdir()
     client, cfg = _client(tmp_path, FakeModel([act("write", path="note.txt", content="x"),
                                                act("finish", summary="ok")]))
@@ -193,28 +297,372 @@ def test_request_permission_allow_once_and_reject(tmp_path: Path) -> None:
         _initialize(client)
         session_id = _new_session(client, tmp_path)
         request_id = _prompt(client, session_id, "запиши note.txt")
-        permission = client.wait_method("session/requestPermission")
+        permission = client.wait_method("session/request_permission")
+        _assert_no_legacy_permission_method(client)
         params = permission["params"]
         assert params["sessionId"] == session_id
-        assert {option["optionId"] for option in params["options"]} >= {"allow_once", "reject_once"}
+        assert {option["optionId"] for option in params["options"]} >= {
+            "allow_once", "allow_always", "reject_once",
+        }
         assert "записи" in params["reason"] or "write" in params["toolCall"]["title"]
+        tool_call_id = params["toolCall"]["toolCallId"]
+        assert tool_call_id == "call-1-write"
+        assert params["toolCall"]["status"] == "pending"
+
+        pending_updates = [update for update in _updates(client, session_id, tool_call_id)
+                           if update.get("status") == "pending"]
+        assert len(pending_updates) == 1
+        assert pending_updates[0]["sessionUpdate"] == "tool_call"
+        assert pending_updates[0]["title"] == params["toolCall"]["title"]
+        assert pending_updates[0]["kind"] == params["toolCall"]["kind"]
+        received = list(client.received)
+        pending_index = next(index for index, message in enumerate(received)
+                             if message.get("method") == "session/update"
+                             and message["params"]["update"].get("toolCallId") == tool_call_id
+                             and message["params"]["update"].get("status") == "pending")
+        permission_index = next(index for index, message in enumerate(received) if message is permission)
+        assert pending_index < permission_index
+
         client.respond(permission["id"], {"outcome": {"outcome": "selected", "optionId": "allow_once"}})
-        assert client.wait_response(request_id)["result"]["stopReason"] == "end_turn"
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "end_turn"
         assert (Path(cfg.workspace.root) / "note.txt").read_text(encoding="utf-8") == "x"
+        updates = _updates(client, session_id, tool_call_id)
+        assert [update["sessionUpdate"] for update in updates] == [
+            "tool_call", "tool_call_update", "tool_call_update",
+        ]
+        assert [update["status"] for update in updates] == ["pending", "in_progress", "completed"]
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
     finally:
         client.close()
 
-    (tmp_path / "work2").mkdir()
-    client, cfg2 = _client(tmp_path, FakeModel([act("write", path="secret.txt", content="x"),
-                                                act("finish", summary="ok")]))
+
+def test_request_permission_reject_fails_pending_call_without_running_action(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    client, cfg = _client(tmp_path, FakeModel([act("write", path="secret.txt", content="x"),
+                                               act("finish", summary="ok")]))
     try:
         _initialize(client)
         session_id = _new_session(client, tmp_path)
         request_id = _prompt(client, session_id, "запиши secret.txt")
-        permission = client.wait_method("session/requestPermission")
+        permission = client.wait_method("session/request_permission")
+        tool_call_id = permission["params"]["toolCall"]["toolCallId"]
         client.respond(permission["id"], {"outcome": {"outcome": "selected", "optionId": "reject_once"}})
-        client.wait_response(request_id)
-        assert not (Path(cfg2.workspace.root) / "secret.txt").exists()
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "end_turn"
+        assert not (Path(cfg.workspace.root) / "secret.txt").exists()
+        updates = _updates(client, session_id, tool_call_id)
+        assert [update["status"] for update in updates] == ["pending", "failed"]
+        assert all(update.get("status") != "in_progress" for update in updates)
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+def test_request_permission_cancel_outcome_fails_pending_call(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    client, cfg = _client(tmp_path, FakeModel([act("write", path="cancelled.txt", content="x"),
+                                               act("finish", summary="ok")]))
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "запиши cancelled.txt")
+        permission = client.wait_method("session/request_permission")
+        tool_call_id = permission["params"]["toolCall"]["toolCallId"]
+        client.respond(permission["id"], {"outcome": {"outcome": "cancelled"}})
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "end_turn"
+        assert not (Path(cfg.workspace.root) / "cancelled.txt").exists()
+        updates = _updates(client, session_id, tool_call_id)
+        assert [update["status"] for update in updates] == ["pending", "failed"]
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+def test_request_permission_timeout_fails_pending_call_and_leaves_no_waiter(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    ticks = itertools.count()
+    client, cfg = _client(
+        tmp_path,
+        FakeModel([act("write", path="timeout.txt", content="x"), act("finish", summary="ok")]),
+        clock=lambda: float(next(ticks) * 10),
+        permission_timeout_s=5.0,
+    )
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "запиши timeout.txt")
+        permission = client.wait_method("session/request_permission")
+        tool_call_id = permission["params"]["toolCall"]["toolCallId"]
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "end_turn"
+        assert not (Path(cfg.workspace.root) / "timeout.txt").exists()
+        updates = _updates(client, session_id, tool_call_id)
+        assert [update["status"] for update in updates] == ["pending", "failed"]
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
+        # A late client response after timeout is ignored and leaves the server healthy.
+        client.respond(permission["id"], {"outcome": {"outcome": "selected", "optionId": "allow_once"}})
+        ping_id = client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
+        assert "result" in client.wait_response(ping_id)
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+def test_session_cancel_during_permission_fails_pending_call(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    client, cfg = _client(tmp_path, FakeModel([act("write", path="never.txt", content="x"),
+                                               act("finish", summary="ok")]))
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "запиши never.txt")
+        permission = client.wait_method("session/request_permission")
+        tool_call_id = permission["params"]["toolCall"]["toolCallId"]
+        client.notify("session/cancel", {"sessionId": session_id})
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "cancelled"
+        assert not (Path(cfg.workspace.root) / "never.txt").exists()
+        updates = _updates(client, session_id, tool_call_id)
+        assert [update["status"] for update in updates] == ["pending", "failed"]
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+def test_allow_always_skips_second_permission_and_keeps_action_ids(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    client, cfg = _client(tmp_path, FakeModel([
+        act("write", path="a.txt", content="one"),
+        act("write", path="b.txt", content="two"),
+        act("finish", summary="ok"),
+    ]))
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "запиши два файла")
+        permission = client.wait_method("session/request_permission")
+        assert permission["params"]["toolCall"]["toolCallId"] == "call-1-write"
+        client.respond(permission["id"], {"outcome": {"outcome": "selected", "optionId": "allow_always"}})
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "end_turn"
+        assert (Path(cfg.workspace.root) / "a.txt").read_text(encoding="utf-8") == "one"
+        assert (Path(cfg.workspace.root) / "b.txt").read_text(encoding="utf-8") == "two"
+        assert len(_permission_messages(client)) == 1
+        first = _updates(client, session_id, "call-1-write")
+        second = _updates(client, session_id, "call-2-write")
+        assert [update["status"] for update in first] == ["pending", "in_progress", "completed"]
+        # The cached allow_always action keeps the ordinary no-prompt lifecycle.
+        assert [update["status"] for update in second] == ["in_progress", "completed"]
+        assert not any(update.get("status") == "pending" for update in second)
+        session = client.server._session(session_id)
+        assert session is not None and session.allow_always == {"write"}
+        assert session.open_calls == {}
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+def test_human_only_owner_gate_still_asks_in_ultra_mode(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "release").mkdir()
+    client, cfg = _client(
+        tmp_path,
+        FakeModel([act("write", path="release/a.txt", content="a"),
+                   act("write", path="release/b.txt", content="b"),
+                   act("finish", summary="ok")]),
+        approval_mode="ultra",
+        config_sections={"approvals": {"human_only": ["write:path=release/*"]}},
+    )
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "запиши релизы")
+        permissions = []
+        for _ in range(2):
+            permission = client.wait_method("session/request_permission")
+            permissions.append(permission)
+            client.respond(permission["id"], {"outcome": {"outcome": "selected", "optionId": "allow_once"}})
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "end_turn"
+        assert [item["params"]["toolCall"]["toolCallId"] for item in permissions] == [
+            "call-1-write", "call-2-write",
+        ]
+        assert len(_permission_messages(client)) == 2
+        assert (Path(cfg.workspace.root) / "release" / "a.txt").read_text(encoding="utf-8") == "a"
+        assert (Path(cfg.workspace.root) / "release" / "b.txt").read_text(encoding="utf-8") == "b"
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+def test_permission_request_redacts_client_secret_in_title_and_reason(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    store = ClientSecretStore()
+    store.add("HEADER_PERMISSION_TEST", FAKE_PERM_SECRET)
+    path = f"note-{FAKE_PERM_SECRET}.txt"
+    client, cfg = _client(
+        tmp_path,
+        FakeModel([act("write", path=path, content="x"), act("finish", summary="ok")]),
+        secrets=store,
+    )
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "запиши файл")
+        permission = client.wait_method("session/request_permission")
+        assert permission["params"]["toolCall"]["status"] == "pending"
+        assert FAKE_PERM_SECRET not in json.dumps(permission, ensure_ascii=False)
+        assert "[секрет вырезан]" in permission["params"]["toolCall"]["title"]
+        client.respond(permission["id"], {"outcome": {"outcome": "rejected"}})
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "end_turn"
+        assert not (Path(cfg.workspace.root) / path).exists()
+        assert FAKE_PERM_SECRET not in json.dumps(client.received, ensure_ascii=False)
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+def test_refused_action_never_runs_but_gets_terminal_failed_call(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    client, cfg = _client(
+        tmp_path,
+        FakeModel([act("write", path="denied.txt", content="x"), act("finish", summary="ok")]),
+        allowed_tools=frozenset({"read", "finish"}),
+    )
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "запиши denied.txt")
+        response = client.wait_response(request_id)
+        assert response["result"]["stopReason"] == "end_turn"
+        assert not (Path(cfg.workspace.root) / "denied.txt").exists()
+        assert not _permission_messages(client)
+        updates = _updates(client, session_id, "call-1-write")
+        assert [update["status"] for update in updates] == ["in_progress", "failed"]
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+class _ExplodingPort(ToolPort):
+    """Hostile offline port: unexpected exception escapes the loop after the tool call started."""
+
+    def read(self, path: str, offset: int = 0, limit: int | None = None, *,
+             start_line: int | None = None, end_line: int | None = None) -> str:
+        raise RuntimeError("offline port exploded")
+
+    def write(self, path: str, content: str) -> str:
+        raise RuntimeError("offline port exploded")
+
+    def search_files(self, pattern: str, path: str = ".") -> str:
+        raise RuntimeError("offline port exploded")
+
+    def browser_open(self, url: str) -> str:
+        raise RuntimeError("offline port exploded")
+
+    def browser_click(self, selector: str, label: str = "") -> str:
+        raise RuntimeError("offline port exploded")
+
+    def browser_type(self, selector: str, text: str) -> str:
+        raise RuntimeError("offline port exploded")
+
+    def browser_screenshot(self) -> str:
+        raise RuntimeError("offline port exploded")
+
+    def web_search(self, query: str, limit: int = 5) -> str:
+        raise RuntimeError("offline port exploded")
+
+    def web_fetch(self, url: str) -> str:
+        raise RuntimeError("offline port exploded")
+
+    def spawn(self, role: str, goal: str, *args: Any, **kwargs: Any) -> str:
+        raise RuntimeError("offline port exploded")
+
+    def wait_children(self, child_id: str | None = None) -> str:
+        raise RuntimeError("offline port exploded")
+
+
+def test_loop_exception_after_start_finalizes_open_call_before_prompt_result(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    client, cfg = _client(
+        tmp_path,
+        FakeModel([act("read", path="a.txt")]),
+        port_factory=lambda _children: _ExplodingPort(),
+    )
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "прочитай a.txt")
+        response = client.wait_response(request_id)
+        assert "result" in response, response
+        assert response["result"]["stopReason"] == "max_turn_requests"
+        updates = _updates(client, session_id, "call-1-read")
+        assert [update["status"] for update in updates] == ["in_progress", "failed"]
+        failed_index = next(index for index, message in enumerate(client.received)
+                            if message.get("method") == "session/update"
+                            and message["params"]["update"].get("toolCallId") == "call-1-read"
+                            and message["params"]["update"].get("status") == "failed")
+        result_index = next(index for index, message in enumerate(client.received)
+                            if message.get("id") == request_id and "result" in message)
+        assert failed_index < result_index
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
+    finally:
+        client.close()
+
+
+def _exploding_task(cfg, deps, task: str, session_id: str):
+    action = Action("write", {"path": "crash.txt", "content": "x"})
+    label = 'write "crash.txt"'
+    deps.action_observer({"phase": "pending", "action": "write", "step": 1,
+                          "label": label, "note": "", "toolCallId": "call-1-write"})
+    if not deps.confirm_action(action, label, "режим careful"):
+        raise RuntimeError("permission unexpectedly rejected")
+    deps.action_observer({"phase": "start", "action": "write", "step": 1,
+                          "label": label, "note": "", "toolCallId": "call-1-write"})
+    raise RuntimeError("hostile task exception")
+
+
+def test_exception_after_permission_allowed_closes_pending_and_started_call(tmp_path: Path) -> None:
+    (tmp_path / "work").mkdir()
+    client, cfg = _client(tmp_path, FakeModel([]), run_task_fn=_exploding_task)
+    try:
+        _initialize(client)
+        session_id = _new_session(client, tmp_path)
+        request_id = _prompt(client, session_id, "упади после разрешения")
+        permission = client.wait_method("session/request_permission")
+        tool_call_id = permission["params"]["toolCall"]["toolCallId"]
+        assert tool_call_id == "call-1-write"
+        pending_updates = _updates(client, session_id, tool_call_id)
+        assert [update["status"] for update in pending_updates] == ["pending"]
+        client.respond(permission["id"], {"outcome": {"outcome": "selected", "optionId": "allow_once"}})
+        response = client.wait_response(request_id)
+        assert response.get("error", {}).get("code") == -32603
+        updates = _updates(client, session_id, tool_call_id)
+        assert [update["status"] for update in updates] == ["pending", "in_progress", "failed"]
+        failed_index = next(index for index, message in enumerate(client.received)
+                            if message.get("method") == "session/update"
+                            and message["params"]["update"].get("status") == "failed")
+        result_index = next(index for index, message in enumerate(client.received)
+                            if message.get("id") == request_id and "error" in message)
+        assert failed_index < result_index
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
     finally:
         client.close()
 
@@ -245,6 +693,9 @@ def test_session_cancel_stops_the_prompt(tmp_path: Path) -> None:
         release.set()
         response = client.wait_response(request_id)
         assert response["result"]["stopReason"] == "cancelled"
+        session = client.server._session(session_id)
+        assert session is not None and session.open_calls == {}
+        assert client.server._waiters == {}
     finally:
         client.close()
 
