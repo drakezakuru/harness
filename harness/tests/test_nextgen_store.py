@@ -38,7 +38,8 @@ def fixture_repository(parent: Path) -> Path:
     return root
 
 
-def intent(binding, path="fixtures/one.txt", text="changed", *, number=1, owner="human:one", outcomes=None):
+def intent(binding, path="fixtures/one.txt", text="changed", *, number=1, owner="human:one", outcomes=None,
+           priority=100):
     grant_id = "grant-" + owner
     grant = type("Grant", (), {})()
     # Owner acceptance in this unit fixture is represented explicitly by the adapter,
@@ -54,7 +55,7 @@ def intent(binding, path="fixtures/one.txt", text="changed", *, number=1, owner=
         selected_action="fixture.process", selected_input_json=canonical_json(selected),
         owned_paths=(path,), tools=("deterministic-fixture",), parent_base_sha=binding.base_sha,
         evidence_paths=(path,), budget=AttemptBudget(3, 4, 4), retry=RetryPolicy(3, 0.01),
-        stop=StopSemantics(), accepted_intent=True, fixture=True)
+        stop=StopSemantics(), accepted_intent=True, fixture=True, priority=priority)
 
 
 class Clock:
@@ -116,6 +117,23 @@ class StoreTests(unittest.TestCase):
         self.store.prepare_execution(claim.lease, before)
         self.store.observe_execution(claim.lease, result, before=before,
             current={path: (result.evidence.edits[0].after_sha256, len(b"unit effect"), 0o100600, 1)})
+
+    def review_candidate(self, claim):
+        task = self.store.task(claim.task.task_id)
+        path = task.intent.evidence_paths[0]
+        body = digest_json({path: b"unit effect".hex()}).removeprefix("sha256:")
+        tail = self.store.observe_tail(claim.lease, {path: (
+            hashlib.sha256(b"unit effect").hexdigest(), len(b"unit effect"), 0o100600, 1)})
+        self.store.record_review(claim.lease, ReviewVerdict("accepted", task.candidate_digest,
+            "separate-review-plugin", "deterministic-fixture", body, tail),
+            tail_sha256=tail, whole_body_sha256=body)
+
+    def accepted_delivery(self):
+        run = self.claim()
+        claim = self.store.claim(run)
+        self.record_candidate(claim)
+        self.review_candidate(claim)
+        return self.store.outbox()[0], run
 
     def test_accept_intent_before_claim_and_duplicate(self):
         self.initialize()
@@ -403,6 +421,185 @@ class StoreTests(unittest.TestCase):
                            pid_alive=lambda _: False)
         with self.assertRaises(StoreError):
             bad.introspect()
+
+    def test_priority_claim_order_and_claim_event_priority(self):
+        low = intent(self.binding, "fixtures/one.txt", number=1, owner="human:one", priority=10)
+        high = intent(self.binding, "fixtures/two.txt", number=2, owner="human:two", priority=9000)
+        self.store.initialize(self.binding, self.policy, (low, high), digest_json({"fixture": "priority"}))
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertEqual(first.task.task_id, "task-2")
+        self.assertEqual(first.task.priority, 9000)
+        claimed_events = [event for event in self.store.events() if event["kind"] == "attempt.claimed"]
+        self.assertEqual(claimed_events[-1]["payload"], {
+            "attempt": first.attempt.number, "budget": first.task.intent.budget.to_dict(), "priority": 9000})
+        self.record_candidate(first)
+        self.review_candidate(first)
+        second = self.store.claim(run)
+        self.assertEqual(second.task.task_id, "task-1")
+        claimed_events = [event for event in self.store.events() if event["kind"] == "attempt.claimed"]
+        self.assertEqual(claimed_events[-1]["payload"], {
+            "attempt": second.attempt.number, "budget": second.task.intent.budget.to_dict(), "priority": 10})
+
+    def test_equal_priority_claim_keeps_fifo_rowid_order(self):
+        tied_one = intent(self.binding, "fixtures/one.txt", number=1, owner="human:one", priority=500)
+        tied_two = intent(self.binding, "fixtures/two.txt", number=2, owner="human:two", priority=500)
+        self.store.initialize(self.binding, self.policy, (tied_two, tied_one), digest_json({"fixture": "fifo"}))
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertEqual(first.task.task_id, "task-1")
+        self.assertEqual(first.task.priority, 500)
+        self.record_candidate(first)
+        self.review_candidate(first)
+        second = self.store.claim(run)
+        self.assertEqual(second.task.task_id, "task-2")
+
+    def test_status_capacity_is_read_only_and_tracks_queue_and_review(self):
+        self.assertEqual(self.store.status(), {"initialized": False, "status": "uninitialized"})
+        self.initialize()
+        database = self.base / "state" / "state.sqlite3"
+        before_bytes = database.read_bytes()
+        before_position = self.store.event_position()
+        before_tasks = [task.to_dict() for task in self.store.tasks()]
+        before_outbox = [item.to_dict() for item in self.store.outbox()]
+        expected = {"max_pending_candidates": 2, "pending_review_candidates": 0,
+                    "new_candidate_admitted": True, "queued": 2,
+                    "retry_wait": 0, "backoff_waiting": 0}
+        for _ in range(3):
+            self.assertEqual(self.store.status()["capacity"], expected)
+        self.assertEqual(self.store.event_position(), before_position)
+        self.assertEqual([task.to_dict() for task in self.store.tasks()], before_tasks)
+        self.assertEqual([item.to_dict() for item in self.store.outbox()], before_outbox)
+        self.assertEqual(database.read_bytes(), before_bytes)
+        run = self.claim()
+        claimed = self.store.claim(run)
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 2, "pending_review_candidates": 0,
+            "new_candidate_admitted": True, "queued": 1,
+            "retry_wait": 0, "backoff_waiting": 0})
+        self.record_candidate(claimed)
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 2, "pending_review_candidates": 1,
+            "new_candidate_admitted": True, "queued": 1,
+            "retry_wait": 0, "backoff_waiting": 0})
+        self.review_candidate(claimed)
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 2, "pending_review_candidates": 0,
+            "new_candidate_admitted": True, "queued": 1,
+            "retry_wait": 0, "backoff_waiting": 0})
+
+    def test_status_capacity_reports_policy_review_backpressure(self):
+        self.policy = NextGenPolicy(self.grant, max_pending_candidates=1)
+        self.initialize()
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 1, "pending_review_candidates": 0,
+            "new_candidate_admitted": True, "queued": 2,
+            "retry_wait": 0, "backoff_waiting": 0})
+        run = self.claim()
+        claimed = self.store.claim(run)
+        self.record_candidate(claimed)
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 1, "pending_review_candidates": 1,
+            "new_candidate_admitted": False, "queued": 1,
+            "retry_wait": 0, "backoff_waiting": 0})
+        self.review_candidate(claimed)
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 1, "pending_review_candidates": 0,
+            "new_candidate_admitted": True, "queued": 1,
+            "retry_wait": 0, "backoff_waiting": 0})
+        next_claim = self.store.claim(run)
+        self.assertEqual(next_claim.task.task_id, "task-2")
+
+    def test_status_capacity_tracks_pause_and_backoff(self):
+        self.initialize()
+        self.store.pause_owner("human:two", command_id="pause-two-capacity")
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 2, "pending_review_candidates": 0,
+            "new_candidate_admitted": True, "queued": 1,
+            "retry_wait": 0, "backoff_waiting": 0})
+        run = self.claim()
+        claimed = self.store.claim(run)
+        self.store.prepare_execution(claimed.lease, {"fixtures/one.txt": None})
+        self.store.observe_execution(claimed.lease, self.execution(claimed),
+            before={"fixtures/one.txt": None}, current={})
+        self.assertEqual(self.store.task("task-1").status, TaskStatus.RETRY_WAIT)
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 2, "pending_review_candidates": 0,
+            "new_candidate_admitted": True, "queued": 0,
+            "retry_wait": 1, "backoff_waiting": 1})
+        self.clock.now += 1.0
+        self.assertEqual(self.store.status()["capacity"], {
+            "max_pending_candidates": 2, "pending_review_candidates": 0,
+            "new_candidate_admitted": True, "queued": 0,
+            "retry_wait": 1, "backoff_waiting": 0})
+
+    def test_outbox_threshold_one_dead_letter_event_records_attempts(self):
+        self.initialize()
+        delivery, _run = self.accepted_delivery()
+        first = self.store.begin_delivery(delivery.delivery_id, threshold=1)
+        self.assertEqual((first.status, first.send_attempts), ("sending", 1))
+        dead = self.store.observe_delivery(delivery.delivery_id, "unknown", threshold=1, backoff_seconds=0.0)
+        self.assertEqual((dead.status, dead.send_attempts), ("dead_letter", 1))
+        task = self.store.task("task-1")
+        self.assertEqual((task.status, task.reason), (TaskStatus.BLOCKED, "outbox.unknown_threshold"))
+        events = [event for event in self.store.events() if event["kind"] == "outbox.dead_letter"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["payload"], {"id": delivery.delivery_id, "reconciled": False,
+            "send_attempts": 1, "threshold": 1})
+
+    def test_outbox_threshold_two_dead_letter_event_records_attempts(self):
+        self.initialize()
+        delivery, _run = self.accepted_delivery()
+        first = self.store.begin_delivery(delivery.delivery_id, threshold=2)
+        self.assertEqual((first.status, first.send_attempts), ("sending", 1))
+        unknown = self.store.observe_delivery(delivery.delivery_id, "unknown", threshold=2, backoff_seconds=0.0)
+        self.assertEqual((unknown.status, unknown.send_attempts), ("unknown", 1))
+        self.assertEqual(self.store.task("task-1").status, TaskStatus.REVIEWED)
+        second = self.store.begin_delivery(delivery.delivery_id, threshold=2)
+        self.assertEqual((second.status, second.send_attempts), ("sending", 2))
+        dead = self.store.observe_delivery(delivery.delivery_id, "unknown", threshold=2, backoff_seconds=0.0)
+        self.assertEqual((dead.status, dead.send_attempts), ("dead_letter", 2))
+        task = self.store.task("task-1")
+        self.assertEqual((task.status, task.reason), (TaskStatus.BLOCKED, "outbox.unknown_threshold"))
+        events = [event for event in self.store.events() if event["kind"] == "outbox.dead_letter"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["payload"], {"id": delivery.delivery_id, "reconciled": False,
+            "send_attempts": 2, "threshold": 2})
+
+    def test_outbox_backpressure_event_is_durable_and_reconcilable(self):
+        self.initialize()
+        delivery, _run = self.accepted_delivery()
+        self.store.begin_delivery(delivery.delivery_id, threshold=2)
+        unknown = self.store.observe_delivery(delivery.delivery_id, "unknown", threshold=2, backoff_seconds=0.0)
+        self.assertEqual(unknown.status, "unknown")
+        before = self.store.outbox(pending_only=False)[0]
+        position = self.store.event_position()
+        sending_events = [event for event in self.store.events() if event["kind"] == "outbox.sending"]
+        with self.assertRaisesRegex(StoreError, "outbox:backpressure"):
+            self.store.begin_delivery(delivery.delivery_id, threshold=1)
+        after = self.store.outbox(pending_only=False)[0]
+        self.assertEqual(after, before)
+        self.assertEqual((after.status, after.send_attempts), ("unknown", 1))
+        self.assertEqual(self.store.event_position(), position + 1)
+        events = self.store.events(after=position)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["kind"], "outbox.backpressure")
+        self.assertEqual(events[0]["payload"], {"id": delivery.delivery_id,
+            "send_attempts": 1, "threshold": 1})
+        self.assertEqual([event for event in self.store.events() if event["kind"] == "outbox.sending"],
+                         sending_events)
+        self.store.close()
+        self.store = NextGenStore(self.base / "state", clock=lambda: self.clock.now,
+                                  monotonic=lambda: 0.0, pid_alive=lambda identity: True)
+        self.assertEqual([event["kind"] for event in self.store.events(after=position)],
+                         ["outbox.backpressure"])
+        reconciled = self.store.observe_delivery(delivery.delivery_id, "acknowledged")
+        self.assertEqual((reconciled.status, reconciled.send_attempts), ("sent", 1))
+        self.assertEqual([event for event in self.store.events() if event["kind"] == "outbox.sending"],
+                         sending_events)
+        sent = [event for event in self.store.events() if event["kind"] == "outbox.sent"]
+        self.assertEqual(sent[-1]["payload"], {"id": delivery.delivery_id, "reconciled": True})
+        self.assertEqual(self.store.task("task-1").status, TaskStatus.REVIEWED)
 
     def test_outbox_duplicate_unknown_ack_and_bounded_threshold(self):
         self.initialize()

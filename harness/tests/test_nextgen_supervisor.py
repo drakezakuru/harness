@@ -658,6 +658,28 @@ class DirectCliTest(unittest.TestCase):
             self.assertEqual(store.introspect()["run"]["status"], "fenced")
             self.assertFalse(any(event["kind"] == "recovery.completed" for event in store.events()))
 
+    def test_status_json_reports_capacity_without_writing(self):
+        from io import StringIO
+        with NextGenStore(self.state) as store:
+            store.initialize(self.fixture.binding, self.fixture_config.policy,
+                             self.fixture_config.tasks, self.fixture_config.config_digest)
+            before = store.status()
+            position = store.event_position()
+        out, err = StringIO(), StringIO()
+        rc = nextgen_cli([*self.args, "status"], environ={"PATH": os.environ["PATH"], "HOME": str(self.home)},
+                         stdout=out, stderr=err)
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(err.getvalue(), "")
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["command"], "status")
+        self.assertEqual(json.dumps(payload["status"], sort_keys=True), json.dumps(before, sort_keys=True))
+        self.assertEqual(payload["status"]["capacity"], {
+            "max_pending_candidates": 1, "pending_review_candidates": 0,
+            "new_candidate_admitted": True, "queued": 1,
+            "retry_wait": 0, "backoff_waiting": 0})
+        with NextGenStore(self.state) as store:
+            self.assertEqual(store.event_position(), position)
+
     def test_plugin_contract_and_four_direct_commands(self):
         self.assertEqual(tuple(plugin.name for plugin in PLUGINS), ("nextgen",))
         self.assertFalse(PLUGINS[0].needs_config)
