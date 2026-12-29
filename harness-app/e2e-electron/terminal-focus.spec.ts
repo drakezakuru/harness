@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openCycleDetails } from "../e2e/composer-launch";
@@ -145,6 +146,13 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
     expect(receipt.engine, "launch receipt engine identity").toEqual(engine);
     expect(engine.type, "real Electron engine type").toBe("electron");
     expect(engine.version, "Electron runtime version from the launched app").toMatch(/^\d+\./);
+    // Launch went through @playwright/test's pinned Electron preload loader, not a duplicated custom loader.
+    expect(receipt.loader.preloadFlag, "loader passed to Electron through the -r preload flag").toBe("-r");
+    expect(receipt.loader.path, "resolved Playwright Electron loader path").toMatch(/^\/.*playwright-core\/lib\/server\/electron\/loader\.js$/);
+    expect(existsSync(receipt.loader.path), "pinned Playwright loader file exists on disk").toBe(true);
+    expect(receipt.loader.version, "installed Playwright core version for the loader").toMatch(/^\d+\.\d+\.\d+/);
+    expect(receipt.main.executable, "real Electron executable from main process.execPath").toMatch(/^\//);
+    expect(existsSync(receipt.main.executable), "real Electron executable exists on disk").toBe(true);
     expect(receipt.main.name, "real first-party Electron app name").toBe("Sqwidix");
     expect(receipt.renderer.protocol, "real Electron renderer is loaded through file://").toBe("file:");
     expect(receipt.renderer.bridgeReady, "sandboxed preload bridge is available").toBe(true);
@@ -155,7 +163,30 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
     expect(receipt.isolation.ownerApiBase, "unreachable owner API").toBe("https://127.0.0.1:1");
 
     // Real trusted private project bound through the native picker and preload bridge.
-    const startup = native.diagnostics().startup;
+    const diagnostics = native.diagnostics();
+    const launch = diagnostics.launch;
+    expect(launch, "bounded lifecycle recorded the resolved launch").toBeDefined();
+    if (!launch) throw new Error("bounded lifecycle launch diagnostics missing after Electron readiness");
+    expect(launch.loader, "launch loader matches the runtime receipt").toEqual(receipt.loader);
+    expect(realpathSync(launch.executable), "launch executable resolves to the real Electron binary").toBe(receipt.main.executable);
+    expect(diagnostics.setup.stage, "native project setup completed").toBe("done");
+    expect(diagnostics.setup.prepare, "private project preparation succeeded").toBe("ok");
+    expect(diagnostics.setup.pickerInstall, "constrained picker installed before the window").toBe("ok");
+    expect(diagnostics.setup.folderBind, "folder binding through the real preload bridge succeeded").toBe("ok");
+    expect(diagnostics.setup.bindingReloaded, "renderer reloaded once after binding").toBe(true);
+    expect(diagnostics.setup.pickerReceipt, "native picker receipt summary").toMatchObject({
+      schema: "SQWIDIX_NATIVE_PICKER_RECEIPT", parentVerified: true, selectedTargetVerified: true,
+    });
+    expect(diagnostics.setup.pickerReceipt?.calls, "picker dialog invocations recorded").toBeGreaterThanOrEqual(1);
+    expect(diagnostics.setup.pickerReceipt?.openDirectoryCalls, "constrained openDirectory selections recorded").toBeGreaterThanOrEqual(1);
+    expect(diagnostics.setup.ipc, "bridge app.info and folder.list succeeded").toEqual({ appInfo: "ok", folderList: "ok" });
+    expect(diagnostics.stages.length, "lifecycle recorded stages").toBeGreaterThan(0);
+    expect(diagnostics.stages.every((stage) => stage.outcome === "ok"), "all recorded lifecycle stages succeeded").toBe(true);
+    const stageNames = diagnostics.stages.map((stage) => stage.name);
+    expect(stageNames, "main, window, renderer, project binding and composer stages ran").toEqual(
+      expect.arrayContaining(["Electron main inspection", "First Electron window", "Renderer domcontentloaded", "Project folder binding", "Project folder bound check", "Rendered composer", "Renderer bridge probe"]),
+    );
+    const startup = diagnostics.startup;
     expect(startup, "bounded startup snapshot after bound project is ready").toBeDefined();
     if (!startup) throw new Error("bounded startup snapshot missing after launch");
     expect(startup.phase, "startup snapshot was captured in the composer phase").toBe("composer");
@@ -171,8 +202,9 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
     expect(startup.bridge.folderList.ok, "real preload folder.list succeeds").toBe(true);
     expect(startup.bridge.folderList.ids, "folder.list carries the bound folder").toEqual([boundFolderId]);
     expect(startup.bridge.folderList.names, "folder.list carries the private project name").toEqual([boundFolderName]);
-    expect(startup.project.selectedFolder, "composer project picker shows the bound project").toBe(boundFolderName);
-    expect(startup.project.selectedFolderMatchesBound, "selected folder matches bound folder.list").toBe(true);
+    // The renderer resolves its bound folder through the async folder.list effect after reload; wait on the
+    // live DOM rather than requiring the earlier snapshot to have caught the already-updated label.
+    await expect(page.locator(".hc-composer-proj .hc-folder"), "composer project picker shows the bound project").toHaveText(boundFolderName);
     expect(startup.selectors.composer, "composer rendered for the bound project").toBeGreaterThan(0);
     expect(startup.selectors.visibleMessageTextboxes, "visible Message textbox rendered").toBeGreaterThan(0);
     expect(startup.errors.pageErrorCount, "no renderer page errors during startup").toBe(0);
@@ -187,4 +219,8 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
   } finally {
     await native.cleanup();
   }
+  const cleanup = native.diagnostics().cleanup;
+  expect(cleanup.profileRemoved, "temporary private profile removed after Electron exit").toBe(true);
+  expect(cleanup.exitConfirmed, "Electron process exit confirmed after bounded cleanup").toBe(true);
+  expect(cleanup.issues, "bounded native cleanup recorded no issues").toEqual([]);
 });
