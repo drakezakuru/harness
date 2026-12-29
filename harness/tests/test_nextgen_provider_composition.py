@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -986,8 +987,18 @@ def test_pair_opt_in_real_http_overlap_fresh_children_budgets_and_correlation(tm
 
         monkeypatch.setattr(provider_cli, "trusted_provider_runner", recording_factory)
         monkeypatch.setattr(NextGenExecutor, "run", recording_executor)
+        composition_reads = []
+        original_read_private_json = provider_cli.read_private_json
+
+        def counting_read_private_json(path):
+            if str(path) == str(case["composition"]):
+                composition_reads.append(path)
+            return original_read_private_json(path)
+
+        monkeypatch.setattr(provider_cli, "read_private_json", counting_read_private_json)
         rc, out, err, _args = invoke(case, "run-offline", "--pair-reviews")
         assert rc == 0, err
+        assert len(composition_reads) == 1
         result = json.loads(out)
         assert_run_schemas(result)
         receipt = result["receipt"]
@@ -1562,6 +1573,356 @@ def test_pair_live_is_rejected_before_old_ack_or_credentials(tmp_path, monkeypat
         assert rc == 2 and not out and "pair_live_requires_distinct_ack" in err
         assert provider.calls == [] and not case["state"].exists()
         assert_parent_clean(case)
+
+
+class _SingleLoadStop(BaseException):
+    pass
+
+
+def _assert_static_provider_error(stderr, code, case):
+    assert stderr == canonical({"error": code}).decode("utf-8") + "\n"
+    assert "offline-test-value" not in stderr
+    for value in (case["composition"], case["harness"], case["state"], case["source"]):
+        assert str(value) not in stderr
+
+
+def _synthetic_stub(mode="offline-admission"):
+    return SimpleNamespace(url="http://127.0.0.1:9/v1", mode=mode, calls=[], target_content="")
+
+
+def test_run_offline_single_composition_read_binds_offline_snapshot(tmp_path, monkeypatch):
+    provider = _synthetic_stub("single-load")
+    case = case_files(tmp_path, provider)
+    live_body = dict(case["body"])
+    live_body["decision_ref"] = "owner:one-time-live:offline-ack"
+    live_bytes = canonical(live_body)
+    counters = {"composition_reads": 0, "swapped_after_first": False,
+                "cred_check": 0, "cred_read": 0}
+    original_read = provider_cli.read_private_json
+
+    def read_spy(path):
+        value, raw, reference = original_read(path)
+        if str(path) == str(case["composition"]):
+            counters["composition_reads"] += 1
+            if counters["composition_reads"] == 1:
+                replacement = case["composition"].with_name("composition.replacement")
+                replacement.write_bytes(live_bytes)
+                replacement.chmod(0o600)
+                os.replace(replacement, case["composition"])
+                counters["swapped_after_first"] = True
+        return value, raw, reference
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+
+    def check_spy(_reference):
+        counters["cred_check"] += 1
+
+    def read_secret_spy(_path, **_kwargs):
+        counters["cred_read"] += 1
+        return {}
+
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime._check_secret_reference", check_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", read_secret_spy)
+    ack_calls = []
+
+    def ack_forbidden(*_args, **_kwargs):
+        ack_calls.append(1)
+        raise AssertionError("run-offline must not consume a live ack")
+
+    monkeypatch.setattr(provider_cli, "_consume_live_ack", ack_forbidden)
+    runner_calls = []
+
+    def runner_spy(_binding, composition, *, store, pair_reviews=False):
+        runner_calls.append((composition.offline, pair_reviews))
+        raise _SingleLoadStop()
+
+    monkeypatch.setattr(provider_cli, "trusted_provider_runner", runner_spy)
+    socket_attempts = []
+
+    def socket_forbidden(*_args, **_kwargs):
+        socket_attempts.append(1)
+        raise AssertionError("socket forbidden")
+
+    monkeypatch.setattr("socket.socket", socket_forbidden)
+    with pytest.raises(_SingleLoadStop):
+        invoke(case, "run-offline")
+    assert counters["composition_reads"] == 1
+    assert counters["swapped_after_first"] is True
+    assert runner_calls == [(True, False)]
+    assert counters["cred_check"] == counters["cred_read"] == 1
+    assert ack_calls == [] and socket_attempts == []
+    assert case["state"].exists() and (case["state"] / "state.sqlite3").exists()
+    assert provider.calls == []
+    assert_parent_clean(case)
+
+
+def test_run_offline_rejects_live_composition_before_credentials_or_state(tmp_path, monkeypatch):
+    provider = _synthetic_stub("wrong-mode")
+    case = case_files(tmp_path, provider, live=True)
+    counters = {"composition_reads": 0, "cred_check": 0, "cred_read": 0,
+                "ack_calls": 0, "runner_calls": 0, "socket_attempts": 0}
+    original_read = provider_cli.read_private_json
+
+    def read_spy(path):
+        if str(path) == str(case["composition"]):
+            counters["composition_reads"] += 1
+        return original_read(path)
+
+    def check_spy(_reference):
+        counters["cred_check"] += 1
+
+    def read_secret_spy(_path, **_kwargs):
+        counters["cred_read"] += 1
+        return {}
+
+    def forbidden(label):
+        def reject(*_args, **_kwargs):
+            counters[label] += 1
+            raise AssertionError("forbidden edge reached: " + label)
+        return reject
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime._check_secret_reference", check_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", read_secret_spy)
+    monkeypatch.setattr(provider_cli, "_consume_live_ack", forbidden("ack_calls"))
+    monkeypatch.setattr(provider_cli, "trusted_provider_runner", forbidden("runner_calls"))
+    monkeypatch.setattr("socket.socket", forbidden("socket_attempts"))
+    rc, out, err, _args = invoke(case, "run-offline")
+    assert rc == 2 and out == ""
+    _assert_static_provider_error(err, "provider:offline_mode_required", case)
+    assert counters == {"composition_reads": 1, "cred_check": 0, "cred_read": 0,
+                        "ack_calls": 0, "runner_calls": 0, "socket_attempts": 0}
+    assert provider.calls == []
+    assert not case["state"].exists()
+    assert_parent_clean(case)
+
+
+def test_run_once_rejects_offline_composition_before_credentials_ack_state(tmp_path, monkeypatch):
+    provider = _synthetic_stub("wrong-mode-offline")
+    case = case_files(tmp_path, provider)
+    ack_path = tmp_path / "absent-live-ack.json"
+    counters = {"composition_reads": 0, "cred_check": 0, "cred_read": 0,
+                "ack_calls": 0, "ack_reads": 0, "runner_calls": 0, "socket_attempts": 0}
+    original_read = provider_cli.read_private_json
+
+    def read_spy(path):
+        if str(path) == str(case["composition"]):
+            counters["composition_reads"] += 1
+        elif str(path) == str(ack_path):
+            counters["ack_reads"] += 1
+        return original_read(path)
+
+    def check_spy(_reference):
+        counters["cred_check"] += 1
+
+    def read_secret_spy(_path, **_kwargs):
+        counters["cred_read"] += 1
+        return {}
+
+    def ack_spy(*_args, **_kwargs):
+        counters["ack_calls"] += 1
+        raise ProviderConfigError("provider:live_ack_mismatch")
+
+    def forbidden(label):
+        def reject(*_args, **_kwargs):
+            counters[label] += 1
+            raise AssertionError("forbidden edge reached: " + label)
+        return reject
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime._check_secret_reference", check_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", read_secret_spy)
+    monkeypatch.setattr(provider_cli, "_consume_live_ack", ack_spy)
+    monkeypatch.setattr(provider_cli, "trusted_provider_runner", forbidden("runner_calls"))
+    monkeypatch.setattr("socket.socket", forbidden("socket_attempts"))
+    rc, out, err, _args = invoke(case, "run-once", "--live-ack", str(ack_path))
+    assert rc == 2 and out == ""
+    _assert_static_provider_error(err, "provider:live_mode_required", case)
+    assert counters == {"composition_reads": 1, "cred_check": 0, "cred_read": 0,
+                        "ack_calls": 0, "ack_reads": 0, "runner_calls": 0, "socket_attempts": 0}
+    assert provider.calls == []
+    assert not case["state"].exists() and not ack_path.exists()
+    assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_run_once_pair_live_is_rejected_at_dispatch_top_before_load(tmp_path, monkeypatch, live):
+    provider = _synthetic_stub("pair-live-offline" if not live else "pair-live-live")
+    case = case_files(tmp_path, provider, live=live)
+    ack_path = tmp_path / "absent-live-ack.json"
+    calls = {"reads": [], "cred_check": 0, "cred_read": 0, "ack_calls": 0,
+             "runner_calls": 0, "socket_attempts": 0}
+
+    def read_spy(path):
+        calls["reads"].append(str(path))
+        raise AssertionError("pair-live gate must precede every private config read")
+
+    def check_spy(_reference):
+        calls["cred_check"] += 1
+
+    def read_secret_spy(_path, **_kwargs):
+        calls["cred_read"] += 1
+        return {}
+
+    def forbidden(label):
+        def reject(*_args, **_kwargs):
+            calls[label] += 1
+            raise AssertionError("forbidden edge reached: " + label)
+        return reject
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime._check_secret_reference", check_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", read_secret_spy)
+    monkeypatch.setattr(provider_cli, "_consume_live_ack", forbidden("ack_calls"))
+    monkeypatch.setattr(provider_cli, "trusted_provider_runner", forbidden("runner_calls"))
+    monkeypatch.setattr("socket.socket", forbidden("socket_attempts"))
+    rc, out, err, _args = invoke(case, "run-once", "--pair-reviews", "--live-ack", str(ack_path))
+    assert rc == 2 and out == ""
+    _assert_static_provider_error(err, "provider:pair_live_requires_distinct_ack", case)
+    assert calls == {"reads": [], "cred_check": 0, "cred_read": 0, "ack_calls": 0,
+                     "runner_calls": 0, "socket_attempts": 0}
+    assert provider.calls == []
+    assert not case["state"].exists() and not ack_path.exists()
+    assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_literal_pair_live_missing_key_and_ack_is_rejected_without_state(tmp_path, live):
+    private_home = tmp_path / "home"
+    private_home.mkdir(mode=0o700)
+    private_tmp = tmp_path / "tmp"
+    private_tmp.mkdir(mode=0o700)
+    assert stat.S_IMODE(private_home.stat().st_mode) == 0o700
+    assert stat.S_IMODE(private_tmp.stat().st_mode) == 0o700
+    root = tmp_path / "case"
+    root.mkdir(mode=0o700)
+    provider = _synthetic_stub("literal-missing-key")
+    case = case_files(root, provider, live=live)
+    for key_path in (root / "keys").glob("*.key"):
+        key_path.unlink()
+    ack_path = root / "absent-live-ack.json"
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(private_home),
+        "TMPDIR": str(private_tmp), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src") + os.pathsep
+        + str(Path(__file__).resolve().parents[2]),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
+    }
+    args = [sys.executable, "-B", "-m", "sqwidix.nextgen_provider_cli",
+            "run-once", "--composition", str(case["composition"]),
+            "--harness-config", str(case["harness"]), "--state-dir", str(case["state"]),
+            "--live-ack", str(ack_path), "--pair-reviews"]
+    result = subprocess.run(args, cwd=Path(__file__).resolve().parents[1], env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+                            check=False)
+    assert result.returncode == 2 and result.stdout == ""
+    _assert_static_provider_error(result.stderr, "provider:pair_live_requires_distinct_ack", case)
+    assert provider.calls == []
+    assert not case["state"].exists() and not ack_path.exists()
+
+
+@pytest.mark.parametrize("mutation,expected_code", [
+    ("protected", "intent:protected_path"),
+    ("title", "title:invalid"),
+])
+def test_acting_run_offline_checks_policy_and_intent_before_credentials_state(
+        tmp_path, monkeypatch, mutation, expected_code):
+    provider = _synthetic_stub("policy-order")
+    case = case_files(tmp_path, provider)
+    if mutation == "protected":
+        case["body"]["target"] = ".env"
+    else:
+        case["body"]["content"] = "я" * 500
+    case["composition"].write_bytes(canonical(case["body"]))
+    case["composition"].chmod(0o600)
+    counters = {"composition_reads": 0, "cred_check": 0, "cred_read": 0,
+                "ack_calls": 0, "runner_calls": 0, "socket_attempts": 0}
+    original_read = provider_cli.read_private_json
+    real_runner = provider_cli.trusted_provider_runner
+
+    def read_spy(path):
+        if str(path) == str(case["composition"]):
+            counters["composition_reads"] += 1
+        return original_read(path)
+
+    def check_spy(_reference):
+        counters["cred_check"] += 1
+
+    def read_secret_spy(_path, **_kwargs):
+        counters["cred_read"] += 1
+        return {}
+
+    def ack_spy(*_args, **_kwargs):
+        counters["ack_calls"] += 1
+        raise ProviderConfigError("provider:live_ack_mismatch")
+
+    def runner_spy(*args, **kwargs):
+        counters["runner_calls"] += 1
+        return real_runner(*args, **kwargs)
+
+    def socket_forbidden(*_args, **_kwargs):
+        counters["socket_attempts"] += 1
+        raise AssertionError("socket forbidden")
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime._check_secret_reference", check_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", read_secret_spy)
+    monkeypatch.setattr(provider_cli, "_consume_live_ack", ack_spy)
+    monkeypatch.setattr(provider_cli, "trusted_provider_runner", runner_spy)
+    monkeypatch.setattr("socket.socket", socket_forbidden)
+    rc, out, err, _args = invoke(case, "run-offline")
+    assert rc == 2 and out == ""
+    _assert_static_provider_error(err, expected_code, case)
+    assert counters == {"composition_reads": 1, "cred_check": 0, "cred_read": 0,
+                        "ack_calls": 0, "runner_calls": 0, "socket_attempts": 0}
+    assert provider.calls == []
+    assert not case["state"].exists() and not (case["state"] / "state.sqlite3").exists()
+    assert_parent_clean(case)
+
+
+def test_legacy_validate_protected_target_stays_validated_with_established_credentials(
+        tmp_path, monkeypatch):
+    provider = _synthetic_stub("legacy-validate")
+    case = case_files(tmp_path, provider)
+    case["body"]["target"] = ".env"
+    case["composition"].write_bytes(canonical(case["body"]))
+    case["composition"].chmod(0o600)
+    counters = {"composition_reads": 0, "cred_check": 0, "cred_read": 0, "socket_attempts": 0}
+    original_read = provider_cli.read_private_json
+
+    def read_spy(path):
+        if str(path) == str(case["composition"]):
+            counters["composition_reads"] += 1
+        return original_read(path)
+
+    def check_spy(_reference):
+        counters["cred_check"] += 1
+
+    def read_secret_spy(_path, **_kwargs):
+        counters["cred_read"] += 1
+        return {}
+
+    def forbidden(label):
+        def reject(*_args, **_kwargs):
+            counters[label] += 1
+            raise AssertionError("forbidden edge reached: " + label)
+        return reject
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime._check_secret_reference", check_spy)
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", read_secret_spy)
+    monkeypatch.setattr("socket.socket", forbidden("socket_attempts"))
+    rc, out, err, _args = invoke(case, "validate")
+    assert rc == 0 and err == ""
+    result = json.loads(out)
+    assert result["status"] == "validated"
+    assert result["mode"] == "offline-loopback"
+    assert result["provider_calls"] == 0 and result["candidate_created"] is False
+    assert counters == {"composition_reads": 1, "cred_check": 1, "cred_read": 1,
+                        "socket_attempts": 0}
+    assert provider.calls == []
+    assert not case["state"].exists()
+    assert_parent_clean(case)
 
 
 @pytest.mark.parametrize("command", ["stop", "status"])
