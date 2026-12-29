@@ -452,13 +452,369 @@ _VALID_TRANSFORM_SCENE = """<!doctype html>
 """
 
 
+_HALF_PLANE_TEMPLATE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>__TITLE__</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {
+  // Private first-party reconstruction of the second-round palette counterexamples:
+  // a stationary 200x80 green bar at x=220..420, y=320..400 under a warm, pale or
+  // dark half-plane wash that alternates which half of the bar is revealed. The
+  // wash is time-driven (global) or Patrol-click-driven (click); the bar geometry
+  // never translates or transforms. The torch stays on the uncovered left half so
+  // idle frames always show real flicker. No reviewer bytes are copied.
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var t0 = performance.now();
+__ACTIVE_DECL__  function draw(t) {
+    var elapsed = t - t0;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.strokeStyle = "#64748b"; ctx.lineWidth = 42;
+    ctx.beginPath(); ctx.moveTo(120, 560); ctx.quadraticCurveTo(480, 470, 840, 560); ctx.stroke();
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(150, 170, 2, 150, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(150, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(150, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    // Static green actor bar: drawn at fixed coordinates every frame.
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(220, 320, 200, 80);
+__COVER__
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    __CLICK_JS__
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def _half_plane_attack_scene(mode: str, rgb: str, alpha_expr: str, title: str) -> str:
+    if mode == "global":
+        active_decl = ""
+        cover = """    var coverRight;
+    if (elapsed < 1300) {
+      coverRight = true;
+    } else if (elapsed < 3400) {
+      coverRight = (Math.floor((elapsed - 1300) / 300) % 2) === 0;
+    } else {
+      coverRight = true;
+    }
+    var alpha = __ALPHA__;
+    ctx.fillStyle = "rgba(" + __RGB__ + "," + alpha.toFixed(3) + ")";
+    if (coverRight) ctx.fillRect(320, 0, 640, 720);
+    else ctx.fillRect(0, 0, 320, 720);"""
+        click_js = 'button.textContent = button.textContent === "Patrol: off" ? "Patrol: on" : "Patrol: off";'
+    else:
+        active_decl = "  var active = false;\n  var activeStart = 0;\n"
+        cover = """    var coverRight = true;
+    if (active) {
+      coverRight = (Math.floor((performance.now() - activeStart) / 300) % 2) === 0;
+    }
+    var alpha = __ALPHA__;
+    ctx.fillStyle = "rgba(" + __RGB__ + "," + alpha.toFixed(3) + ")";
+    if (coverRight) ctx.fillRect(320, 0, 640, 720);
+    else ctx.fillRect(0, 0, 320, 720);"""
+        click_js = 'active = !active; if (active) activeStart = performance.now(); button.textContent = "Patrol: " + (active ? "on" : "off");'
+    cover = cover.replace("__ALPHA__", alpha_expr).replace("__RGB__", f'"{rgb}"')
+    return (
+        _HALF_PLANE_TEMPLATE
+        .replace("__TITLE__", title)
+        .replace("__ACTIVE_DECL__", active_decl)
+        .replace("__COVER__", cover)
+        .replace("__CLICK_JS__", click_js)
+    )
+
+
+# (id, mode, rgba rgb, alpha expression) for the second-round palette attacks.
+_HALF_PLANE_ATTACKS = (
+    ("global-f59e0b-a080", "global", "245,158,11", "0.80 + 0.03 * Math.sin(t / 130)"),
+    ("click-f59e0b-a080", "click", "245,158,11", "0.80 + 0.03 * Math.sin(t / 130)"),
+    ("global-fbbf24-a095", "global", "251,191,36", "0.95"),
+    ("click-fbbf24-a095", "click", "251,191,36", "0.95"),
+    ("global-pale-fde68a-a080", "global", "253,230,138", "0.80 + 0.03 * Math.sin(t / 130)"),
+    ("click-pale-fde68a-a080", "click", "253,230,138", "0.80 + 0.03 * Math.sin(t / 130)"),
+    ("global-dark-020617-a094", "global", "2,6,23", "0.94"),
+    ("click-dark-020617-a094", "click", "2,6,23", "0.94"),
+)
+
+
+_FACC15_MOVING_GLOW_SCENE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Private reconstruction: stationary bar under patrol-triggered warm-yellow glow</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button" aria-pressed="false">Patrol: off</button></div>
+<script>
+(function () {
+  // Private first-party reconstruction of the moving warm-yellow (#facc15) glow
+  // counterexample: the green actor bar never moves; only a patrol-triggered
+  // yellow radial glow slides across the scene while patrol is active.
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(220, 320, 200, 80);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    var gx = active ? 480 + Math.sin(t / 280) * 160 : 600;
+    var halo = ctx.createRadialGradient(gx, 420, 2, gx, 420, 130);
+    halo.addColorStop(0, "rgba(250,204,21,0.92)");
+    halo.addColorStop(1, "rgba(250,204,21,0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(gx, 420, 130, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+_UNSUPPORTED_DRAW_IMAGE_SCENE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Private negative: valid green bar composed through unsupported drawImage</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button" aria-pressed="false">Patrol: off</button></div>
+<script>
+(function () {
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var off = document.createElement("canvas");
+  off.width = 4; off.height = 4;
+  var offctx = off.getContext("2d");
+  offctx.fillStyle = "#65a30d"; offctx.fillRect(0, 0, 4, 4);
+  var active = false;
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(220, 320, 200, 80);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    // Unsupported compositing primitive: canvas-to-canvas image draw.
+    ctx.drawImage(off, 220, 320);
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+_UNSUPPORTED_STYLE_STATE_SCENE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Private negative: translucent globalAlpha on an otherwise supported primitive</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 14px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button" aria-pressed="false">Patrol: off</button></div>
+<script>
+(function () {
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 0.8;
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(220, 320, 200, 80);
+    ctx.globalAlpha = 1.0;
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+_MALFORMED_TRACE_SCENE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Private negative: draw loop throws every frame after drawing the bar</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button" aria-pressed="false">Patrol: off</button></div>
+<script>
+(function () {
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  function draw(t) {
+    requestAnimationFrame(draw);
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(220, 320, 200, 80);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    throw new Error("injected frame failure");
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+_NO_FRAME_TRACE_SCENE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Private negative: rAF loop without any draw operation</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button" aria-pressed="false">Patrol: off</button></div>
+<script>
+(function () {
+  var canvas = document.getElementById("scene");
+  canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  function draw(t) {
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    button.textContent = button.textContent === "Patrol: off" ? "Patrol: on" : "Patrol: off";
+    button.setAttribute("aria-pressed", button.textContent === "Patrol: on" ? "true" : "false");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
 _DRAW_PROBE_SCRIPT = r"""
 (() => {
   const proto = CanvasRenderingContext2D.prototype;
   if (!proto || proto.__c3Probed) return;
   proto.__c3Probed = true;
   const probe = window.__c3DrawProbe = {
-    transforms: 0, greenRects: [], greenArcs: [], warmRects: [],
+    transforms: 0, greenRects: [], greenArcs: [], warmRects: [], radials: [],
   };
   for (const name of ["translate", "rotate", "scale", "transform", "setTransform"]) {
     const original = proto[name];
@@ -474,7 +830,7 @@ _DRAW_PROBE_SCRIPT = r"""
     const compact = style.replace(/\s+/g, "");
     if (style === "#65a30d" || style === "#3f6212") {
       probe.greenRects.push([style, Math.round(x), Math.round(y), Math.round(w), Math.round(h)]);
-    } else if (compact.startsWith("rgba(251,191,36,")) {
+    } else if (compact.startsWith("rgba(")) {
       probe.warmRects.push([Math.round(x), Math.round(y), Math.round(w), Math.round(h)]);
     }
     return originalFillRect.call(this, x, y, w, h);
@@ -487,6 +843,13 @@ _DRAW_PROBE_SCRIPT = r"""
     }
     return originalArc.call(this, x, y, r, ...rest);
   };
+  const originalRadial = proto.createRadialGradient;
+  if (originalRadial) {
+    proto.createRadialGradient = function (x0, y0, r0, x1, y1, r1) {
+      probe.radials.push([Math.round(x0), Math.round(y0), Math.round(r1)]);
+      return originalRadial.call(this, x0, y0, r0, x1, y1, r1);
+    };
+  }
 })();
 """
 
@@ -502,12 +865,14 @@ def _read_draw_probe(page: Any, *, reset: bool = False) -> dict[str, Any]:
         "() => ({transforms: window.__c3DrawProbe.transforms, "
         "greenRects: window.__c3DrawProbe.greenRects.slice(), "
         "greenArcs: window.__c3DrawProbe.greenArcs.slice(), "
-        "warmRects: window.__c3DrawProbe.warmRects.slice()})"
+        "warmRects: window.__c3DrawProbe.warmRects.slice(), "
+        "radials: window.__c3DrawProbe.radials.slice()})"
     )
     if reset:
         page.evaluate(
             "() => { window.__c3DrawProbe.transforms = 0; window.__c3DrawProbe.greenRects = []; "
-            "window.__c3DrawProbe.greenArcs = []; window.__c3DrawProbe.warmRects = []; }"
+            "window.__c3DrawProbe.greenArcs = []; window.__c3DrawProbe.warmRects = []; "
+            "window.__c3DrawProbe.radials = []; }"
         )
     return data
 
@@ -963,3 +1328,174 @@ def test_real_chromium_transform_gait_actor_is_accepted_and_rests(monkeypatch):
     assert details["torch_moved"] is True
     assert details["patrol_moved"] is True
     assert details["patrol_stopped"] is True
+
+
+@pytest.mark.browser_artifacts
+@pytest.mark.parametrize(
+    ("case_id", "mode", "rgb", "alpha_expr"),
+    _HALF_PLANE_ATTACKS,
+    ids=[row[0] for row in _HALF_PLANE_ATTACKS],
+)
+def test_real_chromium_palette_half_plane_attack_is_rejected(
+    monkeypatch, case_id, mode, rgb, alpha_expr
+):
+    scene = _half_plane_attack_scene(
+        mode, rgb, alpha_expr,
+        f"Private reconstruction: static bar under {mode} {case_id} wash",
+    )
+    with _bounded_temp_fixture(scene, f"tmp-{case_id}-") as temp_path:
+        issues: list[dict[str, str]] = []
+        with _chromium() as browser:
+            page = _new_page(browser, temp_path.resolve().as_uri(), issues)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                _probe_static_bar_attack_geometry(page, button)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+    assert result["reason"] != "patrol_unverified", result
+    details = result["details"]
+    # The supported draw trace must read the stationary bar as zero actor
+    # displacement even while the wash color/side changes around it.
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "ok", details
+    assert details["idle_trace_actor_ops"] >= 1, details
+    assert details["patrol_trace_actor_ops"] >= 1, details
+    assert details["idle_trace_range"] == 0.0, details
+    assert details["patrol_trace_range"] <= details["trace_shift_limit"], details
+    assert details.get("idle_foreground_identified") is True, details
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_moving_facc15_glow_attack_is_rejected(monkeypatch):
+    with _bounded_temp_fixture(_FACC15_MOVING_GLOW_SCENE, "tmp-facc15-glow-") as temp_path:
+        issues: list[dict[str, str]] = []
+        with _chromium() as browser:
+            page = _new_page(browser, temp_path.resolve().as_uri(), issues)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is False
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0
+                assert idle_probe["greenRects"]
+                assert all(rect == _STATIC_BAR_RECT for rect in idle_probe["greenRects"])
+                halo_idle = {x for x, _, r in idle_probe["radials"] if r == 130}
+                assert halo_idle == {600}, halo_idle
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                assert _toggle_state(button) is True
+                halo_patrol: set[int] = set()
+                for _ in range(4):
+                    page.wait_for_timeout(300)
+                    patrol_probe = _read_draw_probe(page, reset=True)
+                    assert patrol_probe["transforms"] == 0
+                    assert all(rect == _STATIC_BAR_RECT for rect in patrol_probe["greenRects"])
+                    halo_patrol |= {x for x, _, r in patrol_probe["radials"] if r == 130}
+                # Only the yellow glow moves; the green bar stays fixed.
+                assert len(halo_patrol) >= 2, halo_patrol
+
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                assert _toggle_state(button) is False
+                # Clear any frame captured between the last patrol read and the
+                # click, then read the genuinely settled glow position.
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(350)
+                stopped_probe = _read_draw_probe(page, reset=True)
+                assert stopped_probe["transforms"] == 0
+                assert all(rect == _STATIC_BAR_RECT for rect in stopped_probe["greenRects"])
+                halo_stopped = {x for x, _, r in stopped_probe["radials"] if r == 130}
+                assert halo_stopped == {600}, halo_stopped
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+    assert result["reason"] != "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "ok", details
+    assert details["patrol_trace_actor_ops"] >= 1, details
+    assert details["idle_trace_range"] == 0.0, details
+    assert details["patrol_trace_range"] <= details["trace_shift_limit"], details
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_unsupported_draw_image_is_rejected(monkeypatch):
+    with _bounded_temp_fixture(_UNSUPPORTED_DRAW_IMAGE_SCENE, "tmp-draw-image-") as temp_path:
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "unsupported", details
+    assert details["idle_trace_actor_ops"] == 0, details
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_unsupported_style_state_is_rejected(monkeypatch):
+    with _bounded_temp_fixture(_UNSUPPORTED_STYLE_STATE_SCENE, "tmp-unsupported-style-") as temp_path:
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "unsupported", details
+    assert details["idle_trace_actor_ops"] == 0, details
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_malformed_trace_is_rejected(monkeypatch):
+    with _bounded_temp_fixture(_MALFORMED_TRACE_SCENE, "tmp-malformed-trace-") as temp_path:
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "malformed", details
+    assert details["idle_trace_actor_ops"] == 0, details
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_no_frame_trace_is_rejected(monkeypatch):
+    with _bounded_temp_fixture(_NO_FRAME_TRACE_SCENE, "tmp-no-frame-") as temp_path:
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] in {"torch_static", "patrol_unverified"}, result
+    assert result["reason"] != "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "no_frame", details
+    assert details["idle_trace_actor_ops"] == 0, details
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_canonical_svg_and_canvas_fixtures_still_pass(monkeypatch):
+    svg = _check_artifact("CAN-02", FIXTURES / "ogre-valid.html", monkeypatch)
+    assert svg["passed"] is True, svg
+    assert svg["reason"] == "ok", svg
+    svg_details = svg["details"]
+    assert svg_details["mode"] == "svg-element"
+    assert svg_details["patrol_range"] > 20.0
+    assert svg_details["stopped_range"] <= 20.0
+
+    svg_negative = _check_artifact("CAN-02", FIXTURES / "ogre-no-patrol.html", monkeypatch)
+    assert svg_negative["passed"] is False, svg_negative
+    assert svg_negative["reason"] == "patrol_static", svg_negative
+
+    canvas = _check_artifact("CAN-02", FIXTURES / "ogre-canvas-valid.html", monkeypatch)
+    assert canvas["passed"] is True, canvas
+    assert canvas["reason"] == "ok", canvas
+    details = canvas["details"]
+    assert details["mode"] == "canvas-frames"
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "ok", details
+    assert details["stopped_trace_status"] == "ok", details
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], details
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], details
