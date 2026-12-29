@@ -24,7 +24,8 @@ from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
 from .children import (ChildStateError, _require_trusted_owner_id, _validate_isolation_note, child_finished_state,
-                       child_spawned_payload, child_step_detail, child_step_kind, child_summary_text)
+                       child_spawned_payload, child_step_detail, child_step_kind, child_summary_text,
+                       is_workspace_writer)
 from harness.code_search import ReadTracker
 from harness.compaction import emergency_compact
 from harness.config import DEFAULT_MAX_CONSECUTIVE_TIMEOUTS, DEFAULT_TOOL_TIMEOUT_S, Config, ModelConfig
@@ -1260,7 +1261,7 @@ class AgentLoop:
                         raise ToolError(
                             "worktree_unavailable: workspace не git-репозиторий; нужен isolation_note для shared"
                         )
-                    if background and "write" in rights:
+                    if background and is_workspace_writer(rights):
                         self._persist_isolation_event("child_isolation_failed", {
                             "child_id": child_id, "role": role, "requested": "worktree",
                             "fallback": None, "reason": "worktree_unavailable",
@@ -1302,7 +1303,7 @@ class AgentLoop:
                         raise RuntimeError("git worktree add не создал каталог")
                 except Exception as exc:  # noqa: BLE001 — strict refuses; legacy falls back visibly
                     if strict:
-                        if background and "write" in rights:
+                        if background and is_workspace_writer(rights):
                             self._persist_isolation_event("child_isolation_failed", {
                                 "child_id": child_id, "role": role, "requested": "worktree",
                                 "fallback": None, "reason": "worktree_unavailable",
