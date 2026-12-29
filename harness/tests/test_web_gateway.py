@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -1146,3 +1147,450 @@ def test_status_observed_redaction_failure_fails_closed_and_bounds_text(
         passthrough = json.loads(passthrough_body.decode("utf-8"))
         assert passthrough["freshness"] == "unknown"
         assert passthrough["error"]["code"] == "status_redaction_unavailable"
+
+
+def _deep_nested_dict(depth: int) -> dict[str, Any]:
+    root: dict[str, Any] = {}
+    current = root
+    for _ in range(depth):
+        nxt: dict[str, Any] = {}
+        current["a"] = nxt
+        current = nxt
+    return root
+
+
+def test_status_provider_invalid_values_are_total_typed_and_log_safe(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    marker = _FAKE_SECRET_MARKER
+    holder: dict[str, Any] = {}
+
+    class _ExplodingMapping(Mapping):
+        def __getitem__(self, key: Any) -> Any:
+            raise RuntimeError(f"mapping exploded {marker}")
+
+        def __iter__(self):
+            raise RuntimeError(f"mapping exploded {marker}")
+
+        def __len__(self) -> int:
+            return 1
+
+        def items(self):
+            raise RuntimeError(f"mapping exploded {marker}")
+
+    def _provider() -> Any:
+        return holder["fn"]()
+
+    cyclic_map: dict[str, Any] = {}
+    cyclic_map["self"] = cyclic_map
+    cyclic_list: list[Any] = []
+    cyclic_list.append(cyclic_list)
+
+    cases: list[tuple[str, Any, str, str, str]] = [
+        (
+            "raising",
+            lambda: (_ for _ in ()).throw(RuntimeError(f"provider exploded {marker}")),
+            "status_provider_unavailable",
+            "unreadable",
+            "provider_unavailable",
+        ),
+        ("none", lambda: None, "status_provider_invalid", "invalid", "provider_invalid"),
+        ("string", lambda: "abc", "status_provider_invalid", "invalid", "provider_invalid"),
+        ("int", lambda: 42, "status_provider_invalid", "invalid", "provider_invalid"),
+        ("empty_list", lambda: [], "status_provider_invalid", "invalid", "provider_invalid"),
+        (
+            "iterable_pairs",
+            lambda: [("state", "active")],
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        ("bytes", lambda: b"abc", "status_provider_invalid", "invalid", "provider_invalid"),
+        ("object", lambda: object(), "status_provider_invalid", "invalid", "provider_invalid"),
+        (
+            "bytes_value",
+            lambda: {"blob": b"abc"},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "object_value",
+            lambda: {"obj": object()},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "nan",
+            lambda: {"n": float("nan")},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "positive_infinity",
+            lambda: {"n": float("inf")},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "negative_infinity",
+            lambda: {"n": float("-inf")},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "cyclic_mapping",
+            lambda: cyclic_map,
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "cyclic_list",
+            lambda: {"cycle": cyclic_list},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "deep_provider_value",
+            lambda: {"deep": _deep_nested_dict(1000)},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "non_string_key",
+            lambda: {1: "x"},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "exploding_mapping",
+            lambda: _ExplodingMapping(),
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+        (
+            "invalid_unicode",
+            lambda: {"state": "\ud800"},
+            "status_provider_invalid",
+            "invalid",
+            "provider_invalid",
+        ),
+    ]
+
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-provider-errors",
+        status_provider=_provider,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        for label, fn, expected_code, expected_category, expected_reason in cases:
+            holder["fn"] = fn
+            st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+            st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+            assert st_legacy == 200, label
+            assert st_observed == 200, label
+            marker_bytes = marker.encode("utf-8")
+            assert marker_bytes not in legacy_body, label
+            assert marker_bytes not in observed_body, label
+            assert b"provider exploded" not in legacy_body, label
+            assert b"provider exploded" not in observed_body, label
+            legacy = json.loads(legacy_body.decode("utf-8"))
+            observed = json.loads(observed_body.decode("utf-8"))
+            assert legacy["ok"] is True, label
+            assert legacy["state"] == "unknown", label
+            assert legacy["error"]["type"] == "error", label
+            assert legacy["error"]["code"] == expected_code, (label, legacy)
+            assert legacy["error"]["category"] == expected_category, label
+            assert 0 < len(legacy["error"]["message"]) <= 240, label
+            assert observed["ok"] is True, label
+            assert observed["schema"] == "sqwidix.web.status.observed.v1", label
+            _assert_utc_iso(observed["observed_at"])
+            assert observed["freshness"] == "unknown", label
+            assert observed["observation"]["source"] == "status_provider", label
+            assert observed["observation"]["status"] == "unknown", label
+            assert observed["observation"]["state_observed"] is False, label
+            assert observed["observation"]["freshness_reason"] == expected_reason, label
+            assert observed["error"]["type"] == "error", label
+            assert observed["error"]["code"] == expected_code, (label, observed)
+            assert observed["error"]["category"] == expected_category, label
+            assert 0 < len(observed["error"]["message"]) <= 240, label
+
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert marker not in combined
+    assert "provider exploded" not in combined
+    assert "mapping exploded" not in combined
+    assert "RuntimeError" not in combined
+    assert "Traceback" not in captured.err
+
+
+def test_status_reserved_fields_redaction_keys_and_collisions(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    marker = _FAKE_SECRET_MARKER
+    holder: dict[str, Any] = {}
+
+    def _provider() -> Any:
+        return holder["fn"]()
+
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-reserved",
+        status_provider=_provider,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+
+        # Provider data must not override trusted envelope/reserved fields.
+        holder["fn"] = lambda: {
+            "ok": False,
+            "schema": "bogus.schema",
+            "observed_at": "not-a-time",
+            "freshness": "fresh",
+            "observation": {"source": "evil", "state_observed": True},
+            "error": {"code": "evil"},
+            "state": "active",
+            "capabilities": ["evil"],
+        }
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["ok"] is True
+        assert legacy["state"] == "active"
+        assert legacy["capabilities"] == list(WEB_CAPABILITIES)
+        assert observed["ok"] is True
+        assert observed["schema"] == "sqwidix.web.status.observed.v1"
+        _assert_utc_iso(observed["observed_at"])
+        assert observed["freshness"] == "unknown"
+        assert observed["error"] is None
+        assert observed["observation"]["source"] == "status_provider"
+        assert observed["observation"]["status"] == "observed"
+        assert observed["observation"]["state_observed"] is True
+        assert observed["observation"]["freshness_reason"] == "provider_has_no_artifact_timestamp"
+        assert observed["state"] == "active"
+        assert observed["capabilities"] == list(WEB_CAPABILITIES)
+
+        # Two secret-bearing provider keys collapse after redaction: typed failure, no overwrite.
+        holder["fn"] = lambda: {marker + "a": "value-a", marker + "b": "value-b"}
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        assert marker.encode("utf-8") not in legacy_body
+        assert marker.encode("utf-8") not in observed_body
+        assert b"value-a" not in legacy_body and b"value-b" not in legacy_body
+        assert b"value-a" not in observed_body and b"value-b" not in observed_body
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["ok"] is True
+        assert legacy["error"]["code"] == "status_redaction_collision"
+        assert legacy["error"]["category"] == "invalid"
+        assert observed["ok"] is True
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["status"] == "unknown"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["observation"]["freshness_reason"] == "redaction_collision"
+        assert observed["error"]["code"] == "status_redaction_collision"
+        assert observed["error"]["category"] == "invalid"
+        assert 0 < len(observed["error"]["message"]) <= 240
+
+        # Two long provider keys collapse after 64-char key truncation on the observed view.
+        long_a = "k" * 65 + "a"
+        long_b = "k" * 65 + "b"
+        holder["fn"] = lambda: {long_a: "first-value", long_b: "second-value"}
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["ok"] is True
+        assert "error" not in legacy
+        assert long_a in legacy and long_b in legacy
+        assert observed["ok"] is True
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["error"]["code"] == "status_redaction_collision"
+        assert b"first-value" not in observed_body and b"second-value" not in observed_body
+
+        # Legacy provider route must redact secret-bearing mapping keys and values.
+        holder["fn"] = lambda: {marker: "legacy-value", "note": marker, "state": "active"}
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        assert marker.encode("utf-8") not in legacy_body
+        assert marker.encode("utf-8") not in observed_body
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["ok"] is True
+        assert legacy["state"] == "active"
+        assert legacy["[секрет вырезан]"] == "legacy-value"
+        assert legacy["note"] == "[секрет вырезан]"
+        assert observed["ok"] is True
+        assert observed["state"] == "active"
+        assert observed["note"] == "[секрет вырезан]"
+        assert observed["error"] is None
+
+    captured = capsys.readouterr()
+    assert marker not in (captured.out + captured.err)
+    assert "Traceback" not in captured.err
+
+
+def test_status_observed_deep_artifact_and_redaction_collision_fail_closed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    marker = _FAKE_SECRET_MARKER
+    additive = {"schema", "observed_at", "freshness", "observation", "error"}
+
+    deep_dir = tmp_path / "deep-artifact"
+    deep_dir.mkdir()
+    deep_checkpoint = {"version": 3, "step": 1, "stage": _deep_nested_dict(1000)}
+    deep_path = deep_dir / "checkpoint.json"
+    deep_path.write_text(json.dumps(deep_checkpoint), encoding="utf-8")
+    assert deep_path.stat().st_size < 65536
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-deep",
+        session_dir=deep_dir,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["ok"] is True
+        assert legacy["state"] == "idle"
+        assert "stage" not in legacy
+        assert observed["ok"] is True
+        assert observed["schema"] == "sqwidix.web.status.observed.v1"
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["source"] == "checkpoint.json"
+        assert observed["observation"]["status"] == "unreadable"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["error"]["type"] == "error"
+        assert observed["error"]["code"] == "status_artifact_invalid_type"
+        assert observed["error"]["category"] == "invalid"
+        assert 0 < len(observed["error"]["message"]) <= 240
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+
+    collision_dir = tmp_path / "collision-artifact"
+    collision_dir.mkdir()
+    collision_checkpoint = {
+        "version": 3,
+        "step": 1,
+        "stage": {marker + "a": "first-value", marker + "b": "second-value"},
+    }
+    collision_path = collision_dir / "checkpoint.json"
+    collision_path.write_text(json.dumps(collision_checkpoint), encoding="utf-8")
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-collision",
+        session_dir=collision_dir,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        assert marker.encode("utf-8") not in legacy_body
+        assert marker.encode("utf-8") not in observed_body
+        assert b"first-value" not in legacy_body and b"second-value" not in legacy_body
+        assert b"first-value" not in observed_body and b"second-value" not in observed_body
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["ok"] is True
+        assert legacy["state"] == "active"
+        assert legacy["stage"] == "[redaction unavailable]"
+        assert observed["ok"] is True
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["status"] == "unknown"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["observation"]["freshness_reason"] == "redaction_collision"
+        assert observed["error"]["code"] == "status_redaction_collision"
+        assert observed["error"]["category"] == "invalid"
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+
+    captured = capsys.readouterr()
+    assert marker not in (captured.out + captured.err)
+    assert "RecursionError" not in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_status_artifact_bound_and_timestamp_semantics_preserved(tmp_path: Path) -> None:
+    session_dir = tmp_path / "bound-session"
+    session_dir.mkdir()
+    path = session_dir / "handoff.json"
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-bound",
+        session_dir=session_dir,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+
+        future = (datetime.now(UTC) + timedelta(seconds=600)).isoformat().replace("+00:00", "Z")
+        path.write_text(
+            json.dumps({"status": "finished", "outcome": "completed", "created_at": future}),
+            encoding="utf-8",
+        )
+        _, _, body = _status_get(gw, cookie_val, "?view=observed")
+        observed = json.loads(body.decode("utf-8"))
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["error"]["code"] == "status_observation_clock_skew"
+        assert observed["error"]["category"] == "unknown"
+
+        now_z = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        base = json.dumps(
+            {"status": "finished", "outcome": "completed", "stop_reason": "finish", "created_at": now_z},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        exact = base + b" " * (65536 - len(base))
+        path.write_bytes(exact)
+        assert path.stat().st_size == 65536
+        _, _, legacy_body = _status_get(gw, cookie_val)
+        _, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "finished"
+        assert observed["freshness"] == "fresh"
+        assert observed["observation"]["state_observed"] is True
+        assert observed["error"] is None
+
+        path.write_bytes(base + b" " * (65537 - len(base)))
+        assert path.stat().st_size == 65537
+        _, _, body = _status_get(gw, cookie_val, "?view=observed")
+        observed = json.loads(body.decode("utf-8"))
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["error"]["code"] == "status_artifact_too_large"
+
+        path.write_bytes(b"\xff\xfe")
+        _, _, body = _status_get(gw, cookie_val, "?view=observed")
+        observed = json.loads(body.decode("utf-8"))
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["error"]["code"] == "status_artifact_invalid_encoding"
+
+        path.unlink()
+        path.mkdir()
+        _, _, body = _status_get(gw, cookie_val, "?view=observed")
+        observed = json.loads(body.decode("utf-8"))
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["observation"]["status"] == "unreadable"
+        assert observed["error"]["code"] == "status_artifact_not_regular"
+        path.rmdir()

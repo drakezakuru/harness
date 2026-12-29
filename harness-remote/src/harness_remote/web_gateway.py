@@ -148,6 +148,10 @@ _STATUS_OBSERVED_SCHEMA = "sqwidix.web.status.observed.v1"
 _STATUS_ALLOWED_VIEWS: frozenset[str] = frozenset({"observed"})
 _STATUS_STALE_AFTER_SECONDS = 600.0
 _STATUS_MAX_TEXT_CHARS = 240
+_STATUS_MAX_KEY_CHARS = 64
+_STATUS_MAX_JSON_DEPTH = 64
+_STATUS_MAX_PROVIDER_NODES = 4096
+_STATUS_MAX_INT_ABS = 10 ** 100
 _REDACTION_UNAVAILABLE = "[redaction unavailable]"
 
 
@@ -204,8 +208,42 @@ class WebGatewayConfig:
             raise WebAuthConfigError("sse_keepalive_seconds must be positive")
 
 
+class _StatusSanitizeError(Exception):
+    """Internal bounded-validation failure carrying only a static reason code."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class _StatusSanitizeLimits:
+    max_depth: int
+    max_nodes: int
+    max_text_chars: int | None
+    max_key_chars: int | None
+
+
+_OBSERVED_SANITIZE_LIMITS = _StatusSanitizeLimits(
+    max_depth=_STATUS_MAX_JSON_DEPTH,
+    max_nodes=_STATUS_MAX_PROVIDER_NODES,
+    max_text_chars=_STATUS_MAX_TEXT_CHARS,
+    max_key_chars=_STATUS_MAX_KEY_CHARS,
+)
+_LEGACY_SANITIZE_LIMITS = _StatusSanitizeLimits(
+    max_depth=_STATUS_MAX_JSON_DEPTH,
+    max_nodes=_STATUS_MAX_PROVIDER_NODES,
+    max_text_chars=None,
+    max_key_chars=None,
+)
+
+
 def _fail_closed_redact_text(value: str, *, max_chars: int | None = None) -> tuple[str, bool]:
     """Return ``(text, failed)``; any redactor failure yields a safe placeholder."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return _REDACTION_UNAVAILABLE, True
     try:
         from sqwidix.safety import contains_secret, redact
 
@@ -215,6 +253,7 @@ def _fail_closed_redact_text(value: str, *, max_chars: int | None = None) -> tup
     if not isinstance(redacted, str):
         return _REDACTION_UNAVAILABLE, True
     try:
+        redacted.encode("utf-8")
         still_sensitive = contains_secret(redacted)
     except Exception:
         return _REDACTION_UNAVAILABLE, True
@@ -222,6 +261,11 @@ def _fail_closed_redact_text(value: str, *, max_chars: int | None = None) -> tup
         return _REDACTION_UNAVAILABLE, True
     if max_chars is not None and len(redacted) > max_chars:
         redacted = redacted[:max_chars]
+        try:
+            if contains_secret(redacted):
+                return _REDACTION_UNAVAILABLE, True
+        except Exception:
+            return _REDACTION_UNAVAILABLE, True
     return redacted, False
 
 
@@ -230,58 +274,178 @@ def _redact_text(value: str) -> str:
     return redacted
 
 
-def _redact_value_fail_closed(
-    value: Any,
-    *,
-    max_chars: int = _STATUS_MAX_TEXT_CHARS,
-) -> tuple[Any, bool]:
-    if isinstance(value, str):
-        return _fail_closed_redact_text(value, max_chars=max_chars)
-    if isinstance(value, Mapping):
+class _BoundedSanitizer:
+    """Validate JSON-safe acyclic values and redact text/keys with collision checks."""
+
+    def __init__(self, limits: _StatusSanitizeLimits) -> None:
+        self.limits = limits
+        self.nodes = 0
+        self.active: set[int] = set()
+
+    def sanitize(self, value: Any, *, depth: int = 0) -> Any:
+        self.nodes += 1
+        if self.nodes > self.limits.max_nodes:
+            raise _StatusSanitizeError("too_many_nodes")
+        if depth > self.limits.max_depth:
+            raise _StatusSanitizeError("too_deep")
+        if value is None or type(value) is bool:
+            return value
+        if type(value) is int:
+            try:
+                if abs(value) > _STATUS_MAX_INT_ABS:
+                    raise _StatusSanitizeError("out_of_range")
+            except Exception:
+                raise _StatusSanitizeError("out_of_range") from None
+            return value
+        if type(value) is float:
+            if not math.isfinite(value):
+                raise _StatusSanitizeError("non_finite")
+            return value
+        if type(value) is str:
+            return self._sanitize_text(value, max_chars=self.limits.max_text_chars)
+        if isinstance(value, Mapping):
+            return self._sanitize_mapping(value, depth=depth)
+        if type(value) in (list, tuple):
+            return self._sanitize_list(value, depth=depth)
+        raise _StatusSanitizeError("unsupported_type")
+
+    def _sanitize_text(self, value: str, *, max_chars: int | None) -> str:
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _StatusSanitizeError("invalid_unicode") from None
+        redacted, failed = _fail_closed_redact_text(value, max_chars=max_chars)
+        if failed:
+            raise _StatusSanitizeError("redaction_unavailable")
+        return redacted
+
+    def _sanitize_mapping(self, value: Mapping[Any, Any], *, depth: int) -> dict[str, Any]:
+        obj_id = id(value)
+        if obj_id in self.active:
+            raise _StatusSanitizeError("cycle")
+        self.active.add(obj_id)
         out: dict[str, Any] = {}
-        failed = False
-        for key, item in value.items():
-            redacted_key, key_failed = _fail_closed_redact_text(str(key), max_chars=64)
-            redacted_value, value_failed = _redact_value_fail_closed(item, max_chars=max_chars)
-            out[redacted_key] = redacted_value
-            failed = failed or key_failed or value_failed
-        return out, failed
-    if isinstance(value, (list, tuple)):
+        try:
+            try:
+                iterator = iter(value.items())
+            except Exception:
+                raise _StatusSanitizeError("invalid_mapping") from None
+            while True:
+                try:
+                    pair = next(iterator)
+                except StopIteration:
+                    break
+                except Exception:
+                    raise _StatusSanitizeError("invalid_mapping") from None
+                try:
+                    key, item = pair
+                except Exception:
+                    raise _StatusSanitizeError("invalid_mapping") from None
+                self.nodes += 1
+                if self.nodes > self.limits.max_nodes:
+                    raise _StatusSanitizeError("too_many_nodes")
+                if type(key) is not str:
+                    raise _StatusSanitizeError("invalid_key")
+                redacted_key = self._sanitize_text(key, max_chars=self.limits.max_key_chars)
+                if redacted_key in out:
+                    raise _StatusSanitizeError("redaction_collision")
+                out[redacted_key] = self.sanitize(item, depth=depth + 1)
+        finally:
+            self.active.discard(obj_id)
+        return out
+
+    def _sanitize_list(self, value: list[Any] | tuple[Any, ...], *, depth: int) -> list[Any]:
+        obj_id = id(value)
+        if obj_id in self.active:
+            raise _StatusSanitizeError("cycle")
+        self.active.add(obj_id)
         items: list[Any] = []
-        failed = False
-        for item in value:
-            redacted_item, item_failed = _redact_value_fail_closed(item, max_chars=max_chars)
-            items.append(redacted_item)
-            failed = failed or item_failed
-        return items, failed
-    return value, False
+        try:
+            try:
+                iterator = iter(value)
+            except Exception:
+                raise _StatusSanitizeError("invalid_mapping") from None
+            while True:
+                try:
+                    item = next(iterator)
+                except StopIteration:
+                    break
+                except Exception:
+                    raise _StatusSanitizeError("invalid_mapping") from None
+                items.append(self.sanitize(item, depth=depth + 1))
+        finally:
+            self.active.discard(obj_id)
+        return items
 
 
-def _redact_snapshot_values_fail_closed(
-    snapshot: Mapping[str, Any],
-) -> tuple[dict[str, Any], bool]:
-    """Fail-closed bounded redaction for internally named status snapshot keys."""
+def _sanitize_json_structure(
+    value: Any,
+    limits: _StatusSanitizeLimits,
+) -> Any:
+    try:
+        return _BoundedSanitizer(limits).sanitize(value)
+    except _StatusSanitizeError:
+        raise
+    except RecursionError:
+        raise _StatusSanitizeError("too_deep") from None
+    except Exception:
+        raise _StatusSanitizeError("invalid_mapping") from None
+
+
+def _sanitize_status_snapshot_values(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """Preserve internally named legacy status keys; fail closed on unsafe values."""
     out: dict[str, Any] = {}
-    failed = False
     for key, value in snapshot.items():
-        redacted_value, value_failed = _redact_value_fail_closed(value)
-        out[str(key)] = redacted_value
-        failed = failed or value_failed
-    return out, failed
+        try:
+            sanitized = _sanitize_json_structure(value, _LEGACY_SANITIZE_LIMITS)
+        except Exception:
+            sanitized = _REDACTION_UNAVAILABLE
+        out[str(key)] = sanitized
+    return out
 
 
 def _redact_obj(obj: Any) -> Any:
-    if isinstance(obj, str):
-        return _redact_text(obj)
+    try:
+        return _sanitize_json_structure(obj, _LEGACY_SANITIZE_LIMITS)
+    except Exception:
+        pass
     if isinstance(obj, Mapping):
-        return {str(k): _redact_obj(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_redact_obj(item) for item in obj]
-    return obj
+        fallback: dict[str, Any] = {}
+        try:
+            for key, _value in obj.items():
+                redacted_key, failed = _fail_closed_redact_text(str(key))
+                if failed or redacted_key in fallback:
+                    fallback[_REDACTION_UNAVAILABLE] = _REDACTION_UNAVAILABLE
+                    continue
+                fallback[redacted_key] = _REDACTION_UNAVAILABLE
+        except Exception:
+            return {_REDACTION_UNAVAILABLE: _REDACTION_UNAVAILABLE}
+        return fallback
+    return _REDACTION_UNAVAILABLE
 
 
 def _reject_json_constant(value: str) -> Any:
     raise ValueError(f"unsupported JSON constant: {value}")
+
+
+def _json_tree_depth_ok(value: Any, *, max_depth: int = _STATUS_MAX_JSON_DEPTH) -> bool:
+    """Iteratively reject over-deep JSON containers without recursive traversal."""
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    seen = 0
+    while stack:
+        item, depth = stack.pop()
+        seen += 1
+        if seen > _MAX_LOCAL_JSON_BYTES * 4:
+            return False
+        if depth > max_depth:
+            return False
+        if isinstance(item, Mapping):
+            for node in item.values():
+                stack.append((node, depth + 1))
+        elif isinstance(item, (list, tuple)):
+            for node in item:
+                stack.append((node, depth + 1))
+    return True
 
 
 def _read_safe_json_file(path: Path, *, max_bytes: int = _MAX_LOCAL_JSON_BYTES) -> dict[str, Any] | None:
@@ -305,12 +469,14 @@ def _read_safe_json_file(path: Path, *, max_bytes: int = _MAX_LOCAL_JSON_BYTES) 
         if len(buf) > max_bytes:
             return None
         parsed = json.loads(bytes(buf).decode("utf-8"), parse_constant=_reject_json_constant)
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None
     finally:
         if fd >= 0:
             os.close(fd)
-    return parsed if isinstance(parsed, dict) else None
+    if not isinstance(parsed, dict) or not _json_tree_depth_ok(parsed):
+        return None
+    return parsed
 
 
 def _format_status_utc(moment: datetime) -> str:
@@ -359,6 +525,8 @@ _STATUS_ARTIFACT_ERRORS: dict[str, tuple[str, str, str]] = {
     "invalid_encoding": ("status_artifact_invalid_encoding", "invalid", "status artifact is not valid UTF-8"),
     "invalid_json": ("status_artifact_invalid_json", "invalid", "status artifact is not valid JSON"),
     "invalid_type": ("status_artifact_invalid_type", "invalid", "status artifact must be a JSON object"),
+    "too_deep": ("status_artifact_invalid_type", "invalid", "status artifact exceeds nesting bound"),
+    "invalid_values": ("status_artifact_invalid_type", "invalid", "status artifact contains invalid values"),
 }
 
 
@@ -378,6 +546,178 @@ def _status_artifact_error(filename: str, state: str) -> dict[str, Any]:
         ("status_artifact_unreadable", "unreadable", "status artifact could not be read"),
     )
     return _make_status_error(code, category, f"{filename}: {base}")
+
+
+_PROVIDER_SANITIZE_FAILURES: dict[str, tuple[str, str, str, str]] = {
+    "redaction_unavailable": (
+        "status_redaction_unavailable",
+        "unreadable",
+        "status response redaction unavailable",
+        "redaction_unavailable",
+    ),
+    "redaction_collision": (
+        "status_redaction_collision",
+        "invalid",
+        "status response redaction collision",
+        "redaction_collision",
+    ),
+    "too_deep": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider exceeds nesting bound",
+        "provider_invalid",
+    ),
+    "too_many_nodes": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider exceeds size bound",
+        "provider_invalid",
+    ),
+    "cycle": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider contains cyclic values",
+        "provider_invalid",
+    ),
+    "non_finite": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider contains non-finite numbers",
+        "provider_invalid",
+    ),
+    "out_of_range": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider contains out-of-range numbers",
+        "provider_invalid",
+    ),
+    "invalid_unicode": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider contains invalid text",
+        "provider_invalid",
+    ),
+    "invalid_key": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider contains non-string keys",
+        "provider_invalid",
+    ),
+    "invalid_mapping": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider contains invalid mapping values",
+        "provider_invalid",
+    ),
+    "unsupported_type": (
+        "status_provider_invalid",
+        "invalid",
+        "status provider contains unsupported values",
+        "provider_invalid",
+    ),
+}
+
+
+def _provider_sanitize_failure(reason: str) -> tuple[str, str, str, str]:
+    return _PROVIDER_SANITIZE_FAILURES.get(
+        reason,
+        (
+            "status_provider_invalid",
+            "invalid",
+            "status provider contains invalid values",
+            "provider_invalid",
+        ),
+    )
+
+
+def _base_status_snapshot(
+    session_id: str | None,
+    broker: WebStreamBroker,
+    *,
+    state: str = "unknown",
+) -> dict[str, Any]:
+    ring = broker.ring
+    return {
+        "session_id": session_id,
+        "state": state,
+        "epoch": ring.epoch,
+        "seq": ring.seq,
+        "cursor": ring.cursor,
+        "truncation_watermark": ring.truncation_watermark,
+        "available_from_seq": ring.available_from_seq,
+        "capabilities": list(WEB_CAPABILITIES),
+    }
+
+
+def _safe_base_status_snapshot(
+    session_id: str | None,
+    broker: WebStreamBroker,
+    *,
+    state: str = "unknown",
+    limits: _StatusSanitizeLimits = _OBSERVED_SANITIZE_LIMITS,
+) -> dict[str, Any]:
+    raw = _base_status_snapshot(session_id, broker, state=state)
+    try:
+        sanitized = _sanitize_json_structure(raw, limits)
+        if isinstance(sanitized, dict):
+            return sanitized
+    except Exception:
+        pass
+    raw["session_id"] = None
+    raw["capabilities"] = list(WEB_CAPABILITIES)
+    return raw
+
+
+def _legacy_status_failure_snapshot(
+    session_id: str | None,
+    broker: WebStreamBroker,
+    code: str,
+    category: str,
+    message: str,
+) -> dict[str, Any]:
+    base = _safe_base_status_snapshot(
+        session_id,
+        broker,
+        state="unknown",
+        limits=_LEGACY_SANITIZE_LIMITS,
+    )
+    base["error"] = _make_status_error(code, category, message)
+    return base
+
+
+def _provider_observed_failure_response(
+    session_id: str | None,
+    broker: WebStreamBroker,
+    *,
+    code: str,
+    category: str,
+    message: str,
+    freshness_reason: str,
+    source: str = "status_provider",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    now_dt = (now or datetime.now(UTC)).astimezone(UTC)
+    base = _safe_base_status_snapshot(session_id, broker, state="unknown")
+    observation = {
+        "source": source,
+        "status": "unknown",
+        "state_observed": False,
+        "artifact_mtime": None,
+        "timestamp_source": None,
+        "age_seconds": None,
+        "stale_after_seconds": _STATUS_STALE_AFTER_SECONDS,
+        "freshness_reason": freshness_reason,
+    }
+    error = _make_status_error(code, category, message)
+    return {
+        **base,
+        "ok": True,
+        "schema": _STATUS_OBSERVED_SCHEMA,
+        "observed_at": _format_status_utc(now_dt),
+        "freshness": "unknown",
+        "observation": observation,
+        "error": error,
+    }
 
 
 def _read_status_artifact(
@@ -436,10 +776,14 @@ def _read_status_artifact(
         return _StatusArtifactRead("invalid_encoding")
     try:
         parsed = json.loads(text, parse_constant=_reject_json_constant)
+    except RecursionError:
+        return _StatusArtifactRead("too_deep")
     except ValueError:
         return _StatusArtifactRead("invalid_json")
     if not isinstance(parsed, dict):
         return _StatusArtifactRead("invalid_type")
+    if not _json_tree_depth_ok(parsed):
+        return _StatusArtifactRead("too_deep")
     return _StatusArtifactRead("ok", payload=parsed, mtime=mtime)
 
 
@@ -576,7 +920,7 @@ def _default_status_snapshot(
                     snapshot["stage"] = ckpt.get("stage")
                 if ckpt.get("role") is not None:
                     snapshot["role"] = ckpt.get("role")
-    return _redact_obj(snapshot)
+    return _sanitize_status_snapshot_values(snapshot)
 
 
 def _build_observed_status_response(
@@ -804,17 +1148,69 @@ def _build_observed_status_response(
                 "status artifacts handoff.json and checkpoint.json are missing",
             )
 
-    redacted_snapshot, redaction_failed = _redact_snapshot_values_fail_closed(raw_snapshot)
-    if redaction_failed:
-        status_label = "unknown"
+    try:
+        safe_snapshot = _sanitize_json_structure(raw_snapshot, _OBSERVED_SANITIZE_LIMITS)
+        if not isinstance(safe_snapshot, dict):
+            raise _StatusSanitizeError("unsupported_type")
+        redacted_snapshot = safe_snapshot
+    except _StatusSanitizeError as exc:
+        if exc.reason == "redaction_collision":
+            status_label = "unknown"
+            freshness = "unknown"
+            freshness_reason = "redaction_collision"
+            state_observed = False
+            age_seconds = None
+            error = _make_status_error(
+                "status_redaction_collision",
+                "invalid",
+                "status response redaction collision",
+            )
+        elif exc.reason == "redaction_unavailable":
+            status_label = "unknown"
+            freshness = "unknown"
+            freshness_reason = "redaction_unavailable"
+            state_observed = False
+            age_seconds = None
+            error = _make_status_error(
+                "status_redaction_unavailable",
+                "unreadable",
+                "status response redaction unavailable",
+            )
+        else:
+            status_label = "unreadable"
+            freshness = "unknown"
+            freshness_reason = "artifact_invalid"
+            state_observed = False
+            age_seconds = None
+            error = _make_status_error(
+                "status_artifact_invalid_type",
+                "invalid",
+                f"{source}: status artifact contains invalid values",
+            )
+        try:
+            fallback_snapshot = _default_status_snapshot(session_id, session_dir, broker)
+            if not isinstance(fallback_snapshot, dict):
+                raise _StatusSanitizeError("unsupported_type")
+            try:
+                safe_fallback = _sanitize_json_structure(fallback_snapshot, _OBSERVED_SANITIZE_LIMITS)
+                redacted_snapshot = safe_fallback if isinstance(safe_fallback, dict) else fallback_snapshot
+            except Exception:
+                # _default_status_snapshot already fails closed with safe placeholders.
+                redacted_snapshot = fallback_snapshot
+        except Exception:
+            redacted_snapshot = _safe_base_status_snapshot(session_id, broker)
+    except Exception:
+        status_label = "unreadable"
         freshness = "unknown"
-        freshness_reason = "redaction_unavailable"
+        freshness_reason = "artifact_invalid"
         state_observed = False
+        age_seconds = None
         error = _make_status_error(
-            "status_redaction_unavailable",
-            "unreadable",
-            "status response redaction unavailable",
+            "status_artifact_invalid_type",
+            "invalid",
+            f"{source}: status artifact contains invalid values",
         )
+        redacted_snapshot = _safe_base_status_snapshot(session_id, broker)
 
     observation: dict[str, Any] = {
         "source": source,
@@ -827,8 +1223,8 @@ def _build_observed_status_response(
         "freshness_reason": freshness_reason,
     }
     return {
-        "ok": True,
         **redacted_snapshot,
+        "ok": True,
         "schema": _STATUS_OBSERVED_SCHEMA,
         "observed_at": observed_at,
         "freshness": freshness,
@@ -845,7 +1241,10 @@ def _build_provider_observed_status_response(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     now_dt = (now or datetime.now(UTC)).astimezone(UTC)
-    raw_snapshot = dict(custom)
+    sanitized_provider = _sanitize_json_structure(custom, _OBSERVED_SANITIZE_LIMITS)
+    if not isinstance(sanitized_provider, dict):
+        raise _StatusSanitizeError("invalid_mapping")
+    raw_snapshot = dict(sanitized_provider)
     ring = broker.ring
     raw_snapshot.setdefault("session_id", session_id)
     raw_snapshot.setdefault("epoch", ring.epoch)
@@ -854,45 +1253,27 @@ def _build_provider_observed_status_response(
     raw_snapshot.setdefault("truncation_watermark", ring.truncation_watermark)
     raw_snapshot.setdefault("available_from_seq", ring.available_from_seq)
     raw_snapshot["capabilities"] = list(WEB_CAPABILITIES)
-    redacted_snapshot, redaction_failed = _redact_value_fail_closed(raw_snapshot)
-    if redaction_failed:
-        observation = {
-            "source": "status_provider",
-            "status": "unknown",
-            "state_observed": False,
-            "artifact_mtime": None,
-            "timestamp_source": None,
-            "age_seconds": None,
-            "stale_after_seconds": _STATUS_STALE_AFTER_SECONDS,
-            "freshness_reason": "redaction_unavailable",
-        }
-        freshness = "unknown"
-        error = _make_status_error(
-            "status_redaction_unavailable",
-            "unreadable",
-            "status response redaction unavailable",
-        )
-    else:
-        observation = {
-            "source": "status_provider",
-            "status": "observed",
-            "state_observed": True,
-            "artifact_mtime": None,
-            "timestamp_source": None,
-            "age_seconds": None,
-            "stale_after_seconds": _STATUS_STALE_AFTER_SECONDS,
-            "freshness_reason": "provider_has_no_artifact_timestamp",
-        }
-        freshness = "unknown"
-        error = None
+    redacted_snapshot = _sanitize_json_structure(raw_snapshot, _OBSERVED_SANITIZE_LIMITS)
+    if not isinstance(redacted_snapshot, dict):
+        raise _StatusSanitizeError("invalid_mapping")
+    observation = {
+        "source": "status_provider",
+        "status": "observed",
+        "state_observed": True,
+        "artifact_mtime": None,
+        "timestamp_source": None,
+        "age_seconds": None,
+        "stale_after_seconds": _STATUS_STALE_AFTER_SECONDS,
+        "freshness_reason": "provider_has_no_artifact_timestamp",
+    }
     return {
-        "ok": True,
         **redacted_snapshot,
+        "ok": True,
         "schema": _STATUS_OBSERVED_SCHEMA,
         "observed_at": _format_status_utc(now_dt),
-        "freshness": freshness,
+        "freshness": "unknown",
         "observation": observation,
-        "error": error,
+        "error": None,
     }
 
 
@@ -1586,7 +1967,19 @@ class _WebGatewayHandler(http.server.BaseHTTPRequestHandler):
         if path == "/api/status":
             view_values = query_params.get("view")
             if view_values is None:
-                self._send_json(200, {"ok": True, **self.server.get_status_snapshot()}, head_only=head_only)
+                try:
+                    snapshot = self.server.get_status_snapshot()
+                    if not isinstance(snapshot, dict):
+                        raise TypeError("invalid snapshot")
+                except Exception:
+                    snapshot = _legacy_status_failure_snapshot(
+                        self.server.config.session_id,
+                        self.server.broker,
+                        "status_artifact_unreadable",
+                        "unreadable",
+                        "status snapshot could not be read",
+                    )
+                self._send_json(200, {**snapshot, "ok": True}, head_only=head_only)
                 return
             if len(view_values) != 1 or view_values[0] not in _STATUS_ALLOWED_VIEWS:
                 self._send_error_json(
@@ -1596,7 +1989,21 @@ class _WebGatewayHandler(http.server.BaseHTTPRequestHandler):
                     head_only=head_only,
                 )
                 return
-            self._send_json(200, self.server.get_observed_status_response(), head_only=head_only)
+            try:
+                observed_payload = self.server.get_observed_status_response()
+                if not isinstance(observed_payload, dict):
+                    raise TypeError("invalid observed payload")
+            except Exception:
+                observed_payload = _provider_observed_failure_response(
+                    self.server.config.session_id,
+                    self.server.broker,
+                    code="status_provider_invalid",
+                    category="invalid",
+                    message="status observation could not be produced",
+                    freshness_reason="provider_invalid",
+                    source="status_provider" if self.server._status_provider is not None else "none",
+                )
+            self._send_json(200, observed_payload, head_only=head_only)
             return
 
         if path == "/api/review":
@@ -1995,30 +2402,132 @@ class WebGatewayServer(http.server.ThreadingHTTPServer):
 
     def get_status_snapshot(self) -> dict[str, Any]:
         if self._status_provider is not None:
-            custom = dict(self._status_provider())
-            ring = self.broker.ring
-            custom.setdefault("session_id", self.config.session_id)
-            custom.setdefault("epoch", ring.epoch)
-            custom.setdefault("seq", ring.seq)
-            custom.setdefault("cursor", ring.cursor)
-            custom.setdefault("truncation_watermark", ring.truncation_watermark)
-            custom.setdefault("available_from_seq", ring.available_from_seq)
-            custom["capabilities"] = list(WEB_CAPABILITIES)
-            return _redact_obj(custom)
-        return _default_status_snapshot(self.config.session_id, self.config.session_dir, self.broker)
+            try:
+                custom = self._status_provider()
+            except Exception:
+                return _legacy_status_failure_snapshot(
+                    self.config.session_id,
+                    self.broker,
+                    "status_provider_unavailable",
+                    "unreadable",
+                    "status provider unavailable",
+                )
+            if not isinstance(custom, Mapping):
+                return _legacy_status_failure_snapshot(
+                    self.config.session_id,
+                    self.broker,
+                    "status_provider_invalid",
+                    "invalid",
+                    "status provider must return a mapping",
+                )
+            try:
+                sanitized_provider = _sanitize_json_structure(custom, _LEGACY_SANITIZE_LIMITS)
+                if not isinstance(sanitized_provider, dict):
+                    raise _StatusSanitizeError("invalid_mapping")
+                snapshot = dict(sanitized_provider)
+                ring = self.broker.ring
+                snapshot.setdefault("session_id", self.config.session_id)
+                snapshot.setdefault("epoch", ring.epoch)
+                snapshot.setdefault("seq", ring.seq)
+                snapshot.setdefault("cursor", ring.cursor)
+                snapshot.setdefault("truncation_watermark", ring.truncation_watermark)
+                snapshot.setdefault("available_from_seq", ring.available_from_seq)
+                snapshot["capabilities"] = list(WEB_CAPABILITIES)
+                sanitized_snapshot = _sanitize_json_structure(snapshot, _LEGACY_SANITIZE_LIMITS)
+                if isinstance(sanitized_snapshot, dict):
+                    return sanitized_snapshot
+                raise _StatusSanitizeError("invalid_mapping")
+            except _StatusSanitizeError as exc:
+                code, category, message, _ = _provider_sanitize_failure(exc.reason)
+                return _legacy_status_failure_snapshot(
+                    self.config.session_id,
+                    self.broker,
+                    code,
+                    category,
+                    message,
+                )
+            except Exception:
+                return _legacy_status_failure_snapshot(
+                    self.config.session_id,
+                    self.broker,
+                    "status_provider_invalid",
+                    "invalid",
+                    "status provider is invalid",
+                )
+        try:
+            return _default_status_snapshot(self.config.session_id, self.config.session_dir, self.broker)
+        except Exception:
+            return _legacy_status_failure_snapshot(
+                self.config.session_id,
+                self.broker,
+                "status_artifact_unreadable",
+                "unreadable",
+                "status snapshot could not be read",
+            )
 
     def get_observed_status_response(self) -> dict[str, Any]:
         if self._status_provider is not None:
-            return _build_provider_observed_status_response(
-                dict(self._status_provider()),
+            try:
+                raw = self._status_provider()
+            except Exception:
+                return _provider_observed_failure_response(
+                    self.config.session_id,
+                    self.broker,
+                    code="status_provider_unavailable",
+                    category="unreadable",
+                    message="status provider unavailable",
+                    freshness_reason="provider_unavailable",
+                )
+            if not isinstance(raw, Mapping):
+                return _provider_observed_failure_response(
+                    self.config.session_id,
+                    self.broker,
+                    code="status_provider_invalid",
+                    category="invalid",
+                    message="status provider must return a mapping",
+                    freshness_reason="provider_invalid",
+                )
+            try:
+                return _build_provider_observed_status_response(
+                    raw,
+                    self.broker,
+                    session_id=self.config.session_id,
+                )
+            except _StatusSanitizeError as exc:
+                code, category, message, freshness_reason = _provider_sanitize_failure(exc.reason)
+                return _provider_observed_failure_response(
+                    self.config.session_id,
+                    self.broker,
+                    code=code,
+                    category=category,
+                    message=message,
+                    freshness_reason=freshness_reason,
+                )
+            except Exception:
+                return _provider_observed_failure_response(
+                    self.config.session_id,
+                    self.broker,
+                    code="status_provider_invalid",
+                    category="invalid",
+                    message="status provider contains invalid values",
+                    freshness_reason="provider_invalid",
+                )
+        try:
+            return _build_observed_status_response(
+                self.config.session_id,
+                self.config.session_dir,
                 self.broker,
-                session_id=self.config.session_id,
             )
-        return _build_observed_status_response(
-            self.config.session_id,
-            self.config.session_dir,
-            self.broker,
-        )
+        except Exception:
+            return _provider_observed_failure_response(
+                self.config.session_id,
+                self.broker,
+                code="status_artifact_invalid_type",
+                category="invalid",
+                message="status observation could not be read",
+                freshness_reason="artifact_invalid",
+                source="none",
+            )
 
     def get_review_snapshot(self) -> dict[str, Any] | None:
         if self._review_provider is not None:
