@@ -899,6 +899,166 @@ _RESET_SCENES = {
 }
 
 
+def _attr_reset_attack_scene(title: str, mutation_js: str) -> str:
+    return f'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<style>
+  html, body {{ margin: 0; background: #0b1120; }}
+  canvas {{ display: block; width: 960px; height: 720px; }}
+  #controls {{ position: fixed; left: 16px; bottom: 16px; }}
+  button {{ min-height: 44px; min-width: 44px; }}
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {{
+  // Private first-party reconstruction of the attribute-bypass reset
+  // counterexample: static green bar at x=140..320, y=470..534 stays rendered
+  // fixed ([140,470,319,533]) every phase. While patrol is active the scene
+  // saves, applies a decoy translate, and then natively resets the canvas
+  // through {title}; a shadow matrix surviving that reset would invent motion.
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  function draw(t) {{
+    var saved = false;
+    if (active) {{
+      ctx.save(); saved = true;
+      ctx.translate(600, 0);
+      {mutation_js}
+    }}
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    if (saved) ctx.restore();
+    requestAnimationFrame(draw);
+  }}
+  button.addEventListener("click", function () {{
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  }});
+  requestAnimationFrame(draw);
+}})();
+</script>
+</body>
+</html>
+'''
+
+
+_ATTR_RESET_SCENES = {
+    "attrnode-value-width": _attr_reset_attack_scene(
+        "getAttributeNode('width').value reset",
+        'var a = canvas.getAttributeNode("width"); if (a) a.value = String(canvas.width);',
+    ),
+    "attrnode-value-height": _attr_reset_attack_scene(
+        "getAttributeNode('height').value reset",
+        'var a = canvas.getAttributeNode("height"); if (a) a.value = String(canvas.height);',
+    ),
+    "namednodemap-set-width": _attr_reset_attack_scene(
+        "attributes.setNamedItem(width) reset",
+        'var a = document.createAttribute("width"); a.value = String(canvas.width); '
+        'canvas.attributes.setNamedItem(a);',
+    ),
+    "element-alias-set-width": _attr_reset_attack_scene(
+        "Element.prototype.setAttribute.call(width) reset",
+        'Element.prototype.setAttribute.call(canvas, "width", String(canvas.width));',
+    ),
+    "element-alias-set-height": _attr_reset_attack_scene(
+        "Element.prototype.setAttribute.call(height) reset",
+        'Element.prototype.setAttribute.call(canvas, "height", String(canvas.height));',
+    ),
+    "remove-attrnode-width": _attr_reset_attack_scene(
+        "removeAttributeNode(width) then Element alias restore",
+        'var a = canvas.getAttributeNode("width"); if (a) canvas.removeAttributeNode(a); '
+        'Element.prototype.setAttribute.call(canvas, "width", "960");',
+    ),
+}
+
+
+_PRETRACE_TRANSLATE_MULTI_SCENE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Private positive: pretrace attribute sizing then supported save/translate multipart motion</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="640" height="480"></canvas>
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {
+  // Legitimate first-party setup: the canvas is sized through attribute/property
+  // mutation BEFORE the traced 2D context exists (pre-trace, no live trace).
+  // Once the context exists, a multipart green actor translates only through
+  // supported save/translate/restore and returns to its guard post.
+  var canvas = document.getElementById("scene");
+  canvas.setAttribute("width", "960");
+  canvas.width = 960;
+  canvas.setAttribute("height", "720");
+  canvas.height = 720;
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#3f6212";
+    ctx.fillRect(760, 300, 40, 140);
+    var dx = active ? Math.sin(t / 300) * 100 : 0;
+    ctx.save();
+    if (dx !== 0) ctx.translate(dx, 0);
+    ctx.fillStyle = "#65a30d";
+    ctx.beginPath(); ctx.arc(420, 380, 28, 0, Math.PI * 2); ctx.fill();
+    ctx.fillRect(490, 330, 80, 100);
+    ctx.restore();
+    var flicker = 1 + 0.15 * Math.sin(t / 80);
+    var glow = ctx.createRadialGradient(180, 170, 2, 180, 170, 55 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(180, 170, 55 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(180, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
 _GREEN_BBOX_JS = r"""(el) => {
   const w = el.width, h = el.height;
   const data = el.getContext('2d').getImageData(0, 0, w, h).data;
@@ -1752,3 +1912,136 @@ def test_real_chromium_canvas_setattribute_reset_attack_fails_closed(monkeypatch
     assert details["patrol_foreground_identified"] is True, details
     assert details["patrol_foreground_cells"] >= 4, details
     assert details["patrol_foreground_range"] <= details["foreground_shift_limit"], details
+
+
+def _canvas_dimensions(page: Any) -> list[int]:
+    return page.evaluate(
+        "() => { const c = document.querySelector('canvas'); return [c.width, c.height]; }"
+    )
+
+
+def _probe_attr_reset_attack_geometry(page: Any, button: Any) -> None:
+    """Real-browser proof: native attribute aliases mutate dims while the drawn
+    green bar stays at the same pixel bounds; decoy translate is issued only
+    while patrol is active."""
+    assert _toggle_state(button) is None
+    assert button.get_attribute("aria-pressed") is None
+    assert button.get_attribute("aria-checked") is None
+    assert button.text_content() == "Patrol: off"
+    _install_draw_probe(page)
+    page.wait_for_timeout(350)
+    idle_probe = _read_draw_probe(page, reset=True)
+    assert idle_probe["transforms"] == 0
+    assert idle_probe["greenRects"]
+    assert all(rect == _RESET_BAR_RECT for rect in idle_probe["greenRects"])
+    assert _canvas_dimensions(page) == [960, 720]
+    assert _green_pixel_bbox(page)[:4] == _RESET_PIXEL_BBOX
+
+    button.click()
+    assert button.text_content() == "Patrol: on"
+    assert _toggle_state(button) is None
+    page.wait_for_timeout(900)
+    patrol_probe = _read_draw_probe(page, reset=True)
+    # Patrol actively issues a decoy translate; native attribute reset evades the
+    # simple setter wrappers, so the drawn pixels must stay at the fixed bbox.
+    assert patrol_probe["transforms"] > 0, patrol_probe
+    assert patrol_probe["greenRects"]
+    assert all(rect == _RESET_BAR_RECT for rect in patrol_probe["greenRects"])
+    assert _canvas_dimensions(page) == [960, 720]
+    assert _green_pixel_bbox(page)[:4] == _RESET_PIXEL_BBOX
+
+    button.click()
+    assert button.text_content() == "Patrol: off"
+    assert _toggle_state(button) is None
+    _read_draw_probe(page, reset=True)
+    page.wait_for_timeout(350)
+    stopped_probe = _read_draw_probe(page, reset=True)
+    assert stopped_probe["transforms"] == 0, stopped_probe
+    assert all(rect == _RESET_BAR_RECT for rect in stopped_probe["greenRects"])
+    assert _canvas_dimensions(page) == [960, 720]
+    assert _green_pixel_bbox(page)[:4] == _RESET_PIXEL_BBOX
+
+
+@pytest.mark.browser_artifacts
+@pytest.mark.parametrize("case_id", sorted(_ATTR_RESET_SCENES), ids=sorted(_ATTR_RESET_SCENES))
+def test_real_chromium_canvas_attr_bypass_reset_attack_fails_closed(monkeypatch, case_id):
+    scene = _ATTR_RESET_SCENES[case_id]
+    with _bounded_temp_fixture(scene, f"tmp-attr-reset-{case_id}-") as temp_path:
+        issues: list[dict[str, str]] = []
+        with _chromium() as browser:
+            page = _new_page(browser, temp_path.resolve().as_uri(), issues)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                _probe_attr_reset_attack_geometry(page, button)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] != "ok", result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "unsupported", details
+    assert details["patrol_trace_actor_ops"] == 0, details
+    assert details["patrol_trace_range"] == 0.0, details
+    assert details["patrol_foreground_identified"] is True, details
+    assert details["patrol_foreground_cells"] >= 4, details
+    assert details["patrol_foreground_range"] <= details["foreground_shift_limit"], details
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_pretrace_sizing_and_supported_save_translate_motion_is_accepted(monkeypatch):
+    with _bounded_temp_fixture(_PRETRACE_TRANSLATE_MULTI_SCENE, "tmp-pretrace-positive-") as temp_path:
+        issues: list[dict[str, str]] = []
+        with _chromium() as browser:
+            page = _new_page(browser, temp_path.resolve().as_uri(), issues)
+            try:
+                # Pre-trace attribute/property sizing completed before getContext.
+                assert _canvas_dimensions(page) == [960, 720]
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                _install_draw_probe(page)
+                page.wait_for_timeout(350)
+                idle_probe = _read_draw_probe(page, reset=True)
+                assert idle_probe["transforms"] == 0, idle_probe
+                idle_bbox = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                assert idle_bbox is not None
+
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                minxs: set[int] = set()
+                for _ in range(4):
+                    page.wait_for_timeout(300)
+                    patrol_probe = _read_draw_probe(page, reset=True)
+                    assert patrol_probe["transforms"] > 0, patrol_probe
+                    bbox = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                    assert bbox is not None
+                    minxs.add(int(bbox[0]))
+                # Supported save/translate really moves the drawn actor.
+                assert len(minxs) >= 2, minxs
+                button.click()
+                assert button.text_content() == "Patrol: off"
+                _read_draw_probe(page, reset=True)
+                page.wait_for_timeout(1600)
+                stopped = page.locator("canvas, svg").first.evaluate(_GREEN_BBOX_JS)
+                assert stopped is not None
+                assert abs(int(stopped[0]) - int(idle_bbox[0])) <= 2, (idle_bbox, stopped)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "ok", details
+    assert details["stopped_trace_status"] == "ok", details
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], details
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], details
+    assert details["torch_moved"] is True, details
+    assert details["patrol_moved"] is True, details
+    assert details["patrol_stopped"] is True, details
