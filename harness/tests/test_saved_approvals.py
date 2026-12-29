@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
+import os
 import stat
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -21,6 +24,7 @@ from sqwidix.saved_approvals import (
     EVENT_REJECTED_ALL,
     EVENT_SAVE_REFUSED,
     EVENT_SAVED,
+    EVENT_STORE_ERROR,
     STORE_RELATIVE_PATH,
     ApprovalStoreError,
     ProjectApprovalStore,
@@ -72,6 +76,29 @@ def session_records(cfg, session_id: str = "s1") -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def write_policy(cfg, text: str) -> Path:
+    path = Path(cfg.workspace.root) / ".harness" / "policy.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def write_store_payload(cfg, payload: dict) -> Path:
+    path = store_file(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+    return path
+
+
+def store_payload(cfg) -> dict:
+    return json.loads(store_file(cfg).read_text(encoding="utf-8"))
+
+
+def rule_text(prefix: str) -> str:
+    return f'[[rule]]\naction = "write"\nmatch = "prefix:{prefix}"\neffect = "ask"\n'
+
+
 # --- store ---
 
 
@@ -83,12 +110,14 @@ def test_store_is_atomic_with_0600_and_project_schema(tmp_path: Path) -> None:
     assert path.is_file()
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     payload = json.loads(path.read_text(encoding="utf-8"))
-    assert (payload["schema"], payload["scope"]) == (1, "project")
+    assert (payload["schema"], payload["scope"]) == (2, "project")
     assert payload["epoch"] == book.epoch and payload["updated_at"]
+    assert payload["enabled"] is True and payload["generation"] == 1
     assert len(payload["entries"]) == 1
     entry = payload["entries"][0]
     assert (entry["action"], entry["kind"], entry["pattern"], entry["epoch"]) == (
         "write", "path", "note.txt", book.epoch)
+    assert entry["generation"] == 1 and entry["legacy"] is False
     assert [item.name for item in path.parent.iterdir()] == ["approvals.json"]
     # Повторная запись тоже атомарна и не оставляет temp/расширенных прав.
     assert book.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
@@ -336,3 +365,529 @@ def test_approvals_saved_and_store_config_keys(tmp_path: Path) -> None:
         parse({**base, "approvals": {"store": "/etc/approvals.json"}})
     with pytest.raises(ConfigError):
         parse({**base, "approvals": {"store": "../approvals.json"}})
+
+
+# --- observed lineage: policy round-trips, disabled/legacy, concurrency, typed failures ---
+
+
+def _valid_schema2_payload(epoch: str = "ep-test", patterns: tuple[str, ...] = ()) -> dict:
+    entries = [
+        {
+            "action": "write",
+            "kind": "path",
+            "pattern": pattern,
+            "epoch": epoch,
+            "saved_at": "2026-01-01T00:00:00Z",
+            "generation": 1,
+            "legacy": False,
+        }
+        for pattern in patterns
+    ]
+    return {
+        "schema": 2,
+        "scope": "project",
+        "epoch": epoch,
+        "enabled": True,
+        "generation": 1,
+        "entries": entries,
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+
+
+def test_policy_round_trip_does_not_revive_stored_always_or_auto_approve(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    write_policy(cfg, rule_text("docs/"))
+    first = make_book(cfg)
+    assert first.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
+    epoch_a = first.epoch
+    generation_a = store_payload(cfg)["generation"]
+
+    write_policy(cfg, rule_text("other/"))
+    middle = SavedApprovals.for_config(cfg)
+    epoch_b = middle.epoch
+    assert epoch_b != epoch_a
+    payload_mid = store_payload(cfg)
+    assert payload_mid["epoch"] == epoch_b and payload_mid["generation"] > generation_a
+    assert EVENT_EPOCH_CHANGED in event_names(middle)
+    assert middle.match(write_action()) is None
+
+    write_policy(cfg, rule_text("docs/"))
+    back = SavedApprovals.for_config(cfg)
+    assert back.epoch == epoch_a != epoch_b
+    payload_back = store_payload(cfg)
+    assert payload_back["epoch"] == epoch_a and payload_back["generation"] > payload_mid["generation"]
+    assert back.match(write_action()) is None
+    assert EVENT_EPOCH_CHANGED in event_names(back)
+    entries = payload_back["entries"]
+    assert len(entries) == 1
+    assert entries[0]["pattern"] == "note.txt"
+    assert entries[0]["epoch"] == epoch_a and entries[0]["generation"] == generation_a
+
+    asked: list[str] = []
+    report, _, _ = run_with(
+        cfg,
+        [act("write", path="note.txt", content="third"), act("finish", summary="ok")],
+        lambda label, reason: asked.append(label) or False,
+        session_id="roundtrip",
+    )
+    assert report.stop_reason == "finish"
+    assert asked, "после A->B->A сохранённый always не должен снимать вопрос"
+    assert not (root / "note.txt").exists()
+
+    # Новый явный жест после перехода фиксирует текущее поколение и снова живёт до
+    # следующего наблюдённого изменения политики.
+    assert back.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
+    payload_fresh = store_payload(cfg)
+    fresh_entry = payload_fresh["entries"][-1]
+    assert fresh_entry["pattern"] == "note.txt"
+    assert fresh_entry["epoch"] == back.epoch == epoch_a
+    assert fresh_entry["generation"] == payload_fresh["generation"] == back.generation
+    assert fresh_entry["legacy"] is False
+    assert make_book(cfg).match(write_action()) == CHOICE_ALWAYS
+    write_policy(cfg, rule_text("later/"))
+    assert make_book(cfg).match(write_action()) is None
+
+
+def test_disable_reenable_observes_revocation_metadata_and_never_resurrects(tmp_path: Path) -> None:
+    cfg_on = make_config(tmp_path, approvals={"saved": True})
+    root = Path(cfg_on.workspace.root)
+    root.mkdir(parents=True)
+    book = make_book(cfg_on)
+    assert book.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
+    payload_on = store_payload(cfg_on)
+    assert payload_on["enabled"] is True and payload_on["generation"] == 1
+    entries_before = payload_on["entries"]
+
+    cfg_off = make_config(tmp_path, approvals={"saved": False})
+    off = SavedApprovals.for_config(cfg_off)
+    assert off.enabled is False
+    assert off.match(write_action()) is None
+    payload_off = store_payload(cfg_off)
+    assert payload_off["enabled"] is False
+    assert payload_off["generation"] > payload_on["generation"]
+    assert payload_off["entries"] == entries_before, "disabled-наблюдение не добавляет гранты и не стирает аудит"
+    assert EVENT_EPOCH_CHANGED in event_names(off)
+    raw_after_off = store_file(cfg_on).read_bytes()
+    assert off.match(write_action()) is None
+    assert store_file(cfg_on).read_bytes() == raw_after_off, "повторное неизменное наблюдение не переписывает store"
+
+    cfg_reenabled = make_config(tmp_path, approvals={"saved": True})
+    again = SavedApprovals.for_config(cfg_reenabled)
+    assert again.enabled is True
+    assert again.match(write_action()) is None
+    payload_again = store_payload(cfg_on)
+    assert payload_again["enabled"] is True
+    assert payload_again["generation"] > payload_off["generation"]
+    assert payload_again["entries"] == entries_before
+
+    asked: list[str] = []
+    report, _, _ = run_with(
+        cfg_reenabled,
+        [act("write", path="note.txt", content="x"), act("finish", summary="ok")],
+        lambda label, reason: asked.append(label) or False,
+        session_id="reenabled",
+    )
+    assert report.stop_reason == "finish"
+    assert asked
+    assert not (root / "note.txt").exists()
+    assert again.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
+    assert make_book(cfg_reenabled).match(write_action()) == CHOICE_ALWAYS
+
+
+def test_legacy_schema1_is_audit_only_and_fresh_gesture_preserves_profile(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    epoch = policy_epoch(cfg, cfg.workspace.root)
+    legacy = {
+        "schema": 1,
+        "scope": "project",
+        "epoch": epoch,
+        "entries": [
+            {"action": "write", "kind": "path", "pattern": "note.txt", "epoch": epoch,
+             "saved_at": "2026-01-01T00:00:00Z"},
+            {"action": "write", "kind": "path", "pattern": "other.txt", "epoch": "old-epoch",
+             "saved_at": "2025-01-01T00:00:00Z"},
+        ],
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+    write_store_payload(cfg, legacy)
+
+    book = make_book(cfg)
+    assert book.match(write_action("note.txt")) is None
+    assert book.match(write_action("other.txt")) is None
+    migrated = store_payload(cfg)
+    assert migrated["schema"] == 2 and migrated["generation"] == 1
+    assert migrated["enabled"] is True and migrated["epoch"] == epoch
+    entries = migrated["entries"]
+    assert {item["pattern"] for item in entries} == {"note.txt", "other.txt"}
+    assert all(item["legacy"] is True and item["generation"] == 0 for item in entries)
+
+    assert book.choose("always", write_action("note.txt"), mode_reason()) == CHOICE_ALWAYS
+    after = store_payload(cfg)
+    entries = after["entries"]
+    assert [item["pattern"] for item in entries].count("note.txt") == 2
+    assert any(item["pattern"] == "other.txt" and item["legacy"] is True for item in entries)
+    legacy_entries = [item for item in entries if item["legacy"]]
+    assert len(legacy_entries) == 2
+    assert all(item["generation"] == 0 for item in legacy_entries)
+    fresh_entries = [item for item in entries if not item["legacy"]]
+    assert len(fresh_entries) == 1
+    fresh = fresh_entries[0]
+    assert fresh["pattern"] == "note.txt" and fresh["epoch"] == book.epoch
+    assert fresh["generation"] == after["generation"] == 1
+    assert book.match(write_action("note.txt")) == CHOICE_ALWAYS
+    assert book.match(write_action("other.txt")) is None
+
+
+def test_legacy_schema1_never_authorizes_across_disabled_reenabled(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    epoch = policy_epoch(cfg, cfg.workspace.root)
+    write_store_payload(cfg, {
+        "schema": 1, "scope": "project", "epoch": epoch,
+        "entries": [{"action": "write", "kind": "path", "pattern": "note.txt",
+                     "epoch": epoch, "saved_at": "2026-01-01T00:00:00Z"}],
+        "updated_at": "2026-01-01T00:00:00Z",
+    })
+    off = SavedApprovals.for_config(make_config(tmp_path, approvals={"saved": False}))
+    assert off.match(write_action()) is None
+    on = SavedApprovals.for_config(make_config(tmp_path, approvals={"saved": True}))
+    assert on.match(write_action()) is None
+    payload = store_payload(cfg)
+    assert payload["schema"] == 2 and payload["enabled"] is True
+    assert payload["entries"][0]["legacy"] is True
+    assert payload["entries"][0]["generation"] == 0
+
+
+def test_unchanged_valid_schema2_is_not_rewritten(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    book = make_book(cfg)
+    assert book.choose("always", write_action(), mode_reason()) == CHOICE_ALWAYS
+    path = store_file(cfg)
+    before = path.read_bytes()
+    before_stat = path.stat()
+    again = make_book(cfg)
+    assert again.match(write_action()) == CHOICE_ALWAYS
+    assert path.read_bytes() == before
+    assert path.stat().st_ino == before_stat.st_ino
+    assert path.stat().st_mtime_ns == before_stat.st_mtime_ns
+    assert [item.name for item in path.parent.iterdir()] == ["approvals.json"]
+
+
+def _bad_store_setup(cfg, tmp_path: Path, kind: str) -> tuple[str, object]:
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    path = store_file(cfg)
+    if kind == "malformed-json":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"{not json")
+        os.chmod(path, 0o600)
+        return "store_malformed", path
+    if kind == "root-list":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"[]")
+        os.chmod(path, 0o600)
+        return "store_malformed", path
+    if kind == "duplicate-json":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'{"schema":2,"schema":2,"scope":"project"}')
+        os.chmod(path, 0o600)
+        return "store_malformed", path
+    if kind == "unknown-schema":
+        payload = _valid_schema2_payload()
+        payload["schema"] = 99
+        write_store_payload(cfg, payload)
+        return "store_schema_unsupported", path
+    if kind == "wrong-type":
+        payload = _valid_schema2_payload()
+        payload["generation"] = "1"
+        write_store_payload(cfg, payload)
+        return "store_malformed", path
+    if kind == "missing-enabled":
+        payload = _valid_schema2_payload()
+        del payload["enabled"]
+        write_store_payload(cfg, payload)
+        return "store_malformed", path
+    if kind == "malformed-legacy":
+        write_store_payload(cfg, {"schema": 1, "scope": "project", "epoch": "e",
+                                  "entries": [{"action": "write", "kind": "path", "pattern": 3}]})
+        return "store_malformed", path
+    if kind == "symlink-file":
+        target = root / "target.json"
+        payload = _valid_schema2_payload("e")
+        target.write_text(json.dumps(payload), encoding="utf-8")
+        os.chmod(target, 0o600)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, path)
+        return "store_symlink", path
+    if kind == "symlink-dir":
+        outside = root / "outside-harness"
+        outside.mkdir()
+        payload = _valid_schema2_payload("e")
+        outside_store = outside / "approvals.json"
+        outside_store.write_text(json.dumps(payload), encoding="utf-8")
+        os.chmod(outside_store, 0o600)
+        os.symlink(outside, path.parent)
+        return "store_symlink", path
+    if kind == "nonprivate":
+        payload = _valid_schema2_payload("e")
+        write_store_payload(cfg, payload)
+        os.chmod(path, 0o644)
+        return "store_nonprivate", path
+    if kind == "unreadable":
+        payload = _valid_schema2_payload("e")
+        write_store_payload(cfg, payload)
+        os.chmod(path, 0o000)
+        return "store_unreadable", path
+    if kind == "directory":
+        path.mkdir(parents=True, exist_ok=True)
+        return "store_not_regular", path
+    if kind == "world-writable-dir":
+        payload = _valid_schema2_payload("e")
+        write_store_payload(cfg, payload)
+        os.chmod(path.parent, 0o777)
+        return "store_nonprivate", path
+    if kind == "hardlink":
+        target = root / "target.json"
+        payload = _valid_schema2_payload("e")
+        target.write_text(json.dumps(payload), encoding="utf-8")
+        os.chmod(target, 0o600)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        os.link(target, path)
+        return "store_hardlink", path
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize(("kind", "code"), [
+    ("malformed-json", "store_malformed"),
+    ("root-list", "store_malformed"),
+    ("duplicate-json", "store_malformed"),
+    ("unknown-schema", "store_schema_unsupported"),
+    ("wrong-type", "store_malformed"),
+    ("missing-enabled", "store_malformed"),
+    ("malformed-legacy", "store_malformed"),
+    ("symlink-file", "store_symlink"),
+    ("symlink-dir", "store_symlink"),
+    ("nonprivate", "store_nonprivate"),
+    ("unreadable", "store_unreadable"),
+    ("directory", "store_not_regular"),
+    ("world-writable-dir", "store_nonprivate"),
+    ("hardlink", "store_hardlink"),
+])
+def test_bad_store_is_typed_failure_without_clobber(tmp_path: Path, kind: str, code: str) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    expected_code, path = _bad_store_setup(cfg, tmp_path, kind)
+    assert expected_code == code
+    before_target: bytes | None = None
+    if kind == "symlink-file":
+        before_target = (root / "target.json").read_bytes()
+    elif kind == "symlink-dir":
+        before_target = (root / "outside-harness" / "approvals.json").read_bytes()
+    elif kind in {"malformed-json", "root-list", "duplicate-json", "unknown-schema", "wrong-type",
+                  "missing-enabled", "malformed-legacy", "nonprivate", "hardlink"}:
+        before_target = path.read_bytes()
+    # Для unreadable файл уже chmod 000: проверяем режим/неизменность после возврата прав в finally.
+
+    store = ProjectApprovalStore(root)
+    with pytest.raises(ApprovalStoreError) as excinfo:
+        store.load()
+    assert excinfo.value.code == code
+
+    book = make_book(cfg)
+    book_code = code
+    assert book.store_error is not None and book.store_error.code == book_code
+    assert book.match(write_action()) is None
+    assert any(event.get("event") == EVENT_STORE_ERROR and event.get("error_code") == book_code
+               for event in book.events)
+    result = book.choose("always", write_action(), mode_reason())
+    assert result == CHOICE_ONCE
+    assert any(event.get("event") == EVENT_SAVE_REFUSED and event.get("error_code") == book_code
+               for event in book.events)
+
+    try:
+        if kind == "symlink-file":
+            assert path.is_symlink()
+            assert (root / "target.json").read_bytes() == before_target
+        elif kind == "symlink-dir":
+            assert path.parent.is_symlink()
+            assert (root / "outside-harness" / "approvals.json").read_bytes() == before_target
+        elif kind == "directory":
+            assert path.is_dir()
+        elif kind == "unreadable":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o000
+        else:
+            if before_target is not None:
+                assert path.read_bytes() == before_target
+            if kind == "nonprivate":
+                assert stat.S_IMODE(path.stat().st_mode) == 0o644
+            elif kind == "world-writable-dir":
+                assert stat.S_IMODE(path.parent.stat().st_mode) == 0o777
+                assert [item.name for item in path.parent.iterdir()] == ["approvals.json"]
+            elif kind in {"malformed-json", "root-list", "duplicate-json", "unknown-schema",
+                          "wrong-type", "missing-enabled", "malformed-legacy"}:
+                assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    finally:
+        if kind == "unreadable":
+            os.chmod(path, 0o600)
+        if kind == "world-writable-dir":
+            os.chmod(path.parent, 0o700)
+    if kind == "unreadable":
+        assert json.loads(path.read_text(encoding="utf-8")) == _valid_schema2_payload("e")
+
+
+def test_policy_absent_empty_readable_and_bad_sources_are_typed(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    absent = policy_epoch(cfg, cfg.workspace.root)
+    assert len(absent) == 64
+    policy = root / ".harness" / "policy.toml"
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text("", encoding="utf-8")
+    assert stat.S_ISREG(policy.lstat().st_mode)
+    empty = policy_epoch(cfg, cfg.workspace.root)
+    assert len(empty) == 64 and empty != absent
+    policy.write_text(rule_text("docs/"), encoding="utf-8")
+    content = policy_epoch(cfg, cfg.workspace.root)
+    assert content != empty
+
+    os.chmod(policy, 0o000)
+    try:
+        with pytest.raises(ApprovalStoreError) as excinfo:
+            policy_epoch(cfg, cfg.workspace.root)
+        assert excinfo.value.code == "policy_unreadable"
+    finally:
+        os.chmod(policy, 0o600)
+
+    outside = tmp_path / "outside.toml"
+    outside.write_text(rule_text("outside/"), encoding="utf-8")
+    policy.unlink()
+    os.symlink(outside, policy)
+    with pytest.raises(ApprovalStoreError) as excinfo:
+        policy_epoch(cfg, cfg.workspace.root)
+    assert excinfo.value.code == "policy_symlink"
+    # for_config тоже не выдаёт разрешения при плохом policy.toml и даёт типизированный код
+    book = make_book(cfg)
+    assert book.store_error is not None and book.store_error.code == "policy_symlink"
+    assert book.match(write_action()) is None
+    assert book.choose("always", write_action(), mode_reason()) == CHOICE_ONCE
+    assert not store_file(cfg).exists()
+
+
+def test_epoch_includes_effective_enabled(tmp_path: Path) -> None:
+    cfg_on = make_config(tmp_path, approvals={"saved": True})
+    cfg_off = make_config(tmp_path, approvals={"saved": False})
+    root = Path(cfg_on.workspace.root)
+    root.mkdir(parents=True)
+    assert policy_epoch(cfg_on, root) != policy_epoch(cfg_off, root)
+    assert policy_epoch(cfg_on, root, enabled=False) == policy_epoch(cfg_off, root)
+    assert policy_epoch(cfg_on, root, enabled=True) == policy_epoch(cfg_on, root)
+
+
+def test_state_restore_binds_generation_and_policy_transition(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    book = make_book(cfg)
+    assert book.choose("always", write_action("note.txt"), mode_reason()) == CHOICE_ALWAYS
+    assert book.choose("session", write_action("session.txt"), mode_reason()) == CHOICE_SESSION
+    state = book.state()
+    assert state["epoch"] == book.epoch and state["generation"] == book.generation == 1
+    assert state["enabled"] is True
+
+    restored = make_book(cfg)
+    restored.restore(state)
+    assert restored.session_entries
+    assert restored.match(write_action("session.txt")) == CHOICE_SESSION
+    assert restored.match(write_action("note.txt")) == CHOICE_ALWAYS
+
+    old_state_without_generation = {k: v for k, v in state.items() if k != "generation"}
+    write_policy(cfg, rule_text("docs/"))
+    changed = make_book(cfg)
+    changed.restore(state)
+    assert changed.session_entries == ()
+    assert changed.match(write_action("session.txt")) is None
+    assert "generation" in changed.state()
+
+    # даже если старый epoch случайно совпадает, checkpoint без generation не продолжает сессию
+    rerenabled = make_book(cfg)
+    rerenabled.restore({**old_state_without_generation, "epoch": rerenabled.epoch})
+    assert rerenabled.session_entries == ()
+    assert rerenabled.match(write_action("session.txt")) is None
+
+
+def test_concurrent_choose_threads_preserve_both_resources(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    barrier = threading.Barrier(2)
+    results: list[str | None] = [None, None]
+
+    def worker(index: int, pattern: str) -> None:
+        book = SavedApprovals(ProjectApprovalStore(root), epoch="ep-concurrent")
+        barrier.wait(timeout=10)
+        results[index] = book.choose("always", write_action(pattern), mode_reason())
+
+    threads = [
+        threading.Thread(target=worker, args=(0, "one.txt")),
+        threading.Thread(target=worker, args=(1, "two.txt")),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert not any(thread.is_alive() for thread in threads)
+    assert results == [CHOICE_ALWAYS, CHOICE_ALWAYS]
+    payload = store_payload(cfg)
+    assert sorted(item["pattern"] for item in payload["entries"]) == ["one.txt", "two.txt"]
+    assert payload["generation"] == 1
+    assert all(item["generation"] == 1 and item["epoch"] == "ep-concurrent" for item in payload["entries"])
+
+
+def _process_choose_worker(workspace: str, pattern: str, epoch: str, barrier, queue) -> None:
+    try:
+        book = SavedApprovals(ProjectApprovalStore(workspace), epoch=epoch)
+        barrier.wait(timeout=15)
+        result = book.choose("always", write_action(pattern), mode_reason())
+        queue.put((pattern, result, book.generation))
+    except BaseException as exc:  # pragma: no cover - диагностика дочернего процесса
+        queue.put((pattern, f"ERROR:{type(exc).__name__}:{exc}", -1))
+
+
+def test_concurrent_choose_processes_preserve_both_resources(tmp_path: Path, monkeypatch) -> None:
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("fork недоступен")
+    ctx = multiprocessing.get_context("fork")
+    private_home = tmp_path / "private-home"
+    private_home.mkdir()
+    monkeypatch.setenv("HOME", str(private_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(private_home / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(private_home / "state"))
+    cfg = make_config(tmp_path)
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    barrier = ctx.Barrier(2)
+    queue = ctx.Queue()
+    workers = [
+        ctx.Process(target=_process_choose_worker, args=(str(root), pattern, "ep-mp", barrier, queue))
+        for pattern in ("one.txt", "two.txt")
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=30)
+        assert worker.exitcode == 0
+    records = [queue.get(timeout=5) for _ in workers]
+    assert sorted(record[0] for record in records) == ["one.txt", "two.txt"]
+    assert all(record[1] == CHOICE_ALWAYS for record in records)
+    payload = store_payload(cfg)
+    assert sorted(item["pattern"] for item in payload["entries"]) == ["one.txt", "two.txt"]
+    assert payload["generation"] == 1
+    assert all(item["generation"] == 1 for item in payload["entries"])

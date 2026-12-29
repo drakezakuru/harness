@@ -12,10 +12,20 @@
 
 Плюс ``allow_session`` — разрешение в памяти на текущую сессию и текущую эпоху.
 
-Политика неизменяема в пределах эпохи: ``epoch`` — sha256 от канонического JSON
-``[approvals]`` + ``[permissions]`` + байтов ``policy.toml`` + версии схемы. При
-смене эпохи сохранённые ``always`` не применяются (и не удаляются), в журнал идёт
-``approval_epoch_changed``.
+Эпоха политики детерминированна: ``epoch`` — sha256 от канонического JSON
+``[approvals]`` + ``[permissions]`` + эффективного ``[approvals].saved`` + байтов
+``policy.toml`` (отсутствие файла и читаемый пустой файл различаются) + версии
+схемы. При наблюдаемой смене эпохи/``enabled`` сохранённые ``always`` не
+применяются (и не удаляются): schema 2 хранит монотонный локальный witness
+``generation``, который увеличивается при каждом наблюдённом переходе.
+
+Это только локальное наблюдение переходов, а не криптографическая или глобальная
+гарантия: переходы, не наблюдавшиеся этим store, не доказываются. Старые записи
+schema 1 сохраняются как legacy Generation 0 / unknown только для аудита и
+никогда не дают разрешения; после миграции нужно новое жестовое ``always`` на
+конкретный ресурс (профиль не стирается). Смешанные старые schema-1 и новые
+schema-2 писатели не поддерживаются: старый писатель может откатить/перезаписать
+store, и никакой небезопасный вывод из этого не делается.
 
 ``always``/``allow_session`` снимают только «режимный» вопрос: ``deny``,
 ``human_only``, явный ``ask`` политики и жёсткий пол SAFETY сильнее. Попытка
@@ -29,14 +39,18 @@
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import hashlib
 import json
 import os
 import stat
+import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -52,13 +66,20 @@ from harness.safety import (
     redact,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+LEGACY_SCHEMA_VERSION = 1
 SCOPE = "project"
 STORE_RELATIVE_PATH = Path(".harness") / "approvals.json"
 POLICY_RELATIVE_PATH = Path(".harness") / "policy.toml"
+LOCK_RELATIVE_PATH = Path(".harness")
 MAX_ENTRIES = 64
 MAX_PATTERN_CHARS = 512
 MAX_EVENTS = 128
+MAX_STORE_BYTES = 1024 * 1024
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_TEMP_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 CHOICE_ONCE = "once"
 CHOICE_ALWAYS = "always"
@@ -70,6 +91,7 @@ EVENT_SAVED = "approval_saved"
 EVENT_SAVE_REFUSED = "approval_save_refused"
 EVENT_EPOCH_CHANGED = "approval_epoch_changed"
 EVENT_REJECTED_ALL = "approval_rejected_all"
+EVENT_STORE_ERROR = "approval_store_error"
 
 CONFIRM_PROMPT = "Разрешить: o=один раз, a=всегда, r=отклонить все, n=нет [n]: "
 
@@ -87,7 +109,12 @@ _URL_ACTIONS = frozenset({"web_fetch", "browser_open"})
 
 
 class ApprovalStoreError(ValueError):
-    """Некорректный store: вне workspace, не файл, битая схема при попытке записи."""
+    """Некорректный/небезопасный store или policy.toml: типизированный отказ."""
+
+    def __init__(self, message: str, *, code: str = "store_invalid") -> None:
+        self.code = code
+        self.error_code = code
+        super().__init__(message)
 
 
 def normalize_choice(value: object) -> str | None:
@@ -209,25 +236,207 @@ def approval_pattern(action: Any) -> tuple[str, str] | None:
     return None
 
 
+def _open_root_fd(root: Path, *, create: bool, code_prefix: str) -> int | None:
+    if create:
+        try:
+            os.makedirs(os.fspath(root), mode=0o700, exist_ok=True)
+        except OSError as exc:
+            raise ApprovalStoreError(
+                f"каталог {code_prefix} недоступен", code=f"{code_prefix}_unreadable"
+            ) from exc
+    try:
+        fd = os.open(os.fspath(root), _DIR_FLAGS)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ApprovalStoreError(
+                f"корень {code_prefix} — symlink", code=f"{code_prefix}_symlink"
+            ) from exc
+        if exc.errno == errno.ENOTDIR:
+            raise ApprovalStoreError(
+                f"корень {code_prefix} не каталог", code=f"{code_prefix}_not_directory"
+            ) from exc
+        raise ApprovalStoreError(
+            f"корень {code_prefix} не читается", code=f"{code_prefix}_unreadable"
+        ) from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode):
+            raise ApprovalStoreError(
+                f"корень {code_prefix} не каталог", code=f"{code_prefix}_not_directory"
+            )
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _open_child_dir_fd(parent_fd: int, name: str, *, create: bool, mode: int = 0o700,
+                       require_private: bool = True, code_prefix: str = "store") -> int:
+    try:
+        info = os.lstat(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if not create:
+            raise
+        try:
+            os.mkdir(name, mode, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise ApprovalStoreError(
+                f"каталог {code_prefix} не создан", code=f"{code_prefix}_unwritable"
+            ) from exc
+        try:
+            info = os.lstat(name, dir_fd=parent_fd)
+        except OSError as exc:
+            raise ApprovalStoreError(
+                f"каталог {code_prefix} не читается", code=f"{code_prefix}_unreadable"
+            ) from exc
+    except OSError as exc:
+        raise ApprovalStoreError(
+            f"каталог {code_prefix} не читается", code=f"{code_prefix}_unreadable"
+        ) from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ApprovalStoreError(
+            f"каталог {code_prefix} — symlink", code=f"{code_prefix}_symlink"
+        )
+    if not stat.S_ISDIR(info.st_mode):
+        raise ApprovalStoreError(
+            f"каталог {code_prefix} не каталог", code=f"{code_prefix}_not_directory"
+        )
+    try:
+        fd = os.open(name, _DIR_FLAGS, dir_fd=parent_fd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ApprovalStoreError(
+                f"каталог {code_prefix} — symlink", code=f"{code_prefix}_symlink"
+            ) from exc
+        raise ApprovalStoreError(
+            f"каталог {code_prefix} не открывается", code=f"{code_prefix}_unreadable"
+        ) from exc
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISDIR(opened.st_mode):
+            raise ApprovalStoreError(
+                f"каталог {code_prefix} не каталог", code=f"{code_prefix}_not_directory"
+            )
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            raise ApprovalStoreError(
+                f"каталог {code_prefix} изменился", code=f"{code_prefix}_changed"
+            )
+        if opened.st_uid != os.getuid():
+            raise ApprovalStoreError(
+                f"каталог {code_prefix} чужой", code=f"{code_prefix}_owner_mismatch"
+            )
+        if require_private and stat.S_IMODE(opened.st_mode) & 0o002:
+            raise ApprovalStoreError(
+                f"каталог {code_prefix} доступен на запись миру",
+                code=f"{code_prefix}_nonprivate",
+            )
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _read_policy_state(workspace: Path) -> tuple[bool, bytes]:
+    root_fd = _open_root_fd(workspace, create=False, code_prefix="policy")
+    if root_fd is None:
+        return False, b""
+    try:
+        try:
+            harness_fd = _open_child_dir_fd(
+                root_fd, LOCK_RELATIVE_PATH.name, create=False, require_private=False,
+                code_prefix="policy",
+            )
+        except FileNotFoundError:
+            return False, b""
+        try:
+            name = POLICY_RELATIVE_PATH.name
+            try:
+                info = os.lstat(name, dir_fd=harness_fd)
+            except FileNotFoundError:
+                return False, b""
+            except OSError as exc:
+                raise ApprovalStoreError(
+                    "policy.toml недоступен", code="policy_unreadable"
+                ) from exc
+            if stat.S_ISLNK(info.st_mode):
+                raise ApprovalStoreError("policy.toml — symlink", code="policy_symlink")
+            if not stat.S_ISREG(info.st_mode):
+                raise ApprovalStoreError(
+                    "policy.toml не обычный файл", code="policy_not_regular"
+                )
+            if info.st_uid != os.getuid():
+                raise ApprovalStoreError(
+                    "policy.toml чужой", code="policy_owner_mismatch"
+                )
+            if stat.S_IMODE(info.st_mode) & 0o002:
+                raise ApprovalStoreError(
+                    "policy.toml доступен на запись миру", code="policy_nonprivate"
+                )
+            try:
+                fd = os.open(name, _READ_FLAGS, dir_fd=harness_fd)
+            except OSError as exc:
+                if exc.errno == errno.ELOOP:
+                    raise ApprovalStoreError(
+                        "policy.toml — symlink", code="policy_symlink"
+                    ) from exc
+                raise ApprovalStoreError(
+                    "policy.toml не читается", code="policy_unreadable"
+                ) from exc
+            try:
+                opened = os.fstat(fd)
+                if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (
+                    info.st_dev, info.st_ino
+                ):
+                    raise ApprovalStoreError(
+                        "policy.toml изменился при открытии", code="policy_changed"
+                    )
+                data = bytearray()
+                try:
+                    while True:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                        if len(data) > MAX_STORE_BYTES:
+                            raise ApprovalStoreError(
+                                "policy.toml слишком велик", code="policy_too_large"
+                            )
+                except OSError as exc:
+                    raise ApprovalStoreError(
+                        "policy.toml не читается", code="policy_unreadable"
+                    ) from exc
+                return True, bytes(data)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(harness_fd)
+    finally:
+        os.close(root_fd)
+
+
 def _policy_bytes(workspace: Path) -> bytes:
-    path = workspace / POLICY_RELATIVE_PATH
-    try:
-        info = path.lstat()
-    except OSError:
-        return b""
-    if not stat.S_ISREG(info.st_mode):
-        return b""
-    try:
-        return path.read_bytes()
-    except OSError:
-        return b""
+    """Байты policy.toml; отсутствие файла — b"", нечитаемый/симлинк — отказ."""
+    present, data = _read_policy_state(workspace)
+    return data if present else b""
 
 
-def _approvals_payload(cfg: Any) -> dict[str, Any]:
+def _effective_enabled(cfg: Any, enabled: bool | None = None) -> bool:
+    if enabled is not None:
+        return bool(enabled)
+    section = getattr(cfg, "approvals", None)
+    return bool(getattr(section, "saved", True))
+
+
+def _approvals_payload(cfg: Any, *, enabled: bool | None = None) -> dict[str, Any]:
     section = getattr(cfg, "approvals", None)
     return {
         "human_only": list(getattr(section, "human_only", ()) or ()),
         "auto_approve": sorted(getattr(section, "auto_approve", ()) or ()),
+        "saved": _effective_enabled(cfg, enabled),
     }
 
 
@@ -237,18 +446,24 @@ def _permissions_payload(cfg: Any) -> list[Any]:
     return [dict(rule) if isinstance(rule, Mapping) else rule for rule in rules]
 
 
-def policy_epoch(cfg: Any, workspace: str | Path) -> str:
-    """sha256 от ``[approvals]`` + ``[permissions]`` + bytes policy.toml + схемы."""
+def policy_epoch(cfg: Any, workspace: str | Path, *, enabled: bool | None = None) -> str:
+    """sha256 от ``[approvals]`` + ``[permissions]`` + effective saved + policy.toml + схемы."""
     payload = {
         "schema": SCHEMA_VERSION,
-        "approvals": _approvals_payload(cfg),
+        "approvals": _approvals_payload(cfg, enabled=enabled),
         "permissions": _permissions_payload(cfg),
     }
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     )
     digest.update(b"\x00policy.toml\x00")
-    digest.update(_policy_bytes(Path(workspace)))
+    present, policy = _read_policy_state(Path(workspace))
+    if present:
+        digest.update(b"\x01")
+        digest.update(len(policy).to_bytes(8, "big"))
+        digest.update(policy)
+    else:
+        digest.update(b"\x00")
     return digest.hexdigest()
 
 
@@ -258,29 +473,50 @@ def _now() -> str:
 
 @dataclass(frozen=True)
 class ApprovalEntry:
-    """Сохранённый ``always``: конкретное действие + ресурс + эпоха сохранения."""
+    """Сохранённый ``always``: конкретное действие + ресурс + эпоха/generation.
+
+    ``generation == 0`` (и ``legacy`` из schema 1) — неизвестное/старое
+    происхождение только для аудита; такие записи никогда не дают разрешения.
+    """
 
     action: str
     kind: str
     pattern: str
     epoch: str = ""
     saved_at: str = ""
+    generation: int = 0
+    legacy: bool = False
 
     def __post_init__(self) -> None:
         if not self.action or self.action == "*" or not self.kind or not self.pattern:
-            raise ApprovalStoreError("approval-запись: нужны конкретные action/kind/pattern")
+            raise ApprovalStoreError(
+                "approval-запись: нужны конкретные action/kind/pattern", code="entry_invalid"
+            )
         if any(char in self.action for char in "*?"):
-            raise ApprovalStoreError("approval-запись: шаблоны в action запрещены")
+            raise ApprovalStoreError(
+                "approval-запись: шаблоны в action запрещены", code="entry_invalid"
+            )
         if _clean_pattern(self.pattern) is None:
-            raise ApprovalStoreError("approval-запись: недопустимый pattern")
+            raise ApprovalStoreError("approval-запись: недопустимый pattern", code="entry_invalid")
+        if type(self.generation) is not int or self.generation < 0:
+            raise ApprovalStoreError(
+                "approval-запись: generation должен быть неотрицательным int",
+                code="entry_invalid_generation",
+            )
+        if type(self.legacy) is not bool:
+            raise ApprovalStoreError(
+                "approval-запись: legacy должен быть bool", code="entry_invalid_legacy"
+            )
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "action": self.action,
             "kind": self.kind,
             "pattern": self.pattern,
             "epoch": self.epoch,
             "saved_at": self.saved_at,
+            "generation": self.generation,
+            "legacy": self.legacy,
         }
 
     @classmethod
@@ -288,12 +524,16 @@ class ApprovalEntry:
         if not isinstance(raw, Mapping):
             return None
         try:
+            generation = raw.get("generation", 0)
+            legacy = raw.get("legacy", False)
             entry = cls(
                 action=str(raw.get("action") or ""),
                 kind=str(raw.get("kind") or ""),
                 pattern=str(raw.get("pattern") or ""),
                 epoch=str(raw.get("epoch") or ""),
                 saved_at=str(raw.get("saved_at") or ""),
+                generation=generation,
+                legacy=legacy,
             )
         except ApprovalStoreError:
             return None
@@ -310,96 +550,432 @@ class StoreSnapshot:
     epoch: str = ""
     entries: tuple[ApprovalEntry, ...] = ()
     updated_at: str = ""
+    schema: int = 0
+    generation: int = 0
+    enabled: bool | None = None
+    exists: bool = False
+    legacy: bool = False
+    identity: tuple[int, int, int, int] | None = None
+
+
+@dataclass(frozen=True)
+class _LockedView:
+    root_fd: int
+    lock_fd: int
+    parent_fd: int
+    name: str
+
+
+def _reject_duplicate_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ApprovalStoreError("store подтверждений: повтор ключа JSON", code="store_malformed")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ApprovalStoreError("store подтверждений: недопустимая JSON-константа", code="store_malformed")
+
+
+def _strict_entry(raw: object, *, schema: int) -> ApprovalEntry:
+    if type(raw) is not dict:
+        raise ApprovalStoreError("store подтверждений: запись не объект", code="store_malformed")
+    allowed = {"action", "kind", "pattern", "epoch", "saved_at"}
+    if schema == 2:
+        allowed = allowed | {"generation", "legacy"}
+    if set(raw) - allowed:
+        raise ApprovalStoreError("store подтверждений: неизвестные поля записи", code="store_malformed")
+    for key in ("action", "kind", "pattern"):
+        if type(raw.get(key)) is not str:
+            raise ApprovalStoreError("store подтверждений: тип поля записи", code="store_malformed")
+    epoch = raw.get("epoch", "")
+    if type(epoch) is not str:
+        raise ApprovalStoreError("store подтверждений: тип epoch записи", code="store_malformed")
+    saved_at = raw.get("saved_at", "")
+    if type(saved_at) is not str:
+        raise ApprovalStoreError("store подтверждений: тип saved_at записи", code="store_malformed")
+    generation = 0
+    legacy = schema == 1
+    if schema == 2:
+        if "generation" not in raw:
+            raise ApprovalStoreError("store подтверждений: нет generation записи", code="store_malformed")
+        generation = raw.get("generation")
+        if type(generation) is not int or generation < 0:
+            raise ApprovalStoreError("store подтверждений: тип generation записи", code="store_malformed")
+        legacy = raw.get("legacy", False)
+        if type(legacy) is not bool:
+            raise ApprovalStoreError("store подтверждений: тип legacy записи", code="store_malformed")
+    try:
+        return ApprovalEntry(
+            action=raw["action"], kind=raw["kind"], pattern=raw["pattern"],
+            epoch=epoch, saved_at=saved_at, generation=generation, legacy=legacy,
+        )
+    except ApprovalStoreError as exc:
+        raise ApprovalStoreError("store подтверждений: недопустимая запись", code="store_malformed") from exc
+
+
+def _parse_store_bytes(data: bytes, *, identity: tuple[int, int, int, int]) -> StoreSnapshot:
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ApprovalStoreError("store подтверждений: не UTF-8", code="store_malformed") from exc
+    try:
+        raw = json.loads(
+            text,
+            object_pairs_hook=_reject_duplicate_pairs,
+            parse_constant=_reject_json_constant,
+        )
+    except ApprovalStoreError:
+        raise
+    except (json.JSONDecodeError, ValueError, TypeError) as exc:
+        raise ApprovalStoreError("store подтверждений: битый JSON", code="store_malformed") from exc
+    if type(raw) is not dict:
+        raise ApprovalStoreError("store подтверждений: корень не объект", code="store_malformed")
+    schema = raw.get("schema")
+    if type(schema) is not int:
+        raise ApprovalStoreError("store подтверждений: тип schema", code="store_malformed")
+    if raw.get("scope") != SCOPE:
+        raise ApprovalStoreError("store подтверждений: область не project", code="store_malformed")
+    entries_raw = raw.get("entries")
+    if type(entries_raw) is not list:
+        raise ApprovalStoreError("store подтверждений: entries не список", code="store_malformed")
+    if schema == LEGACY_SCHEMA_VERSION:
+        allowed = {"schema", "scope", "epoch", "entries", "updated_at"}
+        if set(raw) - allowed:
+            raise ApprovalStoreError("store подтверждений: неизвестные поля schema 1", code="store_malformed")
+        epoch = raw.get("epoch", "")
+        if type(epoch) is not str:
+            raise ApprovalStoreError("store подтверждений: тип epoch", code="store_malformed")
+        updated_at = raw.get("updated_at", "")
+        if type(updated_at) is not str:
+            raise ApprovalStoreError("store подтверждений: тип updated_at", code="store_malformed")
+        entries = tuple(_strict_entry(item, schema=1) for item in entries_raw)[-MAX_ENTRIES:]
+        return StoreSnapshot(
+            epoch=epoch, entries=entries, updated_at=updated_at, schema=1,
+            generation=0, enabled=None, exists=True, legacy=True, identity=identity,
+        )
+    if schema != SCHEMA_VERSION:
+        raise ApprovalStoreError("store подтверждений: неизвестная schema", code="store_schema_unsupported")
+    allowed = {"schema", "scope", "epoch", "enabled", "generation", "entries", "updated_at"}
+    if set(raw) - allowed:
+        raise ApprovalStoreError("store подтверждений: неизвестные поля", code="store_malformed")
+    epoch = raw.get("epoch")
+    if type(epoch) is not str:
+        raise ApprovalStoreError("store подтверждений: тип epoch", code="store_malformed")
+    enabled = raw.get("enabled")
+    if type(enabled) is not bool:
+        raise ApprovalStoreError("store подтверждений: тип enabled", code="store_malformed")
+    generation = raw.get("generation")
+    if type(generation) is not int or generation < 1:
+        raise ApprovalStoreError("store подтверждений: тип generation", code="store_malformed")
+    updated_at = raw.get("updated_at", "")
+    if type(updated_at) is not str:
+        raise ApprovalStoreError("store подтверждений: тип updated_at", code="store_malformed")
+    entries = tuple(_strict_entry(item, schema=2) for item in entries_raw)[-MAX_ENTRIES:]
+    return StoreSnapshot(
+        epoch=epoch, entries=entries, updated_at=updated_at, schema=2,
+        generation=generation, enabled=enabled, exists=True, legacy=False, identity=identity,
+    )
+
+
+def _store_payload(snapshot: StoreSnapshot) -> dict[str, Any]:
+    return {
+        "schema": SCHEMA_VERSION,
+        "scope": SCOPE,
+        "epoch": snapshot.epoch,
+        "enabled": snapshot.enabled,
+        "generation": snapshot.generation,
+        "entries": [entry.to_dict() for entry in snapshot.entries[-MAX_ENTRIES:]],
+        "updated_at": snapshot.updated_at or _now(),
+    }
 
 
 def _ensure_inside(workspace: Path, target: Path) -> Path:
     root = workspace.resolve()
-    path = target if target.is_absolute() else root / target
-    resolved = path.resolve(strict=False)
-    if not resolved.is_relative_to(root):
-        raise ApprovalStoreError("store подтверждений должен лежать внутри workspace")
-    return resolved
+    if target.is_absolute():
+        lexical = Path(os.path.normpath(os.fspath(target)))
+    else:
+        if any(part == ".." for part in target.parts):
+            raise ApprovalStoreError(
+                "store подтверждений должен лежать внутри workspace", code="store_outside_workspace"
+            )
+        lexical = Path(os.path.normpath(os.fspath(root / target)))
+    if not lexical.is_relative_to(root) or lexical == root:
+        raise ApprovalStoreError(
+            "store подтверждений должен лежать внутри workspace", code="store_outside_workspace"
+        )
+    return lexical
+
+
+def _validate_store_stat(info: os.stat_result) -> None:
+    if stat.S_ISLNK(info.st_mode):
+        raise ApprovalStoreError("store подтверждений — symlink", code="store_symlink")
+    if not stat.S_ISREG(info.st_mode):
+        raise ApprovalStoreError("store подтверждений не обычный файл", code="store_not_regular")
+    if info.st_uid != os.getuid():
+        raise ApprovalStoreError("store подтверждений принадлежит другому UID", code="store_owner_mismatch")
+    if info.st_nlink != 1:
+        raise ApprovalStoreError("store подтверждений имеет жёсткие ссылки", code="store_hardlink")
+    mode = stat.S_IMODE(info.st_mode)
+    if mode != 0o600:
+        if not (mode & 0o400):
+            raise ApprovalStoreError("store подтверждений не читается", code="store_unreadable")
+        raise ApprovalStoreError("store подтверждений должен иметь режим 0600", code="store_nonprivate")
 
 
 class ProjectApprovalStore:
-    """``<workspace>/.harness/approvals.json``: чтение, атомарная запись 0600."""
+    """``<workspace>/.harness/approvals.json``: строгое чтение, атомарная запись 0600.
+
+    Блокировка берётся через ``flock`` на стабильном dirfd приватного каталога
+    (``.harness`` для стандартного store), а не на inode файла, который
+    заменяется при каждой записи. Наблюдение/выбор/слияние сериализуются.
+    """
 
     def __init__(self, workspace: str | Path, path: str | Path | None = None) -> None:
-        self.workspace = Path(workspace)
-        self.path = _ensure_inside(self.workspace, Path(path) if path is not None else STORE_RELATIVE_PATH)
+        self.workspace = Path(workspace).resolve()
+        target = Path(path) if path is not None else STORE_RELATIVE_PATH
+        self.path = _ensure_inside(self.workspace, target)
+        self._rel_parts = self.path.relative_to(self.workspace).parts
+        self._store_name = self._rel_parts[-1]
+        self._parent_parts = self._rel_parts[:-1]
+        if self._parent_parts and self._parent_parts[0] == LOCK_RELATIVE_PATH.name:
+            self._lock_parts = (LOCK_RELATIVE_PATH.name,)
+        else:
+            self._lock_parts = self._parent_parts
+
+    def _open_dir_from(self, base_fd: int, parts: tuple[str, ...], *, create: bool) -> int:
+        current = os.dup(base_fd)
+        try:
+            for part in parts:
+                nxt = _open_child_dir_fd(current, part, create=create, code_prefix="store")
+                os.close(current)
+                current = nxt
+            return current
+        except Exception:
+            os.close(current)
+            raise
+
+    def _open_store_parent(self, root_fd: int, lock_fd: int, *, create: bool) -> int:
+        if self._parent_parts == self._lock_parts:
+            return os.dup(lock_fd)
+        if self._lock_parts and self._parent_parts[:len(self._lock_parts)] == self._lock_parts:
+            return self._open_dir_from(lock_fd, self._parent_parts[len(self._lock_parts):], create=create)
+        return self._open_dir_from(root_fd, self._parent_parts, create=create)
+
+    @contextmanager
+    def _locked_store(self, *, create: bool) -> Iterator[_LockedView | None]:
+        root_fd = _open_root_fd(self.workspace, create=create, code_prefix="store")
+        if root_fd is None:
+            yield None
+            return
+        lock_fd = -1
+        parent_fd = -1
+        locked = False
+        try:
+            try:
+                if self._lock_parts:
+                    lock_fd = self._open_dir_from(root_fd, self._lock_parts, create=create)
+                else:
+                    lock_fd = os.dup(root_fd)
+            except FileNotFoundError:
+                yield None
+                return
+            try:
+                while True:
+                    try:
+                        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                        locked = True
+                        break
+                    except InterruptedError:
+                        continue
+            except OSError as exc:
+                raise ApprovalStoreError("store lock failed", code="store_lock_failed") from exc
+            try:
+                parent_fd = self._open_store_parent(root_fd, lock_fd, create=create)
+            except FileNotFoundError:
+                yield None
+                return
+            yield _LockedView(root_fd=root_fd, lock_fd=lock_fd, parent_fd=parent_fd, name=self._store_name)
+        finally:
+            if parent_fd >= 0:
+                os.close(parent_fd)
+            if locked and lock_fd >= 0:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            if lock_fd >= 0:
+                os.close(lock_fd)
+            os.close(root_fd)
+
+    def _load_locked(self, parent_fd: int, name: str) -> StoreSnapshot:
+        try:
+            st = os.lstat(name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return StoreSnapshot()
+        except OSError as exc:
+            raise ApprovalStoreError("store подтверждений недоступен", code="store_unreadable") from exc
+        _validate_store_stat(st)
+        try:
+            fd = os.open(name, _READ_FLAGS, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return StoreSnapshot()
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise ApprovalStoreError("store подтверждений — symlink", code="store_symlink") from exc
+            raise ApprovalStoreError("store подтверждений не читается", code="store_unreadable") from exc
+        try:
+            opened = os.fstat(fd)
+            _validate_store_stat(opened)
+            if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                raise ApprovalStoreError("store подтверждений изменился при открытии", code="store_changed")
+            data = bytearray()
+            try:
+                while True:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > MAX_STORE_BYTES:
+                        raise ApprovalStoreError("store подтверждений слишком велик", code="store_too_large")
+            except OSError as exc:
+                raise ApprovalStoreError("store подтверждений не читается", code="store_unreadable") from exc
+            after = os.fstat(fd)
+            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (
+                opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns
+            ):
+                raise ApprovalStoreError("store подтверждений изменён при чтении", code="store_changed")
+        finally:
+            os.close(fd)
+        identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        return _parse_store_bytes(bytes(data), identity=identity)
+
+    @staticmethod
+    def _verify_expected(expected: StoreSnapshot, current: StoreSnapshot) -> None:
+        if expected.exists != current.exists:
+            raise ApprovalStoreError("store подтверждений изменился до записи", code="store_changed")
+        if not expected.exists:
+            return
+        if (expected.schema, expected.legacy) != (current.schema, current.legacy):
+            raise ApprovalStoreError("store подтверждений изменился до записи", code="store_changed")
+        if (expected.epoch, expected.enabled, expected.generation) != (
+            current.epoch, current.enabled, current.generation
+        ):
+            raise ApprovalStoreError("store подтверждений изменился до записи", code="store_changed")
+        if expected.identity is not None and current.identity != expected.identity:
+            raise ApprovalStoreError("store подтверждений изменился до записи", code="store_changed")
+
+    def _write_locked(self, parent_fd: int, name: str, payload: dict[str, Any], *,
+                      expected: StoreSnapshot) -> None:
+        self._verify_expected(expected, self._load_locked(parent_fd, name))
+        data = (json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
+        tmp_name = f".{name[:80]}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp"
+        tmp_fd = -1
+        created = False
+        try:
+            try:
+                tmp_fd = os.open(tmp_name, _TEMP_FLAGS, 0o600, dir_fd=parent_fd)
+                created = True
+                os.fchmod(tmp_fd, 0o600)
+                view = memoryview(data)
+                while view:
+                    written = os.write(tmp_fd, view)
+                    if written <= 0:
+                        raise OSError("short write")
+                    view = view[written:]
+                os.fsync(tmp_fd)
+            except OSError as exc:
+                raise ApprovalStoreError("store подтверждений не записан", code="store_write_failed") from exc
+            finally:
+                if tmp_fd >= 0:
+                    os.close(tmp_fd)
+                    tmp_fd = -1
+            self._verify_expected(expected, self._load_locked(parent_fd, name))
+            try:
+                os.replace(tmp_name, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+                created = False
+                os.fsync(parent_fd)
+            except OSError as exc:
+                raise ApprovalStoreError("store подтверждений не записан", code="store_write_failed") from exc
+        finally:
+            if tmp_fd >= 0:
+                os.close(tmp_fd)
+            if created:
+                try:
+                    os.unlink(tmp_name, dir_fd=parent_fd)
+                except OSError:
+                    pass
 
     def load(self) -> StoreSnapshot:
         try:
-            info = self.path.lstat()
-        except OSError:
-            return StoreSnapshot()
-        if not stat.S_ISREG(info.st_mode):
-            return StoreSnapshot()
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            return StoreSnapshot()
-        if not isinstance(raw, Mapping) or raw.get("schema") != SCHEMA_VERSION or raw.get("scope") != SCOPE:
-            return StoreSnapshot()
-        epoch = raw.get("epoch") if isinstance(raw.get("epoch"), str) else ""
-        entries: list[ApprovalEntry] = []
-        raw_entries = raw.get("entries")
-        if isinstance(raw_entries, list):
-            for item in raw_entries:
-                entry = ApprovalEntry.from_dict(item)
-                if entry is not None:
-                    entries.append(entry)
-        return StoreSnapshot(
-            epoch=epoch,
-            entries=tuple(entries[-MAX_ENTRIES:]),
-            updated_at=str(raw.get("updated_at") or ""),
-        )
-
-    def write(self, entries: Iterable[ApprovalEntry], epoch: str) -> None:
-        """Атомарно заменить файл: temp 0600 + fsync + os.replace + fsync каталога."""
-        payload = {
-            "schema": SCHEMA_VERSION,
-            "scope": SCOPE,
-            "epoch": epoch,
-            "entries": [entry.to_dict() for entry in list(entries)[-MAX_ENTRIES:]],
-            "updated_at": _now(),
-        }
-        data = (json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
-        parent = self.path.parent
-        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        temp = parent / f".{self.path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
-        descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            os.fchmod(descriptor, 0o600)
-            view = memoryview(data)
-            while view:
-                written = os.write(descriptor, view)
-                if written <= 0:
-                    raise OSError("store подтверждений: короткая запись")
-                view = view[written:]
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
-        try:
-            os.replace(temp, self.path)
-        except OSError:
-            try:
-                temp.unlink()
-            except OSError:
-                pass
+            with self._locked_store(create=False) as view:
+                if view is None:
+                    return StoreSnapshot()
+                return self._load_locked(view.parent_fd, view.name)
+        except ApprovalStoreError:
             raise
+        except OSError as exc:
+            raise ApprovalStoreError("store подтверждений недоступен", code="store_unreadable") from exc
+
+    def write(self, entries: Iterable[ApprovalEntry], epoch: str, *, generation: int | None = None,
+              enabled: bool | None = None) -> None:
+        """Атомарно заменить файл: temp 0600 + fsync + os.replace + fsync каталога.
+
+        Прямой низкоуровневый вызов сохраняет schema 2, но записи с generation=0
+        (или legacy) остаются неизвестными и никогда не дают разрешения.
+        """
+        if type(epoch) is not str:
+            raise ApprovalStoreError("store: epoch должен быть строкой", code="store_invalid_argument")
+        if not isinstance(entries, (list, tuple)) and not isinstance(entries, Iterable):
+            raise ApprovalStoreError("store: entries не итерируемы", code="store_invalid_argument")
+        items = list(entries)
+        if any(not isinstance(item, ApprovalEntry) for item in items):
+            raise ApprovalStoreError("store: entries должны быть ApprovalEntry", code="store_invalid_argument")
+        if enabled is not None and type(enabled) is not bool:
+            raise ApprovalStoreError("store: enabled должен быть bool", code="store_invalid_argument")
+        if generation is not None and (type(generation) is not int or generation < 1):
+            raise ApprovalStoreError("store: generation должен быть >= 1", code="store_invalid_argument")
         try:
-            dir_fd = os.open(parent, os.O_RDONLY)
-        except OSError:
-            return
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+            with self._locked_store(create=True) as view:
+                if view is None:
+                    raise ApprovalStoreError("store: каталог недоступен", code="store_unwritable")
+                snapshot = self._load_locked(view.parent_fd, view.name)
+                gen = generation
+                if gen is None:
+                    gen = snapshot.generation + 1 if snapshot.exists else 1
+                eff_enabled = bool(enabled) if enabled is not None else (
+                    snapshot.enabled if snapshot.schema == 2 and snapshot.enabled is not None else True
+                )
+                written_entries = [
+                    replace(item, generation=gen) if not item.legacy and item.generation == 0 else item
+                    for item in items[-MAX_ENTRIES:]
+                ]
+                payload = {
+                    "schema": SCHEMA_VERSION,
+                    "scope": SCOPE,
+                    "epoch": epoch,
+                    "enabled": eff_enabled,
+                    "generation": gen,
+                    "entries": [item.to_dict() for item in written_entries],
+                    "updated_at": _now(),
+                }
+                self._write_locked(view.parent_fd, view.name, payload, expected=snapshot)
+        except ApprovalStoreError:
+            raise
+        except OSError as exc:
+            raise ApprovalStoreError("store подтверждений не записан", code="store_write_failed") from exc
 
 
 class SavedApprovals:
-    """Состояние и store подтверждений одной сессии (общее для корня и детей)."""
+    """Состояние и store подтверждений одной сессии (общее для корня и детей).
+
+    Эпоха и generation наблюдения перепроверяются заново на каждом
+    ``match``/``choose``/``state``/``restore``: старый кэш эпохи/поколения не
+    продолжает разрешения. ``generation`` — локальный монотонный witness
+    наблюдённых переходов policy/enabled, а не глобальная гарантия.
+    """
 
     def __init__(self, store: ProjectApprovalStore, epoch: str, *, event_sink: EventSink | None = None,
                  enabled: bool = True) -> None:
@@ -411,22 +987,74 @@ class SavedApprovals:
         self._sink = event_sink
         self._session: list[ApprovalEntry] = []
         self._saved: list[ApprovalEntry] = []
-        self._loaded = False
+        self._cfg: Any = None
+        self._workspace_root: Path = store.workspace
+        self._recompute_epoch = False
+        self._fixed_epoch = epoch
+        self._enabled_explicit = True
+        self._effective_enabled = bool(enabled)
+        self._policy_error: ApprovalStoreError | None = None
+        self._store_error: ApprovalStoreError | None = None
+        self._lineage_valid = False
+        self._generation = 0
+        self._observed_snapshot: StoreSnapshot | None = None
+        self._last_observed_epoch: str | None = None
+        self._last_observed_enabled: bool | None = None
+        self._last_observed_exists = False
+        self._local_generation = 0
+        self._last_error_code: str | None = None
         self._epoch_reported = False
 
     @classmethod
     def for_config(cls, cfg: Any, workspace: str | Path | None = None, *, epoch: str | None = None,
                    event_sink: EventSink | None = None, store_path: str | Path | None = None,
                    enabled: bool | None = None) -> SavedApprovals:
-        """Собрать из конфига; ``[approvals].saved/store`` читаются, если объявлены."""
+        """Собрать из конфига и сразу наблюдать lineage текущего store/policy.
+
+        Наблюдение выполняется здесь, без изменения цикла/вызывающего кода:
+        переход эпохи/enabled сохраняет revocation-only metadata даже при
+        ``[approvals].saved = false``. Ошибки store остаются типизированными в
+        ``store_error`` и закрывают выдачу разрешений (fail closed).
+        """
         section = getattr(cfg, "approvals", None)
         root = Path(workspace if workspace is not None else getattr(getattr(cfg, "workspace", None), "root", "."))
         declared_store = store_path if store_path is not None else getattr(section, "store", None)
-        if enabled is None:
-            enabled = bool(getattr(section, "saved", True))
+        eff_enabled = _effective_enabled(cfg, enabled)
         store = ProjectApprovalStore(root, declared_store)
-        return cls(store, epoch if epoch is not None else policy_epoch(cfg, root),
-                   event_sink=event_sink, enabled=enabled)
+        policy_error: ApprovalStoreError | None = None
+        if epoch is not None:
+            computed = epoch
+        else:
+            try:
+                computed = policy_epoch(cfg, root, enabled=eff_enabled)
+            except ApprovalStoreError as exc:
+                computed = ""
+                policy_error = exc
+        book = cls(store, computed, event_sink=event_sink, enabled=eff_enabled)
+        book._cfg = cfg
+        book._workspace_root = root
+        book._recompute_epoch = epoch is None
+        book._fixed_epoch = computed
+        book._enabled_explicit = enabled is not None
+        book._effective_enabled = eff_enabled
+        book._policy_error = policy_error
+        # Наблюдение store/policy выполняется через _refresh: при общей проблеме
+        # .harness код ошибки остаётся одинаковым для for_config и последующих match/choose.
+        book._observe_safe()
+        return book
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    @property
+    def store_error(self) -> ApprovalStoreError | None:
+        return self._store_error
+
+    @property
+    def legacy(self) -> bool:
+        snap = self._observed_snapshot
+        return bool(snap is not None and snap.legacy)
 
     # --- чтение ---
     @property
@@ -438,31 +1066,142 @@ class SavedApprovals:
     def session_entries(self) -> tuple[ApprovalEntry, ...]:
         return tuple(self._session)
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
-            return
-        self._loaded = True
-        snapshot = self.store.load()
-        self._saved = list(snapshot.entries)
-        if snapshot.entries and snapshot.epoch and snapshot.epoch != self.epoch:
-            self._report_epoch_changed(snapshot)
+    def _current_enabled(self) -> bool:
+        if self._cfg is not None and not self._enabled_explicit:
+            return _effective_enabled(self._cfg, None)
+        return self._effective_enabled
 
-    def _report_epoch_changed(self, snapshot: StoreSnapshot) -> None:
-        if self._epoch_reported:
-            return
+    def _current_epoch(self, enabled: bool) -> str:
+        if self._recompute_epoch and self._cfg is not None:
+            return policy_epoch(self._cfg, self._workspace_root, enabled=enabled)
+        return self._fixed_epoch
+
+    def _ensure_loaded(self) -> None:
+        self._refresh()
+
+    def _observe_safe(self) -> bool:
+        return self._refresh()
+
+    def _fail(self, exc: ApprovalStoreError) -> None:
+        code = getattr(exc, "code", "store_error")
+        self._store_error = exc
+        self._lineage_valid = False
+        self._saved = []
+        self._session = []
+        self._generation = 0
+        self._observed_snapshot = None
+        if self._last_error_code != code:
+            self._last_error_code = code
+            self._emit({
+                "event": EVENT_STORE_ERROR,
+                "scope": SCOPE,
+                "error_code": code,
+                "reason": redact(str(exc))[:300],
+            })
+
+    def _set_state(self, snapshot: StoreSnapshot, epoch: str, enabled: bool, generation: int) -> None:
+        self.epoch = epoch
+        self.enabled = enabled
+        self._effective_enabled = enabled
+        self._generation = generation
+        self._observed_snapshot = snapshot
+        self._saved = list(snapshot.entries) if snapshot.exists else []
+        self._lineage_valid = True
+        self._store_error = None
+        self._last_error_code = None
+        self._last_observed_epoch = epoch
+        self._last_observed_enabled = enabled
+        self._last_observed_exists = snapshot.exists
+        self._local_generation = max(self._local_generation, generation)
+
+    def _observe_missing(self, epoch: str, enabled: bool) -> None:
+        previous_epoch = self._last_observed_epoch
+        previous_enabled = self._last_observed_enabled
+        previous_exists = self._last_observed_exists
+        if previous_epoch is not None and (
+            previous_exists or previous_epoch != epoch or previous_enabled is not enabled
+        ):
+            self._local_generation += 1
+        self._set_state(StoreSnapshot(), epoch, enabled, self._local_generation)
+
+    def _report_transition(self, old: StoreSnapshot, new: StoreSnapshot) -> None:
         self._epoch_reported = True
+        if old.enabled is not new.enabled:
+            reason = "эффективное [approvals].saved изменилось: старые always не применяются до нового жеста"
+        else:
+            reason = "политика изменилась: сохранённые always не применяются до новой записи"
         self._emit({
             "event": EVENT_EPOCH_CHANGED,
             "scope": SCOPE,
-            "stored_epoch": snapshot.epoch,
-            "epoch": self.epoch,
-            "entries": len(snapshot.entries),
-            "reason": "политика изменилась: сохранённые always не применяются до новой записи",
+            "stored_epoch": old.epoch,
+            "epoch": new.epoch,
+            "stored_enabled": old.enabled,
+            "enabled": new.enabled,
+            "stored_generation": old.generation,
+            "generation": new.generation,
+            "entries": len(new.entries),
+            "reason": reason,
         })
 
+    def _observe_legacy(self, view: _LockedView, snapshot: StoreSnapshot, epoch: str,
+                        enabled: bool) -> bool:
+        new_gen = 1
+        new_snapshot = replace(
+            snapshot, schema=SCHEMA_VERSION, epoch=epoch, enabled=enabled,
+            generation=new_gen, legacy=False, updated_at=_now(), identity=None,
+        )
+        self.store._write_locked(
+            view.parent_fd, view.name, _store_payload(new_snapshot), expected=snapshot,
+        )
+        self._set_state(new_snapshot, epoch, enabled, new_gen)
+        if snapshot.epoch and snapshot.epoch != epoch:
+            self._report_transition(snapshot, new_snapshot)
+        return True
+
+    def _refresh(self) -> bool:
+        try:
+            with self.store._locked_store(create=False) as view:
+                enabled = self._current_enabled()
+                current_epoch = self._current_epoch(enabled)
+                if view is None:
+                    self._observe_missing(current_epoch, enabled)
+                    return True
+                snapshot = self.store._load_locked(view.parent_fd, view.name)
+                if not snapshot.exists:
+                    self._observe_missing(current_epoch, enabled)
+                    return True
+                if snapshot.schema == LEGACY_SCHEMA_VERSION:
+                    return self._observe_legacy(view, snapshot, current_epoch, enabled)
+                if snapshot.epoch == current_epoch and snapshot.enabled is enabled:
+                    self._set_state(snapshot, current_epoch, enabled, snapshot.generation)
+                    return True
+                new_gen = snapshot.generation + 1
+                new_snapshot = replace(
+                    snapshot, epoch=current_epoch, enabled=enabled, generation=new_gen,
+                    updated_at=_now(), identity=None,
+                )
+                self.store._write_locked(
+                    view.parent_fd, view.name, _store_payload(new_snapshot), expected=snapshot,
+                )
+                self._set_state(new_snapshot, current_epoch, enabled, new_gen)
+                self._report_transition(snapshot, new_snapshot)
+                return True
+        except ApprovalStoreError as exc:
+            self._fail(exc)
+            return False
+        except OSError:
+            self._fail(ApprovalStoreError("store подтверждений недоступен", code="store_unreadable"))
+            return False
+
     def match(self, action: Any, *, reason: object = None) -> str | None:
-        """Действующее сохранённое разрешение: ``always`` / ``allow_session`` / ``None``."""
-        if not self.enabled or self.rejected:
+        """Действующее сохранённое разрешение: ``always`` / ``allow_session`` / ``None``.
+
+        Всегда перепроверяет текущие policy/store (включая disabled), чтобы не
+        продолжать старый кэш и наблюдать переходы. Ошибка store — fail closed.
+        """
+        self._refresh()
+        if (not self._lineage_valid or self._store_error is not None
+                or not self.enabled or self.rejected):
             return None
         # H08-S03-09: ProtectedController files can never be bypassed by saved always/session.
         if DEFAULT_PROTECTED_CONTROLLER.check(action, self.store.workspace) is not None:
@@ -481,20 +1220,43 @@ class SavedApprovals:
                 "safety_floor",
             }:
                 return None
-        self._ensure_loaded()
-        if any(entry.epoch == self.epoch and entry.matches(action) for entry in self._session):
-            return CHOICE_SESSION
-        if any(entry.epoch == self.epoch and entry.matches(action) for entry in self._saved):
-            return CHOICE_ALWAYS
+        for entry in self._session:
+            if (not entry.legacy and entry.epoch == self.epoch
+                    and entry.generation == self._generation and entry.matches(action)):
+                return CHOICE_SESSION
+        snap = self._observed_snapshot
+        if (snap is not None and snap.exists and snap.schema == SCHEMA_VERSION
+                and not snap.legacy and snap.enabled is True and snap.epoch == self.epoch
+                and snap.generation == self._generation and self._generation >= 1):
+            for entry in self._saved:
+                if (entry.legacy or entry.epoch != self.epoch
+                        or entry.generation != self._generation):
+                    continue
+                if entry.matches(action):
+                    return CHOICE_ALWAYS
         return None
 
     # --- запись решения ---
+    def _emit_save_refused(self, action: Any, effective: str, reason: str,
+                           *, error_code: str | None = None) -> None:
+        record: dict[str, Any] = {
+            "event": EVENT_SAVE_REFUSED,
+            "scope": "session" if effective == CHOICE_SESSION else SCOPE,
+            "action_type": getattr(action, "type", "?"),
+            "choice": effective,
+            "reason": redact(reason)[:300],
+        }
+        if error_code is not None:
+            record["error_code"] = error_code
+        self._emit(record)
+
     def choose(self, choice: object, action: Any, reason: object = None) -> str | None:
         """Применить ответ владельца; возвращает фактическое решение.
 
         ``once``/``None`` ничего не пишут. ``always`` при запрете (deny,
         human_only, явный ask политики, SAFETY-пол, нет ресурса) даёт
-        ``approval_save_refused`` и действует один раз.
+        ``approval_save_refused`` и действует один раз. ``always``/``session``
+        перепроверяют lineage; ошибка store — типизированный отказ без записи.
         """
         effective = normalize_choice(choice)
         if effective is None:
@@ -504,56 +1266,107 @@ class SavedApprovals:
             return CHOICE_REJECT
         if effective == CHOICE_ONCE:
             return CHOICE_ONCE
+        if not self._refresh():
+            code = self._store_error.code if self._store_error is not None else "store_error"
+            self._emit_save_refused(action, effective, f"store не прочитан: {code}", error_code=code)
+            return CHOICE_ONCE
         refusal = self._save_refusal(action, reason)
         if refusal is not None:
-            self._emit({
-                "event": EVENT_SAVE_REFUSED,
-                "scope": "session" if effective == CHOICE_SESSION else SCOPE,
-                "action_type": getattr(action, "type", "?"),
-                "choice": effective,
-                "reason": redact(refusal)[:300],
-            })
+            self._emit_save_refused(action, effective, refusal)
             return CHOICE_ONCE
         kind, pattern = approval_pattern(action)  # проверено в _save_refusal
-        entry = ApprovalEntry(action=str(getattr(action, "type", "")), kind=kind, pattern=pattern,
-                              epoch=self.epoch, saved_at=_now())
+        if kind is None or pattern is None:
+            self._emit_save_refused(action, effective, "у действия нет конкретного ресурса")
+            return CHOICE_ONCE
         if effective == CHOICE_SESSION:
+            entry = ApprovalEntry(
+                action=str(getattr(action, "type", "")), kind=kind, pattern=pattern,
+                epoch=self.epoch, saved_at=_now(), generation=self._generation, legacy=False,
+            )
             self._session.append(entry)
             return CHOICE_SESSION
-        self._ensure_loaded()
-        # Перед записью перечитываем store: другая сессия могла сохранить свои always.
-        snapshot = self.store.load()
-        merged: list[ApprovalEntry] = []
-        seen: set[tuple[str, str, str]] = set()
-        for item in (*snapshot.entries, *self._saved):
-            key = (item.action, item.kind, item.pattern)
-            if key not in seen:
-                seen.add(key)
-                merged.append(item)
-        entries = [item for item in merged
-                   if not (item.action == entry.action and item.kind == entry.kind and item.pattern == entry.pattern)]
-        entries.append(entry)
+        return self._choose_always(action, kind, pattern)
+
+    def _choose_always(self, action: Any, kind: str, pattern: str) -> str:
+        action_type = str(getattr(action, "type", ""))
         try:
-            self.store.write(entries, self.epoch)
-        except (OSError, ApprovalStoreError) as exc:
-            self._emit({
-                "event": EVENT_SAVE_REFUSED,
-                "scope": SCOPE,
-                "action_type": entry.action,
-                "choice": CHOICE_ALWAYS,
-                "reason": redact(f"store не записан: {type(exc).__name__}")[:300],
-            })
+            with self.store._locked_store(create=True) as view:
+                if view is None:
+                    raise ApprovalStoreError("store: каталог недоступен", code="store_unwritable")
+                enabled = self._current_enabled()
+                if not enabled:
+                    self._emit_save_refused(
+                        action, CHOICE_ALWAYS,
+                        "сохранённые разрешения отключены ([approvals].saved = false)",
+                    )
+                    return CHOICE_ONCE
+                current_epoch = self._current_epoch(enabled)
+                snapshot = self.store._load_locked(view.parent_fd, view.name)
+                expected = snapshot
+                transition_old: StoreSnapshot | None = None
+                base_entries: tuple[ApprovalEntry, ...] = ()
+                if not snapshot.exists:
+                    gen = 1
+                elif snapshot.schema == LEGACY_SCHEMA_VERSION:
+                    gen = 1
+                    base_entries = snapshot.entries
+                    if snapshot.epoch and snapshot.epoch != current_epoch:
+                        transition_old = snapshot
+                elif snapshot.schema == SCHEMA_VERSION and snapshot.epoch == current_epoch \
+                        and snapshot.enabled is enabled:
+                    gen = snapshot.generation
+                    base_entries = snapshot.entries
+                else:
+                    gen = snapshot.generation + 1
+                    base_entries = snapshot.entries
+                    transition_old = snapshot
+                entry = ApprovalEntry(
+                    action=action_type, kind=kind, pattern=pattern,
+                    epoch=current_epoch, saved_at=_now(), generation=gen, legacy=False,
+                )
+                merged: list[ApprovalEntry] = []
+                for item in base_entries:
+                    if (not item.legacy and item.action == entry.action and item.kind == entry.kind
+                            and item.pattern == entry.pattern and item.epoch == entry.epoch
+                            and item.generation == entry.generation):
+                        continue
+                    merged.append(item)
+                merged.append(entry)
+                entries = tuple(merged[-MAX_ENTRIES:])
+                new_snapshot = StoreSnapshot(
+                    epoch=current_epoch, entries=entries, updated_at=_now(), schema=SCHEMA_VERSION,
+                    generation=gen, enabled=enabled, exists=True, legacy=False, identity=None,
+                )
+                self.store._write_locked(
+                    view.parent_fd, view.name, _store_payload(new_snapshot), expected=expected,
+                )
+                self._set_state(new_snapshot, current_epoch, enabled, gen)
+                if transition_old is not None:
+                    self._report_transition(transition_old, new_snapshot)
+                self._emit({
+                    "event": EVENT_SAVED,
+                    "scope": SCOPE,
+                    "action_type": entry.action,
+                    "resource": entry.kind,
+                    "pattern": redact(entry.pattern)[:MAX_PATTERN_CHARS],
+                    "epoch": entry.epoch,
+                    "generation": entry.generation,
+                })
+                return CHOICE_ALWAYS
+        except ApprovalStoreError as exc:
+            self._fail(exc)
+            self._emit_save_refused(
+                action, CHOICE_ALWAYS, f"store не записан: {exc.code}", error_code=exc.code,
+            )
             return CHOICE_ONCE
-        self._saved = entries
-        self._emit({
-            "event": EVENT_SAVED,
-            "scope": SCOPE,
-            "action_type": entry.action,
-            "resource": entry.kind,
-            "pattern": redact(entry.pattern)[:MAX_PATTERN_CHARS],
-            "epoch": entry.epoch,
-        })
-        return CHOICE_ALWAYS
+        except OSError:
+            wrapped = ApprovalStoreError("store не записан", code="store_write_failed")
+            self._fail(wrapped)
+            self._emit_save_refused(
+                action, CHOICE_ALWAYS, "store не записан: store_write_failed",
+                error_code=wrapped.code,
+            )
+            return CHOICE_ONCE
 
     def _save_refusal(self, action: Any, reason: object) -> str | None:
         if not self.enabled:
@@ -599,18 +1412,31 @@ class SavedApprovals:
 
     # --- чекпоинт ---
     def state(self) -> dict[str, Any]:
+        self._refresh()
         return {
             "epoch": self.epoch,
+            "generation": self._generation,
+            "enabled": bool(self.enabled),
             "rejected": self.rejected,
             "session": [entry.to_dict() for entry in self._session],
         }
 
     def restore(self, raw: object) -> None:
         if not isinstance(raw, Mapping):
+            self._session = []
             return
-        # Отказ и разрешения сессии живут только в своей эпохе; always читается из store.
+        # Отказ и разрешения сессии живут только в своей эпохе/generation.
         self.rejected = bool(raw.get("rejected", False))
-        if raw.get("epoch") != self.epoch:
+        self._refresh()
+        if not self._lineage_valid or self._store_error is not None:
+            self._session = []
+            return
+        raw_epoch = raw.get("epoch")
+        raw_generation = raw.get("generation")
+        raw_enabled = raw.get("enabled", self.enabled)
+        if (raw_epoch != self.epoch or type(raw_generation) is not int
+                or raw_generation != self._generation or type(raw_enabled) is not bool
+                or raw_enabled != self.enabled):
             self._session = []
             return
         entries: list[ApprovalEntry] = []
@@ -618,7 +1444,8 @@ class SavedApprovals:
         if isinstance(saved, list):
             for item in saved[-MAX_ENTRIES:]:
                 entry = ApprovalEntry.from_dict(item)
-                if entry is not None and entry.epoch == self.epoch:
+                if (entry is not None and not entry.legacy and entry.epoch == self.epoch
+                        and entry.generation == self._generation):
                     entries.append(entry)
         self._session = entries
 
