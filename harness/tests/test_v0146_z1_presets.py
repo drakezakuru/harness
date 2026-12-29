@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from conftest import FakeBridge, FakeModel, make_config, make_deps
+from test_v0145_cli_smoke import mock_provider
 from sqwidix.cli import main
 from sqwidix.session import Session
 from sqwidix.trust import TRUST_STORE_ENV, TrustStore
@@ -578,32 +579,11 @@ def test_cli_smoke_save_from_mock_session_apply_in_new_folder_sees_prefix(tmp_pa
         text = re.sub(r'(?m)^model = "[^"]*"', 'model = "mock"', text)
         cfgp.write_text(text, encoding="utf-8")
 
-    def mock(script, name):
-        sp_ = tmp_path / f"{name}.json"
-        log = tmp_path / f"{name}.log"
-        sp_.write_text(json.dumps(script), encoding="utf-8")
-        log.write_text("", encoding="utf-8")
-        proc = subprocess.Popen([sys.executable, "-I", str(HARNESS / "tests/fixtures/mock_provider.py"),
-                                 "--script", str(sp_), "--log", str(log), "--port", "0"],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        line = proc.stdout.readline()
-        assert line.startswith("PORT "), line
-        return proc, int(line.split()[1]), log
-
-    def stop(proc):
-        proc.terminate()
-        proc.wait(timeout=5)
-        proc.stdout.close()
-        proc.stderr.close()
-
     src = project("src")
-    proc, port, _log = mock([{"action": "write", "params": {"path": "hello.py", "content": "print(1)\n"}},
-                             {"action": "finish", "params": {"summary": "done"}}], "first")
-    try:
+    with mock_provider(tmp_path, [{"action": "write", "params": {"path": "hello.py", "content": "print(1)\n"}},
+                                  {"action": "finish", "params": {"summary": "done"}}], "first") as (port, _log):
         point(src, port)
         res = cli("run", "--non-interactive", "--approval", "ultra", "Create hello.py printing PRESET-MARKER-42", cwd=src)
-    finally:
-        stop(proc)
     assert res.returncode == 0, res.stdout + res.stderr
     sid = re.search(r"сессия: (\d{8}-\d{6}-[0-9a-f]+)", res.stdout + res.stderr).group(1)
 
@@ -622,12 +602,9 @@ def test_cli_smoke_save_from_mock_session_apply_in_new_folder_sees_prefix(tmp_pa
     applied = json.loads(res.stdout)
     assert Path(applied["session_dir"]).parent == (dst / ".harness" / "sessions").resolve()
 
-    proc, port, log = mock([{"action": "finish", "params": {"summary": "resumed with preset"}}], "second")
-    try:
+    with mock_provider(tmp_path, [{"action": "finish", "params": {"summary": "resumed with preset"}}], "second") as (port, log):
         point(dst, port)
         res = cli("run", "--non-interactive", "--approval", "ultra", "--resume", applied["session_id"], cwd=dst)
-    finally:
-        stop(proc)
     assert res.returncode == 0, res.stdout + res.stderr
     rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
     assert rows, "mock provider saw no request"
