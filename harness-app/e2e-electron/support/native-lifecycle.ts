@@ -67,6 +67,30 @@ export type NativeStartupSnapshot = {
   errors: { pageErrorCount: number; lastPageError: string | null };
   summary: string;
 };
+export type NativeStageOutcome = "ok" | "failed" | "timeout";
+export type NativeLifecycleStage = { name: string; outcome: NativeStageOutcome; elapsedMs: number; code: NativeLifecycleFailure | null };
+export type NativeLoaderIdentity = { path: string; version: string | null; preloadFlag: "-r" };
+export type NativeProjectSetupStep = "not_requested" | "pending" | "ok" | "failed";
+export type NativeProjectSetupDiagnostics = {
+  stage: "idle" | "prepare" | "picker_install" | "folder_bind" | "bound_check" | "done";
+  prepare: NativeProjectSetupStep;
+  pickerInstall: NativeProjectSetupStep;
+  folderBind: NativeProjectSetupStep;
+  prepareMs: number | null;
+  pickerMs: number | null;
+  bindMs: number | null;
+  bindingReloaded: boolean | null;
+  pickerReceipt: {
+    schema: string | null; calls: number; openDirectoryCalls: number; parentVerified: boolean; selectedTargetVerified: boolean;
+  } | null;
+  ipc: { appInfo: "not_probed" | "ok" | "failed"; folderList: "not_probed" | "ok" | "failed" };
+};
+export type NativeLaunchDiagnostics = {
+  executable: string;
+  appDirectory: string;
+  userData: string;
+  loader: NativeLoaderIdentity;
+};
 export type NativeLifecycleDiagnostics = {
   phase: NativeLifecyclePhase;
   elapsedMs: number;
@@ -84,6 +108,9 @@ export type NativeLifecycleDiagnostics = {
   console: { source: "main" | "renderer"; type: string; text: string }[];
   consoleDropped: number;
   failures: { phase: NativeLifecyclePhase; code: NativeLifecycleFailure; message: string }[];
+  stages: NativeLifecycleStage[];
+  setup: NativeProjectSetupDiagnostics;
+  launch?: NativeLaunchDiagnostics;
   startup?: NativeStartupSnapshot;
 };
 export type NativeProjectContext = { appDirectory: string; root: string; home: string; xdgConfigHome: string };
@@ -108,6 +135,9 @@ export type NativeProjectBindingLike = {
   workspaceName?: unknown;
   folder?: { id?: unknown; name?: unknown };
   reloaded?: unknown;
+  pickerReceipt?: {
+    schema?: unknown; calls?: unknown; openDirectoryCalls?: unknown; parentVerified?: unknown; selectedTargetVerified?: unknown;
+  };
   [key: string]: unknown;
 };
 /** Actual bootstrap module API owned by native-project.ts; kept structural so this lane does not duplicate it. */
@@ -134,6 +164,9 @@ type NativeLifecycleState = {
   console: NativeLifecycleDiagnostics["console"];
   consoleDropped: number;
   failures: NativeLifecycleDiagnostics["failures"];
+  stages: NativeLifecycleStage[];
+  setup: NativeProjectSetupDiagnostics;
+  launch?: NativeLaunchDiagnostics;
   startup?: NativeStartupSnapshot;
 };
 
@@ -152,6 +185,7 @@ export type NativeEngineIdentity = { type: "electron"; version: string };
 export type NativeEngineReceipt = {
   schema: typeof SQWIDIX_NATIVE_ENGINE;
   engine: NativeEngineIdentity;
+  loader: NativeLoaderIdentity;
   main: { name: string; appVersion: string; appPath: string; electronVersion: string; chromeVersion: string; executable: string; pid: number };
   renderer: { protocol: "file:"; url: string; expectedFile: string; userAgent: string; bridgeReady: true; nodeGlobalsHidden: true };
   health: { kind: "mock"; rpc: "app.info"; ok: true; profile: "missing"; version: string; platform: string; operationCount: number };
@@ -231,14 +265,43 @@ function diagnosticsOf(state: NativeLifecycleState): NativeLifecycleDiagnostics 
     cleanup: { ...state.cleanup, signals: [...state.cleanup.signals], issues: [...state.cleanup.issues] },
     console: state.console.map((entry) => ({ ...entry })), consoleDropped: state.consoleDropped,
     failures: state.failures.map((entry) => ({ ...entry })),
+    stages: state.stages.map((entry) => ({ ...entry })),
+    // Each stage is bounded by the existing stage timeout below; no unbounded diagnostic promise is created.
+    setup: {
+      ...state.setup,
+      ipc: { ...state.setup.ipc },
+      pickerReceipt: state.setup.pickerReceipt ? { ...state.setup.pickerReceipt } : null,
+    },
+    ...(state.launch ? { launch: { ...state.launch, loader: { ...state.launch.loader } } } : {}),
     ...(state.startup ? { startup: cloneSnapshot(state.startup) } : {}),
   };
 }
 
 function safeSnippet(value: unknown, max = 160): string {
   if (typeof value !== "string") return "";
-  return value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim()
-    .replace(/[A-Za-z0-9_+/=-]{28,}/g, "[long-token]").slice(0, max);
+  return redactLongTokens(value).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+function redactLongTokens(value: string): string {
+  return value.replace(/[A-Za-z0-9_+/=-]{28,}/g, "[long-token]");
+}
+
+/**
+ * Keep absolute path structure and the private basename visible (for executable/CLI diagnostics) while
+ * redacting long path components that could resemble credentials/tokens. The synthetic paths here are
+ * inside the temporary profile or the CI-installed CLI; no raw user files or secret values are read.
+ */
+function safePath(value: unknown, max = 200): string {
+  if (typeof value !== "string") return "";
+  const clean = value.replace(/[\u0000-\u001f\u007f]+/g, "").trim();
+  if (!clean || !isAbsolute(clean)) return safeSnippet(clean, max);
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  const clipped = parts.map((part) => {
+    const redacted = part.replace(/[A-Za-z0-9_+=-]{28,}/g, "[long-token]");
+    return redacted.length > 64 ? `${redacted.slice(0, 24)}…${redacted.slice(-16)}` : redacted;
+  });
+  const prefix = clean.startsWith(sep) ? sep : "";
+  return `${prefix}${clipped.join(sep)}`.slice(0, max);
 }
 
 function emptyBridge(): NativeStartupBridge {
@@ -247,6 +310,36 @@ function emptyBridge(): NativeStartupBridge {
     appInfo: { ok: false, code: "bridge_missing", version: null, profile: null, platform: null, operations: 0, grantOperation: false },
     folderList: { ok: false, code: "bridge_missing", count: 0, ids: [], names: [] },
   };
+}
+
+function emptySetup(configured: boolean): NativeProjectSetupDiagnostics {
+  return {
+    stage: "idle", prepare: configured ? "pending" : "not_requested", pickerInstall: configured ? "pending" : "not_requested",
+    folderBind: configured ? "pending" : "not_requested", prepareMs: null, pickerMs: null, bindMs: null,
+    bindingReloaded: null, pickerReceipt: null, ipc: { appInfo: "not_probed", folderList: "not_probed" },
+  };
+}
+
+function pickerReceiptSummary(value: unknown): NativeProjectSetupDiagnostics["pickerReceipt"] {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  const schema = typeof raw.schema === "string" ? raw.schema.slice(0, 64) : null;
+  const calls = typeof raw.calls === "number" && Number.isInteger(raw.calls) && raw.calls >= 0 ? raw.calls : 0;
+  const openDirectoryCalls = typeof raw.openDirectoryCalls === "number" && Number.isInteger(raw.openDirectoryCalls) && raw.openDirectoryCalls >= 0 ? raw.openDirectoryCalls : 0;
+  return {
+    schema, calls, openDirectoryCalls,
+    parentVerified: raw.parentVerified === true, selectedTargetVerified: raw.selectedTargetVerified === true,
+  };
+}
+
+function applyBridgeProbe(state: NativeLifecycleState, probe: NativeStartupBridge): void {
+  state.setup.ipc.appInfo = probe.present && probe.appInfo.ok ? "ok" : "failed";
+  state.setup.ipc.folderList = probe.present && probe.folderList.ok ? "ok" : "failed";
+}
+
+function recordStage(state: NativeLifecycleState, entry: NativeLifecycleStage): void {
+  if (state.stages.length >= 32) state.stages.shift();
+  state.stages.push(entry);
 }
 
 function classifyStartup(snapshot: Omit<NativeStartupSnapshot, "summary">): string {
@@ -440,8 +533,8 @@ function composeSnapshot(
     bridge: bridgeSanitized,
     project: {
       configured: project.configured,
-      cli: safeSnippet(project.cli, 160),
-      preparedCli: project.preparedCli ? safeSnippet(project.preparedCli, 160) : null,
+      cli: safePath(project.cli, 160),
+      preparedCli: project.preparedCli ? safePath(project.preparedCli, 160) : null,
       selectedFolder,
       selectedFolderMatchesBound: Boolean(selectedFolder && boundNames.includes(selectedFolder)),
       boundFolderCount: bridge.folderList.count,
@@ -503,7 +596,11 @@ function reportDiagnostics(state: NativeLifecycleState): void {
       `console=${d.console.length}` +
       (startup ? ` startupSummary=${startup.summary} title=${JSON.stringify(startup.title)} ready=${startup.readyState} ` +
         `message=${startup.selectors.visibleMessageTextboxes}/${startup.selectors.messageTextboxes} ` +
-        `composer=${startup.selectors.composer} folders=${startup.bridge.folderList.count} bridge=${startup.bridge.present}` : " startupSummary=none"),
+        `composer=${startup.selectors.composer} folders=${startup.bridge.folderList.count} bridge=${startup.bridge.present}` : " startupSummary=none") +
+      ` setup=${d.setup.stage} prepare=${d.setup.prepare} pickerInstall=${d.setup.pickerInstall} folderBind=${d.setup.folderBind} ` +
+      `ipc=${d.setup.ipc.appInfo}/${d.setup.ipc.folderList} reloaded=${String(d.setup.bindingReloaded)} ` +
+      `pickerReceipt=${d.setup.pickerReceipt ? `${d.setup.pickerReceipt.calls}/${d.setup.pickerReceipt.openDirectoryCalls}` : "none"} ` +
+      `loader=${d.launch?.loader.version ?? "unknown"} stages=${d.stages.slice(-6).map((entry) => `${entry.name}:${entry.outcome}:${entry.elapsedMs}ms`).join(",") || "none"}`,
     );
   } catch { /* reporting must not throw */ }
 }
@@ -512,15 +609,19 @@ async function runStage<T>(
   state: NativeLifecycleState, phase: NativeLifecyclePhase, timeoutCode: NativeLifecycleFailure,
   label: string, ms: number, task: () => Promise<T>,
 ): Promise<T> {
+  const started = Date.now();
   state.phase = phase;
   try {
-    return await withTimeout(Promise.resolve().then(task), ms, timeoutCode, label);
+    const value = await withTimeout(Promise.resolve().then(task), ms, timeoutCode, label);
+    recordStage(state, { name: label.slice(0, 80), outcome: "ok", elapsedMs: Date.now() - started, code: null });
+    return value;
   } catch (error) {
     const timedOut = error instanceof Error && (error.name === "TimeoutError" || /timeout[^\n]*exceeded/i.test(error.message));
     const errorCode: NativeLifecycleFailure = timeoutCode === "project_setup_failed" ? "project_setup_failed" : "stage_failed";
     const wrapped = error instanceof NativeElectronRuntimeError ? error
       : new NativeElectronRuntimeError(timedOut ? timeoutCode : errorCode, `${label}: ${errorText(error)}`, error);
     addFailure(state, phase, wrapped.code, wrapped.message);
+    recordStage(state, { name: label.slice(0, 80), outcome: timedOut ? "timeout" : "failed", elapsedMs: Date.now() - started, code: wrapped.code });
     throw wrapped;
   }
 }
@@ -557,14 +658,20 @@ async function resolveElectronExecutable(): Promise<string> {
   return candidate;
 }
 
-function resolvePlaywrightLoader(): string {
+async function resolvePlaywrightLoader(): Promise<NativeLoaderIdentity> {
   try {
     const require = createRequire(import.meta.url);
     const fromTest = createRequire(require.resolve("@playwright/test/package.json"));
     const fromPlaywright = createRequire(fromTest.resolve("playwright/package.json"));
-    const loader = join(dirname(fromPlaywright.resolve("playwright-core/package.json")), "lib", "server", "electron", "loader.js");
+    const corePackage = fromPlaywright.resolve("playwright-core/package.json");
+    const loader = join(dirname(corePackage), "lib", "server", "electron", "loader.js");
     if (!existsSync(loader)) fail("playwright_missing", "Playwright Electron loader is missing; install pinned devDependencies");
-    return loader;
+    let version: string | null = null;
+    try {
+      const parsed = JSON.parse(await readFile(corePackage, "utf8")) as { version?: unknown };
+      if (typeof parsed.version === "string" && parsed.version.trim()) version = parsed.version.trim().slice(0, 40);
+    } catch { /* version is diagnostic only; loader existence is the hard requirement */ }
+    return { path: loader, version, preloadFlag: "-r" };
   } catch (error) {
     if (error instanceof NativeElectronRuntimeError) throw error;
     fail("playwright_missing", "Playwright Electron loader could not be resolved; install pinned devDependencies");
@@ -712,7 +819,7 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
     phase: "preflight", startedAt: Date.now(),
     cleanup: { started: false, gracefulClose: null, forcedTermination: false, scopedProcessGroup: false, signals: [],
       exitConfirmed: false, profileRemoved: false, issues: [] },
-    console: [], consoleDropped: 0, failures: [],
+    console: [], consoleDropped: 0, failures: [], stages: [], setup: emptySetup(false),
   };
   let root: string | undefined;
   let application: ElectronApplication | undefined;
@@ -755,7 +862,7 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
       fail("display_missing", "No DISPLAY or WAYLAND_DISPLAY; run native Electron tests under xvfb-run -a");
     }
     const executablePath = await resolveElectronExecutable();
-    const loader = resolvePlaywrightLoader();
+    const loader = await resolvePlaywrightLoader();
     root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-native-electron-"));
     await chmod(root, 0o700);
     state.root = root;
@@ -775,37 +882,65 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
     const userData = join(root, "userdata");
     await mkdir(userData, { recursive: true, mode: 0o700 });
     await chmod(userData, 0o700);
+    state.launch = { executable: executablePath, appDirectory: appDir, userData, loader: { ...loader } };
     env.NO_PROXY = env.no_proxy = "127.0.0.1,localhost";
     env.SQWIDIX_OWNER_API_BASE = "https://127.0.0.1:1";
+    const projectConfiguredInitial = Boolean(options.project || options.bootstrap);
+    state.setup = emptySetup(projectConfiguredInitial);
     let provision: NativeProjectProvision | undefined;
     if (options.project && typeof options.project === "function") {
       const bootstrap = options.project;
-      provision = await runStage(state, "project_setup", "project_setup_failed", "Project bootstrap", LIMITS.projectSetup, () =>
-        Promise.resolve(bootstrap({ appDirectory: appDir, root: root!, home: env.HOME!, xdgConfigHome: env.XDG_CONFIG_HOME! })));
+      state.setup.stage = "prepare";
+      const started = Date.now();
+      try {
+        provision = await runStage(state, "project_setup", "project_setup_failed", "Project bootstrap", LIMITS.projectSetup, () =>
+          Promise.resolve(bootstrap({ appDirectory: appDir, root: root!, home: env.HOME!, xdgConfigHome: env.XDG_CONFIG_HOME! })));
+        state.setup.prepare = "ok";
+        state.setup.prepareMs = Date.now() - started;
+      } catch (error) {
+        state.setup.prepare = "failed";
+        state.setup.prepareMs = Date.now() - started;
+        throw error;
+      }
     } else {
       provision = options.project;
     }
     if (options.bootstrap) {
       const bootstrap = options.bootstrap;
       if (typeof bootstrap.prepareNativeProject !== "function") {
+        state.setup.prepare = "failed";
         fail("project_setup_failed", "Native project bootstrap is missing prepareNativeProject");
       }
       if (options.bootstrapCli !== undefined) {
         if (typeof options.bootstrapCli !== "string" || !isAbsolute(options.bootstrapCli) || !(await isExecutableFile(options.bootstrapCli))) {
+          state.setup.prepare = "failed";
           fail("project_setup_failed", "bootstrapCli must be an absolute executable path");
         }
       }
       state.phase = "project_setup";
-      const prepared = await runStage(state, "project_setup", "project_setup_failed", "Project prepare", LIMITS.projectSetup, () =>
-        bootstrap.prepareNativeProject({
-          root: root!,
-          ...(options.bootstrapCli !== undefined ? { cli: options.bootstrapCli } : {}),
-        })) as NativeProjectLike | undefined;
+      state.setup.stage = "prepare";
+      const prepareStarted = Date.now();
+      let prepared: NativeProjectLike | undefined;
+      try {
+        prepared = await runStage(state, "project_setup", "project_setup_failed", "Project prepare", LIMITS.projectSetup, () =>
+          bootstrap.prepareNativeProject({
+            root: root!,
+            ...(options.bootstrapCli !== undefined ? { cli: options.bootstrapCli } : {}),
+          })) as NativeProjectLike | undefined;
+        state.setup.prepare = "ok";
+        state.setup.prepareMs = Date.now() - prepareStarted;
+      } catch (error) {
+        state.setup.prepare = "failed";
+        state.setup.prepareMs = Date.now() - prepareStarted;
+        throw error;
+      }
       if (!prepared || typeof prepared.workspace !== "string" || !prepared.workspace) {
+        state.setup.prepare = "failed";
         fail("project_setup_failed", "Native project bootstrap did not return the private workspace");
       }
       const project = prepared;
       if (typeof project.cli !== "string" || !isAbsolute(project.cli) || !(await isExecutableFile(project.cli))) {
+        state.setup.prepare = "failed";
         fail("project_setup_failed", "Native project bootstrap did not produce an executable private CLI");
       }
       preparedCli = project.cli;
@@ -821,6 +956,8 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
         ...(bootstrap.bindNativeProject ? {
           bind: async (application: ElectronApplication, page: Page) => {
             const binding = await bootstrap.bindNativeProject!(application, page, project) as NativeProjectBindingLike | undefined;
+            state.setup.bindingReloaded = binding?.reloaded === true;
+            state.setup.pickerReceipt = pickerReceiptSummary(binding?.pickerReceipt);
             const folder = binding?.folder;
             if (folder && typeof folder.id === "string" && /^[0-9a-f-]{36}$/.test(folder.id)) {
               bindingFolder = {
@@ -834,6 +971,11 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
       };
     }
     const projectConfigured = Boolean(provision);
+    if (!projectConfigured) state.setup = emptySetup(false);
+    else {
+      if (!provision?.configureWindow) state.setup.pickerInstall = "not_requested";
+      if (!provision?.bind) state.setup.folderBind = "not_requested";
+    }
     let projectCli = DEFAULT_CLI;
     let expectedWorkspace: string | undefined;
     if (provision) {
@@ -866,7 +1008,7 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
     try {
       app = await _electron.launch({
         executablePath,
-        args: ["-r", loader, "--lang=en-US", "--disable-background-networking", "--disable-setuid-sandbox", `--user-data-dir=${userData}`, appDir],
+        args: [loader.preloadFlag, loader.path, "--lang=en-US", "--disable-background-networking", "--disable-setuid-sandbox", `--user-data-dir=${userData}`, appDir],
         cwd: appDir, env, chromiumSandbox: true, timeout: 20_000,
       });
     } catch (error) {
@@ -927,7 +1069,17 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
     }
     if (provision?.configureWindow) {
       const configureWindow = provision.configureWindow;
-      await runStage(state, "project_setup", "project_setup_failed", "Project window configuration", LIMITS.projectSetup, () => configureWindow(app));
+      state.setup.stage = "picker_install";
+      const started = Date.now();
+      try {
+        await runStage(state, "project_setup", "project_setup_failed", "Project window configuration", LIMITS.projectSetup, () => configureWindow(app));
+        state.setup.pickerInstall = "ok";
+        state.setup.pickerMs = Date.now() - started;
+      } catch (error) {
+        state.setup.pickerInstall = "failed";
+        state.setup.pickerMs = Date.now() - started;
+        throw error;
+      }
     }
 
     const page = await runStage(state, "window", "window_timeout", "First Electron window", LIMITS.window, () => app.firstWindow({ timeout: LIMITS.window }));
@@ -938,6 +1090,7 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
     await runStage(state, "window", "renderer_timeout", "Renderer domcontentloaded", LIMITS.load, () => page.waitForLoadState("domcontentloaded", { timeout: LIMITS.load }));
     state.phase = "bridge_probe";
     let bridgeProbe = await settleSnapshot(captureBridgeProbe(page), LIMITS.bridgeProbe) ?? emptyBridge();
+    applyBridgeProbe(state, bridgeProbe);
     if (provision?.bind) {
       if (!bridgeProbe.present) {
         const bridgeDeadline = Date.now() + LIMITS.bridgeProbe;
@@ -947,21 +1100,35 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
         }
       }
       const bindProject = provision.bind;
-      await runStage(state, "project_setup", "project_setup_failed", "Project folder binding", LIMITS.projectSetup, () => bindProject(app, page));
+      state.setup.stage = "folder_bind";
+      const started = Date.now();
+      try {
+        await runStage(state, "project_setup", "project_setup_failed", "Project folder binding", LIMITS.projectSetup, () => bindProject(app, page));
+        state.setup.folderBind = "ok";
+        state.setup.bindMs = Date.now() - started;
+      } catch (error) {
+        state.setup.folderBind = "failed";
+        state.setup.bindMs = Date.now() - started;
+        throw error;
+      }
       bridgeProbe = await settleSnapshot(captureBridgeProbe(page), LIMITS.bridgeProbe) ?? bridgeProbe;
+      applyBridgeProbe(state, bridgeProbe);
     }
     if (projectConfigured) {
       state.phase = "project_setup";
+      state.setup.stage = "bound_check";
       const expectedName = expectedWorkspace ? basename(expectedWorkspace) : undefined;
       const projectMatches = (probe: NativeStartupBridge): boolean =>
         probe.folderList.ok && probe.folderList.count > 0 &&
         (expectedName === undefined || probe.folderList.names.includes(expectedName)) &&
         (!bindingFolder?.id || probe.folderList.ids.includes(bindingFolder.id));
+      const boundStarted = Date.now();
       const deadline = Date.now() + 4_000;
       while (!projectMatches(bridgeProbe) && Date.now() < deadline) {
         await new Promise<void>((resolveWait) => setTimeout(resolveWait, 200));
         bridgeProbe = await settleSnapshot(captureBridgeProbe(page), LIMITS.snapshot) ?? bridgeProbe;
       }
+      applyBridgeProbe(state, bridgeProbe);
       if (!projectMatches(bridgeProbe)) {
         const dom = await settleSnapshot(captureDomSnapshot(page), LIMITS.snapshot);
         if (dom) state.startup = composeSnapshot(state, "project_setup", dom, bridgeProbe, projectMeta);
@@ -969,9 +1136,14 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
         const bindingNote = bindingFolder?.id ? ` bindingFolder=${bindingFolder.id}` : "";
         const message = `Native project folder is not bound: ${detail}${bindingNote}`.slice(0, 760);
         addFailure(state, "project_setup", "project_setup_failed", message);
+        recordStage(state, { name: "Project folder bound check", outcome: "failed", elapsedMs: Date.now() - boundStarted, code: "project_setup_failed" });
         throw new NativeElectronRuntimeError("project_setup_failed", message);
       }
+      recordStage(state, { name: "Project folder bound check", outcome: "ok", elapsedMs: Date.now() - boundStarted, code: null });
+      applyBridgeProbe(state, bridgeProbe);
+      if (state.setup.folderBind === "not_requested" || state.setup.folderBind === "pending") state.setup.folderBind = "ok";
     }
+    if (projectConfigured) state.setup.stage = "done";
     let lastDom = await settleSnapshot(captureDomSnapshot(page), LIMITS.snapshot);
     if (lastDom) state.startup = composeSnapshot(state, "composer", lastDom, bridgeProbe, projectMeta);
     page.setDefaultTimeout(10_000);
@@ -990,11 +1162,14 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
         await new Promise<void>((resolveWait) => setTimeout(resolveWait, 350));
       }
     })().catch(() => {});
+    const composerStarted = Date.now();
     try {
       await withTimeout(composerWait, LIMITS.editor, "renderer_timeout", "Rendered composer");
+      recordStage(state, { name: "Rendered composer", outcome: "ok", elapsedMs: Date.now() - composerStarted, code: null });
     } catch (error) {
       const finalDom = await settleSnapshot(captureDomSnapshot(page), LIMITS.snapshot) ?? lastDom;
       const finalBridge = await settleSnapshot(captureBridgeProbe(page), LIMITS.bridgeProbe) ?? bridgeProbe;
+      applyBridgeProbe(state, finalBridge);
       if (finalDom) state.startup = composeSnapshot(state, "composer", finalDom, finalBridge, projectMeta);
       const timedOut = error instanceof Error && (error.name === "TimeoutError" || /timeout[^\n]*exceeded/i.test(error.message));
       const code = error instanceof NativeElectronRuntimeError ? error.code : timedOut ? "renderer_timeout" : "launch_failed";
@@ -1003,6 +1178,7 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
       const detail = state.startup ? snapshotSummary(state.startup) : "startup diagnostic unavailable";
       const message = `${base}; ${detail}`.slice(0, 760);
       addFailure(state, "composer", code, message);
+      recordStage(state, { name: "Rendered composer", outcome: timedOut ? "timeout" : "failed", elapsedMs: Date.now() - composerStarted, code });
       throw new NativeElectronRuntimeError(code, message, error);
     } finally {
       composerDone = true;
@@ -1063,6 +1239,7 @@ export async function launchIsolatedElectron(appDirectory: string, options: Laun
     const receipt: NativeEngineReceipt = {
       schema: SQWIDIX_NATIVE_ENGINE,
       engine,
+      loader: { ...loader },
       main: {
         name: main.name, appVersion: main.appVersion, appPath: appDir,
         electronVersion: main.electronVersion, chromeVersion: main.chromeVersion,
