@@ -511,7 +511,7 @@ def _run_canvas_check(
     target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
     page = _FakePage(frames, initial_state=initial_state)
     monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
-    return corpus.check_ogre(target), page
+    return corpus.check_artifact("CAN-02", target), page
 
 
 def test_pair_metrics_keeps_existing_signature_and_channel_tolerance():
@@ -1050,7 +1050,7 @@ def _run_stateful_canvas_check(
     target = tmp_path / "stateful-canvas.html"
     target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
     monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
-    return corpus.check_ogre(target)
+    return corpus.check_artifact("CAN-02", target)
 
 
 @pytest.mark.parametrize(
@@ -1429,7 +1429,7 @@ def test_stationary_bar_with_half_plane_warm_lighting_is_not_actor_motion(
     target = tmp_path / "bar-light.html"
     target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
     monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
-    result = corpus.check_ogre(target)
+    result = corpus.check_artifact("CAN-02", target)
     assert result["passed"] is False, result
     assert result["reason"] in {"patrol_static", "patrol_unverified"}, result
     assert all(columns == _BAR_COLUMNS for columns in page.bar_column_history)
@@ -1675,7 +1675,7 @@ def test_multipart_actor_travels_and_returns_with_normalized_matching(
     target = tmp_path / "multipart-actor.html"
     target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
     monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
-    result = corpus.check_ogre(target)
+    result = corpus.check_artifact("CAN-02", target)
     assert result["passed"] is True, result
     assert result["reason"] == "ok", result
     assert page.frame_count == 12
@@ -1711,7 +1711,7 @@ def test_stationary_bar_lighting_variants_fail_by_trace_geometry(
     target = tmp_path / "bar-light-variant.html"
     target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
     monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
-    result = corpus.check_ogre(target)
+    result = corpus.check_artifact("CAN-02", target)
     assert result["passed"] is False, (name, result)
     assert result["reason"] == "patrol_static", (name, result)
     details = result["details"]
@@ -1735,7 +1735,7 @@ def test_stationary_bar_with_moving_facc15_glow_is_not_actor_motion(
     target = tmp_path / "bar-moving-glow.html"
     target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
     monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
-    result = corpus.check_ogre(target)
+    result = corpus.check_artifact("CAN-02", target)
     assert result["passed"] is False, result
     assert result["reason"] == "patrol_static", result
     assert result["details"]["patrol_trace_status"] == "ok", result
@@ -1778,7 +1778,7 @@ def test_multipart_motion_with_invalid_trace_fails_closed_unverified(
     target = tmp_path / "unsupported-trace.html"
     target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
     monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
-    result = corpus.check_ogre(target)
+    result = corpus.check_artifact("CAN-02", target)
     assert result["passed"] is False, result
     assert result["reason"] == "patrol_unverified", result
     assert result["details"]["idle_trace_status"] == expected_status, result
@@ -1794,7 +1794,7 @@ def test_multipart_actor_rotated_scaled_and_returned_home_is_accepted(
     target = tmp_path / "multipart-transform.html"
     target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
     monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
-    result = corpus.check_ogre(target)
+    result = corpus.check_artifact("CAN-02", target)
     assert result["passed"] is True, result
     assert result["reason"] == "ok", result
     details = result["details"]
