@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
+import os
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -317,3 +319,391 @@ def test_sessions_card_server_mode_unavailable_and_offline_works(tmp_path: Path,
     rc_off = main(["sessions", "card", "sess-srv", "--offline", "--json", "--config", str(cfg)])
     assert rc_off == 0
     assert json.loads(capsys.readouterr().out) == card
+
+
+# --- W5: truthful session help, contextual errors and pre-owner server guards -----------------------
+
+
+def _private_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    root = tmp_path / "private-root"
+    root.mkdir(mode=0o700)
+    os.chmod(root, 0o700)
+    home = root / "home"
+    home.mkdir(mode=0o700)
+    os.chmod(home, 0o700)
+    for var in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(var, str(home))
+    ws = root / "ws"
+    ws.mkdir(mode=0o700)
+    os.chmod(ws, 0o700)
+    sessions = root / "sessions"
+    sessions.mkdir(mode=0o700)
+    os.chmod(sessions, 0o700)
+    return {"root": root, "home": home, "ws": ws, "sessions": sessions}
+
+
+def _private_local_config(root: Path, ws: Path, sessions: Path) -> Path:
+    cfg = root / "local.toml"
+    cfg.write_text(
+        f'[workspace]\nroot = "{ws}"\n[session]\ndir = "{sessions}"\n',
+        encoding="utf-8",
+    )
+    os.chmod(cfg, 0o600)
+    return cfg
+
+
+def _private_server_config(root: Path, ws: Path, sessions: Path) -> Path:
+    fp = "SHA256:" + base64.b64encode(hashlib.sha256(b"w5-guard-key").digest()).decode("ascii").rstrip("=")
+    cfg = root / "server.toml"
+    cfg.write_text(
+        f'[workspace]\nroot = "{ws}"\n[session]\ndir = "{sessions}"\n'
+        f'[server]\nowner_id = "owner-1"\nserver_id = "srv-1"\nhost = "example.invalid"\n'
+        f'port = 2222\nuser = "worker"\nworkspace = "/srv/project"\n'
+        f'fingerprint = "{fp}"\nkey_ref = "local-key"\n'
+        f'[owner]\napi_base = "https://owner.invalid"\n',
+        encoding="utf-8",
+    )
+    os.chmod(cfg, 0o600)
+    return cfg
+
+
+def _snapshot(root: Path) -> dict[str, bytes | None]:
+    entries: dict[str, bytes | None] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            entries[path.relative_to(root).as_posix()] = b"<symlink>"
+        elif path.is_file():
+            entries[path.relative_to(root).as_posix()] = path.read_bytes()
+        elif path.is_dir():
+            entries[path.relative_to(root).as_posix()] = None
+    return entries
+
+
+def _run(argv: list[str], **kwargs: Any):
+    out, err = io.StringIO(), io.StringIO()
+    rc = main(argv, stdout=out, stderr=err, stdin=io.StringIO(""), **kwargs)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def test_sessions_subcommand_help_lists_every_registered_description(capsys) -> None:
+    import argparse
+
+    from sqwidix.cli_parser import _build_parser
+
+    parser = _build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    sessions_parser = sub.choices["sessions"]
+    sess_sub = next(a for a in sessions_parser._actions if isinstance(a, argparse._SubParsersAction))
+    registered = set(sess_sub.choices)
+    expected = {
+        "list", "show", "export", "card", "resume", "fork", "archive", "unarchive",
+        "status", "events", "steer", "pause", "unpause", "cancel", "rewind", "restore",
+    }
+    assert registered == expected
+    helps = {a.dest: a.help for a in sess_sub._choices_actions}
+    assert set(helps) == expected
+    assert all(isinstance(text, str) and text.strip() for text in helps.values())
+
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["sessions", "--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    for name in expected:
+        assert name in out
+    assert "Список сессий" in out
+    assert "Карточка итога" in out
+    assert "Недоступно" in out
+
+
+def test_sessions_export_help_truthful_summary_formats_and_stale_exit3(capsys) -> None:
+    from sqwidix.cli_parser import _build_parser
+
+    parser = _build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["sessions", "export", "--help"])
+    export_help = " ".join(capsys.readouterr().out.split())
+    assert "--summary" in export_help
+    assert "JSON" in export_help and "Markdown" in export_help
+    assert "--summary --json" in export_help
+    assert "exit 3" in export_help and "staleness=changed_during_read" in export_help
+    assert "игнорируется" in export_help and "полным Markdown" in export_help
+    assert "--offline" in export_help
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["sessions", "show", "--help"])
+    show_help = " ".join(capsys.readouterr().out.split())
+    assert "локально флаг игнорируется" in show_help
+    assert "JSON-вид задачи с деревом" in show_help
+
+
+def test_sessions_show_local_json_stays_ignored_and_errors_are_contextual(tmp_path: Path, monkeypatch) -> None:
+    paths = _private_root(tmp_path, monkeypatch)
+    sid = "s-ok"
+    sdir = paths["sessions"] / sid
+    sdir.mkdir(mode=0o700)
+    raw = (
+        b'{"kind":"start","task":"private task","agent":"root"}\n'
+        b'{"kind":"agent_started","agent":"root","goal":"inspect"}\n'
+        b'{"kind":"report","summary":"done cleanly","agent":"root"}\n'
+    )
+    (sdir / "session.jsonl").write_bytes(raw)
+    os.chmod(sdir / "session.jsonl", 0o600)
+    cfg = _private_local_config(paths["root"], paths["ws"], paths["sessions"])
+
+    rc, out, err = _run(["sessions", "show", sid, "--json", "--config", str(cfg)])
+    assert rc == 0 and err == ""
+    assert "---" in out and "отчёт (unknown): done cleanly" in out
+    # Historical ignored local --json stays human text output (not new raw JSON).
+    assert "{" not in out and '"kind"' not in out
+
+    rc, out, err = _run(["sessions", "show", "missing-session", "--config", str(cfg)])
+    assert rc == EXIT_USAGE and out == ""
+    assert err == "ошибка сессии: сессия не найдена (session_not_found)\n"
+
+    bad = "bad\nid"
+    rc, out, err = _run(["sessions", "show", bad, "--config", str(cfg)])
+    assert rc == EXIT_USAGE and out == ""
+    assert err == "ошибка сессии: недопустимый id сессии (invalid_session_id)\n"
+    assert bad not in err
+
+    rc, out, err = _run(["sessions", "export", "missing-session", "--config", str(cfg)])
+    assert rc == EXIT_USAGE and out == ""
+    assert err.startswith("ошибка экспорта: сессия не найдена (session_not_found)")
+
+    rc, out, err = _run(["sessions", "rewind", "missing-session", "--config", str(cfg)])
+    assert rc == EXIT_USAGE and out == ""
+    assert err == "ошибка: сессия не найдена (session_not_found)\n"
+    rc, out, err = _run(["sessions", "rewind", bad, "--list", "--config", str(cfg)])
+    assert rc == EXIT_USAGE and out == ""
+    assert err == "ошибка: недопустимый id сессии (invalid_session_id)\n"
+    assert bad not in err
+
+    rc, out, err = _run(["sessions", "resume", bad, "--offline", "--config", str(cfg)])
+    assert rc == EXIT_USAGE and out == ""
+    assert err == "недопустимое имя сессии\n"
+    assert bad not in err
+
+
+def test_sessions_card_error_human_mappings_preserve_codes(tmp_path: Path, monkeypatch, capsys) -> None:
+    paths = _private_root(tmp_path, monkeypatch)
+    (paths["sessions"] / "sess-empty").mkdir(mode=0o700)
+    cfg = _private_local_config(paths["root"], paths["ws"], paths["sessions"])
+
+    rc = main(["sessions", "card", "sess-empty", "--json", "--config", str(cfg)])
+    captured = capsys.readouterr()
+    assert rc == EXIT_USAGE
+    assert "карточка итога не найдена" in captured.err
+    assert "summary_card_missing" in captured.err
+    payload = json.loads(captured.out)
+    assert payload["type"] == "error"
+    assert payload["code"] == "summary_card_missing"
+    assert payload["exit_code"] == EXIT_USAGE
+    assert payload["message"] == "карточка итога не найдена"
+
+    bad = "bad\nid"
+    rc, out, err = _run(["sessions", "card", bad, "--config", str(cfg)])
+    assert rc == EXIT_USAGE and out == ""
+    assert "invalid_session_id" in err and "недопустимый идентификатор сессии" in err
+    assert bad not in err
+
+    outside = paths["root"] / "outside-card"
+    outside.mkdir(mode=0o700)
+    (outside / SUMMARY_CARD_FILENAME).write_text(json.dumps({"version": 1, "summary": "HIDDEN_OUTSIDE"}), encoding="utf-8")
+    (paths["sessions"] / "sym-card").symlink_to(outside, target_is_directory=True)
+    rc, out, err = _run(["sessions", "card", "sym-card", "--config", str(cfg)])
+    assert rc == EXIT_USAGE and out == ""
+    assert "summary_card_invalid_path" in err and "небезопасный путь карточки итога" in err
+    assert "HIDDEN_OUTSIDE" not in err
+
+
+def test_sessions_server_unsupported_and_malformed_ids_never_reach_owner(tmp_path: Path, monkeypatch) -> None:
+    import socket
+
+    from sqwidix import cli as cli_module
+    import sqwidix.session_export_guard as export_guard
+    import sqwidix.session_summary as session_summary
+    import sqwidix.tui.chat_sessions as chat_sessions
+
+    paths = _private_root(tmp_path, monkeypatch)
+    cfg = _private_server_config(paths["root"], paths["ws"], paths["sessions"])
+    owner_calls: list[object] = []
+
+    def boom_owner(config, *_args, **_kwargs):
+        owner_calls.append(config)
+        raise AssertionError("owner_factory must not run before pure guards")
+
+    def boom_socket(*_args, **_kwargs):
+        raise AssertionError("no socket before pure guards")
+
+    def boom_source(*_args, **_kwargs):
+        raise AssertionError("session source must not be opened before pure guards")
+
+    monkeypatch.setattr(socket, "socket", boom_socket)
+    monkeypatch.setattr(socket, "create_connection", boom_socket)
+    monkeypatch.setattr(cli_module, "open_owner_client", boom_owner)
+    for module, name in (
+        (export_guard, "_open_private_session_dir"),
+        (export_guard, "read_session_journal"),
+        (export_guard, "read_session_journal_legacy"),
+        (session_summary, "read_session_snapshot"),
+        (chat_sessions, "read_session_records"),
+        (chat_sessions, "read_session_records_with_skips"),
+        (chat_sessions, "list_sessions"),
+        (chat_sessions, "export_session_markdown"),
+        (cli_module, "read_session_journal"),
+        (cli_module, "read_session_records"),
+        (cli_module, "list_sessions"),
+        (cli_module, "export_session_markdown"),
+        (cli_module, "read_session_snapshot"),
+    ):
+        monkeypatch.setattr(module, name, boom_source)
+    before = _snapshot(paths["root"])
+
+    valid = "00000000-0000-0000-0000-000000000103"
+    unsupported = [
+        ("archive", f"{valid}", "archive: у серверного контракта нет такой операции (не имитируется)"),
+        ("unarchive", f"{valid}", "unarchive: у серверного контракта нет такой операции (не имитируется)"),
+        ("rewind", valid, "sessions rewind/restore работает с локальными чекпоинтами и write-journal; используйте --offline"),
+        ("restore", valid, "sessions rewind/restore работает с локальными чекпоинтами и write-journal; используйте --offline"),
+        ("card", valid, "sessions card работает с локальными сессиями; используйте --offline"),
+    ]
+    for name, session_id, what in unsupported:
+        expected_err = f"недоступно: {what}\n"
+        rc, out, err = _run(
+            ["sessions", name, session_id, "--config", str(cfg)], owner_factory=boom_owner
+        )
+        assert rc == EXIT_UNAVAILABLE and out == "" and err == expected_err
+        rc, out, err = _run(
+            ["sessions", name, session_id, "--json", "--config", str(cfg)], owner_factory=boom_owner
+        )
+        assert rc == EXIT_UNAVAILABLE and err == expected_err
+        payload = json.loads(out)
+        assert payload["type"] == "error" and payload["code"] == "unavailable"
+        assert payload["exit_code"] == EXIT_UNAVAILABLE
+        assert payload["message"] == f"unavailable: {what}"
+
+    bad = "bad\nid"
+    invalid_uuid_msg = "ошибка: серверная сессия — это UUID задачи (локальные: --offline)\n"
+    malformed = [
+        ["sessions", "show", bad],
+        ["sessions", "status", bad],
+        ["sessions", "export", bad],
+        ["sessions", "events", bad],
+        ["sessions", "steer", bad, "text"],
+        ["sessions", "pause", bad, "--reason", "owner pause"],
+        ["sessions", "unpause", bad],
+        ["sessions", "cancel", bad],
+        ["sessions", "resume", bad],
+        ["sessions", "fork", bad],
+    ]
+    for argv in malformed:
+        rc, out, err = _run([*argv, "--config", str(cfg)], owner_factory=boom_owner)
+        assert rc == EXIT_USAGE and out == "" and err == invalid_uuid_msg, (argv, rc, err)
+        assert bad not in err
+    for argv in (["sessions", "resume", "--config", str(cfg)], ["sessions", "fork", "--config", str(cfg)]):
+        rc, out, err = _run(argv, owner_factory=boom_owner)
+        assert rc == EXIT_USAGE and out == ""
+        assert err == "ошибка: нет серверных сессий (--last) или не указан id\n"
+
+    # Unsupported-command responses keep their existing precedence over malformed ids.
+    for name, _uuid, what in unsupported:
+        rc, out, err = _run(["sessions", name, bad, "--config", str(cfg)], owner_factory=boom_owner)
+        assert rc == EXIT_UNAVAILABLE and err == f"недоступно: {what}\n"
+        assert bad not in err
+
+    assert owner_calls == []
+    assert _snapshot(paths["root"]) == before
+
+
+def test_sessions_server_show_valid_uuid_still_reaches_owner_and_json(tmp_path: Path, monkeypatch) -> None:
+    paths = _private_root(tmp_path, monkeypatch)
+    cfg = _private_server_config(paths["root"], paths["ws"], paths["sessions"])
+    valid = "00000000-0000-0000-0000-000000000103"
+
+    class _FakeOwner:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def get_task(self, sid: str) -> dict[str, Any]:
+            self.calls.append(("get_task", sid))
+            return {
+                "task_id": sid, "state": "running", "role": "coder", "revision": 2,
+                "result_outcome": None, "goal_preview": "goal", "updated_at": None,
+                "parent_task_id": None, "harness_v1": {"workspace_revision": "rev"},
+            }
+
+        def task_control(self, sid: str) -> dict[str, Any]:
+            self.calls.append(("task_control", sid))
+            return {"logical": {"state": "running"}, "physical": {"state": "running"}}
+
+        def task_tree(self, sid: str) -> dict[str, Any]:
+            self.calls.append(("task_tree", sid))
+            return {"total": 1, "total_cost_usd": 0.0, "tree": {"children": []}}
+
+    fake = _FakeOwner()
+    used = []
+
+    def factory(config):
+        used.append(config)
+        return fake
+
+    rc, out, err = _run(["sessions", "show", valid, "--json", "--config", str(cfg)], owner_factory=factory)
+    assert rc == 0 and err == ""
+    assert len(used) == 1
+    assert fake.calls == [("get_task", valid), ("task_control", valid), ("task_tree", valid)]
+    payload = json.loads(out)
+    assert payload["type"] == "session.status" and payload["task_id"] == valid
+    assert payload["tree"]["total"] == 1 and payload["logical"]["state"] == "running"
+
+
+def test_format_step_line_unknown_report_stop_reason_and_agent_fields_keep_redaction() -> None:
+    from sqwidix.tui import format_step_line
+
+    missing = format_step_line({"kind": "report", "agent": "root", "summary": "done"})
+    assert "отчёт (unknown): done" in missing
+    assert "(finish)" not in missing
+    for bad_stop in (None, 7, "", "   "):
+        line = format_step_line({"kind": "report", "stop_reason": bad_stop, "summary": "x", "partial": True})
+        assert "отчёт (unknown) [partial]: x" in line
+    assert "отчёт (finish) [partial]: ok" in format_step_line(
+        {"kind": "report", "stop_reason": "finish", "partial": True, "summary": "ok"}
+    )
+    assert "отчёт (finish): ok" in format_step_line(
+        {"kind": "report", "stop_reason": "finish", "summary": "ok"}
+    )
+
+    agent = format_step_line({"kind": "agent_started", "agent": "root", "goal": "g"})
+    assert "role=unknown, depth=unknown" in agent and "None" not in agent
+    assert "role=coder, depth=2" in format_step_line(
+        {"kind": "agent_started", "role": "coder", "depth": 2, "goal": "g"}
+    )
+    bad_agent = format_step_line({"kind": "agent_started", "role": None, "depth": True, "goal": "g"})
+    assert "role=unknown, depth=unknown" in bad_agent and "None" not in bad_agent
+
+    redacted = format_step_line(
+        {"kind": "report", "summary": "Authorization: Basic dXNlcjpzZWNyZXQ="}
+    )
+    assert "отчёт (unknown):" in redacted and "[секрет вырезан]" in redacted
+    assert "dXNlcjpzZWNyZXQ=" not in redacted
+    assert "(finish)" not in redacted
+
+
+def test_format_step_line_invalid_json_records_not_confused_with_report(tmp_path: Path, monkeypatch) -> None:
+    from sqwidix.tui import format_step_line
+    from sqwidix.tui.chat_sessions import read_session_records_with_skips
+
+    paths = _private_root(tmp_path, monkeypatch)
+    sid = "s-corrupt"
+    sdir = paths["sessions"] / sid
+    sdir.mkdir(mode=0o700)
+    raw = (
+        b'{"kind":"start","task":"t","agent":"root"}\n'
+        b'{broken json\n'
+        b'{"kind":"report","summary":"done","agent":"root"}\n'
+    )
+    (sdir / "session.jsonl").write_bytes(raw)
+    os.chmod(sdir / "session.jsonl", 0o600)
+    records, skipped = read_session_records_with_skips(paths["sessions"], sid)
+    assert skipped == 1 and len(records) == 2
+    assert "отчёт (unknown): done" in format_step_line(records[-1])
+    assert "(finish)" not in format_step_line(records[-1])

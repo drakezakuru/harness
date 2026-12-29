@@ -65,11 +65,17 @@ def format_step_line(record: Mapping[str, Any]) -> str:
     if kind == "resume":
         return f"{prefix}возобновление с шага {record.get('from_step', 0)}"
     if kind == "agent_started":
-        return f"{prefix}агент запущен (role={record.get('role')}, depth={record.get('depth')}): {redact(str(record.get('goal', '')))}"
+        role = record.get("role")
+        role_text = role.strip() if isinstance(role, str) and role.strip() else "unknown"
+        depth = record.get("depth")
+        depth_text = str(depth) if isinstance(depth, int) and not isinstance(depth, bool) else "unknown"
+        return f"{prefix}агент запущен (role={role_text}, depth={depth_text}): {redact(str(record.get('goal', '')))}"
     if kind == "report":
+        stop_reason = record.get("stop_reason")
+        stop_text = stop_reason.strip() if isinstance(stop_reason, str) and stop_reason.strip() else "unknown"
         part = " [partial]" if record.get("partial") else ""
         return (
-            f"{prefix}отчёт ({record.get('stop_reason', 'finish')}){part}: "
+            f"{prefix}отчёт ({stop_text}){part}: "
             f"{redact(str(record.get('summary', '')))} "
             f"[шагов={record.get('steps', 0)}, usd={float(record.get('usd', 0.0)):.4f}]"
         )

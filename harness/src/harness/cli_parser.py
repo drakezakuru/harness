@@ -202,8 +202,15 @@ def _build_parser() -> SqwidixParser:
     sess_p = sub.add_parser("sessions", help="Управление и просмотр сессий")
     sess_sub = sess_p.add_subparsers(dest="sessions_cmd", required=True)
 
-    def sess(name: str, *, positional: str | None = None, optional_id: bool = False) -> argparse.ArgumentParser:
-        sp = sess_sub.add_parser(name)
+    def sess(
+        name: str,
+        *,
+        positional: str | None = None,
+        optional_id: bool = False,
+        help: str | None = None,
+        json_help: str | None = None,
+    ) -> argparse.ArgumentParser:
+        sp = sess_sub.add_parser(name, help=help)
         if positional:
             sp.add_argument(positional)
         if optional_id:
@@ -211,41 +218,97 @@ def _build_parser() -> SqwidixParser:
             sp.add_argument("--last", action="store_true")
         sp.add_argument("--config")
         sp.add_argument("--offline", action="store_true")
-        sp.add_argument("--json", action="store_true")
+        sp.add_argument("--json", action="store_true", help=json_help)
         return sp
 
-    sess("list")
-    s_show = sess("show", positional="session_id")
+    sess(
+        "list",
+        help="Список сессий: локальные сессии или серверные задачи владельца",
+        json_help="машинный JSON-список (локально и на сервере)",
+    )
+    s_show = sess(
+        "show",
+        positional="session_id",
+        help="Показать сессию: дерево агентов и ход событий (или события агента --agent)",
+        json_help="на сервере — JSON-вид задачи с деревом; локально флаг игнорируется, вывод остаётся текстовым",
+    )
     s_show.add_argument("--agent", help="Отфильтровать события конкретного агента (root, root.1...)")
-    s_exp = sess("export", positional="session_id")
-    s_exp.add_argument("--output", "-o", help="Путь для сохранения Markdown-отчёта")
-    s_exp.add_argument("--summary", action="store_true", help="Ограниченная читаемая сводка записи сессии (не контекст модели)")
-    s_card = sess("card", positional="session_id")
+    s_exp = sess(
+        "export",
+        positional="session_id",
+        help="Экспортировать отчёт сессии в Markdown (stdout или -o FILE); --summary — ограниченная сводка",
+        json_help="без --summary игнорируется (экспорт остаётся полным Markdown); с --summary — один JSON-объект сводки",
+    )
+    s_exp.add_argument(
+        "--output", "-o",
+        help="Путь для сохранения отчёта: Markdown по умолчанию или JSON при --summary --json; "
+             "для --summary при устаревшем источнике (exit 3) файл всё равно записывается "
+             "с явной пометкой staleness=changed_during_read",
+    )
+    s_exp.add_argument(
+        "--summary", action="store_true",
+        help="Ограниченная читаемая сводка записи сессии (не контекст модели): Markdown; с --json — один "
+             "JSON-объект сводки; -o сохраняет выбранный формат; при изменении источника во время чтения "
+             "exit 3 и вывод/файл с пометкой staleness=changed_during_read "
+             "(локальные сессии; в профиле [server] нужен --offline)",
+    )
+    s_card = sess(
+        "card",
+        positional="session_id",
+        help="Карточка итога локальной сессии (JSON; --html — безопасный HTML; на сервере недоступно)",
+        json_help="компактный JSON карточки в одну строку (по умолчанию — форматированный JSON)",
+    )
     s_card.add_argument("--html", action="store_true", help="Вывести карточку итога как безопасный HTML")
     for name in ("resume", "fork"):
-        sp = sess(name, optional_id=True)
+        sp = sess(
+            name,
+            optional_id=True,
+            help=(
+                "Возобновить локальную или серверную сессию (--last — самая новая)"
+                if name == "resume"
+                else "Создать новую задачу от неизменяемой ревизии входа (только сервер; локально недоступно)"
+            ),
+        )
         sp.add_argument("--poll-interval", type=float, default=1.0, metavar="SECONDS")
         sp.add_argument("prompt", nargs="?", help="resume: указание задаче; fork: цель новой задачи")
         _add_ssh(sp)
-    sess("archive", positional="session_id")
-    sess("unarchive", positional="session_id")
-    sess("status", positional="session_id")
-    ev = sess("events", positional="session_id")
+    sess("archive", positional="session_id",
+         help="Недоступно: у серверного контракта нет операции архивации; локальная имитация не предоставляется")
+    sess("unarchive", positional="session_id",
+         help="Недоступно: у серверного контракта нет обратной операции; локальная имитация не предоставляется")
+    sess("status", positional="session_id", help="Статус серверной задачи владельца (локально недоступно)")
+    ev = sess("events", positional="session_id", help="Поток событий серверной задачи (--follow, --from-start)")
     ev.add_argument("--follow", action="store_true")
     ev.add_argument("--from-start", action="store_true", help="явно начать с начала журнала (replay курсора)")
-    st = sess("steer", positional="session_id")
+    st = sess("steer", positional="session_id", help="Передать указание агенту серверной задачи (root, root.N или Task UUID)")
     st.add_argument("text")
     st.add_argument("--agent", default="root", help="root, root.N или Task UUID")
     st.add_argument("--override-id", help="UUID указания: повтор того же запроса после неизвестного исхода")
     for name in ("pause", "unpause", "cancel"):
-        sp = sess(name, positional="session_id")
+        sp = sess(
+            name,
+            positional="session_id",
+            help={
+                "pause": "Запросить паузу серверной задачи (--reason)",
+                "unpause": "Снять паузу владельца серверной задачи",
+                "cancel": "Отменить серверную задачу (--tree — всю ветку)",
+            }[name],
+        )
         if name == "cancel":
             sp.add_argument("--tree", action="store_true", help="снять всю ветку")
         if name == "pause":
             sp.add_argument("--reason", default="owner pause")
 
     for name in ("rewind", "restore"):
-        rw = sess(name, optional_id=True)
+        rw = sess(
+            name,
+            optional_id=True,
+            help=(
+                "Откатить файлы/разговор локальной сессии к точке rewind"
+                if name == "rewind"
+                else "Синоним rewind: откат файлов/разговора локальной сессии к точке rewind"
+            ),
+        )
         rw.add_argument("--list", action="store_true", help="Список точек rewind (seq, шаг, файл, время)")
         rw.add_argument("--to", type=int, metavar="SEQ", help="Откатиться к точке с этим write_seq")
         rw.add_argument("--dry-run", action="store_true", help="Показать план без изменения файлов и истории")
