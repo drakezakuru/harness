@@ -1,6 +1,7 @@
 // Pure logic of the chat-first shell (W046-06, W046-08): access modes ↔ contract 4 approval/phase,
 // A20 deadline chip (seconds|steps only), grouping of feed steps and compact durations.
 import type { PermissionMode } from "../../shared/permissions";
+import { isTerminalCycle } from "../cycle/reducer";
 import type { ApprovalMode, CycleBudget, CyclePhase, CycleRunSnapshot, CycleSubagent, CycleSubagentStepKind, CycleToolStep } from "../cycle/types";
 import type { Language } from "../i18n";
 
@@ -178,9 +179,10 @@ export function editStats(detail: string): { path: string; added?: number; remov
 
 /* ---------- run state helpers ---------- */
 export function waitingForDecision(run: Pick<CycleRunSnapshot, "state" | "pendingQuestions" | "pendingPermission" | "pendingPlan"> | null | undefined): boolean {
-  if (!run) return false;
-  // The state is authoritative: a run restored from `cycle.status` may carry a waiting state before
-  // its pending item arrives, and the core clears the item with the same event that moves the state on.
+  if (!run || isTerminalCycle(run.state)) return false;
+  // The state is authoritative for nonterminal runs: a run restored from `cycle.status` may carry a
+  // waiting state before its pending item arrives, and flushes late items after a terminal end must
+  // not hide the composer or its queue endpoint. Genuine waiting states/pending items stay blocking.
   return (
     run.state === "waiting_user" ||
     run.state === "waiting_permission" ||

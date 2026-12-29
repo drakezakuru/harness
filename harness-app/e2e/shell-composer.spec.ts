@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openCycleDetails } from "./composer-launch";
 
 /*
@@ -21,6 +21,86 @@ const pickMode = async (page: Page, label: string | RegExp) => {
   await modeChip(page).click();
   await menu(page).getByRole("menuitemradio").filter({ hasText: label }).click();
 };
+
+type Rgba = [number, number, number, number];
+type FocusRingLook = {
+  focusVisible: boolean;
+  outlineStyle: string;
+  outlineWidth: number;
+  outlineColor: string;
+  outlineAlpha: number;
+  contrast: number;
+};
+
+/** Computes the focus ring against the composited background directly behind it. */
+async function focusRing(target: Locator): Promise<FocusRingLook> {
+  return target.evaluate((el): FocusRingLook => {
+    const parseColor = (css: string): Rgba => {
+      // Chromium keeps fractional color-mix channels in rgb()/color(srgb); preserve that precision.
+      const functional = (normalized: RegExpExecArray | null, legacy: RegExpExecArray | null): Rgba | null => {
+        const body = normalized?.[1] ?? legacy?.[1];
+        if (!body) return null;
+        const [main = "", slashAlpha] = body.split("/").map((part) => part.trim());
+        const comma = main.includes(",");
+        const parts = (comma ? main.split(",") : main.trim().split(/\s+/)).map((part) => part.trim());
+        const alphaText = slashAlpha ?? (comma && parts.length === 4 ? parts.pop() : "1") ?? "1";
+        if (parts.length !== 3) return null;
+        const multiplier = normalized ? 255 : 1;
+        const channels = parts.map((part) => part.endsWith("%") ? parseFloat(part) * 2.55 : Number(part) * multiplier);
+        const alpha = alphaText.endsWith("%") ? parseFloat(alphaText) / 100 : Number(alphaText);
+        if (![...channels, alpha].every(Number.isFinite)) return null;
+        const clamp = (value: number, max: number) => Math.max(0, Math.min(max, value));
+        return [clamp(channels[0]!, 255), clamp(channels[1]!, 255), clamp(channels[2]!, 255), clamp(alpha, 1)];
+      };
+      const parsed = functional(/^color\(\s*srgb\s+([^)]+)\)$/i.exec(css), /^rgba?\(([^)]+)\)$/i.exec(css));
+      if (parsed) return parsed;
+      const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = "#000";
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      const data = ctx.getImageData(0, 0, 1, 1).data;
+      return [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0, (data[3] ?? 0) / 255];
+    };
+    const transparent: Rgba = [0, 0, 0, 0];
+    const composite = (top: Rgba, bottom: Rgba): Rgba => {
+      const alpha = top[3] + bottom[3] * (1 - top[3]);
+      if (alpha === 0) return transparent;
+      return [
+        (top[0] * top[3] + bottom[0] * bottom[3] * (1 - top[3])) / alpha,
+        (top[1] * top[3] + bottom[1] * bottom[3] * (1 - top[3])) / alpha,
+        (top[2] * top[3] + bottom[2] * bottom[3] * (1 - top[3])) / alpha,
+        alpha,
+      ];
+    };
+    const style = getComputedStyle(el);
+    const layers: Rgba[] = [];
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      const layer = parseColor(getComputedStyle(node).backgroundColor);
+      if (layer[3] > 0) {
+        layers.push(layer);
+        if (layer[3] >= 1) break;
+      }
+    }
+    let background: Rgba = layers.at(-1) ?? transparent;
+    for (let i = layers.length - 2; i >= 0; i--) background = composite(layers[i]!, background);
+    const outline = parseColor(style.outlineColor);
+    const ring = composite(outline, background);
+    const luminance = (color: Rgba) => {
+      const lin = (value: number) => { const c = value / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * lin(color[0]) + 0.7152 * lin(color[1]) + 0.0722 * lin(color[2]);
+    };
+    const [lighter, darker] = [luminance(ring), luminance(background)].sort((a, b) => b - a) as [number, number];
+    return {
+      focusVisible: el.matches(":focus-visible"),
+      outlineStyle: style.outlineStyle,
+      outlineWidth: parseFloat(style.outlineWidth) || 0,
+      outlineColor: style.outlineColor,
+      outlineAlpha: outline[3],
+      contrast: (lighter + 0.05) / (darker + 0.05),
+    };
+  });
+}
 
 test("nothing starts until Enter: the chips change the launch settings without launching", async ({ page }) => {
   await page.goto("/");
@@ -261,4 +341,28 @@ test("the greeting has no time-of-day salutation", async ({ page }) => {
   const greeting = page.locator(".hc-greeting");
   await expect(greeting).toContainText("Hello! Where shall we start?");
   await expect(greeting).not.toContainText(/Good (morning|afternoon|evening)/);
+});
+
+test("keyboard focus on the Message field shows a visible high-contrast focus ring", async ({ page }) => {
+  await page.goto("/");
+  const message = editor(page);
+  await expect(message).toBeVisible();
+  await expect(message).not.toBeFocused();
+  const unfocused = await focusRing(message);
+  expect(unfocused.focusVisible, "unfocused field is not focus-visible").toBe(false);
+  expect(unfocused.outlineStyle === "none" || unfocused.outlineWidth < 2, "unfocused field shows no visible ring").toBe(true);
+
+  // Reach the field through keyboard navigation so the check exercises :focus-visible, not pointer state.
+  await message.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(message).toBeFocused();
+  const focused = await focusRing(message);
+  expect(focused.focusVisible, "keyboard focus matches :focus-visible").toBe(true);
+  expect(focused.outlineStyle, "outline style").not.toBe("none");
+  expect(focused.outlineWidth, "outline width").toBeGreaterThanOrEqual(2);
+  expect(focused.outlineColor, "outline color").not.toBe("none");
+  expect(focused.outlineAlpha, "outline color alpha").toBeGreaterThan(0);
+  expect(focused.contrast, "focus ring contrast against adjacent background").toBeGreaterThanOrEqual(3);
+  expect(focused.outlineStyle === unfocused.outlineStyle && focused.outlineWidth === unfocused.outlineWidth, "focus changes the outline").toBe(false);
 });
