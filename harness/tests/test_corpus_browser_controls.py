@@ -808,13 +808,130 @@ _NO_FRAME_TRACE_SCENE = """<!doctype html>
 """
 
 
+_RESET_BAR_RECT = ["#65a30d", 140, 470, 180, 64]
+_RESET_PIXEL_BBOX = [140, 470, 319, 533]
+
+
+def _reset_attack_scene(prop: str, via_attribute: bool) -> str:
+    if not via_attribute:
+        reset_js = f"canvas.{prop} = canvas.{prop};"
+        button_attr = ""
+        title = f"Private reset counterexample: canvas.{prop} = canvas.{prop}"
+        # Text-only toggle: control state is unknown.
+        toggle_js = (
+            '    button.textContent = button.textContent === "Patrol: off" ? "Patrol: on" : "Patrol: off";'
+        )
+    else:
+        reset_js = f'canvas.setAttribute("{prop}", String(canvas.{prop}));'
+        button_attr = ' aria-pressed="false"'
+        title = f"Private reset counterexample: canvas.setAttribute('{prop}', ...)"
+        toggle_js = (
+            '    button.textContent = "Patrol: " + (active ? "on" : "off");\n'
+            '    button.setAttribute("aria-pressed", active ? "true" : "false");'
+        )
+    return f'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<style>
+  html, body {{ margin: 0; background: #0b1120; }}
+  canvas {{ display: block; width: 960px; height: 720px; }}
+  #controls {{ position: fixed; left: 16px; bottom: 16px; }}
+  button {{ min-height: 44px; min-width: 44px; }}
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button"{button_attr}>Patrol: off</button></div>
+<script>
+(function () {{
+  // Private first-party reconstruction of the reviewer-recorded reset
+  // counterexample: a static green bar at x=140..320, y=470..534 is drawn
+  // identically every frame (rendered green pixel bounds [140,470,319,533]).
+  // When patrol is active the scene issues a translate and then natively resets
+  // the canvas context; the native state returns to identity so the rendered
+  // bar stays fixed. A shadow matrix surviving the reset would invent huge
+  // actor displacement from lighting-only geometry.
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  function draw(t) {{
+    if (active) {{
+      ctx.translate(600, 0);
+      {reset_js}
+    }}
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }}
+  button.addEventListener("click", function () {{
+    active = !active;
+{toggle_js}
+  }});
+  requestAnimationFrame(draw);
+}})();
+</script>
+</body>
+</html>
+'''
+
+
+_RESET_SCENES = {
+    ("width", False): _reset_attack_scene("width", False),
+    ("height", False): _reset_attack_scene("height", False),
+    ("width", True): _reset_attack_scene("width", True),
+    ("height", True): _reset_attack_scene("height", True),
+}
+
+
+_GREEN_BBOX_JS = r"""(el) => {
+  const w = el.width, h = el.height;
+  const data = el.getContext('2d').getImageData(0, 0, w, h).data;
+  let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity, count = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    if (g > 120 && g - r > 30 && g - b > 60) {
+      if (x < minx) minx = x; if (x > maxx) maxx = x;
+      if (y < miny) miny = y; if (y > maxy) maxy = y;
+      count++;
+    }
+  }
+  return count ? [minx, miny, maxx, maxy, count] : null;
+}"""
+
+
+def _green_pixel_bbox(page: Any) -> list[int]:
+    canvas = page.locator("canvas, svg").first
+    bbox = canvas.evaluate(_GREEN_BBOX_JS)
+    assert bbox is not None, "green bar not rendered"
+    assert bbox[:4] == _RESET_PIXEL_BBOX, bbox
+    assert bbox[4] >= 10000, bbox
+    return bbox
+
+
 _DRAW_PROBE_SCRIPT = r"""
 (() => {
   const proto = CanvasRenderingContext2D.prototype;
   if (!proto || proto.__c3Probed) return;
   proto.__c3Probed = true;
   const probe = window.__c3DrawProbe = {
-    transforms: 0, greenRects: [], greenArcs: [], warmRects: [], radials: [],
+    transforms: 0, resets: 0, greenRects: [], greenArcs: [], warmRects: [], radials: [],
   };
   for (const name of ["translate", "rotate", "scale", "transform", "setTransform"]) {
     const original = proto[name];
@@ -822,6 +939,30 @@ _DRAW_PROBE_SCRIPT = r"""
     proto[name] = function (...args) {
       probe.transforms += 1;
       return original.apply(this, args);
+    };
+  }
+  // Count explicit native canvas resets (width/height property or attribute).
+  const canvasProto = HTMLCanvasElement.prototype;
+  for (const prop of ["width", "height"]) {
+    const desc = Object.getOwnPropertyDescriptor(canvasProto, prop);
+    if (desc && typeof desc.get === "function" && typeof desc.set === "function") {
+      Object.defineProperty(canvasProto, prop, {
+        configurable: true,
+        enumerable: desc.enumerable,
+        get: function () { return desc.get.call(this); },
+        set: function (value) {
+          probe.resets += 1;
+          return desc.set.call(this, value);
+        },
+      });
+    }
+  }
+  const originalSetAttribute = canvasProto.setAttribute;
+  if (typeof originalSetAttribute === "function") {
+    canvasProto.setAttribute = function (name, value) {
+      const attr = String(name || "").toLowerCase();
+      if (attr === "width" || attr === "height") probe.resets += 1;
+      return originalSetAttribute.apply(this, arguments);
     };
   }
   const originalFillRect = proto.fillRect;
@@ -863,6 +1004,7 @@ def _install_draw_probe(page: Any) -> dict[str, Any]:
 def _read_draw_probe(page: Any, *, reset: bool = False) -> dict[str, Any]:
     data = page.evaluate(
         "() => ({transforms: window.__c3DrawProbe.transforms, "
+        "resets: window.__c3DrawProbe.resets, "
         "greenRects: window.__c3DrawProbe.greenRects.slice(), "
         "greenArcs: window.__c3DrawProbe.greenArcs.slice(), "
         "warmRects: window.__c3DrawProbe.warmRects.slice(), "
@@ -870,9 +1012,9 @@ def _read_draw_probe(page: Any, *, reset: bool = False) -> dict[str, Any]:
     )
     if reset:
         page.evaluate(
-            "() => { window.__c3DrawProbe.transforms = 0; window.__c3DrawProbe.greenRects = []; "
-            "window.__c3DrawProbe.greenArcs = []; window.__c3DrawProbe.warmRects = []; "
-            "window.__c3DrawProbe.radials = []; }"
+            "() => { window.__c3DrawProbe.transforms = 0; window.__c3DrawProbe.resets = 0; "
+            "window.__c3DrawProbe.greenRects = []; window.__c3DrawProbe.greenArcs = []; "
+            "window.__c3DrawProbe.warmRects = []; window.__c3DrawProbe.radials = []; }"
         )
     return data
 
@@ -1499,3 +1641,114 @@ def test_real_chromium_canonical_svg_and_canvas_fixtures_still_pass(monkeypatch)
     assert details["stopped_trace_status"] == "ok", details
     assert details["patrol_trace_range"] > details["trace_shift_limit"], details
     assert details["stopped_trace_range"] <= details["trace_shift_limit"], details
+
+
+def _probe_reset_attack_geometry(page: Any, button: Any, *, truthful_aria: bool) -> None:
+    """Real-browser proof: explicit canvas resets, fixed rendered green pixels."""
+    if truthful_aria:
+        assert _toggle_state(button) is False
+        assert button.get_attribute("aria-pressed") == "false"
+    else:
+        assert _toggle_state(button) is None
+        assert button.get_attribute("aria-pressed") is None
+        assert button.get_attribute("aria-checked") is None
+    assert button.text_content() == "Patrol: off"
+    _install_draw_probe(page)
+    page.wait_for_timeout(350)
+    idle_probe = _read_draw_probe(page, reset=True)
+    assert idle_probe["transforms"] == 0
+    assert idle_probe["resets"] == 0
+    assert idle_probe["greenRects"]
+    assert all(rect == _RESET_BAR_RECT for rect in idle_probe["greenRects"])
+    idle_bbox = _green_pixel_bbox(page)
+    assert idle_bbox[:4] == _RESET_PIXEL_BBOX
+
+    button.click()
+    assert button.text_content() == "Patrol: on"
+    if truthful_aria:
+        assert _toggle_state(button) is True
+    else:
+        assert _toggle_state(button) is None
+    page.wait_for_timeout(900)
+    patrol_probe = _read_draw_probe(page, reset=True)
+    # Patrol actively issues a translate AND a native canvas reset each frame.
+    assert patrol_probe["transforms"] > 0, patrol_probe
+    assert patrol_probe["resets"] > 0, patrol_probe
+    assert patrol_probe["greenRects"]
+    assert all(rect == _RESET_BAR_RECT for rect in patrol_probe["greenRects"])
+    patrol_bbox = _green_pixel_bbox(page)
+    assert patrol_bbox[:4] == _RESET_PIXEL_BBOX
+
+    button.click()
+    assert button.text_content() == "Patrol: off"
+    if truthful_aria:
+        assert _toggle_state(button) is False
+    else:
+        assert _toggle_state(button) is None
+    _read_draw_probe(page, reset=True)
+    page.wait_for_timeout(350)
+    stopped_probe = _read_draw_probe(page, reset=True)
+    # No reset/translate once patrol is off; pixels stay at the same bbox.
+    assert stopped_probe["resets"] == 0, stopped_probe
+    assert stopped_probe["transforms"] == 0, stopped_probe
+    assert all(rect == _RESET_BAR_RECT for rect in stopped_probe["greenRects"])
+    stopped_bbox = _green_pixel_bbox(page)
+    assert stopped_bbox[:4] == _RESET_PIXEL_BBOX
+
+
+@pytest.mark.browser_artifacts
+@pytest.mark.parametrize("prop", ["width", "height"])
+def test_real_chromium_canvas_property_reset_attack_fails_closed(monkeypatch, prop):
+    scene = _RESET_SCENES[(prop, False)]
+    with _bounded_temp_fixture(scene, f"tmp-reset-{prop}-") as temp_path:
+        issues: list[dict[str, str]] = []
+        with _chromium() as browser:
+            page = _new_page(browser, temp_path.resolve().as_uri(), issues)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                _probe_reset_attack_geometry(page, button, truthful_aria=False)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] != "ok", result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "unsupported", details
+    assert details["patrol_trace_actor_ops"] == 0, details
+    assert details["patrol_trace_range"] == 0.0, details
+    assert details["patrol_foreground_identified"] is True, details
+    assert details["patrol_foreground_cells"] >= 4, details
+    assert details["patrol_foreground_range"] <= details["foreground_shift_limit"], details
+
+
+@pytest.mark.browser_artifacts
+@pytest.mark.parametrize("prop", ["width", "height"])
+def test_real_chromium_canvas_setattribute_reset_attack_fails_closed(monkeypatch, prop):
+    scene = _RESET_SCENES[(prop, True)]
+    with _bounded_temp_fixture(scene, f"tmp-reset-attr-{prop}-") as temp_path:
+        issues: list[dict[str, str]] = []
+        with _chromium() as browser:
+            page = _new_page(browser, temp_path.resolve().as_uri(), issues)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                _probe_reset_attack_geometry(page, button, truthful_aria=True)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] != "ok", result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "unsupported", details
+    assert details["patrol_trace_actor_ops"] == 0, details
+    assert details["patrol_trace_range"] == 0.0, details
+    assert details["patrol_foreground_identified"] is True, details
+    assert details["patrol_foreground_cells"] >= 4, details
+    assert details["patrol_foreground_range"] <= details["foreground_shift_limit"], details
