@@ -64,6 +64,24 @@ def open_private_append(path: Path | str) -> IO[str]:
         raise
 
 
+def _journal_needs_separator(path: Path | str) -> bool:
+    """True для существующего непустого журнала без завершающего LF (только чтение хвоста)."""
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NONBLOCK", 0))
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return False
+    try:
+        size = os.lseek(fd, 0, os.SEEK_END)
+        if size == 0:
+            return False
+        os.lseek(fd, size - 1, os.SEEK_SET)
+        return os.read(fd, 1) != b"\n"
+    finally:
+        os.close(fd)
+
+
 def _harden_entry(dir_path: Path, name: str, *, depth: int, dir_fd: int | None = None) -> int:
     """Сузить права одного элемента без следования по симлинкам; вернуть число исправленных."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -162,7 +180,11 @@ class Session:
         """Дописать строку; возвращает её номер (1..n) в файле этой сессии — он же стабильный seq события."""
         line = json.dumps(_clean(record), ensure_ascii=False, default=str) + "\n"
         with self._journal_lock:
-            with open_private_append(self.dir / name) as fh:
+            path = self.dir / name
+            separator = "\n" if _journal_needs_separator(path) else ""
+            with open_private_append(path) as fh:
+                if separator:
+                    fh.write(separator)
                 fh.write(line)
                 fh.flush()
             if name == "session.jsonl":
