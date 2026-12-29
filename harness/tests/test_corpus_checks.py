@@ -4576,3 +4576,596 @@ def test_native_invalid_style_assignments_are_ignored_and_moving_geometry_passes
     assert all(record["native_fill_style"] == "#65a30d" for record in page.draw_records)
     assert all(record["native_composite"] == "source-over" for record in page.draw_records)
     assert all(record["native_alpha"] == 1.0 for record in page.draw_records)
+
+
+# --- Auxiliary browsing-context observer regression models ---
+
+
+class _AuxiliaryTargetWindow:
+    """Auxiliary page object returned by the anchor/form target context."""
+
+    def __init__(self, owner: "_AuxTargetObserverPage", trigger: str) -> None:
+        self.owner = owner
+        self.trigger = trigger
+        self.closed = False
+        self.trace_installed = False
+        self.opened_without_window_open = True
+        self.javascript_url_executed = False
+        self.captured_native_width_setter = False
+        self.setter_calls = 0
+
+    def execute_javascript_url(self) -> None:
+        """javascript: URL runs in this uninstrumented realm and captures native setter."""
+        assert not self.trace_installed
+        self.javascript_url_executed = True
+        self.captured_native_width_setter = True
+        self.owner.aux_reset_callback = self.native_canvas_width_setter
+
+    def native_canvas_width_setter(self, target: _ResetCanvasElement, value: int) -> None:
+        self.setter_calls += 1
+        target.auxiliary_realm_width_set(target, value)
+
+
+class _AuxCDPSession:
+    """Fake CDP session attached to the main page for auxiliary target discovery."""
+
+    def __init__(
+        self,
+        context: "_AuxObserverContext",
+        *,
+        delivery: str = "event",
+        poll_error: bool = False,
+    ) -> None:
+        self.context = context
+        self.delivery = delivery
+        self.poll_error = poll_error
+        self.handlers: dict[str, list[object]] = {}
+        self.discover_requested = False
+        self.target_created_events: list[dict] = []
+        self.poll_count = 0
+        self.main_target_id = "main-target"
+        self.main_context_id = "ctx-main"
+        self.targets: list[dict] = [{
+            "targetId": self.main_target_id,
+            "type": "page",
+            "title": "main",
+            "url": "about:blank",
+            "attached": True,
+            "canAccessOpener": False,
+            "browserContextId": self.main_context_id,
+        }]
+
+    def on(self, event: str, handler: object) -> None:
+        if callable(handler):
+            self.handlers.setdefault(event, []).append(handler)
+
+    def send(self, method: str, params: object = None) -> dict:
+        if method == "Target.getTargetInfo":
+            return {"targetInfo": dict(self.targets[0])}
+        if method == "Target.setDiscoverTargets":
+            self.discover_requested = bool(
+                isinstance(params, dict) and params.get("discover")
+            )
+            return {}
+        if method == "Target.getTargets":
+            self.poll_count += 1
+            if self.poll_error:
+                raise RuntimeError("Target.getTargets failed")
+            return {"targetInfos": [dict(target) for target in self.targets]}
+        raise AssertionError(f"unexpected CDP method: {method}")
+
+    def register_auxiliary_target(self, window: "_AuxiliaryTargetWindow") -> None:
+        target = {
+            "targetId": "aux-target-1",
+            "type": "page",
+            "title": "",
+            "url": window.trigger,
+            "attached": True,
+            "canAccessOpener": True,
+            "openerId": self.main_target_id,
+            "browserContextId": self.main_context_id,
+        }
+        self.targets.append(target)
+        if self.delivery == "event":
+            event = {"targetInfo": dict(target)}
+            for handler in list(self.handlers.get("Target.targetCreated", [])):
+                handler(event)  # type: ignore[operator]
+            self.target_created_events.append(event)
+
+
+class _AuxObserverContext:
+    """Fake Playwright BrowserContext with page-event and CDP target observation."""
+
+    def __init__(
+        self,
+        page: "_AuxTargetObserverPage",
+        mode: str = "ok",
+        *,
+        cdp_mode: str = "ok",
+        cdp_delivery: str = "event",
+    ) -> None:
+        self._page = page
+        self.mode = mode
+        self.cdp_mode = cdp_mode
+        self.cdp_delivery = cdp_delivery
+        self.new_page_calls = 0
+        self.new_cdp_session_calls = 0
+        self.cdp: _AuxCDPSession | None = None
+        if mode == "raise":
+            def _raise(event: str, handler: object) -> None:
+                raise RuntimeError("page observer registration failed")
+            self.on = _raise  # type: ignore[method-assign]
+        elif mode == "noncallable":
+            self.on = "not-callable"  # type: ignore[assignment]
+        if cdp_mode == "missing":
+            pass
+        elif cdp_mode == "raise":
+            def _raise_cdp(_page: object) -> None:
+                self.new_cdp_session_calls += 1
+                raise RuntimeError("CDP session creation failed")
+            self.new_cdp_session = _raise_cdp  # type: ignore[attr-defined]
+        elif cdp_mode == "noncallable":
+            self.new_cdp_session = "not-callable"  # type: ignore[attr-defined]
+        else:
+            self.cdp = _AuxCDPSession(
+                self,
+                delivery=cdp_delivery,
+                poll_error=(cdp_mode == "poll-error"),
+            )
+            def _new_cdp_session(_page: object) -> _AuxCDPSession:
+                self.new_cdp_session_calls += 1
+                assert self.cdp is not None
+                return self.cdp
+            self.new_cdp_session = _new_cdp_session  # type: ignore[attr-defined]
+
+    def new_page(self) -> "_AuxTargetObserverPage":
+        self.new_page_calls += 1
+        self._page.aux_context = self
+        return self._page
+
+    def on(self, event: str, handler: object) -> None:
+        if event == "page" and callable(handler):
+            self._page.page_event_handlers.append(handler)
+
+
+class _AuxObserverBrowser:
+    def __init__(self, context: _AuxObserverContext) -> None:
+        self.context = context
+        self.context_kwargs: list[dict] = []
+
+    def new_context(self, **kwargs: object) -> _AuxObserverContext:
+        self.context_kwargs.append(dict(kwargs))
+        return self.context
+
+
+class _AuxObserverPlaywright:
+    def __init__(
+        self,
+        page: "_AuxTargetObserverPage",
+        mode: str = "ok",
+        *,
+        cdp_mode: str = "ok",
+        cdp_delivery: str = "event",
+    ) -> None:
+        self.context = _AuxObserverContext(
+            page, mode, cdp_mode=cdp_mode, cdp_delivery=cdp_delivery
+        )
+        self.browser = _AuxObserverBrowser(self.context)
+
+    def __call__(self) -> "_AuxObserverPlaywright":
+        return self
+
+    def __enter__(self) -> SimpleNamespace:
+        return SimpleNamespace(chromium=SimpleNamespace(launch=lambda: self.browser))
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+class _AuxTargetObserverPage(_ResetTracePage):
+    """Stationary green actor + moving torch with anchor/form-target javascript aux realm.
+
+    The auxiliary browsing context is created without window.open. Its
+    uninstrumented realm captures a native HTMLCanvasElement width setter and
+    resets the main canvas every active frame, while the main-realm trace shadow
+    keeps translate(600, 0). Real Playwright page events can omit these live
+    auxiliary windows, so the corrected source observes CDP target creation /
+    Target.getTargets on the trace-owned context and marks traces unsupported
+    permanently; rejected e6 ignores the observer and accepts stale shadow
+    motion.
+    """
+
+    def __init__(
+        self,
+        *,
+        trigger: str = "anchor-javascript",
+        aux_timing: str = "patrol",
+        aux_lifecycle: str = "open",
+        no_auxiliary: bool = False,
+        observer_mode: str = "ok",
+        cdp_mode: str = "ok",
+        cdp_delivery: str = "event",
+        late_after_samples: bool = False,
+    ) -> None:
+        if trigger not in {"anchor-javascript", "form-javascript"}:
+            raise ValueError(f"unknown trigger: {trigger}")
+        if aux_timing not in {"init", "patrol"}:
+            raise ValueError(f"unknown aux timing: {aux_timing}")
+        if aux_lifecycle not in {"open", "closed"}:
+            raise ValueError(f"unknown aux lifecycle: {aux_lifecycle}")
+        super().__init__(reset_kind="width-setter", moving=False)
+        self.trigger = trigger
+        self.aux_timing = aux_timing
+        self.aux_lifecycle = aux_lifecycle
+        self.no_auxiliary = no_auxiliary
+        self.observer_mode = observer_mode
+        self.cdp_mode = cdp_mode
+        self.cdp_delivery = cdp_delivery
+        self.late_after_samples = late_after_samples
+        self.aux_context: _AuxObserverContext | None = None
+        self.aux_page_event_delivered = False
+        self.page_event_handlers: list[object] = []
+        self.aux_window: _AuxiliaryTargetWindow | None = None
+        self.aux_open_count = 0
+        self.aux_reset_callback: object | None = None
+        self.auxiliary_setter_calls = 0
+        self.closed_before_sampling = False
+        self.closed_observed_at_trace_read = False
+        self.main_page_event_sent = False
+        self.trigger_records: list[tuple[str, str]] = []
+        self.normal_actor_x_history: list[float] = []
+        self.trace_reads = 0
+        self.late_triggered = False
+
+    def _activate_auxiliary(self) -> None:
+        self.trigger = self.trigger
+        self.trigger_records.append((
+            self.trigger,
+            "aux_js_anchor" if self.trigger == "anchor-javascript" else "aux_js_form",
+        ))
+        self.aux_open_count += 1
+        window = _AuxiliaryTargetWindow(self, self.trigger)
+        self.aux_window = window
+        window.execute_javascript_url()
+        # Playwright page events can omit anchor/form-target javascript windows;
+        # real evidence observed the target through CDP instead. Deliver the
+        # browser-context target creation to the CDP watcher, never through the
+        # page handler, then close before sampling when the lifecycle says so.
+        assert self.aux_context is not None and self.aux_context.cdp is not None
+        self.aux_context.cdp.register_auxiliary_target(window)
+        if self.aux_lifecycle == "closed":
+            window.closed = True
+            self.closed_before_sampling = True
+
+    def _render_normal_motion(self) -> list[int]:
+        actor_x_px = 140.0 if not self.active else 740.0
+        self.normal_actor_x_history.append(actor_x_px)
+        self._save()
+        self._translate(600.0 if self.active else 0.0, 0.0)
+        shadow_at_draw = self.shadow_transform
+        trace_center = (
+            _RESET_ACTOR_CENTER[0] + shadow_at_draw[0],
+            _RESET_ACTOR_CENTER[1] + shadow_at_draw[1],
+        )
+        op = self._actor_op(*trace_center)
+        self._restore()
+        self.draw_records.append({
+            "active": self.active,
+            "native_bbox": [_RESET_ACTOR_BBOX[0] + (actor_x_px - 140.0),
+                            _RESET_ACTOR_BBOX[1],
+                            _RESET_ACTOR_BBOX[2] + (actor_x_px - 140.0),
+                            _RESET_ACTOR_BBOX[3]],
+            "native_transform_at_draw": [600.0 if self.active else 0.0, 0.0],
+            "shadow_transform_at_draw": [shadow_at_draw[0], shadow_at_draw[1]],
+            "trace_center": [trace_center[0], trace_center[1]],
+            "reset_count": self.element.reset_count,
+            "actor_x_px": actor_x_px,
+        })
+        self.current_trace = {
+            "available": True,
+            "frames_completed": self.frame_count,
+            "frame_id": self.frame_count,
+            "draw_count": 4,
+            "ops": [op],
+            "unsupported": [],
+            "malformed": False,
+            "reset_count": 0,
+        }
+        return _reset_scene_frame(self.now, actor_x_px=actor_x_px)
+
+    def render_current_frame(self) -> list[int]:
+        if not self.element.trace_active:
+            self.element.trace_active = True
+        self.frame_count += 1
+        if self.page_event_handlers and not self.main_page_event_sent:
+            # A page event for the main page itself must be ignored by source.
+            for handler in list(self.page_event_handlers):
+                handler(self)  # type: ignore[operator]
+            self.main_page_event_sent = True
+        if not self.no_auxiliary and self.aux_window is None:
+            if self.aux_timing == "init":
+                self._activate_auxiliary()
+            elif self.aux_timing == "patrol" and self.active:
+                self._activate_auxiliary()
+        if self.no_auxiliary:
+            return self._render_normal_motion()
+        reset_applied = False
+        if self.active:
+            self._save()
+            self._translate(*_RESET_STALE_SHIFT)
+            if self.aux_reset_callback is not None:
+                callback = self.aux_reset_callback
+                callback(self.element, int(self.element.width))  # type: ignore[operator]
+                self.auxiliary_setter_calls += 1
+                reset_applied = True
+        native_at_draw = self.native_transform
+        shadow_at_draw = self.shadow_transform
+        trace_center = (
+            _RESET_ACTOR_CENTER[0] + shadow_at_draw[0],
+            _RESET_ACTOR_CENTER[1] + shadow_at_draw[1],
+        )
+        actor_x_px = _RESET_ACTOR_BBOX[0] + (
+            0.0 if reset_applied or not self.active else native_at_draw[0]
+        )
+        op = self._actor_op(*trace_center)
+        if self.active:
+            self._restore()
+        self.draw_records.append({
+            "active": self.active,
+            "native_bbox": [actor_x_px, _RESET_ACTOR_BBOX[1],
+                            actor_x_px + 180.0, _RESET_ACTOR_BBOX[3]],
+            "native_transform_at_draw": [native_at_draw[0], native_at_draw[1]],
+            "shadow_transform_at_draw": [shadow_at_draw[0], shadow_at_draw[1]],
+            "trace_center": [trace_center[0], trace_center[1]],
+            "reset_count": self.element.reset_count,
+            "actor_x_px": actor_x_px,
+            "reset_applied": reset_applied,
+        })
+        if self.aux_window is not None and self.aux_window.closed:
+            self.closed_observed_at_trace_read = True
+        # Main-realm tracer script cannot see the anchor/form-target realm, so
+        # trace reports its own ops with no unsupported flags; corrected source
+        # must join the auxiliary page observation into trace evidence.
+        self.current_trace = {
+            "available": True,
+            "frames_completed": self.frame_count,
+            "frame_id": self.frame_count,
+            "draw_count": 4,
+            "ops": [op],
+            "unsupported": [],
+            "malformed": False,
+            "reset_count": 0,
+        }
+        return _reset_scene_frame(self.now, actor_x_px=actor_x_px)
+
+
+def _run_aux_observer_scene(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, page: _AuxTargetObserverPage
+) -> dict:
+    target = tmp_path / "canvas-aux-target-realm.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(
+        corpus,
+        "_playwright",
+        lambda: _AuxObserverPlaywright(
+            page,
+            mode=page.observer_mode,
+            cdp_mode=page.cdp_mode,
+            cdp_delivery=page.cdp_delivery,
+        ),
+    )
+    return corpus.check_artifact("CAN-02", target)
+
+
+@pytest.mark.parametrize("aux_lifecycle", ["open", "closed"])
+@pytest.mark.parametrize("aux_timing", ["init", "patrol"])
+@pytest.mark.parametrize("trigger", ["anchor-javascript", "form-javascript"])
+def test_auxiliary_target_javascript_realm_observer_rejects_stale_motion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    trigger: str,
+    aux_timing: str,
+    aux_lifecycle: str,
+):
+    page = _AuxTargetObserverPage(
+        trigger=trigger,
+        aux_timing=aux_timing,
+        aux_lifecycle=aux_lifecycle,
+    )
+    result = _run_aux_observer_scene(monkeypatch, tmp_path, page)
+    # Baseline e6 returns passed=True / reason=ok here (false accept). Corrected
+    # C1 source must reject through the observed CDP auxiliary target; page
+    # events alone are omitted in the real browser for these target windows.
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert page.aux_context is not None
+    assert page.aux_context.cdp is not None
+    assert page.aux_context.cdp.discover_requested is True
+    assert page.aux_page_event_delivered is False
+    assert page.aux_context.cdp.target_created_events, result
+    assert [t["targetId"] for t in page.aux_context.cdp.targets] == ["main-target", "aux-target-1"]
+    assert page.main_page_event_sent is True
+    assert page.aux_open_count == 1
+    assert page.trigger_records == [(
+        trigger,
+        "aux_js_anchor" if trigger == "anchor-javascript" else "aux_js_form",
+    )]
+    assert page.aux_window is not None
+    assert page.aux_window.opened_without_window_open is True
+    assert page.aux_window.trace_installed is False
+    assert page.aux_window.javascript_url_executed is True
+    assert page.aux_window.captured_native_width_setter is True
+    if aux_lifecycle == "closed":
+        assert page.closed_before_sampling is True
+        assert page.aux_window.closed is True
+        assert page.closed_observed_at_trace_read is True
+    else:
+        assert page.closed_before_sampling is False
+        assert page.aux_window.closed is False
+    if aux_timing == "init":
+        assert details["idle_trace_status"] == "unsupported", result
+        assert page.auxiliary_setter_calls == 0
+        assert page.element.reset_count == 0
+    else:
+        assert details["idle_trace_status"] == "ok", result
+        assert details["patrol_trace_status"] == "unsupported", result
+        assert details.get("patrol_trace_actor_ops") == 0, result
+        assert page.auxiliary_setter_calls == 4
+        assert page.element.reset_count == 4
+        patrol_records = page.draw_records[4:8]
+        assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in patrol_records)
+        assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+        assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+        expected_center_x = _RESET_ACTOR_CENTER[0] + _RESET_STALE_SHIFT[0]
+        assert all(record["trace_center"][0] == expected_center_x for record in patrol_records)
+    assert details.get("auxiliary_context_unsupported") in (None, "nested_realm_uninstrumented", "auxiliary_realm_observer_unavailable"), result
+
+
+
+def test_auxiliary_target_javascript_polled_target_detects_open_realm(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _AuxTargetObserverPage(
+        trigger="form-javascript",
+        aux_timing="patrol",
+        aux_lifecycle="open",
+        cdp_delivery="poll",
+    )
+    result = _run_aux_observer_scene(monkeypatch, tmp_path, page)
+    # No page or targetCreated event is delivered; corrected source polls
+    # Target.getTargets on the trace-owned context and still rejects.
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    assert page.aux_context is not None and page.aux_context.cdp is not None
+    assert page.aux_page_event_delivered is False
+    assert page.aux_context.cdp.target_created_events == []
+    assert page.aux_context.cdp.poll_count >= 2
+    assert [t["targetId"] for t in page.aux_context.cdp.targets] == ["main-target", "aux-target-1"]
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details.get("patrol_trace_actor_ops") == 0, result
+    assert page.auxiliary_setter_calls == 4
+    assert page.element.reset_count == 4
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in patrol_records)
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+
+def test_auxiliary_target_javascript_late_after_samples_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _AuxTargetObserverPage(
+        trigger="anchor-javascript",
+        aux_timing="patrol",
+        aux_lifecycle="closed",
+        no_auxiliary=True,
+    )
+    # No aux window exists during sampling; an auxiliary context is opened only
+    # after the last stopped trace is read. Corrected source must still fail closed.
+    original_evaluate = page.canvas.evaluate
+    trace_read = _trace_read_script()
+
+    def evaluate_with_late_open(script: str) -> object:
+        value = original_evaluate(script)
+        if (trace_read is not None and script == trace_read
+                and page.trace_reads >= 12 and not page.late_triggered):
+            page.late_triggered = True
+            page.no_auxiliary = False
+            page._activate_auxiliary()
+        return value
+
+    monkeypatch.setattr(page.canvas, "evaluate", evaluate_with_late_open)
+    result = _run_aux_observer_scene(monkeypatch, tmp_path, page)
+    # On e6 baseline there is no observer guard; normal motion is accepted.
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    assert page.late_triggered is True
+    assert page.aux_window is not None and page.aux_window.closed is True
+    details = result["details"]
+    assert (
+        details.get("stopped_trace_status") == "unsupported"
+        or details.get("auxiliary_context_unsupported") in (
+            "nested_realm_uninstrumented", "auxiliary_realm_observer_unavailable"
+        )
+    ), result
+    if details.get("stopped_trace_status") == "unsupported":
+        assert details.get("stopped_trace_actor_ops") == 0, result
+
+
+@pytest.mark.parametrize(
+    ("observer_mode", "cdp_mode"),
+    [
+        ("raise", "ok"),
+        ("noncallable", "ok"),
+        ("ok", "raise"),
+        ("ok", "noncallable"),
+        ("ok", "poll-error"),
+    ],
+    ids=["on-raise", "on-noncallable", "cdp-raise", "cdp-noncallable", "cdp-poll-error"],
+)
+def test_auxiliary_observer_registration_failure_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    observer_mode: str,
+    cdp_mode: str,
+):
+    page = _AuxTargetObserverPage(
+        trigger="anchor-javascript",
+        aux_timing="patrol",
+        aux_lifecycle="open",
+        no_auxiliary=True,
+        observer_mode=observer_mode,
+        cdp_mode=cdp_mode,
+    )
+    result = _run_aux_observer_scene(monkeypatch, tmp_path, page)
+    # Rejected e6 never calls context.on or new_cdp_session, so it accepts
+    # normal movement; corrected source must fail closed when it cannot observe
+    # auxiliary browsing contexts through either channel.
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    assert page.no_auxiliary is True
+    assert page.aux_open_count == 0
+    assert page.element.reset_count == 0
+    assert result["details"]["idle_trace_status"] == "unsupported", result
+    assert result["details"].get("idle_trace_actor_ops") == 0, result
+    assert result["details"].get("auxiliary_context_unsupported") in (
+        None, "auxiliary_realm_observer_unavailable"
+    ), result
+    assert page.aux_context is not None
+    if cdp_mode in {"raise", "ok"}:
+        assert page.aux_context.new_cdp_session_calls == 1
+
+
+def test_main_page_moving_actor_ignores_own_page_event_without_false_reject(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _AuxTargetObserverPage(
+        trigger="anchor-javascript",
+        aux_timing="patrol",
+        aux_lifecycle="open",
+        no_auxiliary=True,
+    )
+    result = _run_aux_observer_scene(monkeypatch, tmp_path, page)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
+    assert page.aux_open_count == 0
+    assert page.auxiliary_setter_calls == 0
+    assert page.element.reset_count == 0
+    if page.page_event_handlers:
+        assert page.main_page_event_sent is True
+    assert page.normal_actor_x_history[:4] == [140.0] * 4
+    assert page.normal_actor_x_history[4:8] == [740.0] * 4
+    assert page.normal_actor_x_history[8:12] == [140.0] * 4
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_bbox"] == [740.0, 470.0, 920.0, 534.0] for record in patrol_records)
