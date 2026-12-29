@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, lstat, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { messages } from "../src/renderer/i18n/messages";
 import {
@@ -108,6 +108,7 @@ test("Electron «первые 5 минут»: send → 2 subagents → question 
   let mock: Awaited<ReturnType<typeof startMock>> | undefined;
   let native: Native | undefined;
   try {
+    expect(fixture.trust, "prepare leaves the workspace untrusted until step 12").toBeNull();
     mock = await startMock(root, fixture.repoRoot);
     native = await test.step("1. Launch sandboxed Electron with a temporary HOME", () => launchFirstFiveElectron(fixture));
     const page = native.page;
@@ -294,8 +295,68 @@ test("Electron «первые 5 минут»: send → 2 subagents → question 
     });
 
     await test.step("12. Apply the preset: a new session starts from the saved context (IPC → CLI, native confirmation)", async () => {
+      // The legitimate subagent save in step 3 created `~/.sqwidix` before CLI trust. Core intentionally
+      // preserves that existing directory (0755 on CI) while writing only trusted.toml as exact 0600.
+      const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+      expect(uid, "POSIX owner id is available for private profile proof").toBeDefined();
+      const rootStat = await lstat(root);
+      expect(rootStat.isDirectory(), "private root is a real directory").toBe(true);
+      expect(rootStat.isSymbolicLink(), "private root is not a symlink").toBe(false);
+      expect(rootStat.uid, "private root is owned by the current user").toBe(uid);
+      expect(rootStat.mode & 0o777, "private root mode is 0700").toBe(0o700);
+      expect((await realpath(root)), "private root is canonical").toBe(root);
+      const homeDir = join(root, "home");
+      const homeStat = await lstat(homeDir);
+      expect(homeStat.isDirectory(), "private HOME is a real directory").toBe(true);
+      expect(homeStat.isSymbolicLink(), "private HOME is not a symlink").toBe(false);
+      expect(homeStat.uid, "private HOME is owned by the current user").toBe(uid);
+      expect(homeStat.mode & 0o777, "private HOME mode is 0700").toBe(0o700);
+      const privateDir = join(homeDir, ".sqwidix");
+      const storePath = join(privateDir, "trusted.toml");
+      const dirBefore = await lstat(privateDir);
+      expect(dirBefore.isDirectory(), "pre-existing trust directory is a real directory").toBe(true);
+      expect(dirBefore.isSymbolicLink(), "pre-existing trust directory is not a symlink").toBe(false);
+      expect(dirBefore.uid, "pre-existing trust directory owner matches").toBe(uid);
+      expect(dirBefore.mode & 0o777, "subagent save left legacy .sqwidix mode 0755").toBe(0o755);
+      expect(dirBefore.mode & 0o022, "legacy trust directory has no group/world write").toBe(0);
+      expect(await realpath(privateDir), "trust directory is canonical inside private HOME").toBe(privateDir);
       // Without trust the core answers `preset_untrusted` and creates nothing (see trustFirstFiveWorkspace).
-      await trustFirstFiveWorkspace(cli, root, workspace);
+      await expect(lstat(storePath), "trust store does not exist before deferred step-12 trust")
+        .rejects.toMatchObject({ code: "ENOENT" });
+      const trust = await trustFirstFiveWorkspace(cli, root, workspace);
+      const dirAfter = await lstat(privateDir);
+      expect(dirAfter.mode & 0o777, "CLI trust preserves the pre-existing 0755 directory").toBe(0o755);
+      expect(trust.verified, "real CLI trust verification is observed").toBe(true);
+      expect(trust.allowed, "core allowed folder trust").toBe(true);
+      expect(trust.trusted, "core reports folder trusted").toBe(true);
+      expect(trust.storePathMatches, "CLI trust store path is the private HOME store").toBe(true);
+      expect(trust.store.exists, "private trust store exists").toBe(true);
+      expect(trust.store.regularFile, "private trust store is a regular file").toBe(true);
+      expect(trust.store.mode, "private trust store mode is 0600").toBe(0o600);
+      expect(trust.store.modeMatches, "exact file mode check remains strict").toBe(true);
+      expect(trust.store.fileOwnerMatches, "private trust store owner matches").toBe(true);
+      expect(trust.store.directoryMode, "legacy pre-existing directory mode observed").toBe(0o755);
+      expect(trust.store.directoryModeMatches, "exact 0700 dir check is truthful, not manufactured").toBe(false);
+      expect(trust.store.directoryCompatible, "legacy directory satisfies secure compatibility proof").toBe(true);
+      expect(trust.store.directoryIsDirectory, "trust directory observed as directory").toBe(true);
+      expect(trust.store.directoryNotSymlink, "trust directory is not a symlink").toBe(true);
+      expect(trust.store.directoryOwnerMatches, "trust directory owner matches").toBe(true);
+      expect(trust.store.directoryNoGroupWorldWrite, "trust directory has no group/world write").toBe(true);
+      expect(trust.store.directoryContainedInPrivateRoot, "trust directory is inside private root").toBe(true);
+      expect(trust.store.directoryContainedInPrivateHome, "trust directory is inside private HOME").toBe(true);
+      expect(trust.store.parsed, "trust store content is parsed").toBe(true);
+      expect(trust.store.containsWorkspace, "trust store contains the private workspace").toBe(true);
+      expect(trust.store.observed, "trust store filesystem observation is complete").toBe(true);
+      expect(trust.storeDirectoryCompatible, "top-level trust proof reports directory compatibility").toBe(true);
+      expect(trust.storeDirectoryMode, "top-level trust proof reports actual legacy directory mode").toBe(0o755);
+      expect(trust.storeDirectoryModeMatches, "top-level exact 0700 claim remains false for legacy directory").toBe(false);
+      expect(trust.storeFileOwnerMatches, "top-level trust proof reports file ownership").toBe(true);
+      const storeStat = await lstat(storePath);
+      expect(storeStat.isFile(), "trusted.toml is a regular file").toBe(true);
+      expect(storeStat.isSymbolicLink(), "trusted.toml is not a symlink").toBe(false);
+      expect(storeStat.uid, "trusted.toml is owned by the current user").toBe(uid);
+      expect(storeStat.mode & 0o777, "trusted.toml actual mode is 0600").toBe(0o600);
+      expect(await readFile(storePath, "utf8"), "trusted.toml records the private workspace").toContain(workspace);
       const applied = await b.confirmed("presets.apply", { presetSlug }, folderId);
       expect(applied, "the native confirmation accepted the apply").not.toBeNull();
       const session = String(applied!["session"]);

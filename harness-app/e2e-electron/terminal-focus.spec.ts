@@ -231,7 +231,13 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
       resultMatches: true,
       storePathMatches: true,
       storeModeMatches: true,
-      storeDirectoryModeMatches: true,
+      storeFileOwnerMatches: true,
+      storeDirectoryCompatible: true,
+      storeDirectoryOwnerMatches: true,
+      storeDirectoryNotSymlink: true,
+      storeDirectoryNoGroupWorldWrite: true,
+      storeDirectoryContainedInPrivateRoot: true,
+      storeDirectoryContainedInPrivateHome: true,
       storeContainsWorkspace: true,
       storeObserved: true,
       verified: true,
@@ -248,10 +254,22 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
       storePathMatches: true,
       storeFileObserved: true,
       storeRegularFile: true,
+      storeFileOwnerObserved: true,
+      storeFileOwnerMatches: true,
       storeModeObserved: true,
       storeModeMatches: true,
+      storeDirectoryObserved: true,
+      storeDirectoryIsDirectory: true,
+      storeDirectoryNotSymlink: true,
       storeDirectoryModeObserved: true,
-      storeDirectoryModeMatches: true,
+      storeDirectoryOwnerObserved: true,
+      storeDirectoryOwnerMatches: true,
+      storeDirectoryNoGroupWorldWrite: true,
+      storeDirectoryContainedInPrivateRoot: true,
+      storeDirectoryContainedInPrivateHome: true,
+      storePrivateRootVerified: true,
+      storePrivateHomeVerified: true,
+      storeDirectoryCompatible: true,
       storeContainsWorkspace: true,
       storeObserved: true,
     });
@@ -260,16 +278,34 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
       expectedDirectoryMode: 0o700,
       exists: true,
       regularFile: true,
+      fileOwnerObserved: true,
+      fileOwnerMatches: true,
       mode: 0o600,
       modeMatches: true,
-      directoryMode: 0o700,
-      directoryModeMatches: true,
+      directoryExists: true,
+      directoryIsDirectory: true,
+      directoryNotSymlink: true,
+      directoryObserved: true,
+      directoryOwnerObserved: true,
+      directoryOwnerMatches: true,
+      directoryNoGroupWorldWrite: true,
+      directoryContainedInPrivateRoot: true,
+      directoryContainedInPrivateHome: true,
+      privateRootVerified: true,
+      privateHomeVerified: true,
+      directoryCompatible: true,
       parsed: true,
       containsWorkspace: true,
       observed: true,
     });
     expect(trust.storeMode, "trusted.toml mode").toBe(0o600);
-    expect(trust.storeDirectoryMode, "trusted.toml directory mode").toBe(0o700);
+    // Exact 0o700 directory observation is preserved and distinct from the private-directory compatibility
+    // predicate: an existing private profile directory may legitimately be 0o755 without group/world write.
+    expect(typeof trust.storeDirectoryMode, "observed trust directory mode").toBe("number");
+    expect(trust.storeDirectoryModeMatches, "exact 0700 observation preserved").toBe(trust.storeDirectoryMode === 0o700);
+    expect(trust.store.directoryModeMatches, "nested exact 0700 observation matches").toBe(trust.storeDirectoryModeMatches);
+    expect(trust.store.directoryCompatible, "trust directory secure compatibility matches top level").toBe(trust.storeDirectoryCompatible);
+    expect(trust.storeDirectoryCompatible, "trust directory has owner, containment, no symlink and no group/world write").toBe(true);
 
     const binding = native.binding;
     expect(binding, "real native folder binding proof").not.toBeNull();
