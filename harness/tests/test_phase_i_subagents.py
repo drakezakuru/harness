@@ -287,7 +287,7 @@ def test_recipe_saves_limits_and_resumes_by_task_id_with_max_turns(tmp_path: Pat
 
     recipes = tmp_path / "recipes"
     mgr = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"], registry=reg,
-                       recipe_dir=recipes)
+                       recipe_dir=recipes, owner_session_id="sess-recipe-1")
     mgr.spawn("recipe-role", "первая цель", task_id="task-1")
     recipe_path = recipes / "task-1.json"
     assert recipe_path.is_file()
@@ -318,7 +318,8 @@ def test_recipe_corruption_fails_closed(tmp_path: Path) -> None:
     recipes.mkdir()
     (recipes / "task-1.json").write_text("{not json", encoding="utf-8")
     mgr = ChildManager(lambda *a, **k: ChildReport("root.1", "recipe-role", "ok", False, "finish"),
-                       Limits(), depth=0, parent_rights=ROLES["lead"], registry=reg, recipe_dir=recipes)
+                       Limits(), depth=0, parent_rights=ROLES["lead"], registry=reg, recipe_dir=recipes,
+                       owner_session_id="sess-recipe-corrupt")
     with pytest.raises(ToolError, match="повреждён"):
         mgr.spawn("recipe-role", "цель", task_id="task-1")
 
@@ -716,13 +717,15 @@ def _write_shared_recipe(cfg, session_id: str, task_id: str = "t1", role: str = 
     recipes.mkdir(parents=True, exist_ok=True)
     path = recipes / f"{task_id}.json"
     data = {
-        "schema": 1, "kind": "subagent-recipe", "task_id": task_id, "role": role,
+        "schema": 2, "kind": "subagent-recipe", "task_id": task_id, "role": role,
+        "owner_session_id": session_id, "owner_agent_id": "root",
         "goal": "старая общая цель", "limits": None, "model": None, "worktree": False,
-        "max_turns": None, "attempts": 1, "status": "spawned", "summary": "",
+        "max_turns": None, "attempts": 1, "status": "completed", "summary": "",
         "partial": False, "stop_reason": "", "target": "local", "isolation": "shared",
         "brief": dict(_WT_BRIEF), "isolation_note": None, "parent_conversation_id": None,
     }
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    path.chmod(0o600)
     return path
 
 

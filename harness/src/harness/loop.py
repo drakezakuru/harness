@@ -23,8 +23,8 @@ from harness.approvals import ApprovalPolicy
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
-from .children import (_validate_isolation_note, child_finished_state, child_spawned_payload,
-                       child_step_detail, child_step_kind, child_summary_text)
+from .children import (_require_trusted_owner_id, _validate_isolation_note, child_finished_state,
+                       child_spawned_payload, child_step_detail, child_step_kind, child_summary_text)
 from harness.code_search import ReadTracker
 from harness.compaction import emergency_compact
 from harness.config import DEFAULT_MAX_CONSECUTIVE_TIMEOUTS, DEFAULT_TOOL_TIMEOUT_S, Config, ModelConfig
@@ -1175,12 +1175,15 @@ class AgentLoop:
                                owner=self.agent_id, budget=s.budget, breakage=s.breakage, registry=s.registry)
         elif "spawn" in self.allowed:
             recipe_dir = None if getattr(s.session, "ephemeral", False) else Path(s.session.dir) / "subagents"
+            owner_session_id = (_require_trusted_owner_id(getattr(s.session, "id", None), "owner_session_id")
+                                if recipe_dir is not None else None)
             sub_cfg = getattr(s.cfg, "subagents", None)
             children = ChildManager(self._run_child, self.limits, depth=self.depth, parent_rights=self.allowed,
                                     owner=self.agent_id, budget=s.budget, cancel=s.cancel,
                                     should_stop=self._stop_requested, registry=s.registry,
                                     workspace=s.workspace,
                                     recipe_dir=recipe_dir,
+                                    owner_session_id=owner_session_id,
                                     on_background_result=self._on_background_result,
                                     on_child_event=self._record_child_event,
                                     **({"max_parallel": sub_cfg.max_parallel,
