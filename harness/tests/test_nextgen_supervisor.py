@@ -1,7 +1,7 @@
 """Real fixture process/effect tests and isolated CLI discovery tests."""
 import json
 import os
-import select
+import selectors
 import subprocess
 import sys
 import signal
@@ -17,6 +17,56 @@ from sqwidix.nextgen_supervisor import (BoundedWaitPort, DeterministicFixtureExe
 from sqwidix.nextgen_work import ExecutionResult, ProcessIdentity, ReviewVerdict, TaskStatus, WorkError
 
 from test_nextgen_policy import Fixture
+
+
+def _hold_high_descriptors():
+    holders = []
+    try:
+        while not holders or holders[-1] < 1024:
+            holders.append(os.open(os.devnull, os.O_RDONLY))
+    except BaseException:
+        _close_descriptors(holders)
+        raise
+    return holders
+
+
+def _close_descriptors(descriptors):
+    for descriptor in reversed(descriptors):
+        os.close(descriptor)
+
+
+class EofWaiter:
+    def __init__(self, child):
+        self.child = child
+
+    def communicate(self, data, timeout):
+        self.child.stdin.write(data)
+        self.child.stdin.close()
+        deadline = time.monotonic() + timeout
+        streams = [self.child.stdout, self.child.stderr]
+        output = {self.child.stdout: [], self.child.stderr: []}
+        with selectors.DefaultSelector() as selector:
+            for stream in streams:
+                selector.register(stream, selectors.EVENT_READ)
+            while streams:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(self.child.args, timeout)
+                ready = selector.select(remaining)
+                if not ready:
+                    raise subprocess.TimeoutExpired(self.child.args, timeout)
+                for key, _mask in ready:
+                    stream = key.fileobj
+                    chunk = os.read(stream.fileno(), 4096)
+                    if chunk:
+                        output[stream].append(chunk)
+                    else:
+                        selector.unregister(stream)
+                        streams.remove(stream)
+        # Deliberately retain both read endpoints after observing EOF.
+        # The executor, rather than this waiter, must release them.
+        assert not self.child.stdout.closed and not self.child.stderr.closed
+        return (b"".join(output[self.child.stdout]), b"".join(output[self.child.stderr]))
 
 
 class SupervisedFixtureTest(unittest.TestCase):
@@ -60,34 +110,6 @@ class SupervisedFixtureTest(unittest.TestCase):
             self.assertFalse(result["integrated"])
 
     def test_normal_waiter_closes_real_child_streams_after_eof(self):
-        class EofWaiter:
-            def __init__(self, child):
-                self.child = child
-
-            def communicate(self, data, timeout):
-                self.child.stdin.write(data)
-                self.child.stdin.close()
-                deadline = time.monotonic() + timeout
-                streams = [self.child.stdout, self.child.stderr]
-                output = {self.child.stdout: [], self.child.stderr: []}
-                while streams:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise subprocess.TimeoutExpired(self.child.args, timeout)
-                    ready, _write, _error = select.select(streams, [], [], remaining)
-                    if not ready:
-                        raise subprocess.TimeoutExpired(self.child.args, timeout)
-                    for stream in ready:
-                        chunk = os.read(stream.fileno(), 4096)
-                        if chunk:
-                            output[stream].append(chunk)
-                        else:
-                            streams.remove(stream)
-                # Deliberately retain both read endpoints after observing EOF.
-                # The executor, rather than this waiter, must release them.
-                assert not self.child.stdout.closed and not self.child.stderr.closed
-                return (b"".join(output[self.child.stdout]), b"".join(output[self.child.stderr]))
-
         self.fixture.add(content="observable evidence\n")
         _, config = self.fixture.save()
         with NextGenStore(Path(self.fixture.temp.name) / "stream-eof") as store:
@@ -96,6 +118,31 @@ class SupervisedFixtureTest(unittest.TestCase):
             self.assertEqual(runner.run_bounds(3)["cycles"], 1)
             self.assertEqual(store.task("task-one").status, TaskStatus.REVIEWED)
             self.assert_child_streams_closed(runner, store)
+
+    def test_waiter_handles_high_descriptors_and_closes_real_child_streams_after_eof(self):
+        fds = []
+
+        class RecordingEofWaiter(EofWaiter):
+            def communicate(self, data, timeout):
+                fds.append((self.child.stdout.fileno(), self.child.stderr.fileno()))
+                return super().communicate(data, timeout)
+
+        self.fixture.add(content="observable evidence\n")
+        _, config = self.fixture.save()
+        holders = []
+        try:
+            with NextGenStore(Path(self.fixture.temp.name) / "stream-high-fd") as store:
+                holders = _hold_high_descriptors()
+                self.assertGreaterEqual(holders[-1], 1024)
+                runner = self.runner(store, config, executor=DeterministicFixtureExecutor(
+                    waiter_factory=RecordingEofWaiter), reviewer=DeterministicFixtureReviewer())
+                self.assertEqual(runner.run_bounds(3)["cycles"], 1)
+                self.assertEqual(store.task("task-one").status, TaskStatus.REVIEWED)
+                self.assertEqual(len(fds), 1)
+                self.assertGreater(min(fds[0]), 1023)
+                self.assert_child_streams_closed(runner, store)
+        finally:
+            _close_descriptors(holders)
 
     def test_failed_verification_then_new_attempt_with_real_effect(self):
         self.fixture.add(content="repaired and verified\n", outcomes=("verification_required", "candidate_ready"))
@@ -411,6 +458,89 @@ class SupervisedFixtureTest(unittest.TestCase):
                         runner.start(resume=mode != "non_resume")
                     self.assertEqual(cleanup_calls, [])
                     self.assertFalse(any(event["kind"] == "recovery.completed" for event in store.events()))
+
+
+class EofWaiterBehaviorTest(unittest.TestCase):
+    _OUTPUT_CHILD = (
+        "import sys\n"
+        "sys.stdin.buffer.read()\n"
+        "sys.stdout.buffer.write(b'O' * 9008 + b'out-end\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "sys.stderr.buffer.write(b'E' * 5008 + b'err-end\\n')\n"
+        "sys.stderr.buffer.flush()\n"
+    )
+    _BLOCKED_CHILD = (
+        "import sys, time\n"
+        "sys.stdin.buffer.read()\n"
+        "time.sleep(5)\n"
+    )
+
+    def spawn(self, script):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.devnull,
+               "LC_ALL": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+        return subprocess.Popen([sys.executable, "-I", "-c", script], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, shell=False, start_new_session=True)
+
+    @staticmethod
+    def dispose(child):
+        if child.poll() is None:
+            child.kill()
+            try:
+                child.wait(timeout=2)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        for stream in (child.stdin, child.stdout, child.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
+
+    def test_waiter_preserves_exact_multi_chunk_output_and_retains_streams(self):
+        expected_out = b"O" * 9008 + b"out-end\n"
+        expected_err = b"E" * 5008 + b"err-end\n"
+        for high_fds in (False, True):
+            with self.subTest(high_fds=high_fds):
+                holders, child = [], None
+                try:
+                    if high_fds:
+                        holders = _hold_high_descriptors()
+                        self.assertGreaterEqual(holders[-1], 1024)
+                    child = self.spawn(self._OUTPUT_CHILD)
+                    read_fds = (child.stdout.fileno(), child.stderr.fileno())
+                    if high_fds:
+                        self.assertGreater(min(read_fds), 1023)
+                    stdout, stderr = EofWaiter(child).communicate(b"fixture input\n", 5)
+                    self.assertEqual(stdout, expected_out)
+                    self.assertEqual(stderr, expected_err)
+                    self.assertEqual((len(stdout), len(stderr)), (9016, 5016))
+                    # Closing the selector must not close the child's endpoints.
+                    self.assertFalse(child.stdout.closed)
+                    self.assertFalse(child.stderr.closed)
+                    self.assertIsInstance(os.fstat(read_fds[0]), os.stat_result)
+                    self.assertIsInstance(os.fstat(read_fds[1]), os.stat_result)
+                    self.assertEqual(child.wait(timeout=2), 0)
+                    for stream in (child.stdin, child.stdout, child.stderr):
+                        stream.close()
+                        self.assertTrue(stream.closed)
+                finally:
+                    if child is not None:
+                        self.dispose(child)
+                    _close_descriptors(holders)
+
+    def test_waiter_timeout_is_bounded_and_retains_open_streams(self):
+        child = self.spawn(self._BLOCKED_CHILD)
+        try:
+            started = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                EofWaiter(child).communicate(b"fixture input\n", 0.2)
+            elapsed = time.monotonic() - started
+            self.assertGreaterEqual(elapsed, 0.15)
+            self.assertLess(elapsed, 3.0)
+            self.assertTrue(child.stdin.closed)
+            self.assertFalse(child.stdout.closed)
+            self.assertFalse(child.stderr.closed)
+            os.fstat(child.stdout.fileno())
+            os.fstat(child.stderr.fileno())
+        finally:
+            self.dispose(child)
 
 
 _HELD_SUPERVISOR = r'''

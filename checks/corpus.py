@@ -48,6 +48,12 @@ CANVAS_SAMPLE_MS = 300
 # the actor; when none can be identified, the check fails closed.
 CANVAS_FOREGROUND_MIN_CELLS = 4
 CANVAS_FOREGROUND_MIN_SHIFT = 1.0
+# Template registration accepts occlusion from warm lighting only while the
+# observed silhouette remains matched and localized; ambiguous evidence fails
+# closed as patrol_unverified instead of counting lighting as motion.
+CANVAS_FOREGROUND_MATCH_RATIO = 0.5
+CANVAS_FOREGROUND_TEMPLATE_RATIO = 0.5
+CANVAS_FOREGROUND_MAX_CELLS = 512
 
 
 def sha256_file(path: Path) -> str:
@@ -236,18 +242,31 @@ def _toggle_state(control: Any) -> bool | None:
             return False
         return None
     try:
-        info = control.evaluate(
-            "(el) => ({tag: String(el.tagName || '').toLowerCase(), "
-            "type: String(el.type || '').toLowerCase(), checked: el.checked})"
+        checked = control.evaluate("(el) => el.checked")
+    except Exception:  # noqa: BLE001, S110 - not every control exposes a checked property
+        return None
+    if not isinstance(checked, bool):
+        return None
+    try:
+        control_type = control.get_attribute("type")
+    except Exception:  # noqa: BLE001, S110 - not every control exposes attributes
+        return None
+    if control_type is not None:
+        if not isinstance(control_type, str):
+            return None
+        return checked if control_type.strip().lower() == "checkbox" else None
+    # Older checkbox fakes expose only the checked expression. For real elements
+    # without a type attribute, verify the DOM semantic type (the default input
+    # type is text) before trusting the reflected boolean.
+    try:
+        semantic = control.evaluate(
+            "(el) => String(el.tagName || '').toLowerCase() + ':' + String(el.type || '').toLowerCase()"
         )
-    except Exception:  # noqa: BLE001, S110 - not every control is an input
-        return None
-    if not isinstance(info, dict):
-        return None
-    if str(info.get("tag", "")).lower() != "input" or str(info.get("type", "")).lower() != "checkbox":
-        return None
-    checked = info.get("checked")
-    return checked if isinstance(checked, bool) else None
+    except Exception:  # noqa: BLE001, S110 - legacy fakes have no DOM metadata
+        return checked
+    if isinstance(semantic, str) and semantic.strip().lower() == "input:checkbox":
+        return checked
+    return None
 
 
 # V131-P2: an id/class containing "ogre" may belong to a gradient or filter inside <defs>
@@ -324,44 +343,167 @@ def _window_metrics(frames: list[list[int]], *, cell_tol: int = 10) -> tuple[flo
     return total / width, changed / 3
 
 
-def _foreground_evidence(frames: list[list[int]]) -> dict[str, Any]:
-    """Green-dominant foreground centroid extent across the sampling window.
-
-    The canvas downsample is 48x36 RGB. First-party ogre actor palette cells
-    have green clearly above both red and blue, unlike warm torchlight
-    (red >= green) and dark blue/gray scenery. If any frame lacks enough
-    foreground cells, the body is unidentified and callers fail closed rather
-    than accept global illumination sway as patrol motion.
-    """
+def _foreground_mask(frame: list[int]) -> set[tuple[int, int]] | None:
+    """Return green-dominant foreground cells on the 48x36 canvas sample."""
     width, height = 48, 36
-    if len(frames) < 2:
-        return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0}
-    centroids: list[tuple[float, float]] = []
+    if not isinstance(frame, (list, tuple)) or len(frame) != width * height * 3:
+        return None
+    cells: set[tuple[int, int]] = set()
+    for cell in range(width * height):
+        index = cell * 3
+        red, green, blue = frame[index], frame[index + 1], frame[index + 2]
+        if green >= red + 16 and green >= blue + 36:
+            cells.add((cell % width, cell // width))
+    return cells
+
+
+def _connected_components(cells: set[tuple[int, int]]) -> list[set[tuple[int, int]]]:
+    remaining = set(cells)
+    parts: list[set[tuple[int, int]]] = []
+    while remaining:
+        seed = remaining.pop()
+        stack = [seed]
+        part = {seed}
+        while stack:
+            x, y = stack.pop()
+            for ny in (y - 1, y, y + 1):
+                for nx in (x - 1, x, x + 1):
+                    point = (nx, ny)
+                    if point in remaining:
+                        remaining.remove(point)
+                        part.add(point)
+                        stack.append(point)
+        parts.append(part)
+    return parts
+
+
+def _bounding_box(cells: set[tuple[int, int]]) -> tuple[int, int, int, int]:
+    xs = [x for x, _ in cells]
+    ys = [y for _, y in cells]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _align_component(
+    component: set[tuple[int, int]], template: set[tuple[int, int]]
+) -> dict[str, Any] | None:
+    if (not component or not template or len(component) > CANVAS_FOREGROUND_MAX_CELLS
+            or len(template) > CANVAS_FOREGROUND_MAX_CELLS):
+        return None
+    cminx, cminy, cmaxx, cmaxy = _bounding_box(component)
+    tminx, tminy, tmaxx, tmaxy = _bounding_box(template)
+    dx0, dx1 = cminx - tmaxx, cmaxx - tminx
+    dy0, dy1 = cminy - tmaxy, cmaxy - tminy
+    shifts = (dx1 - dx0 + 1) * (dy1 - dy0 + 1)
+    if shifts * len(template) > 500_000:
+        return None
+    best: tuple[tuple[int, int, int], dict[str, Any]] | None = None
+    template_cells = tuple(template)
+    for dy in range(dy0, dy1 + 1):
+        for dx in range(dx0, dx1 + 1):
+            hits = 0
+            for x, y in template_cells:
+                if (x + dx, y + dy) in component:
+                    hits += 1
+            if not hits:
+                continue
+            key = (hits, -(abs(dx) + abs(dy)), -(dx * dx + dy * dy))
+            if best is None or key > best[0]:
+                best = (key, {"dx": dx, "dy": dy, "hits": hits})
+    if best is None:
+        return None
+    result = best[1]
+    result.update(
+        obs=len(component),
+        tpl=len(template),
+        obs_cov=result["hits"] / len(component),
+        tpl_cov=result["hits"] / len(template),
+    )
+    return result
+
+
+def _align_mask_components(
+    mask: set[tuple[int, int]], template: set[tuple[int, int]], template_parts: list[set[tuple[int, int]]]
+) -> list[dict[str, Any]] | None:
+    parts = [part for part in _connected_components(mask) if len(part) >= CANVAS_FOREGROUND_MIN_CELLS]
+    if not parts:
+        # No localized component remains after strong lighting overlap: retain
+        # a conservative static reading only when every observed cell belongs
+        # to the baseline silhouette at its original position.
+        if mask and mask <= template:
+            return [{"dx": 0, "dy": 0, "hits": len(mask), "obs": len(mask), "tpl": len(template),
+                     "obs_cov": 1.0, "tpl_cov": len(mask) / len(template)}]
+        return None
+    alignments: list[dict[str, Any]] = []
+    for part in parts:
+        best: tuple[tuple[int, int, int], dict[str, Any]] | None = None
+        for baseline in template_parts:
+            aligned = _align_component(part, baseline)
+            if aligned is None:
+                continue
+            key = (aligned["hits"], -(abs(aligned["dx"]) + abs(aligned["dy"])),
+                   -(aligned["dx"] * aligned["dx"] + aligned["dy"] * aligned["dy"]))
+            if best is None or key > best[0]:
+                best = (key, aligned)
+        if best is None or best[1]["obs_cov"] < CANVAS_FOREGROUND_MATCH_RATIO:
+            return None
+        alignments.append(best[1])
+    return alignments
+
+
+def _phase_foreground_evidence(
+    frames: list[list[int]], template: set[tuple[int, int]], template_parts: list[set[tuple[int, int]]]
+) -> dict[str, Any]:
+    if len(frames) < 2 or not template or not template_parts:
+        return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0, "confident": False}
+    masks: list[set[tuple[int, int]]] = []
     counts: list[int] = []
     for frame in frames:
-        if len(frame) != width * height * 3:
-            return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0}
-        xs: list[int] = []
-        ys: list[int] = []
-        for cell in range(width * height):
-            index = cell * 3
-            red, green, blue = frame[index], frame[index + 1], frame[index + 2]
-            if green >= red + 16 and green >= blue + 36:
-                xs.append(cell % width)
-                ys.append(cell // width)
-        if not xs:
-            return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0}
-        counts.append(len(xs))
-        centroids.append((sum(xs) / len(xs), sum(ys) / len(ys)))
-    identified = min(counts) >= CANVAS_FOREGROUND_MIN_CELLS
-    xs = [x for x, _ in centroids]
-    ys = [y for _, y in centroids]
-    extent = max(max(xs) - min(xs), max(ys) - min(ys)) if identified else 0.0
+        mask = _foreground_mask(frame)
+        if mask is None:
+            return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0, "confident": False}
+        masks.append(mask)
+        counts.append(len(mask))
+    if min(counts) < CANVAS_FOREGROUND_MIN_CELLS:
+        return {"identified": False, "range": 0.0, "min_cells": min(counts),
+                "max_cells": max(counts), "confident": False}
+    alignments: list[dict[str, Any]] = []
+    for mask in masks:
+        aligned = _align_mask_components(mask, template, template_parts)
+        if aligned is None:
+            return {"identified": False, "range": 0.0, "min_cells": min(counts),
+                    "max_cells": max(counts), "confident": False}
+        alignments.extend(aligned)
+    xs = [item["dx"] for item in alignments]
+    ys = [item["dy"] for item in alignments]
+    extent = max(max(xs) - min(xs), max(ys) - min(ys)) if alignments else 0.0
     return {
-        "identified": identified,
-        "range": extent,
+        "identified": True,
+        "range": float(extent),
         "min_cells": min(counts),
         "max_cells": max(counts),
+        "confident": all(item["tpl_cov"] >= CANVAS_FOREGROUND_TEMPLATE_RATIO for item in alignments),
+    }
+
+
+def _foreground_evidence(frames: list[list[int]]) -> dict[str, Any]:
+    """Shape-registered green foreground extent across a standalone window."""
+    if len(frames) < 2:
+        return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0}
+    masks = [_foreground_mask(frame) for frame in frames]
+    if any(mask is None for mask in masks):
+        return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0}
+    template = masks[0]
+    assert template is not None
+    counts = [len(mask) for mask in masks if mask is not None]
+    if len(template) < CANVAS_FOREGROUND_MIN_CELLS or min(counts) < CANVAS_FOREGROUND_MIN_CELLS:
+        return {"identified": False, "range": 0.0,
+                "min_cells": min(counts), "max_cells": max(counts)}
+    evidence = _phase_foreground_evidence(frames, template, _connected_components(template))
+    return {
+        "identified": evidence["identified"],
+        "range": evidence["range"],
+        "min_cells": evidence["min_cells"],
+        "max_cells": evidence["max_cells"],
     }
 
 
@@ -460,7 +602,13 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 idle_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 idle_diff, idle_cells = _pair_metrics(idle_frames)
                 idle_window_diff, idle_window_cells = _window_metrics(idle_frames)
-                idle_foreground = _foreground_evidence(idle_frames)
+                idle_masks = [_foreground_mask(frame) for frame in idle_frames]
+                if any(mask is None for mask in idle_masks):
+                    idle_template: set[tuple[int, int]] = set()
+                else:
+                    idle_template = set().union(*idle_masks) if idle_masks else set()
+                idle_parts = _connected_components(idle_template) if idle_template else []
+                idle_foreground = _phase_foreground_evidence(idle_frames, idle_template, idle_parts)
                 details.update(mode="canvas-frames", idle_diff=round(idle_diff, 2),
                                idle_cells=round(idle_cells, 2),
                                idle_window_diff=round(idle_window_diff, 2),
@@ -480,7 +628,7 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 patrol_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 patrol_diff, patrol_cells = _pair_metrics(patrol_frames)
                 patrol_window_diff, patrol_window_cells = _window_metrics(patrol_frames)
-                patrol_foreground = _foreground_evidence(patrol_frames)
+                patrol_foreground = _phase_foreground_evidence(patrol_frames, idle_template, idle_parts)
                 shift_limit = max(CANVAS_FOREGROUND_MIN_SHIFT, 2 * idle_foreground["range"])
                 details.update(patrol_diff=round(patrol_diff, 2), patrol_cells=round(patrol_cells, 2),
                                patrol_window_diff=round(patrol_window_diff, 2),
@@ -496,6 +644,9 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 if patrol_foreground["range"] <= shift_limit:
                     _save_shot(page, target, shots, "patrol-static")
                     return _result(False, "patrol_static", **details, issues=issues)
+                if not patrol_foreground["confident"]:
+                    _save_shot(page, target, shots, "patrol-unverified")
+                    return _result(False, "patrol_unverified", **details, issues=issues)
 
                 button.click()
                 # V131-P2: same settling window for canvas scenes (the ogre may walk
@@ -504,7 +655,7 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 stopped_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 stopped_diff, stopped_cells = _pair_metrics(stopped_frames)
                 stopped_window_diff, stopped_window_cells = _window_metrics(stopped_frames)
-                stopped_foreground = _foreground_evidence(stopped_frames)
+                stopped_foreground = _phase_foreground_evidence(stopped_frames, idle_template, idle_parts)
                 details.update(stopped_diff=round(stopped_diff, 2),
                                stopped_cells=round(stopped_cells, 2),
                                stopped_window_diff=round(stopped_window_diff, 2),

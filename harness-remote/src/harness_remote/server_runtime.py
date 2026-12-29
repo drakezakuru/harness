@@ -380,7 +380,8 @@ def run_server_task(
     try:
         with WorkspaceTools(workdir) as workspace:
             deps = Deps(model=model, bridge=None, notifier=None, out=lambda _line: None,
-                        should_stop=should_stop, children=children, children_factory=ServerChildren,
+                        should_stop=should_stop, stop_after_model=True,
+                        children=children, children_factory=ServerChildren,
                         steer=steer, observer=observer,
                         approval_mode=approval_mode, confirm=confirm,
                         port_factory=lambda child_strategy: ServerToolPort(workspace, child_strategy, allow_write=allow_write))
