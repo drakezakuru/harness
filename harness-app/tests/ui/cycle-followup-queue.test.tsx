@@ -68,6 +68,12 @@ function renderQueue(transport: FakeCycleTransport, language?: "en" | "ru") {
   return { api: () => api.current!, view };
 }
 
+function actResult<T>(work: () => T): T {
+  let value!: T;
+  act(() => { value = work(); });
+  return value;
+}
+
 describe("Followup queue", () => {
   it("caps at 10 per (folderToken, threadId), freezes on stop/budget_exceeded, and persists across reload", async () => {
     const transport = new FakeCycleTransport();
@@ -329,8 +335,7 @@ describe("Followup queue", () => {
     act(() => { claim = api().claimNextFollowup("sha256:edit", "thr-edit"); });
     expect(claim).toMatchObject({ item: { id: a!.id, goal: "Edited while pending" }, target });
     expect(api().followupsFor("sha256:edit", "thr-edit").items.map(item => item.id)).toEqual([a!.id]);
-    let receipt: FollowupHandoffReceipt | null = null;
-    act(() => { receipt = api().completeFollowupHandoff(claim!.claimId, target); });
+    const receipt = actResult(() => api().completeFollowupHandoff(claim!.claimId, target));
     expect(receipt?.item.goal).toBe("Edited while pending");
     expect(api().followupsFor("sha256:edit", "thr-edit").items).toEqual([]);
     unregister();
@@ -371,8 +376,7 @@ describe("Followup queue", () => {
     let otherClaim: FollowupHandoffClaim | null = null;
     act(() => { otherClaim = api().claimNextFollowup("sha256:other", "thr-edit"); });
     expect(otherClaim).toMatchObject({ item: { goal: "Other goal" }, target: otherTarget });
-    let otherReceipt: FollowupHandoffReceipt | null = null;
-    act(() => { otherReceipt = api().completeFollowupHandoff(otherClaim!.claimId, otherTarget); });
+    const otherReceipt = actResult(() => api().completeFollowupHandoff(otherClaim!.claimId, otherTarget));
     expect(otherReceipt?.item.goal).toBe("Other goal");
     expect(api().followupsFor("sha256:other", "thr-edit").items).toEqual([]);
     unregisterOther();
@@ -418,8 +422,7 @@ describe("Followup queue", () => {
     expect(api().followupsFor("sha256:edit", "thr-edit").items.map(item => item.goal)).toEqual(["Goal B"]);
 
     // Edit after claim denies the receipt and keeps the edited row; cancel keeps it removed.
-    let claim: FollowupHandoffClaim | null = null;
-    act(() => { claim = api().claimNextFollowup("sha256:edit", "thr-edit"); });
+    const claim = actResult(() => api().claimNextFollowup("sha256:edit", "thr-edit"));
     expect(claim?.item.goal).toBe("Goal B");
     act(() => { expect(api().editFollowup("sha256:edit", "thr-edit", claim!.item.id, "Goal B edited", "Goal B")).toBe(true); });
     let staleReceipt: FollowupHandoffReceipt | null = null;
@@ -438,8 +441,7 @@ describe("Followup queue", () => {
 
     // Endpoint cleanup releases the pending claim only; the queue row stays intact.
     act(() => { api().enqueueFollowup("sha256:edit", "thr-edit", "Goal C"); });
-    let cleanupClaim: FollowupHandoffClaim | null = null;
-    act(() => { cleanupClaim = api().claimNextFollowup("sha256:edit", "thr-edit"); });
+    const cleanupClaim = actResult(() => api().claimNextFollowup("sha256:edit", "thr-edit"));
     expect(cleanupClaim?.item.goal).toBe("Goal C");
     act(() => { unregister(); });
     unregister(); // idempotent cleanup
@@ -464,8 +466,7 @@ describe("Followup queue", () => {
     const target = { folderId: null, folderToken: "sha256:edit", threadId: "thr-edit" };
     let unregister: () => void = () => {};
     act(() => { unregister = api().registerComposerEndpoint(target); });
-    let claim: FollowupHandoffClaim | null = null;
-    act(() => { claim = api().claimNextFollowup("sha256:edit", "thr-edit"); });
+    const claim = actResult(() => api().claimNextFollowup("sha256:edit", "thr-edit"));
     expect(claim?.item.goal).toBe(overGoal);
     const persisted = window.localStorage.getItem("sqwidix:followup_queue_v1");
     let receipt: FollowupHandoffReceipt | null = null;
