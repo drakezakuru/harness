@@ -9,6 +9,7 @@ ownership, owner-match-only terminal resume, and explicit live duplicate ids.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -16,6 +17,7 @@ from pathlib import Path
 import pytest
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
 
+from sqwidix import children as children_module
 from sqwidix.children import (
     ALWAYS,
     ChildManager,
@@ -633,3 +635,271 @@ def test_real_session_id_not_parent_metadata_is_stored_as_owner(tmp_path: Path) 
     with pytest.raises(ToolError, match="child_recipe_owner_mismatch"):
         other.spawn("researcher", "other", task_id="real-1")
     assert len(calls) == 1
+
+
+# --- W1: spawn allocation and recipe rollback --------------------------------------------
+
+def _assert_no_spawn_allocation(manager: ChildManager, initial_state: dict, calls: list) -> None:
+    assert calls == []
+    assert manager._counter == 0 and manager._spawn_attempts == 0 and manager._spawns_since_wait == 0
+    assert manager._pending == [] and manager._live == set() and manager._background_threads == {}
+    assert manager._results == {}
+    for mapping in (manager._child_limits, manager._child_models, manager._child_worktrees,
+                    manager._child_tasks, manager._child_resume, manager._child_recipes,
+                    manager._child_spawn, manager._child_rights, manager._child_mcp):
+        assert mapping == {}
+    assert manager.state() == initial_state
+    assert manager.child_status("root.1")["state"] == "unknown"
+    assert manager.wait_children() == "детей нет"
+    assert calls == []
+
+
+@pytest.mark.parametrize("tamper", ["mode0644", "hardlink"])
+def test_spawn_refuses_unsafe_private_recipe_source_before_allocation(
+        tmp_path: Path, tamper: str) -> None:
+    recipes = tmp_path / "recipes"
+    recipes.mkdir(mode=0o700)
+    recipe_path = recipes / "unsafe-1.json"
+    old_bytes = _write_recipe(
+        recipe_path,
+        _recipe_data("unsafe-1", status="completed", goal="old goal", attempts=1),
+    )
+    calls: list[dict] = []
+    manager = _manager(tmp_path, recipes, owner_session_id="sess-A", calls=calls)
+    initial_state = manager.state()
+    if tamper == "mode0644":
+        recipe_path.chmod(0o644)
+    else:
+        os.link(recipe_path, recipes / "alias.json")
+    with pytest.raises(ToolError, match="child_recipe_path_invalid"):
+        manager.spawn("coder", "new goal", task_id="unsafe-1")
+    _assert_no_spawn_allocation(manager, initial_state, calls)
+    assert recipe_path.read_bytes() == old_bytes
+    assert not (recipes / "unsafe-1.state.json").exists()
+    if tamper == "mode0644":
+        assert (recipe_path.stat().st_mode & 0o777) == 0o644
+    else:
+        assert recipe_path.stat().st_nlink == 2
+        assert (recipes / "alias.json").read_bytes() == old_bytes
+
+
+def test_spawn_save_failure_before_replace_rolls_back_and_keeps_store(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recipes = tmp_path / "recipes"
+    recipes.mkdir(mode=0o700)
+    unrelated = recipes / "unrelated.json"
+    unrelated.write_bytes(b'{"unrelated": true}\n')
+    unrelated.chmod(0o600)
+    unrelated_before = unrelated.read_bytes()
+    calls: list[dict] = []
+    manager = _manager(tmp_path, recipes, owner_session_id="sess-A", calls=calls)
+    initial_state = manager.state()
+    original_save = manager._save_recipe
+    failures = {"remaining": 1}
+
+    def fail_before_replace(*args, **kwargs):
+        if failures["remaining"]:
+            failures["remaining"] -= 1
+            raise ToolError("save failed before replace")
+        return original_save(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "_save_recipe", fail_before_replace)
+    with pytest.raises(ToolError, match="save failed before replace"):
+        manager.spawn(
+            "coder", "target goal", task_id="save-fail-new",
+            requested_tools=["edit"], limits=Limits(steps=2, seconds=5.0, cycles=1),
+        )
+    _assert_no_spawn_allocation(manager, initial_state, calls)
+    assert not (recipes / "save-fail-new.json").exists()
+    assert not (recipes / "save-fail-new.state.json").exists()
+    assert unrelated.read_bytes() == unrelated_before
+    assert (recipes.stat().st_mode & 0o777) == 0o700
+    assert (unrelated.stat().st_mode & 0o777) == 0o600
+
+    restored = _manager(tmp_path, recipes, owner_session_id="sess-A", calls=[])
+    restored.restore(manager.state())
+    assert restored.state() == initial_state and restored._pending == [] and restored._live == set()
+    manager.spawn("coder", "target goal", task_id="save-fail-new", requested_tools=["edit"])
+    assert manager._counter == 1 and [item[0] for item in manager._pending] == ["root.1"]
+    out = manager.wait_children()
+    assert "root.1" in out and len(calls) == 1
+    assert json.loads((recipes / "save-fail-new.json").read_text(encoding="utf-8"))["status"] == "completed"
+
+
+def test_spawn_save_failure_after_replace_restores_preexisting_recipe_and_state_bytes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recipes = tmp_path / "recipes"
+    recipes.mkdir(mode=0o700)
+    recipe_path = recipes / "resume-fail.json"
+    old_recipe = _write_recipe(
+        recipe_path,
+        _recipe_data(
+            "resume-fail", status="completed", goal="old goal", attempts=1, parent_conversation_id="label-old",
+        ),
+    )
+    state_path = recipes / "resume-fail.state.json"
+    state_path.write_text(json.dumps({
+        "schema": 1, "kind": "subagent-state",
+        "messages": [{"role": "assistant", "content": "old answer"}],
+        "step": 2, "protocol_errors": 0,
+    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    state_path.chmod(0o600)
+    old_state = state_path.read_bytes()
+    old_state_ino = state_path.stat().st_ino
+    unrelated = recipes / "other-owner.json"
+    unrelated.write_bytes(b"other owner data\n")
+    unrelated.chmod(0o600)
+    unrelated_before = unrelated.read_bytes()
+    calls: list[dict] = []
+    manager = _manager(tmp_path, recipes, owner_session_id="sess-A", calls=calls)
+    initial_state = manager.state()
+    real_write_text = children_module.atomic_write_text
+
+    def write_then_fail(path, text, **kwargs):
+        real_write_text(path, text, **kwargs)
+        raise ToolError("save failed after replace")
+
+    monkeypatch.setattr(children_module, "atomic_write_text", write_then_fail)
+    with pytest.raises(ToolError, match="save failed after replace"):
+        manager.spawn(
+            "coder", "new goal", task_id="resume-fail", model="model-new",
+            parent_conversation_id="label-new", requested_tools=["write"],
+        )
+    _assert_no_spawn_allocation(manager, initial_state, calls)
+    assert recipe_path.read_bytes() == old_recipe
+    assert (recipe_path.stat().st_mode & 0o777) == 0o600
+    assert recipe_path.stat().st_uid == os.geteuid()
+    assert state_path.read_bytes() == old_state
+    assert state_path.stat().st_ino == old_state_ino
+    assert (state_path.stat().st_mode & 0o777) == 0o600
+    assert unrelated.read_bytes() == unrelated_before
+    assert (recipes.stat().st_mode & 0o777) == 0o700
+
+
+@pytest.mark.parametrize("owner_session_id", [None, "sess-A"])
+def test_background_start_failure_rolls_back_new_recipe_and_allocation(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner_session_id: str | None) -> None:
+    recipes = tmp_path / "recipes"
+    recipes.mkdir(mode=0o700)
+    unrelated = recipes / "other.json"
+    unrelated.write_bytes(b"keep\n")
+    unrelated.chmod(0o600)
+    unrelated_before = unrelated.read_bytes()
+    calls: list[str] = []
+
+    def runner(cid, role, goal, depth, rights, **kw):
+        calls.append(cid)
+        return ChildReport(cid, role, "ok", False, "finish")
+
+    manager = ChildManager(
+        runner, Limits(), depth=0, parent_rights=ROLES["lead"], owner="root",
+        recipe_dir=recipes, owner_session_id=owner_session_id,
+    )
+    initial_state = manager.state()
+
+    real_thread = threading.Thread
+
+    class FailingStartThread(real_thread):
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(children_module.threading, "Thread", FailingStartThread)
+    try:
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            manager.spawn(
+                "researcher", "background target", background=True, task_id="bg-fail-new",
+                parent_conversation_id="label-bg",
+            )
+    finally:
+        children_module.threading.Thread = real_thread
+    _assert_no_spawn_allocation(manager, initial_state, calls)
+    assert not (recipes / "bg-fail-new.json").exists()
+    assert not (recipes / "bg-fail-new.state.json").exists()
+    assert unrelated.read_bytes() == unrelated_before
+    manager.spawn("researcher", "retry", task_id="bg-fail-new")
+    assert manager._counter == 1 and [item[0] for item in manager._pending] == ["root.1"]
+    manager.wait_children()
+    assert calls == ["root.1"]
+
+
+def test_background_start_failure_restores_preexisting_recipe_bytes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recipes = tmp_path / "recipes"
+    recipes.mkdir(mode=0o700)
+    recipe_path = recipes / "bg-resume.json"
+    old_recipe = _write_recipe(
+        recipe_path,
+        _recipe_data("bg-resume", role="researcher", status="completed", goal="old research", attempts=1),
+    )
+    state_path = recipes / "bg-resume.state.json"
+    old_state = (b'{"schema": 1, "kind": "subagent-state", "messages": [], '
+                 b'"step": 0, "protocol_errors": 0}\n')
+    state_path.write_bytes(old_state)
+    state_path.chmod(0o600)
+    calls: list[str] = []
+
+    def runner(cid, role, goal, depth, rights, **kw):
+        calls.append(cid)
+        return ChildReport(cid, role, "ok", False, "finish")
+
+    manager = ChildManager(
+        runner, Limits(), depth=0, parent_rights=ROLES["lead"], owner="root",
+        recipe_dir=recipes, owner_session_id="sess-A",
+    )
+    initial_state = manager.state()
+
+    real_thread = threading.Thread
+
+    class FailingStartThread(real_thread):
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(children_module.threading, "Thread", FailingStartThread)
+    try:
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            manager.spawn("researcher", "new research", background=True, task_id="bg-resume")
+    finally:
+        children_module.threading.Thread = real_thread
+    _assert_no_spawn_allocation(manager, initial_state, calls)
+    assert recipe_path.read_bytes() == old_recipe
+    assert (recipe_path.stat().st_mode & 0o777) == 0o600
+    assert state_path.read_bytes() == old_state
+
+
+def test_save_failure_rollback_keeps_existing_pending_child_intact(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recipes = tmp_path / "recipes"
+    recipes.mkdir(mode=0o700)
+    calls: list[str] = []
+
+    def runner(cid, role, goal, depth, rights, **kw):
+        calls.append(cid)
+        return ChildReport(cid, role, "ok", False, "finish")
+
+    manager = ChildManager(
+        runner, Limits(), depth=0, parent_rights=ROLES["lead"], owner="root",
+        recipe_dir=recipes, owner_session_id="sess-A",
+    )
+    manager.spawn("researcher", "keep task", task_id="keep-1")
+    assert manager._counter == 1 and [item[0] for item in manager._pending] == ["root.1"]
+    keep_recipe = (recipes / "keep-1.json").read_bytes()
+    keep_state = manager.state()
+    original_save = manager._save_recipe
+
+    def fail_second(*args, **kwargs):
+        if kwargs.get("status") == "spawned":
+            raise ToolError("second spawn save failed")
+        return original_save(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "_save_recipe", fail_second)
+    with pytest.raises(ToolError, match="second spawn save failed"):
+        manager.spawn("researcher", "fail task", task_id="fail-1")
+    assert manager._counter == 1
+    assert [item[0] for item in manager._pending] == ["root.1"]
+    assert manager._live == {"root.1"}
+    assert manager._child_tasks == {"root.1": "keep-1"}
+    assert not (recipes / "fail-1.json").exists()
+    assert (recipes / "keep-1.json").read_bytes() == keep_recipe
+    assert manager.state() == keep_state
+    manager.wait_children()
+    assert calls == ["root.1"]
