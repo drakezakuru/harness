@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from harness_remote import web_gateway as web_gateway_module
 from harness_remote.web_auth import WebAuthConfigError
 from harness_remote.web_gateway import WEB_CAPABILITIES, WebGatewayServer, build_web_gateway
 from harness_remote.web_stream import (
@@ -33,11 +35,13 @@ from harness_remote.web_stream import (
     ws_accept_key,
 )
 from sqwidix import cli
+import sqwidix.safety as safety_module
 from sqwidix.steer_store import LocalSteerTransport, SteerStore
 from sqwidix.summary_cards import SUMMARY_CARD_FILENAME, card_to_json
 
 CORE_SRC = Path(__file__).resolve().parents[1] / "src"
 REMOTE_SRC = Path(__file__).resolve().parents[2] / "harness-remote" / "src"
+_FAKE_SECRET_MARKER = "".join(("sk", "-", "abcdefghijklmnop123456"))
 
 
 def _cookie_value_from_headers(headers: Any, name: str = "sqwidix_web_session") -> tuple[str, str]:
@@ -755,3 +759,390 @@ def test_cli_web_refuses_wildcard_and_supports_once_info(
         check=False,
     )
     assert proc.returncode != 0
+
+
+def _status_get(
+    gw: WebGatewayServer,
+    cookie_val: str,
+    query: str = "",
+    *,
+    method: str = "GET",
+) -> tuple[int, Any, bytes]:
+    path = "/api/status" + query
+    return _http_request(
+        gw.bind_host,
+        gw.port,
+        method,
+        path,
+        headers={
+            "Host": f"{gw.bind_host}:{gw.port}",
+            "Cookie": f"sqwidix_web_session={cookie_val}",
+        },
+    )
+
+
+def _assert_utc_iso(value: Any) -> datetime:
+    assert isinstance(value, str) and value.endswith("Z"), value
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    assert parsed.tzinfo is not None
+    return parsed
+
+
+def test_status_observed_view_is_additive_and_legacy_default_unchanged(tmp_path: Path) -> None:
+    session_dir = tmp_path / "sessions" / "s-observed"
+    session_dir.mkdir(parents=True)
+    handoff = {
+        "schema_version": 1,
+        "status": "finished",
+        "outcome": "completed",
+        "stop_reason": "finish",
+        "steps": 4,
+        "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    }
+    (session_dir / "handoff.json").write_text(json.dumps(handoff), encoding="utf-8")
+
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-observed",
+        session_dir=session_dir,
+    ) as gw:
+        # Existing auth guard still precedes status-view handling.
+        st_unauth, _, _ = _http_request(
+            gw.bind_host,
+            gw.port,
+            "GET",
+            "/api/status?view=observed",
+            headers={"Host": f"{gw.bind_host}:{gw.port}"},
+        )
+        assert st_unauth == 401
+        st_bad_host, _, _ = _http_request(
+            gw.bind_host,
+            gw.port,
+            "GET",
+            "/api/status?view=observed",
+            headers={"Host": f"evil.invalid:{gw.port}"},
+        )
+        assert st_bad_host == 403
+
+        cookie_val, _ = _bootstrap_cookie(gw)
+        st_legacy, _, body_legacy = _status_get(gw, cookie_val)
+        assert st_legacy == 200
+        legacy = json.loads(body_legacy.decode("utf-8"))
+        assert legacy["session_id"] == "s-observed"
+        assert legacy["state"] == "finished"
+        assert legacy["stop_reason"] == "finish"
+        assert legacy["steps"] == 4
+        assert legacy["capabilities"] == list(WEB_CAPABILITIES)
+        additive = {"schema", "observed_at", "freshness", "observation", "error"}
+        assert not additive.intersection(legacy)
+
+        st_obs, _, body_obs = _status_get(gw, cookie_val, "?view=observed")
+        assert st_obs == 200
+        observed = json.loads(body_obs.decode("utf-8"))
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["schema"] == "sqwidix.web.status.observed.v1"
+        _assert_utc_iso(observed["observed_at"])
+        assert observed["freshness"] == "fresh"
+        assert observed["error"] is None
+        detail = observed["observation"]
+        assert detail["source"] == "handoff.json"
+        assert detail["status"] == "observed"
+        assert detail["state_observed"] is True
+        assert detail["timestamp_source"] == "created_at"
+        assert detail["freshness_reason"] == "within_freshness_window"
+        assert detail["stale_after_seconds"] == 600.0
+        assert isinstance(detail["age_seconds"], int | float)
+        assert 0 <= detail["age_seconds"] < 600
+        _assert_utc_iso(detail["artifact_mtime"])
+
+        # Invalid/repeated/empty view values use the existing typed HTTP error envelope.
+        for query in (
+            "?view=bogus",
+            "?view=",
+            "?view=observed&view=observed",
+            f"?view={_FAKE_SECRET_MARKER}",
+        ):
+            st_bad, _, body_bad = _status_get(gw, cookie_val, query)
+            assert st_bad == 400
+            assert _FAKE_SECRET_MARKER.encode("utf-8") not in body_bad
+            assert json.loads(body_bad.decode("utf-8")) == {
+                "ok": False,
+                "error": "status view must be 'observed'",
+                "code": "invalid_view",
+            }
+
+        st_head, _, body_head = _status_get(gw, cookie_val, "?view=observed", method="HEAD")
+        assert st_head == 200
+        assert body_head == b""
+
+
+def test_status_observed_missing_invalid_unreadable_and_stale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    additive = {"schema", "observed_at", "freshness", "observation", "error"}
+    # No session_dir configured: legacy idle remains, observation says unknown.
+    with build_web_gateway(host="127.0.0.1", port=0, session_id="s-none") as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        _, _, legacy_body = _status_get(gw, cookie_val)
+        _, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "idle"
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["observation"]["status"] == "unknown"
+        assert observed["error"]["type"] == "error"
+        assert observed["error"]["code"] == "status_source_unconfigured"
+        assert observed["error"]["category"] == "unknown"
+        assert 0 < len(observed["error"]["message"]) <= 240
+
+    # Missing artifacts (existing directory, no files) do not masquerade as healthy idle.
+    empty_dir = tmp_path / "empty-session"
+    empty_dir.mkdir()
+    with build_web_gateway(
+        host="127.0.0.1", port=0, session_id="s-empty", session_dir=empty_dir
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        st_missing, _, body_missing = _status_get(gw, cookie_val, "?view=observed")
+        assert st_missing == 200
+        missing = json.loads(body_missing.decode("utf-8"))
+        assert missing["state"] == "idle"
+        assert missing["freshness"] == "unknown"
+        assert missing["observation"]["state_observed"] is False
+        assert missing["observation"]["status"] == "unknown"
+        assert missing["error"]["code"] == "status_artifact_missing"
+        assert missing["error"]["category"] == "unknown"
+        assert str(empty_dir) not in body_missing.decode("utf-8")
+
+    # Wrong JSON types and wrong field types are explicit invalid/unreadable errors.
+    cases = [
+        ("handoff-list.json", "handoff.json", "[1, 2]", "invalid_type"),
+        (
+            "handoff-fields.json",
+            "handoff.json",
+            json.dumps({"status": ["finished"], "created_at": 123}),
+            "invalid_type",
+        ),
+        ("handoff-broken.json", "handoff.json", "{", "invalid_json"),
+        ("handoff-symlink.json", "handoff.json", None, "symlink"),
+        ("checkpoint-bad-step.json", "checkpoint.json", json.dumps({"version": 3, "step": "9"}), "invalid_type"),
+        ("checkpoint-list.json", "checkpoint.json", "[]", "invalid_type"),
+    ]
+    for index, (case_name, filename, content, expected_suffix) in enumerate(cases):
+        case_dir = tmp_path / case_name
+        case_dir.mkdir()
+        if expected_suffix == "symlink":
+            target = tmp_path / f"symlink-target-{index}.json"
+            target.write_text(json.dumps({"status": "finished"}), encoding="utf-8")
+            (case_dir / filename).symlink_to(target)
+        else:
+            (case_dir / filename).write_text(content or "", encoding="utf-8")
+        with build_web_gateway(
+            host="127.0.0.1",
+            port=0,
+            session_id=f"s-{index}",
+            session_dir=case_dir,
+        ) as gw:
+            cookie_val, _ = _bootstrap_cookie(gw)
+            _, _, legacy_body = _status_get(gw, cookie_val)
+            _, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+            legacy = json.loads(legacy_body.decode("utf-8"))
+            observed = json.loads(observed_body.decode("utf-8"))
+            assert {k: v for k, v in observed.items() if k not in additive} == legacy, case_name
+            assert observed["freshness"] == "unknown", case_name
+            assert observed["observation"]["state_observed"] is False, case_name
+            assert observed["observation"]["status"] == "unreadable", case_name
+            assert observed["error"]["code"].endswith(expected_suffix), (case_name, observed["error"])
+            assert observed["error"]["type"] == "error"
+            assert 0 < len(observed["error"]["message"]) <= 240
+            assert str(case_dir) not in observed_body.decode("utf-8")
+
+    # Permission failure: monkeypatch the existing artifact open path to raise.
+    unreadable_dir = tmp_path / "unreadable-session"
+    unreadable_dir.mkdir()
+    (unreadable_dir / "handoff.json").write_text(
+        json.dumps({"status": "finished", "created_at": datetime.now(UTC).isoformat()}),
+        encoding="utf-8",
+    )
+    real_open = os.open
+
+    def _deny_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if str(path).endswith("handoff.json"):
+            raise PermissionError(f"denied {_FAKE_SECRET_MARKER} /private/path")
+        return real_open(path, flags, *args, **kwargs)
+
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-unreadable",
+        session_dir=unreadable_dir,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        with monkeypatch.context() as patch_ctx:
+            patch_ctx.setattr(web_gateway_module.os, "open", _deny_open)
+            st_unreadable, _, body_unreadable = _status_get(gw, cookie_val, "?view=observed")
+        assert st_unreadable == 200
+        unreadable = json.loads(body_unreadable.decode("utf-8"))
+        assert unreadable["freshness"] == "unknown"
+        assert unreadable["observation"]["status"] == "unreadable"
+        assert unreadable["observation"]["state_observed"] is False
+        assert unreadable["error"]["code"] == "status_artifact_unreadable"
+        assert unreadable["error"]["category"] == "unreadable"
+        assert len(unreadable["error"]["message"]) <= 240
+        assert _FAKE_SECRET_MARKER.encode("utf-8") not in body_unreadable
+        assert b"/private/path" not in body_unreadable
+
+    # Stale checkpoint mtime is reported as stale, not fresh/healthy.
+    stale_dir = tmp_path / "stale-checkpoint"
+    stale_dir.mkdir()
+    checkpoint = stale_dir / "checkpoint.json"
+    checkpoint.write_text(
+        json.dumps({"version": 3, "step": 7, "stage": {"id": "build"}, "role": "root", "finished": False}),
+        encoding="utf-8",
+    )
+    old = (datetime.now(UTC) - timedelta(seconds=700)).timestamp()
+    os.utime(checkpoint, (old, old))
+    with build_web_gateway(
+        host="127.0.0.1", port=0, session_id="s-stale", session_dir=stale_dir
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        _, _, legacy_body = _status_get(gw, cookie_val)
+        _, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "active"
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["freshness"] == "stale"
+        assert observed["observation"]["source"] == "checkpoint.json"
+        assert observed["observation"]["status"] == "stale"
+        assert observed["observation"]["timestamp_source"] == "mtime"
+        assert observed["observation"]["state_observed"] is True
+        assert observed["observation"]["age_seconds"] >= 600
+        assert observed["error"]["code"] == "status_observation_stale"
+        assert observed["error"]["category"] == "stale"
+        assert "600" in observed["error"]["message"]
+
+    # Handoff created_at is semantic: old created_at is stale even with fresh mtime.
+    stale_handoff_dir = tmp_path / "stale-handoff"
+    stale_handoff_dir.mkdir()
+    old_created = (datetime.now(UTC) - timedelta(seconds=700)).isoformat().replace("+00:00", "Z")
+    (stale_handoff_dir / "handoff.json").write_text(
+        json.dumps({"status": "finished", "outcome": "completed", "created_at": old_created}),
+        encoding="utf-8",
+    )
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-stale-handoff",
+        session_dir=stale_handoff_dir,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        _, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert observed["freshness"] == "stale"
+        assert observed["observation"]["source"] == "handoff.json"
+        assert observed["observation"]["timestamp_source"] == "created_at"
+        assert observed["error"]["code"] == "status_observation_stale"
+
+
+def test_status_observed_provider_snapshot_is_redacted_and_freshness_unknown() -> None:
+    additive = {"schema", "observed_at", "freshness", "observation", "error"}
+    calls: list[int] = []
+
+    def _provider() -> dict[str, Any]:
+        calls.append(1)
+        return {"state": "active", "note": _FAKE_SECRET_MARKER}
+
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-provider",
+        status_provider=_provider,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        assert len(calls) == 2
+        assert _FAKE_SECRET_MARKER.encode("utf-8") not in legacy_body
+        assert _FAKE_SECRET_MARKER.encode("utf-8") not in observed_body
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["source"] == "status_provider"
+        assert observed["observation"]["freshness_reason"] == "provider_has_no_artifact_timestamp"
+        assert observed["error"] is None
+
+
+def test_status_observed_redaction_failure_fails_closed_and_bounds_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = _FAKE_SECRET_MARKER
+    session_dir = tmp_path / "s-obs-redact"
+    session_dir.mkdir(parents=True)
+    handoff = {
+        "status": marker,
+        "outcome": "completed",
+        "stop_reason": "a" * 1000,
+        "created_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    }
+    (session_dir / "handoff.json").write_text(json.dumps(handoff), encoding="utf-8")
+
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-redact",
+        session_dir=session_dir,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+        # Normal redaction still hides the marker; observed view bounds long text.
+        _, _, legacy_body = _status_get(gw, cookie_val)
+        _, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert marker.encode("utf-8") not in legacy_body
+        assert marker.encode("utf-8") not in observed_body
+        observed_ok = json.loads(observed_body.decode("utf-8"))
+        assert observed_ok["state"] == "[секрет вырезан]"
+        assert len(observed_ok["stop_reason"]) <= 240
+        assert observed_ok["freshness"] == "fresh"
+        assert observed_ok["error"] is None
+        legacy_decoded = json.loads(legacy_body.decode("utf-8"))
+        assert len(legacy_decoded["stop_reason"]) == 1000
+        assert legacy_decoded["stop_reason"] == "a" * 1000
+
+        # Substitute redactor raising: fail closed on both legacy and observed routes.
+        def _raising_redact(_value: str) -> str:
+            raise RuntimeError(f"redactor failed {marker}")
+
+        with monkeypatch.context() as patch_ctx:
+            patch_ctx.setattr(safety_module, "redact", _raising_redact)
+            _, _, failed_legacy_body = _status_get(gw, cookie_val)
+            _, _, failed_obs_body = _status_get(gw, cookie_val, "?view=observed")
+        for body in (failed_legacy_body, failed_obs_body):
+            text = body.decode("utf-8")
+            assert marker not in text
+            assert "[redaction unavailable]" in text
+        failed_legacy = json.loads(failed_legacy_body.decode("utf-8"))
+        assert set(failed_legacy) == set(json.loads(legacy_body.decode("utf-8")))
+        failed_obs = json.loads(failed_obs_body.decode("utf-8"))
+        assert failed_obs["freshness"] == "unknown"
+        assert failed_obs["observation"]["status"] == "unknown"
+        assert failed_obs["observation"]["state_observed"] is False
+        assert failed_obs["observation"]["freshness_reason"] == "redaction_unavailable"
+        assert failed_obs["error"]["type"] == "error"
+        assert failed_obs["error"]["code"] == "status_redaction_unavailable"
+        assert failed_obs["error"]["category"] == "unreadable"
+        assert len(failed_obs["error"]["message"]) <= 240
+
+        # Substitute passthrough redactor returning the original marker must not leak.
+        with monkeypatch.context() as patch_ctx:
+            patch_ctx.setattr(safety_module, "redact", lambda value: value)
+            _, _, passthrough_body = _status_get(gw, cookie_val, "?view=observed")
+        assert marker.encode("utf-8") not in passthrough_body
+        assert b"[redaction unavailable]" in passthrough_body
+        passthrough = json.loads(passthrough_body.decode("utf-8"))
+        assert passthrough["freshness"] == "unknown"
+        assert passthrough["error"]["code"] == "status_redaction_unavailable"
