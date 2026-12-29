@@ -28,7 +28,10 @@ import sqwidix.review_pipeline as review_pipeline_module
 from sqwidix.nextgen_program_adapter import NextGenProgramAdapter, NextGenProgramError, _ParentReviewPipeline
 from sqwidix.nextgen_program_store import GenerationReview
 from sqwidix.nextgen_provider_adapter import trusted_provider_runner
-from sqwidix.nextgen_provider_runtime import ProviderConfigError, ProviderReviewerGateway
+import sqwidix.nextgen_provider_runtime as provider_runtime
+from sqwidix.nextgen_provider_runtime import (
+    ProviderComposition, ProviderConfigError, ProviderReviewerGateway, ProviderRoute,
+)
 from sqwidix.nextgen_provider_cli import _composition, main
 from sqwidix.nextgen_review_artifact import ReviewArtifact
 from sqwidix.nextgen_review_models import ReviewError, canonical
@@ -1942,3 +1945,251 @@ def test_pair_flag_does_not_accept_boolean_value_or_old_runtime_kwargs(tmp_path)
             invoke(case, "run-offline", "--pair-reviews=true")
         assert failure.value.code == 2
         assert provider.calls == [] and not case["state"].exists()
+
+
+def _direct_composition(tmp_path, decision_ref, *, offline=None):
+    if offline is None:
+        offline = isinstance(decision_ref, str) and decision_ref.startswith("offline:loopback-mock:")
+    key = tmp_path / "route.key"
+    route = ProviderRoute(
+        "http://127.0.0.1:65535/v1" if offline else "https://provider.invalid/v1",
+        "mock-primary", str(key), 5.0, offline=offline,
+    )
+    return ProviderComposition(
+        str(tmp_path), "impl/nextgen-provider-test", "a" * 40, "b" * 40,
+        "provider-test", "task-one", "docs/result.txt", "offline candidate\n",
+        30.0, decision_ref, "sha256:" + "c" * 64, route,
+    )
+
+
+@pytest.mark.parametrize("decision_ref", [
+    "",
+    "offline:loopback-mock:",
+    "owner:one-time-live:",
+    "offline:loopback-mock:pass ",
+    "offline:loopback-mock: pass",
+    "offline:loopback-mock:bad suffix",
+    "offline:loopback-mock:bad\nsuffix",
+    "offline:loopback-mock:bad\tsuffix",
+    "offline:loopback-mock:\x00suffix",
+    "offline:loopback-mock:" + "a" * 129,
+    "owner:one-time-live:" + "a" * 129,
+    "offline:loopback-mock:" + "a" * 300,
+    "owner:one-time-live:" + "a" * 300,
+    "unknown:prefix",
+    "fixture:out-of-band-owner-approval",
+    "https://provider.invalid/v1",
+    "offline:loopback-mock",
+    "owner:one-time-live",
+    "offline:loopback-mock:-bad",
+    "offline:loopback-mock:.bad",
+    "offline:loopback-mock::bad",
+    "offline:loopback-mock:bad/",
+    " owner:one-time-live:x",
+    None,
+    7,
+    ["offline:loopback-mock:pass"],
+])
+def test_provider_composition_decision_ref_is_bounded_static_and_non_echoing(tmp_path, decision_ref):
+    with pytest.raises(ProviderConfigError) as failure:
+        _direct_composition(tmp_path, decision_ref)
+    assert str(failure.value) == "provider:decision_ref"
+    if isinstance(decision_ref, str) and decision_ref:
+        assert decision_ref not in str(failure.value)
+
+
+@pytest.mark.parametrize("decision_ref,offline", [
+    ("offline:loopback-mock:pass", True),
+    ("offline:loopback-mock:test-ack", True),
+    ("offline:loopback-mock:pair-reviews-profile-alias", True),
+    ("offline:loopback-mock:offline-inspection", True),
+    ("offline:loopback-mock:a", True),
+    ("offline:loopback-mock:0", True),
+    ("offline:loopback-mock:A_b.c:d-e", True),
+    ("offline:loopback-mock:" + "A" * 128, True),
+    ("owner:one-time-live:offline-ack", False),
+    ("owner:one-time-live:test-ack", False),
+    ("owner:one-time-live:inspection-not-consumed", False),
+    ("owner:one-time-live:a", False),
+    ("owner:one-time-live:" + "z" * 128, False),
+])
+def test_provider_composition_decision_ref_valid_grammar_preserved(tmp_path, decision_ref, offline):
+    value = _direct_composition(tmp_path, decision_ref, offline=offline)
+    assert value.decision_ref == decision_ref and value.offline is offline
+
+
+@pytest.mark.parametrize("command", [
+    "validate", "inspect-once", "run-offline", "run-once", "stop", "status", "integrate-once",
+])
+def test_cli_malformed_decision_ref_rejected_before_harness_key_ack_state_model(
+        tmp_path, monkeypatch, command):
+    provider = _synthetic_stub("malformed-decision-ref")
+    case = case_files(tmp_path, provider)
+    invalid_ref = "owner:one-time-live:bad suffix https://provider.invalid/v1 ack-canary"
+    case["body"]["decision_ref"] = invalid_ref
+    case["composition"].write_bytes(canonical(case["body"]))
+    case["composition"].chmod(0o600)
+    ack_path = tmp_path / "absent-live-ack.json"
+    counters = {
+        "composition_reads": 0, "harness_reads": 0, "ack_reads": 0, "other_reads": 0,
+        "route_loads": 0, "cred_check": 0, "cred_read": 0, "ack_consume": 0,
+        "match_ack": 0, "runner_calls": 0, "socket_attempts": 0,
+    }
+    original_read = provider_cli.read_private_json
+    original_bytes = provider_runtime._read_private_bytes
+
+    def read_spy(path):
+        if str(path) == str(case["composition"]):
+            counters["composition_reads"] += 1
+        elif str(path) == str(ack_path):
+            counters["ack_reads"] += 1
+        else:
+            counters["other_reads"] += 1
+        return original_read(path)
+
+    def bytes_spy(path, **kwargs):
+        if str(path) == str(case["composition"]):
+            return original_bytes(path, **kwargs)
+        counters["harness_reads"] += 1
+        raise AssertionError("harness or key read before decision ref validation")
+
+    def forbidden(label):
+        def reject(*_args, **_kwargs):
+            counters[label] += 1
+            raise AssertionError("forbidden edge reached before decision ref validation: " + label)
+        return reject
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+    monkeypatch.setattr(provider_runtime, "_read_private_bytes", bytes_spy)
+    monkeypatch.setattr(provider_cli, "load_provider_routes", forbidden("route_loads"))
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime._check_secret_reference", forbidden("cred_check"))
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", forbidden("cred_read"))
+    monkeypatch.setattr(provider_cli, "_consume_live_ack", forbidden("ack_consume"))
+    monkeypatch.setattr(provider_cli, "_matches_live_ack", forbidden("match_ack"))
+    monkeypatch.setattr(provider_cli, "trusted_provider_runner", forbidden("runner_calls"))
+    monkeypatch.setattr("socket.socket", forbidden("socket_attempts"))
+    extra = ()
+    if command == "run-once":
+        extra = ("--live-ack", str(ack_path))
+    elif command == "integrate-once":
+        extra = ("--destination", str(case["source"]), "--branch", case["body"]["branch"])
+    rc, out, err, _args = invoke(case, command, *extra)
+    assert rc == 2 and out == ""
+    assert err == canonical({"error": "provider:decision_ref"}).decode("utf-8") + "\n"
+    for forbidden_text in (invalid_ref, "provider.invalid", "ack-canary", "bad suffix",
+                           str(case["composition"]), str(case["harness"]), str(case["state"])):
+        assert forbidden_text not in err
+    assert counters == {
+        "composition_reads": 1, "harness_reads": 0, "ack_reads": 0, "other_reads": 0,
+        "route_loads": 0, "cred_check": 0, "cred_read": 0, "ack_consume": 0,
+        "match_ack": 0, "runner_calls": 0, "socket_attempts": 0,
+    }
+    assert provider.calls == []
+    assert not case["state"].exists() and not (case["state"] / "live-acks").exists()
+    assert not ack_path.exists()
+    assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("decision_ref,expected_mode", [
+    ("offline:loopback-mock:pass", "offline-loopback"),
+    ("offline:loopback-mock:test-ack", "offline-loopback"),
+    ("offline:loopback-mock:pair-reviews-profile-alias", "offline-loopback"),
+    ("offline:loopback-mock:offline-inspection", "offline-loopback"),
+    ("offline:loopback-mock:A_b.c:d-e", "offline-loopback"),
+    ("offline:loopback-mock:" + "a" * 128, "offline-loopback"),
+    ("owner:one-time-live:offline-ack", "live-ack-required"),
+    ("owner:one-time-live:test-ack", "live-ack-required"),
+    ("owner:one-time-live:inspection-not-consumed", "live-ack-required"),
+    ("owner:one-time-live:" + "z" * 128, "live-ack-required"),
+])
+def test_valid_decision_ref_cli_validation_behavior_unchanged(tmp_path, decision_ref, expected_mode):
+    provider = _synthetic_stub("valid-decision-ref")
+    case = case_files(tmp_path, provider)
+    case["body"]["decision_ref"] = decision_ref
+    case["composition"].write_bytes(canonical(case["body"]))
+    case["composition"].chmod(0o600)
+    if expected_mode == "live-ack-required":
+        case["harness"].write_text(case["harness"].read_text().replace(
+            'base_url = "' + provider.url + '"', 'base_url = "https://provider.invalid/v1"'))
+        case["harness"].chmod(0o600)
+    rc, out, err, _args = invoke(case, "validate")
+    assert rc == 0 and err == ""
+    result = json.loads(out)
+    assert result["status"] == "validated" and result["mode"] == expected_mode
+    assert result["provider_calls"] == 0 and result["candidate_created"] is False
+    composition = _composition(str(case["composition"]), str(case["harness"]))
+    assert composition.decision_ref == decision_ref
+    assert composition.offline is (expected_mode == "offline-loopback")
+    assert composition.config_digest == result["config_digest"]
+    assert composition.route_digest == result["route_sha256"]
+    assert provider.calls == []
+    assert not case["state"].exists()
+    assert_parent_clean(case)
+
+
+@pytest.mark.parametrize("invalid_ref", [
+    "unknown:prefix",
+    "fixture:out-of-band-owner-approval",
+    "offline:loopback-mock:",
+    "owner:one-time-live:",
+    "offline:loopback-mock:" + "a" * 129,
+    "owner:one-time-live:" + "a" * 129,
+    "offline:loopback-mock:bad suffix",
+    "offline:loopback-mock:bad\nsuffix",
+    "offline:loopback-mock:\x00suffix",
+    "https://provider.invalid/v1",
+])
+def test_cli_malformed_decision_ref_classes_rejected_raw_before_route_or_state(
+        tmp_path, monkeypatch, invalid_ref):
+    provider = _synthetic_stub("malformed-ref-class")
+    case = case_files(tmp_path, provider)
+    case["body"]["decision_ref"] = invalid_ref
+    case["composition"].write_bytes(canonical(case["body"]))
+    case["composition"].chmod(0o600)
+    counters = {"composition_reads": 0, "other_reads": 0, "route_loads": 0}
+    original_read = provider_cli.read_private_json
+
+    def read_spy(path):
+        if str(path) == str(case["composition"]):
+            counters["composition_reads"] += 1
+        else:
+            counters["other_reads"] += 1
+        return original_read(path)
+
+    def route_forbidden(*_args, **_kwargs):
+        counters["route_loads"] += 1
+        raise AssertionError("route load before decision ref validation")
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+    monkeypatch.setattr(provider_cli, "load_provider_routes", route_forbidden)
+    rc, out, err, _args = invoke(case, "validate")
+    assert rc == 2 and out == ""
+    assert err == canonical({"error": "provider:decision_ref"}).decode("utf-8") + "\n"
+    assert counters == {"composition_reads": 1, "other_reads": 0, "route_loads": 0}
+    assert invalid_ref not in err and str(case["composition"]) not in err
+    assert str(case["harness"]) not in err and str(case["state"]) not in err
+    assert provider.calls == [] and not case["state"].exists()
+    assert_parent_clean(case)
+
+
+def test_live_ack_matching_uses_same_bounded_ack_id_grammar(tmp_path):
+    provider = _synthetic_stub("ack-grammar")
+    case = case_files(tmp_path, provider, live=True)
+    ack_id = "A" + "b" * 127
+    case["body"]["decision_ref"] = "owner:one-time-live:" + ack_id
+    case["composition"].write_bytes(canonical(case["body"]))
+    case["composition"].chmod(0o600)
+    composition = _composition(str(case["composition"]), str(case["harness"]))
+    command = ["run-once", "--composition", str(case["composition"])]
+    raw = {
+        "format": provider_cli.ACK_FORMAT,
+        "ack_id": ack_id,
+        "one_time": True,
+        **provider_cli._live_ack_values(composition, command),
+    }
+    assert provider_cli._matches_live_ack(raw, composition, command) is True
+    raw["ack_id"] = "A" + "b" * 128
+    assert provider_cli._matches_live_ack(raw, composition, command) is False
+    raw["ack_id"] = ack_id
+    raw["one_time"] = 1
+    assert provider_cli._matches_live_ack(raw, composition, command) is False

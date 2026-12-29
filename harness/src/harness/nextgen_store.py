@@ -782,8 +782,11 @@ class NextGenStore:
                 self._validate_stored_backoff(task)
                 if self._paused(conn, task.intent.owner_id) or self.clock() < task.not_before_wall_seconds:
                     continue
-                if task.attempts >= task.intent.retry.max_attempts or not self._remaining(conn, task):
-                    conn.execute("UPDATE tasks SET status='blocked',reason='attempt-limit',revision=revision+1 WHERE task_id=?", (task.task_id,))
+                if task.attempts >= task.intent.retry.max_attempts:
+                    self._block_without_process(conn, run, task, "attempt-limit")
+                    continue
+                if not self._remaining(conn, task):
+                    self._block_without_process(conn, run, task, "attempt.budget_exhausted")
                     continue
                 eligible.append(task)
             if len(pending) >= policy.max_pending_candidates:
