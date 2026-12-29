@@ -133,6 +133,58 @@ function normalizeFollowupGoal(goal: string): string | null {
   return new TextEncoder().encode(trimmed).length <= MAX_LAUNCH_TEXT_BYTES ? trimmed : null;
 }
 
+/** Exact composer target identity. `folderToken` scopes the queue; it is not an authorization credential. */
+export interface FollowupHandoffTarget {
+  folderId: string | null;
+  folderToken: string;
+  threadId: string;
+}
+
+/** In-memory single-use claim copied from the exact queue row; never persisted. */
+export interface FollowupHandoffClaim {
+  claimId: string;
+  item: FollowupTask;
+  target: FollowupHandoffTarget;
+}
+
+/** Snapshot returned only when the exact claimed row was removed once. */
+export interface FollowupHandoffReceipt {
+  claimId: string;
+  item: FollowupTask;
+  target: FollowupHandoffTarget;
+}
+
+function validHandoffPart(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && !value.includes("\0");
+}
+
+function normalizeHandoffTarget(target: FollowupHandoffTarget | null | undefined): FollowupHandoffTarget | null {
+  if (!target || typeof target !== "object") return null;
+  const folderId = target.folderId ?? null;
+  if (folderId !== null && typeof folderId !== "string") return null;
+  if (typeof folderId === "string" && folderId.includes("\0")) return null;
+  if (!validHandoffPart(target.folderToken) || !validHandoffPart(target.threadId)) return null;
+  return { folderId, folderToken: target.folderToken, threadId: target.threadId };
+}
+
+function copyHandoffTarget(target: FollowupHandoffTarget): FollowupHandoffTarget {
+  return { folderId: target.folderId, folderToken: target.folderToken, threadId: target.threadId };
+}
+
+function sameHandoffTarget(a: FollowupHandoffTarget, b: FollowupHandoffTarget): boolean {
+  return a.folderId === b.folderId && a.folderToken === b.folderToken && a.threadId === b.threadId;
+}
+
+function handoffTargetKey(target: FollowupHandoffTarget): string {
+  return JSON.stringify([target.folderId, target.folderToken, target.threadId]);
+}
+
+/** Queue wire limit is re-checked before any receipt removes a row. */
+function validFollowupGoal(goal: unknown): goal is string {
+  return typeof goal === "string" && goal.trim().length > 0 && !goal.includes("\0") &&
+    new TextEncoder().encode(goal).length <= MAX_LAUNCH_TEXT_BYTES;
+}
+
 export interface CycleContextValue {
   engineMode: "fake" | "real";
   client: DesktopClient | null;
@@ -169,12 +221,16 @@ export interface CycleContextValue {
   editFollowup: (folderToken: string, threadId: string, id: string, goal: string, originalGoal: string) => boolean;
   cancelFollowup: (folderToken: string, threadId: string, id: string) => boolean;
   unfreezeFollowups: (folderToken: string, threadId: string) => void;
-  /** Pops the next queued follow-up goal so the caller can place it in the composer or launch it. */
-  popNextFollowup: (folderToken: string, threadId: string) => string | null;
-  /** Text another part of the UI asks the composer to take into its draft (the follow-up queue). */
-  composerRequest: string | null;
-  requestComposerText: (text: string) => void;
-  clearComposerRequest: () => void;
+  /** Current single pending queue-to-composer claim, or null. Never persisted. */
+  followupHandoff: FollowupHandoffClaim | null;
+  /** Snapshot the next row for the mounted exact target without removing the queue row. */
+  claimNextFollowup: (folderToken: string, threadId: string) => FollowupHandoffClaim | null;
+  /** Release a pending claim without touching the queue row (failure/refusal path). */
+  releaseFollowupHandoff: (claimId: string, target: FollowupHandoffTarget) => boolean;
+  /** Atomically verify target, endpoint and exact row, remove exactly that row, return receipt. */
+  completeFollowupHandoff: (claimId: string, target: FollowupHandoffTarget) => FollowupHandoffReceipt | null;
+  /** Register a mounted composer endpoint for its exact target; cleanup releases only its own registration. */
+  registerComposerEndpoint: (target: FollowupHandoffTarget) => () => void;
 }
 
 const CycleContext = createContext<CycleContextValue | null>(null);
@@ -279,14 +335,33 @@ export function CycleProvider({
   const realRunsRef = useRef(realRuns);
   realRunsRef.current = realRuns;
   const [queues, setQueues] = useState<StoredQueueState>(loadQueues);
-  const [composerRequest, setComposerRequest] = useState<string | null>(null);
+  const [followupHandoff, setFollowupHandoff] = useState<FollowupHandoffClaim | null>(null);
   const queuesRef = useRef(queues);
   const queueAlive = useRef(true);
+  const handoffRef = useRef<FollowupHandoffClaim | null>(null);
+  const endpointsRef = useRef(new Map<string, Set<number>>());
+  const endpointIdRef = useRef(0);
+  const currentFolderId = folderId ?? null;
+  const folderIdRef = useRef<string | null>(currentFolderId);
+  folderIdRef.current = currentFolderId;
+  const midCycleLockedRef = useRef(false);
 
   useEffect(() => {
     queueAlive.current = true;
-    return () => { queueAlive.current = false; };
+    return () => {
+      queueAlive.current = false;
+      handoffRef.current = null;
+      endpointsRef.current.clear();
+    };
   }, []);
+
+  // A folder switch while a claim is pending releases the claim only; the queue row stays intact.
+  useEffect(() => {
+    const claim = handoffRef.current;
+    if (!claim || claim.target.folderId === currentFolderId) return;
+    handoffRef.current = null;
+    if (queueAlive.current) setFollowupHandoff(null);
+  }, [currentFolderId]);
 
   useEffect(() => {
     setFakeRuns(fakeTransport?.listAll() ?? []);
@@ -380,6 +455,7 @@ export function CycleProvider({
   const midCycleLocked = Boolean(
     activeCycle && !isTerminalCycle(activeCycle.state),
   );
+  midCycleLockedRef.current = midCycleLocked;
 
   // Mutate only the latest owner-local ref; stale callbacks cannot write after disposal.
   const updateQueues = useCallback((getNext: (previous: StoredQueueState) => StoredQueueState): boolean => {
@@ -610,14 +686,115 @@ export function CycleProvider({
     updateQueues(prev => ({ ...prev, frozen: { ...prev.frozen, [key]: false } }));
   }, [updateQueues]);
 
-  const popNextFollowup = useCallback((folderToken: string, threadId: string): string | null => {
+  const clearHandoffClaim = useCallback((claimId?: string): void => {
+    const current = handoffRef.current;
+    if (!current || (claimId !== undefined && current.claimId !== claimId)) return;
+    handoffRef.current = null;
+    if (queueAlive.current) setFollowupHandoff(null);
+  }, []);
+
+  const hasActiveEndpoint = useCallback((target: FollowupHandoffTarget): boolean => {
+    const set = endpointsRef.current.get(handoffTargetKey(target));
+    return Boolean(set && set.size > 0);
+  }, []);
+
+  const registerComposerEndpoint = useCallback((target: FollowupHandoffTarget): (() => void) => {
+    const normalized = normalizeHandoffTarget(target);
+    if (!normalized || !queueAlive.current) return () => {};
+    const key = handoffTargetKey(normalized);
+    let set = endpointsRef.current.get(key);
+    if (!set) {
+      set = new Set<number>();
+      endpointsRef.current.set(key, set);
+    }
+    const id = ++endpointIdRef.current;
+    set.add(id);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      const current = endpointsRef.current.get(key);
+      if (!current) return;
+      current.delete(id);
+      if (current.size > 0) return;
+      endpointsRef.current.delete(key);
+      const claim = handoffRef.current;
+      if (claim && sameHandoffTarget(claim.target, normalized)) clearHandoffClaim(claim.claimId);
+    };
+  }, [clearHandoffClaim]);
+
+  const claimNextFollowup = useCallback((folderToken: string, threadId: string): FollowupHandoffClaim | null => {
     if (!queueAlive.current) return null;
-    const key = `${folderToken}:${threadId}`, state = queuesRef.current;
+    const target = normalizeHandoffTarget({ folderId: folderIdRef.current, folderToken, threadId });
+    if (!target || handoffRef.current || !hasActiveEndpoint(target) || midCycleLockedRef.current) return null;
+    const key = `${target.folderToken}:${target.threadId}`;
+    const state = queuesRef.current;
     const next = state.items[key]?.[0];
-    if (!next || state.frozen[key] || midCycleLocked) return null;
-    const removed = updateQueues(prev => ({ ...prev, items: { ...prev.items, [key]: (prev.items[key] ?? []).filter(item => item.id !== next.id) } }));
-    return removed ? next.goal : null;
-  }, [midCycleLocked, updateQueues]);
+    if (!next || state.frozen[key]) return null;
+    if (typeof next.id !== "string" || next.id.length === 0 || typeof next.goal !== "string" ||
+        typeof next.createdAt !== "number" || !Number.isFinite(next.createdAt)) return null;
+    const claim: FollowupHandoffClaim = {
+      claimId: newId(),
+      item: { id: next.id, goal: next.goal, createdAt: next.createdAt },
+      target: copyHandoffTarget(target),
+    };
+    handoffRef.current = claim;
+    setFollowupHandoff(claim);
+    return { claimId: claim.claimId, item: { ...claim.item }, target: { ...claim.target } };
+  }, [hasActiveEndpoint]);
+
+  const releaseFollowupHandoff = useCallback((claimId: string, target: FollowupHandoffTarget): boolean => {
+    if (!queueAlive.current) return false;
+    const claim = handoffRef.current;
+    if (!claim || claim.claimId !== claimId) return false;
+    const requested = normalizeHandoffTarget(target);
+    if (!requested || !sameHandoffTarget(claim.target, requested)) return false;
+    clearHandoffClaim(claim.claimId);
+    return true;
+  }, [clearHandoffClaim]);
+
+  const completeFollowupHandoff = useCallback((claimId: string, target: FollowupHandoffTarget): FollowupHandoffReceipt | null => {
+    if (!queueAlive.current) return null;
+    const claim = handoffRef.current;
+    if (!claim || claim.claimId !== claimId) return null;
+    const requested = normalizeHandoffTarget(target);
+    if (!requested || !sameHandoffTarget(claim.target, requested)) return null;
+    if (!hasActiveEndpoint(claim.target) ||
+        (folderIdRef.current ?? null) !== claim.target.folderId ||
+        midCycleLockedRef.current ||
+        !validFollowupGoal(claim.item.goal)) {
+      clearHandoffClaim(claim.claimId);
+      return null;
+    }
+    const key = `${claim.target.folderToken}:${claim.target.threadId}`;
+    if (queuesRef.current.frozen[key]) {
+      clearHandoffClaim(claim.claimId);
+      return null;
+    }
+    const claimItem = claim.item;
+    const exact = (queuesRef.current.items[key] ?? []).find(item =>
+      item.id === claimItem.id && item.goal === claimItem.goal && item.createdAt === claimItem.createdAt);
+    if (!exact) {
+      clearHandoffClaim(claim.claimId);
+      return null;
+    }
+    const accepted: FollowupTask = { id: exact.id, goal: exact.goal, createdAt: exact.createdAt };
+    const removed = updateQueues(prev => {
+      const current = prev.items[key] ?? [];
+      const index = current.findIndex(item =>
+        item.id === claimItem.id && item.goal === claimItem.goal && item.createdAt === claimItem.createdAt);
+      if (index < 0) return prev;
+      const next = [...current];
+      next.splice(index, 1);
+      return { ...prev, items: { ...prev.items, [key]: next } };
+    });
+    if (!removed) {
+      clearHandoffClaim(claim.claimId);
+      return null;
+    }
+    clearHandoffClaim(claim.claimId);
+    return { claimId: claim.claimId, item: accepted, target: { ...claim.target } };
+  }, [clearHandoffClaim, hasActiveEndpoint, updateQueues]);
 
   const value: CycleContextValue = {
     engineMode,
@@ -651,10 +828,11 @@ export function CycleProvider({
     editFollowup,
     cancelFollowup,
     unfreezeFollowups,
-    popNextFollowup,
-    composerRequest,
-    requestComposerText: setComposerRequest,
-    clearComposerRequest: () => setComposerRequest(null),
+    followupHandoff,
+    claimNextFollowup,
+    releaseFollowupHandoff,
+    completeFollowupHandoff,
+    registerComposerEndpoint,
   };
 
   return <CycleContext.Provider value={value}>{children}</CycleContext.Provider>;

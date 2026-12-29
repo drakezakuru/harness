@@ -5,8 +5,9 @@ import { parseBtwCommand, useOptionalBtw } from "../components/BtwPopover";
 import Icon from "../components/icons";
 import TranscriptExport from "../components/transcriptExport";
 import { filterCheckPresets, matchCheckPresetCommand, resolvePresetMode } from "../cycle/presets";
-import { parseCycleTrigger, useOptionalCycle } from "../cycle/store";
+import { parseCycleTrigger, previewFolderToken, useOptionalCycle, type FollowupHandoffTarget } from "../cycle/store";
 import type { CycleBudget } from "../cycle/types";
+import { MAX_LAUNCH_TEXT_BYTES } from "../../shared/cycle-launch";
 import { useQualityShift } from "../quality/useQualityShift";
 import { chatCount } from "./chatCounts";
 import { AccessModeChip, DeadlineChip, ProjectPicker } from "./ComposerChips";
@@ -34,6 +35,17 @@ const SLASH_BUILTINS = [
   { slug: "cycle", en: "Start a cycle with explicit goal", ru: "Запустить цикл с явной целью" },
   { slug: "btw", en: "Ask a side question without steering", ru: "Побочный вопрос без прерывания цикла" },
 ] as const;
+
+type HandoffRefusal = "composer-limit" | "queue-limit";
+
+function matchesHandoffTarget(a: FollowupHandoffTarget, b: FollowupHandoffTarget): boolean {
+  return a.folderId === b.folderId && a.folderToken === b.folderToken && a.threadId === b.threadId;
+}
+
+function queueGoalWithinLimit(goal: unknown): goal is string {
+  return typeof goal === "string" && goal.trim().length > 0 && !goal.includes("\0") &&
+    new TextEncoder().encode(goal).length <= MAX_LAUNCH_TEXT_BYTES;
+}
 
 export default function Composer({ narrow = false }: { narrow?: boolean }) {
   const {
@@ -109,6 +121,7 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   const [customOpen, setCustomOpen] = useState(false);
   // Why the last Enter did not launch (cleared as soon as the draft changes).
   const [blocked, setBlocked] = useState<string | null>(null);
+  const [handoffRefusal, setHandoffRefusal] = useState<HandoffRefusal | null>(null);
 
   const input = useRef<HTMLTextAreaElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -116,15 +129,6 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   const attachInput = useRef<HTMLInputElement>(null);
   const [steering, setSteering] = useState(false);
   const steeringRef = useRef(false);
-
-  // Another part of the UI (the follow-up queue) hands a text to the composer draft.
-  const requested = cycle?.composerRequest ?? null;
-  useEffect(() => {
-    if (requested === null) return;
-    setDraft(requested);
-    cycle?.clearComposerRequest();
-    input.current?.focus();
-  }, [requested, cycle, setDraft]);
 
   const setAccessMode = useCallback((next: AccessMode) => {
     setAccessModeState(next);
@@ -180,6 +184,68 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   const latestDraft = useRef({ text: draft, context: draftContext });
   latestDraft.current = { text: draft, context: draftContext };
   const validation = useId(), value = draft.trim(), tooLong = value.length > 20_000;
+
+  // Two-phase queue → composer handoff: mount an exact endpoint, then claim/receipt into the draft.
+  // Target matches CyclePanel.tsx:58 for both the preview token and the active run token.
+  const hasCycle = Boolean(cycle);
+  const cycleMode = cycle?.engineMode;
+  const activeCycleToken = cycle?.activeCycle?.folderToken;
+  const handoffFolderToken = hasCycle
+    ? activeCycleToken ?? (cycleMode === "fake" ? previewFolderToken(folderId ?? "local-preview") : folderId)
+    : null;
+  const handoffThreadId = thread?.id ?? "default";
+  const handoffTarget = useMemo<FollowupHandoffTarget | null>(
+    () => (hasCycle && handoffFolderToken
+      ? { folderId: folderId ?? null, folderToken: handoffFolderToken, threadId: handoffThreadId }
+      : null),
+    [hasCycle, handoffFolderToken, folderId, handoffThreadId],
+  );
+  const registerComposerEndpoint = cycle?.registerComposerEndpoint;
+  const completeFollowupHandoff = cycle?.completeFollowupHandoff;
+  const releaseFollowupHandoff = cycle?.releaseFollowupHandoff;
+  const followupHandoff = cycle?.followupHandoff ?? null;
+  const processedHandoffRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!registerComposerEndpoint || !handoffTarget) return;
+    return registerComposerEndpoint(handoffTarget);
+  }, [registerComposerEndpoint, handoffTarget]);
+
+  useEffect(() => {
+    setHandoffRefusal(null);
+  }, [handoffTarget?.folderId, handoffTarget?.folderToken, handoffTarget?.threadId]);
+
+  useEffect(() => {
+    if (!followupHandoff || !handoffTarget || !completeFollowupHandoff || !releaseFollowupHandoff) return;
+    if (!matchesHandoffTarget(followupHandoff.target, handoffTarget)) return;
+    if (processedHandoffRef.current === followupHandoff.claimId) return;
+    processedHandoffRef.current = followupHandoff.claimId;
+    const goal = followupHandoff.item.goal;
+    if (!queueGoalWithinLimit(goal)) {
+      setHandoffRefusal("queue-limit");
+      releaseFollowupHandoff(followupHandoff.claimId, handoffTarget);
+      return;
+    }
+    const existingDraft = latestDraft.current.text;
+    const mergedDraft = existingDraft === "" ? goal : `${existingDraft}\n\n${goal}`;
+    if (mergedDraft.trim().length > 20_000) {
+      setHandoffRefusal("composer-limit");
+      releaseFollowupHandoff(followupHandoff.claimId, handoffTarget);
+      return;
+    }
+    const receipt = completeFollowupHandoff(followupHandoff.claimId, handoffTarget);
+    if (!receipt) return;
+    if (receipt.claimId !== followupHandoff.claimId ||
+        receipt.item.id !== followupHandoff.item.id ||
+        receipt.item.goal !== followupHandoff.item.goal ||
+        receipt.item.createdAt !== followupHandoff.item.createdAt ||
+        !matchesHandoffTarget(receipt.target, handoffTarget)) {
+      return;
+    }
+    setDraft(mergedDraft);
+    input.current?.focus();
+    setHandoffRefusal(null);
+  }, [followupHandoff, handoffTarget, completeFollowupHandoff, releaseFollowupHandoff, setDraft]);
 
   useLayoutEffect(() => {
     const el = input.current; if (!el) return;
@@ -523,6 +589,13 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
 
         {blocked && (
           <p className="hc-validation" role="status">{blocked}</p>
+        )}
+        {handoffRefusal && (
+          <p className="hc-validation" role="alert" data-error-code={handoffRefusal === "composer-limit" ? "followup_composer_limit" : "followup_queue_limit"}>
+            {handoffRefusal === "composer-limit"
+              ? t("Follow-up not added: the combined draft would exceed 20,000 characters.", "Задача не добавлена: объединённый черновик превысит 20 000 символов.")
+              : t("Follow-up not added: the queued goal is over the text limit.", "Задача не добавлена: цель в очереди превышает лимит текста.")}
+          </p>
         )}
         {tooLong && (
           <p className="hc-validation" id={validation} role="status">

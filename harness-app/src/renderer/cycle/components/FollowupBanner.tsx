@@ -1,16 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { useCycle } from "../store";
 import type { FollowupTask } from "../types";
+
+type RowEditState = "editing" | "failed";
 
 function FollowupRow({
   item,
   onEdit,
   onCancel,
+  onEditingStateChange,
 }: {
   item: FollowupTask;
   onEdit: (goal: string, originalGoal: string) => boolean;
   onCancel: () => boolean;
+  onEditingStateChange: (state: RowEditState | "idle") => void;
 }) {
   const { t } = useI18n();
   const [editing, setEditing] = useState(false);
@@ -18,22 +22,29 @@ function FollowupRow({
   const [originalGoal, setOriginalGoal] = useState(item.goal);
   const [saveFailed, setSaveFailed] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const editingStateRef = useRef(onEditingStateChange);
+  editingStateRef.current = onEditingStateChange;
 
   // Focus only follows an explicit Edit click, never an async queue refresh.
   useEffect(() => {
     if (editing) editor.current?.focus();
   }, [editing]);
 
+  // A row removed/re-keyed while editing must not leave Next blocked by a stale per-row flag.
+  useEffect(() => () => { editingStateRef.current("idle"); }, []);
+
   function beginEdit() {
     setDraft(item.goal);
     setOriginalGoal(item.goal);
     setSaveFailed(false);
     setEditing(true);
+    editingStateRef.current("editing");
   }
 
   function discardEdit() {
     setEditing(false);
     setSaveFailed(false);
+    editingStateRef.current("idle");
   }
 
   return (
@@ -45,9 +56,11 @@ function FollowupRow({
             if (onEdit(draft, originalGoal)) {
               setEditing(false);
               setSaveFailed(false);
+              editingStateRef.current("idle");
             } else {
               // Keep authored input visible; a stale save must not overwrite or submit anything.
               setSaveFailed(true);
+              editingStateRef.current("failed");
             }
           }}
         >
@@ -60,6 +73,7 @@ function FollowupRow({
             onChange={(event) => {
               setDraft(event.currentTarget.value);
               setSaveFailed(false);
+              editingStateRef.current("editing");
             }}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
@@ -102,9 +116,10 @@ function FollowupRow({
 }
 
 /**
- * Queued follow-ups of a task. «Next» hands the goal to the composer (W046-05: no form — Enter starts it).
+ * Queued follow-ups of a task. «Next» asks the mounted composer for this exact target to claim the
+ * next row; the row stays queued until the composer verifies and returns a single-use receipt.
  * Edit/cancel are local pending-row actions; they never start, steer, or change permissions of a cycle.
- * The banner stays studio-free; the composer consumes `composerRequest` into its draft only after Next.
+ * The banner stays studio-free; the composer consumes `followupHandoff` through its registered endpoint.
  */
 export default function FollowupBanner({ folderToken, threadId }: { folderToken: string; threadId: string }) {
   const {
@@ -112,13 +127,31 @@ export default function FollowupBanner({ folderToken, threadId }: { folderToken:
     editFollowup,
     cancelFollowup,
     unfreezeFollowups,
-    popNextFollowup,
-    requestComposerText,
+    claimNextFollowup,
+    followupHandoff,
     midCycleLocked,
   } = useCycle();
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [claimRefused, setClaimRefused] = useState(false);
+  const [rowEditStates, setRowEditStates] = useState<Record<string, RowEditState>>({});
+  useEffect(() => { setClaimRefused(false); }, [folderToken, threadId]);
+  const setRowEditState = useCallback((id: string, state: RowEditState | "idle") => {
+    setRowEditStates((prev) => {
+      if (state === "idle") {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      }
+      if (prev[id] === state) return prev;
+      return { ...prev, [id]: state };
+    });
+  }, []);
   const { items, frozen } = followupsFor(folderToken, threadId);
+  const editingOpen = Object.keys(rowEditStates).length > 0;
+  const saveFailedOpen = Object.values(rowEditStates).includes("failed");
+  const handoffPending = followupHandoff !== null;
 
   if (items.length === 0 && !frozen) return null;
 
@@ -133,7 +166,14 @@ export default function FollowupBanner({ folderToken, threadId }: { folderToken:
           {t(`Queued follow-ups (${items.length})`, `В очереди (${items.length})`)}
         </button>
         {items.length > 0 && !frozen && !midCycleLocked && (
-          <button type="button" onClick={() => { const next = popNextFollowup(folderToken, threadId); if (next !== null) requestComposerText(next); }}>
+          <button
+            type="button"
+            disabled={editingOpen || handoffPending}
+            onClick={() => {
+              if (editingOpen) return;
+              setClaimRefused(claimNextFollowup(folderToken, threadId) === null);
+            }}
+          >
             {t("Next in composer", "Следующий в поле ввода")}
           </button>
         )}
@@ -148,6 +188,22 @@ export default function FollowupBanner({ folderToken, threadId }: { folderToken:
           </>
         )}
       </div>
+      {editingOpen && (
+        <p role={saveFailedOpen ? "status" : "alert"} data-error-code="followup_editing">
+          {t(
+            "Finish or discard the queued follow-up edit before using Next in composer.",
+            "Завершите или отмените редактирование задачи в очереди, прежде чем использовать «Следующий в поле ввода».",
+          )}
+        </p>
+      )}
+      {claimRefused && (
+        <p role="alert" data-error-code="followup_claim_refused">
+          {t(
+            "Next was not handed off. Check that the composer is open for this task and the queue is not locked.",
+            "Не удалось передать задачу в поле ввода. Проверьте, что поле ввода открыто для этой задачи и очередь не заблокирована.",
+          )}
+        </p>
+      )}
       {expanded && (
         <ul>
           {items.map((item) => (
@@ -156,6 +212,7 @@ export default function FollowupBanner({ folderToken, threadId }: { folderToken:
               item={item}
               onEdit={(goal, originalGoal) => editFollowup(folderToken, threadId, item.id, goal, originalGoal)}
               onCancel={() => cancelFollowup(folderToken, threadId, item.id)}
+              onEditingStateChange={(state) => setRowEditState(item.id, state)}
             />
           ))}
         </ul>
