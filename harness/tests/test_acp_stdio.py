@@ -639,7 +639,12 @@ class _ExplodingPort(ToolPort):
     def web_fetch(self, url: str) -> str:
         raise RuntimeError("offline port exploded")
 
-    def spawn(self, role: str, goal: str, *args: Any, **kwargs: Any) -> str:
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False,
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str:
         raise RuntimeError("offline port exploded")
 
     def wait_children(self, child_id: str | None = None) -> str:
