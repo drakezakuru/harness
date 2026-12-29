@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas ogre bridge fixture — patrol starts ON (aria-pressed)</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720" role="img" aria-label="Ogre patrolling a stone bridge at dusk"></canvas>
+<div id="controls"><button id="patrol" type="button" aria-pressed="true">Patrol: on</button></div>
+<script>
+(function () {
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  // A correct scene may start with patrol already ON; the checker normalizes the
+  // semantically truthful aria-pressed state to OFF before sampling the idle base.
+  var active = true;
+  function draw(t) {
+    var sky = ctx.createLinearGradient(0, 0, 0, 720);
+    sky.addColorStop(0, "#111a33");
+    sky.addColorStop(1, "#2a1d33");
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, 960, 720);
+    // Cliff and stone arch bridge
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(240, 420, 480, 500);
+    ctx.quadraticCurveTo(720, 580, 960, 500); ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.strokeStyle = "#475569"; ctx.lineWidth = 46; ctx.beginPath();
+    ctx.moveTo(40, 548); ctx.quadraticCurveTo(480, 452, 920, 548); ctx.stroke();
+    ctx.strokeStyle = "#334155"; ctx.lineWidth = 10; ctx.beginPath();
+    ctx.moveTo(40, 520); ctx.quadraticCurveTo(480, 424, 920, 520); ctx.stroke();
+    ctx.fillStyle = "#0f172a";
+    ctx.beginPath(); ctx.moveTo(0, 620); ctx.lineTo(960, 620); ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    // The patrol stop is its guard post at the centre bay.
+    var x = active ? 480 + Math.sin(t / 280) * 140 : 480;
+    ctx.fillStyle = "rgba(2, 6, 23, 0.5)";
+    ctx.beginPath(); ctx.ellipse(x, 506, 70, 18, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#3f6212";
+    ctx.beginPath(); ctx.rect(x - 40, 420, 80, 84); ctx.fill();
+    ctx.beginPath(); ctx.arc(x - 40, 432, 18, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 40, 432, 18, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.beginPath(); ctx.arc(x, 394, 48, 0, Math.PI * 2); ctx.fill();
+    // Horns, eyes and mouth
+    ctx.fillStyle = "#365314";
+    ctx.beginPath(); ctx.moveTo(x - 38, 372); ctx.lineTo(x - 16, 346); ctx.lineTo(x - 6, 382); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x + 38, 372); ctx.lineTo(x + 16, 346); ctx.lineTo(x + 6, 382); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#f8fafc";
+    ctx.beginPath(); ctx.arc(x - 16, 390, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 16, 390, 6, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#1a2e05"; ctx.lineWidth = 6; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(x - 18, 418); ctx.quadraticCurveTo(x, 430, x + 18, 418); ctx.stroke();
+    ctx.strokeStyle = "#78350f"; ctx.lineWidth = 12;
+    ctx.beginPath(); ctx.moveTo(x + 42, 448); ctx.lineTo(x + 108, 400); ctx.stroke();
+    // Animated torchlight on the right pier
+    var flicker = 1 + 0.11 * Math.sin(t / 110);
+    var tx = 706, ty = 404;
+    ctx.strokeStyle = "#7c2d12"; ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.moveTo(tx, ty + 34); ctx.lineTo(tx + 12, 560); ctx.stroke();
+    var glow = ctx.createRadialGradient(tx, ty, 2, tx, ty, 48 * flicker);
+    glow.addColorStop(0, "rgba(251, 191, 36, 0.9)");
+    glow.addColorStop(1, "rgba(245, 158, 11, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(tx, ty, 48 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.moveTo(tx, ty - 30 * flicker);
+    ctx.quadraticCurveTo(tx + 18, ty - 6, tx, ty + 22 * flicker);
+    ctx.quadraticCurveTo(tx - 18, ty - 6, tx, ty - 30 * flicker); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

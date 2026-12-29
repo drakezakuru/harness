@@ -1,0 +1,271 @@
+"""Real-browser control checks for the CAN-02 patrol toggle (C3).
+
+These tests execute the actual ``checks/corpus.py`` browser path in real
+Chromium through Playwright. They are marked ``browser_artifacts`` so the CI
+browser step discovers and runs them; Playwright is required, never skipped.
+
+When a preinstalled Chromium binary is available locally, set
+``SQWIDIX_BROWSER_EXECUTABLE`` to its path. CI leaves the variable unset and
+lets Playwright launch its own installed Chromium (``playwright install``).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from checks.corpus import (
+    FIXTURES,
+    _new_page,
+    _page_issues,
+    _toggle,
+    _toggle_state,
+    check_artifact,
+)
+
+ON_FIXTURE = "ogre-canvas-on-valid.html"
+NO_PATROL_FIXTURE = "ogre-canvas-no-patrol.html"
+_CHROMIUM_ENV = "SQWIDIX_BROWSER_EXECUTABLE"
+
+_CONTROLS_HTML = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Patrol control states</title></head>
+<body>
+  <button id="plain" type="button">Patrol: on</button>
+  <div id="switch" role="switch" aria-label="Patrol"></div>
+  <button id="pressed-on" type="button" aria-pressed="true">Patrol on</button>
+  <button id="pressed-off" type="button" aria-pressed="false">Patrol off</button>
+  <input id="checked-on" type="checkbox" checked aria-label="Patrol on">
+  <input id="checked-off" type="checkbox" aria-label="Patrol off">
+</body>
+</html>
+"""
+
+# A canvas scene that starts with patrol ON but exposes only a plain button
+# without aria-pressed or a checked input: the checker must fail closed, never
+# guess the missing state or turn the unsupported scene into a pass.
+_PLAIN_ON_SCENE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canvas ogre fixture — unsupported plain toggle starting ON</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button">Patrol: on</button></div>
+<script>
+(function () {
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = true;
+  function draw(t) {
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    var x = active ? 480 + Math.sin(t / 280) * 140 : 480;
+    var flicker = 1 + 0.11 * Math.sin(t / 110);
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(706, 404, 42 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.beginPath(); ctx.arc(x, 420, 48, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#f8fafc";
+    ctx.beginPath(); ctx.arc(x - 16, 410, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 16, 410, 8, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def _chromium_executable() -> str | None:
+    value = os.environ.get(_CHROMIUM_ENV, "").strip()
+    if not value:
+        return None
+    candidate = Path(value)
+    if not candidate.is_file():
+        raise AssertionError(f"{_CHROMIUM_ENV} does not point at a file: {value}")
+    return str(candidate)
+
+
+class _ChromiumLauncher:
+    def __init__(self, chromium: Any, executable: str | None) -> None:
+        self._chromium = chromium
+        self._executable = executable
+
+    def launch(self, **kwargs: Any) -> Any:
+        if self._executable is not None:
+            kwargs.setdefault("executable_path", self._executable)
+        return self._chromium.launch(**kwargs)
+
+
+class _PlaywrightLauncher:
+    def __init__(self, playwright: Any, executable: str | None) -> None:
+        self.chromium = _ChromiumLauncher(playwright.chromium, executable)
+
+
+@contextlib.contextmanager
+def _chromium() -> Iterator[Any]:
+    from playwright.sync_api import sync_playwright  # required, not optional (V13-B04)
+
+    options: dict[str, Any] = {}
+    executable = _chromium_executable()
+    if executable is not None:
+        options["executable_path"] = executable
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(**options)
+        try:
+            yield browser
+        finally:
+            browser.close()
+
+
+def _check_artifact(scenario: str, path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    import checks.corpus as corpus
+
+    executable = _chromium_executable()
+    if executable is not None:
+        @contextlib.contextmanager
+        def _factory() -> Iterator[Any]:
+            from playwright.sync_api import sync_playwright  # required, not optional (V13-B04)
+
+            with sync_playwright() as playwright:
+                yield _PlaywrightLauncher(playwright, executable)
+
+        monkeypatch.setattr(corpus, "_playwright", lambda: _factory)
+    return corpus.check_artifact(scenario, path)
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_canvas_on_fixture_passes_with_normalization(monkeypatch):
+    fixture = FIXTURES / ON_FIXTURE
+    result = _check_artifact("CAN-02", fixture, monkeypatch)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["path"] == str(fixture.resolve())
+    assert details["mode"] == "canvas-frames"
+    assert details["torch_moved"] is True
+    assert details["patrol_moved"] is True
+    assert details["patrol_stopped"] is True
+    assert details["patrol_diff"] > details["idle_diff"]
+    assert details["patrol_cells"] > details["idle_cells"]
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_control_toggle_round_trip_on_fixture():
+    issues: list[dict[str, str]] = []
+    with _chromium() as browser:
+        page = _new_page(browser, (FIXTURES / ON_FIXTURE).resolve().as_uri(), issues)
+        try:
+            button = _toggle(page, "patrol")
+            assert button is not None
+            assert _toggle_state(button) is True
+            assert button.get_attribute("aria-pressed") == "true"
+
+            button.click()
+            assert _toggle_state(button) is False
+            assert button.get_attribute("aria-pressed") == "false"
+
+            button.click()
+            assert _toggle_state(button) is True
+            assert button.get_attribute("aria-pressed") == "true"
+        finally:
+            page.context.close()
+    assert issues == []
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_missing_toggle_state_is_unknown():
+    issues: list[dict[str, str]] = []
+    with _chromium() as browser:
+        context = browser.new_context(viewport={"width": 960, "height": 720})
+        page = context.new_page()
+        try:
+            _page_issues(page, issues, "about:blank")
+            page.set_content(_CONTROLS_HTML, wait_until="load")
+
+            plain = page.locator("#plain")
+            assert plain.get_attribute("aria-pressed") is None
+            assert plain.evaluate("(el) => el.checked") is None
+            assert _toggle_state(plain) is None  # unknown, never False
+
+            switch = page.locator("#switch")
+            assert switch.get_attribute("aria-pressed") is None
+            assert switch.evaluate("(el) => el.checked") is None
+            assert _toggle_state(switch) is None
+        finally:
+            context.close()
+    assert issues == []
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_explicit_toggle_states_are_truthful():
+    issues: list[dict[str, str]] = []
+    with _chromium() as browser:
+        context = browser.new_context(viewport={"width": 960, "height": 720})
+        page = context.new_page()
+        try:
+            _page_issues(page, issues, "about:blank")
+            page.set_content(_CONTROLS_HTML, wait_until="load")
+
+            assert _toggle_state(page.locator("#pressed-on")) is True
+            assert _toggle_state(page.locator("#pressed-off")) is False
+            assert _toggle_state(page.locator("#checked-on")) is True
+            assert _toggle_state(page.locator("#checked-off")) is False
+
+            checked = page.locator("#checked-on")
+            checked.evaluate("(el) => { el.checked = false; }")
+            assert _toggle_state(checked) is False
+            checked.evaluate("(el) => { el.checked = true; }")
+            assert _toggle_state(checked) is True
+        finally:
+            context.close()
+    assert issues == []
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_existing_no_patrol_fixture_stays_rejected(monkeypatch):
+    result = _check_artifact("CAN-02", FIXTURES / NO_PATROL_FIXTURE, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_unsupported_on_toggle_fails_closed(monkeypatch):
+    fixture_parent = FIXTURES.resolve()
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", suffix=".html",
+        prefix="tmp-plain-on-", dir=fixture_parent, delete=False,
+    )
+    temp_path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(_PLAIN_ON_SCENE)
+        assert temp_path.resolve().parent == fixture_parent
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+        assert result["passed"] is False, result
+        assert result["reason"] == "patrol_static", result
+    finally:
+        temp_path.unlink(missing_ok=True)
