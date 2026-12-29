@@ -74,10 +74,19 @@ def list_sessions(base_dir: Path) -> list[dict[str, Any]]:
 
 
 def export_session_markdown(base_dir: Path, session_id: str) -> str:
-    records = read_session_records(base_dir, session_id)
+    records, skipped = read_session_records_with_skips(base_dir, session_id)
     lines = [
         f"# Отчёт сессии `{session_id}`",
         "",
+    ]
+    if skipped:
+        lines += [
+            "## Предупреждения",
+            "",
+            f"- Пропущено повреждённых строк: {skipped}",
+            "",
+        ]
+    lines += [
         "## Дерево агентов",
         "",
         "```",
