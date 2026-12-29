@@ -890,7 +890,7 @@ def _cmd_run_impl(env: _Env) -> int:
     session_dir = Path(cfg.session.dir) / sid
     if args.resume:
         if not SESSION_ID.fullmatch(sid):
-            return _project_error(env, "invalid_session", f"недопустимое имя сессии: {sid!r}")
+            return _project_error(env, "invalid_session", "недопустимое имя сессии")
         if read_cancel_marker(session_dir) is not None:
             return _project_error(env, "session_cancelled", f"сессия {sid} отменена")
     prior_stop = deps.should_stop
@@ -1373,6 +1373,29 @@ def _cmd_sessions_server(env: _Env) -> int:
     cmd = args.sessions_cmd
     json_mode = args.json
     try:
+        # Pure guards first: unsupported commands and syntactically invalid non-`--last`
+        # ids must be answered before any owner client, credential, socket or source access.
+        if cmd in ("archive", "unarchive"):
+            return _unavailable(env, f"{cmd}: у серверного контракта нет такой операции (не имитируется)", json_mode)
+        if cmd in ("rewind", "restore"):
+            return _unavailable(env, "sessions rewind/restore работает с локальными чекпоинтами и write-journal; "
+                                     "используйте --offline", json_mode)
+        if cmd == "card":
+            return _unavailable(env, "sessions card работает с локальными сессиями; используйте --offline", json_mode)
+        if cmd != "list" and not getattr(args, "last", False):
+            guarded_sid = getattr(args, "session_id", None)
+            if guarded_sid is None:
+                if cmd in ("resume", "fork"):
+                    env.err("ошибка: нет серверных сессий (--last) или не указан id")
+                else:
+                    env.err("ошибка: нужен UUID серверной задачи")
+                return EXIT_USAGE
+            if not _is_uuid(guarded_sid):
+                env.err("ошибка: серверная сессия — это UUID задачи (локальные: --offline)")
+                return EXIT_USAGE
+        if cmd == "fork" and not getattr(args, "prompt", None):
+            env.err("ошибка: fork требует цель новой задачи (prompt)")
+            return EXIT_USAGE
         client = env.owner()
         if cmd == "list":
             tasks = [_server_task_view(t) for t in _harness_tasks(client)]
@@ -1383,13 +1406,6 @@ def _cmd_sessions_server(env: _Env) -> int:
             for t in ([] if json_mode else tasks):
                 env.out(f"{t['task_id']}  состояние={t['state']}  исход={t['result_outcome']}  цель={t['goal_preview']}")
             return EXIT_OK
-        if cmd in ("archive", "unarchive"):
-            return _unavailable(env, f"{cmd}: у серверного контракта нет такой операции (не имитируется)", json_mode)
-        if cmd in ("rewind", "restore"):
-            return _unavailable(env, "sessions rewind/restore работает с локальными чекпоинтами и write-journal; "
-                                     "используйте --offline", json_mode)
-        if cmd == "card":
-            return _unavailable(env, "sessions card работает с локальными сессиями; используйте --offline", json_mode)
         sid = _resolve_session(env, client)
         if cmd in ("resume", "fork") and sid is None:
             env.err("ошибка: нет серверных сессий (--last) или не указан id")
@@ -1573,11 +1589,11 @@ def _cmd_sessions_rewind(env: _Env, base: Path) -> int:
         env.err("ошибка: укажите session_id или --last")
         return EXIT_USAGE
     if not SESSION_ID.fullmatch(str(sid)):
-        env.err(f"ошибка: недопустимый id сессии: {str(sid)!r}")
+        env.err("ошибка: недопустимый id сессии (invalid_session_id)")
         return EXIT_USAGE
     session_dir = base / str(sid)
     if not session_dir.is_dir():
-        env.err(f"ошибка: сессия {sid} не найдена")
+        env.err("ошибка: сессия не найдена (session_not_found)")
         return EXIT_USAGE
     try:
         rewind = SessionRewind(session_dir, Path(env.cfg.workspace.root))
@@ -1657,8 +1673,17 @@ def _cmd_sessions_rewind(env: _Env, base: Path) -> int:
         else:
             env.out(f"  событие restore #{outcome.event_seq} добавлено в журнал сессии (история не удалена)")
         return EXIT_CONFLICT if outcome.conflicts else EXIT_OK
-    except (ToolError, SessionError, OSError) as exc:
-        env.err(f"ошибка rewind: {exc}")
+    except SessionExportGuardError as exc:
+        env.err(f"ошибка rewind: {_session_error_message(exc)}")
+        return EXIT_USAGE
+    except ToolError as exc:
+        env.err(f"ошибка rewind: {redact(str(exc))}")
+        return EXIT_USAGE
+    except SessionError as exc:
+        env.err(f"ошибка rewind: {_session_error_message(exc)}")
+        return EXIT_USAGE
+    except OSError:
+        env.err("ошибка rewind: локальная ошибка ввода-вывода")
         return EXIT_USAGE
 
 
@@ -1814,15 +1839,25 @@ def _cmd_sessions_export_summary(env: _Env) -> int:
     return output.exit_code
 
 
+_CARD_ERROR_TEXT: dict[str, str] = {
+    "invalid_session_id": "недопустимый идентификатор сессии",
+    "summary_card_missing": "карточка итога не найдена",
+    "summary_card_invalid_path": "небезопасный путь карточки итога",
+    "summary_card_too_large": "карточка итога превышает допустимый размер",
+    "summary_card_invalid": "карточка итога повреждена или несовместима",
+}
+
+
 def _cmd_sessions_card(env: _Env, base: Path) -> int:
     args = env.args
     json_mode = bool(getattr(args, "json", False))
     html_mode = bool(getattr(args, "html", False))
 
-    def _card_err(code: str, message: str) -> int:
-        env.err(f"ошибка: {message}")
+    def _card_err(code: str) -> int:
+        text = _CARD_ERROR_TEXT.get(code, "ошибка карточки итога")
+        env.err(f"ошибка: {text} ({code})")
         if json_mode:
-            _emit({"type": "error", "code": code, "message": code, "exit_code": EXIT_USAGE}, env.stdout)
+            _emit({"type": "error", "code": code, "message": text, "exit_code": EXIT_USAGE}, env.stdout)
         return EXIT_USAGE
 
     if json_mode and html_mode:
@@ -1831,12 +1866,12 @@ def _cmd_sessions_card(env: _Env, base: Path) -> int:
 
     sid = getattr(args, "session_id", None)
     if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
-        return _card_err("invalid_session_id", f"недопустимый id сессии: {str(sid)!r}")
+        return _card_err("invalid_session_id")
 
     card, err_code = _read_local_summary_card(base, sid)
     if err_code is not None or card is None:
         code = err_code or "summary_card_missing"
-        return _card_err(code, code)
+        return _card_err(code)
 
     # H08-S06-05: re-derive action statuses strictly from host metadata (never untrusted text).
     if isinstance(card.get("actions"), list):
@@ -1936,12 +1971,40 @@ def _cmd_sessions_local(env: _Env) -> int:
             return _unavailable(env, f"sessions {cmd} требует серверного режима ([server]+[owner]); локальная имитация не предоставляется",
                                 getattr(args, "json", False))
     except SessionExportGuardError as exc:
-        env.err(f"ошибка экспорта: {exc}")
+        message = _session_error_message(exc)
+        if cmd == "export":
+            env.err(f"ошибка экспорта: {message}")
+        else:
+            env.err(f"ошибка сессии: {message}")
         return EXIT_USAGE
     except SessionError as exc:
-        env.err(f"ошибка сессии: {exc}")
+        env.err(f"ошибка сессии: {_session_error_message(exc)}")
         return EXIT_USAGE
     return EXIT_USAGE
+
+
+_SESSION_ERROR_TEXT: dict[str, str] = {
+    "invalid_session_id": "недопустимый id сессии",
+    "session_not_found": "сессия не найдена",
+    "unsafe_session_source": "небезопасный или не приватный источник сессии",
+    "source_changed_during_read": "источник сессии изменён во время чтения",
+    "unsafe_output_path": "небезопасный путь вывода",
+    "session_summary_failed": "ошибка сводки сессии",
+    "summary_output_too_large": "сводка превышает допустимый размер",
+    "journal_line_too_large": "строка журнала превышает внутренний предел",
+}
+
+
+def _session_error_message(exc: BaseException) -> str:
+    """Static, contextual human text for a session-layer error without raw echoes."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,64}", code):
+        text = _SESSION_ERROR_TEXT.get(code, "ошибка сессии")
+        return f"{text} ({code})"
+    text = redact(str(exc)).strip()
+    if text.startswith("недопустимое имя сессии"):
+        return "недопустимое имя сессии"
+    return text or "ошибка сессии"
 
 
 def _normalize_last(env: _Env) -> int | None:
