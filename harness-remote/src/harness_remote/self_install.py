@@ -62,6 +62,42 @@ _RECEIPT_V1_REQUIRED = frozenset({
 })
 _RECEIPT_READ_ABSENT = "harness-receipt:absent\n"
 _RECEIPT_READ_PRESENT = "harness-receipt:present\n"
+_RECEIPT_READ_SCRIPT = (
+    "import os, stat, sys\n"
+    "def fail(code, message):\n"
+    "    sys.stderr.write(message + \"\\n\")\n"
+    "    sys.exit(code)\n"
+    "path = sys.argv[1]\n"
+    "try:\n"
+    "    info = os.lstat(path)\n"
+    "except FileNotFoundError:\n"
+    "    parent = os.path.dirname(path)\n"
+    "    try:\n"
+    "        parent_info = os.lstat(parent)\n"
+    "    except FileNotFoundError:\n"
+    "        pass\n"
+    "    except OSError:\n"
+    "        fail(4, \"install receipt is unreadable\")\n"
+    "    else:\n"
+    "        if stat.S_ISLNK(parent_info.st_mode) or not stat.S_ISDIR(parent_info.st_mode):\n"
+    "            fail(4, \"install receipt is unreadable\")\n"
+    "    sys.stdout.buffer.write(b\"harness-receipt:absent\\n\")\n"
+    "    sys.exit(0)\n"
+    "except OSError:\n"
+    "    fail(4, \"install receipt is unreadable\")\n"
+    "if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):\n"
+    "    fail(3, \"install receipt is not a regular file\")\n"
+    "try:\n"
+    "    with open(path, \"rb\") as handle:\n"
+    "        raw = handle.read()\n"
+    "except OSError:\n"
+    "    fail(4, \"install receipt is unreadable\")\n"
+    "try:\n"
+    "    raw.decode(\"utf-8\")\n"
+    "except UnicodeDecodeError:\n"
+    "    fail(5, \"install receipt is not valid JSON\")\n"
+    "sys.stdout.buffer.write(b\"harness-receipt:present\\n\" + raw)\n"
+)
 
 
 def _receipt_digest_ok(value: object) -> bool:
@@ -516,15 +552,7 @@ class SelfInstaller:
         return receipt
 
     def _read_receipt(self, install_id: str) -> dict[str, Any] | None:
-        quoted = _q(self._receipt_path(install_id))
-        command = (
-            f"if [ ! -e {quoted} ] && [ ! -L {quoted} ]; then printf '%s\\n' harness-receipt:absent; "
-            f"elif [ -L {quoted} ] || [ ! -f {quoted} ]; then "
-            "printf '%s\\n' 'install receipt is not a regular file' >&2; exit 3; "
-            f"elif [ ! -r {quoted} ]; then "
-            "printf '%s\\n' 'install receipt is unreadable' >&2; exit 4; "
-            f"else printf '%s\\n' harness-receipt:present; cat {quoted}; fi"
-        )
+        command = f"python3 -c {_q(_RECEIPT_READ_SCRIPT)} {_q(self._receipt_path(install_id))}"
         out = self._remote(command, retries=self.retries)
         if out == _RECEIPT_READ_ABSENT:
             return None
