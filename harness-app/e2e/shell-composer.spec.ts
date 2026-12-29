@@ -596,7 +596,7 @@ async function installStaleTerminalStatus(page: Page, state: TerminalEventKind, 
 }
 
 for (const state of TERMINAL_EVENT_KINDS) {
-  test(`terminal ${state} status with stale pending items keeps the Message composer and queue handoff available`, async ({ page }) => {
+  test(`terminal ${state} status with stale pending items keeps the Message composer available and follows the queue freeze contract`, async ({ page }) => {
     const goal = `Queued after stale ${state}`;
     await installStaleTerminalStatus(page, state, goal);
     await page.goto("/");
@@ -611,9 +611,19 @@ for (const state of TERMINAL_EVENT_KINDS) {
     await expect(page.getByRole("region", { name: "Permission request" })).toHaveCount(0);
     await expect(message).toBeEditable();
     await expect(queuedButton(page, 1)).toBeVisible();
-    await expect(nextInComposer(page)).toBeVisible();
+    await expect.poll(() => queueEntryCount(page, BRIDGE_QUEUE_KEY)).toBe(1);
+    if (state === "completed") {
+      // Completion keeps the queue live, so Next hands the row off without an extra step.
+      await expect(frozenBadge(page)).toHaveCount(0);
+      await expect(nextInComposer(page)).toBeVisible();
+    } else {
+      // Stopped/crashed runs freeze queued follow-ups until the owner explicitly resumes the queue.
+      await expect(frozenBadge(page)).toBeVisible();
+      await expect(nextInComposer(page)).toHaveCount(0);
+    }
     await openCycleDetails(page);
     await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", state);
+    if (state !== "completed") await resumeFrozenQueue(page);
     await handOffNext(page, goal, BRIDGE_QUEUE_KEY);
     await message.fill("Draft after stale terminal status");
     await expect(message).toHaveValue("Draft after stale terminal status");
