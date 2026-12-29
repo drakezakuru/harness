@@ -1053,7 +1053,12 @@ class NextGenStore:
             CandidateRef, GenerationExecution, read_composition_file,
         )
         from .nextgen_review_artifact import ReviewArtifact
-        root = (self.directory / "composition").resolve(strict=True)
+        try:
+            root = (self.directory / "composition").resolve(strict=True)
+        except (OSError, RuntimeError):
+            # A missing/replaced private composition root is an unavailable
+            # proof, never a raw path-bearing filesystem exception.
+            raise StoreError("program:nonpass_result_identity") from None
         try:
             result = find_generation_result(nonpass, root)
         except StoreError as exc:
@@ -1504,7 +1509,11 @@ class NextGenStore:
                     deadline_candidate = True
                 else:
                     try:
-                        result = find_generation_result(nonpass, (self.directory / "composition").resolve(strict=True))
+                        root = (self.directory / "composition").resolve(strict=True)
+                    except (OSError, RuntimeError):
+                        raise StoreError("program:nonpass_result_identity") from None
+                    try:
+                        result = find_generation_result(nonpass, root)
                     except StoreError as exc:
                         raise StoreError("program:nonpass_result_identity") from exc
                     if result.get("format") != "nextgen.execution-result.v1" \
@@ -1581,8 +1590,8 @@ class NextGenStore:
             # adapter failure cannot mint it.
             reason = "program.unknown"
         from .nextgen_program_store import GenerationNonpass
-        nonpass = GenerationNonpass(self._generation_identity(lease), "unknown", reason)
         try:
+            nonpass = GenerationNonpass(self._generation_identity(lease), "unknown", reason)
             with self.program().review_admission():
                 history = self.program().records(lease)
                 if any(item["kind"] == "candidate" for item in history):

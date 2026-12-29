@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+import shutil
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -320,6 +322,34 @@ class ProgramAdapterTest(IsolatedProgram):
             conn.commit()
         finally:
             side._root.close_connection(conn)
+
+    def remove_composition_root(self):
+        """Delete only the synthetic private composition root (owner fixture)."""
+        composition = Path(self.temp.name) / "state" / "composition"
+        for current, dirs, files in os.walk(composition, topdown=False):
+            os.chmod(current, 0o700)
+            for name in files:
+                target = Path(current) / name
+                if not target.is_symlink():
+                    os.chmod(target, 0o600)
+                    target.unlink()
+            for name in dirs:
+                target = Path(current) / name
+                if not target.is_symlink():
+                    os.chmod(target, 0o700)
+                    target.rmdir()
+        shutil.rmtree(composition)
+        self.assertFalse(composition.exists())
+
+    def corrupt_intake_intent(self, lease):
+        database = Path(self.temp.name) / "state" / "state.sqlite3"
+        conn = sqlite3.connect(database)
+        try:
+            conn.execute("UPDATE intake SET intent_json='{broken' WHERE task_id=?",
+                         (lease.task_id,))
+            conn.commit()
+        finally:
+            conn.close()
 
     def assert_deadline_terminal(self, nonpass, lease):
         self.assertEqual(nonpass.status, "unknown")
@@ -660,6 +690,87 @@ class ProgramAdapterTest(IsolatedProgram):
             self.assertFalse(self.store.outbox())
         self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
         self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+    def test_missing_composition_root_maps_typed_for_deadline_nonpass(self):
+        claim = self.deadline_store()
+        self.expire_after_real_processes()
+        outcome = self.adapter.generate(self.runner, claim)
+        self.assertIsInstance(outcome, GenerationNonpass)
+        task = self.store.task(self.intent.task_id)
+        events = self.store.events()
+        self.remove_composition_root()
+        with self.assertRaises(StoreError) as captured:
+            self.store.record_generation_nonpass(claim.lease, outcome)
+        self.assertIs(type(captured.exception), StoreError)
+        self.assertEqual(str(captured.exception), "program:nonpass_result_identity")
+        self.assertNotIn(self.temp.name, str(captured.exception))
+        self.assertNotIn("composition", str(captured.exception))
+        self.assertEqual(self.store.task(self.intent.task_id), task)
+        self.assertEqual(self.store.events(), events)
+        self.assertFalse(self.store.outbox())
+
+    def test_missing_composition_root_maps_typed_for_nondeadline_nonpass(self):
+        claim = self.deadline_store()
+        composition = (Path(self.temp.name) / "state" / "composition").resolve()
+        request = "gen-" + claim.lease.attempt_id
+        expected = composition / "executor" / request / "results" / (request + ".json")
+        nonpass = GenerationNonpass(self.generation_id_for(claim), "unknown", "builder_timeout",
+                                    (), str(expected), "0" * 64)
+        task = self.store.task(self.intent.task_id)
+        events = self.store.events()
+        self.remove_composition_root()
+        with self.assertRaises(StoreError) as captured:
+            self.store.record_generation_nonpass(claim.lease, nonpass)
+        self.assertIs(type(captured.exception), StoreError)
+        self.assertEqual(str(captured.exception), "program:nonpass_result_identity")
+        self.assertNotIn(self.temp.name, str(captured.exception))
+        self.assertNotIn("composition", str(captured.exception))
+        self.assertEqual(self.store.task(self.intent.task_id), task)
+        self.assertEqual(self.store.events(), events)
+        self.assertFalse(self.store.outbox())
+
+    def test_record_generation_nonpass_empty_unknown_still_records(self):
+        claim = self.deadline_store()
+        nonpass = GenerationNonpass(self.generation_id_for(claim), "unknown",
+                                    "attempt.component_unavailable:typed_component_unavailable")
+        # No sealed result path and no processes is the ordinary empty unknown
+        # shape from fail_generation; the parent transition must stay intact.
+        self.store.record_generation_nonpass(claim.lease, nonpass)
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.RETRY_WAIT)
+        self.assertEqual(task.reason, "attempt.component_unavailable:typed_component_unavailable")
+        self.assertIsNone(task.candidate_digest)
+        self.assertFalse(self.store.outbox())
+        history = self.store.program().records(claim.lease)
+        self.assertFalse(any(item["kind"] in {"nonpass", "candidate", "reviewed"}
+                             for item in history))
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+    def test_corrupt_parent_intent_maps_typed_in_fail_generation(self):
+        claim = self.deadline_store()
+        events = self.store.events()
+        self.corrupt_intake_intent(claim.lease)
+        with self.assertRaises(StoreError) as captured:
+            self.store.fail_generation(claim.lease,
+                "attempt.component_unavailable:typed_component_unavailable")
+        self.assertIs(type(captured.exception), StoreError)
+        self.assertEqual(str(captured.exception), "store:untrusted_data")
+        self.assertEqual(self.store.events(), events)
+        self.assertFalse(self.store.outbox())
+
+    def test_corrupt_parent_intent_maps_typed_in_record_generation_nonpass(self):
+        claim = self.deadline_store()
+        nonpass = GenerationNonpass(self.generation_id_for(claim), "unknown",
+                                    "attempt.component_unavailable:typed_component_unavailable")
+        events = self.store.events()
+        self.corrupt_intake_intent(claim.lease)
+        with self.assertRaises(StoreError) as captured:
+            self.store.record_generation_nonpass(claim.lease, nonpass)
+        self.assertIs(type(captured.exception), StoreError)
+        self.assertEqual(str(captured.exception), "store:untrusted_data")
+        self.assertEqual(self.store.events(), events)
+        self.assertFalse(self.store.outbox())
 
     def test_crash_gap_candidate_sidecar_is_preserved_and_blocked_unadmitted(self):
         claim = self.deadline_store()
