@@ -16,7 +16,8 @@ from sqwidix.nextgen_store import NextGenStore, StoreError
 from sqwidix.nextgen_supervisor import ProcessIdentityPort
 from sqwidix.nextgen_work import (
     AttemptBudget, ExecutionResult, FileEffect, OwnerGrant, ProcessEvidence, ProcessIdentity,
-    ReviewVerdict, RetryPolicy, RunStatus, StopSemantics, TaskStatus, WorkIntent, canonical_json, digest_json,
+    ReviewVerdict, RetryPolicy, RunStatus, StopSemantics, TaskStatus, WaitKind, WorkIntent,
+    canonical_json, digest_json,
 )
 
 
@@ -39,7 +40,7 @@ def fixture_repository(parent: Path) -> Path:
 
 
 def intent(binding, path="fixtures/one.txt", text="changed", *, number=1, owner="human:one", outcomes=None,
-           priority=100):
+           priority=100, retry=None, budget=None):
     grant_id = "grant-" + owner
     grant = type("Grant", (), {})()
     # Owner acceptance in this unit fixture is represented explicitly by the adapter,
@@ -54,7 +55,8 @@ def intent(binding, path="fixtures/one.txt", text="changed", *, number=1, owner=
         session_id="session-fixture", grant=grant, owner_id=owner,
         selected_action="fixture.process", selected_input_json=canonical_json(selected),
         owned_paths=(path,), tools=("deterministic-fixture",), parent_base_sha=binding.base_sha,
-        evidence_paths=(path,), budget=AttemptBudget(3, 4, 4), retry=RetryPolicy(3, 0.01),
+        evidence_paths=(path,), budget=AttemptBudget(3, 4, 4) if budget is None else budget,
+        retry=RetryPolicy(3, 0.01) if retry is None else retry,
         stop=StopSemantics(), accepted_intent=True, fixture=True, priority=priority)
 
 
@@ -134,6 +136,16 @@ class StoreTests(unittest.TestCase):
         self.record_candidate(claim)
         self.review_candidate(claim)
         return self.store.outbox()[0], run
+
+    def committed_wall_seconds(self, attempt_id):
+        connection = sqlite3.connect(self.base / "state" / "state.sqlite3")
+        try:
+            row = connection.execute(
+                "SELECT committed_wall_seconds FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            self.assertIsNotNone(row)
+            return row[0]
+        finally:
+            connection.close()
 
     def test_accept_intent_before_claim_and_duplicate(self):
         self.initialize()
@@ -698,6 +710,356 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM attempts WHERE task_id='task-1'").fetchone()[0], 1)
         finally:
             connection.close()
+
+
+    def test_claim_new_blocks_budget_expired_retry_wait_with_event_metadata(self):
+        self.store.initialize(self.binding, self.policy, (self.intents[0],),
+                              digest_json({"fixture": "budget-retry"}))
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertIsNotNone(first)
+        self.store.observe_execution(first.lease, self.execution(first), before={}, current={})
+        retry = self.store.task("task-1")
+        self.assertEqual(retry.status, TaskStatus.RETRY_WAIT)
+        self.assertEqual(retry.wait_kind, WaitKind.BACKOFF)
+        self.assertAlmostEqual(retry.not_before_wall_seconds, 1000.01, places=6)
+        before_revision = retry.revision
+        self.clock.now = 1003.5
+        position = self.store.event_position()
+        self.assertIsNone(self.store.claim(run))
+        blocked = self.store.task("task-1")
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "attempt.budget_exhausted")
+        self.assertIsNone(blocked.active_attempt_id)
+        self.assertEqual(blocked.lease_epoch, 0)
+        self.assertEqual(blocked.wait_kind, WaitKind.NONE)
+        self.assertEqual(blocked.not_before_wall_seconds, 0.0)
+        self.assertEqual(blocked.attempts, 1)
+        self.assertEqual(blocked.revision, before_revision + 1)
+        self.assertIsNone(blocked.run_id)
+        self.assertIsNone(blocked.run_epoch)
+        self.assertEqual(len(self.store.attempts("task-1")), 1)
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"], event["attempt_id"], event["payload"])
+                          for event in events],
+                         [("task.blocked", "task-1", None, {"reason": "attempt.budget_exhausted"})])
+        self.store.close()
+        self.store = NextGenStore(self.base / "state", clock=lambda: self.clock.now,
+                                  monotonic=lambda: 0.0, pid_alive=lambda identity: True)
+        self.assertEqual(self.store.task("task-1").reason, "attempt.budget_exhausted")
+        self.assertEqual([event["kind"] for event in self.store.events(after=position)],
+                         ["task.blocked"])
+
+    def test_claim_new_blocks_budget_expired_queued_task_from_commit_time(self):
+        self.store.initialize(self.binding, self.policy, (self.intents[0],),
+                              digest_json({"fixture": "budget-queued"}))
+        run = self.claim()
+        claim = self.store.claim(run)
+        self.assertIsNotNone(claim)
+        self.store.fail_before_tool(claim.lease, "intent:fixture_denied")
+        queued = self.store.task("task-1")
+        self.assertEqual(queued.status, TaskStatus.QUEUED)
+        self.assertEqual(queued.attempts, 0)
+        self.assertIsNone(queued.active_attempt_id)
+        before_revision = queued.revision
+        self.clock.now = 1003.5
+        position = self.store.event_position()
+        self.assertIsNone(self.store.claim(run))
+        blocked = self.store.task("task-1")
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "attempt.budget_exhausted")
+        self.assertEqual(blocked.attempts, 0)
+        self.assertIsNone(blocked.active_attempt_id)
+        self.assertEqual(blocked.lease_epoch, 0)
+        self.assertEqual(blocked.wait_kind, WaitKind.NONE)
+        self.assertEqual(blocked.not_before_wall_seconds, 0.0)
+        self.assertEqual(blocked.revision, before_revision + 1)
+        self.assertEqual(len(self.store.attempts("task-1")), 1)
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"], event["attempt_id"], event["payload"])
+                          for event in events],
+                         [("task.blocked", "task-1", None, {"reason": "attempt.budget_exhausted"})])
+
+    def test_claim_new_blocks_attempt_cap_queued_with_event_metadata(self):
+        capped = intent(self.binding, number=1, owner="human:one", retry=RetryPolicy(1, 0.01))
+        self.store.initialize(self.binding, self.policy, (capped,),
+                              digest_json({"fixture": "cap-queued"}))
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertIsNotNone(first)
+        self.store.pause_owner("human:one", command_id="pause-cap")
+        self.assertEqual(self.store.task("task-1").status, TaskStatus.PAUSED)
+        self.store.resume_owner("human:one", command_id="resume-cap")
+        queued = self.store.task("task-1")
+        self.assertEqual(queued.status, TaskStatus.QUEUED)
+        self.assertEqual(queued.attempts, 1)
+        self.clock.now = 1000.2
+        second_run = self.claim()
+        before_revision = queued.revision
+        position = self.store.event_position()
+        self.assertIsNone(self.store.claim(second_run))
+        blocked = self.store.task("task-1")
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "attempt-limit")
+        self.assertEqual(blocked.attempts, 1)
+        self.assertIsNone(blocked.active_attempt_id)
+        self.assertEqual(blocked.lease_epoch, 0)
+        self.assertEqual(blocked.wait_kind, WaitKind.NONE)
+        self.assertEqual(blocked.not_before_wall_seconds, 0.0)
+        self.assertEqual(blocked.revision, before_revision + 1)
+        self.assertIsNone(blocked.run_id)
+        self.assertIsNone(blocked.run_epoch)
+        self.assertEqual(len(self.store.attempts("task-1")), 1)
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"], event["attempt_id"], event["payload"])
+                          for event in events],
+                         [("task.blocked", "task-1", None, {"reason": "attempt-limit"})])
+
+    def test_claim_new_blocks_attempt_cap_retry_wait_with_event_metadata(self):
+        self.store.initialize(self.binding, self.policy, (self.intents[0],),
+                              digest_json({"fixture": "cap-retry"}))
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertIsNotNone(first)
+        self.store.observe_execution(first.lease, self.execution(first), before={}, current={})
+        self.assertEqual(self.store.task("task-1").status, TaskStatus.RETRY_WAIT)
+        self.clock.now = 1000.5
+        # Deterministic private-fixture state: persisted attempts already at the cap.
+        connection = sqlite3.connect(self.base / "state" / "state.sqlite3")
+        try:
+            connection.execute("UPDATE tasks SET attempts=3 WHERE task_id='task-1'")
+            connection.commit()
+        finally:
+            connection.close()
+        before_revision = self.store.task("task-1").revision
+        position = self.store.event_position()
+        self.assertIsNone(self.store.claim(run))
+        blocked = self.store.task("task-1")
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "attempt-limit")
+        self.assertEqual(blocked.attempts, 3)
+        self.assertIsNone(blocked.active_attempt_id)
+        self.assertEqual(blocked.lease_epoch, 0)
+        self.assertEqual(blocked.wait_kind, WaitKind.NONE)
+        self.assertEqual(blocked.not_before_wall_seconds, 0.0)
+        self.assertEqual(blocked.revision, before_revision + 1)
+        self.assertEqual(len(self.store.attempts("task-1")), 1)
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"], event["attempt_id"], event["payload"])
+                          for event in events],
+                         [("task.blocked", "task-1", None, {"reason": "attempt-limit"})])
+
+    def test_zero_attempt_and_retry_eligible_claims_reset_wait_and_record_commit_metadata(self):
+        configured = intent(self.binding, number=1, owner="human:one", retry=RetryPolicy(3, 0.5))
+        self.store.initialize(self.binding, self.policy, (configured,),
+                              digest_json({"fixture": "eligible-metadata"}))
+        self.assertEqual(self.store.task("task-1").attempts, 0)
+        run = self.claim()
+        position = self.store.event_position()
+        first = self.store.claim(run)
+        self.assertIsNotNone(first)
+        task = self.store.task("task-1")
+        self.assertEqual(task.status, TaskStatus.RUNNING)
+        self.assertEqual(task.attempts, 1)
+        self.assertEqual(task.active_attempt_id, first.lease.attempt_id)
+        self.assertEqual(task.lease_epoch, first.lease.epoch)
+        self.assertEqual((task.run_id, task.run_epoch), (run.run_id, run.epoch))
+        self.assertEqual(task.wait_kind, WaitKind.NONE)
+        self.assertEqual(task.not_before_wall_seconds, 0.0)
+        self.assertIsNone(task.reason)
+        self.assertEqual(self.committed_wall_seconds(first.lease.attempt_id), 1000.0)
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"]) for event in events],
+                         [("attempt.claimed", "task-1")])
+        self.assertEqual(events[0]["attempt_id"], first.lease.attempt_id)
+        self.assertEqual(events[0]["payload"], {"attempt": 1, "budget": task.intent.budget.to_dict(),
+                                                 "priority": 100})
+        self.store.fail_before_tool(first.lease, "intent:fixture_denied")
+        denied = self.store.task("task-1")
+        self.assertEqual(denied.status, TaskStatus.QUEUED)
+        self.assertEqual(denied.attempts, 0)
+        self.clock.now = 1000.1
+        position = self.store.event_position()
+        second = self.store.claim(run)
+        self.assertIsNotNone(second)
+        self.assertEqual(second.attempt.number, 2)
+        task = self.store.task("task-1")
+        self.assertEqual(task.status, TaskStatus.RUNNING)
+        self.assertEqual(task.attempts, 1)
+        self.assertEqual(task.wait_kind, WaitKind.NONE)
+        self.assertEqual(task.not_before_wall_seconds, 0.0)
+        self.assertIsNone(task.reason)
+        self.assertEqual(self.committed_wall_seconds(second.lease.attempt_id), 1000.1)
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"], event["payload"]["attempt"])
+                          for event in events],
+                         [("attempt.claimed", "task-1", 2)])
+        self.store.observe_execution(second.lease, self.execution(second), before={}, current={})
+        retry = self.store.task("task-1")
+        self.assertEqual(retry.status, TaskStatus.RETRY_WAIT)
+        self.assertEqual(retry.wait_kind, WaitKind.BACKOFF)
+        self.assertAlmostEqual(retry.not_before_wall_seconds, 1000.6, places=6)
+        self.clock.now = 1000.7
+        position = self.store.event_position()
+        third = self.store.claim(run)
+        self.assertIsNotNone(third)
+        self.assertEqual(third.attempt.number, 3)
+        task = self.store.task("task-1")
+        self.assertEqual(task.status, TaskStatus.RUNNING)
+        self.assertEqual(task.attempts, 2)
+        self.assertEqual(task.wait_kind, WaitKind.NONE)
+        self.assertEqual(task.not_before_wall_seconds, 0.0)
+        self.assertIsNone(task.reason)
+        self.assertEqual(self.committed_wall_seconds(third.lease.attempt_id), 1000.7)
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"], event["payload"]["attempt"])
+                          for event in events],
+                         [("attempt.claimed", "task-1", 3)])
+
+    def test_paused_and_future_backoff_tasks_are_not_blocked(self):
+        backoff = intent(self.binding, number=1, owner="human:one", retry=RetryPolicy(3, 5.0))
+        self.store.initialize(self.binding, self.policy, (backoff,),
+                              digest_json({"fixture": "backoff-skip"}))
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertIsNotNone(first)
+        self.store.observe_execution(first.lease, self.execution(first), before={}, current={})
+        waiting = self.store.task("task-1")
+        self.assertEqual(waiting.status, TaskStatus.RETRY_WAIT)
+        self.assertEqual(waiting.wait_kind, WaitKind.BACKOFF)
+        self.assertAlmostEqual(waiting.not_before_wall_seconds, 1005.0, places=6)
+        self.clock.now = 1004.0
+        position = self.store.event_position()
+        self.assertIsNone(self.store.claim(run))
+        still_waiting = self.store.task("task-1")
+        self.assertEqual(still_waiting.status, TaskStatus.RETRY_WAIT)
+        self.assertEqual(still_waiting.wait_kind, WaitKind.BACKOFF)
+        self.assertAlmostEqual(still_waiting.not_before_wall_seconds, 1005.0, places=6)
+        self.assertEqual(still_waiting.reason, "unit.verification")
+        self.assertEqual(self.store.events(after=position), [])
+        self.clock.now = 1005.1
+        position = self.store.event_position()
+        self.assertIsNone(self.store.claim(run))
+        blocked = self.store.task("task-1")
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "attempt.budget_exhausted")
+        self.assertEqual(blocked.wait_kind, WaitKind.NONE)
+        self.assertEqual(blocked.not_before_wall_seconds, 0.0)
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"], event["payload"])
+                          for event in events],
+                         [("task.blocked", "task-1", {"reason": "attempt.budget_exhausted"})])
+
+    def test_paused_owner_task_with_expired_budget_is_not_blocked_until_resumed(self):
+        self.store.initialize(self.binding, self.policy, (self.intents[0],),
+                              digest_json({"fixture": "pause-skip"}))
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertIsNotNone(first)
+        self.store.fail_before_tool(first.lease, "intent:fixture_denied")
+        self.store.pause_owner("human:one", command_id="pause-skip")
+        paused = self.store.task("task-1")
+        self.assertEqual(paused.status, TaskStatus.PAUSED)
+        self.assertEqual(paused.reason, "owner.paused")
+        self.clock.now = 1003.5
+        position = self.store.event_position()
+        self.assertIsNone(self.store.claim(run))
+        still_paused = self.store.task("task-1")
+        self.assertEqual(still_paused.status, TaskStatus.PAUSED)
+        self.assertEqual(still_paused.reason, "owner.paused")
+        self.assertEqual(still_paused.wait_kind, WaitKind.NONE)
+        self.assertEqual(still_paused.not_before_wall_seconds, 0.0)
+        self.assertEqual(self.store.events(after=position), [])
+        self.store.resume_owner("human:one", command_id="resume-skip")
+        self.assertEqual(self.store.task("task-1").status, TaskStatus.QUEUED)
+        position = self.store.event_position()
+        self.assertIsNone(self.store.claim(run))
+        blocked = self.store.task("task-1")
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "attempt.budget_exhausted")
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"], event["payload"])
+                          for event in events],
+                         [("task.blocked", "task-1", {"reason": "attempt.budget_exhausted"})])
+
+    def test_claim_new_block_then_next_eligible_claim_event_order(self):
+        self.initialize()
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertEqual(first.task.task_id, "task-1")
+        self.store.observe_execution(first.lease, self.execution(first), before={}, current={})
+        self.clock.now = 1003.5
+        position = self.store.event_position()
+        second = self.store.claim(run)
+        self.assertIsNotNone(second)
+        self.assertEqual(second.task.task_id, "task-2")
+        self.assertEqual(second.task.attempts, 1)
+        self.assertEqual(second.task.wait_kind, WaitKind.NONE)
+        self.assertEqual(second.task.not_before_wall_seconds, 0.0)
+        self.assertIsNone(second.task.reason)
+        self.assertEqual(self.committed_wall_seconds(second.lease.attempt_id), 1003.5)
+        blocked = self.store.task("task-1")
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "attempt.budget_exhausted")
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"]) for event in events],
+                         [("task.blocked", "task-1"), ("attempt.claimed", "task-2")])
+        self.assertEqual(events[0]["payload"], {"reason": "attempt.budget_exhausted"})
+        self.assertEqual(events[0]["attempt_id"], None)
+        self.assertEqual(events[1]["payload"], {"attempt": 1,
+                                                 "budget": second.task.intent.budget.to_dict(),
+                                                 "priority": 100})
+        self.assertEqual(events[1]["attempt_id"], second.lease.attempt_id)
+        self.assertLess(events[0]["sequence"], events[1]["sequence"])
+
+    def test_claim_new_attempt_cap_then_next_eligible_claim_event_order(self):
+        self.initialize()
+        run = self.claim()
+        first = self.store.claim(run)
+        self.assertEqual(first.task.task_id, "task-1")
+        self.store.observe_execution(first.lease, self.execution(first), before={}, current={})
+        self.clock.now = 1000.5
+        # Deterministic private-fixture state: persisted attempts already at the cap.
+        connection = sqlite3.connect(self.base / "state" / "state.sqlite3")
+        try:
+            connection.execute("UPDATE tasks SET attempts=3 WHERE task_id='task-1'")
+            connection.commit()
+        finally:
+            connection.close()
+        position = self.store.event_position()
+        second = self.store.claim(run)
+        self.assertIsNotNone(second)
+        self.assertEqual(second.task.task_id, "task-2")
+        self.assertEqual(self.committed_wall_seconds(second.lease.attempt_id), 1000.5)
+        blocked = self.store.task("task-1")
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "attempt-limit")
+        events = self.store.events(after=position)
+        self.assertEqual([(event["kind"], event["task_id"]) for event in events],
+                         [("task.blocked", "task-1"), ("attempt.claimed", "task-2")])
+        self.assertEqual(events[0]["payload"], {"reason": "attempt-limit"})
+        self.assertEqual(events[1]["attempt_id"], second.lease.attempt_id)
+        self.assertLess(events[0]["sequence"], events[1]["sequence"])
+
+    def test_claim_new_expired_run_fence_precedes_budget_block(self):
+        self.store.initialize(self.binding, self.policy, (self.intents[0],),
+                              digest_json({"fixture": "fence-before-block"}))
+        run = self.claim(seconds=1)
+        first = self.store.claim(run)
+        self.assertIsNotNone(first)
+        self.store.fail_before_tool(first.lease, "intent:fixture_denied")
+        self.clock.now = 1003.5
+        position = self.store.event_position()
+        with self.assertRaisesRegex(StoreError, "run:lease_expired"):
+            self.store.claim(run)
+        task = self.store.task("task-1")
+        self.assertEqual(task.status, TaskStatus.QUEUED)
+        self.assertEqual(task.reason, "intent:fixture_denied")
+        self.assertEqual(task.attempts, 0)
+        self.assertEqual(task.wait_kind, WaitKind.NONE)
+        self.assertEqual(task.not_before_wall_seconds, 0.0)
+        self.assertEqual(self.store.events(after=position), [])
+        self.assertEqual(self.store.introspect()["run"]["status"], "fenced")
 
 
 if __name__ == "__main__":
