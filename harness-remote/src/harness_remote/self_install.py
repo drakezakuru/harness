@@ -60,6 +60,44 @@ _RECEIPT_V2_REQUIRED = frozenset({
 _RECEIPT_V1_REQUIRED = frozenset({
     "schema", "install_id", "status", "mode", "target", "files", "previous",
 })
+_RECEIPT_READ_ABSENT = "harness-receipt:absent\n"
+_RECEIPT_READ_PRESENT = "harness-receipt:present\n"
+_RECEIPT_READ_SCRIPT = (
+    "import os, stat, sys\n"
+    "def fail(code, message):\n"
+    "    sys.stderr.write(message + \"\\n\")\n"
+    "    sys.exit(code)\n"
+    "path = sys.argv[1]\n"
+    "try:\n"
+    "    info = os.lstat(path)\n"
+    "except FileNotFoundError:\n"
+    "    parent = os.path.dirname(path)\n"
+    "    try:\n"
+    "        parent_info = os.lstat(parent)\n"
+    "    except FileNotFoundError:\n"
+    "        pass\n"
+    "    except OSError:\n"
+    "        fail(4, \"install receipt is unreadable\")\n"
+    "    else:\n"
+    "        if stat.S_ISLNK(parent_info.st_mode) or not stat.S_ISDIR(parent_info.st_mode):\n"
+    "            fail(4, \"install receipt is unreadable\")\n"
+    "    sys.stdout.buffer.write(b\"harness-receipt:absent\\n\")\n"
+    "    sys.exit(0)\n"
+    "except OSError:\n"
+    "    fail(4, \"install receipt is unreadable\")\n"
+    "if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):\n"
+    "    fail(3, \"install receipt is not a regular file\")\n"
+    "try:\n"
+    "    with open(path, \"rb\") as handle:\n"
+    "        raw = handle.read()\n"
+    "except OSError:\n"
+    "    fail(4, \"install receipt is unreadable\")\n"
+    "try:\n"
+    "    raw.decode(\"utf-8\")\n"
+    "except UnicodeDecodeError:\n"
+    "    fail(5, \"install receipt is not valid JSON\")\n"
+    "sys.stdout.buffer.write(b\"harness-receipt:present\\n\" + raw)\n"
+)
 
 
 def _receipt_digest_ok(value: object) -> bool:
@@ -514,12 +552,17 @@ class SelfInstaller:
         return receipt
 
     def _read_receipt(self, install_id: str) -> dict[str, Any] | None:
-        command = f"cat {_q(self._receipt_path(install_id))} 2>/dev/null || true"
+        command = f"python3 -c {_q(_RECEIPT_READ_SCRIPT)} {_q(self._receipt_path(install_id))}"
         out = self._remote(command, retries=self.retries)
-        if not out.strip():
+        if out == _RECEIPT_READ_ABSENT:
             return None
+        if not out.startswith(_RECEIPT_READ_PRESENT):
+            raise SelfInstallError("install receipt read returned an unexpected response")
+        content = out[len(_RECEIPT_READ_PRESENT):]
+        if not content.strip():
+            raise SelfInstallError("install receipt is empty")
         try:
-            value = json.loads(out)
+            value = json.loads(content)
         except (json.JSONDecodeError, ValueError, RecursionError):
             raise SelfInstallError("install receipt is not valid JSON") from None
         if not isinstance(value, dict):

@@ -68,6 +68,7 @@
   background: var(--sx-card); color: var(--sx-fg); border: 1px solid var(--sx-line); border-radius: 16px; box-shadow: var(--sx-shadow);
   font: var(--ui-font-size, 14px)/1.45 var(--font-sans, system-ui, sans-serif); overflow: auto; }
 .sx-modal::backdrop { background: var(--scrim, rgb(0 0 0 / 55%)); backdrop-filter: blur(2px); }
+.sx-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .sx-modal-body { padding: 22px; }
 .sx-modal h3 { margin: 0 0 6px; font-size: 17px; }
 .sx-modal-sub { color: var(--sx-fg-2); margin: 0 0 14px; }
