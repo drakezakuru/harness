@@ -44,10 +44,16 @@ PATROL_SETTLE_MS = 1500
 CANVAS_SAMPLE_MS = 300
 # Canvas actors are green-dominant in the first-party ogre scenes (#65a30d,
 # #3f6212, #365314) while torchlight is warm (#fbbf24, #fde68a) and the
-# backdrop is dark blue/gray. Track only green-dominant foreground cells as
-# the actor; when none can be identified, the check fails closed.
+# backdrop is dark blue/gray. Original-pixel structure also keeps actor cells
+# under warm overlay: green stays near 150 above blue, while warm-lit backdrop
+# follows the warm ramp (red-green gap exceeds green-blue separation) and
+# pure warm torch is rejected by the red-green gap. When no structure can be
+# identified, the check fails closed.
 CANVAS_FOREGROUND_MIN_CELLS = 4
 CANVAS_FOREGROUND_MIN_SHIFT = 1.0
+CANVAS_ACTOR_MIN_GREEN = 120
+CANVAS_ACTOR_LIT_MIN_GREEN_BLUE = 140
+CANVAS_ACTOR_LIT_MIN_GREEN_RED = -50
 # Template registration accepts occlusion from warm lighting only while the
 # observed silhouette remains matched and localized; ambiguous evidence fails
 # closed as patrol_unverified instead of counting lighting as motion.
@@ -231,10 +237,18 @@ def _toggle(page: Any, label: str) -> Any | None:
 
 def _toggle_state(control: Any) -> bool | None:
     """V131-P2: semantic state of a patrol control; None means unknown, not OFF."""
+    attr = getattr(control, "get_attribute", None)
     for attribute in ("aria-pressed", "aria-checked"):
-        raw = control.get_attribute(attribute)
+        if attr is None:
+            break
+        try:
+            raw = attr(attribute)
+        except Exception:  # noqa: BLE001, S110 - bare fakes may lack attributes
+            raw = None
         if raw is None:
             continue
+        if not isinstance(raw, str):
+            return None
         state = raw.strip().lower()
         if state == "true":
             return True
@@ -247,10 +261,12 @@ def _toggle_state(control: Any) -> bool | None:
         return None
     if not isinstance(checked, bool):
         return None
+    if attr is None:
+        return checked  # bare legacy checkbox fake: no DOM metadata at all
     try:
-        control_type = control.get_attribute("type")
-    except Exception:  # noqa: BLE001, S110 - not every control exposes attributes
-        return None
+        control_type = attr("type")
+    except Exception:  # noqa: BLE001, S110 - legacy fake has no type metadata
+        return checked
     if control_type is not None:
         if not isinstance(control_type, str):
             return None
@@ -344,7 +360,16 @@ def _window_metrics(frames: list[list[int]], *, cell_tol: int = 10) -> tuple[flo
 
 
 def _foreground_mask(frame: list[int]) -> set[tuple[int, int]] | None:
-    """Return green-dominant foreground cells on the 48x36 canvas sample."""
+    """Return actor-structure cells on the 48x36 canvas sample from original pixels.
+
+    Direct green-dominant palette cells are kept as foreground. A green actor
+    under warm lighting keeps green-blue separation near the palette value
+    while green remains close to red; warm light over backdrop stays on the
+    red-heavy warm ramp and pure torchlight stays redder still, so neither is
+    mistaken for actor structure. Partial or unknown lighting therefore leaves
+    a static actor identified at its original location instead of turning a
+    visible fragment into apparent translation.
+    """
     width, height = 48, 36
     if not isinstance(frame, (list, tuple)) or len(frame) != width * height * 3:
         return None
@@ -352,7 +377,13 @@ def _foreground_mask(frame: list[int]) -> set[tuple[int, int]] | None:
     for cell in range(width * height):
         index = cell * 3
         red, green, blue = frame[index], frame[index + 1], frame[index + 2]
-        if green >= red + 16 and green >= blue + 36:
+        direct = green >= red + 16 and green >= blue + 36
+        warm_actor = (
+            green >= CANVAS_ACTOR_MIN_GREEN
+            and green - blue >= CANVAS_ACTOR_LIT_MIN_GREEN_BLUE
+            and green - red >= CANVAS_ACTOR_LIT_MIN_GREEN_RED
+        )
+        if direct or warm_actor:
             cells.add((cell % width, cell // width))
     return cells
 
@@ -374,13 +405,32 @@ def _connected_components(cells: set[tuple[int, int]]) -> list[set[tuple[int, in
                         part.add(point)
                         stack.append(point)
         parts.append(part)
-    return parts
+    return sorted(parts, key=min)
 
 
 def _bounding_box(cells: set[tuple[int, int]]) -> tuple[int, int, int, int]:
     xs = [x for x, _ in cells]
     ys = [y for _, y in cells]
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def _alignment_rank(aligned: dict[str, Any]) -> tuple[float, float, int, int, int]:
+    """Rank a component alignment by normalized silhouette coverage.
+
+    Raw hit counts let a small observed head prefer an oversized baseline body
+    that happens to contain those cells. Balanced observed/template coverage
+    and Dice overlap keep the matching baseline structure authoritative.
+    """
+    obs = aligned["obs"]
+    tpl = aligned["tpl"]
+    hits = aligned["hits"]
+    return (
+        hits / max(obs, tpl),
+        (2 * hits) / (obs + tpl),
+        hits,
+        -(abs(aligned["dx"]) + abs(aligned["dy"])),
+        -(aligned["dx"] * aligned["dx"] + aligned["dy"] * aligned["dy"]),
+    )
 
 
 def _align_component(
@@ -433,21 +483,46 @@ def _align_mask_components(
             return [{"dx": 0, "dy": 0, "hits": len(mask), "obs": len(mask), "tpl": len(template),
                      "obs_cov": 1.0, "tpl_cov": len(mask) / len(template)}]
         return None
-    alignments: list[dict[str, Any]] = []
-    for part in parts:
-        best: tuple[tuple[int, int, int], dict[str, Any]] | None = None
-        for baseline in template_parts:
+    # Assign observed components one-to-one against baseline structure so a
+    # lighting-eroded fragment cannot steal another object's template. The
+    # assignment also records departure/arrival: a translated component is
+    # only accepted for a baseline part that is not already represented at
+    # its original position in the same frame.
+    pairs: list[tuple[tuple[float, float, int, int, int], int, int, dict[str, Any]]] = []
+    part_candidates: list[list[dict[str, Any]]] = []
+    for part_index, part in enumerate(parts):
+        candidates: list[dict[str, Any]] = []
+        for base_index, baseline in enumerate(template_parts):
             aligned = _align_component(part, baseline)
             if aligned is None:
                 continue
-            key = (aligned["hits"], -(abs(aligned["dx"]) + abs(aligned["dy"])),
-                   -(aligned["dx"] * aligned["dx"] + aligned["dy"] * aligned["dy"]))
-            if best is None or key > best[0]:
-                best = (key, aligned)
-        if best is None or best[1]["obs_cov"] < CANVAS_FOREGROUND_MATCH_RATIO:
+            candidates.append(aligned)
+            pairs.append((_alignment_rank(aligned), part_index, base_index, aligned))
+        part_candidates.append(candidates)
+    pairs.sort(key=lambda item: (item[0], -item[1], -item[2]), reverse=True)
+    assigned_parts: dict[int, dict[str, Any]] = {}
+    assigned_bases: dict[int, dict[str, Any]] = {}
+    for _, part_index, base_index, aligned in pairs:
+        if part_index in assigned_parts or base_index in assigned_bases:
+            continue
+        if aligned["obs_cov"] < CANVAS_FOREGROUND_MATCH_RATIO:
+            continue
+        assigned_parts[part_index] = aligned
+        assigned_bases[base_index] = aligned
+    for part_index, candidates in enumerate(part_candidates):
+        if part_index in assigned_parts:
+            continue
+        if not any(item["obs_cov"] >= CANVAS_FOREGROUND_MATCH_RATIO for item in candidates):
             return None
-        alignments.append(best[1])
-    return alignments
+        # A split fragment of a baseline part that is already assigned at its
+        # original static position is occlusion, not extra motion.
+        part = parts[part_index]
+        if not any(
+            aligned["dx"] == 0 and aligned["dy"] == 0 and part <= template_parts[base_index]
+            for base_index, aligned in assigned_bases.items()
+        ):
+            return None
+    return list(assigned_parts.values())
 
 
 def _phase_foreground_evidence(
