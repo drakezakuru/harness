@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { openCycleDetails } from "../e2e/composer-launch";
 import { expectVisibleKeyboardFocusRing } from "../e2e/focus-ring";
 import { launchIsolatedElectron, SQWIDIX_NATIVE_ENGINE } from "./support/native-lifecycle";
+import * as nativeProject from "./support/native-project";
 
 /*
  * Canonical native Electron regression, discovered by `playwright.electron.config.ts` (testDir `./e2e-electron`).
@@ -30,9 +31,13 @@ const resumeQueueButton = (page: Page) => page.getByRole("button", { name: "Resu
 const frozenBadge = (page: Page) => page.getByTestId("followup-frozen-badge");
 const claimRefused = (page: Page) => page.locator('[data-error-code="followup_claim_refused"]');
 const decisionStop = (page: Page) => page.locator(".hc-decide-tools").getByRole("button", { name: "Stop", exact: true });
-const PREVIEW_QUEUE_KEY = "sha256:localpreview0000:default";
 
-async function queueEntryCount(page: Page, queueKey = PREVIEW_QUEUE_KEY) {
+/** Same preview folder token as renderer/cycle/store.tsx for the fake engine's per-folder scope. */
+function previewFolderToken(folderId: string) {
+  return `sha256:${folderId.replace(/-/g, "").slice(0, 16).padEnd(16, "0")}`;
+}
+
+async function queueEntryCount(page: Page, queueKey: string) {
   return page.evaluate((key) => {
     const raw = localStorage.getItem("sqwidix:followup_queue_v1");
     if (!raw) return 0;
@@ -41,9 +46,11 @@ async function queueEntryCount(page: Page, queueKey = PREVIEW_QUEUE_KEY) {
   }, queueKey);
 }
 
-/** Fake-engine UI path in the native renderer: real queue and decision controls, no provider or engine call. */
-async function terminalControlsFlow(page: Page) {
+/** Fake-engine UI path in the native renderer: real bound project, queue and decision controls, no provider call. */
+async function terminalControlsFlow(page: Page, folderId: string, folderName: string) {
   const queued = "Queued next action";
+  const queueKey = `${previewFolderToken(folderId)}:default`;
+  await expect(page.locator(".hc-composer-proj .hc-folder")).toHaveText(folderName);
 
   // A running cycle queues from the real composer instead of starting a second cycle.
   await editor(page).fill("Running before plan");
@@ -55,6 +62,8 @@ async function terminalControlsFlow(page: Page) {
   await editor(page).press("Enter");
   await expect(editor(page)).toHaveValue("");
   await expect(queuedButton(page, 1)).toBeVisible();
+  // The queued row belongs to the bound project's real per-folder fake-engine scope.
+  await expect.poll(() => queueEntryCount(page, queueKey)).toBe(1);
 
   await openCycleDetails(page);
   await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "running");
@@ -99,11 +108,26 @@ async function terminalControlsFlow(page: Page) {
   await expect(editor(page)).toBeFocused();
   await expect(claimRefused(page)).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Follow-up queue" })).toHaveCount(0);
-  await expect.poll(() => queueEntryCount(page)).toBe(0);
+  await expect.poll(() => queueEntryCount(page, queueKey)).toBe(0);
 
-  // The handed-off draft is a real composer draft and starts the next cycle on Enter.
+  // Close the pane focused on the previous cycle so the next status read targets the newly launched one.
+  const closeAfterStop = page.getByRole("button", { name: "Close right pane", exact: true });
+  if (await closeAfterStop.isVisible().catch(() => false)) await closeAfterStop.click();
+  await expect(status(page)).toHaveCount(0);
+
+  // The handed-off draft is a real composer draft and starts the next cycle on Enter (plan mode).
   await editor(page).press("Enter");
   await expect(feed(page).locator(".hc-user")).toContainText(queued);
+  const nextPlan = page.getByRole("region", { name: "Pre-edit plan review" });
+  await expect(nextPlan).toBeVisible();
+  await expect(editor(page)).toHaveCount(0);
+  await openCycleDetails(page);
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "waiting_plan");
+  // Stopping the newly launched plan proves the accepted Enter cleared the draft.
+  await decisionStop(page).click();
+  await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-state", "stopped");
+  await expect(editor(page)).toBeVisible();
+  await expect(editor(page)).toHaveValue("");
 }
 
 test("Electron terminal controls: keyboard focus ring, waiting_plan block and stop handoff", async () => {
@@ -112,7 +136,7 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
     type: "runtime-target",
     description: "Native Electron BrowserWindow (playwright.electron.config.ts): real main, sandboxed preload and production renderer with a temporary profile",
   });
-  const native = await launchIsolatedElectron(appDir);
+  const native = await launchIsolatedElectron(appDir, { bootstrap: nativeProject });
   try {
     const { page, engine, receipt } = native;
     const message = editor(page);
@@ -129,12 +153,37 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
     expect(receipt.health, "real preload bridge app.info mock health").toMatchObject({ kind: "mock", rpc: "app.info", ok: true, profile: "missing" });
     expect(receipt.isolation.cli, "isolated pinned CLI").toBe("/bin/false");
     expect(receipt.isolation.ownerApiBase, "unreachable owner API").toBe("https://127.0.0.1:1");
+
+    // Real trusted private project bound through the native picker and preload bridge.
+    const startup = native.diagnostics().startup;
+    expect(startup, "bounded startup snapshot after bound project is ready").toBeDefined();
+    if (!startup) throw new Error("bounded startup snapshot missing after launch");
+    expect(startup.phase, "startup snapshot was captured in the composer phase").toBe("composer");
+    expect(startup.project.configured, "private project bootstrap configured").toBe(true);
+    expect(startup.project.cli, "app keeps pinned isolated CLI").toBe("/bin/false");
+    expect(startup.project.preparedCli, "real private CLI prepared project trust").toEqual(expect.stringMatching(/^\//));
+    expect(startup.project.grantOperation, "bridge exposes cycle.grant").toBe(true);
+    expect(startup.project.boundFolderCount, "bridge folder.list has the bound project").toBe(1);
+    const boundFolderId = startup.project.boundFolderId;
+    const boundFolderName = startup.project.boundFolderName;
+    expect(boundFolderId, "bound private project folder id").toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(boundFolderName, "bound private project folder name").toBe("project");
+    expect(startup.bridge.folderList.ok, "real preload folder.list succeeds").toBe(true);
+    expect(startup.bridge.folderList.ids, "folder.list carries the bound folder").toEqual([boundFolderId]);
+    expect(startup.bridge.folderList.names, "folder.list carries the private project name").toEqual([boundFolderName]);
+    expect(startup.project.selectedFolder, "composer project picker shows the bound project").toBe(boundFolderName);
+    expect(startup.project.selectedFolderMatchesBound, "selected folder matches bound folder.list").toBe(true);
+    expect(startup.selectors.composer, "composer rendered for the bound project").toBeGreaterThan(0);
+    expect(startup.selectors.visibleMessageTextboxes, "visible Message textbox rendered").toBeGreaterThan(0);
+    expect(startup.errors.pageErrorCount, "no renderer page errors during startup").toBe(0);
+    if (!boundFolderId || !boundFolderName) throw new Error("bound private project identity missing from startup snapshot");
+
     const look = await expectVisibleKeyboardFocusRing(page, message);
     await test.info().attach("electron-message-focus-ring.json", {
-      body: JSON.stringify({ ...look, engine, receipt }, null, 2),
+      body: JSON.stringify({ ...look, engine, receipt, startup }, null, 2),
       contentType: "application/json",
     });
-    await terminalControlsFlow(page);
+    await terminalControlsFlow(page, boundFolderId, boundFolderName);
   } finally {
     await native.cleanup();
   }
