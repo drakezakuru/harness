@@ -1579,6 +1579,9 @@ class ChildManager:
         """Schema-2 snapshot for checkpoints: owner pair plus exact pending child bindings."""
         with self._lock:
             owner_session_id, owner_agent_id = self._snapshot_owner_pair()
+            # Never emit a schema-2 snapshot whose attempt baseline is below its counter:
+            # restore treats that relation as a monotonic counter invariant.
+            snapshot_attempts = max(self._spawn_attempts, self._counter)
             queue = [[cid, role, goal] for cid, role, goal in self._pending]
             pending: dict[str, Any] = {}
             limits_snapshot: dict[str, Any] = {}
@@ -1650,7 +1653,7 @@ class ChildManager:
                 "owner_session_id": owner_session_id,
                 "owner_agent_id": owner_agent_id,
                 "counter": self._counter,
-                "spawn_attempts": self._spawn_attempts,
+                "spawn_attempts": snapshot_attempts,
                 "queue": queue,
                 "pending": pending,
                 "child_limits": limits_snapshot,
@@ -1677,7 +1680,10 @@ class ChildManager:
             )
         if _parse_child_limits(state.get("child_limits"), set()) is None:
             raise ChildStateError("child_snapshot_invalid", "invalid schema-1 child_limits")
-        attempts = raw_attempts if raw_attempts is not None else counter
+        # Legacy schema-1 restore counted only queued items (often 0), while a real
+        # spawn advanced the counter independently. Normalize the monotonic attempt
+        # baseline to at least counter so the next schema-2 snapshot stays self-consistent.
+        attempts = max(counter, raw_attempts if raw_attempts is not None else counter)
         with self._lock:
             self._counter = max(self._counter, counter)
             self._spawn_attempts = max(self._spawn_attempts, attempts)

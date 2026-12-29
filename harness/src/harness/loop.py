@@ -1496,8 +1496,14 @@ class AgentLoop:
 
     def restore(self, cp: dict[str, Any]) -> None:
         base = self.messages[0]
-        self.messages, self.step, self.protocol_errors = cp["messages"], int(cp["step"]), int(cp["protocol_errors"])
-        self.messages = [base, *self.messages[1:]]
+        saved_messages = list(cp["messages"])
+        self.step, self.protocol_errors = int(cp["step"]), int(cp["protocol_errors"])
+        # A saved leading system prompt is replaced by the freshly built prompt; any other
+        # first message (for example accepted assistant-first child history) is preserved.
+        if saved_messages and isinstance(saved_messages[0], Mapping) and saved_messages[0].get("role") == "system":
+            self.messages = [base, *saved_messages[1:]]
+        else:
+            self.messages = [base, *saved_messages]
         self.recent = [StepRecord(r["action"], r["summary"]) for r in cp.get("recent", [])]
         self.gate.restore(cp.get("jev"))
         if self.children is not None:

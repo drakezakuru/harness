@@ -857,6 +857,227 @@ def test_direct_snapshot_bool_types_are_rejected_not_coerced(tmp_path: Path) -> 
     assert all(type(entry["attempt"]) is not bool for entry in snapshot["pending"].values())
 
 
+def test_real_resume_after_legacy_empty_snapshot_remains_self_compatible(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path, session={"checkpoint_every": 1})
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True, exist_ok=True)
+    sid = "s-legacy-empty-repeat"
+    session = Session(Path(cfg.session.dir), sid).create()
+    session.write_checkpoint({
+        "step": 0,
+        "protocol_errors": 0,
+        "messages": [{"role": "user", "content": "Задача: legacy empty"}],
+        "goal": "legacy empty",
+        "role": "lead",
+        "children": {
+            "schema_version": 1,
+            "kind": "local",
+            "counter": 3,
+            "spawn_attempts": 0,
+            "queue": [],
+        },
+    })
+
+    def script(messages):
+        if "ролью researcher" in messages[0]["content"]:
+            return act("finish", summary="legacy empty child done")
+        n = sum(1 for m in messages if m["role"] == "assistant")
+        if n == 0:
+            return act("spawn", role="researcher", goal="legacy empty child goal")
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="legacy empty root done")
+
+    stop = threading.Event()
+
+    def observer(_step: int, _reason: str) -> None:
+        stop.set()
+
+    model1 = FakeModel(script)
+    deps1, _ = make_deps(
+        model1,
+        FakeBridge(),
+        approval_mode="ultra",
+        should_stop=stop.is_set,
+        checkpoint_observer=observer,
+    )
+    first = resume_task(cfg, deps1, sid)
+    assert (first.stop_reason, first.partial) == ("stopped", True)
+    assert len(model1.calls) == 1  # root spawn only; child waits for the next resume
+    session_dir = Path(cfg.session.dir) / sid
+    first_checkpoint = json.loads((session_dir / "checkpoint.json").read_text(encoding="utf-8"))
+    first_children = first_checkpoint["children"]
+    assert first_children["schema_version"] == 2
+    assert first_children["owner_session_id"] == sid and first_children["owner_agent_id"] == "root"
+    assert first_children["counter"] == 4
+    assert first_children["spawn_attempts"] >= first_children["counter"]
+    assert first_children["queue"] == [["root.4", "researcher", "legacy empty child goal"]]
+    assert "root.4" in first_children["pending"]
+
+    model2 = FakeModel(script)
+    deps2, _ = make_deps(model2, FakeBridge(), approval_mode="ultra")
+    second = resume_task(cfg, deps2, sid)
+    assert (second.stop_reason, second.summary) == ("finish", "legacy empty root done")
+    child_calls = [call for call in model2.calls if "ролью researcher" in call[0]["content"]]
+    assert len(child_calls) == 1
+    assert len(model2.calls) == 3  # root wait_children, restored child, root finish
+    final_checkpoint = json.loads((session_dir / "checkpoint.json").read_text(encoding="utf-8"))
+    assert final_checkpoint["children"]["schema_version"] == 2
+    assert final_checkpoint["children"]["queue"] == []
+    assert final_checkpoint["children"]["pending"] == {}
+    assert final_checkpoint["children"]["counter"] == 4
+    assert final_checkpoint["children"]["spawn_attempts"] >= 4
+
+
+def test_real_resume_assistant_first_history_reaches_child_model_with_narrowed_rights(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path, session={"checkpoint_every": 1})
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True, exist_ok=True)
+    sid = "s-assistant-first-history"
+    session_dir = Path(cfg.session.dir) / sid
+    Session(Path(cfg.session.dir), sid).create()
+    recipes = session_dir / "subagents"
+    recipes.mkdir(mode=0o700, parents=True)
+    recipe_path = recipes / "hist-1.json"
+    state_path = recipes / "hist-1.state.json"
+    recipe = {
+        "schema": 2,
+        "kind": "subagent-recipe",
+        "task_id": "hist-1",
+        "owner_session_id": sid,
+        "owner_agent_id": "root",
+        "role": "coder",
+        "goal": "history goal",
+        "limits": None,
+        "model": "model-child",
+        "worktree": False,
+        "max_turns": None,
+        "attempts": 1,
+        "status": "completed",
+        "summary": "",
+        "partial": False,
+        "stop_reason": "finish",
+        "target": "local",
+        "isolation": "shared",
+        "brief": None,
+        "isolation_note": None,
+        "parent_conversation_id": None,
+        "effective_tools": ["finish", "jev_ask", "read"],
+        "strict_worktree": False,
+    }
+    recipe_path.write_text(json.dumps(recipe, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    recipe_path.chmod(0o600)
+    state = {
+        "schema": 1,
+        "kind": "subagent-state",
+        "messages": [{"role": "assistant", "content": "assistant baseline marker 7f3a"}],
+        "step": 2,
+        "protocol_errors": 1,
+    }
+    state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    state_path.chmod(0o600)
+    state_bytes = state_path.read_bytes()
+
+    def root_script(messages):
+        assert "ролью coder" not in messages[0]["content"]
+        n = sum(1 for m in messages if m["role"] == "assistant")
+        if n == 0:
+            return act(
+                "spawn",
+                role="coder",
+                goal="caller goal",
+                task_id="hist-1",
+                model="caller-model",
+            )
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="history root done")
+
+    stop = threading.Event()
+
+    def observer(_step: int, _reason: str) -> None:
+        stop.set()
+
+    root1 = FakeModel(root_script)
+    deps1, _ = make_deps(
+        root1,
+        FakeBridge(),
+        approval_mode="ultra",
+        should_stop=stop.is_set,
+        checkpoint_observer=observer,
+    )
+    first = run_task(cfg, deps1, "assistant-first history task", sid)
+    assert (first.stop_reason, first.partial) == ("stopped", True)
+    assert len(root1.calls) == 1
+    checkpoint = json.loads((session_dir / "checkpoint.json").read_text(encoding="utf-8"))
+    children = checkpoint["children"]
+    assert children["schema_version"] == 2
+    assert children["owner_session_id"] == sid and children["owner_agent_id"] == "root"
+    entry = children["pending"]["root.1"]
+    assert entry["task_id"] == "hist-1" and entry["attempt"] == 2
+    assert entry["model"] == "model-child"
+    assert entry["effective_tools"] == ["finish", "jev_ask", "read"]
+    assert entry["resume_state_sha256"] == hashlib.sha256(state_bytes).hexdigest()
+    assert entry["recipe_sha256"] == hashlib.sha256(recipe_path.read_bytes()).hexdigest()
+    spawned_recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    assert spawned_recipe["status"] == "spawned" and spawned_recipe["attempts"] == 2
+    assert spawned_recipe["model"] == "model-child"
+
+    role_calls: list[str] = []
+    child_models: list[FakeModel] = []
+
+    def child_script(messages):
+        if any("не разрешено" in str(m.get("content", "")) for m in messages):
+            return act("finish", summary="narrowed child done")
+        return act("write", path="forbidden_history_write.txt", content="no\n")
+
+    def role_factory(model_id: str):
+        role_calls.append(model_id)
+        model = FakeModel(child_script)
+        child_models.append(model)
+        return model, cfg.model
+
+    root2 = FakeModel(root_script)
+    deps2, _ = make_deps(
+        root2,
+        FakeBridge(),
+        approval_mode="ultra",
+        role_model_factory=role_factory,
+    )
+    second = resume_task(cfg, deps2, sid)
+    assert (second.stop_reason, second.summary) == ("finish", "history root done")
+    assert role_calls == ["model-child"]
+    assert len(child_models) == 1 and len(child_models[0].calls) == 2
+    first_child_messages = child_models[0].calls[0]
+    assert first_child_messages[0]["role"] == "system"
+    assert "ролью coder" in first_child_messages[0]["content"]
+    assert "- write:" not in first_child_messages[0]["content"]
+    assert any(
+        message.get("role") == "assistant" and message.get("content") == "assistant baseline marker 7f3a"
+        for message in first_child_messages
+    )
+    assert any(
+        "Продолжение субагент-сессии по task id hist-1" in str(message.get("content", ""))
+        for message in first_child_messages
+    )
+    assert any("не разрешено" in str(message.get("content", "")) for message in child_models[0].calls[1])
+    assert not (ws / "forbidden_history_write.txt").exists()
+    final_state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert final_state["schema"] == 1 and final_state["kind"] == "subagent-state"
+    # Restored step=2 plus the denied write action and the finish action; a valid
+    # parsed action resets the consecutive protocol-error streak to zero.
+    assert final_state["step"] == 4 and final_state["protocol_errors"] == 0
+    assert any(
+        message.get("role") == "assistant" and message.get("content") == "assistant baseline marker 7f3a"
+        for message in final_state["messages"]
+    )
+    final_recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+    assert final_recipe["attempts"] == 2 and final_recipe["status"] == "completed"
+    assert final_recipe["effective_tools"] == ["finish", "jev_ask", "read"]
+    assert final_recipe["model"] == "model-child"
+    assert (state_path.stat().st_mode & 0o777) == 0o600 and (recipe_path.stat().st_mode & 0o777) == 0o600
+
+
 def test_empty_schema2_snapshot_roundtrip_and_no_task_file_source_binding(tmp_path: Path) -> None:
     recipes = _recipe_dir(tmp_path)
     calls: list[dict] = []
