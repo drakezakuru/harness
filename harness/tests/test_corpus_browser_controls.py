@@ -106,6 +106,72 @@ _PLAIN_ON_SCENE = """<!doctype html>
 """
 
 
+_OVERLAP_STATIC_SCENE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Private reconstruction: static green actor under warm overlapping glow</title>
+<style>
+  html, body { margin: 0; background: #0b1120; }
+  canvas { display: block; width: 960px; height: 720px; }
+  #controls { position: fixed; left: 16px; bottom: 16px; }
+  button { min-height: 44px; min-width: 44px; }
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {
+  // Private first-party reconstruction from the coordinator-recorded counterexample
+  // dimensions: 960x720 canvas; static green body x30..120, y340..475; triangle
+  // bridge x270..840; post-composited warm outer radial centered at
+  // (480+140*sin((t-origin)/1200), 130) and inner radial at
+  // (480+140*cos(...), 320) radius 110. The deleted reviewer temp file bytes
+  // were neither recovered nor copied; the outer halo radius/alpha and the
+  // private +1800ms phase offset are tuning values that reproduce the old
+  // green-centroid false accept deterministically while the actor is stationary.
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var origin = performance.now() - 1800;
+  var active = false;
+  function draw(t) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#334155";
+    ctx.beginPath(); ctx.moveTo(270, 560); ctx.lineTo(555, 330); ctx.lineTo(840, 560); ctx.closePath(); ctx.fill();
+    // Truly stationary green actor body, never translated by the button or time.
+    ctx.fillStyle = "#3f6212";
+    ctx.beginPath(); ctx.rect(30, 340, 90, 135); ctx.fill();
+    // Warm light composited over the static scene, sliding across it.
+    var theta = (t - origin) / 1200;
+    var ox = 480 + 140 * Math.sin(theta);
+    var ix = 480 + 140 * Math.cos(theta);
+    var outer = ctx.createRadialGradient(ox, 130, 0, ox, 130, 800);
+    outer.addColorStop(0, "rgba(251,191,36,0.35)");
+    outer.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = outer;
+    ctx.beginPath(); ctx.arc(ox, 130, 800, 0, Math.PI * 2); ctx.fill();
+    var inner = ctx.createRadialGradient(ix, 320, 0, ix, 320, 110);
+    inner.addColorStop(0, "rgba(251,191,36,0.9)");
+    inner.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = inner;
+    ctx.beginPath(); ctx.arc(ix, 320, 110, 0, Math.PI * 2); ctx.fill();
+    requestAnimationFrame(draw);
+  }
+  button.addEventListener("click", function () {
+    active = !active;
+    button.textContent = "Patrol: " + (active ? "on" : "off");
+  });
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
+"""
+
+
 def _chromium_executable() -> str | None:
     value = os.environ.get(_CHROMIUM_ENV, "").strip()
     if not value:
@@ -146,6 +212,25 @@ def _chromium() -> Iterator[Any]:
             yield browser
         finally:
             browser.close()
+
+
+@contextlib.contextmanager
+def _bounded_temp_fixture(content: str, prefix: str) -> Iterator[Path]:
+    fixture_parent = FIXTURES.resolve()
+    handle = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", suffix=".html",
+        prefix=prefix, dir=fixture_parent, delete=False,
+    )
+    temp_path = Path(handle.name)
+    try:
+        with handle:
+            handle.write(content)
+        assert temp_path.resolve().parent == fixture_parent
+        assert temp_path.is_relative_to(fixture_parent)
+        yield temp_path
+    finally:
+        temp_path.unlink(missing_ok=True)
+    assert not temp_path.exists()
 
 
 def _check_artifact(scenario: str, path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -284,29 +369,48 @@ def test_real_chromium_existing_no_patrol_fixture_stays_rejected(monkeypatch):
 
 @pytest.mark.browser_artifacts
 def test_real_chromium_unsupported_on_toggle_fails_closed(monkeypatch):
-    fixture_parent = FIXTURES.resolve()
-    handle = tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", suffix=".html",
-        prefix="tmp-plain-on-", dir=fixture_parent, delete=False,
-    )
-    temp_path = Path(handle.name)
-    try:
-        with handle:
-            handle.write(_PLAIN_ON_SCENE)
-        assert temp_path.resolve().parent == fixture_parent
-        assert temp_path.is_relative_to(fixture_parent)
+    with _bounded_temp_fixture(_PLAIN_ON_SCENE, "tmp-plain-on-") as temp_path:
         result = _check_artifact("CAN-02", temp_path, monkeypatch)
-        assert result["passed"] is False, result
-        assert result["reason"] == "patrol_static", result
-        assert result["reason"] != "patrol_unverified", result
-        details = result["details"]
-        # The green ogre is identifiable in both the moving idle (active ON) and
-        # settled patrol windows; the unsupported toggle never normalized state,
-        # so the stalled object at centre must be rejected as patrol_static.
-        assert details["idle_foreground_identified"] is True
-        assert details["patrol_foreground_identified"] is True
-        assert details["patrol_foreground_cells"] >= 4
-        assert details["patrol_foreground_range"] <= details["foreground_shift_limit"]
-    finally:
-        temp_path.unlink(missing_ok=True)
-    assert not temp_path.exists()
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+    assert result["reason"] != "patrol_unverified", result
+    details = result["details"]
+    # The green ogre is identifiable in both the moving idle (active ON) and
+    # settled patrol windows; the unsupported toggle never normalized state,
+    # so the stalled object at centre must be rejected as patrol_static.
+    assert details["idle_foreground_identified"] is True
+    assert details["patrol_foreground_identified"] is True
+    assert details["patrol_foreground_cells"] >= 4
+    assert details["patrol_foreground_range"] <= details["foreground_shift_limit"]
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_static_actor_with_overlapping_warm_glow_is_rejected(monkeypatch):
+    with _bounded_temp_fixture(_OVERLAP_STATIC_SCENE, "tmp-overlap-static-") as temp_path:
+        issues: list[dict[str, str]] = []
+        with _chromium() as browser:
+            page = _new_page(browser, temp_path.resolve().as_uri(), issues)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                assert _toggle_state(button) is None
+                assert button.text_content() == "Patrol: off"
+                button.click()
+                assert button.text_content() == "Patrol: on"
+                # A text-only button leaves the static scene untouched; there is
+                # no genuine actor translation to read as patrol motion.
+                assert _toggle_state(button) is None
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+    assert result["reason"] != "patrol_unverified", result
+    details = result["details"]
+    # The stationary green actor stays identifiable under the moving warm glow;
+    # the check must reject it as static, not hide it behind an unverified result.
+    assert details["idle_foreground_identified"] is True
+    assert details["patrol_foreground_identified"] is True
+    assert details["patrol_foreground_cells"] >= 4
+    assert details["patrol_foreground_range"] <= details["foreground_shift_limit"]
