@@ -24,13 +24,18 @@ from sqwidix.nextgen_policy import NextGenPolicy, PinnedStateDirectory
 from sqwidix.nextgen_provider_adapter import provider_grant, provider_intent
 from sqwidix.nextgen_provider_cli import _composition, main
 from sqwidix.nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
-from sqwidix.nextgen_program_store import COMPOSITION_VERSION, ComponentObservation
+from sqwidix.nextgen_program_store import (
+    COMPOSITION_VERSION, CandidateProcessEvidence, CandidateRef, ComponentEvidence,
+    ComponentObservation, GenerationExecution, GenerationNonpass, GenerationReview,
+)
 from sqwidix.nextgen_provider_inspection import (
-    INSPECTION_FORMAT, RECOVERY_FORMAT, ProviderInspectionError, project_recovery_checklist,
+    INSPECTION_FORMAT, RECOVERY_FORMAT, ProviderInspectionError, inspect_provider_state,
+    project_recovery_checklist,
 )
 import sqwidix.nextgen_provider_inspection as provider_inspection
-from sqwidix.nextgen_review_artifact import ReviewArtifact
-from sqwidix.nextgen_review_models import canonical
+from sqwidix.nextgen_review_artifact import CandidateSnapshot, ReviewArtifact
+from sqwidix.nextgen_review_models import Budget, canonical
+from sqwidix.review_pipeline import _review_spec_binding
 from sqwidix.nextgen_store import NextGenStore
 from sqwidix.nextgen_supervisor import ProcessIdentityPort
 from sqwidix.nextgen_work import ProcessIdentity, digest_json
@@ -1813,3 +1818,1128 @@ def test_partial_budget_limit_source_is_rejected_without_quota_proof(tmp_path):
     assert report["usage"]["total"]["blocked_attempts"] is None
     assert report != original and original["failure"]["kind"] == "unknown"
     assert _snapshot(case["state"]) == before
+
+
+def _expiry_git(cwd, *args):
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    result = subprocess.run(
+        ["git", *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    if result.returncode:
+        raise AssertionError((args, result.stderr))
+    return result.stdout.strip()
+
+
+def _expiry_private_dirs(path: Path) -> None:
+    missing = []
+    current = path
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o700)
+        directory.chmod(0o700)
+
+
+def _expiry_write(path: Path, raw: bytes) -> None:
+    _expiry_private_dirs(path.parent)
+    path.write_bytes(raw)
+    path.chmod(0o600)
+
+
+def _expiry_claim(tmp_path: Path):
+    case = _case(tmp_path)
+    composition = _planned(case)
+    with NextGenStore(case["state"]) as store:
+        run = store.acquire_run("run-expiry-inspection", ProcessIdentityPort().current())
+        claim = store.claim(run)
+        assert claim is not None and claim.lease.attempt_id == "attempt-1"
+        lease = claim.lease
+        store.prepare_execution(lease, {claim.task.intent.evidence_paths[0]: None})
+        identity = ProcessIdentity(999999, "1")
+        store.record_component_process(
+            lease, identity, component="builder",
+            correlation_id="generation:" + lease.attempt_id,
+        )
+    return case, composition, claim, lease, identity
+
+
+def _expiry_identity(lease, intent):
+    return digest_json({
+        "run_id": lease.run_id, "run_epoch": lease.run_epoch,
+        "attempt_id": lease.attempt_id, "lease_epoch": lease.epoch,
+        "task_id": lease.task_id, "intent_digest": intent.intent_digest,
+        "parent_base_sha": intent.parent_base_sha,
+    })
+
+
+def _expiry_builder(generation_id, parent_base_sha, request, identity):
+    argv_sha = hashlib.sha256(canonical(["fixture-builder", request, 0])).hexdigest()
+    observation = ComponentObservation(
+        COMPOSITION_VERSION, generation_id, "builder", request,
+        "generation:" + request.removeprefix("gen-"), identity, identity.pid,
+        argv_sha, 100.0, 10.0,
+    )
+    evidence = CandidateProcessEvidence(
+        identity, argv_sha, 100.0, 101.0, 10.0, 11.0, 0, True, True, parent_base_sha,
+    )
+    return observation, evidence, ComponentEvidence(observation, evidence)
+
+
+def _expiry_artifact(case, tmp_path: Path, request: str, *, extra_parent: bool = False):
+    candidate_tree = tmp_path / ("candidate-tree-" + request)
+    _expiry_git(case["source"], "worktree", "add", "--detach", "-q",
+                str(candidate_tree), case["head"])
+    parent_sha = case["head"]
+    if extra_parent:
+        # Different commit SHA with the identical tree; a tree-only binding must
+        # not substitute it for the exact source base SHA.
+        _expiry_git(candidate_tree, "-c", "user.name=Offline Fixture", "-c",
+                    "user.email=fixture@localhost", "commit", "--allow-empty", "-q",
+                    "-m", "same-tree-parent")
+        parent_sha = _expiry_git(candidate_tree, "rev-parse", "HEAD")
+    (candidate_tree / "harness/tests/README").write_text("fixture candidate delta\n")
+    _expiry_git(candidate_tree, "add", "harness/tests/README")
+    _expiry_git(candidate_tree, "-c", "user.name=Offline Fixture", "-c",
+                "user.email=fixture@localhost", "commit", "-q", "-m", "fixture candidate")
+    snapshot = CandidateSnapshot.capture(
+        case["source"], candidate_tree, request_id=request, parent_sha=parent_sha,
+        builder_body="fixture builder body\n",
+    )
+    composition_root = case["state"] / "composition"
+    if composition_root.exists():
+        composition_root.chmod(0o700)
+    artifacts = composition_root / "artifacts"
+    _expiry_private_dirs(artifacts)
+    artifact = ReviewArtifact.create(artifacts / ("bundle-" + request), snapshot)
+    return artifact, snapshot, parent_sha
+
+
+def _expiry_result(case, composition, lease, request, artifact, snapshot, *, mutate=None):
+    result_path = (case["state"] / "composition" / "executor" / request /
+                   "results" / (request + ".json"))
+    result = {
+        "format": "nextgen.execution-result.v1", "request_id": request,
+        "status": "candidate_ready", "reason": "real_run_task_finished",
+        "budget": {
+            "allocated_seconds": 30.0, "remaining_seconds": 1.0,
+            "allocated_cycles": 1, "remaining_cycles": 1,
+            "steps_reported": 1, "remaining_steps": 3, "stop_reason": "",
+        },
+        "artifact_path": str(artifact.path), "candidate_sha": snapshot.candidate_sha,
+        "builder_provider_identity": composition.builder_provider_identity,
+        "builder_model_identity": composition.primary.model,
+        "diagnostic_path": "", "execution_result_path": str(result_path),
+    }
+    if mutate is not None:
+        mutate(result)
+    raw = canonical(result)
+    _expiry_write(result_path, raw)
+    return result, result_path, hashlib.sha256(raw).hexdigest()
+
+
+def _expiry_anchor(case, composition, lease):
+    limit = composition.call_entitlement("builder").limit
+    receipt = validate_provider_call_receipt({
+        "format": "nextgen.provider-call-allocation.v1", "role": "builder",
+        "limit": limit, "scope": "process-local", "reserved_attempts": limit,
+        "transport_started": limit, "transport_completed": limit,
+        "transport_incomplete": 0, "blocked_attempts": 0,
+        "exhaustion_count": 0, "remaining_allocation": 0,
+    }, expected_role="builder")
+    request = "gen-" + lease.attempt_id
+    path = (case["state"] / "composition" / "executor" / request / request /
+            "runtime" / "provider-call-receipt.json")
+    _expiry_write(path, canonical(receipt))
+
+
+def _expiry_set_parent(case, lease, mode: str, candidate_digest=None):
+    task = {}
+    attempt = {}
+    if mode in {"blocked_recovery", "blocked_budget", "blocked_interrupted"}:
+        reason = {"blocked_recovery": "recovery.candidate_unadmitted",
+                  "blocked_budget": "attempt.budget_exhausted",
+                  "blocked_interrupted": "recovery.interrupted"}[mode]
+        interrupted = mode == "blocked_interrupted"
+        task = {
+            "status": "blocked", "reason": reason, "active_attempt_id": None,
+            "lease_epoch": 0,
+            "run_id": None if interrupted else lease.run_id,
+            "run_epoch": None if interrupted else lease.run_epoch,
+            "wait_kind": "none", "not_before_wall_seconds": 0.0,
+            "candidate_digest": None,
+        }
+        attempt = {
+            "active": 0, "status": "blocked",
+            "phase": "waiting_owner" if interrupted else "implement",
+            "result_json": None, "review_json": None,
+        }
+    elif mode == "pending":
+        task = {
+            "status": "review_wait", "reason": None,
+            "active_attempt_id": lease.attempt_id, "lease_epoch": lease.epoch,
+            "run_id": lease.run_id, "run_epoch": lease.run_epoch,
+            "wait_kind": "review", "not_before_wall_seconds": 0.0,
+            "candidate_digest": candidate_digest,
+        }
+        attempt = {
+            "active": 1, "status": "whole_body_review", "phase": "whole_body_review",
+            "result_json": None, "review_json": None, "ended_wall_seconds": None,
+        }
+    elif mode == "crash":
+        task = {
+            "status": "running", "reason": None,
+            "active_attempt_id": lease.attempt_id, "lease_epoch": lease.epoch,
+            "run_id": lease.run_id, "run_epoch": lease.run_epoch,
+            "wait_kind": "none", "not_before_wall_seconds": 0.0,
+            "candidate_digest": None,
+        }
+        attempt = {
+            "active": 1, "status": "implementing", "phase": "implement",
+            "result_json": None, "review_json": None,
+        }
+    elif mode == "reviewed":
+        task = {
+            "status": "reviewed", "reason": None, "active_attempt_id": None,
+            "lease_epoch": 0, "run_id": None, "run_epoch": None,
+            "wait_kind": "integration", "not_before_wall_seconds": 0.0,
+            "candidate_digest": candidate_digest,
+        }
+        attempt = {
+            "active": 0, "status": "reviewed", "phase": "next",
+            "result_json": None, "review_json": None,
+        }
+    else:
+        raise AssertionError("unknown fixture mode")
+    with sqlite3.connect(case["state"] / "state.sqlite3") as conn:
+        for name, value in task.items():
+            conn.execute(f"UPDATE tasks SET {name}=? WHERE task_id=?", (value, lease.task_id))
+        for name, value in attempt.items():
+            conn.execute(f"UPDATE attempts SET {name}=? WHERE attempt_id=?", (value, lease.attempt_id))
+
+
+def _expiry_nonpass_fixture(tmp_path: Path, *, extra_parent: bool = False,
+                            with_anchor: bool = False, empty: bool = False,
+                            result_mutate=None, process_identity=None,
+                            include_observation: bool = True,
+                            include_evidence: bool = True):
+    case, composition, claim, lease, identity = _expiry_claim(tmp_path)
+    intent = claim.task.intent
+    request = "gen-" + lease.attempt_id
+    generation_id = _expiry_identity(lease, intent)
+    builder_identity = identity if process_identity is None else process_identity
+    if empty:
+        artifact = snapshot = result = result_path = None
+        result_sha = ""
+        processes = ()
+        observation = evidence = builder = None
+    else:
+        artifact, snapshot, _ = _expiry_artifact(
+            case, tmp_path, request, extra_parent=extra_parent)
+        result, result_path, result_sha = _expiry_result(
+            case, composition, lease, request, artifact, snapshot, mutate=result_mutate)
+        observation, evidence, builder = _expiry_builder(
+            generation_id, intent.parent_base_sha, request, builder_identity)
+        processes = (builder,)
+    nonpass = GenerationNonpass(
+        generation_id, "unknown", "generation_deadline_expired", processes,
+        str(result_path) if result_path is not None else "", result_sha,
+    )
+    with NextGenStore(case["state"]) as store:
+        if not empty:
+            if include_observation:
+                store.program().append(lease, "process", observation)
+            if include_evidence:
+                store.program().append(lease, "process", {
+                    "observation": observation.to_dict(), "evidence": evidence.to_dict(),
+                })
+        store.program().append(lease, "nonpass", nonpass)
+    if with_anchor:
+        _expiry_anchor(case, composition, lease)
+    _expiry_set_parent(case, lease, "blocked_budget")
+    return {
+        "case": case, "composition": composition, "claim": claim, "lease": lease,
+        "identity": identity, "builder_identity": builder_identity,
+        "artifact": artifact, "snapshot": snapshot,
+        "result": result, "result_path": result_path, "result_sha": result_sha,
+        "observation": observation, "evidence": evidence, "builder": builder,
+        "generation_id": generation_id, "nonpass": nonpass,
+    }
+
+
+def _expiry_candidate_fixture(tmp_path: Path, mode: str = "pending", *,
+                              extra_parent: bool = False,
+                              pending_transmission: bool = False):
+    case, composition, claim, lease, identity = _expiry_claim(tmp_path)
+    intent = claim.task.intent
+    request = "gen-" + lease.attempt_id
+    artifact, snapshot, _ = _expiry_artifact(
+        case, tmp_path, request, extra_parent=extra_parent)
+    result, result_path, result_sha = _expiry_result(
+        case, composition, lease, request, artifact, snapshot)
+    generation_id = _expiry_identity(lease, intent)
+    observation, evidence, builder = _expiry_builder(
+        generation_id, intent.parent_base_sha, request, identity)
+    view = ReviewArtifact(artifact.path).validated_read()
+    ref = CandidateRef.create(
+        lease, intent.intent_digest, intent.parent_base_sha,
+        candidate_sha=snapshot.candidate_sha, artifact_path=str(artifact.path),
+        artifact_sha256=hashlib.sha256(artifact.path.read_bytes()).hexdigest(),
+        input_sha256=view.input_sha256, body_sha256=view.body_sha256,
+        tail_sha256=view.tail_sha256,
+    )
+    execution = GenerationExecution(
+        ref, (builder,), hashlib.sha256(canonical(result)).hexdigest(), str(result_path))
+    with NextGenStore(case["state"]) as store:
+        store.program().append(lease, "candidate", execution)
+    _expiry_set_parent(case, lease, mode, candidate_digest=ref.candidate_digest)
+    if pending_transmission:
+        transmission = {
+            "attempt_id": lease.attempt_id,
+            "correlation_id": digest_json({
+                "attempt": lease.attempt_id, "run": lease.run_id,
+                "epoch": lease.epoch, "task": lease.task_id,
+            }),
+            "candidate_digest": ref.candidate_digest,
+            "run_id": lease.run_id, "run_epoch": lease.run_epoch,
+            "lease_epoch": lease.epoch, "status": "pending",
+        }
+        with sqlite3.connect(case["state"] / "state.sqlite3") as conn:
+            conn.execute("UPDATE attempts SET review_json=? WHERE attempt_id=?",
+                         (canonical(transmission).decode("utf-8"), lease.attempt_id))
+    return {
+        "case": case, "composition": composition, "claim": claim, "lease": lease,
+        "identity": identity, "artifact": artifact, "snapshot": snapshot,
+        "result": result, "result_path": result_path, "result_sha": result_sha,
+        "observation": observation, "evidence": evidence, "builder": builder,
+        "generation_id": generation_id, "candidate": ref, "execution": execution,
+    }
+
+
+def _expiry_edit_records(case, *, kind, mutate, match=None):
+    db = case["state"] / "composition" / "state.sqlite3"
+    changed = 0
+    with sqlite3.connect(db) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT * FROM records ORDER BY sequence").fetchall()
+        previous = "0" * 64
+        for row in rows:
+            value = json.loads(row["record_json"])
+            if value["kind"] == kind and (match is None or match(value)):
+                mutate(value)
+                changed += 1
+            raw = canonical(value).decode("utf-8")
+            digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            conn.execute(
+                "UPDATE records SET record_json=?,record_digest=?,previous_digest=? WHERE sequence=?",
+                (raw, digest, previous, row["sequence"]),
+            )
+            previous = digest
+    assert changed == 1, changed
+
+
+def _expiry_edit_process(case, mutate, *, evidence: bool):
+    def match(value):
+        record = value["record"]
+        is_evidence = isinstance(record, dict) and "observation" in record and "evidence" in record
+        return is_evidence == evidence
+    _expiry_edit_records(case, kind="process", mutate=mutate, match=match)
+
+
+def _expiry_public(fixture, **kwargs):
+    report = inspect_provider_state(
+        fixture["composition"], fixture["case"]["binding"], fixture["case"]["state"],
+        **kwargs,
+    )
+    return report
+
+
+def _expiry_recovery(fixture, report):
+    envelope = inspect_provider_state(
+        fixture["composition"], fixture["case"]["binding"], fixture["case"]["state"],
+        recovery=True,
+    )
+    assert envelope["format"] == RECOVERY_FORMAT
+    assert envelope["read_only"] is True and envelope["execution"] == "none"
+    assert envelope["owner_decision_required"] is True
+    assert envelope["report"] == report
+    assert envelope["source_report_sha256"] == hashlib.sha256(canonical(report)).hexdigest()
+    assert len(canonical(envelope)) <= 40 * 1024
+    permission = envelope["recovery_checklist"]["permission"]
+    assert permission["metadata_only"] is True and permission["availability"] == "not-evaluated"
+    assert permission["live_ack_consumed_by_inspection"] is False
+    return envelope
+
+
+def _expiry_assert_rejected(fixture, code: str = "provider:composition_lineage"):
+    before = _snapshot(fixture["case"]["state"])
+    with pytest.raises(ProviderInspectionError) as error:
+        inspect_provider_state(
+            fixture["composition"], fixture["case"]["binding"], fixture["case"]["state"],
+        )
+    assert str(error.value) == code
+    _assert_public_json(fixture["case"], str(error.value))
+    assert _snapshot(fixture["case"]["state"]) == before
+
+
+def _expiry_replace_result(fixture, mutate):
+    result = copy.deepcopy(fixture["result"])
+    mutate(result)
+    raw = canonical(result)
+    _expiry_write(fixture["result_path"], raw)
+    _expiry_edit_records(
+        fixture["case"], kind="nonpass",
+        mutate=lambda value: value["record"].update(
+            result_sha256=hashlib.sha256(raw).hexdigest()),
+    )
+    fixture["result"] = result
+
+
+def _expiry_update_task(case, lease, **fields):
+    allowed = {"status", "reason", "active_attempt_id", "lease_epoch", "run_id",
+               "run_epoch", "wait_kind", "candidate_digest"}
+    assert set(fields) <= allowed
+    with sqlite3.connect(case["state"] / "state.sqlite3") as conn:
+        for column, value in fields.items():
+            conn.execute(f"UPDATE tasks SET {column}=? WHERE task_id=?",
+                         (value, lease.task_id))
+
+
+def _expiry_set_pending_transmission(fixture, *, run_id=None, run_epoch=None,
+                                     lease_epoch=None, correlation_id=None):
+    lease = fixture["lease"]
+    candidate = fixture["candidate"]
+    run_id = lease.run_id if run_id is None else run_id
+    run_epoch = lease.run_epoch if run_epoch is None else run_epoch
+    lease_epoch = lease.epoch if lease_epoch is None else lease_epoch
+    if correlation_id is None:
+        correlation_id = digest_json({
+            "attempt": lease.attempt_id, "run": run_id,
+            "epoch": lease_epoch, "task": lease.task_id,
+        })
+    transmission = {
+        "attempt_id": lease.attempt_id, "correlation_id": correlation_id,
+        "candidate_digest": candidate.candidate_digest,
+        "run_id": run_id, "run_epoch": run_epoch,
+        "lease_epoch": lease_epoch, "status": "pending",
+    }
+    with sqlite3.connect(fixture["case"]["state"] / "state.sqlite3") as conn:
+        conn.execute("UPDATE attempts SET review_json=? WHERE attempt_id=?",
+                     (canonical(transmission).decode("utf-8"), lease.attempt_id))
+    return transmission
+
+
+def _expiry_insert_outbox(case, attempt_id="attempt-1", task_id="provider-task"):
+    payload = {}
+    raw_payload = canonical(payload).decode("utf-8")
+    with sqlite3.connect(case["state"] / "state.sqlite3") as conn:
+        conn.execute(
+            "INSERT INTO outbox VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("delivery-expiry", "nextgen:delivery-expiry", task_id, attempt_id,
+             "candidate", raw_payload, digest_json(payload), "pending", 0, 0.0, None),
+        )
+
+
+def test_expired_candidate_ready_nonpass_public_report_is_bounded_unknown(tmp_path):
+    fixture = _expiry_nonpass_fixture(tmp_path)
+    case = fixture["case"]
+    before = _snapshot(case["state"])
+    assert inspect_provider_state is provider_inspection.inspect_provider_state
+    assert callable(inspect_provider_state)
+    assert Path(provider_inspection.__file__).name == "nextgen_provider_inspection.py"
+    report = _expiry_public(fixture)
+    assert set(report) == {
+        "format", "read_only", "state_present", "mode", "planned_limits",
+        "task_status", "attempt_status", "queued", "reaped", "candidate", "outbox",
+        "model_verified", "usage", "outcome_counts_by_role", "failure",
+    }
+    assert report["format"] == INSPECTION_FORMAT and report["read_only"] is True
+    assert report["model_verified"] is False
+    assert report["candidate"] == {"present": False, "accepted": False, "pending": False}
+    assert report["outbox"] == {
+        "present": False, "accepted": False, "pending": False, "unknown": False,
+    }
+    assert report["outcome_counts_by_role"]["builder"]["unknown"] == 1
+    assert report["outcome_counts_by_role"]["builder"]["candidate_pending"] == 0
+    assert report["failure"] == {
+        "kind": "unknown", "code": "generation_deadline_expired", "retry_after_s": None,
+    }
+    _assert_public_json(case, json.dumps(report, sort_keys=True))
+    assert _snapshot(case["state"]) == before
+    assert _expiry_public(fixture) == report
+    envelope = _expiry_recovery(fixture, report)
+    assert envelope["recovery_checklist"]["decision"] == "unknown-not-ready"
+    assert envelope["recovery_checklist"]["checkpoints"][0]["outcome"] == "unknown"
+    assert _snapshot(case["state"]) == before
+    assert _expiry_public(fixture, recovery=True) == envelope
+
+
+def test_expired_candidate_ready_fail_generation_nonpass_is_unknown_not_ready(tmp_path):
+    fixture = _expiry_nonpass_fixture(tmp_path, empty=True)
+    before = _snapshot(fixture["case"]["state"])
+    report = _expiry_public(fixture)
+    assert report["model_verified"] is False
+    assert report["candidate"] == {"present": False, "accepted": False, "pending": False}
+    assert report["outcome_counts_by_role"]["builder"]["unknown"] == 1
+    assert report["failure"] == {
+        "kind": "unknown", "code": "generation_deadline_expired", "retry_after_s": None,
+    }
+    envelope = _expiry_recovery(fixture, report)
+    assert envelope["recovery_checklist"]["decision"] == "unknown-not-ready"
+    assert _snapshot(fixture["case"]["state"]) == before
+
+
+def test_expired_candidate_ready_validation_runs_with_builder_receipt_anchor(tmp_path):
+    fixture = _expiry_nonpass_fixture(tmp_path, with_anchor=True)
+    before = _snapshot(fixture["case"]["state"])
+    report = _expiry_public(fixture)
+    builder = report["usage"]["roles"]["builder"]
+    assert builder["receipt_present"] is True
+    assert (builder["reserved_attempts"], builder["transport_completed"],
+            builder["transport_incomplete"]) == (2, 2, 0)
+    assert report["model_verified"] is False
+    assert report["candidate"] == {"present": False, "accepted": False, "pending": False}
+    assert report["outcome_counts_by_role"]["builder"]["unknown"] == 1
+    assert report["failure"] == {
+        "kind": "unknown", "code": "generation_deadline_expired", "retry_after_s": None,
+    }
+    envelope = _expiry_recovery(fixture, report)
+    assert envelope["recovery_checklist"]["decision"] == "unknown-not-ready"
+    assert _snapshot(fixture["case"]["state"]) == before
+    # The sealed candidate_ready snapshot is still validated when the builder
+    # receipt anchor exists; a tampered artifact cannot ride on that receipt.
+    artifact = fixture["artifact"]
+    artifact.path.chmod(0o600)
+    artifact.path.write_bytes(b"{}")
+    artifact.path.chmod(0o600)
+    _expiry_assert_rejected(fixture)
+
+
+def test_expired_candidate_ready_result_and_nonpass_bindings_fail_closed(tmp_path):
+    variants = []
+    variants.append(("nonpass-rejected", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"].update(status="rejected"))))
+    variants.append(("nonpass-reason", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass",
+        mutate=lambda v: v["record"].update(reason="builder_timeout"))))
+    variants.append(("result-status-accepted", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(status="accepted"))))
+    variants.append(("result-status-rejected", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(status="rejected"))))
+    variants.append(("result-request", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(request_id="gen-foreign"))))
+    variants.append(("result-execution-path", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(execution_result_path="/foreign/result.json"))))
+    variants.append(("result-model", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(builder_model_identity="foreign-model"))))
+    variants.append(("result-provider", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(builder_provider_identity="foreign-provider"))))
+    variants.append(("result-candidate-sha", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(candidate_sha="a" * 40))))
+    variants.append(("result-candidate-uppercase", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(candidate_sha=r["candidate_sha"].upper()))))
+    variants.append(("result-artifact-foreign", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(artifact_path="/foreign/candidate"))))
+    variants.append(("result-artifact-relative", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(artifact_path="relative/artifact.json"))))
+    variants.append(("result-artifact-traversal", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(artifact_path=str(
+            f["case"]["state"] / "composition" / "artifacts" / ".." / ".." / "outside")))))
+    variants.append(("nonpass-generation-id", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass",
+        mutate=lambda v: v["record"].update(generation_id="sha256:" + "b" * 64))))
+    variants.append(("result-extra-field", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(extra=True))))
+    variants.append(("result-missing-field", lambda f: _expiry_replace_result(
+        f, lambda r: r.pop("candidate_sha"))))
+    variants.append(("result-budget-type", lambda f: _expiry_replace_result(
+        f, lambda r: r["budget"].update(allocated_seconds=True))))
+    variants.append(("result-budget-missing", lambda f: _expiry_replace_result(
+        f, lambda r: r["budget"].pop("stop_reason"))))
+    variants.append(("result-budget-steps-float", lambda f: _expiry_replace_result(
+        f, lambda r: r["budget"].update(steps_reported=1.0))))
+    variants.append(("result-reason-empty", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(reason=""))))
+    variants.append(("result-reason-int", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(reason=0))))
+    variants.append(("result-diagnostic-type", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(diagnostic_path=None))))
+    variants.append(("result-diagnostic-path", lambda f: _expiry_replace_result(
+        f, lambda r: r.update(diagnostic_path="/foreign/evidence.json"))))
+    variants.append(("digest-uppercase", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass",
+        mutate=lambda v: v["record"].update(result_sha256=v["record"]["result_sha256"].upper()))))
+    variants.append(("digest-wrong", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass",
+        mutate=lambda v: v["record"].update(result_sha256="0" * 64))))
+    variants.append(("path-foreign", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass",
+        mutate=lambda v: v["record"].update(result_path="/foreign/result.json"))))
+    for name, mutate in variants:
+        nested = tmp_path / name
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_nonpass_fixture(nested)
+        mutate(fixture)
+        _expiry_assert_rejected(fixture)
+    # Non-canonical bytes with an otherwise matching canonical digest are refused.
+    nested = tmp_path / "noncanonical"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    raw = b'{"format": "nextgen.execution-result.v1"}'
+    _expiry_write(fixture["result_path"], raw)
+    _expiry_assert_rejected(fixture)
+    # Truncated and missing result files fail with the same typed lineage code.
+    nested = tmp_path / "truncated"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    _expiry_write(fixture["result_path"], canonical(fixture["result"])[:12])
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "missing-result"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    fixture["result_path"].unlink()
+    _expiry_assert_rejected(fixture)
+    # A symlink alias for the private result and artifact envelope is never followed.
+    nested = tmp_path / "symlink-result"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    backup = fixture["result_path"].with_name("original-result.json")
+    fixture["result_path"].rename(backup)
+    fixture["result_path"].symlink_to(backup)
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "symlink-artifact"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    artifact = fixture["artifact"]
+    original = artifact.path.with_name("original-envelope.json")
+    artifact.path.rename(original)
+    artifact.path.symlink_to(original)
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "truncated-artifact-body"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    body = fixture["artifact"].path.parent / "body.json"
+    body.chmod(0o600)
+    body.write_bytes(b"{}")
+    body.chmod(0o600)
+    _expiry_assert_rejected(fixture)
+
+
+def test_expired_candidate_ready_requires_exact_blocked_parent(tmp_path):
+    def mutate_parent(name, case, lease):
+        with sqlite3.connect(case["state"] / "state.sqlite3") as conn:
+            if name == "early-running":
+                conn.execute(
+                    "UPDATE tasks SET status='running',reason=NULL,active_attempt_id=?,"
+                    "lease_epoch=?,run_id=?,run_epoch=?,wait_kind='none',candidate_digest=NULL "
+                    "WHERE task_id=?",
+                    (lease.attempt_id, lease.epoch, lease.run_id, lease.run_epoch, lease.task_id),
+                )
+                conn.execute(
+                    "UPDATE attempts SET active=1,status='implementing',phase='implement' "
+                    "WHERE attempt_id=?",
+                    (lease.attempt_id,),
+                )
+            elif name == "unadmitted-reason":
+                conn.execute(
+                    "UPDATE tasks SET reason='recovery.candidate_unadmitted' WHERE task_id=?",
+                    (lease.task_id,),
+                )
+            elif name == "pending-json":
+                conn.execute(
+                    "UPDATE attempts SET pending_json='{}' WHERE attempt_id=?",
+                    (lease.attempt_id,),
+                )
+            else:
+                raise AssertionError(name)
+    for name in ("early-running", "unadmitted-reason", "pending-json"):
+        nested = tmp_path / name
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_nonpass_fixture(nested)
+        mutate_parent(name, fixture["case"], fixture["lease"])
+        _expiry_assert_rejected(fixture)
+    nested = tmp_path / "outbox"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    _expiry_insert_outbox(fixture["case"], fixture["lease"].attempt_id,
+                          fixture["lease"].task_id)
+    _expiry_assert_rejected(fixture)
+
+
+def test_expired_nonpass_beside_review_wait_without_candidate_fails_closed(tmp_path):
+    fixture = _expiry_nonpass_fixture(tmp_path, empty=True)
+    lease = fixture["lease"]
+    with sqlite3.connect(fixture["case"]["state"] / "state.sqlite3") as conn:
+        conn.execute(
+            "UPDATE tasks SET status='review_wait',wait_kind='review',active_attempt_id=?,"
+            "lease_epoch=?,run_id=?,run_epoch=?,candidate_digest=NULL,reason=NULL WHERE task_id=?",
+            (lease.attempt_id, lease.epoch, lease.run_id, lease.run_epoch, lease.task_id),
+        )
+        conn.execute(
+            "UPDATE attempts SET active=1,status='whole_body_review',phase='whole_body_review',"
+            "result_json=NULL,review_json=NULL WHERE attempt_id=?",
+            (lease.attempt_id,),
+        )
+    _expiry_assert_rejected(fixture)
+
+
+def test_expired_candidate_ready_requires_exact_source_parent_not_similar_tree(tmp_path):
+    fixture = _expiry_nonpass_fixture(tmp_path, extra_parent=True)
+    assert fixture["snapshot"].candidate_sha != fixture["case"]["head"]
+    _expiry_assert_rejected(fixture)
+
+
+def test_expired_candidate_ready_process_receipt_bindings_fail_closed(tmp_path):
+    variants = []
+    variants.append(("no-process", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"].update(processes=[]))))
+    variants.append(("request-mismatch", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["observation"].update(
+            request_id="gen-foreign"))))
+    variants.append(("correlation-mismatch", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["observation"].update(
+            correlation_id="generation:foreign"))))
+    variants.append(("pid-one", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: (
+            v["record"]["processes"][0]["observation"]["identity"].update(pid=1),
+            v["record"]["processes"][0]["observation"].update(pgid=1),
+            v["record"]["processes"][0]["evidence"]["identity"].update(pid=1),
+        ))))
+    variants.append(("pid-bool", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: (
+            v["record"]["processes"][0]["observation"]["identity"].update(pid=True),
+            v["record"]["processes"][0]["observation"].update(pgid=True),
+            v["record"]["processes"][0]["evidence"]["identity"].update(pid=True),
+        ))))
+    variants.append(("waiter-int", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["evidence"].update(
+            waiter_observed_exit=1))))
+    variants.append(("group-false", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["evidence"].update(
+            group_reaped=False))))
+    variants.append(("exit-bool", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["evidence"].update(
+            exit_code=True))))
+    variants.append(("argv-mismatch", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["observation"].update(
+            argv_sha256="0" * 64))))
+    variants.append(("started-wall-mismatch", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["observation"].update(
+            started_wall_seconds=99.0))))
+    variants.append(("started-mono-mismatch", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["observation"].update(
+            started_monotonic=9.0))))
+    variants.append(("candidate-commit-not-parent", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["evidence"].update(
+            candidate_sha=f["snapshot"].candidate_sha))))
+    variants.append(("reversed-times", lambda f: _expiry_edit_records(
+        f["case"], kind="nonpass", mutate=lambda v: v["record"]["processes"][0]["evidence"].update(
+            ended_wall_seconds=99.0))))
+    variants.append(("process-record-mismatch", lambda f: _expiry_edit_process(
+        f["case"], lambda v: v["record"]["evidence"].update(candidate_sha=f["snapshot"].candidate_sha),
+        evidence=True)))
+    variants.append(("process-record-foreign", lambda f: _expiry_edit_process(
+        f["case"], lambda v: v["record"].update(request_id="gen-foreign"), evidence=False)))
+    for name, mutate in variants:
+        nested = tmp_path / name
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_nonpass_fixture(nested)
+        mutate(fixture)
+        _expiry_assert_rejected(fixture)
+
+
+def test_orphan_candidate_pending_requires_exact_active_review_binding(tmp_path):
+    fixture = _expiry_candidate_fixture(tmp_path, "pending")
+    case = fixture["case"]
+    before = _snapshot(case["state"])
+    report = _expiry_public(fixture)
+    assert report["model_verified"] is False
+    assert report["candidate"] == {"present": True, "accepted": False, "pending": True}
+    assert report["outbox"]["present"] is False
+    assert report["outcome_counts_by_role"]["builder"]["candidate_pending"] == 1
+    assert report["outcome_counts_by_role"]["builder"]["unknown"] == 0
+    assert report["failure"] is None
+    assert report["reaped"] is True
+    assert _snapshot(case["state"]) == before
+    envelope = _expiry_recovery(fixture, report)
+    assert envelope["recovery_checklist"]["decision"] == "inspection"
+    assert envelope["recovery_checklist"]["checkpoints"][0]["outcome"] == "candidate_pending"
+    transmission_root = tmp_path / "transmission"
+    transmission_root.mkdir(mode=0o700)
+    transmission_fixture = _expiry_candidate_fixture(
+        transmission_root, "pending", pending_transmission=True)
+    transmission_report = _expiry_public(transmission_fixture)
+    assert transmission_report["candidate"]["pending"] is True
+    assert transmission_report["failure"] is None
+    # Exact pending requires every active review binding; any partial/tampered
+    # binding fails closed rather than reporting pending review or health.
+    variants = []
+    variants.append(("wait-kind", {"wait_kind": "none"}, {}))
+    variants.append(("candidate-digest-none", {"candidate_digest": None}, {}))
+    variants.append(("candidate-digest-other", {"candidate_digest": "sha256:" + "a" * 64}, {}))
+    variants.append(("active-attempt-none",
+                     {"active_attempt_id": None},
+                     {"active": 0, "status": "blocked", "phase": "recover"}))
+    variants.append(("attempt-status", {}, {"active": 1, "status": "implementing",
+                                             "phase": "implement"}))
+    variants.append(("attempt-phase", {}, {"active": 1, "phase": "implement"}))
+    variants.append(("outbox-present", {}, {}))
+    for name, task_change, attempt_change in variants:
+        nested = tmp_path / name
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_candidate_fixture(nested, "pending")
+        with sqlite3.connect(fixture["case"]["state"] / "state.sqlite3") as conn:
+            for column, value in task_change.items():
+                conn.execute(f"UPDATE tasks SET {column}=? WHERE task_id=?",
+                             (value, fixture["lease"].task_id))
+            for column, value in attempt_change.items():
+                conn.execute(f"UPDATE attempts SET {column}=? WHERE attempt_id=?",
+                             (value, fixture["lease"].attempt_id))
+        if name == "outbox-present":
+            _expiry_insert_outbox(fixture["case"], fixture["lease"].attempt_id,
+                                  fixture["lease"].task_id)
+        _expiry_assert_rejected(fixture)
+
+
+def test_orphan_candidate_blocked_and_crash_evidence_is_not_pending(tmp_path):
+    expectations = {
+        "blocked_recovery": ("unknown", "recovery.candidate_unadmitted"),
+        "blocked_budget": ("unknown", "unknown"),
+        "blocked_interrupted": ("unknown", "unknown"),
+        "crash": ("unknown", "unknown"),
+    }
+    for mode, (kind, code) in expectations.items():
+        nested = tmp_path / mode
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_candidate_fixture(nested, mode)
+        before = _snapshot(fixture["case"]["state"])
+        report = _expiry_public(fixture)
+        assert report["candidate"] == {"present": True, "accepted": False, "pending": False}
+        assert report["model_verified"] is False
+        assert report["outbox"]["present"] is False
+        assert report["outcome_counts_by_role"]["builder"]["unknown"] == 1
+        assert report["outcome_counts_by_role"]["builder"]["candidate_pending"] == 0
+        assert report["failure"] == {
+            "kind": kind, "code": code, "retry_after_s": None,
+        }
+        # Reaped is only a process cleanup fact here, never acceptance or health.
+        assert report["reaped"] is True
+        envelope = _expiry_recovery(fixture, report)
+        assert envelope["recovery_checklist"]["decision"] == "unknown-not-ready"
+        assert _snapshot(fixture["case"]["state"]) == before
+    # Reviewed without full bindings is a tampered acceptance claim, not pending.
+    nested = tmp_path / "reviewed"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_candidate_fixture(nested, "reviewed")
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "blocked-outbox"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_candidate_fixture(nested, "blocked_recovery")
+    _expiry_insert_outbox(fixture["case"], fixture["lease"].attempt_id,
+                          fixture["lease"].task_id)
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "epoch-mismatch"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_candidate_fixture(nested, "pending")
+    _expiry_edit_records(
+        fixture["case"], kind="candidate",
+        mutate=lambda value: value["lease"].update(epoch=value["lease"]["epoch"] + 1))
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "nonpass-lease-epoch"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    _expiry_edit_records(
+        fixture["case"], kind="nonpass",
+        mutate=lambda value: value["lease"].update(epoch=value["lease"]["epoch"] + 1))
+    _expiry_assert_rejected(fixture)
+
+
+def _expiry_review_fixture(tmp_path: Path):
+    fixture = _expiry_candidate_fixture(tmp_path, "pending")
+    lease = fixture["lease"]
+    request = "gen-" + lease.attempt_id
+    spec = fixture["composition"].review_spec(
+        "review-" + lease.attempt_id + "-" + "a" * 32,
+        digest_json({
+            "attempt": lease.attempt_id, "run": lease.run_id,
+            "epoch": lease.epoch, "task": lease.task_id,
+        }),
+        fixture["artifact"].path, Budget(seconds=1.0, steps=2),
+    )
+    review = GenerationReview(
+        fixture["candidate"], fixture["candidate"].candidate_sha,
+        "verification_required", "technical:server_error", "0" * 64,
+        "unobserved", "unobserved",
+        hashlib.sha256(fixture["artifact"].path.read_bytes()).hexdigest(),
+        _review_spec_binding(spec),
+        str(fixture["case"]["state"] / "composition" / "review" / "unused.json"),
+    )
+    with NextGenStore(fixture["case"]["state"]) as store:
+        store.program().append(lease, "reviewed", review)
+    review_directory = (fixture["case"]["state"] / "composition" / "inputs" /
+                        (request + ".json.review.provider-calls"))
+    _expiry_private_dirs(review_directory)
+    with sqlite3.connect(fixture["case"]["state"] / "state.sqlite3") as conn:
+        conn.execute(
+            "UPDATE tasks SET status='blocked',reason=?,active_attempt_id=NULL,"
+            "lease_epoch=0,run_id=NULL,run_epoch=NULL,wait_kind='none',"
+            "not_before_wall_seconds=0.0 WHERE task_id=?",
+            ("technical:server_error", lease.task_id),
+        )
+        conn.execute(
+            "UPDATE attempts SET active=0,status='blocked',phase='waiting_owner',"
+            "result_json=NULL,review_json=NULL WHERE attempt_id=?",
+            (lease.attempt_id,),
+        )
+    fixture["review"] = review
+    return fixture
+
+
+def test_historical_failed_review_candidate_is_not_pending_or_accepted(tmp_path):
+    fixture = _expiry_review_fixture(tmp_path)
+    before = _snapshot(fixture["case"]["state"])
+    report = _expiry_public(fixture)
+    assert report["candidate"] == {"present": True, "accepted": False, "pending": False}
+    assert report["model_verified"] is False
+    assert report["outcome_counts_by_role"]["builder"]["candidate_pending"] == 1
+    assert report["outcome_counts_by_role"]["technical"]["nonpass"] == 1
+    assert report["outcome_counts_by_role"]["client"]["nonpass"] == 1
+    assert report["failure"] == {"kind": "unknown", "code": "unknown", "retry_after_s": None}
+    envelope = _expiry_recovery(fixture, report)
+    assert envelope["recovery_checklist"]["decision"] == "unknown-not-ready"
+    assert _snapshot(fixture["case"]["state"]) == before
+
+
+def test_recovery_projection_rejects_stale_pending_and_forged_acceptance(tmp_path):
+    fixture = _expiry_candidate_fixture(tmp_path, "pending")
+    report = _expiry_public(fixture)
+    original = copy.deepcopy(report)
+    assert project_recovery_checklist(report)["recovery_checklist"]["decision"] == "inspection"
+    assert report == original
+    corrupted_variants = []
+    stale_task = copy.deepcopy(report)
+    stale_task["task_status"] = "blocked"
+    corrupted_variants.append(stale_task)
+    stale_attempt = copy.deepcopy(report)
+    stale_attempt["attempt_status"] = "implementing"
+    corrupted_variants.append(stale_attempt)
+    int_pending = copy.deepcopy(report)
+    int_pending["candidate"]["pending"] = 1
+    corrupted_variants.append(int_pending)
+    missing_present = copy.deepcopy(report)
+    missing_present["candidate"]["present"] = False
+    corrupted_variants.append(missing_present)
+    forged_accepted = copy.deepcopy(report)
+    forged_accepted["candidate"]["accepted"] = True
+    corrupted_variants.append(forged_accepted)
+    for corrupted in corrupted_variants:
+        with pytest.raises(ProviderInspectionError) as error:
+            project_recovery_checklist(corrupted)
+        assert str(error.value) == "provider:recovery_source_invalid"
+        assert report == original
+
+
+def test_orphan_candidate_reserved_deadline_reason_is_not_structural_orphan(tmp_path):
+    fixture = _expiry_candidate_fixture(tmp_path, "blocked_recovery")
+    _expiry_update_task(fixture["case"], fixture["lease"],
+                        reason="generation_deadline_expired")
+    _expiry_assert_rejected(fixture)
+
+
+def test_expired_reserved_nonpass_requires_task_run_and_record_revision_lineage(tmp_path):
+    cases = (
+        ("task-run-foreign", {"run_id": "run-foreign"}),
+        ("task-epoch-foreign", {"run_epoch": 77}),
+        ("task-run-null", {"run_id": None, "run_epoch": None}),
+    )
+    for name, changes in cases:
+        nested = tmp_path / name
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_nonpass_fixture(nested)
+        _expiry_update_task(fixture["case"], fixture["lease"], **changes)
+        _expiry_assert_rejected(fixture)
+    nested = tmp_path / "record-revision"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    _expiry_edit_records(
+        fixture["case"], kind="nonpass",
+        mutate=lambda value: value["lease"].update(
+            task_revision=value["lease"]["task_revision"] + 5),
+    )
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "empty-task-run-foreign"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested, empty=True)
+    _expiry_update_task(fixture["case"], fixture["lease"], run_id="run-foreign", run_epoch=77)
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "empty-record-revision"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested, empty=True)
+    _expiry_edit_records(
+        fixture["case"], kind="nonpass",
+        mutate=lambda value: value["lease"].update(
+            task_revision=value["lease"]["task_revision"] + 5),
+    )
+    _expiry_assert_rejected(fixture)
+
+
+def test_pending_transmission_requires_full_recovered_run_correlation_binding(tmp_path):
+    negative_cases = (
+        ("foreign-correlation", {"correlation_id": "sha256:" + "f" * 64}),
+        ("foreign-run", {"run_id": "run-foreign"}),
+        ("foreign-epoch", {"run_epoch": 77}),
+        ("foreign-lease-epoch", {"lease_epoch": 77}),
+    )
+    for name, updates in negative_cases:
+        nested = tmp_path / name
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_candidate_fixture(nested, "pending", pending_transmission=True)
+        _expiry_set_pending_transmission(fixture, **updates)
+        _expiry_assert_rejected(fixture)
+    # Recovered review lineage: task run may be the current review owner run
+    # while attempt.run remains the builder run; both are actual stored lineage.
+    nested = tmp_path / "recovered-current-run"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_candidate_fixture(nested, "pending", pending_transmission=True)
+    _expiry_update_task(fixture["case"], fixture["lease"],
+                        run_id="run-review-2", run_epoch=7)
+    _expiry_set_pending_transmission(fixture, run_id="run-review-2", run_epoch=7)
+    report = _expiry_public(fixture)
+    assert report["candidate"] == {"present": True, "accepted": False, "pending": True}
+    assert report["model_verified"] is False
+    assert report["outcome_counts_by_role"]["builder"]["candidate_pending"] == 1
+    # The same recovered task with a foreign transmission run still fails.
+    nested = tmp_path / "recovered-foreign-run"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_candidate_fixture(nested, "pending", pending_transmission=True)
+    _expiry_update_task(fixture["case"], fixture["lease"],
+                        run_id="run-review-2", run_epoch=7)
+    _expiry_set_pending_transmission(fixture, run_id="run-foreign", run_epoch=77)
+    _expiry_assert_rejected(fixture)
+    # Base recover() clears task.run/run_epoch and records recovery.interrupted;
+    # the saved pending transmission still binds the builder attempt run.
+    nested = tmp_path / "recovered-cleared-task-run"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_candidate_fixture(nested, "pending", pending_transmission=True)
+    _expiry_update_task(fixture["case"], fixture["lease"],
+                        run_id=None, run_epoch=None, reason="recovery.interrupted")
+    report = _expiry_public(fixture)
+    assert report["candidate"] == {"present": True, "accepted": False, "pending": True}
+    assert report["model_verified"] is False
+    assert report["outcome_counts_by_role"]["builder"]["candidate_pending"] == 1
+    # A task run_epoch without a task run_id is not a paired lineage.
+    nested = tmp_path / "unpaired-task-run"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_candidate_fixture(nested, "pending", pending_transmission=True)
+    _expiry_update_task(fixture["case"], fixture["lease"], run_id=None)
+    _expiry_assert_rejected(fixture)
+
+
+def test_expired_candidate_ready_requires_registered_builder_and_both_process_sidecars(tmp_path):
+    valid_root = tmp_path / "valid"
+    valid_root.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(valid_root)
+    report = _expiry_public(fixture)
+    assert report["candidate"] == {"present": False, "accepted": False, "pending": False}
+    assert report["model_verified"] is False and report["reaped"] is True
+    assert report["failure"] == {
+        "kind": "unknown", "code": "generation_deadline_expired", "retry_after_s": None,
+    }
+    for name, identity in (
+        ("unregistered-pid", ProcessIdentity(888888, "1")),
+        ("unregistered-start", ProcessIdentity(999999, "2")),
+    ):
+        nested = tmp_path / name
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_nonpass_fixture(nested, process_identity=identity)
+        _expiry_assert_rejected(fixture)
+    for name, observation, evidence in (
+        ("missing-observation", False, True),
+        ("missing-evidence", True, False),
+        ("missing-both-process-sidecars", False, False),
+    ):
+        nested = tmp_path / name
+        nested.mkdir(mode=0o700)
+        fixture = _expiry_nonpass_fixture(
+            nested, include_observation=observation, include_evidence=evidence)
+        _expiry_assert_rejected(fixture)
+
+
+def test_expired_candidate_ready_rejects_noncanonical_result_path_spelling(tmp_path):
+    fixture = _expiry_nonpass_fixture(tmp_path)
+    expected = fixture["result_path"]
+    assert _expiry_public(fixture)["failure"] == {
+        "kind": "unknown", "code": "generation_deadline_expired", "retry_after_s": None,
+    }
+    raw_path = str(expected.parent) + "/./" + expected.name
+    assert raw_path != str(expected) and Path(raw_path) == expected
+    _expiry_edit_records(
+        fixture["case"], kind="nonpass",
+        mutate=lambda value: value["record"].update(result_path=raw_path),
+    )
+    _expiry_assert_rejected(fixture)
+
+
+def test_rehashed_boolean_schema_version_is_rejected_without_boolean_flag_loss(tmp_path):
+    nested = tmp_path / "outer-schema"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    _expiry_edit_records(
+        fixture["case"], kind="nonpass",
+        mutate=lambda value: value.update(schema_version=True),
+    )
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "embedded-schema"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    _expiry_edit_records(
+        fixture["case"], kind="nonpass",
+        mutate=lambda value: value["record"]["processes"][0]["observation"].update(
+            schema_version=True),
+    )
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "sidecar-observation-schema"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    _expiry_edit_process(
+        fixture["case"],
+        lambda value: value["record"].update(schema_version=True),
+        evidence=False,
+    )
+    _expiry_assert_rejected(fixture)
+    nested = tmp_path / "candidate-schema"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_candidate_fixture(nested, "pending")
+    _expiry_edit_records(
+        fixture["case"], kind="candidate",
+        mutate=lambda value: value["record"]["candidate"].update(schema_version=True),
+    )
+    _expiry_assert_rejected(fixture)
+    # Real integer schema_version=1 records still work with boolean flags intact.
+    nested = tmp_path / "integer-schema-valid"
+    nested.mkdir(mode=0o700)
+    fixture = _expiry_nonpass_fixture(nested)
+    report = _expiry_public(fixture)
+    assert report["candidate"] == {"present": False, "accepted": False, "pending": False}
+    assert report["model_verified"] is False
+
+
+def test_owner_two_argument_typed_records_compatibility_preserved(tmp_path):
+    fixture = _expiry_candidate_fixture(tmp_path, "pending")
+    case = fixture["case"]
+    current = provider_inspection._read_main_state(
+        case["state"], fixture["composition"], case["binding"])
+    records = provider_inspection._read_records(case["state"], current["attempt"])
+    execution, review, nonpass, reservations, observations, evidence = \
+        provider_inspection._typed_records(records, current["task"])
+    assert execution is not None and execution.candidate == fixture["candidate"]
+    assert review is None and nonpass is None
+    assert reservations == [] and observations == [] and evidence == []
+    # The full inspection path still supplies the attempt/generation context and
+    # gets the same typed result without breaking the two-argument owner helper.
+    assert _expiry_public(fixture)["candidate"]["pending"] is True
