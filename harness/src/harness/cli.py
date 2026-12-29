@@ -1393,8 +1393,7 @@ def _cmd_sessions_server(env: _Env) -> int:
             if not _is_uuid(guarded_sid):
                 env.err("ошибка: серверная сессия — это UUID задачи (локальные: --offline)")
                 return EXIT_USAGE
-        if (cmd == "fork" and not getattr(args, "last", False)
-                and not getattr(args, "prompt", None)):
+        if cmd == "fork" and not getattr(args, "prompt", None):
             env.err("ошибка: fork требует цель новой задачи (prompt)")
             return EXIT_USAGE
         client = env.owner()
