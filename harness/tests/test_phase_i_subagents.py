@@ -611,6 +611,7 @@ def test_explicit_worktree_note_degrades_non_git_with_persisted_event(tmp_path: 
     assert degraded and degraded[0]["requested"] == "worktree"
     assert degraded[0]["fallback"] == "shared" and degraded[0]["role"] == "coder"
     assert degraded[0]["note"] == note
+    assert degraded[0]["child_id"] == "root.1" and degraded[0]["reason"] == "not_git_workspace"
     assert not any(row.get("kind") == "child_worktree_failed" for row in steps)
 
 
@@ -708,3 +709,327 @@ def test_explicit_worktree_child_gets_isolated_directory(tmp_path: Path) -> None
     steps = _steps(cfg, sid)
     assert not any(row.get("kind") in {"child_worktree_failed", "child_isolation_failed", "child_isolation_degraded"}
                    for row in steps)
+
+
+def _write_shared_recipe(cfg, session_id: str, task_id: str = "t1", role: str = "coder") -> Path:
+    recipes = Path(cfg.session.dir) / session_id / "subagents"
+    recipes.mkdir(parents=True, exist_ok=True)
+    path = recipes / f"{task_id}.json"
+    data = {
+        "schema": 1, "kind": "subagent-recipe", "task_id": task_id, "role": role,
+        "goal": "старая общая цель", "limits": None, "model": None, "worktree": False,
+        "max_turns": None, "attempts": 1, "status": "spawned", "summary": "",
+        "partial": False, "stop_reason": "", "target": "local", "isolation": "shared",
+        "brief": dict(_WT_BRIEF), "isolation_note": None, "parent_conversation_id": None,
+    }
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_explicit_worktree_shared_recipe_does_not_erase_strict_request(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True)
+    sid = "s-wt-recipe-refuse"
+    recipe_path = _write_shared_recipe(cfg, sid)
+    child_calls: list[int] = []
+
+    def script(messages):
+        if "ролью coder" in messages[0]["content"]:
+            child_calls.append(1)
+            return act("write", path="recipe_shared.txt", content="нельзя\n")
+        if any("worktree_unavailable" in str(m.get("content", "")) for m in messages):
+            return act("finish", summary="отказ worktree_unavailable")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="coder", goal="пиши", isolation="worktree", brief=_WT_BRIEF, task_id="t1")
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "wt", sid)
+    assert report.stop_reason == "finish" and report.summary == "отказ worktree_unavailable"
+    assert child_calls == []
+    assert not (ws / "recipe_shared.txt").exists()
+    steps = _steps(cfg, sid)
+    errors = [row for row in steps if row.get("tool") == "spawn" and row.get("ok") is False]
+    assert errors and "worktree_unavailable" in errors[0]["error"]
+    assert not any(row.get("kind") in {"child_isolation_degraded", "child_isolation_failed"} for row in steps)
+    assert json.loads(recipe_path.read_text(encoding="utf-8"))["worktree"] is False
+
+
+def test_explicit_worktree_shared_recipe_isolates_foreground_writer(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    _git_workspace(ws)
+    sid = "s-wt-recipe-git"
+    _write_shared_recipe(cfg, sid)
+
+    def script(messages):
+        if "ролью coder" in messages[0]["content"]:
+            if not any("записано" in m["content"] for m in messages):
+                return act("write", path="recipe_strict.txt", content="изолировано\n")
+            return act("finish", summary="записал")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="coder", goal="пиши", isolation="worktree", brief=_WT_BRIEF, task_id="t1")
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "wt", sid)
+    assert report.stop_reason == "finish" and report.summary == "итог"
+    assert not (ws / "recipe_strict.txt").exists()
+    steps = _steps(cfg, sid)
+    assert any(row.get("agent") == "root.1" and row.get("tool") == "write" and row.get("ok") for row in steps)
+    assert not any(row.get("kind") in {"child_worktree_failed", "child_isolation_failed", "child_isolation_degraded"}
+                   for row in steps)
+
+
+def test_explicit_worktree_shared_recipe_isolates_background_writer(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    _git_workspace(ws)
+    sid = "s-wt-recipe-bg"
+    _write_shared_recipe(cfg, sid)
+
+    def script(messages):
+        if "ролью coder" in messages[0]["content"]:
+            if not any("записано" in m["content"] for m in messages):
+                return act("write", path="bg_recipe.txt", content="изолировано\n")
+            return act("finish", summary="записал")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="coder", goal="пиши", background=True, isolation="worktree",
+                       brief=_WT_BRIEF, task_id="t1")
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "wt", sid)
+    assert report.stop_reason == "finish" and report.summary == "итог"
+    assert not (ws / "bg_recipe.txt").exists()
+    steps = _steps(cfg, sid)
+    assert any(row.get("agent") == "root.1" and row.get("tool") == "write" and row.get("ok") for row in steps)
+    assert not any(row.get("kind") in {"child_worktree_failed", "child_isolation_failed", "child_isolation_degraded"}
+                   for row in steps)
+
+
+def test_explicit_worktree_background_writer_note_failure_fails_closed(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    _git_workspace(ws)
+    sid = "s-wt-bg-note-refuse"
+    _force_worktree_branch_conflict(cfg, ws, sid)
+    note = "worktree add недоступен, shared разрешён"
+    child_calls: list[int] = []
+
+    def script(messages):
+        if "ролью coder" in messages[0]["content"]:
+            child_calls.append(1)
+            return act("write", path="bg.txt", content="нельзя\n")
+        if any("worktree_unavailable" in str(m.get("content", "")) for m in messages):
+            return act("finish", summary="фоновый отказ worktree_unavailable")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="coder", goal="пиши", background=True, isolation="worktree",
+                       brief=_WT_BRIEF, isolation_note=note)
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "wt", sid)
+    assert report.stop_reason == "finish" and report.summary == "фоновый отказ worktree_unavailable"
+    assert child_calls == []
+    assert not (ws / "bg.txt").exists()
+    steps = _steps(cfg, sid)
+    failed = [row for row in steps if row.get("kind") == "child_isolation_failed"]
+    assert failed and failed[0]["child_id"] == "root.1"
+    assert failed[0]["reason"] == "worktree_unavailable" and failed[0]["fallback"] is None
+    assert failed[0]["error"] == "background_writer_requires_worktree"
+    assert not any(row.get("kind") == "child_isolation_degraded" for row in steps)
+    assert not any(row.get("kind") == "child_worktree_failed" for row in steps)
+
+
+def test_explicit_worktree_background_readonly_note_failure_degrades_durably(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    _git_workspace(ws)
+    sid = "s-wt-bg-ro-note"
+    _force_worktree_branch_conflict(cfg, ws, sid)
+    note = "read-only фону разрешён shared"
+    child_calls: list[int] = []
+
+    def script(messages):
+        if "ролью researcher" in messages[0]["content"]:
+            child_calls.append(1)
+            return act("finish", summary="прочитал")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="researcher", goal="найди", background=True, isolation="worktree",
+                       brief=_WT_BRIEF, isolation_note=note)
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "wt", sid)
+    assert report.stop_reason == "finish" and report.summary == "итог"
+    assert child_calls
+    steps = _steps(cfg, sid)
+    degraded = [row for row in steps if row.get("kind") == "child_isolation_degraded"]
+    assert degraded and degraded[0]["child_id"] == "root.1"
+    assert degraded[0]["reason"] == "worktree_create_failed" and degraded[0]["fallback"] == "shared"
+    assert degraded[0]["note"] == note and degraded[0]["error"] == "CalledProcessError"
+    assert not any(row.get("kind") == "child_isolation_failed" for row in steps)
+
+
+def test_non_git_background_writer_note_rejected_before_any_degrade_event(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True)
+    sid = "s-wt-nongit-bg-note"
+    note = "shared разрешён"
+    child_calls: list[int] = []
+
+    def script(messages):
+        if "ролью coder" in messages[0]["content"]:
+            child_calls.append(1)
+            return act("write", path="bg_note.txt", content="нельзя\n")
+        if any("фоновая писательская роль" in str(m.get("content", "")) for m in messages):
+            return act("finish", summary="отказ фоновая")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="coder", goal="пиши", background=True, isolation="worktree",
+                       brief=_WT_BRIEF, isolation_note=note)
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge())
+    report = run_task(cfg, deps, "wt", sid)
+    assert report.stop_reason == "finish" and report.summary == "отказ фоновая"
+    assert child_calls == []
+    assert not (ws / "bg_note.txt").exists()
+    steps = _steps(cfg, sid)
+    errors = [row for row in steps if row.get("tool") == "spawn" and row.get("ok") is False]
+    assert errors and "фоновая писательская роль" in errors[0]["error"]
+    assert not any(row.get("kind") in {"child_isolation_degraded", "child_isolation_failed"} for row in steps)
+    assert not any(row.get("agent") == "root.1" for row in steps)
+
+
+def test_strict_manager_degradation_requires_durable_sink_and_reports_child_id(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    calls: list[dict] = []
+
+    def runner(cid, role, goal, depth, rights, **params):
+        calls.append(params)
+        return ChildReport(cid, role, "ok", False, "finish")
+
+    absent = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"], owner="root",
+                          workspace=workspace)
+    with pytest.raises(ToolError, match="worktree_unavailable"):
+        absent.spawn("coder", "пиши", isolation="worktree", brief=_WT_BRIEF, isolation_note="нужен shared")
+    assert calls == [] and absent._live == set() and absent._pending == [] and absent._counter == 0
+
+    def bad_sink(name, payload):
+        raise RuntimeError("sink down")
+
+    raised = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"], owner="root",
+                          workspace=workspace, on_child_event=bad_sink)
+    with pytest.raises(ToolError, match="worktree_unavailable"):
+        raised.spawn("coder", "пиши", isolation="worktree", brief=_WT_BRIEF, isolation_note="нужен shared")
+    assert calls == [] and raised._live == set() and raised._pending == [] and raised._counter == 0
+    assert raised.child_status("root.1")["state"] == "unknown"
+
+    events: list[tuple[str, dict]] = []
+    good = ChildManager(runner, Limits(), depth=0, parent_rights=ROLES["lead"], owner="root",
+                        workspace=workspace, on_child_event=lambda n, p: events.append((n, p)))
+    good.spawn("coder", "пиши", isolation="worktree", brief=_WT_BRIEF, isolation_note="нужен shared")
+    good.wait_children()
+    assert calls and "worktree" not in calls[0]
+    assert events and events[0][0] == "child_isolation_degraded"
+    payload = events[0][1]
+    assert payload["child_id"] == "root.1" and payload["reason"] == "not_git_workspace"
+    assert payload["fallback"] == "shared" and payload["note"] == "нужен shared"
+
+
+def test_child_observer_exception_before_worktree_creation_leaves_no_worktree_or_branch(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    _git_workspace(ws)
+    sid = "s-obs-raise"
+    observed: list[str] = []
+    child_calls: list[int] = []
+
+    def observer(name, payload):
+        observed.append(name)
+        if name == "child.started":
+            raise RuntimeError("observer down")
+
+    def script(messages):
+        if "ролью coder" in messages[0]["content"]:
+            child_calls.append(1)
+            return act("write", path="leak.txt", content="нельзя\n")
+        n = sum(m["role"] == "assistant" for m in messages)
+        if n == 0:
+            return act("spawn", role="coder", goal="пиши", isolation="worktree", brief=_WT_BRIEF)
+        if n == 1:
+            return act("wait_children")
+        return act("finish", summary="итог")
+
+    deps, _ = make_deps(FakeModel(script), FakeBridge(), child_observer=observer)
+    report = run_task(cfg, deps, "wt", sid)
+    assert report.stop_reason == "finish" and report.summary == "итог"
+    assert "child.started" in observed
+    assert child_calls == []
+    assert not (ws / "leak.txt").exists()
+    wt_root = Path(cfg.session.dir) / "worktrees" / sid
+    assert not wt_root.exists() or not any(wt_root.iterdir())
+    branches = subprocess.check_output(["git", "-C", str(ws), "branch", "--list", "autopilot/*"], text=True).strip()
+    assert branches == ""
+    worktrees = subprocess.check_output(["git", "-C", str(ws), "worktree", "list", "--porcelain"], text=True)
+    assert worktrees.count("worktree ") == 1
+
+
+def test_direct_run_child_validates_redacts_bounds_isolation_note(tmp_path: Path) -> None:
+    from sqwidix.loop import Deps, _build
+    from sqwidix.session import Session
+
+    cfg = make_config(tmp_path)
+    ws = Path(cfg.workspace.root)
+    ws.mkdir(parents=True)
+    script = lambda messages: act("finish", summary="ok")
+    deps = Deps(model=FakeModel(script), approval_mode="ultra", out=lambda _: None)
+    session = Session(Path(cfg.session.dir), "s-direct-note").create()
+    loop = _build(cfg, deps, session)
+
+    with pytest.raises(ToolError, match="isolation_note"):
+        loop._run_child("root.1", "coder", "пиши", 1, ROLES["coder"],
+                        strict_worktree=True, isolation_note="   ")
+
+    secret = "pass" + "word=" + "hunter2" * 3
+    long_note = "нужен shared " + secret + " " + "x" * 700
+    report = loop._run_child("root.1", "coder", "пиши", 1, ROLES["coder"],
+                             strict_worktree=True, isolation_note=long_note)
+    assert report.stop_reason == "finish"
+    steps = _steps(cfg, "s-direct-note")
+    degraded = [row for row in steps if row.get("kind") == "child_isolation_degraded"]
+    assert degraded and degraded[0]["child_id"] == "root.1"
+    assert degraded[0]["reason"] == "not_git_workspace"
+    note_written = degraded[0]["note"]
+    assert len(note_written) <= 500
+    assert secret not in note_written and "hunter2" not in note_written
+    assert "[секрет вырезан]" in note_written
+
+    loop._record_child_event("child_isolation_degraded", {
+        "agent": "evil", "step": 777, "kind": "wrong_kind", "child_id": "x",
+    })
+    steps = _steps(cfg, "s-direct-note")
+    row = steps[-1]
+    assert row["agent"] == "root" and row["step"] == 0 and row["kind"] == "child_isolation_degraded"

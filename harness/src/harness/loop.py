@@ -23,8 +23,8 @@ from harness.approvals import ApprovalPolicy
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
-from .children import (child_finished_state, child_spawned_payload, child_step_detail, child_step_kind,
-                       child_summary_text)
+from .children import (_validate_isolation_note, child_finished_state, child_spawned_payload,
+                       child_step_detail, child_step_kind, child_summary_text)
 from harness.code_search import ReadTracker
 from harness.compaction import emergency_compact
 from harness.config import DEFAULT_MAX_CONSECUTIVE_TIMEOUTS, DEFAULT_TOOL_TIMEOUT_S, Config, ModelConfig
@@ -1212,6 +1212,19 @@ class AgentLoop:
                    task_id: str | None = None, resume_state: dict[str, Any] | None = None,
                    zone: Any | None = None,
                    strict_worktree: bool = False, isolation_note: str | None = None) -> ChildReport:
+        if isolation_note is not None:
+            isolation_note = _validate_isolation_note(isolation_note)
+        # Pre-creation observer delivery: a raising observer must not leak a worktree/branch.
+        if self.s.child_observer is not None:
+            self.s.child_observer("child.started", {
+                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": redact(goal),
+                "background": background,
+                **({"task_id": task_id} if task_id is not None else {}),
+            })
+            # 0.1.4.6 contract 2: additive Desktop feed event (the legacy one above is unchanged).
+            self._emit_child_event("child_spawned", child_spawned_payload(
+                self.s.registry, child_id=child_id, parent=self.agent_id, role=role, goal=goal,
+                per_invocation_model=per_invocation_model))
         child_shared = self.s
         worktree_dir: Path | None = None
         if zone is not None:
@@ -1231,16 +1244,25 @@ class AgentLoop:
             if not (self.s.workspace / ".git").exists():
                 if strict:
                     if isolation_note is None:
-                        self._record_child_event("child_isolation_failed", {
+                        self._persist_isolation_event("child_isolation_failed", {
                             "child_id": child_id, "role": role, "requested": "worktree",
                             "fallback": None, "reason": "worktree_unavailable",
-                            "error": "worktree_unavailable",
+                            "error": "not_git_workspace",
                         })
                         raise ToolError(
                             "worktree_unavailable: workspace не git-репозиторий; нужен isolation_note для shared"
                         )
+                    if background and "write" in rights:
+                        self._persist_isolation_event("child_isolation_failed", {
+                            "child_id": child_id, "role": role, "requested": "worktree",
+                            "fallback": None, "reason": "worktree_unavailable",
+                            "error": "background_writer_requires_worktree",
+                        })
+                        raise ToolError(
+                            "worktree_unavailable: фоновая писательская роль требует worktree; shared fallback запрещён"
+                        )
                     # Explicit bounded note permits the visible degradation to shared.
-                    self._record_child_event("child_isolation_degraded", {
+                    self._persist_isolation_event("child_isolation_degraded", {
                         "child_id": child_id, "role": role, "requested": "worktree",
                         "fallback": "shared", "note": isolation_note, "reason": "not_git_workspace",
                     })
@@ -1272,14 +1294,24 @@ class AgentLoop:
                         raise RuntimeError("git worktree add не создал каталог")
                 except Exception as exc:  # noqa: BLE001 — strict refuses; legacy falls back visibly
                     if strict:
+                        if background and "write" in rights:
+                            self._persist_isolation_event("child_isolation_failed", {
+                                "child_id": child_id, "role": role, "requested": "worktree",
+                                "fallback": None, "reason": "worktree_unavailable",
+                                "error": "background_writer_requires_worktree",
+                            })
+                            raise ToolError(
+                                "worktree_unavailable: фоновая писательская роль требует worktree "
+                                f"({type(exc).__name__})"
+                            ) from None
                         if isolation_note is None:
-                            self._record_child_event("child_isolation_failed", {
+                            self._persist_isolation_event("child_isolation_failed", {
                                 "child_id": child_id, "role": role, "requested": "worktree",
                                 "fallback": None, "reason": "worktree_unavailable",
                                 "error": type(exc).__name__,
                             })
                             raise ToolError(f"worktree_unavailable: {type(exc).__name__}") from None
-                        self._record_child_event("child_isolation_degraded", {
+                        self._persist_isolation_event("child_isolation_degraded", {
                             "child_id": child_id, "role": role, "requested": "worktree",
                             "fallback": "shared", "note": isolation_note,
                             "reason": "worktree_create_failed", "error": type(exc).__name__,
@@ -1299,16 +1331,6 @@ class AgentLoop:
                     child_shared = copy.copy(self.s)
                     child_shared.workspace = worktree_dir
                     child_shared.cfg = dc_replace(self.s.cfg, workspace=dc_replace(self.s.cfg.workspace, root=str(worktree_dir)))
-        if self.s.child_observer is not None:
-            self.s.child_observer("child.started", {
-                "child_id": child_id, "parent": self.agent_id, "role": role, "goal": redact(goal),
-                "background": background,
-                **({"task_id": task_id} if task_id is not None else {}),
-            })
-            # 0.1.4.6 contract 2: additive Desktop feed event (the legacy one above is unchanged).
-            self._emit_child_event("child_spawned", child_spawned_payload(
-                self.s.registry, child_id=child_id, parent=self.agent_id, role=role, goal=goal,
-                per_invocation_model=per_invocation_model))
         instruction_prefix = ""
         child_spec = self.s.registry.get(role)
         if child_spec.inject_agents_md:
@@ -3554,10 +3576,19 @@ class AgentLoop:
 
     def _record_child_event(self, name: str, payload: dict[str, Any]) -> None:
         """Persist typed local-child events (isolation degradation/refusal) to session.jsonl."""
-        record: dict[str, Any] = {"agent": self.agent_id, "step": self.step, "kind": name}
-        record.update(payload)
-        record["kind"] = name
+        record: dict[str, Any] = dict(payload)
+        # Owner/step/kind are authoritative even if a payload tries to carry them.
+        record.update({"agent": self.agent_id, "step": self.step, "kind": name})
         self.s.session.append_step(record)
+
+    def _persist_isolation_event(self, name: str, payload: dict[str, Any]) -> None:
+        """Strict isolation evidence is durable or the caller fails closed before child start."""
+        try:
+            self._record_child_event(name, payload)
+        except Exception as exc:  # noqa: BLE001 — fail closed on persistence failure
+            raise ToolError(
+                f"worktree_unavailable: событие {name} не сохранено ({type(exc).__name__}); shared fallback запрещён"
+            ) from None
 
     def _emit_child_event(self, name: str, payload: dict[str, Any]) -> None:
         """0.1.4.6 contract 2: child_* feed events; an observer failure never touches the cycle."""
