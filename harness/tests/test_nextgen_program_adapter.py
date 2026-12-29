@@ -302,6 +302,25 @@ class ProgramAdapterTest(IsolatedProgram):
 
         self.adapter._processes = observed
 
+    def generation_id_for(self, claim):
+        return digest_json({
+            "run_id": claim.lease.run_id, "run_epoch": claim.lease.run_epoch,
+            "attempt_id": claim.lease.attempt_id, "lease_epoch": claim.lease.epoch,
+            "task_id": claim.lease.task_id,
+            "intent_digest": claim.task.intent.intent_digest,
+            "parent_base_sha": claim.task.intent.parent_base_sha,
+        })
+
+    def tamper_sidecar_chain(self):
+        side = self.store.program()
+        conn = side._connect()
+        try:
+            conn.execute("UPDATE records SET record_json=replace(record_json,'nextgen','tampered') "
+                         "WHERE sequence=(SELECT MAX(sequence) FROM records)")
+            conn.commit()
+        finally:
+            side._root.close_connection(conn)
+
     def assert_deadline_terminal(self, nonpass, lease):
         self.assertEqual(nonpass.status, "unknown")
         self.assertEqual(nonpass.reason, "generation_deadline_expired")
@@ -433,6 +452,214 @@ class ProgramAdapterTest(IsolatedProgram):
             self.assertEqual(self.store.events(), events)
             self.assertEqual([item["record_digest"] for item in
                               self.store.program().records(claim.lease)], digests)
+
+    def test_chain_tamper_maps_to_typed_store_error_in_observe_generation(self):
+        claim = self.deadline_store()
+        execution = self.adapter.generate(self.runner, claim)
+        task = self.store.task(self.intent.task_id)
+        events = self.store.events()
+        self.tamper_sidecar_chain()
+        with self.assertRaises(StoreError) as captured:
+            self.store.observe_generation(claim.lease, execution)
+        self.assertIs(type(captured.exception), StoreError)
+        self.assertEqual(str(captured.exception), "store:untrusted_data")
+        self.assertEqual(self.store.task(self.intent.task_id), task)
+        self.assertEqual(self.store.events(), events)
+        self.assertFalse(self.store.outbox())
+
+    def test_chain_tamper_maps_to_typed_store_error_in_record_generation_nonpass(self):
+        claim = self.deadline_store()
+        self.expire_after_real_processes()
+        outcome = self.adapter.generate(self.runner, claim)
+        task = self.store.task(self.intent.task_id)
+        events = self.store.events()
+        self.tamper_sidecar_chain()
+        with self.assertRaises(StoreError) as captured:
+            self.store.record_generation_nonpass(claim.lease, outcome)
+        self.assertIs(type(captured.exception), StoreError)
+        self.assertEqual(str(captured.exception), "store:untrusted_data")
+        self.assertEqual(self.store.task(self.intent.task_id), task)
+        self.assertEqual(self.store.events(), events)
+        self.assertFalse(self.store.outbox())
+
+    def test_recover_is_review_admission_fenced_without_mutation(self):
+        claim = self.deadline_store()
+
+        def orphan_observe(lease, execution):
+            self.store.program().append(lease, "candidate", execution,
+                                        fence=self.store._checkpoint_generation_lineage)
+            return None
+
+        self.store.observe_generation = orphan_observe
+        execution = self.adapter.generate(self.runner, claim)
+        self.assertIsNotNone(execution)
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.RUNNING)
+        self.assertEqual([item["kind"] for item in self.store.program().records(claim.lease)],
+                         ["process", "process", "candidate"])
+        external = NextGenStore(self.store.directory)
+        try:
+            with external.program().review_admission():
+                self.store.pid_alive = lambda _identity: False
+                before_task = self.store.task(self.intent.task_id)
+                before_attempts = self.store.attempts(self.intent.task_id)
+                before_events = self.store.events()
+                before_run = self.store.introspect()["run"]
+                before_digests = [item["record_digest"] for item in
+                                  self.store.program().records(claim.lease)]
+                with self.assertRaises(StoreError) as captured:
+                    self.store.recover()
+                self.assertIs(type(captured.exception), StoreError)
+                self.assertEqual(str(captured.exception), "program:review_admission_fenced")
+                self.assertEqual(self.store.task(self.intent.task_id), before_task)
+                self.assertEqual(self.store.attempts(self.intent.task_id), before_attempts)
+                self.assertEqual(self.store.events(), before_events)
+                self.assertEqual(self.store.introspect()["run"], before_run)
+                self.assertEqual([item["record_digest"] for item in
+                                  self.store.program().records(claim.lease)], before_digests)
+                self.assertFalse(self.store.outbox())
+        finally:
+            external.close()
+        # Same-store nesting is reentrant and the local stale-pid fixture still
+        # recovers the exact crash-gap candidate once the real lock is free.
+        with self.store.program().review_admission():
+            recovered = self.store.recover()
+        self.assertEqual(recovered, [self.intent.task_id])
+        blocked = self.store.task(self.intent.task_id)
+        self.assertEqual(blocked.status, TaskStatus.BLOCKED)
+        self.assertEqual(blocked.reason, "recovery.candidate_unadmitted")
+        self.assertFalse(any(item["kind"] == "nonpass"
+                             for item in self.store.program().records(claim.lease)))
+
+    def test_fail_generation_normalizes_proofless_reserved_deadline_reason(self):
+        claim = self.deadline_store()
+        self.offset[0] += 120.0
+        self.store.fail_generation(claim.lease, "generation_deadline_expired")
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.BLOCKED)
+        self.assertEqual(task.reason, "attempt.budget_exhausted")
+        self.assertIsNone(task.candidate_digest)
+        self.assertFalse(self.store.outbox())
+        history = self.store.program().records(claim.lease)
+        nonpasses = [item["record"] for item in history if item["kind"] == "nonpass"]
+        expected = GenerationNonpass(self.generation_id_for(claim), "unknown", "program.unknown")
+        self.assertEqual(nonpasses, [expected.to_dict()])
+        self.assertEqual(GenerationNonpass.from_dict(nonpasses[0]), expected)
+        self.assertNotIn("generation_deadline_expired", [item["reason"] for item in nonpasses])
+
+        self.tearDown()
+        self.setUp()
+        claim = self.deadline_store()
+        self.store.fail_generation(claim.lease, "generation_deadline_expired")
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.RETRY_WAIT)
+        self.assertEqual(task.reason, "program.unknown")
+        nonpasses = [item["record"] for item in self.store.program().records(claim.lease)
+                     if item["kind"] == "nonpass"]
+        self.assertEqual(nonpasses, [GenerationNonpass(self.generation_id_for(claim), "unknown",
+                                                       "program.unknown").to_dict()])
+        self.assertFalse(self.store.outbox())
+
+        self.tearDown()
+        self.setUp()
+        claim = self.deadline_store()
+        self.expire_after_real_processes()
+        proven = self.adapter.generate(self.runner, claim)
+        self.assertEqual(proven.reason, "generation_deadline_expired")
+        digests = [item["record_digest"] for item in self.store.program().records(claim.lease)]
+        task = self.store.task(self.intent.task_id)
+        events = self.store.events()
+        with self.assertRaises(StoreError) as captured:
+            self.store.fail_generation(claim.lease, "generation_deadline_expired")
+        self.assertEqual(str(captured.exception), "program:terminal_nonpass_conflict")
+        self.assertEqual([item["record_digest"] for item in
+                          self.store.program().records(claim.lease)], digests)
+        self.assertEqual(self.store.task(self.intent.task_id), task)
+        self.assertEqual(self.store.events(), events)
+
+    def test_noncanonical_sealed_result_bytes_are_rejected(self):
+        claim = self.deadline_store()
+        self.expire_after_real_processes()
+        outcome = self.adapter.generate(self.runner, claim)
+        self.store.record_generation_nonpass(claim.lease, outcome)
+        task = self.store.task(self.intent.task_id)
+        events = self.store.events()
+        digests = [item["record_digest"] for item in self.store.program().records(claim.lease)]
+        path = Path(outcome.result_path)
+        path.parent.chmod(0o700)
+        path.chmod(0o600)
+        result = json.loads(path.read_text())
+        pretty = json.dumps(result, indent=2).encode() + b"\n"
+        path.write_bytes(pretty)
+        pretty_digest = hashlib.sha256(pretty.rstrip(b"\n")).hexdigest()
+        self.assertNotEqual(pretty_digest, outcome.result_sha256)
+        for label, variant in (("same_canonical_digest", outcome),
+                               ("changed_digest", replace(outcome, result_sha256=pretty_digest))):
+            with self.subTest(case=label), self.assertRaises(StoreError) as captured:
+                self.store.record_generation_nonpass(claim.lease, variant)
+            self.assertIs(type(captured.exception), StoreError)
+            self.assertEqual(str(captured.exception), "program:nonpass_result_identity")
+            self.assertEqual(self.store.task(self.intent.task_id), task)
+            self.assertEqual(self.store.events(), events)
+            self.assertEqual([item["record_digest"] for item in
+                              self.store.program().records(claim.lease)], digests)
+        self.assertEqual(path.read_bytes(), pretty)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+        self.tearDown()
+        self.setUp()
+        claim = self.deadline_store()
+        execution = self.adapter.generate(self.runner, claim)
+        path = Path(execution.result_path)
+        path.parent.chmod(0o700)
+        path.chmod(0o600)
+        result = json.loads(path.read_text())
+        pretty = json.dumps(result, indent=2).encode() + b"\n"
+        path.write_bytes(pretty)
+        pretty_digest = hashlib.sha256(pretty.rstrip(b"\n")).hexdigest()
+        from sqwidix.nextgen_store import find_generation_result
+        root = (Path(self.temp.name) / "state" / "composition").resolve()
+        for label, changed in (("same_digest", execution),
+                               ("pretty_digest", replace(execution, result_sha256=pretty_digest))):
+            with self.subTest(find=label), self.assertRaises(StoreError) as find_error:
+                find_generation_result(changed, root)
+            self.assertIs(type(find_error.exception), StoreError)
+            self.assertEqual(str(find_error.exception), "program:result_digest")
+            with self.subTest(reopen=label), self.assertRaises(StoreError) as reopen_error:
+                self.store._reopen_generation(changed)
+            self.assertIs(type(reopen_error.exception), StoreError)
+            self.assertEqual(str(reopen_error.exception), "program:result_digest")
+        self.assertEqual(path.read_bytes(), pretty)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_record_generation_nonpass_refuses_running_expired_parent_without_block(self):
+        claim = self.deadline_store()
+        self.store.observe_generation = lambda lease, execution: None
+        execution = self.adapter.generate(self.runner, claim)
+        nonpass = GenerationNonpass(self.generation_id_for(claim), "unknown",
+                                    "generation_deadline_expired", execution.processes,
+                                    execution.result_path, execution.result_sha256)
+        self.offset[0] += 120.0
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.RUNNING)
+        attempts = self.store.attempts(self.intent.task_id)
+        events = self.store.events()
+        history = self.store.program().records(claim.lease)
+        digests = [item["record_digest"] for item in history]
+        self.assertFalse(any(item["kind"] == "nonpass" for item in history))
+        for _repeat in range(2):
+            with self.assertRaises(StoreError) as captured:
+                self.store.record_generation_nonpass(claim.lease, nonpass)
+            self.assertIs(type(captured.exception), StoreError)
+            self.assertEqual(str(captured.exception), "program:nonpass_phase")
+            self.assertEqual(self.store.task(self.intent.task_id), task)
+            self.assertEqual(self.store.attempts(self.intent.task_id), attempts)
+            self.assertEqual(self.store.events(), events)
+            self.assertEqual([item["record_digest"] for item in
+                              self.store.program().records(claim.lease)], digests)
+            self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
 
     def test_crash_gap_candidate_sidecar_is_preserved_and_blocked_unadmitted(self):
         claim = self.deadline_store()
