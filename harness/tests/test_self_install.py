@@ -474,3 +474,209 @@ def test_receipt_errors_do_not_echo_remote_values_and_cli_returns_typed_error(tm
     assert "invalid files section" in captured.err
     assert secret not in captured.out and secret not in captured.err
     assert "Traceback" not in captured.err and "AttributeError" not in captured.err
+
+
+def _probe_secret() -> str:
+    return "sk-" + "abcdefghijklmnop123456"
+
+
+def _legacy_receipt_doc(installer: SelfInstaller, install_id: str, *, unit_added: bool | None = False) -> dict:
+    rel = "etc/worker.toml"
+    receipt = {
+        "schema": "harness.self-install.v1",
+        "install_id": install_id,
+        "status": "active",
+        "mode": MODE_SELF_INSTALL,
+        "target": installer.target.to_dict(),
+        "files": {rel: hashlib.sha256(b"new\n").hexdigest()},
+        "previous": {rel: {"sha256": hashlib.sha256(b"old\n").hexdigest(), "mode": None}},
+    }
+    if unit_added is not None:
+        receipt["unit_added"] = unit_added
+    return receipt
+
+
+def test_receipt_strict_top_level_shapes_and_transitional_v2(tmp_path: Path):
+    secret = _probe_secret()
+    invalid = [
+        ("status-secret", lambda r: r.update(status=secret)),
+        ("status-list", lambda r: r.update(status=["active"])),
+        ("status-unknown", lambda r: r.update(status="installed")),
+        ("schema-int", lambda r: r.update(schema=7)),
+        ("schema-unknown", lambda r: r.update(schema="harness.self-install.v3")),
+        ("mode-wrong", lambda r: r.update(mode="self-install")),
+        ("mode-list", lambda r: r.update(mode=[MODE_SELF_INSTALL])),
+        ("unknown-top", lambda r: r.update(extra={"secret": secret})),
+        ("missing-daemon", lambda r: r.pop("daemon", None)),
+        ("created-bool", lambda r: r.update(created_at=True)),
+        ("created-str", lambda r: r.update(created_at=str(secret))),
+        ("created-negative", lambda r: r.update(created_at=-1)),
+        ("created-nan", lambda r: r.update(created_at=float("nan"))),
+        ("created-inf", lambda r: r.update(created_at=float("inf"))),
+        ("rolled-on-active", lambda r: r.update(rolled_back_at=1.0)),
+        ("rolled-bad-time", lambda r: r.update(status="rolled_back", rolled_back_at="now")),
+    ]
+    for _name, mutate in invalid:
+        remote = FakeRemote()
+        installer = _installer(tmp_path, remote)
+        install_id = "inst-0123456789ab"
+        receipt = _receipt_doc(installer, install_id)
+        mutate(receipt)
+        remote.files[_receipt_path(install_id)] = json.dumps(receipt)
+        with pytest.raises(SelfInstallError, match="receipt") as excinfo:
+            installer.verify(install_id)
+        assert secret not in str(excinfo.value)
+        with pytest.raises(SelfInstallError, match="receipt"):
+            installer.rollback(install_id, execute=True)
+        assert remote.mutations() == 0
+        assert len(remote.calls) == 2
+
+    for status, extra in (("pending", {}), ("active", {}), ("rolled_back", {"rolled_back_at": 2.0})):
+        remote = FakeRemote()
+        installer = _installer(tmp_path, remote)
+        install_id = "inst-0123456789ab"
+        receipt = _receipt_doc(installer, install_id)
+        receipt["status"] = status
+        receipt.update(extra)
+        remote.files[_receipt_path(install_id)] = json.dumps(receipt)
+        check = installer.verify(install_id)
+        assert check["status"] == status and check["in_sync"] is False
+        if status == "rolled_back":
+            assert installer.rollback(install_id, execute=False)["status"] == "already_rolled_back"
+
+
+def test_receipt_strict_sections_reject_secret_and_malformed_values(tmp_path: Path):
+    secret = _probe_secret()
+    assert contains_cloud_key(secret)
+    invalid = [
+        ("daemon-secret-unit", lambda r: r.update(daemon={"enabled": True, "unit": secret})),
+        ("daemon-secret-string", lambda r: r.update(daemon=secret)),
+        ("daemon-enabled-int", lambda r: r.update(daemon={"enabled": 1, "unit": "harness-worker.service"})),
+        ("daemon-enabled-str", lambda r: r.update(daemon={"enabled": "true", "unit": "harness-worker.service"})),
+        ("daemon-extra-key", lambda r: r["daemon"].update(extra=secret)),
+        ("daemon-missing-unit", lambda r: r["daemon"].pop("unit", None)),
+        ("files-empty", lambda r: r.update(files={}, previous={})),
+        ("files-secret-path", lambda r: r.update(files={secret: "a" * 64}, previous={})),
+        ("files-nested-secret-path", lambda r: r.update(files={"skills/" + secret + ".md": "a" * 64}, previous={})),
+        ("files-bool-digest", lambda r: r.update(files={"etc/worker.toml": True}, previous={})),
+        ("previous-extra-key", lambda r: r.update(previous={"etc/worker.toml": {"sha256": "a" * 64, "mode": None, "x": 1}})),
+        ("previous-mode-str", lambda r: r.update(previous={"etc/worker.toml": {"sha256": "a" * 64, "mode": "600"}})),
+        ("previous-mode-int", lambda r: r.update(previous={"etc/worker.toml": {"sha256": "a" * 64, "mode": 0o600}})),
+        ("previous-missing-mode", lambda r: r.update(previous={"etc/worker.toml": {"sha256": "a" * 64}})),
+        ("previous-secret-rel", lambda r: r.update(previous={secret: None})),
+    ]
+    for _name, mutate in invalid:
+        remote = FakeRemote()
+        installer = _installer(tmp_path, remote)
+        install_id = "inst-0123456789ab"
+        receipt = _receipt_doc(installer, install_id)
+        mutate(receipt)
+        remote.files[_receipt_path(install_id)] = json.dumps(receipt)
+        with pytest.raises(SelfInstallError, match="receipt") as excinfo:
+            installer.verify(install_id)
+        assert secret not in str(excinfo.value)
+        with pytest.raises(SelfInstallError, match="receipt"):
+            installer.rollback(install_id, execute=False)
+        assert remote.mutations() == 0
+
+
+def test_legacy_v1_receipts_preserve_bool_states_and_reject_malformed(tmp_path: Path):
+    secret = _probe_secret()
+    invalid = [
+        ("unit-added-str", lambda r: r.update(unit_added="false")),
+        ("unit-added-int", lambda r: r.update(unit_added=1)),
+        ("v1-unknown-key", lambda r: r.update(extra=secret)),
+        ("v1-daemon-key", lambda r: r.update(daemon={"enabled": True, "unit": "harness-worker.service"})),
+        ("v1-created-bad", lambda r: r.update(created_at="now")),
+        ("v1-mode-bad", lambda r: r.update(mode="self-install")),
+    ]
+    for _name, mutate in invalid:
+        remote = FakeRemote()
+        installer = _installer(tmp_path, remote)
+        install_id = "inst-0123456789ab"
+        receipt = _legacy_receipt_doc(installer, install_id)
+        mutate(receipt)
+        remote.files[_receipt_path(install_id)] = json.dumps(receipt)
+        with pytest.raises(SelfInstallError, match="receipt") as excinfo:
+            installer.verify(install_id)
+        assert secret not in str(excinfo.value)
+        with pytest.raises(SelfInstallError, match="receipt"):
+            installer.rollback(install_id, execute=True)
+        assert remote.mutations() == 0
+
+    rel = "etc/worker.toml"
+    for unit_added, expect_disable in ((None, False), (False, False), (True, True)):
+        remote = FakeRemote()
+        installer = _installer(tmp_path, remote)
+        install_id = "inst-0123456789ab"
+        receipt = _legacy_receipt_doc(installer, install_id, unit_added=unit_added)
+        remote.files[posixpath.join(WS, rel)] = "new\n"
+        backup = posixpath.join(WS, ".harness-install", "backups", install_id, rel.replace("/", "__"))
+        remote.files[backup] = "old\n"
+        remote.files[_receipt_path(install_id)] = json.dumps(receipt)
+        rolled = installer.rollback(install_id, execute=True)
+        assert rolled["status"] == "rolled_back" and rolled["restored"] == [rel]
+        assert remote.files[posixpath.join(WS, rel)] == "old\n"
+        assert any("disable --now" in cmd for cmd in remote.systemctl) is expect_disable
+        assert installer.verify(install_id)["status"] == "rolled_back"
+
+
+def test_receipt_secret_fields_and_remote_errors_do_not_echo(tmp_path: Path, capsys):
+    from sqwidix.exit_codes import EXIT_UNAVAILABLE
+
+    secret = _probe_secret()
+    target, key, hosts = _env(tmp_path)
+    common = ["--host", target.host, "--user", target.user, "--workspace", WS,
+              "--fingerprint", target.fingerprint, "--port", "2222",
+              "--key-file", str(key), "--known-hosts", str(hosts)]
+    remote = FakeRemote()
+    installer = _installer(tmp_path, remote)
+    result = installer.apply(execute=True)
+    install_id = result["install_id"]
+    path = _receipt_path(install_id)
+    baseline = json.loads(remote.files[path])
+    mutations = [
+        ("status", lambda r: r.update(status=secret)),
+        ("daemon", lambda r: r.update(daemon={"enabled": True, "unit": secret})),
+        ("path", lambda r: r.update(files={secret: "a" * 64}, previous={})),
+    ]
+    for label, mutate in mutations:
+        receipt = json.loads(json.dumps(baseline))
+        mutate(receipt)
+        remote.files[path] = json.dumps(receipt)
+        with pytest.raises(SelfInstallError) as excinfo:
+            if label == "daemon":
+                installer.apply(execute=False)
+            else:
+                installer.verify(install_id)
+        assert secret not in str(excinfo.value)
+        capsys.readouterr()
+        rc = main(["self-install", "verify", *common, "--install-id", install_id], runner=remote.runner)
+        captured = capsys.readouterr()
+        assert rc == EXIT_UNAVAILABLE
+        assert secret not in captured.out and secret not in captured.err
+        assert "receipt" in captured.err and "Traceback" not in captured.err
+        rc = main(["self-install", "apply", *common, "--json"], runner=remote.runner)
+        captured = capsys.readouterr()
+        assert rc == EXIT_UNAVAILABLE
+        assert secret not in captured.out and secret not in captured.err
+
+    class SecretRemote(FakeRemote):
+        def __init__(self, mode: str) -> None:
+            super().__init__()
+            self.mode = mode
+
+        def runner(self, argv, **kwargs):
+            if argv[-1].startswith("cat "):
+                if self.mode == "exit":
+                    return subprocess.CompletedProcess(argv, 1, stdout="", stderr=f"remote failed {secret}")
+                return subprocess.CompletedProcess(argv, 0, stdout='{"broken": "' + secret, stderr="")
+            return super().runner(argv, **kwargs)
+
+    for mode in ("exit", "json"):
+        rc = main(["self-install", "verify", *common, "--install-id", "inst-0123456789ab"],
+                  runner=SecretRemote(mode).runner)
+        captured = capsys.readouterr()
+        assert rc == EXIT_UNAVAILABLE
+        assert secret not in captured.out and secret not in captured.err
+        assert "Traceback" not in captured.err

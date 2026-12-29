@@ -17,6 +17,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import posixpath
 import re
@@ -49,6 +50,28 @@ _UNIT_NAME = "harness-worker.service"
 _UNIT_RELPATH = "etc/harness-worker.service"
 _INSTALL_DIR = ".harness-install"
 _REQUIRED_BINARIES = ("sha256sum", "mkdir", "base64", "python3", "systemctl")
+_RECEIPT_SCHEMA_V1 = "harness.self-install.v1"
+_RECEIPT_SCHEMA_V2 = "harness.self-install.v2"
+_RECEIPT_STATUSES = frozenset({"pending", "active", "rolled_back"})
+_RECEIPT_V2_REQUIRED = frozenset({
+    "schema", "install_id", "status", "mode", "target",
+    "created_at", "files", "previous", "daemon",
+})
+_RECEIPT_V1_REQUIRED = frozenset({
+    "schema", "install_id", "status", "mode", "target", "files", "previous",
+})
+
+
+def _receipt_digest_ok(value: object) -> bool:
+    return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _receipt_timestamp_ok(value: object) -> bool:
+    if type(value) is int:
+        return value >= 0
+    if type(value) is float:
+        return math.isfinite(value) and value >= 0
+    return False
 
 
 class SelfInstallError(RuntimeError):
@@ -426,40 +449,68 @@ class SelfInstaller:
         )
 
     def _validate_receipt(self, install_id: str, receipt: dict[str, Any]) -> dict[str, Any]:
-        """Fail closed on malformed remote receipts before any field is consumed."""
-        if receipt.get("install_id") != install_id:
+        """Fail closed on malformed or untrusted remote receipts before use."""
+        schema = receipt.get("schema")
+        if type(schema) is not str or schema not in {_RECEIPT_SCHEMA_V1, _RECEIPT_SCHEMA_V2}:
+            raise SelfInstallError("install receipt has an invalid schema")
+        if schema == _RECEIPT_SCHEMA_V2:
+            required = _RECEIPT_V2_REQUIRED
+            allowed = required | {"rolled_back_at"}
+        else:
+            required = _RECEIPT_V1_REQUIRED
+            allowed = required | {"unit_added", "created_at", "rolled_back_at"}
+        if not required <= set(receipt) or not set(receipt) <= allowed:
+            raise SelfInstallError("install receipt has missing or unknown fields")
+        if type(receipt.get("install_id")) is not str or receipt["install_id"] != install_id:
             raise SelfInstallError("install receipt does not match the target")
         target = receipt.get("target")
         expected = self.target.to_dict()
-        if (not isinstance(target, dict) or set(target) != set(expected)
+        if (type(target) is not dict or set(target) != set(expected)
                 or any(type(target[key]) is not type(value) or target[key] != value
                        for key, value in expected.items())):
             raise SelfInstallError("install receipt does not match the target")
+        status = receipt.get("status")
+        if type(status) is not str or status not in _RECEIPT_STATUSES:
+            raise SelfInstallError("install receipt has an invalid status")
+        if type(receipt.get("mode")) is not str or receipt["mode"] != MODE_SELF_INSTALL:
+            raise SelfInstallError("install receipt has an invalid mode")
+        if schema == _RECEIPT_SCHEMA_V2:
+            if not _receipt_timestamp_ok(receipt.get("created_at")):
+                raise SelfInstallError("install receipt has an invalid timestamp")
+        elif "created_at" in receipt and not _receipt_timestamp_ok(receipt["created_at"]):
+            raise SelfInstallError("install receipt has an invalid timestamp")
+        if "rolled_back_at" in receipt:
+            if status != "rolled_back" or not _receipt_timestamp_ok(receipt["rolled_back_at"]):
+                raise SelfInstallError("install receipt has an invalid timestamp")
         files = receipt.get("files")
-        if not isinstance(files, dict):
+        if type(files) is not dict or not files:
             raise SelfInstallError("install receipt has an invalid files section")
         for rel, digest in files.items():
-            if not isinstance(rel, str) or not isinstance(digest, str):
+            if type(rel) is not str or not _receipt_digest_ok(digest) or contains_cloud_key(rel):
                 raise SelfInstallError("install receipt has an invalid files section")
             try:
                 ManagedFile(rel, "")
             except SelfInstallError:
                 raise SelfInstallError("install receipt has an invalid files section") from None
-            if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
-                raise SelfInstallError("install receipt has an invalid files section")
         previous = receipt.get("previous")
-        if not isinstance(previous, dict):
+        if type(previous) is not dict:
             raise SelfInstallError("install receipt has an invalid previous section")
         for rel, entry in previous.items():
-            if not isinstance(rel, str) or rel not in files:
+            if type(rel) is not str or rel not in files:
                 raise SelfInstallError("invalid rollback receipt")
             if entry is None:
                 continue
-            if not isinstance(entry, dict):
+            if (type(entry) is not dict or set(entry) != {"sha256", "mode"}
+                    or not _receipt_digest_ok(entry.get("sha256")) or entry.get("mode") is not None):
                 raise SelfInstallError("install receipt has an invalid previous section")
-            digest = entry.get("sha256")
-            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
-                raise SelfInstallError("install receipt has an invalid previous section")
+        if schema == _RECEIPT_SCHEMA_V2:
+            daemon = receipt.get("daemon")
+            if (type(daemon) is not dict or set(daemon) != {"enabled", "unit"}
+                    or type(daemon.get("enabled")) is not bool
+                    or type(daemon.get("unit")) is not str or daemon.get("unit") != _UNIT_NAME):
+                raise SelfInstallError("install receipt has an invalid daemon section")
+        elif "unit_added" in receipt and type(receipt["unit_added"]) is not bool:
+            raise SelfInstallError("install receipt has an invalid unit_added flag")
         return receipt
 
     def _read_receipt(self, install_id: str) -> dict[str, Any] | None:
@@ -469,7 +520,7 @@ class SelfInstaller:
             return None
         try:
             value = json.loads(out)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, ValueError, RecursionError):
             raise SelfInstallError("install receipt is not valid JSON") from None
         if not isinstance(value, dict):
             raise SelfInstallError("install receipt has an unexpected shape")
