@@ -270,7 +270,7 @@ _CANVAS_TRACE_SCRIPT = r"""
     const top = activeFrames.pop();
     if (!top) return;
     for (const [ctx, frame] of top.contexts) {
-      const st = ctx.__sqwidixTrace;
+      const st = getState(ctx);
       if (!st) continue;
       if (frame.ops.length || frame.drawCount) {
         st.lastFrame = frame;
@@ -296,7 +296,12 @@ _CANVAS_TRACE_SCRIPT = r"""
 
   let instrumentationIncomplete = false;
   const attributeOwners = new WeakMap();
+  const canvasTraceStates = new WeakMap();
+  const contextTraceStates = new WeakMap();
 
+  function objectKey(value) {
+    return value !== null && (typeof value === "object" || typeof value === "function");
+  }
   function makeState(canvas, ctx) {
     const st = {
       canvas, ctx, matrix: matrixIdentity(), stack: [],
@@ -306,22 +311,53 @@ _CANVAS_TRACE_SCRIPT = r"""
     };
     return st;
   }
-  function getState(ctx) { return ctx && ctx.__sqwidixTrace ? ctx.__sqwidixTrace : null; }
+  function getState(ctx) {
+    if (!objectKey(ctx)) return null;
+    return contextTraceStates.get(ctx) || null;
+  }
+  function canvasState(canvas) {
+    if (!objectKey(canvas)) return null;
+    return canvasTraceStates.get(canvas) || null;
+  }
 
   // Install trace state in getContext.
   const origGetContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function(type, ...args) {
     const ctx = origGetContext.call(this, type, ...args);
     if (ctx && String(type).toLowerCase() === "2d" && !this.__sqwidixUntraced) {
-      if (!ctx.__sqwidixTrace) {
+      if (!contextTraceStates.get(ctx)) {
         const st = makeState(this, ctx);
-        ctx.__sqwidixTrace = st;
-        this.__sqwidixTrace = st;
+        contextTraceStates.set(ctx, st);
+        canvasTraceStates.set(this, st);
         try { if (this.attributes) attributeOwners.set(this.attributes, this); } catch (e) {}
       }
     }
     return ctx;
   };
+
+  const nativeHasAttribute = Element.prototype.hasAttribute;
+  const nativeHasAttributeNS = Element.prototype.hasAttributeNS;
+  const nativeGetAttributeNodeNS = Element.prototype.getAttributeNodeNS;
+  const nativeMapItem = NamedNodeMap.prototype.item;
+  const nativeGetNamedItem = NamedNodeMap.prototype.getNamedItem;
+  const nativeGetNamedItemNS = NamedNodeMap.prototype.getNamedItemNS;
+  if (typeof nativeHasAttribute !== "function" || typeof nativeHasAttributeNS !== "function"
+      || typeof nativeGetAttributeNodeNS !== "function"
+      || typeof nativeMapItem !== "function" || typeof nativeGetNamedItem !== "function"
+      || typeof nativeGetNamedItemNS !== "function") {
+    instrumentationIncomplete = true;
+  }
+  function savedGetter(proto, prop) {
+    let desc = null;
+    try { desc = Object.getOwnPropertyDescriptor(proto, prop); } catch (e) { desc = null; }
+    if (desc && typeof desc.get === "function") return desc.get;
+    instrumentationIncomplete = true;
+    return null;
+  }
+  const nativeAttrLocalNameGetter = savedGetter(Attr.prototype, "localName");
+  const nativeAttrOwnerGetter = savedGetter(Attr.prototype, "ownerElement");
+  const nativeAttrNamespaceGetter = savedGetter(Attr.prototype, "namespaceURI");
+  const nativeNodeTypeGetter = savedGetter(Node.prototype, "nodeType");
 
   // Native Canvas2D state reset semantics: assigning width/height (including
   // canvas.width = canvas.width), setting/removing width/height attributes via
@@ -330,7 +366,7 @@ _CANVAS_TRACE_SCRIPT = r"""
   // and record explicit unsupported evidence; frozen shadow geometry must not
   // silently survive a native reset as if it were measured actor movement.
   function markCanvasStateReset(canvas, source) {
-    const st = canvas && canvas.__sqwidixTrace;
+    const st = canvasState(canvas);
     if (!st) return;
     st.matrix = matrixIdentity();
     st.stack = [];
@@ -342,29 +378,125 @@ _CANVAS_TRACE_SCRIPT = r"""
     st.resetCount = (st.resetCount || 0) + 1;
     markUnsupported(st, "canvas_state_reset");
   }
-  function isCanvasSizeAttribute(name) {
-    let text = "";
-    try { text = String(name).toLowerCase(); } catch (e) { return false; }
-    const colon = text.lastIndexOf(":");
-    if (colon >= 0) text = text.slice(colon + 1);
+  function isHTMLSizeAttribute(name) {
+    // Non-namespace attribute methods on HTML elements match names ASCII
+    // case-insensitively; callers pass a primitive normalized DOMString.
+    const text = name.toLowerCase();
     return text === "width" || text === "height";
   }
-  function attrLocalName(attr) {
-    try { return String(attr && (attr.localName || attr.name) || ""); } catch (e) { return ""; }
+  function isExactSizeLocalName(name) {
+    // Namespace-aware methods and saved native Attr.localName values are
+    // case-sensitive; only an HTML width/height attribute resets the canvas.
+    return name === "width" || name === "height";
   }
-  function attrOwnerCanvas(attr) {
-    let owner = null;
-    try { owner = attr && attr.ownerElement ? attr.ownerElement : null; } catch (e) { owner = null; }
-    return owner && owner.__sqwidixTrace ? owner : null;
+  function isNullNamespace(namespace) {
+    return namespace === null || namespace === undefined || namespace === "";
   }
-  function markCanvasForAttr(canvas, attr, source) {
-    if (canvas && canvas.__sqwidixTrace && isCanvasSizeAttribute(attrLocalName(attr))) {
-      markCanvasStateReset(canvas, source);
+  function readAttrIdentity(node) {
+    if (!nativeAttrLocalNameGetter || !nativeAttrOwnerGetter || !nativeAttrNamespaceGetter) {
+      instrumentationIncomplete = true;
+      return { kind: "unavailable" };
     }
+    let localName;
+    let ownerElement;
+    let namespaceURI;
+    try {
+      localName = nativeAttrLocalNameGetter.call(node);
+      ownerElement = nativeAttrOwnerGetter.call(node);
+      namespaceURI = nativeAttrNamespaceGetter.call(node);
+    } catch (e) {
+      let nodeType = null;
+      if (nativeNodeTypeGetter) {
+        try { nodeType = nativeNodeTypeGetter.call(node); } catch (e2) { nodeType = null; }
+      }
+      if (nodeType === 2) {
+        instrumentationIncomplete = true;
+        return { kind: "unavailable" };
+      }
+      return { kind: "not_attr" };
+    }
+    if (typeof localName !== "string") {
+      instrumentationIncomplete = true;
+      return { kind: "unavailable" };
+    }
+    if (namespaceURI !== null && namespaceURI !== undefined && typeof namespaceURI !== "string") {
+      instrumentationIncomplete = true;
+      return { kind: "unavailable" };
+    }
+    return {
+      kind: "attr",
+      localName: localName,
+      ownerElement: ownerElement || null,
+      namespaceURI: namespaceURI === undefined ? null : namespaceURI,
+    };
+  }
+  function markCanvasSizeIdentity(canvas, localName, namespaceURI, source) {
+    if (!canvasState(canvas)) return;
+    if (!isNullNamespace(namespaceURI)) return;
+    if (typeof localName !== "string") {
+      instrumentationIncomplete = true;
+      return;
+    }
+    if (isExactSizeLocalName(localName)) markCanvasStateReset(canvas, source);
+  }
+  function isElementReceiver(value) {
+    if (typeof nativeHasAttribute !== "function") {
+      instrumentationIncomplete = true;
+      return false;
+    }
+    try {
+      nativeHasAttribute.call(value, "data-sqx-receiver-probe");
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function isNamedNodeMapReceiver(value) {
+    if (typeof nativeMapItem !== "function") {
+      instrumentationIncomplete = true;
+      return false;
+    }
+    try {
+      nativeMapItem.call(value, 0);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  function prepareLeadingStrings(rawArgs, requiredCount, nullable) {
+    if (rawArgs.length < requiredCount) {
+      return { ok: false, delegateRaw: true };
+    }
+    const args = Array.prototype.slice.call(rawArgs);
+    for (let index = 0; index < nullable.length; index++) {
+      const raw = args[index];
+      if (nullable[index] && (raw === null || raw === undefined)) {
+        args[index] = null;
+        continue;
+      }
+      if (typeof raw === "symbol") {
+        return { ok: false, delegateArgs: args };
+      }
+      args[index] = String(raw);
+    }
+    return { ok: true, args: args };
+  }
+  function callPreparedStrings(orig, receiver, rawArgs, requiredCount, nullable) {
+    const prep = prepareLeadingStrings(rawArgs, requiredCount, nullable);
+    if (!prep.ok) {
+      if (prep.delegateArgs) {
+        const res = orig.apply(receiver, prep.delegateArgs);
+        instrumentationIncomplete = true;
+        return { ok: false, result: res };
+      }
+      return { ok: false, result: orig.apply(receiver, rawArgs) };
+    }
+    const result = orig.apply(receiver, prep.args);
+    return { ok: true, args: prep.args, result: result };
   }
   function defineWrappedAccessor(proto, prop, source) {
     const desc = Object.getOwnPropertyDescriptor(proto, prop);
-    if (!desc) return false;
+    if (!desc) { instrumentationIncomplete = true; return false; }
     if (!desc.configurable) { instrumentationIncomplete = true; return false; }
     if (typeof desc.get !== "function" || typeof desc.set !== "function") {
       instrumentationIncomplete = true;
@@ -375,17 +507,10 @@ _CANVAS_TRACE_SCRIPT = r"""
       enumerable: desc.enumerable,
       get: function() { return desc.get.call(this); },
       set: function(value) {
-        let owner = null;
-        let name = "";
-        let isAttr = false;
-        try { isAttr = !!(this && this.nodeType === 2); } catch (e) { isAttr = false; }
-        if (isAttr) {
-          owner = attrOwnerCanvas(this);
-          name = attrLocalName(this);
-        }
+        const identity = readAttrIdentity(this);
         const result = desc.set.call(this, value);
-        if (owner && owner.__sqwidixTrace && isCanvasSizeAttribute(name)) {
-          markCanvasStateReset(owner, source);
+        if (identity.kind === "attr" && identity.ownerElement) {
+          markCanvasSizeIdentity(identity.ownerElement, identity.localName, identity.namespaceURI, source);
         }
         return result;
       },
@@ -403,7 +528,10 @@ _CANVAS_TRACE_SCRIPT = r"""
       orig = desc.value;
     } else {
       try { orig = proto[name]; } catch (e) { orig = null; }
-      if (typeof orig !== "function") return; // native API absent in this engine
+      if (typeof orig !== "function") {
+        instrumentationIncomplete = true;
+        return;
+      }
     }
     const wrapped = wrapperFactory(orig);
     try {
@@ -444,7 +572,7 @@ _CANVAS_TRACE_SCRIPT = r"""
       get: function() { return desc.get.call(this); },
       set: function(value) {
         const result = desc.set.call(this, value);
-        if (this && this.__sqwidixTrace) markCanvasStateReset(this, prop);
+        if (canvasState(this)) markCanvasStateReset(this, prop);
         return result;
       },
     });
@@ -452,118 +580,330 @@ _CANVAS_TRACE_SCRIPT = r"""
 
   // Wrap Element.prototype mutations so direct native aliases and subclass
   // calls (including Element.prototype.setAttribute.call(canvas, ...)) share
-  // one receiver-preserving path.
+  // one receiver-preserving path. DOMString arguments are coerced once in
+  // WebIDL order into primitive strings before the untouched native call.
   wrapMethod(Element.prototype, "setAttribute", function(orig) {
     return function(name, value) {
-      const result = orig.apply(this, arguments);
-      if (this && this.__sqwidixTrace && isCanvasSizeAttribute(name)) {
+      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      const canvas = canvasState(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const call = callPreparedStrings(orig, this, arguments, 2, [false]);
+      if (call.ok && isHTMLSizeAttribute(call.args[0])) {
         markCanvasStateReset(this, "Element.setAttribute");
       }
-      return result;
+      return call.result;
     };
   });
   wrapMethod(Element.prototype, "setAttributeNS", function(orig) {
-    return function(namespace, name) {
-      const result = orig.apply(this, arguments);
-      if (this && this.__sqwidixTrace && isCanvasSizeAttribute(name)) {
+    return function(namespace, qualifiedName, value) {
+      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      const canvas = canvasState(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const call = callPreparedStrings(orig, this, arguments, 3, [true, false]);
+      if (call.ok && isNullNamespace(call.args[0])
+          && isExactSizeLocalName(call.args[1])) {
         markCanvasStateReset(this, "Element.setAttributeNS");
       }
-      return result;
+      return call.result;
     };
   });
   wrapMethod(Element.prototype, "removeAttribute", function(orig) {
     return function(name) {
+      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      const canvas = canvasState(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const prep = prepareLeadingStrings(arguments, 1, [false]);
+      if (!prep.ok) {
+        if (prep.delegateArgs) {
+          const res = orig.apply(this, prep.delegateArgs);
+          instrumentationIncomplete = true;
+          return res;
+        }
+        return orig.apply(this, arguments);
+      }
+      const local = prep.args[0];
+      const sizeName = isHTMLSizeAttribute(local);
       let had = false;
-      try { had = this.hasAttribute(name); } catch (e) { had = false; }
-      const result = orig.apply(this, arguments);
-      if (had && this && this.__sqwidixTrace && isCanvasSizeAttribute(name)) {
-        markCanvasStateReset(this, "Element.removeAttribute");
+      let hadKnown = true;
+      if (sizeName) {
+        if (typeof nativeHasAttribute !== "function") {
+          hadKnown = false;
+        } else {
+          try { had = !!nativeHasAttribute.call(this, local); } catch (e) { hadKnown = false; }
+        }
+      }
+      const result = orig.apply(this, prep.args);
+      if (sizeName) {
+        if (!hadKnown) instrumentationIncomplete = true;
+        else if (had) markCanvasStateReset(this, "Element.removeAttribute");
       }
       return result;
     };
   });
   wrapMethod(Element.prototype, "removeAttributeNS", function(orig) {
     return function(namespace, localName) {
+      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      const canvas = canvasState(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const prep = prepareLeadingStrings(arguments, 2, [true, false]);
+      if (!prep.ok) {
+        if (prep.delegateArgs) {
+          const res = orig.apply(this, prep.delegateArgs);
+          instrumentationIncomplete = true;
+          return res;
+        }
+        return orig.apply(this, arguments);
+      }
+      const ns = prep.args[0];
+      const local = prep.args[1];
+      const sizeName = isNullNamespace(ns) && isExactSizeLocalName(local);
       let had = false;
-      try { had = this.hasAttributeNS(namespace, localName); } catch (e) { had = false; }
-      const result = orig.apply(this, arguments);
-      if (had && this && this.__sqwidixTrace && isCanvasSizeAttribute(localName)) {
-        markCanvasStateReset(this, "Element.removeAttributeNS");
+      let hadKnown = true;
+      if (sizeName) {
+        if (typeof nativeHasAttributeNS !== "function") {
+          hadKnown = false;
+        } else {
+          try { had = !!nativeHasAttributeNS.call(this, ns, local); } catch (e) { hadKnown = false; }
+        }
+      }
+      const result = orig.apply(this, prep.args);
+      if (sizeName) {
+        if (!hadKnown) instrumentationIncomplete = true;
+        else if (had) markCanvasStateReset(this, "Element.removeAttributeNS");
       }
       return result;
     };
   });
   wrapMethod(Element.prototype, "toggleAttribute", function(orig) {
     return function(name) {
-      const result = orig.apply(this, arguments);
-      if (this && this.__sqwidixTrace && isCanvasSizeAttribute(name)) {
-        markCanvasStateReset(this, "Element.toggleAttribute");
+      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      const canvas = canvasState(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const prep = prepareLeadingStrings(arguments, 1, [false]);
+      if (!prep.ok) {
+        if (prep.delegateArgs) {
+          const res = orig.apply(this, prep.delegateArgs);
+          instrumentationIncomplete = true;
+          return res;
+        }
+        return orig.apply(this, arguments);
+      }
+      const local = prep.args[0];
+      const sizeName = isHTMLSizeAttribute(local);
+      let had = false;
+      let hadKnown = true;
+      if (sizeName) {
+        if (typeof nativeHasAttribute !== "function") {
+          hadKnown = false;
+        } else {
+          try { had = !!nativeHasAttribute.call(this, local); } catch (e) { hadKnown = false; }
+        }
+      }
+      const forceProvided = arguments.length >= 2;
+      const forceTruthy = forceProvided ? !!arguments[1] : false;
+      const changesPresence = !forceProvided || (forceTruthy ? !had : had);
+      const result = orig.apply(this, prep.args);
+      if (sizeName) {
+        if (!hadKnown) instrumentationIncomplete = true;
+        else if (changesPresence) markCanvasStateReset(this, "Element.toggleAttribute");
       }
       return result;
     };
   });
   wrapMethod(Element.prototype, "setAttributeNode", function(orig) {
     return function(node) {
+      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      const canvas = canvasState(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const identity = readAttrIdentity(node);
+      let sameNodeBefore = false;
+      if (identity.kind === "attr" && typeof nativeGetAttributeNodeNS === "function") {
+        try {
+          sameNodeBefore = nativeGetAttributeNodeNS.call(this, identity.namespaceURI, identity.localName) === node;
+        } catch (e) { sameNodeBefore = false; }
+      }
       const result = orig.apply(this, arguments);
-      if (this && this.__sqwidixTrace) markCanvasForAttr(this, node, "Element.setAttributeNode");
+      if (canvas) {
+        if (identity.kind === "unavailable") {
+          instrumentationIncomplete = true;
+        } else if (identity.kind === "attr") {
+          if (!sameNodeBefore) {
+            markCanvasSizeIdentity(this, identity.localName, identity.namespaceURI, "Element.setAttributeNode");
+          }
+        } else {
+          instrumentationIncomplete = true;
+        }
+      }
       return result;
     };
   });
   wrapMethod(Element.prototype, "setAttributeNodeNS", function(orig) {
     return function(node) {
+      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      const canvas = canvasState(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const identity = readAttrIdentity(node);
+      let sameNodeBefore = false;
+      if (identity.kind === "attr" && typeof nativeGetAttributeNodeNS === "function") {
+        try {
+          sameNodeBefore = nativeGetAttributeNodeNS.call(this, identity.namespaceURI, identity.localName) === node;
+        } catch (e) { sameNodeBefore = false; }
+      }
       const result = orig.apply(this, arguments);
-      if (this && this.__sqwidixTrace) markCanvasForAttr(this, node, "Element.setAttributeNodeNS");
+      if (canvas) {
+        if (identity.kind === "unavailable") {
+          instrumentationIncomplete = true;
+        } else if (identity.kind === "attr") {
+          if (!sameNodeBefore) {
+            markCanvasSizeIdentity(this, identity.localName, identity.namespaceURI, "Element.setAttributeNodeNS");
+          }
+        } else {
+          instrumentationIncomplete = true;
+        }
+      }
       return result;
     };
   });
   wrapMethod(Element.prototype, "removeAttributeNode", function(orig) {
     return function(node) {
+      if (!isElementReceiver(this)) return orig.apply(this, arguments);
+      const canvas = canvasState(this);
+      if (!canvas) return orig.apply(this, arguments);
       const result = orig.apply(this, arguments);
-      if (this && this.__sqwidixTrace) markCanvasForAttr(this, node, "Element.removeAttributeNode");
+      if (canvas) {
+        const identity = readAttrIdentity(node);
+        if (identity.kind === "unavailable") {
+          instrumentationIncomplete = true;
+        } else if (identity.kind === "attr") {
+          markCanvasSizeIdentity(this, identity.localName, identity.namespaceURI, "Element.removeAttributeNode");
+        } else {
+          instrumentationIncomplete = true;
+        }
+      }
       return result;
     };
   });
 
   // NamedNodeMap mutations: associate each map with its traced canvas at
-  // getContext time (Chromium NameNodeMap does not expose ownerElement), and
-  // also use actual Attr ownership after native application.
+  // getContext time (Chromium NamedNodeMap does not expose ownerElement), and
+  // also use actual saved native Attr ownership before/after application.
+  function mapOwnerCanvas(map) {
+    if (!objectKey(map)) return null;
+    const canvas = attributeOwners.get(map);
+    return canvasState(canvas) ? canvas : null;
+  }
+  function namedItemAlreadyPresent(map, node, identity) {
+    if (identity.kind !== "attr" || typeof nativeGetNamedItemNS !== "function") return false;
+    try {
+      return nativeGetNamedItemNS.call(map, identity.namespaceURI, identity.localName) === node;
+    } catch (e) { return false; }
+  }
   wrapMethod(NamedNodeMap.prototype, "setNamedItem", function(orig) {
     return function(node) {
+      if (!isNamedNodeMapReceiver(this)) return orig.apply(this, arguments);
+      const canvas = mapOwnerCanvas(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const identity = readAttrIdentity(node);
+      const sameNodeBefore = namedItemAlreadyPresent(this, node, identity);
       const result = orig.apply(this, arguments);
-      const canvas = (attributeOwners.get(this) || attrOwnerCanvas(node) || (result && result.ownerElement) || null);
-      if (canvas && canvas.__sqwidixTrace) markCanvasForAttr(canvas, node, "NamedNodeMap.setNamedItem");
+      if (identity.kind === "unavailable") {
+        instrumentationIncomplete = true;
+      } else if (identity.kind === "attr") {
+        if (!sameNodeBefore) {
+          markCanvasSizeIdentity(canvas, identity.localName, identity.namespaceURI, "NamedNodeMap.setNamedItem");
+        }
+      } else {
+        instrumentationIncomplete = true;
+      }
       return result;
     };
   });
   wrapMethod(NamedNodeMap.prototype, "setNamedItemNS", function(orig) {
     return function(node) {
+      if (!isNamedNodeMapReceiver(this)) return orig.apply(this, arguments);
+      const canvas = mapOwnerCanvas(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const identity = readAttrIdentity(node);
+      const sameNodeBefore = namedItemAlreadyPresent(this, node, identity);
       const result = orig.apply(this, arguments);
-      const canvas = (attributeOwners.get(this) || attrOwnerCanvas(node) || (result && result.ownerElement) || null);
-      if (canvas && canvas.__sqwidixTrace) markCanvasForAttr(canvas, node, "NamedNodeMap.setNamedItemNS");
+      if (identity.kind === "unavailable") {
+        instrumentationIncomplete = true;
+      } else if (identity.kind === "attr") {
+        if (!sameNodeBefore) {
+          markCanvasSizeIdentity(canvas, identity.localName, identity.namespaceURI, "NamedNodeMap.setNamedItemNS");
+        }
+      } else {
+        instrumentationIncomplete = true;
+      }
       return result;
     };
   });
   wrapMethod(NamedNodeMap.prototype, "removeNamedItem", function(orig) {
     return function(name) {
-      let existing = null;
-      try { existing = this.getNamedItem(name); } catch (e) { existing = null; }
-      const result = orig.apply(this, arguments);
-      const canvas = (existing && attrOwnerCanvas(existing)) || attributeOwners.get(this) || null;
-      if (canvas && canvas.__sqwidixTrace && isCanvasSizeAttribute(name)) {
-        markCanvasStateReset(canvas, "NamedNodeMap.removeNamedItem");
+      if (!isNamedNodeMapReceiver(this)) return orig.apply(this, arguments);
+      const canvas = mapOwnerCanvas(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const prep = prepareLeadingStrings(arguments, 1, [false]);
+      if (!prep.ok) {
+        if (prep.delegateArgs) {
+          const res = orig.apply(this, prep.delegateArgs);
+          instrumentationIncomplete = true;
+          return res;
+        }
+        return orig.apply(this, arguments);
+      }
+      const local = prep.args[0];
+      const maybeSize = isHTMLSizeAttribute(local);
+      let existingIdentity = null;
+      let inspectionFailed = false;
+      if (maybeSize) {
+        if (typeof nativeGetNamedItem !== "function") {
+          inspectionFailed = true;
+        } else {
+          try {
+            const existing = nativeGetNamedItem.call(this, local);
+            if (existing) existingIdentity = readAttrIdentity(existing);
+          } catch (e) {
+            inspectionFailed = true;
+          }
+        }
+      }
+      const result = orig.apply(this, prep.args);
+      if (maybeSize) {
+        if (existingIdentity) {
+          if (existingIdentity.kind === "unavailable") {
+            instrumentationIncomplete = true;
+          } else if (existingIdentity.kind === "attr") {
+            markCanvasSizeIdentity(canvas, existingIdentity.localName, existingIdentity.namespaceURI, "NamedNodeMap.removeNamedItem");
+          } else {
+            instrumentationIncomplete = true;
+          }
+        } else if (inspectionFailed || !existingIdentity) {
+          instrumentationIncomplete = true;
+        }
       }
       return result;
     };
   });
   wrapMethod(NamedNodeMap.prototype, "removeNamedItemNS", function(orig) {
     return function(namespace, localName) {
-      let existing = null;
-      try { existing = this.getNamedItemNS(namespace, localName); } catch (e) { existing = null; }
-      const result = orig.apply(this, arguments);
-      const canvas = (existing && attrOwnerCanvas(existing)) || attributeOwners.get(this) || null;
-      if (canvas && canvas.__sqwidixTrace && isCanvasSizeAttribute(localName)) {
-        markCanvasStateReset(canvas, "NamedNodeMap.removeNamedItemNS");
+      if (!isNamedNodeMapReceiver(this)) return orig.apply(this, arguments);
+      const canvas = mapOwnerCanvas(this);
+      if (!canvas) return orig.apply(this, arguments);
+      const prep = prepareLeadingStrings(arguments, 2, [true, false]);
+      if (!prep.ok) {
+        if (prep.delegateArgs) {
+          const res = orig.apply(this, prep.delegateArgs);
+          instrumentationIncomplete = true;
+          return res;
+        }
+        return orig.apply(this, arguments);
       }
+      const ns = prep.args[0];
+      const local = prep.args[1];
+      const sizeName = isNullNamespace(ns) && isExactSizeLocalName(local);
+      const result = orig.apply(this, prep.args);
+      if (sizeName) markCanvasStateReset(canvas, "NamedNodeMap.removeNamedItemNS");
       return result;
     };
   });
@@ -575,8 +915,12 @@ _CANVAS_TRACE_SCRIPT = r"""
   if (!defineWrappedAccessor(Attr.prototype, "value", "Attr.value")) {
     instrumentationIncomplete = true;
   }
-  defineWrappedAccessor(Node.prototype, "nodeValue", "Node.nodeValue");
-  defineWrappedAccessor(Node.prototype, "textContent", "Node.textContent");
+  if (!defineWrappedAccessor(Node.prototype, "nodeValue", "Node.nodeValue")) {
+    instrumentationIncomplete = true;
+  }
+  if (!defineWrappedAccessor(Node.prototype, "textContent", "Node.textContent")) {
+    instrumentationIncomplete = true;
+  }
   // Attr-specific own nodeValue/textContent descriptors (some engines) are
   // wrapped too when present, without double marking on native call paths.
   for (const prop of ["nodeValue", "textContent"]) {
@@ -930,11 +1274,11 @@ _CANVAS_TRACE_SCRIPT = r"""
   wrapCreateGradient("createRadialGradient", 6);
 
   // Read expression used by check_ogre.
-  window.__sqwidixReadTrace = function(el) {
+  const readTraceFor = function(el) {
     if (instrumentationIncomplete) {
       return {available:false, error:"trace_instrumentation_incomplete"};
     }
-    const st = el && el.__sqwidixTrace;
+    const st = canvasState(el);
     if (!st) return {available:false, error:"missing_trace"};
     if (!st.framesCompleted && !st.lastFrame) {
       return {available:true, frames_completed:0, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), reset_count: st.resetCount || 0, malformed:st.malformed};
@@ -952,6 +1296,13 @@ _CANVAS_TRACE_SCRIPT = r"""
       malformed: !!st.malformed,
     };
   };
+  try {
+    Object.defineProperty(window, "__sqwidixReadTrace", {
+      value: readTraceFor, writable: false, configurable: false, enumerable: false,
+    });
+  } catch (e) {
+    window.__sqwidixReadTrace = readTraceFor;
+  }
 })();
 
 """

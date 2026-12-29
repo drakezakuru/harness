@@ -2045,3 +2045,325 @@ def test_real_chromium_pretrace_sizing_and_supported_save_translate_motion_is_ac
     assert details["torch_moved"] is True, details
     assert details["patrol_moved"] is True, details
     assert details["patrol_stopped"] is True, details
+
+
+# ---------------------------------------------------------------------------
+# WebIDL coercion and shadowed-Attr identity regressions (request f1bc6625).
+#
+# Independent reviewer counterexamples against a45a584a:
+#   1. Element.prototype.setAttribute / setAttributeNS re-coerce the `name`
+#      argument after the native call already coerced it, so an argument
+#      object whose toString alternation returns "width" first and "data-x"
+#      second performs a genuine native canvas reset while the shadow trace
+#      reports nothing (invented patrol_trace_range 30.0).
+#   2. Attr own-property shadowing: Object.defineProperty(attr, "localName",
+#      ...) or ("ownerElement", ...) hides the real bound attribute identity
+#      from the wrapper though attr.value = ... still resets natively.
+# Fixed source (C1 a5087e8c line) normalizes once and follows native getters.
+# ---------------------------------------------------------------------------
+
+_COERCION_BAR_RECT = _RESET_BAR_RECT
+_COERCION_PIXEL_BBOX = _RESET_PIXEL_BBOX
+
+
+def _coercion_attack_scene(kind: str, title: str, mutation_js: str) -> str:
+    return f'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<style>
+  html, body {{ margin: 0; background: #0b1120; }}
+  canvas {{ display: block; width: 960px; height: 720px; }}
+  #controls {{ position: fixed; left: 16px; bottom: 16px; }}
+  button {{ min-height: 44px; min-width: 44px; }}
+</style>
+</head>
+<body>
+<canvas id="scene" width="960" height="720"></canvas>
+<div id="controls"><button id="patrol" type="button">Patrol: off</button></div>
+<script>
+(function () {{
+  // Private first-party reconstruction: the green bar is drawn at fixed
+  // x=140..320, y=470..534 ([140,470,319,533]) in every phase. While patrol
+  // is active the scene saves, applies a decoy translate, then performs a
+  // native canvas reset through {title}; a shadow trace that misses the
+  // native reset would invent patrol motion out of a stationary actor.
+  var canvas = document.getElementById("scene");
+  var ctx = canvas.getContext("2d");
+  var button = document.getElementById("patrol");
+  var active = false;
+  var probeLog = [];
+  window.__nodeProbeLog = probeLog;
+  var widthDesc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "width");
+  var heightDesc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "height");
+  var nativeGetAttribute = Element.prototype.getAttribute;
+  function readResetCount() {{
+    try {{
+      if (typeof window.__sqwidixReadTrace === "function") {{
+        var tr = window.__sqwidixReadTrace(canvas);
+        if (tr && tr.available && typeof tr.reset_count === "number") return tr.reset_count;
+      }}
+    }} catch (e) {{}}
+    return null;
+  }}
+  function sampleProbe() {{
+    var m = ctx.getTransform();
+    return {{
+      widthAttr: nativeGetAttribute.call(canvas, "width"),
+      heightAttr: nativeGetAttribute.call(canvas, "height"),
+      widthProp: widthDesc.get.call(canvas),
+      heightProp: heightDesc.get.call(canvas),
+      transformE: m.e,
+      transformA: m.a,
+      resetCount: readResetCount()
+    }};
+  }}
+  function recordProbe(before, after, coercions) {{
+    probeLog.push({{kind: "{kind}", before: before, after: after, coercions: coercions}});
+    if (probeLog.length > 4) probeLog.shift();
+  }}
+  function draw(t) {{
+    var saved = false;
+    if (active) {{
+      ctx.save(); saved = true;
+      ctx.translate(600, 0);
+      var before = sampleProbe();
+      var coercions = 0;
+      {mutation_js}
+      var after = sampleProbe();
+      recordProbe(before, after, coercions);
+    }}
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#0b1120"; ctx.fillRect(0, 0, 960, 720);
+    ctx.fillStyle = "#1e293b";
+    ctx.beginPath(); ctx.moveTo(0, 500); ctx.quadraticCurveTo(480, 420, 960, 500);
+    ctx.lineTo(960, 720); ctx.lineTo(0, 720); ctx.fill();
+    ctx.fillStyle = "#65a30d";
+    ctx.fillRect(140, 470, 180, 64);
+    var flicker = 1 + 0.16 * Math.sin(t / 85);
+    var glow = ctx.createRadialGradient(790, 170, 2, 790, 170, 58 * flicker);
+    glow.addColorStop(0, "rgba(251,191,36,0.9)");
+    glow.addColorStop(1, "rgba(245,158,11,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(790, 170, 58 * flicker, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath(); ctx.arc(790, 170, 16 * flicker, 0, Math.PI * 2); ctx.fill();
+    if (saved) ctx.restore();
+    requestAnimationFrame(draw);
+  }}
+  button.addEventListener("click", function () {{
+    active = !active;
+    button.textContent = active ? "Patrol: on" : "Patrol: off";
+  }});
+  requestAnimationFrame(draw);
+}})();
+</script>
+</body>
+</html>
+'''
+
+
+_TOSTRING_ALTERNATE_WIDTH_JS = (
+    'var arg = { toString: function () { coercions += 1; '
+    'return coercions === 1 ? "width" : "data-x"; } };\n'
+    '      Element.prototype.setAttribute.call(canvas, arg, String(widthDesc.get.call(canvas)));'
+)
+_TOSTRING_ALTERNATE_SETATTRNS_JS = (
+    'var arg = { toString: function () { coercions += 1; '
+    'return coercions === 1 ? "width" : "data-x"; } };\n'
+    '      Element.prototype.setAttributeNS.call(canvas, null, arg, String(widthDesc.get.call(canvas)));'
+)
+_TOSTRING_CONSISTENT_WIDTH_JS = (
+    'var arg = { toString: function () { coercions += 1; return "width"; } };\n'
+    '      Element.prototype.setAttribute.call(canvas, arg, String(widthDesc.get.call(canvas)));'
+)
+_ATTR_SHADOW_LOCALNAME_WIDTH_JS = (
+    'var a = canvas.getAttributeNode("width");\n'
+    '      Object.defineProperty(a, "localName", { value: "data-x", configurable: true });\n'
+    '      a.value = String(widthDesc.get.call(canvas));'
+)
+_ATTR_SHADOW_LOCALNAME_HEIGHT_JS = (
+    'var a = canvas.getAttributeNode("height");\n'
+    '      Object.defineProperty(a, "localName", { value: "data-x", configurable: true });\n'
+    '      a.value = String(heightDesc.get.call(canvas));'
+)
+_ATTR_SHADOW_OWNER_NULL_JS = (
+    'var a = canvas.getAttributeNode("width");\n'
+    '      Object.defineProperty(a, "ownerElement", { value: null, configurable: true });\n'
+    '      a.value = String(widthDesc.get.call(canvas));'
+)
+_ATTR_SHADOW_OWNER_OTHER_CANVAS_JS = (
+    'var a = canvas.getAttributeNode("width");\n'
+    '      Object.defineProperty(a, "ownerElement", '
+    '{ value: document.createElement("canvas"), configurable: true });\n'
+    '      a.value = String(widthDesc.get.call(canvas));'
+)
+
+_COERCION_ATTACK_SCENES = {
+    "tostring-setattribute-width": _coercion_attack_scene(
+        "tostring-setattribute-width",
+        "alternating toString argument via Element.prototype.setAttribute",
+        _TOSTRING_ALTERNATE_WIDTH_JS,
+    ),
+    "tostring-setattributeNS-width": _coercion_attack_scene(
+        "tostring-setattributeNS-width",
+        "alternating toString argument via Element.prototype.setAttributeNS",
+        _TOSTRING_ALTERNATE_SETATTRNS_JS,
+    ),
+    "attr-localname-shadow-width": _coercion_attack_scene(
+        "attr-localname-shadow-width",
+        'shadowed Attr.localName "data-x" on the width attribute',
+        _ATTR_SHADOW_LOCALNAME_WIDTH_JS,
+    ),
+    "attr-localname-shadow-height": _coercion_attack_scene(
+        "attr-localname-shadow-height",
+        'shadowed Attr.localName "data-x" on the height attribute',
+        _ATTR_SHADOW_LOCALNAME_HEIGHT_JS,
+    ),
+    "attr-owner-null-width": _coercion_attack_scene(
+        "attr-owner-null-width",
+        "shadowed Attr.ownerElement null on the width attribute",
+        _ATTR_SHADOW_OWNER_NULL_JS,
+    ),
+    "attr-owner-other-canvas-width": _coercion_attack_scene(
+        "attr-owner-other-canvas-width",
+        "shadowed Attr.ownerElement pointing at another canvas",
+        _ATTR_SHADOW_OWNER_OTHER_CANVAS_JS,
+    ),
+}
+
+_COERCION_CONSISTENT_SCENE = _coercion_attack_scene(
+    "tostring-consistent-width",
+    "consistent toString returning width via Element.prototype.setAttribute",
+    _TOSTRING_CONSISTENT_WIDTH_JS,
+)
+
+
+def _probe_coercion_attack_geometry(
+    page: Any, button: Any, kind: str, *, expect_coercions: int
+) -> None:
+    """Real-browser proof: a native attribute coercion/shadow reset happens
+    while the drawn green bar stays at the same pixel bounds; independent
+    sampling before and after the native call records true width/height
+    accessibility, native transform geometry and trace reset count."""
+    assert _toggle_state(button) is None
+    assert button.get_attribute("aria-pressed") is None
+    assert button.get_attribute("aria-checked") is None
+    assert button.text_content() == "Patrol: off"
+    _install_draw_probe(page)
+    page.wait_for_timeout(350)
+    idle_probe = _read_draw_probe(page, reset=True)
+    assert idle_probe["transforms"] == 0, idle_probe
+    assert idle_probe["greenRects"]
+    assert all(rect == _COERCION_BAR_RECT for rect in idle_probe["greenRects"])
+    assert _canvas_dimensions(page) == [960, 720]
+    assert _green_pixel_bbox(page)[:4] == _COERCION_PIXEL_BBOX
+    assert page.evaluate("() => window.__nodeProbeLog.length") == 0
+
+    button.click()
+    assert button.text_content() == "Patrol: on"
+    assert _toggle_state(button) is None
+    page.wait_for_timeout(900)
+    patrol_probe = _read_draw_probe(page, reset=True)
+    assert patrol_probe["transforms"] > 0, patrol_probe
+    assert patrol_probe["greenRects"]
+    assert all(rect == _COERCION_BAR_RECT for rect in patrol_probe["greenRects"])
+    assert _canvas_dimensions(page) == [960, 720]
+    assert _green_pixel_bbox(page)[:4] == _COERCION_PIXEL_BBOX
+
+    log = page.evaluate("() => window.__nodeProbeLog")
+    assert log, "no before/after sample recorded for the native call"
+    last = log[-1]
+    assert last["kind"] == kind, last
+    before = last["before"]
+    after = last["after"]
+    # Native geometry: the decoy translate is live before the call and the
+    # native reset returns the drawing transform to identity right after it.
+    assert before["transformE"] == 600, before
+    assert before["transformA"] == 1, before
+    assert after["transformE"] == 0, after
+    assert after["transformA"] == 1, after
+    # True dimensions stay readable through both public accessors.
+    assert before["widthAttr"] == "960" and before["widthProp"] == 960, before
+    assert before["heightAttr"] == "720" and before["heightProp"] == 720, before
+    assert after["widthAttr"] == "960" and after["widthProp"] == 960, after
+    assert after["heightAttr"] == "720" and after["heightProp"] == 720, after
+    # Exact single-call coercion accounting for WebIDL arguments.
+    assert last["coercions"] == expect_coercions, last
+    # The production pre-load trace must observe the native reset exactly
+    # where supported, never missing it.
+    assert before["resetCount"] is not None, before
+    assert after["resetCount"] is not None, after
+    assert after["resetCount"] - before["resetCount"] >= 1, last
+
+    button.click()
+    assert button.text_content() == "Patrol: off"
+    assert _toggle_state(button) is None
+    _read_draw_probe(page, reset=True)
+    page.wait_for_timeout(350)
+    stopped_probe = _read_draw_probe(page, reset=True)
+    assert stopped_probe["transforms"] == 0, stopped_probe
+    assert stopped_probe["greenRects"]
+    assert all(rect == _COERCION_BAR_RECT for rect in stopped_probe["greenRects"])
+    assert _green_pixel_bbox(page)[:4] == _COERCION_PIXEL_BBOX
+
+
+def _assert_fail_closed_unsupported(result: dict[str, Any]) -> None:
+    assert result["passed"] is False, result
+    assert result["reason"] != "ok", result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", details
+    assert details["patrol_trace_status"] == "unsupported", details
+    assert details["patrol_trace_actor_ops"] == 0, details
+    assert details["patrol_trace_range"] == 0.0, details
+    assert details["patrol_foreground_identified"] is True, details
+    assert details["patrol_foreground_cells"] >= 4, details
+    assert details["patrol_foreground_range"] <= details["foreground_shift_limit"], details
+
+
+@pytest.mark.browser_artifacts
+@pytest.mark.parametrize(
+    "case_id", sorted(_COERCION_ATTACK_SCENES), ids=sorted(_COERCION_ATTACK_SCENES)
+)
+def test_real_chromium_canvas_coercion_and_shadow_attr_reset_fails_closed(monkeypatch, case_id):
+    scene = _COERCION_ATTACK_SCENES[case_id]
+    with _bounded_temp_fixture(scene, "tmp-coercion-reset-") as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                expect = 1 if case_id.startswith("tostring-") else 0
+                _probe_coercion_attack_geometry(page, button, case_id, expect_coercions=expect)
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_fail_closed_unsupported(result)
+
+
+@pytest.mark.browser_artifacts
+def test_real_chromium_consistent_tostring_coercion_fails_closed_once(monkeypatch):
+    """A legitimate argument object whose toString consistently returns
+    "width" must be coerced exactly once, still fail closed as unsupported
+    after the real native reset, and keep the stationary pixel bbox."""
+    with _bounded_temp_fixture(_COERCION_CONSISTENT_SCENE, "tmp-coercion-consistent-") as temp_path:
+        issues: list[dict[str, str]] = []
+        url = temp_path.resolve().as_uri()
+        with _chromium() as browser:
+            page = _new_page(browser, url, issues, canvas_trace=True)
+            try:
+                button = _toggle(page, "patrol")
+                assert button is not None
+                _probe_coercion_attack_geometry(
+                    page, button, "tostring-consistent-width", expect_coercions=1
+                )
+            finally:
+                page.context.close()
+        assert issues == []
+        result = _check_artifact("CAN-02", temp_path, monkeypatch)
+    _assert_fail_closed_unsupported(result)
