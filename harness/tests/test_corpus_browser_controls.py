@@ -39,8 +39,15 @@ _CONTROLS_HTML = """<!doctype html>
 <body>
   <button id="plain" type="button">Patrol: on</button>
   <div id="switch" role="switch" aria-label="Patrol"></div>
+  <input id="input-button" type="button" value="Patrol button">
+  <input id="input-text" type="text" value="Patrol text" aria-label="Patrol text">
+  <button id="pressed-mixed" type="button" aria-pressed="mixed">Patrol mixed</button>
   <button id="pressed-on" type="button" aria-pressed="true">Patrol on</button>
   <button id="pressed-off" type="button" aria-pressed="false">Patrol off</button>
+  <button id="aria-checked-mixed" type="button" aria-checked="mixed">Patrol checked mixed</button>
+  <button id="aria-checked-on" type="button" aria-checked="true">Patrol checked on</button>
+  <button id="aria-checked-off" type="button" aria-checked="false">Patrol checked off</button>
+  <div id="switch-checked" role="switch" aria-checked="true">Patrol switch on</div>
   <input id="checked-on" type="checkbox" checked aria-label="Patrol on">
   <input id="checked-off" type="checkbox" aria-label="Patrol off">
 </body>
@@ -171,6 +178,11 @@ def test_real_chromium_canvas_on_fixture_passes_with_normalization(monkeypatch):
     assert details["patrol_stopped"] is True
     assert details["patrol_diff"] > details["idle_diff"]
     assert details["patrol_cells"] > details["idle_cells"]
+    assert details["idle_foreground_identified"] is True
+    assert details["patrol_foreground_identified"] is True
+    assert details["stopped_foreground_identified"] is True
+    assert details["patrol_foreground_range"] > details["foreground_shift_limit"]
+    assert details["stopped_foreground_range"] <= details["foreground_shift_limit"]
 
 
 @pytest.mark.browser_artifacts
@@ -206,15 +218,26 @@ def test_real_chromium_missing_toggle_state_is_unknown():
             _page_issues(page, issues, "about:blank")
             page.set_content(_CONTROLS_HTML, wait_until="load")
 
-            plain = page.locator("#plain")
-            assert plain.get_attribute("aria-pressed") is None
-            assert plain.evaluate("(el) => el.checked") is None
-            assert _toggle_state(plain) is None  # unknown, never False
+            for selector in ("#plain", "#switch"):
+                control = page.locator(selector)
+                assert control.get_attribute("aria-pressed") is None
+                assert control.get_attribute("aria-checked") is None
+                assert control.evaluate("(el) => el.checked") is None
+                assert _toggle_state(control) is None  # unknown, never False
 
-            switch = page.locator("#switch")
-            assert switch.get_attribute("aria-pressed") is None
-            assert switch.evaluate("(el) => el.checked") is None
-            assert _toggle_state(switch) is None
+            # input[type=button|text] reflect a native boolean el.checked === false,
+            # but that is not a semantic toggle state: the checker must return None.
+            for selector in ("#input-button", "#input-text"):
+                control = page.locator(selector)
+                assert control.get_attribute("aria-pressed") is None
+                assert control.get_attribute("aria-checked") is None
+                assert control.evaluate("(el) => el.checked") is False
+                assert _toggle_state(control) is None
+
+            assert page.locator("#pressed-mixed").get_attribute("aria-pressed") == "mixed"
+            assert _toggle_state(page.locator("#pressed-mixed")) is None
+            assert page.locator("#aria-checked-mixed").get_attribute("aria-checked") == "mixed"
+            assert _toggle_state(page.locator("#aria-checked-mixed")) is None
         finally:
             context.close()
     assert issues == []
@@ -232,6 +255,9 @@ def test_real_chromium_explicit_toggle_states_are_truthful():
 
             assert _toggle_state(page.locator("#pressed-on")) is True
             assert _toggle_state(page.locator("#pressed-off")) is False
+            assert _toggle_state(page.locator("#aria-checked-on")) is True
+            assert _toggle_state(page.locator("#aria-checked-off")) is False
+            assert _toggle_state(page.locator("#switch-checked")) is True
             assert _toggle_state(page.locator("#checked-on")) is True
             assert _toggle_state(page.locator("#checked-off")) is False
 
@@ -250,6 +276,10 @@ def test_real_chromium_existing_no_patrol_fixture_stays_rejected(monkeypatch):
     result = _check_artifact("CAN-02", FIXTURES / NO_PATROL_FIXTURE, monkeypatch)
     assert result["passed"] is False, result
     assert result["reason"] == "patrol_static", result
+    details = result["details"]
+    assert details["idle_foreground_identified"] is True
+    assert details["patrol_foreground_identified"] is True
+    assert details["patrol_foreground_range"] <= details["foreground_shift_limit"]
 
 
 @pytest.mark.browser_artifacts
@@ -264,8 +294,19 @@ def test_real_chromium_unsupported_on_toggle_fails_closed(monkeypatch):
         with handle:
             handle.write(_PLAIN_ON_SCENE)
         assert temp_path.resolve().parent == fixture_parent
+        assert temp_path.is_relative_to(fixture_parent)
         result = _check_artifact("CAN-02", temp_path, monkeypatch)
         assert result["passed"] is False, result
         assert result["reason"] == "patrol_static", result
+        assert result["reason"] != "patrol_unverified", result
+        details = result["details"]
+        # The green ogre is identifiable in both the moving idle (active ON) and
+        # settled patrol windows; the unsupported toggle never normalized state,
+        # so the stalled object at centre must be rejected as patrol_static.
+        assert details["idle_foreground_identified"] is True
+        assert details["patrol_foreground_identified"] is True
+        assert details["patrol_foreground_cells"] >= 4
+        assert details["patrol_foreground_range"] <= details["foreground_shift_limit"]
     finally:
         temp_path.unlink(missing_ok=True)
+    assert not temp_path.exists()

@@ -22,6 +22,7 @@ from sqwidix.model import (
 )
 from sqwidix.nextgen_policy import NextGenPolicy, PinnedStateDirectory
 from sqwidix.nextgen_provider_adapter import provider_grant, provider_intent
+import sqwidix.nextgen_provider_cli as provider_cli
 from sqwidix.nextgen_provider_cli import _composition, main
 from sqwidix.nextgen_transport_failure import MAX_OBSERVED_AT_UNIX_S
 from sqwidix.nextgen_program_store import (
@@ -2943,3 +2944,57 @@ def test_owner_two_argument_typed_records_compatibility_preserved(tmp_path):
     # The full inspection path still supplies the attempt/generation context and
     # gets the same typed result without breaking the two-argument owner helper.
     assert _expiry_public(fixture)["candidate"]["pending"] is True
+
+
+@pytest.mark.parametrize("extra", [(), ("--recovery",)], ids=["inspect", "recovery-inspect"])
+def test_inspect_rejects_malformed_decision_ref_before_state_or_live_eligibility(
+        tmp_path, monkeypatch, extra):
+    case = _case(tmp_path)
+    _planned(case)
+    before = _snapshot(case["state"])
+    invalid_ref = "owner:one-time-live:bad suffix https://provider.invalid/v1 ack-canary"
+    body = json.loads(case["composition"].read_bytes())
+    body["decision_ref"] = invalid_ref
+    case["composition"].write_bytes(canonical(body))
+    case["composition"].chmod(0o600)
+    counters = {
+        "composition_reads": 0, "other_reads": 0, "route_loads": 0,
+        "clean_binding": 0, "inspect_state": 0, "cred_check": 0,
+        "cred_read": 0, "ack_consume": 0, "socket_attempts": 0,
+    }
+    original_read = provider_cli.read_private_json
+
+    def read_spy(path):
+        if str(path) == str(case["composition"]):
+            counters["composition_reads"] += 1
+        else:
+            counters["other_reads"] += 1
+        return original_read(path)
+
+    def forbidden(label):
+        def reject(*_args, **_kwargs):
+            counters[label] += 1
+            raise AssertionError("inspection reached a forbidden edge before decision ref validation: " + label)
+        return reject
+
+    monkeypatch.setattr(provider_cli, "read_private_json", read_spy)
+    monkeypatch.setattr(provider_cli, "load_provider_routes", forbidden("route_loads"))
+    monkeypatch.setattr(provider_cli, "_clean_binding", forbidden("clean_binding"))
+    monkeypatch.setattr(provider_cli, "inspect_provider_state", forbidden("inspect_state"))
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime._check_secret_reference", forbidden("cred_check"))
+    monkeypatch.setattr("sqwidix.nextgen_provider_runtime.read_secret_file", forbidden("cred_read"))
+    monkeypatch.setattr(provider_cli, "_consume_live_ack", forbidden("ack_consume"))
+    monkeypatch.setattr("socket.socket", forbidden("socket_attempts"))
+    rc, out, err = _inspect(case, *extra)
+    assert rc == 2 and out == ""
+    assert err == canonical({"error": "provider:decision_ref"}).decode("utf-8") + "\n"
+    for forbidden_text in (invalid_ref, "provider.invalid", "ack-canary", "bad suffix",
+                           str(case["composition"]), str(case["harness"]), str(case["state"])):
+        assert forbidden_text not in err
+    assert counters == {
+        "composition_reads": 1, "other_reads": 0, "route_loads": 0,
+        "clean_binding": 0, "inspect_state": 0, "cred_check": 0,
+        "cred_read": 0, "ack_consume": 0, "socket_attempts": 0,
+    }
+    assert _snapshot(case["state"]) == before
+    assert not (case["state"] / "live-acks").exists()
