@@ -60,6 +60,17 @@ CANVAS_ACTOR_LIT_MIN_GREEN_RED = -50
 CANVAS_FOREGROUND_MATCH_RATIO = 0.5
 CANVAS_FOREGROUND_TEMPLATE_RATIO = 0.5
 CANVAS_FOREGROUND_MAX_CELLS = 512
+# Supported first-party Canvas2D draw evidence: exact first-party green actor
+# palette styles are traced as drawn geometry, independent of later warm or
+# dark illumination. Unsupported APIs/styles or ambiguous traces fail closed.
+CANVAS_ACTOR_RGB = frozenset({
+    (101, 163, 13),  # #65a30d head/actor green
+    (63, 98, 18),    # #3f6212 body/tower green
+    (54, 83, 20),    # #365314 horns green
+    (26, 46, 5),     # #1a2e05 mouth/outline green
+})
+CANVAS_TRACE_MIN_SHIFT = 1.0
+CANVAS_TRACE_CELL_PX = 20.0
 
 
 def sha256_file(path: Path) -> str:
@@ -187,12 +198,493 @@ _TORCH_SIGNATURE_JS = r"""(el) => {
 _CANVAS_DOWNSAMPLE_JS = r"""(el) => {
   const w = 48, h = 36;
   const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.__sqwidixUntraced = true;
   const ctx = c.getContext('2d');
   ctx.drawImage(el, 0, 0, w, h);
   const data = ctx.getImageData(0, 0, w, h).data;
   const out = [];
   for (let i = 0; i < data.length; i += 4) out.push(data[i], data[i + 1], data[i + 2]);
   return out;
+}"""
+
+
+_CANVAS_TRACE_SCRIPT = r"""
+(() => {
+  if (window.__sqwidixCanvasTraceInstalled) return;
+  window.__sqwidixCanvasTraceInstalled = true;
+  const MAX_OPS = 128;
+  const MAX_POINTS = 512;
+  const MAX_STACK = 64;
+  const MAX_ABS = 1e6;
+  const ACTOR_RGB = new Set(["101,163,13", "63,98,18", "54,83,20", "26,46,5"]);
+
+  function parseColor(raw) {
+    if (typeof raw !== "string") return null;
+    let s = raw.trim().toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(s)) {
+      return [parseInt(s.slice(1,3),16), parseInt(s.slice(3,5),16), parseInt(s.slice(5,7),16), 1];
+    }
+    if (/^#[0-9a-f]{3}$/.test(s)) {
+      return [parseInt(s[1]+s[1],16), parseInt(s[3]+s[3],16), parseInt(s[5]+s[5],16), 1];
+    }
+    let m = s.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)(?:\s*,\s*([0-9.]+))?\s*\)$/);
+    if (m) {
+      const vals = [Number(m[1]), Number(m[2]), Number(m[3])];
+      if (vals.some(v => !Number.isFinite(v) || v < 0 || v > 255)) return null;
+      const a = m[4] === undefined ? 1 : Number(m[4]);
+      if (!Number.isFinite(a) || a < 0 || a > 1) return null;
+      return [vals[0], vals[1], vals[2], a];
+    }
+    if (s === "transparent") return [0,0,0,0];
+    return null;
+  }
+  function rgbKey(c) { return c ? `${c[0]},${c[1]},${c[2]}` : ""; }
+  function isActorStop(colors) {
+    return colors.some(c => c && c[3] > 0 && ACTOR_RGB.has(rgbKey(c)));
+  }
+  function finite(x) { return typeof x === "number" && Number.isFinite(x) && Math.abs(x) <= MAX_ABS; }
+  function matrixIdentity() { return {a:1,b:0,c:0,d:1,e:0,f:0}; }
+  function copyMatrix(m) { return {a:m.a,b:m.b,c:m.c,d:m.d,e:m.e,f:m.f}; }
+  function apply(m, x, y) { return [m.a*x + m.c*y + m.e, m.b*x + m.d*y + m.f]; }
+  function mult(m, n) {
+    return {
+      a: m.a*n.a + m.c*n.b,
+      b: m.b*n.a + m.d*n.b,
+      c: m.a*n.c + m.c*n.d,
+      d: m.b*n.c + m.d*n.d,
+      e: m.a*n.e + m.c*n.f + m.e,
+      f: m.b*n.e + m.d*n.f + m.f,
+    };
+  }
+  function matrixValid(m) {
+    for (const k of ["a","b","c","d","e","f"]) if (!finite(m[k])) return false;
+    return true;
+  }
+
+  const activeFrames = [];
+  let frameSeq = 0;
+  function beginFrame() {
+    activeFrames.push({ id: ++frameSeq, contexts: new Map(), malformed: false });
+  }
+  function endFrame() {
+    const top = activeFrames.pop();
+    if (!top) return;
+    for (const [ctx, frame] of top.contexts) {
+      const st = ctx.__sqwidixTrace;
+      if (!st) continue;
+      if (frame.ops.length || frame.drawCount) {
+        st.lastFrame = frame;
+        st.framesCompleted += 1;
+      }
+      if (top.malformed) st.malformed = true;
+    }
+  }
+  function currentFrameFor(st) {
+    if (!activeFrames.length) { st.unsupported.add("outside_raf_draw"); return null; }
+    const top = activeFrames[activeFrames.length - 1];
+    let frame = top.contexts.get(st.ctx);
+    if (!frame) {
+      frame = { id: top.id, ops: [], drawCount: 0, unsupported: [] };
+      top.contexts.set(st.ctx, frame);
+    }
+    return frame;
+  }
+  function markUnsupported(st, code, frame) {
+    st.unsupported.add(String(code));
+    if (frame) frame.unsupported.push(String(code));
+  }
+
+  function makeState(canvas, ctx) {
+    const st = {
+      canvas, ctx, matrix: matrixIdentity(), stack: [],
+      pathLocal: [], pathWorld: [], subpathStart: null, lastLocal: null, lastWorld: null,
+      unsupported: new Set(), malformed: false, lastFrame: null, framesCompleted: 0,
+    };
+    return st;
+  }
+  function getState(ctx) { return ctx && ctx.__sqwidixTrace ? ctx.__sqwidixTrace : null; }
+
+  // Install trace state in getContext.
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+    const ctx = origGetContext.call(this, type, ...args);
+    if (ctx && String(type).toLowerCase() === "2d" && !this.__sqwidixUntraced) {
+      if (!ctx.__sqwidixTrace) {
+        const st = makeState(this, ctx);
+        ctx.__sqwidixTrace = st;
+        this.__sqwidixTrace = st;
+      }
+    }
+    return ctx;
+  };
+
+  // rAF wrapping for frame boundaries.
+  const origRAF = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = function(cb) {
+    if (typeof cb !== "function") return origRAF(cb);
+    return origRAF(function(ts) {
+      beginFrame();
+      try {
+        return cb(ts);
+      } catch (e) {
+        const top = activeFrames[activeFrames.length - 1];
+        if (top) top.malformed = true;
+        throw e;
+      } finally {
+        endFrame();
+      }
+    });
+  };
+
+  // Helper to record supported drawing ops, validating state/style.
+  function readStyle(st, ctx, which, frame) {
+    let style;
+    try { style = which === "fill" ? ctx.fillStyle : ctx.strokeStyle; } catch (e) { style = null; }
+    if (typeof style === "string") {
+      const parsed = parseColor(style);
+      if (!parsed) { markUnsupported(st, "unparsed_style", frame); return {rgba:null, gradient:false}; }
+      if (parsed[3] < 1 && ACTOR_RGB.has(rgbKey(parsed))) markUnsupported(st, "translucent_actor_style", frame);
+      return {rgba: parsed, gradient:false};
+    }
+    // gradient or pattern
+    if (style && typeof style === "object") {
+      const info = style.__sqwidixTraceGradient;
+      if (info) {
+        if (!info.valid || !info.stops.length) markUnsupported(st, "invalid_gradient", frame);
+        else if (isActorStop(info.stops)) markUnsupported(st, "ambiguous_actor_gradient", frame);
+        return {rgba:null, gradient:true};
+      }
+      markUnsupported(st, "unsupported_style_object", frame);
+      return {rgba:null, gradient:false};
+    }
+    markUnsupported(st, "unsupported_style", frame);
+    return {rgba:null, gradient:false};
+  }
+  function checkContextState(st, ctx, frame, isStroke) {
+    try {
+      if (ctx.globalCompositeOperation !== "source-over") markUnsupported(st, "unsupported_composite", frame);
+      if (ctx.globalAlpha !== 1) markUnsupported(st, "unsupported_global_alpha", frame);
+      if (ctx.filter && ctx.filter !== "none") markUnsupported(st, "unsupported_filter", frame);
+      if (ctx.shadowBlur || ctx.shadowOffsetX || ctx.shadowOffsetY) markUnsupported(st, "unsupported_shadow", frame);
+      const lineDash = typeof ctx.getLineDash === "function" ? ctx.getLineDash() : [];
+      if (lineDash && lineDash.length) markUnsupported(st, "unsupported_line_dash", frame);
+      if (isStroke) {
+        if (!finite(ctx.lineWidth) || ctx.lineWidth <= 0) markUnsupported(st, "unsupported_line_width", frame);
+        if (!["butt","round","square"].includes(ctx.lineCap)) markUnsupported(st, "unsupported_line_cap", frame);
+        if (!["miter","round","bevel"].includes(ctx.lineJoin)) markUnsupported(st, "unsupported_line_join", frame);
+      }
+    } catch (e) { markUnsupported(st, "state_read_error", frame); }
+  }
+  function pointStats(points) {
+    let minx=Infinity, miny=Infinity, maxx=-Infinity, maxy=-Infinity, cx=0, cy=0;
+    for (const [x,y] of points) {
+      if (x<minx) minx=x; if (x>maxx) maxx=x;
+      if (y<miny) miny=y; if (y>maxy) maxy=y;
+      cx+=x; cy+=y;
+    }
+    return {bbox:[minx,miny,maxx,maxy], center:[cx/points.length, cy/points.length]};
+  }
+  function recordOp(st, ctx, kind, styleWhich, localPoints, worldPoints, frame) {
+    if (!frame) return;
+    frame.drawCount += 1;
+    if (frame.ops.length >= MAX_OPS) { markUnsupported(st, "too_many_draw_ops", frame); return; }
+    if (frame.drawCount > 4096) { markUnsupported(st, "too_many_draws", frame); return; }
+    const style = readStyle(st, ctx, styleWhich, frame);
+    checkContextState(st, ctx, frame, kind === "stroke" || kind === "strokeRect");
+    if (!localPoints.length || !worldPoints.length) return;
+    const lb = pointStats(localPoints), wb = pointStats(worldPoints);
+    const local = [Math.round((lb.bbox[2]-lb.bbox[0])*100)/100, Math.round((lb.bbox[3]-lb.bbox[1])*100)/100, localPoints.length];
+    const op = {
+      kind, rgba: style.rgba, gradient: style.gradient,
+      local, bbox: wb.bbox, center: wb.center,
+    };
+    frame.ops.push(op);
+  }
+
+  // install method wrappers
+  const proto = CanvasRenderingContext2D.prototype;
+  function wrap(name, fn) {
+    const orig = proto[name];
+    if (typeof orig !== "function") return;
+    proto[name] = function(...args) {
+      const st = getState(this);
+      if (!st) return orig.apply(this, args);
+      return fn.call(this, st, orig, args);
+    };
+  }
+  wrap("save", function(st, orig, args) {
+    const r = orig.apply(this, args);
+    if (st.stack.length >= MAX_STACK) markUnsupported(st, "transform_stack_overflow");
+    st.stack.push(copyMatrix(st.matrix));
+    return r;
+  });
+  wrap("restore", function(st, orig, args) {
+    const r = orig.apply(this, args);
+    if (!st.stack.length) markUnsupported(st, "restore_without_save");
+    else st.matrix = st.stack.pop();
+    return r;
+  });
+  wrap("translate", function(st, orig, args) {
+    const [x,y] = args;
+    if (!finite(x) || !finite(y)) markUnsupported(st, "invalid_translate");
+    else st.matrix = mult(st.matrix, {a:1,b:0,c:0,d:1,e:x,f:y});
+    if (!matrixValid(st.matrix)) markUnsupported(st, "invalid_matrix");
+    return orig.apply(this, args);
+  });
+  wrap("rotate", function(st, orig, args) {
+    const angle = args[0];
+    if (!finite(angle)) markUnsupported(st, "invalid_rotate");
+    else {
+      const cs = Math.cos(angle), sn = Math.sin(angle);
+      st.matrix = mult(st.matrix, {a:cs,b:sn,c:-sn,d:cs,e:0,f:0});
+    }
+    if (!matrixValid(st.matrix)) markUnsupported(st, "invalid_matrix");
+    return orig.apply(this, args);
+  });
+  wrap("scale", function(st, orig, args) {
+    const [sx,sy] = args;
+    if (!finite(sx) || !finite(sy)) markUnsupported(st, "invalid_scale");
+    else st.matrix = mult(st.matrix, {a:sx,b:0,c:0,d:sy,e:0,f:0});
+    if (!matrixValid(st.matrix)) markUnsupported(st, "invalid_matrix");
+    return orig.apply(this, args);
+  });
+  wrap("transform", function(st, orig, args) {
+    if (args.length !== 6 || args.some(v => !finite(v))) markUnsupported(st, "invalid_transform");
+    else st.matrix = mult(st.matrix, {a:args[0],b:args[1],c:args[2],d:args[3],e:args[4],f:args[5]});
+    if (!matrixValid(st.matrix)) markUnsupported(st, "invalid_matrix");
+    return orig.apply(this, args);
+  });
+  wrap("setTransform", function(st, orig, args) {
+    if (args.length === 6 && args.every(v => finite(v))) {
+      st.matrix = {a:args[0],b:args[1],c:args[2],d:args[3],e:args[4],f:args[5]};
+    } else { markUnsupported(st, "unsupported_set_transform"); }
+    if (!matrixValid(st.matrix)) markUnsupported(st, "invalid_matrix");
+    return orig.apply(this, args);
+  });
+  wrap("resetTransform", function(st, orig, args) {
+    st.matrix = matrixIdentity();
+    return orig.apply(this, args);
+  });
+  wrap("beginPath", function(st, orig, args) {
+    st.pathLocal = []; st.pathWorld = []; st.subpathStart = null; st.lastLocal = null; st.lastWorld = null;
+    return orig.apply(this, args);
+  });
+  function addPoint(st, x, y) {
+    if (!finite(x) || !finite(y)) { markUnsupported(st, "invalid_path_coordinate"); return false; }
+    if (st.pathLocal.length >= MAX_POINTS) { markUnsupported(st, "path_point_limit"); return false; }
+    st.pathLocal.push([x,y]); st.pathWorld.push(apply(st.matrix, x, y));
+    return true;
+  }
+  wrap("moveTo", function(st, orig, args) {
+    const [x,y] = args;
+    if (addPoint(st, x, y)) { st.subpathStart = [x,y]; st.lastLocal = [x,y]; st.lastWorld = st.pathWorld[st.pathWorld.length-1]; }
+    return orig.apply(this, args);
+  });
+  wrap("lineTo", function(st, orig, args) {
+    const [x,y] = args;
+    if (addPoint(st, x, y)) { st.lastLocal = [x,y]; st.lastWorld = st.pathWorld[st.pathWorld.length-1]; }
+    return orig.apply(this, args);
+  });
+  function curvePoints(st, pts) {
+    for (const [lx,ly] of pts) {
+      if (st.pathLocal.length >= MAX_POINTS) { markUnsupported(st, "path_point_limit"); break; }
+      st.pathLocal.push([lx,ly]); st.pathWorld.push(apply(st.matrix, lx, ly));
+    }
+  }
+  wrap("quadraticCurveTo", function(st, orig, args) {
+    const [cx,cy,x,y] = args;
+    if (![cx,cy,x,y].every(finite) || !st.lastLocal) { markUnsupported(st, "invalid_quadratic"); }
+    else {
+      const [x0,y0] = st.lastLocal;
+      const pts=[];
+      for (let i=1;i<=10;i++){ const t=i/10, u=1-t; pts.push([u*u*x0+2*u*t*cx+t*t*x, u*u*y0+2*u*t*cy+t*t*y]); }
+      curvePoints(st, pts); st.lastLocal=[x,y]; st.lastWorld=apply(st.matrix,x,y);
+    }
+    return orig.apply(this, args);
+  });
+  wrap("bezierCurveTo", function(st, orig, args) {
+    const [c1x,c1y,c2x,c2y,x,y] = args;
+    if (![c1x,c1y,c2x,c2y,x,y].every(finite) || !st.lastLocal) { markUnsupported(st, "invalid_bezier"); }
+    else {
+      const [x0,y0]=st.lastLocal, pts=[];
+      for (let i=1;i<=14;i++){ const t=i/14, u=1-t;
+        pts.push([u*u*u*x0+3*u*u*t*c1x+3*u*t*t*c2x+t*t*t*x, u*u*u*y0+3*u*u*t*c1y+3*u*t*t*c2y+t*t*t*y]);
+      }
+      curvePoints(st, pts); st.lastLocal=[x,y]; st.lastWorld=apply(st.matrix,x,y);
+    }
+    return orig.apply(this, args);
+  });
+  wrap("rect", function(st, orig, args) {
+    const [x,y,w,h] = args;
+    if (![x,y,w,h].every(finite)) markUnsupported(st, "invalid_rect");
+    else {
+      const pts = [[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+      for (const [px,py] of pts) addPoint(st, px, py);
+      st.subpathStart=[x,y]; st.lastLocal=[x,y]; st.lastWorld=apply(st.matrix,x,y);
+    }
+    return orig.apply(this, args);
+  });
+  function arcSamples(cx,cy,rx,ry,rot,start,end,ccw) {
+    let delta = end - start;
+    if (ccw) { while (delta > 0) delta -= Math.PI*2; if (delta < -Math.PI*2) delta = -Math.PI*2; }
+    else { while (delta < 0) delta += Math.PI*2; if (delta > Math.PI*2) delta = Math.PI*2; }
+    const n = Math.max(8, Math.min(128, Math.ceil(Math.abs(delta)/(Math.PI*2)*48)));
+    const pts=[];
+    const cr=Math.cos(rot), sr=Math.sin(rot);
+    for (let i=0;i<=n;i++) {
+      const th=start+delta*i/n, c=Math.cos(th), s=Math.sin(th);
+      pts.push([cx + rx*c*cr - ry*s*sr, cy + rx*c*sr + ry*s*cr]);
+    }
+    return pts;
+  }
+  wrap("arc", function(st, orig, args) {
+    const [cx,cy,r,start,end,ccw] = args;
+    if (![cx,cy,r,start,end].every(finite) || r < 0) markUnsupported(st, "invalid_arc");
+    else {
+      const pts = arcSamples(cx,cy,r,r,0,start,end,!!ccw);
+      curvePoints(st, pts);
+      const last = pts[pts.length-1];
+      st.lastLocal = last; st.lastWorld = apply(st.matrix, last[0], last[1]);
+    }
+    return orig.apply(this, args);
+  });
+  wrap("ellipse", function(st, orig, args) {
+    const [cx,cy,rx,ry,rot,start,end,ccw] = args;
+    if (![cx,cy,rx,ry,rot,start,end].every(finite) || rx < 0 || ry < 0) markUnsupported(st, "invalid_ellipse");
+    else {
+      const pts=arcSamples(cx,cy,rx,ry,rot,start,end,!!ccw);
+      curvePoints(st, pts);
+      const last=pts[pts.length-1]; st.lastLocal=last; st.lastWorld=apply(st.matrix,last[0],last[1]);
+    }
+    return orig.apply(this, args);
+  });
+  wrap("closePath", function(st, orig, args) {
+    if (st.subpathStart) {
+      if (st.pathLocal.length < MAX_POINTS) {
+        st.pathLocal.push([st.subpathStart[0], st.subpathStart[1]]);
+        st.pathWorld.push(apply(st.matrix, st.subpathStart[0], st.subpathStart[1]));
+      }
+      st.lastLocal = st.subpathStart; st.lastWorld = apply(st.matrix, st.subpathStart[0], st.subpathStart[1]);
+    }
+    return orig.apply(this, args);
+  });
+  wrap("fillRect", function(st, orig, args) {
+    const [x,y,w,h] = args;
+    const frame = currentFrameFor(st);
+    if (frame) {
+      if (![x,y,w,h].every(finite)) markUnsupported(st, "invalid_fill_rect", frame);
+      else {
+        const lp=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+        recordOp(st, this, "fillRect", "fill", lp, lp.map(p => apply(st.matrix,p[0],p[1])), frame);
+      }
+    }
+    return orig.apply(this, args);
+  });
+  wrap("strokeRect", function(st, orig, args) {
+    const [x,y,w,h] = args;
+    const frame = currentFrameFor(st);
+    if (frame) {
+      if (![x,y,w,h].every(finite)) markUnsupported(st, "invalid_stroke_rect", frame);
+      else {
+        const lp=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+        recordOp(st, this, "strokeRect", "stroke", lp, lp.map(p => apply(st.matrix,p[0],p[1])), frame);
+      }
+    }
+    return orig.apply(this, args);
+  });
+  wrap("fill", function(st, orig, args) {
+    const frame = currentFrameFor(st);
+    if (frame) {
+      if (args.length) markUnsupported(st, "unsupported_fill_argument", frame);
+      recordOp(st, this, "fill", "fill", st.pathLocal.slice(), st.pathWorld.slice(), frame);
+    }
+    return orig.apply(this, args);
+  });
+  wrap("stroke", function(st, orig, args) {
+    const frame = currentFrameFor(st);
+    if (frame) {
+      if (args.length) markUnsupported(st, "unsupported_stroke_argument", frame);
+      recordOp(st, this, "stroke", "stroke", st.pathLocal.slice(), st.pathWorld.slice(), frame);
+    }
+    return orig.apply(this, args);
+  });
+  function wrapUnsupported(name, isDraw) {
+    const orig = proto[name];
+    if (typeof orig !== "function") return;
+    proto[name] = function(...args) {
+      const st = getState(this);
+      if (st) {
+        const frame = isDraw ? currentFrameFor(st) : null;
+        markUnsupported(st, "unsupported_api:"+name, frame);
+      }
+      return orig.apply(this, args);
+    };
+  }
+  ["drawImage","putImageData","clearRect","clip","fillText","strokeText","drawFocusIfNeeded","createPattern","setLineDash","arcTo","roundRect","reset","createConicGradient"].forEach(n => wrapUnsupported(n, true));
+
+  // Gradient wrappers (CanvasGradient prototype + context creation).
+  function wrapGradientProto() {
+    if (typeof CanvasGradient === "undefined" || !CanvasGradient.prototype.addColorStop) return;
+    const origAdd = CanvasGradient.prototype.addColorStop;
+    CanvasGradient.prototype.addColorStop = function(offset, color) {
+      const info = this.__sqwidixTraceGradient;
+      if (info) {
+        if (!finite(offset) || offset < 0 || offset > 1) { info.valid = false; }
+        const parsed = parseColor(color);
+        if (!parsed) { info.valid = false; } else info.stops.push(parsed);
+      }
+      return origAdd.call(this, offset, color);
+    };
+  }
+  wrapGradientProto();
+  function wrapCreateGradient(name, argCount) {
+    const orig = proto[name];
+    if (typeof orig !== "function") return;
+    proto[name] = function(...args) {
+      const st = getState(this);
+      if (st) {
+        const frame = currentFrameFor(st);
+        if (frame) {
+          if (args.length < argCount || args.slice(0,argCount).some(v => !finite(v))) markUnsupported(st, "invalid_gradient_args", frame);
+        }
+      }
+      const g = orig.apply(this, args);
+      if (g) {
+        try { Object.defineProperty(g, "__sqwidixTraceGradient", {value:{valid:true, stops:[]}, configurable:true}); } catch (e) {}
+      }
+      return g;
+    };
+  }
+  wrapCreateGradient("createLinearGradient", 4);
+  wrapCreateGradient("createRadialGradient", 6);
+
+  // Read expression used by check_ogre.
+  window.__sqwidixReadTrace = function(el) {
+    const st = el && el.__sqwidixTrace;
+    if (!st) return {available:false, error:"missing_trace"};
+    if (!st.framesCompleted && !st.lastFrame) {
+      return {available:true, frames_completed:0, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), malformed:st.malformed};
+    }
+    const f = st.lastFrame;
+    if (!f) return {available:true, frames_completed:st.framesCompleted, frame_id:null, draw_count:0, ops:[], unsupported:Array.from(st.unsupported), malformed:st.malformed};
+    return {
+      available:true, frames_completed:st.framesCompleted, frame_id:f.id,
+      draw_count:f.drawCount || 0, ops:f.ops.map(o => ({
+        kind:o.kind, rgba:o.rgba, gradient:o.gradient, local:o.local.slice(),
+        bbox:o.bbox.slice(), center:o.center.slice()
+      })),
+      unsupported:Array.from(new Set([...st.unsupported, ...(f.unsupported || [])])),
+      malformed: !!st.malformed,
+    };
+  };
+})();
+
+"""
+
+_CANVAS_TRACE_READ_JS = r"""(el) => {
+  const hook = window.__sqwidixReadTrace;
+  if (typeof hook !== "function") return {available: false, error: "missing_hook"};
+  try { return hook(el); } catch (error) { return {available: false, error: "read_error"}; }
 }"""
 
 
@@ -216,12 +708,15 @@ def _page_issues(page: Any, issues: list[dict[str, str]], allowed: str) -> None:
 
 
 def _new_page(browser: Any, url: str, issues: list[dict[str, str]], *,
-              numerals: bool = False) -> Any:
+              numerals: bool = False, canvas_trace: bool = False) -> Any:
     context = browser.new_context(viewport={"width": 960, "height": 720})
     page = context.new_page()
     _page_issues(page, issues, url)
+    add_init_script = getattr(page, "add_init_script", None)
     if numerals:
         page.add_init_script(_NUMERAL_SCRIPT)
+    if canvas_trace and callable(add_init_script):
+        add_init_script(_CANVAS_TRACE_SCRIPT)
     page.goto(url, wait_until="load")
     return page
 
@@ -592,6 +1087,153 @@ def _save_shot(page: Any, target: Path, shot_dir: Path | None, name: str) -> Non
         pass
 
 
+def _trace_validate(trace: Any) -> tuple[str, list[dict[str, Any]] | None]:
+    """Validate a supported Canvas2D trace frame and return actor draw ops."""
+    if not isinstance(trace, dict):
+        return "missing", None
+    if not trace.get("available"):
+        return "missing", None
+    if trace.get("malformed"):
+        return "malformed", None
+    unsupported = trace.get("unsupported")
+    if not isinstance(unsupported, list):
+        return "malformed", None
+    if unsupported:
+        return "unsupported", None
+    frame_id = trace.get("frame_id")
+    draw_count = trace.get("draw_count")
+    if not isinstance(frame_id, (int, float)) or isinstance(frame_id, bool) or frame_id <= 0:
+        return "no_frame", None
+    if not isinstance(draw_count, (int, float)) or isinstance(draw_count, bool) or draw_count <= 0:
+        return "no_frame", None
+    ops = trace.get("ops")
+    if not isinstance(ops, list) or len(ops) > 512:
+        return "malformed", None
+    actors: list[dict[str, Any]] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            return "malformed", None
+        kind = op.get("kind")
+        if kind not in {"fillRect", "strokeRect", "fill", "stroke"}:
+            return "malformed", None
+        local = op.get("local")
+        center = op.get("center")
+        if (not isinstance(local, (list, tuple)) or len(local) != 3
+                or not isinstance(center, (list, tuple)) or len(center) != 2):
+            return "malformed", None
+        if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                   and value == value and abs(value) < 1e9
+                   for value in (*local, *center)):
+            return "malformed", None
+        gradient = op.get("gradient", False)
+        if not isinstance(gradient, bool):
+            return "malformed", None
+        rgba = op.get("rgba")
+        if gradient:
+            if rgba is not None and not isinstance(rgba, (list, tuple)):
+                return "malformed", None
+            continue
+        if not isinstance(rgba, (list, tuple)) or len(rgba) != 4:
+            return "malformed", None
+        if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                   and value == value and abs(value) < 1e9 for value in rgba):
+            return "malformed", None
+        if not (0 <= rgba[3] <= 1):
+            return "malformed", None
+        rgb = (int(round(rgba[0])), int(round(rgba[1])), int(round(rgba[2])))
+        if abs(rgba[3] - 1.0) > 1e-6 or rgb not in CANVAS_ACTOR_RGB:
+            continue
+        actors.append({
+            "kind": kind, "rgba": [rgb[0], rgb[1], rgb[2], 1.0],
+            "local": [float(local[0]), float(local[1]), int(round(local[2]))],
+            "center": [float(center[0]), float(center[1])],
+        })
+    return "ok", actors
+
+
+def _trace_signature(op: dict[str, Any]) -> tuple[str, float, float, int]:
+    kind, local = op["kind"], op["local"]
+    return (str(kind), round(float(local[0]), 2), round(float(local[1]), 2), int(local[2]))
+
+
+def _trace_match_ops(
+    ops: list[dict[str, Any]], baseline: list[dict[str, Any]]
+) -> dict[int, tuple[float, float]] | None:
+    if len(ops) != len(baseline):
+        return None
+    used: set[int] = set()
+    offsets: dict[int, tuple[float, float]] = {}
+    for base_index, base in enumerate(baseline):
+        sig = _trace_signature(base)
+        best: tuple[float, int, float, float] | None = None
+        for op_index, op in enumerate(ops):
+            if op_index in used or _trace_signature(op) != sig:
+                continue
+            dx = op["center"][0] - base["center"][0]
+            dy = op["center"][1] - base["center"][1]
+            distance = dx * dx + dy * dy
+            if best is None or distance < best[0]:
+                best = (distance, op_index, dx, dy)
+        if best is None:
+            return None
+        used.add(best[1])
+        offsets[base_index] = (best[2], best[3])
+    if len(used) != len(ops):
+        return None
+    return offsets
+
+
+def _trace_phase_evidence(
+    traces: list[Any], baseline: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    if not isinstance(traces, list) or not traces:
+        return {"identified": False, "status": "missing", "range": 0.0,
+                "base_ops": None, "actor_ops": 0}
+    parsed: list[list[dict[str, Any]]] = []
+    for trace in traces:
+        status, ops = _trace_validate(trace)
+        if status != "ok" or ops is None:
+            return {"identified": False, "status": status, "range": 0.0,
+                    "base_ops": baseline, "actor_ops": 0}
+        parsed.append(ops)
+    if baseline is None:
+        baseline = parsed[0]
+    if not baseline:
+        return {"identified": False, "status": "no_actor", "range": 0.0,
+                "base_ops": None, "actor_ops": 0}
+    offsets: list[list[tuple[float, float]]] = [[] for _ in baseline]
+    for ops in parsed:
+        matched = _trace_match_ops(ops, baseline)
+        if matched is None:
+            return {"identified": False, "status": "mismatch", "range": 0.0,
+                    "base_ops": baseline, "actor_ops": len(baseline)}
+        for index, offset in matched.items():
+            offsets[index].append(offset)
+    extent_px = 0.0
+    for values in offsets:
+        xs = [0.0] + [value[0] for value in values]
+        ys = [0.0] + [value[1] for value in values]
+        extent_px = max(extent_px, max(xs) - min(xs), max(ys) - min(ys))
+    return {
+        "identified": True, "status": "ok",
+        "range": extent_px / CANVAS_TRACE_CELL_PX,
+        "base_ops": baseline, "actor_ops": len(baseline),
+    }
+
+
+def _sample_canvas(
+    page: Any, canvas: Any, count: int, step_ms: int
+) -> list[tuple[list[int], Any]]:
+    values: list[tuple[list[int], Any]] = []
+    for index in range(count):
+        if index:
+            page.wait_for_timeout(step_ms)
+        frame = canvas.evaluate(_CANVAS_DOWNSAMPLE_JS)
+        trace = canvas.evaluate(_CANVAS_TRACE_READ_JS)
+        values.append((frame, trace))
+    return values
+
+
 def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str, Any]:
     """Check a self-contained ogre scene: torch animation and toggleable patrol.
 
@@ -610,7 +1252,7 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
-            page = _new_page(browser, url, issues)
+            page = _new_page(browser, url, issues, canvas_trace=True)
             details: dict[str, Any] = {"path": str(target)}
             button = _toggle(page, "patrol")
             if button is None:
@@ -674,7 +1316,9 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                     return _result(False, "patrol_not_stopped", **details, issues=issues)
             elif is_canvas:
                 canvas = visual
-                idle_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
+                idle_samples = _sample_canvas(page, canvas, 4, CANVAS_SAMPLE_MS)
+                idle_frames = [frame for frame, _ in idle_samples]
+                idle_traces = [trace for _, trace in idle_samples]
                 idle_diff, idle_cells = _pair_metrics(idle_frames)
                 idle_window_diff, idle_window_cells = _window_metrics(idle_frames)
                 idle_masks = [_foreground_mask(frame) for frame in idle_frames]
@@ -684,63 +1328,78 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                     idle_template = set().union(*idle_masks) if idle_masks else set()
                 idle_parts = _connected_components(idle_template) if idle_template else []
                 idle_foreground = _phase_foreground_evidence(idle_frames, idle_template, idle_parts)
+                idle_trace = _trace_phase_evidence(idle_traces)
                 details.update(mode="canvas-frames", idle_diff=round(idle_diff, 2),
                                idle_cells=round(idle_cells, 2),
                                idle_window_diff=round(idle_window_diff, 2),
                                idle_window_cells=round(idle_window_cells, 2),
                                idle_foreground_identified=idle_foreground["identified"],
                                idle_foreground_cells=idle_foreground["min_cells"],
-                               idle_foreground_range=round(idle_foreground["range"], 2))
+                               idle_foreground_range=round(idle_foreground["range"], 2),
+                               idle_trace_status=idle_trace["status"],
+                               idle_trace_actor_ops=idle_trace["actor_ops"],
+                               idle_trace_range=round(idle_trace["range"], 2))
                 if idle_diff <= 0 and idle_cells <= 0:
                     _save_shot(page, target, shots, "torch-static")
                     return _result(False, "torch_static", **details, issues=issues)
-                if not idle_foreground["identified"]:
+                if not idle_trace["identified"]:
                     _save_shot(page, target, shots, "patrol-unverified")
                     return _result(False, "patrol_unverified", **details, issues=issues)
 
                 button.click()
                 page.wait_for_timeout(300)
-                patrol_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
+                patrol_samples = _sample_canvas(page, canvas, 4, CANVAS_SAMPLE_MS)
+                patrol_frames = [frame for frame, _ in patrol_samples]
+                patrol_traces = [trace for _, trace in patrol_samples]
                 patrol_diff, patrol_cells = _pair_metrics(patrol_frames)
                 patrol_window_diff, patrol_window_cells = _window_metrics(patrol_frames)
                 patrol_foreground = _phase_foreground_evidence(patrol_frames, idle_template, idle_parts)
-                shift_limit = max(CANVAS_FOREGROUND_MIN_SHIFT, 2 * idle_foreground["range"])
+                foreground_shift_limit = max(CANVAS_FOREGROUND_MIN_SHIFT, 2 * idle_foreground["range"])
+                patrol_trace = _trace_phase_evidence(patrol_traces, idle_trace["base_ops"])
+                trace_shift_limit = max(CANVAS_TRACE_MIN_SHIFT, 2 * idle_trace["range"])
                 details.update(patrol_diff=round(patrol_diff, 2), patrol_cells=round(patrol_cells, 2),
                                patrol_window_diff=round(patrol_window_diff, 2),
                                patrol_window_cells=round(patrol_window_cells, 2),
                                patrol_foreground_identified=patrol_foreground["identified"],
                                patrol_foreground_cells=patrol_foreground["min_cells"],
                                patrol_foreground_range=round(patrol_foreground["range"], 2),
-                               foreground_shift_limit=round(shift_limit, 2))
+                               foreground_shift_limit=round(foreground_shift_limit, 2),
+                               patrol_trace_status=patrol_trace["status"],
+                               patrol_trace_actor_ops=patrol_trace["actor_ops"],
+                               patrol_trace_range=round(patrol_trace["range"], 2),
+                               trace_shift_limit=round(trace_shift_limit, 2))
                 _save_shot(page, target, shots, "patrol")
-                if not patrol_foreground["identified"]:
+                if not patrol_trace["identified"]:
                     _save_shot(page, target, shots, "patrol-unverified")
                     return _result(False, "patrol_unverified", **details, issues=issues)
-                if patrol_foreground["range"] <= shift_limit:
+                if patrol_trace["range"] <= trace_shift_limit:
                     _save_shot(page, target, shots, "patrol-static")
                     return _result(False, "patrol_static", **details, issues=issues)
-                if not patrol_foreground["confident"]:
-                    _save_shot(page, target, shots, "patrol-unverified")
-                    return _result(False, "patrol_unverified", **details, issues=issues)
 
                 button.click()
                 # V131-P2: same settling window for canvas scenes (the ogre may walk
                 # back to its post before coming to rest).
                 page.wait_for_timeout(PATROL_SETTLE_MS)
-                stopped_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
+                stopped_samples = _sample_canvas(page, canvas, 4, CANVAS_SAMPLE_MS)
+                stopped_frames = [frame for frame, _ in stopped_samples]
+                stopped_traces = [trace for _, trace in stopped_samples]
                 stopped_diff, stopped_cells = _pair_metrics(stopped_frames)
                 stopped_window_diff, stopped_window_cells = _window_metrics(stopped_frames)
                 stopped_foreground = _phase_foreground_evidence(stopped_frames, idle_template, idle_parts)
+                stopped_trace = _trace_phase_evidence(stopped_traces, idle_trace["base_ops"])
                 details.update(stopped_diff=round(stopped_diff, 2),
                                stopped_cells=round(stopped_cells, 2),
                                stopped_window_diff=round(stopped_window_diff, 2),
                                stopped_window_cells=round(stopped_window_cells, 2),
                                stopped_foreground_identified=stopped_foreground["identified"],
                                stopped_foreground_cells=stopped_foreground["min_cells"],
-                               stopped_foreground_range=round(stopped_foreground["range"], 2))
-                if not stopped_foreground["identified"]:
+                               stopped_foreground_range=round(stopped_foreground["range"], 2),
+                               stopped_trace_status=stopped_trace["status"],
+                               stopped_trace_actor_ops=stopped_trace["actor_ops"],
+                               stopped_trace_range=round(stopped_trace["range"], 2))
+                if not stopped_trace["identified"]:
                     return _result(False, "patrol_unverified", **details, issues=issues)
-                if stopped_foreground["range"] > shift_limit:
+                if stopped_trace["range"] > trace_shift_limit:
                     return _result(False, "patrol_not_stopped", **details, issues=issues)
 
             if issues:
