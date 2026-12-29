@@ -22,6 +22,7 @@ from sqwidix.nextgen_store import NextGenStore, StoreError
 from sqwidix.nextgen_supervisor import ProgramRunner
 from sqwidix.nextgen_work import (
     AttemptBudget, AttemptLease, OwnerGrant, RetryPolicy, StopSemantics, TaskStatus, WorkIntent, canonical_json,
+    digest_json,
 )
 from sqwidix.review_pipeline import ReviewSpec, RouteReply, TrustedCheck
 from sqwidix.nextgen_review_models import ReviewerProfile
@@ -274,6 +275,271 @@ class ProgramAdapterTest(IsolatedProgram):
             self.assertEqual([item["record_digest"] for item in self.store.program().records(self.adapter.lease)],
                              digests)
         self.assertEqual(len(self.adapter.registry), 1)
+
+    def deadline_store(self, *, seconds=60.0, claim=True):
+        """A real fixture store whose wall clock can be advanced deterministically."""
+        self.runner.close()
+        self.store.close()
+        self.offset = [0.0]
+        self.store = NextGenStore(Path(self.temp.name) / "state",
+                                  clock=lambda: time.time() + self.offset[0])
+        self.intent = replace(self.intent, budget=replace(self.intent.budget, seconds=seconds))
+        self.runner = ProgramRunner(self.binding, self.policy, (self.intent,),
+            "sha256:" + "a" * 64, store=self.store, program_adapter=self.adapter)
+        if claim:
+            return self.prepare()
+        self.runner.start()
+        return None
+
+    def expire_after_real_processes(self):
+        """Let the real builder seal evidence, then expire the parent wall budget."""
+        real_processes = self.adapter._processes
+
+        def observed():
+            evidence = real_processes()
+            self.offset[0] += 120.0
+            return evidence
+
+        self.adapter._processes = observed
+
+    def assert_deadline_terminal(self, nonpass, lease):
+        self.assertEqual(nonpass.status, "unknown")
+        self.assertEqual(nonpass.reason, "generation_deadline_expired")
+        self.assertEqual(len(nonpass.processes), 1)
+        builder = nonpass.processes[0]
+        self.assertEqual(builder.observation.component, "builder")
+        self.assertEqual(builder.observation.request_id, "gen-" + lease.attempt_id)
+        self.assertEqual(builder.observation.correlation_id, "generation:" + lease.attempt_id)
+        self.assertEqual(builder.observation.generation_id, self.adapter.generation_id)
+        self.assertEqual(builder.observation.identity, self.store.component_processes(lease.attempt_id)[0])
+        self.assertTrue(builder.evidence.waiter_observed_exit)
+        self.assertTrue(builder.evidence.group_reaped)
+        self.assertIs(type(builder.evidence.exit_code), int)
+        self.assertEqual(builder.evidence.exit_code, 0)
+        self.assertEqual(builder.evidence.candidate_sha, self.parent_base_sha)
+
+        composition = (Path(self.temp.name) / "state" / "composition").resolve()
+        result_path = (composition / "executor" / ("gen-" + lease.attempt_id) / "results" /
+                       ("gen-" + lease.attempt_id + ".json"))
+        sealed = json.loads(result_path.read_text())
+        self.assertEqual(sealed["status"], "candidate_ready")
+        self.assertEqual(len(sealed["candidate_sha"]), 40)
+        self.assertEqual(nonpass.result_path, str(result_path))
+        self.assertEqual(nonpass.result_sha256,
+                         hashlib.sha256(result_path.read_bytes().rstrip(b"\n")).hexdigest())
+        artifact = ReviewArtifact(Path(sealed["artifact_path"]))
+        self.assertEqual(artifact.validated_read().candidate.candidate_sha, sealed["candidate_sha"])
+        self.assertEqual(artifact.validated_read().candidate.parent_sha, self.parent_base_sha)
+
+        task = self.store.task(lease.task_id)
+        self.assertEqual(task.status, TaskStatus.BLOCKED)
+        self.assertEqual(task.reason, "attempt.budget_exhausted")
+        self.assertIsNone(task.active_attempt_id)
+        self.assertIsNone(task.candidate_digest)
+        self.assertEqual(task.lease_epoch, 0)
+        attempts = self.store.attempts(lease.task_id)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(attempts[0].status.value, "blocked")
+        self.assertIsNone(attempts[0].result_json)
+        self.assertIsNone(attempts[0].review_json)
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        self.assertEqual(self.git(self.rootdir, "status", "--porcelain"), "")
+
+        history = self.store.program().records(lease)
+        self.assertFalse(any(item["kind"] == "candidate" for item in history))
+        self.assertFalse(any(item["kind"] == "reviewed" for item in history))
+        nonpasses = [item["record"] for item in history if item["kind"] == "nonpass"]
+        self.assertEqual(nonpasses, [nonpass.to_dict()])
+        self.assertEqual(GenerationNonpass.from_dict(nonpasses[0]), nonpass)
+        exits = [item["record"] for item in history
+                 if item["kind"] == "process" and "evidence" in item["record"]]
+        self.assertEqual(exits, [builder.to_dict()])
+        events = self.store.events()
+        blocked_events = [event for event in events if event["kind"] == "task.blocked"]
+        self.assertEqual(len(blocked_events), 1)
+        self.assertEqual(blocked_events[0]["payload"], {"reason": "attempt.budget_exhausted"})
+        self.assertFalse(any(event["kind"] in {"work.candidate_ready", "work.reviewed"}
+                             for event in events))
+        return history, nonpass
+
+    def test_deadline_after_real_sealed_candidate_is_typed_nonpass_not_raw_budget_error(self):
+        claim = self.deadline_store()
+        self.expire_after_real_processes()
+        outcome = self.adapter.generate(self.runner, claim)
+        self.assertIsInstance(outcome, GenerationNonpass)
+        history, nonpass = self.assert_deadline_terminal(outcome, claim.lease)
+        digests = [item["record_digest"] for item in history]
+        task = self.store.task(self.intent.task_id)
+        attempts = self.store.attempts(self.intent.task_id)
+        events = self.store.events()
+        for _repeat in range(2):
+            self.store.record_generation_nonpass(claim.lease, nonpass)
+            self.assertEqual(self.store.task(self.intent.task_id), task)
+            self.assertEqual(self.store.attempts(self.intent.task_id), attempts)
+            self.assertEqual(self.store.events(), events)
+            self.assertEqual([item["record_digest"] for item in
+                              self.store.program().records(claim.lease)], digests)
+        self.assertFalse(self.runner.execute_once(self.runner._run))
+        self.assertFalse(self.store.outbox())
+
+    def test_deadline_through_public_runner_execute_once_is_terminal_and_idempotent(self):
+        self.deadline_store(claim=False)
+        self.expire_after_real_processes()
+        self.assertTrue(self.runner.execute_once(self.runner._run))
+        attempt = self.store.attempts(self.intent.task_id)[0]
+        lease = AttemptLease(attempt.task_id, attempt.attempt_id, attempt.lease_epoch,
+                             attempt.run_id, attempt.run_epoch, attempt.task_revision)
+        history = self.store.program().records(lease)
+        nonpasses = [GenerationNonpass.from_dict(item["record"])
+                     for item in history if item["kind"] == "nonpass"]
+        self.assertEqual(len(nonpasses), 1)
+        self.assert_deadline_terminal(nonpasses[0], lease)
+        digests = [item["record_digest"] for item in history]
+        events = self.store.events()
+        self.assertFalse(self.runner.execute_once(self.runner._run))
+        self.assertEqual([item["record_digest"] for item in
+                          self.store.program().records(lease)], digests)
+        self.assertEqual(self.store.events(), events)
+        self.assertFalse(self.store.outbox())
+
+    def test_deadline_nonpass_rejects_forged_result_and_process_fields(self):
+        claim = self.deadline_store()
+        self.expire_after_real_processes()
+        outcome = self.adapter.generate(self.runner, claim)
+        self.assertIsInstance(outcome, GenerationNonpass)
+        task = self.store.task(self.intent.task_id)
+        events = self.store.events()
+        digests = [item["record_digest"] for item in self.store.program().records(claim.lease)]
+        builder = outcome.processes[0]
+        forged = {
+            "wrong_reason": (replace(outcome, reason="builder_timeout"), "program:nonpass_result_identity"),
+            "wrong_status": (replace(outcome, status="rejected"), "program:nonpass_result_identity"),
+            "wrong_digest": (replace(outcome, result_sha256="0" * 64), "program:nonpass_result_identity"),
+            "wrong_path": (replace(outcome, result_path=str(Path(outcome.result_path).with_name("other.json"))),
+                           "program:nonpass_result_identity"),
+            "missing_process": (replace(outcome, processes=()), "program:nonpass_process_identity"),
+            "wrong_process_exit": (replace(outcome, processes=(replace(builder,
+                evidence=replace(builder.evidence, waiter_observed_exit=False)),)),
+                "program:nonpass_process_identity"),
+            "wrong_candidate_sha": (replace(outcome, processes=(replace(builder,
+                evidence=replace(builder.evidence, candidate_sha="0" * 40)),)),
+                "program:nonpass_process_identity"),
+        }
+        for label, (variant, expected) in forged.items():
+            with self.subTest(field=label), self.assertRaisesRegex(StoreError, expected):
+                self.store.record_generation_nonpass(claim.lease, variant)
+            self.assertEqual(self.store.task(self.intent.task_id), task)
+            self.assertEqual(self.store.events(), events)
+            self.assertEqual([item["record_digest"] for item in
+                              self.store.program().records(claim.lease)], digests)
+
+    def test_crash_gap_candidate_sidecar_is_preserved_and_blocked_unadmitted(self):
+        claim = self.deadline_store()
+        original_execute = self.store._execute
+
+        def expire_at_candidate_commit(func, *, write=False):
+            if write and getattr(func, "__qualname__", "").endswith(
+                    "observe_generation.<locals>.candidate_ready"):
+                self.offset[0] += 4000.0
+            return original_execute(func, write=write)
+
+        self.store._execute = expire_at_candidate_commit
+        try:
+            with self.assertRaisesRegex(StoreError, "run:lease_expired"):
+                self.adapter.generate(self.runner, claim)
+        finally:
+            self.store._execute = original_execute
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.BLOCKED)
+        self.assertEqual(task.reason, "recovery.candidate_unadmitted")
+        self.assertIsNone(task.active_attempt_id)
+        self.assertEqual(task.lease_epoch, 0)
+        self.assertIsNone(task.candidate_digest)
+        attempts = self.store.attempts(self.intent.task_id)
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(attempts[0].status.value, "blocked")
+        self.assertIsNone(attempts[0].result_json)
+        self.assertIsNone(attempts[0].review_json)
+        history = self.store.program().records(claim.lease)
+        candidates = [item["record"] for item in history if item["kind"] == "candidate"]
+        self.assertEqual(len(candidates), 1)
+        self.assertFalse(any(item["kind"] == "nonpass" for item in history))
+        self.assertFalse(any(item["kind"] == "reviewed" for item in history))
+        self.assertFalse(self.store.outbox())
+        self.assertEqual(self.git(self.rootdir, "rev-parse", "HEAD"), self.parent_base_sha)
+        events = self.store.events()
+        self.assertEqual([event["payload"] for event in events if event["kind"] == "task.blocked"],
+                         [{"reason": "recovery.candidate_unadmitted"}])
+        digests = [item["record_digest"] for item in history]
+        self.assertEqual(self.store.recover(), [])
+        self.assertEqual(self.store.task(self.intent.task_id), task)
+        self.assertEqual(self.store.attempts(self.intent.task_id), attempts)
+        self.assertEqual([item["record_digest"] for item in
+                          self.store.program().records(claim.lease)], digests)
+
+    def test_expired_fail_generation_emits_canonical_nonpass_and_blocks_without_retry(self):
+        claim = self.deadline_store()
+        self.offset[0] += 120.0
+        reason = "attempt.component_unavailable:attempt:budget_exhausted"
+        self.store.fail_generation(claim.lease, reason)
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.BLOCKED)
+        self.assertEqual(task.reason, "attempt.budget_exhausted")
+        self.assertIsNone(task.candidate_digest)
+        self.assertFalse(self.store.outbox())
+        history = self.store.program().records(claim.lease)
+        nonpasses = [item["record"] for item in history if item["kind"] == "nonpass"]
+        generation_id = digest_json({
+            "run_id": claim.lease.run_id, "run_epoch": claim.lease.run_epoch,
+            "attempt_id": claim.lease.attempt_id, "lease_epoch": claim.lease.epoch,
+            "task_id": claim.lease.task_id,
+            "intent_digest": claim.task.intent.intent_digest,
+            "parent_base_sha": claim.task.intent.parent_base_sha,
+        })
+        expected = GenerationNonpass(generation_id, "unknown", reason)
+        self.assertEqual(nonpasses, [expected.to_dict()])
+        self.assertEqual(GenerationNonpass.from_dict(nonpasses[0]), expected)
+        self.assertEqual(len([event for event in self.store.events()
+                              if event["kind"] == "task.blocked"]), 1)
+        digests = [item["record_digest"] for item in history]
+        events = self.store.events()
+        for _repeat in range(2):
+            self.store.fail_generation(claim.lease, reason)
+            self.assertEqual([item["record_digest"] for item in
+                              self.store.program().records(claim.lease)], digests)
+            self.assertEqual(self.store.events(), events)
+            self.assertEqual(self.store.task(self.intent.task_id), task)
+
+    def test_active_fail_generation_emits_canonical_nonpass_with_unknown_outcome(self):
+        claim = self.deadline_store()
+        reason = "attempt.component_unavailable:typed_component_unavailable"
+        self.store.fail_generation(claim.lease, reason)
+        task = self.store.task(self.intent.task_id)
+        self.assertEqual(task.status, TaskStatus.RETRY_WAIT)
+        self.assertEqual(task.reason, reason)
+        self.assertIsNone(task.candidate_digest)
+        self.assertFalse(self.store.outbox())
+        history = self.store.program().records(claim.lease)
+        nonpasses = [item["record"] for item in history if item["kind"] == "nonpass"]
+        generation_id = digest_json({
+            "run_id": claim.lease.run_id, "run_epoch": claim.lease.run_epoch,
+            "attempt_id": claim.lease.attempt_id, "lease_epoch": claim.lease.epoch,
+            "task_id": claim.lease.task_id,
+            "intent_digest": claim.task.intent.intent_digest,
+            "parent_base_sha": claim.task.intent.parent_base_sha,
+        })
+        expected = GenerationNonpass(generation_id, "unknown", reason)
+        self.assertEqual(nonpasses, [expected.to_dict()])
+        self.assertEqual(GenerationNonpass.from_dict(nonpasses[0]), expected)
+        self.assertFalse(any(item["kind"] == "candidate" for item in history))
+        digests = [item["record_digest"] for item in history]
+        events = self.store.events()
+        self.store.fail_generation(claim.lease, reason)
+        self.assertEqual([item["record_digest"] for item in
+                          self.store.program().records(claim.lease)], digests)
+        self.assertEqual(self.store.events(), events)
+        self.assertEqual(self.store.task(self.intent.task_id), task)
 
     def test_unknown_timeout_disposition_never_becomes_terminal_proof(self):
         self.prepare_timeout()

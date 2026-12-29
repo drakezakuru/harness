@@ -892,7 +892,17 @@ class NextGenProgramAdapter:
         # remains the observed parent base. CandidateRef binds the captured
         # descendant separately; never falsify a child-time observation.
         result = GenerationExecution(ref, evidence, hashlib.sha256(canonical(raw)).hexdigest(), str(path.resolve()))
-        parent.store.observe_generation(self.lease, result)
+        outcome = parent.store.observe_generation(self.lease, result)
+        if type(outcome) is GenerationNonpass:
+            if len(outcome.processes) != 1:
+                raise NextGenProgramError("program:terminal_stop_unconfirmed")
+            # The store has already committed the exact budget-blocked parent
+            # in its own non-raising transaction. Append only the terminal
+            # sidecar non-pass after that block; never admit the sealed result.
+            self._append_terminated("nonpass", outcome, outcome.processes[0])
+            return outcome
+        if outcome is not None:
+            raise NextGenProgramError("program:unexpected_generation_outcome")
         return result
 
     def review(self, parent, claim, candidate, *, correlation_id):
