@@ -356,3 +356,27 @@ def test_json_final_item_and_text_report_warn_that_jev_is_off(tmp_path: Path, ca
     deps, _ = make_deps(FakeModel([act("finish", summary="jev off done")]), FakeBridge())
     assert main(["run", "task", "--config", cfg], deps) == 0
     assert "JEV выключен (решение владельца): опасные действия без второго мнения" in capsys.readouterr().out
+
+
+def test_acp_docs_row_pins_the_actual_wire_permission_method():
+    """The current docs must name ACP v1 `session/request_permission` with `toolCallId`, not a legacy method."""
+    import re
+
+    root = Path(__file__).resolve().parents[2]
+    doc = (root / "docs" / "harness" / "РАСШИРЕНИЯ.md").read_text(encoding="utf-8")
+    rows = [line for line in doc.splitlines() if line.startswith("| `acp` |")]
+    assert len(rows) == 1, "в РАСШИРЕНИЯ.md должна быть ровно одна строка CLI-команды `acp`"
+    row = rows[0]
+    assert "ACP v1" in row
+    assert "session/request_permission" in row
+    assert "toolCallId" in row
+    assert "requestPermission" not in row
+
+    source = (root / "harness" / "src" / "harness" / "acp.py").read_text(encoding="utf-8")
+    assert "ACP_PROTOCOL_VERSION = 1" in source
+    assert '"session/requestPermission"' not in source
+    assert re.search(
+        r'"method":\s*"session/request_permission".*?"toolCall":\s*\{[^}]*"toolCallId":\s*call_id',
+        source,
+        re.DOTALL,
+    ), "acp.py должен отправлять session/request_permission с toolCall.toolCallId"

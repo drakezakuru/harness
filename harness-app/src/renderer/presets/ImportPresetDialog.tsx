@@ -117,7 +117,11 @@ export default function ImportPresetDialog({
     setError(null);
     try {
       const choice = await onChooseArchive();
-      if (choice) setArchive(choice);
+      if (choice) {
+        setArchive(choice);
+        // A new native selection is a different archive: never carry --trust from the previous one.
+        setTrust(false);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
