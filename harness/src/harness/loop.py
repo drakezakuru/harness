@@ -23,7 +23,7 @@ from harness.approvals import ApprovalPolicy
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
-from .children import (_require_trusted_owner_id, _validate_isolation_note, child_finished_state,
+from .children import (ChildStateError, _require_trusted_owner_id, _validate_isolation_note, child_finished_state,
                        child_spawned_payload, child_step_detail, child_step_kind, child_summary_text)
 from harness.code_search import ReadTracker
 from harness.compaction import emergency_compact
@@ -1184,6 +1184,7 @@ class AgentLoop:
                                     workspace=s.workspace,
                                     recipe_dir=recipe_dir,
                                     owner_session_id=owner_session_id,
+                                    model_restore_validator=self._restore_model_supported,
                                     on_background_result=self._on_background_result,
                                     on_child_event=self._record_child_event,
                                     **({"max_parallel": sub_cfg.max_parallel,
@@ -1208,6 +1209,10 @@ class AgentLoop:
             s.session.append_step({"agent": self.agent_id, "step": self.step, **event})
 
         return JournalingPort(inner, sink)
+
+    def _restore_model_supported(self, _model_id: str) -> bool:
+        """Restore validation only: a saved per-invocation model needs the legitimate factory, no catalog reads."""
+        return self.s.role_model_factory is not None
 
     def _run_child(self, child_id: str, role: str, goal: str, depth: int, rights: frozenset[str],
                    *, limits: Limits | None = None, per_invocation_model: str | None = None,
@@ -1496,7 +1501,10 @@ class AgentLoop:
         self.recent = [StepRecord(r["action"], r["summary"]) for r in cp.get("recent", [])]
         self.gate.restore(cp.get("jev"))
         if self.children is not None:
-            self.children.restore(cp.get("children"))
+            try:
+                self.children.restore(cp.get("children"))
+            except (ChildStateError, ToolError) as exc:
+                raise SessionError(f"child snapshot restore failed: {exc}") from None
         for key, value in (cp.get("jev_metrics") or {}).items():
             if hasattr(self.s.metrics, key) and key != "lock":
                 setattr(self.s.metrics, key, int(value))

@@ -14,7 +14,9 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
 import re
+import stat
 import subprocess
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -104,11 +106,46 @@ MAX_LIVE_CHILDREN = 20
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 RECIPE_SCHEMA = 2
 LEGACY_RECIPE_SCHEMA = 1
+SNAPSHOT_SCHEMA = 2
+LEGACY_SNAPSHOT_SCHEMA = 1
 STATE_SCHEMA = 1
 RECIPE_KIND = "subagent-recipe"
 STATE_KIND = "subagent-state"
 RECIPE_TERMINAL_STATUSES = frozenset({"completed", "partial", "failed", "stopped"})
 OWNER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_PRIVATE_FILE_MODE = 0o600
+_PRIVATE_DIR_MODE = 0o700
+_MAX_RECIPE_BYTES = 2 * 1024 * 1024
+_MAX_STATE_BYTES = 16 * 1024 * 1024
+_SNAPSHOT_FIELDS = frozenset({
+    "schema_version", "kind", "owner_session_id", "owner_agent_id", "counter", "spawn_attempts",
+    "queue", "pending", "child_limits",
+})
+_PENDING_FIELDS = frozenset({
+    "role", "goal", "task_id", "attempt", "model", "target", "worktree", "isolation", "strict_worktree",
+    "isolation_note", "brief", "parent_conversation_id", "effective_tools", "limits", "background",
+    "recipe_sha256", "resume_state_sha256",
+})
+_RECIPE_FIELDS = frozenset({
+    "schema", "kind", "task_id", "owner_session_id", "owner_agent_id", "role", "goal", "limits", "model",
+    "worktree", "max_turns", "attempts", "status", "summary", "partial", "stop_reason", "target",
+    "isolation", "brief", "isolation_note", "parent_conversation_id", "effective_tools", "strict_worktree",
+})
+_STATE_FIELDS = frozenset({"schema", "kind", "messages", "step", "protocol_errors"})
+_PENDING_LIMIT_FIELDS = ("steps", "seconds", "cycles")
+
+
+class ChildStateError(ToolError):
+    """Typed fail-closed error for local child snapshot restoration."""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        self.code = code
+        safe_detail = redact(str(detail).strip())
+        if len(safe_detail) > 240:
+            safe_detail = safe_detail[:239] + "…"
+        super().__init__(f"{code}: {safe_detail}" if safe_detail else code)
 
 # S134-02: child delegation surface. `cloud` needs a server transport; the local strategy
 # never falls back to a local run silently.
@@ -383,6 +420,152 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _strict_int(value: object) -> bool:
+    return type(value) is int
+
+
+def _valid_sha256_hex(value: object) -> bool:
+    return type(value) is str and SHA256_HEX_RE.fullmatch(value) is not None
+
+
+def _brief_public(raw: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """JSON-safe canonical form of a normalized brief (lists, not tuples)."""
+    if raw is None:
+        return None
+    return {
+        "objective": str(raw.get("objective", "")),
+        "files": [str(item) for item in (raw.get("files") or ())],
+        "done_when": [str(item) for item in (raw.get("done_when") or ())],
+        "checks": [str(item) for item in (raw.get("checks") or ())],
+    }
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite_constant(_value: str) -> Any:
+    raise ValueError("non-finite JSON constant")
+
+
+def _strict_json_bytes(raw: bytes, *, max_bytes: int) -> Any:
+    """Strict JSON decoding for private restore sources: bounded, UTF-8, no duplicate keys/NaN."""
+    if not isinstance(raw, bytes) or len(raw) > max_bytes:
+        raise ValueError("source document too large")
+    text = raw.decode("utf-8")
+    return json.loads(
+        text,
+        object_pairs_hook=_reject_duplicate_keys,
+        parse_constant=_reject_non_finite_constant,
+    )
+
+
+def _open_private_recipe_dir(path: Path) -> int:
+    flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_CLOEXEC", 0))
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise ChildStateError(
+            "child_snapshot_source_mismatch", f"recipe directory rejected ({type(exc).__name__})"
+        ) from None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != _PRIVATE_DIR_MODE):
+            raise ChildStateError(
+                "child_snapshot_source_mismatch", "recipe directory permissions or owner invalid"
+            )
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_private_source(dir_fd: int, name: str, *, max_bytes: int, label: str) -> bytes:
+    if not isinstance(name, str) or not name or name in (".", "..") or "/" in name or "\\" in name:
+        raise ChildStateError("child_snapshot_source_mismatch", f"invalid {label} source name")
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+             | getattr(os, "O_NONBLOCK", 0))
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise ChildStateError("child_snapshot_source_mismatch", f"{label} is missing") from None
+    except OSError as exc:
+        raise ChildStateError(
+            "child_snapshot_source_mismatch", f"{label} rejected ({type(exc).__name__})"
+        ) from None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != _PRIVATE_FILE_MODE):
+            raise ChildStateError(
+                "child_snapshot_source_mismatch", f"{label} permissions, links or owner invalid"
+            )
+        if info.st_size > max_bytes:
+            raise ChildStateError("child_snapshot_source_mismatch", f"{label} is too large")
+        buf = bytearray()
+        while len(buf) <= max_bytes:
+            chunk = os.read(fd, min(65536, max_bytes + 1 - len(buf)))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise ChildStateError("child_snapshot_source_mismatch", f"{label} is too large")
+        latest = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if ((latest.st_dev, latest.st_ino, latest.st_ctime_ns, latest.st_nlink, latest.st_mode)
+                != (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_nlink, info.st_mode)):
+            raise ChildStateError("child_snapshot_source_mismatch", f"{label} changed while reading")
+        return bytes(buf)
+    except ChildStateError:
+        raise
+    except OSError as exc:
+        raise ChildStateError(
+            "child_snapshot_source_mismatch", f"{label} rejected ({type(exc).__name__})"
+        ) from None
+    finally:
+        os.close(fd)
+
+
+def _require_private_source_absent(dir_fd: int, name: str, *, label: str) -> None:
+    try:
+        os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ChildStateError(
+            "child_snapshot_source_mismatch", f"{label} presence check failed ({type(exc).__name__})"
+        ) from None
+    raise ChildStateError("child_snapshot_source_mismatch", f"unexpected {label} file")
+
+
+def _physical_limits_payload(raw: object) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping) or set(raw) - set(_PENDING_LIMIT_FIELDS):
+        raise ValueError("invalid physical limits")
+    clean: dict[str, Any] = {}
+    for key in _PENDING_LIMIT_FIELDS:
+        value = raw.get(key)
+        if value is None:
+            clean[key] = None
+            continue
+        if key in ("steps", "cycles"):
+            if type(value) is not int or value <= 0:
+                raise ValueError("invalid physical limits")
+        else:
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not finite_limit(value) or value <= 0):
+                raise ValueError("invalid physical limits")
+        clean[key] = value
+    return clean
+
+
 def _git(argv: Sequence[str], *, cwd: Path | str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         list(argv), cwd=str(cwd) if cwd is not None else None, capture_output=True,
@@ -474,7 +657,8 @@ class ChildManager:
                  max_parallel: int = MAX_PARALLEL_CHILDREN,
                  max_spawns_per_call: int = MAX_SPAWNS_PER_CALL,
                  max_live: int = MAX_LIVE_CHILDREN,
-                 owner_session_id: str | None = None) -> None:
+                 owner_session_id: str | None = None,
+                 model_restore_validator: Callable[[str], bool] | None = None) -> None:
         self._runner, self._limits, self._depth = runner, limits, depth
         self._rights, self._owner, self._budget = parent_rights, owner, budget
         self._cancel = cancel
@@ -486,6 +670,7 @@ class ChildManager:
         if self._recipe_dir is not None:
             _require_trusted_owner_id(owner, "owner_agent_id")
         self._owner_session_id = owner_session_id
+        self._model_restore_validator = model_restore_validator
         self._on_background_result = on_background_result
         # S134-02: workspace нужен только для честной проверки worktree→shared.
         self._workspace = Path(workspace) if workspace is not None else None
@@ -617,6 +802,32 @@ class ChildManager:
         if self._recipe_dir.exists() and not self._recipe_dir.is_dir():
             raise ToolError("child_recipe_path_invalid: каталог рецептов не является каталогом")
 
+    def _ensure_private_recipe_dir(self) -> None:
+        """Recipe/state sources are persisted with owner-only 0700 directory permissions."""
+        assert self._recipe_dir is not None
+        self._check_recipe_dir()
+        try:
+            self._recipe_dir.mkdir(mode=_PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+            flags = (os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+            dir_fd = os.open(str(self._recipe_dir), flags)
+        except FileExistsError:
+            raise ToolError("child_recipe_path_invalid: каталог рецептов является симлинком или файлом") from None
+        except OSError as exc:
+            raise ToolError(f"child_recipe_path_invalid: {type(exc).__name__}") from None
+        try:
+            info = os.fstat(dir_fd)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+                raise ToolError("child_recipe_path_invalid: небезопасный владелец каталога рецептов")
+            if stat.S_IMODE(info.st_mode) != _PRIVATE_DIR_MODE:
+                os.fchmod(dir_fd, _PRIVATE_DIR_MODE)
+        except ToolError:
+            raise
+        except OSError as exc:
+            raise ToolError(f"child_recipe_path_invalid: {type(exc).__name__}") from None
+        finally:
+            os.close(dir_fd)
+
     def _load_recipe(self, task_id: str) -> dict[str, Any] | None:
         if self._recipe_dir is None:
             return None
@@ -700,6 +911,7 @@ class ChildManager:
                      strict_worktree: bool = False) -> None:
         if self._recipe_dir is None:
             return
+        self._ensure_private_recipe_dir()
         owner_session: str | None = None
         owner_agent: str | None = None
         if self._owner_session_id is not None:
@@ -737,6 +949,7 @@ class ChildManager:
     def _save_resume_state(self, task_id: str, report: ChildReport) -> None:
         if self._recipe_dir is None or report.resume_state is None:
             return
+        self._ensure_private_recipe_dir()
         state = report.resume_state
         data = {
             "schema": STATE_SCHEMA,
@@ -1341,38 +1554,569 @@ class ChildManager:
                 return f"ребёнок {child_id} завершился без отчёта"
         return _format_report(r) + ("; итог уже был доставлен событием" if already else "")
 
-    def state(self) -> dict[str, Any]:
-        """Снимок для чекпоинта: счётчик меток и очередь ещё не запущенных детей."""
-        with self._lock:
-            snapshot: dict[str, Any] = {"schema_version": 1, "kind": "local", "counter": self._counter,
-                                        "queue": [[cid, role, goal] for cid, role, goal in self._pending]}
-            if self._spawn_attempts != self._counter:
-                snapshot["spawn_attempts"] = self._spawn_attempts
-            if self._child_limits:
-                snapshot["child_limits"] = {cid: asdict(lim) for cid, lim in self._child_limits.items()}
-            return snapshot
+    def _snapshot_owner_pair(self) -> tuple[str | None, str | None]:
+        session = self._owner_session_id if self._owner_session_id is None or _valid_owner_id(self._owner_session_id) else None
+        agent = self._owner if _valid_owner_id(self._owner) else None
+        return session, agent
 
-    def restore(self, state: dict[str, Any] | None) -> None:
-        """Чужой, повреждённый или неизвестной версии снимок молча игнорируется."""
-        if not isinstance(state, dict) or state.get("kind") != "local" or state.get("schema_version") != 1:
-            return
+    def _try_snapshot_digest(self, name: str, *, max_bytes: int, label: str) -> str | None:
+        if self._recipe_dir is None:
+            return None
+        try:
+            dir_fd = _open_private_recipe_dir(self._recipe_dir)
+        except ChildStateError:
+            return None
+        try:
+            try:
+                raw = _read_private_source(dir_fd, name, max_bytes=max_bytes, label=label)
+            except ChildStateError:
+                return None
+            return hashlib.sha256(raw).hexdigest()
+        finally:
+            os.close(dir_fd)
+
+    def state(self) -> dict[str, Any]:
+        """Schema-2 snapshot for checkpoints: owner pair plus exact pending child bindings."""
+        with self._lock:
+            owner_session_id, owner_agent_id = self._snapshot_owner_pair()
+            queue = [[cid, role, goal] for cid, role, goal in self._pending]
+            pending: dict[str, Any] = {}
+            limits_snapshot: dict[str, Any] = {}
+            for cid, role, goal in self._pending:
+                options = self._child_spawn.get(cid)
+                task_id = self._child_tasks.get(cid)
+                recipe = self._child_recipes.get(cid)
+                model = self._child_models.get(cid)
+                worktree = bool(self._child_worktrees.get(cid, False))
+                if options is not None:
+                    isolation = options.isolation
+                    strict_worktree = bool(options.strict_worktree)
+                    note = options.isolation_note
+                    brief = _brief_public(options.brief)
+                    parent_id = options.parent_conversation_id
+                    target = options.target
+                    background = bool(options.background)
+                else:
+                    isolation = "worktree" if worktree else "shared"
+                    strict_worktree = False
+                    note = None
+                    brief = None
+                    parent_id = None
+                    target = "local"
+                    background = False
+                rights = self._child_rights.get(cid)
+                if rights is None:
+                    rights = child_rights(role, self._rights, registry=self._registry)
+                limits_obj = self._child_limits.get(cid)
+                if limits_obj is not None:
+                    limits_snapshot[cid] = asdict(limits_obj)
+                attempt: int | None = None
+                recipe_sha256: str | None = None
+                resume_state_sha256: str | None = None
+                if task_id is not None:
+                    attempt = (int(recipe["attempts"])
+                               if recipe is not None and type(recipe.get("attempts")) is int else 1)
+                    recipe_sha256 = self._try_snapshot_digest(
+                        f"{task_id}.json", max_bytes=_MAX_RECIPE_BYTES, label="recipe",
+                    )
+                    resume_state_sha256 = self._try_snapshot_digest(
+                        f"{task_id}.state.json", max_bytes=_MAX_STATE_BYTES, label="resume state",
+                    )
+                    if resume_state_sha256 is None and self._child_resume.get(cid) is not None:
+                        # A resume state was expected from disk; force restore failure rather than dropping it.
+                        resume_state_sha256 = "0" * 64
+                pending[cid] = {
+                    "role": role,
+                    "goal": goal,
+                    "task_id": task_id,
+                    "attempt": attempt,
+                    "model": model,
+                    "target": target,
+                    "worktree": worktree,
+                    "isolation": isolation,
+                    "strict_worktree": strict_worktree,
+                    "isolation_note": note,
+                    "brief": brief,
+                    "parent_conversation_id": parent_id,
+                    "effective_tools": sorted(rights),
+                    "limits": _limits_payload(limits_obj),
+                    "background": background,
+                    "recipe_sha256": recipe_sha256,
+                    "resume_state_sha256": resume_state_sha256,
+                }
+            return {
+                "schema_version": SNAPSHOT_SCHEMA,
+                "kind": "local",
+                "owner_session_id": owner_session_id,
+                "owner_agent_id": owner_agent_id,
+                "counter": self._counter,
+                "spawn_attempts": self._spawn_attempts,
+                "queue": queue,
+                "pending": pending,
+                "child_limits": limits_snapshot,
+            }
+
+    def _restore_legacy_v1(self, state: dict[str, Any]) -> None:
+        if set(state) - {"schema_version", "kind", "counter", "queue", "spawn_attempts", "child_limits"}:
+            raise ChildStateError("child_snapshot_invalid", "unknown schema-1 snapshot fields")
         counter, queue = state.get("counter"), state.get("queue")
         if type(counter) is not int or counter < 0 or not isinstance(queue, list):
-            return
+            raise ChildStateError("child_snapshot_invalid", "invalid schema-1 counter or queue")
+        items: list[tuple[str, str, str]] = []
+        for item in queue:
+            if (not isinstance(item, (list, tuple)) or len(item) != 3
+                    or any(type(value) is not str for value in item)):
+                raise ChildStateError("child_snapshot_invalid", "invalid schema-1 queue item")
+            items.append((item[0], item[1], item[2]))
         raw_attempts = state.get("spawn_attempts")
         if raw_attempts is not None and (type(raw_attempts) is not int or raw_attempts < 0):
-            return
-        items = [tuple(i) for i in queue if isinstance(i, (list, tuple)) and len(i) == 3 and all(isinstance(x, str) for x in i)]
-        if len(items) != len(queue) or any(not self._registry.has(role) or not self._registry.get(role).spawnable for _, role, _ in items):
-            return
-        child_limits = _parse_child_limits(state.get("child_limits"), {cid for cid, _, _ in items})
-        if child_limits is None:
-            return
+            raise ChildStateError("child_snapshot_invalid", "invalid schema-1 spawn_attempts")
+        if items:
+            raise ChildStateError(
+                "child_snapshot_legacy_unsupported", "schema-1 pending queue has no trusted child bindings"
+            )
+        if _parse_child_limits(state.get("child_limits"), set()) is None:
+            raise ChildStateError("child_snapshot_invalid", "invalid schema-1 child_limits")
+        attempts = raw_attempts if raw_attempts is not None else counter
         with self._lock:
-            self._counter, self._pending, self._child_limits = counter, items, child_limits  # type: ignore[assignment]
-            self._spawn_attempts = raw_attempts if raw_attempts is not None else len(items)
-            self._live = {cid for cid, _, _ in items}
-            self._spawns_since_wait = len(items)
+            self._counter = max(self._counter, counter)
+            self._spawn_attempts = max(self._spawn_attempts, attempts)
+
+    def _validate_pending_resume_state(self, raw: bytes, task_id: str) -> dict[str, Any]:
+        try:
+            data = _strict_json_bytes(raw, max_bytes=_MAX_STATE_BYTES)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise ChildStateError("child_snapshot_source_mismatch", "resume state JSON invalid") from None
+        if not isinstance(data, dict) or set(data) != _STATE_FIELDS:
+            raise ChildStateError("child_snapshot_source_mismatch", "resume state fields invalid")
+        schema = data.get("schema")
+        if type(schema) is not int or schema != STATE_SCHEMA or data.get("kind") != STATE_KIND:
+            raise ChildStateError("child_snapshot_source_mismatch", "resume state schema unsupported")
+        messages = data.get("messages")
+        if not isinstance(messages, list) or len(messages) > 10000:
+            raise ChildStateError("child_snapshot_source_mismatch", "resume state messages invalid")
+        for message in messages:
+            if (not isinstance(message, dict) or set(message) != {"role", "content"}
+                    or type(message.get("role")) is not str or type(message.get("content")) is not str):
+                raise ChildStateError("child_snapshot_source_mismatch", "resume state message invalid")
+        step, protocol_errors = data.get("step"), data.get("protocol_errors")
+        if type(step) is not int or step < 0 or type(protocol_errors) is not int or protocol_errors < 0:
+            raise ChildStateError("child_snapshot_source_mismatch", "resume state counters invalid")
+        return data
+
+    def _validate_pending_recipe(self, entry: dict[str, Any], dir_fd: int) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        task_id = entry["task_id"]
+        try:
+            raw = _read_private_source(
+                dir_fd, f"{task_id}.json", max_bytes=_MAX_RECIPE_BYTES, label="recipe",
+            )
+        except ChildStateError:
+            raise
+        if hashlib.sha256(raw).hexdigest() != entry["recipe_sha256"]:
+            raise ChildStateError("child_recipe_digest_mismatch", "recipe bytes differ from pending snapshot digest")
+        try:
+            data = _strict_json_bytes(raw, max_bytes=_MAX_RECIPE_BYTES)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe JSON invalid") from None
+        if not isinstance(data, dict):
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe fields invalid")
+        schema = data.get("schema")
+        if type(schema) is not int or schema not in (LEGACY_RECIPE_SCHEMA, RECIPE_SCHEMA):
+            raise ChildStateError("child_recipe_schema_unsupported", "unsupported recipe schema")
+        if data.get("kind") != RECIPE_KIND or data.get("task_id") != task_id:
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe identity mismatch")
+        if schema == LEGACY_RECIPE_SCHEMA:
+            raise ChildStateError("child_recipe_owner_unknown", "legacy recipe has no trusted owner")
+        owner_session, owner_agent = data.get("owner_session_id"), data.get("owner_agent_id")
+        if not _valid_owner_id(owner_session) or not _valid_owner_id(owner_agent):
+            raise ChildStateError("child_recipe_owner_unknown", "recipe has no trusted owner")
+        if (owner_session, owner_agent) != (self._owner_session_id, self._owner):
+            raise ChildStateError("child_recipe_owner_mismatch", "recipe belongs to another owner")
+        if set(data) != _RECIPE_FIELDS:
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe fields invalid")
+        status = data.get("status")
+        if type(status) is not str:
+            raise ChildStateError("child_recipe_schema_unsupported", "recipe status invalid")
+        if status in RECIPE_TERMINAL_STATUSES:
+            raise ChildStateError("child_task_unresolved", "terminal recipe refuses automatic pending rerun")
+        if status != "spawned":
+            raise ChildStateError("child_recipe_schema_unsupported", "unknown recipe status")
+        attempts = data.get("attempts")
+        if type(attempts) is not int or attempts < 0 or attempts != entry["attempt"]:
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe attempts mismatch")
+        if (data.get("role") != entry["role"] or data.get("goal") != entry["goal"]
+                or data.get("model") != entry["model"]
+                or type(data.get("worktree")) is not bool or data.get("worktree") != entry["worktree"]
+                or data.get("isolation") != entry["isolation"]
+                or type(data.get("strict_worktree")) is not bool
+                or data.get("strict_worktree") != entry["strict_worktree"]
+                or data.get("target") != "local"
+                or data.get("parent_conversation_id") != entry["parent_conversation_id"]):
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe binding mismatch")
+        max_turns = data.get("max_turns")
+        if max_turns is not None and (type(max_turns) is not int or max_turns <= 0):
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe max_turns invalid")
+        if type(data.get("summary")) is not str or type(data.get("partial")) is not bool \
+                or type(data.get("stop_reason")) is not str:
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe terminal fields invalid")
+        raw_brief = data.get("brief")
+        if raw_brief is None:
+            recipe_brief = None
+        else:
+            if not isinstance(raw_brief, Mapping):
+                raise ChildStateError("child_snapshot_source_mismatch", "recipe brief invalid")
+            try:
+                recipe_brief = _brief_public(normalize_brief(raw_brief))
+            except ToolError:
+                raise ChildStateError("child_snapshot_source_mismatch", "recipe brief invalid") from None
+        if recipe_brief != entry["brief"] or data.get("isolation_note") != entry["isolation_note"]:
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe options mismatch")
+        recipe_tools = data.get("effective_tools")
+        if (not isinstance(recipe_tools, list)
+                or any(type(item) is not str for item in recipe_tools)
+                or recipe_tools != sorted(entry["effective_tools"])):
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe tools mismatch")
+        try:
+            recipe_limits = _limits_from_payload(data.get("limits"))
+        except ToolError:
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe limits invalid") from None
+        if _limits_payload(recipe_limits) != entry["limits"]:
+            raise ChildStateError("child_snapshot_source_mismatch", "recipe limits mismatch")
+        resume_state: dict[str, Any] | None = None
+        state_name = f"{task_id}.state.json"
+        if entry["resume_state_sha256"] is None:
+            _require_private_source_absent(dir_fd, state_name, label="resume state")
+        else:
+            raw_state = _read_private_source(
+                dir_fd, state_name, max_bytes=_MAX_STATE_BYTES, label="resume state",
+            )
+            if hashlib.sha256(raw_state).hexdigest() != entry["resume_state_sha256"]:
+                raise ChildStateError(
+                    "child_resume_state_digest_mismatch",
+                    "resume state bytes differ from pending snapshot digest",
+                )
+            resume_state = self._validate_pending_resume_state(raw_state, task_id)
+        recipe = {
+            "task_id": task_id,
+            "role": entry["role"],
+            "goal": entry["goal"],
+            "limits": entry["limits_full"],
+            "model": entry["model"],
+            "worktree": entry["worktree"],
+            "attempts": entry["attempt"],
+            "brief": entry["brief_obj"],
+            "isolation_note": entry["isolation_note"],
+            "parent_conversation_id": entry["parent_conversation_id"],
+            "effective_tools": sorted(entry["effective_tools"]),
+            "strict_worktree": entry["strict_worktree"],
+        }
+        return recipe, resume_state
+
+    def _validate_snapshot_v2(self, state: dict[str, Any]) -> dict[str, Any]:
+        for key in ("owner_session_id", "owner_agent_id"):
+            if key not in state:
+                raise ChildStateError("child_snapshot_owner_mismatch", "trusted owner missing from snapshot")
+        snap_session, snap_agent = state.get("owner_session_id"), state.get("owner_agent_id")
+        if snap_session is not None and not _valid_owner_id(snap_session):
+            raise ChildStateError("child_snapshot_owner_mismatch", "invalid snapshot owner_session_id")
+        if not _valid_owner_id(snap_agent):
+            raise ChildStateError("child_snapshot_owner_mismatch", "invalid snapshot owner_agent_id")
+        current_session = self._owner_session_id
+        if not _valid_owner_id(self._owner):
+            raise ChildStateError("child_snapshot_owner_mismatch", "current manager has no trusted owner")
+        if snap_session != current_session or snap_agent != self._owner:
+            raise ChildStateError("child_snapshot_owner_mismatch", "snapshot owner does not match trusted owner")
+        if set(state) - _SNAPSHOT_FIELDS:
+            raise ChildStateError("child_snapshot_invalid", "unknown snapshot fields")
+        counter, raw_attempts = state.get("counter"), state.get("spawn_attempts", None)
+        if type(counter) is not int or counter < 0:
+            raise ChildStateError("child_snapshot_invalid", "invalid snapshot counter")
+        if "spawn_attempts" in state:
+            if type(raw_attempts) is not int or raw_attempts < 0 or raw_attempts < counter:
+                raise ChildStateError("child_snapshot_invalid", "invalid snapshot spawn_attempts")
+            spawn_attempts = raw_attempts
+        else:
+            spawn_attempts = counter
+        queue, raw_pending = state.get("queue"), state.get("pending")
+        if not isinstance(queue, list) or not isinstance(raw_pending, dict) or len(queue) != len(raw_pending):
+            raise ChildStateError("child_snapshot_invalid", "queue and pending must agree")
+        child_prefix = re.compile(r"^" + re.escape(self._owner) + r"\.([1-9][0-9]*)$")
+        queue_items: list[tuple[str, str, str]] = []
+        queue_ids: set[str] = set()
+        max_tail = 0
+        for raw_item in queue:
+            if (not isinstance(raw_item, (list, tuple)) or len(raw_item) != 3
+                    or any(type(value) is not str for value in raw_item)):
+                raise ChildStateError("child_snapshot_invalid", "invalid queue item")
+            cid, role, goal = raw_item
+            match = child_prefix.fullmatch(cid)
+            if match is None or cid in queue_ids:
+                raise ChildStateError("child_snapshot_invalid", "invalid or duplicate child id")
+            if len(role) > 128 or len(goal) > 64 * 1024:
+                raise ChildStateError("child_snapshot_invalid", "queue field too large")
+            if role in ZONE_ROLES or not self._registry.has(role) or not self._registry.get(role).spawnable:
+                raise ChildStateError("child_snapshot_invalid", "role is not spawnable")
+            tail = int(match.group(1))
+            max_tail = max(max_tail, tail)
+            queue_ids.add(cid)
+            queue_items.append((cid, role, goal))
+        if max_tail > counter:
+            raise ChildStateError("child_snapshot_invalid", "child id exceeds snapshot counter")
+        if set(raw_pending) != queue_ids:
+            raise ChildStateError("child_snapshot_invalid", "pending keys do not match queue")
+        raw_child_limits = state.get("child_limits", {})
+        if not isinstance(raw_child_limits, dict):
+            raise ChildStateError("child_snapshot_invalid", "invalid child_limits")
+        parsed_child_limits = _parse_child_limits(raw_child_limits, queue_ids)
+        if parsed_child_limits is None:
+            raise ChildStateError("child_snapshot_invalid", "invalid child_limits")
+        entries: dict[str, dict[str, Any]] = {}
+        seen_tasks: set[str] = set()
+        for cid, role, goal in queue_items:
+            raw_entry = raw_pending[cid]
+            if not isinstance(raw_entry, dict) or set(raw_entry) != _PENDING_FIELDS:
+                raise ChildStateError("child_snapshot_invalid", "pending entry fields invalid")
+            if raw_entry.get("role") != role or raw_entry.get("goal") != goal:
+                raise ChildStateError("child_snapshot_invalid", "pending entry disagrees with queue")
+            task_id, attempt = raw_entry.get("task_id"), raw_entry.get("attempt")
+            if task_id is not None and (type(task_id) is not str or TASK_ID_RE.fullmatch(task_id) is None):
+                raise ChildStateError("child_snapshot_invalid", "invalid task_id")
+            if task_id is None:
+                if attempt is not None:
+                    raise ChildStateError("child_snapshot_invalid", "attempt requires task_id")
+            else:
+                if type(attempt) is not int or attempt < 1:
+                    raise ChildStateError("child_snapshot_invalid", "invalid pending attempt")
+                if task_id in seen_tasks:
+                    raise ChildStateError("child_snapshot_invalid", "duplicate pending task_id")
+                seen_tasks.add(task_id)
+            model = raw_entry.get("model")
+            if model is not None:
+                if type(model) is not str or MODEL_ID_RE.fullmatch(model) is None:
+                    raise ChildStateError("child_snapshot_model_unsupported", "invalid saved child model id")
+                if self._model_restore_validator is not None and not self._model_restore_validator(model):
+                    raise ChildStateError(
+                        "child_snapshot_model_unsupported", "saved child model cannot be resolved without fallback",
+                    )
+            target = raw_entry.get("target")
+            if type(target) is not str or target != "local":
+                raise ChildStateError("child_snapshot_invalid", "unsupported pending target")
+            worktree = raw_entry.get("worktree")
+            if type(worktree) is not bool:
+                raise ChildStateError("child_snapshot_invalid", "invalid worktree flag")
+            isolation = raw_entry.get("isolation")
+            if (type(isolation) is not str or isolation not in SPAWN_ISOLATIONS
+                    or isolation != ("worktree" if worktree else "shared")):
+                raise ChildStateError("child_snapshot_invalid", "invalid isolation option")
+            strict_worktree = raw_entry.get("strict_worktree")
+            if type(strict_worktree) is not bool or (strict_worktree and not worktree):
+                raise ChildStateError("child_snapshot_invalid", "invalid strict_worktree option")
+            raw_note = raw_entry.get("isolation_note")
+            try:
+                note = _validate_isolation_note(raw_note)
+            except ToolError:
+                raise ChildStateError("child_snapshot_invalid", "invalid isolation_note") from None
+            if note != raw_note:
+                raise ChildStateError("child_snapshot_invalid", "isolation_note is not canonical")
+            raw_brief = raw_entry.get("brief")
+            if raw_brief is None:
+                brief_obj, brief_public = None, None
+            else:
+                if not isinstance(raw_brief, dict):
+                    raise ChildStateError("child_snapshot_invalid", "invalid brief")
+                try:
+                    brief_obj = normalize_brief(raw_brief)
+                except ToolError:
+                    raise ChildStateError("child_snapshot_invalid", "invalid brief") from None
+                brief_public = _brief_public(brief_obj)
+                if brief_public != raw_brief \
+                        or len(brief_public["objective"]) > 4000 or len(brief_public["files"]) > 256 \
+                        or len(brief_public["done_when"]) > 256 or len(brief_public["checks"]) > 256:
+                    raise ChildStateError("child_snapshot_invalid", "brief is not canonical or bounded")
+            try:
+                parent_id = _validate_parent_conversation_id(raw_entry.get("parent_conversation_id"))
+            except ToolError:
+                raise ChildStateError("child_snapshot_invalid", "invalid parent_conversation_id") from None
+            if parent_id != raw_entry.get("parent_conversation_id"):
+                raise ChildStateError("child_snapshot_invalid", "parent_conversation_id is not canonical")
+            raw_tools = raw_entry.get("effective_tools")
+            if (not isinstance(raw_tools, list) or len(raw_tools) > 256
+                    or any(type(tool) is not str or not tool or len(tool) > 128 for tool in raw_tools)
+                    or len(set(raw_tools)) != len(raw_tools)):
+                raise ChildStateError("child_snapshot_permissions_invalid", "invalid effective_tools list")
+            saved_tools = frozenset(raw_tools)
+            baseline = child_rights(role, self._rights, registry=self._registry)
+            if not ALWAYS <= saved_tools or not saved_tools <= baseline:
+                raise ChildStateError(
+                    "child_snapshot_permissions_invalid", "restored tools widen role or current parent rights",
+                )
+            try:
+                physical_limits = _physical_limits_payload(raw_entry.get("limits"))
+            except ValueError:
+                raise ChildStateError("child_snapshot_invalid", "invalid pending limits") from None
+            raw_background = raw_entry.get("background")
+            if type(raw_background) is not bool or raw_background is not False:
+                raise ChildStateError("child_snapshot_invalid", "pending child cannot be background")
+            recipe_sha, state_sha = raw_entry.get("recipe_sha256"), raw_entry.get("resume_state_sha256")
+            if task_id is None:
+                if recipe_sha is not None or state_sha is not None:
+                    raise ChildStateError("child_snapshot_invalid", "task-less child cannot bind recipe digests")
+            else:
+                if not _valid_sha256_hex(recipe_sha):
+                    raise ChildStateError("child_snapshot_invalid", "pending task lacks recipe digest")
+                if state_sha is not None and not _valid_sha256_hex(state_sha):
+                    raise ChildStateError("child_snapshot_invalid", "invalid resume state digest")
+            full_limits = parsed_child_limits.get(cid)
+            if physical_limits is None:
+                if full_limits is not None:
+                    raise ChildStateError("child_snapshot_invalid", "child_limits do not match pending limits")
+            elif full_limits is None or _limits_payload(full_limits) != physical_limits:
+                raise ChildStateError("child_snapshot_invalid", "child_limits do not match pending limits")
+            entries[cid] = {
+                **raw_entry,
+                "role": role,
+                "goal": goal,
+                "task_id": task_id,
+                "attempt": attempt,
+                "model": model,
+                "target": target,
+                "worktree": worktree,
+                "isolation": isolation,
+                "strict_worktree": strict_worktree,
+                "isolation_note": note,
+                "brief": brief_public,
+                "brief_obj": brief_obj,
+                "parent_conversation_id": parent_id,
+                "effective_tools": sorted(saved_tools),
+                "limits": physical_limits,
+                "limits_full": full_limits,
+                "background": raw_background,
+                "recipe_sha256": recipe_sha,
+                "resume_state_sha256": state_sha,
+            }
+        for cid, entry in entries.items():
+            if entry["task_id"] is None:
+                entry["recipe"] = None
+                entry["resume_state"] = None
+                continue
+            if self._recipe_dir is None or self._owner_session_id is None:
+                raise ChildStateError(
+                    "child_snapshot_owner_mismatch", "pending task requires trusted owner and recipe directory",
+                )
+            dir_fd = _open_private_recipe_dir(self._recipe_dir)
+            try:
+                recipe, resume_state = self._validate_pending_recipe(entry, dir_fd)
+            finally:
+                os.close(dir_fd)
+            entry["recipe"] = recipe
+            entry["resume_state"] = resume_state
+        return {
+            "queue": queue_items,
+            "entries": entries,
+            "counter": counter,
+            "spawn_attempts": spawn_attempts,
+        }
+
+    def _assert_existing_pending_matches(self, cid: str, role: str, goal: str, entry: dict[str, Any]) -> None:
+        options = self._child_spawn.get(cid)
+        worktree = bool(self._child_worktrees.get(cid, False))
+        isolation = options.isolation if options is not None else ("worktree" if worktree else "shared")
+        strict = bool(options.strict_worktree) if options is not None else False
+        note = options.isolation_note if options is not None else None
+        brief = _brief_public(options.brief) if options is not None else None
+        parent_id = options.parent_conversation_id if options is not None else None
+        rights = self._child_rights.get(cid)
+        if rights is None:
+            rights = child_rights(role, self._rights, registry=self._registry)
+        limits_full = self._child_limits.get(cid)
+        recipe = self._child_recipes.get(cid)
+        attempt = int(recipe["attempts"]) if recipe is not None and type(recipe.get("attempts")) is int else None
+        if (role, goal, self._child_tasks.get(cid), attempt, self._child_models.get(cid), worktree, isolation,
+                strict, note, brief, parent_id, sorted(rights), _limits_payload(limits_full)) != (
+                entry["role"], entry["goal"], entry["task_id"], entry["attempt"], entry["model"],
+                entry["worktree"], entry["isolation"], entry["strict_worktree"], entry["isolation_note"],
+                entry["brief"], entry["parent_conversation_id"], entry["effective_tools"], entry["limits"]):
+            raise ChildStateError("child_snapshot_conflict", "existing pending child binding differs from snapshot")
+
+    def _commit_snapshot_v2(self, parsed: dict[str, Any]) -> None:
+        with self._lock:
+            existing_pending = {cid: (role, goal) for cid, role, goal in self._pending}
+            existing_tasks = dict(self._child_tasks)
+            for other_cid, recipe in self._child_recipes.items():
+                other_tid = recipe.get("task_id") if isinstance(recipe, dict) else None
+                if isinstance(other_tid, str) and other_cid not in existing_tasks:
+                    existing_tasks[other_cid] = other_tid
+            to_add: list[tuple[str, str, str]] = []
+            for cid, role, goal in parsed["queue"]:
+                entry = parsed["entries"][cid]
+                if cid in self._results or cid in self._cancelled_ids:
+                    raise ChildStateError("child_snapshot_conflict", "child already finished or cancelled")
+                if cid in existing_pending:
+                    if existing_pending[cid] != (role, goal):
+                        raise ChildStateError("child_snapshot_conflict", "child id already pending with different binding")
+                    self._assert_existing_pending_matches(cid, role, goal, entry)
+                    continue
+                if cid in self._live:
+                    raise ChildStateError("child_snapshot_conflict", "child id is already live with different binding")
+                task_id = entry["task_id"]
+                if task_id is not None and any(
+                        other_tid == task_id and other_cid != cid for other_cid, other_tid in existing_tasks.items()):
+                    raise ChildStateError("child_snapshot_conflict", "task id already bound to another child")
+                to_add.append((cid, role, goal))
+            self._counter = max(self._counter, parsed["counter"])
+            self._spawn_attempts = max(self._spawn_attempts, parsed["spawn_attempts"])
+            for cid, role, goal in to_add:
+                entry = parsed["entries"][cid]
+                self._pending.append((cid, role, goal))
+                self._live.add(cid)
+                if entry["limits_full"] is not None:
+                    self._child_limits[cid] = entry["limits_full"]
+                else:
+                    self._child_limits.pop(cid, None)
+                if entry["model"] is not None:
+                    self._child_models[cid] = entry["model"]
+                else:
+                    self._child_models.pop(cid, None)
+                if entry["worktree"]:
+                    self._child_worktrees[cid] = True
+                else:
+                    self._child_worktrees.pop(cid, None)
+                if entry["task_id"] is not None:
+                    self._child_tasks[cid] = entry["task_id"]
+                    self._child_recipes[cid] = dict(entry["recipe"])
+                else:
+                    self._child_tasks.pop(cid, None)
+                    self._child_recipes.pop(cid, None)
+                self._child_spawn[cid] = SpawnOptions(
+                    target=entry["target"],
+                    isolation=entry["isolation"],
+                    brief=entry["brief_obj"],
+                    isolation_note=entry["isolation_note"],
+                    parent_conversation_id=entry["parent_conversation_id"],
+                    strict_worktree=entry["strict_worktree"],
+                    background=bool(entry["background"]),
+                )
+                self._child_resume[cid] = entry["resume_state"]
+                self._child_rights[cid] = frozenset(entry["effective_tools"])
+                self._child_mcp.pop(cid, None)
+            self._spawns_since_wait = max(self._spawns_since_wait, len(self._pending))
+
+    def restore(self, state: dict[str, Any] | None) -> None:
+        """Validate the whole local snapshot before committing; foreign/corrupt input fails typed."""
+        if state is None:
+            return
+        if not isinstance(state, dict) or state.get("kind") != "local":
+            raise ChildStateError("child_snapshot_invalid", "snapshot is not a local child state object")
+        schema = state.get("schema_version")
+        if type(schema) is not int:
+            raise ChildStateError("child_snapshot_invalid", "snapshot schema version must be an integer")
+        if schema == LEGACY_SNAPSHOT_SCHEMA:
+            self._restore_legacy_v1(state)
+            return
+        if schema != SNAPSHOT_SCHEMA:
+            raise ChildStateError("child_snapshot_invalid", "unsupported child snapshot schema")
+        parsed = self._validate_snapshot_v2(state)
+        self._commit_snapshot_v2(parsed)
 
     def wait_children(self) -> str:
         with self._lock:
@@ -1454,10 +2198,19 @@ class ChildManager:
             raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
         results: dict[str, ChildReport] = {}
         slots = threading.BoundedSemaphore(self._max_parallel)
+        with self._lock:
+            options_by_id = {cid: self._child_spawn.get(cid) for cid, _, _ in batch}
+            tasks_by_id = {cid: self._child_tasks.get(cid) for cid, _, _ in batch}
+            resume_by_id = {cid: self._child_resume.pop(cid, None) for cid, _, _ in batch}
+            rights_by_id: dict[str, frozenset[str]] = {}
+            for cid, role, _ in batch:
+                saved_rights = self._child_rights.pop(cid, None)
+                rights_by_id[cid] = (saved_rights if saved_rights is not None
+                                     else child_rights(role, self._rights, registry=self._registry))
 
         def work(child_id: str, role: str, goal: str) -> None:
             try:
-                options = self._child_spawn.get(child_id)
+                options = options_by_id.get(child_id)
                 kwargs: dict[str, Any] = {"limits": limits_by_id.get(child_id)}
                 if child_id in models_by_id:
                     kwargs["per_invocation_model"] = models_by_id[child_id]
@@ -1465,16 +2218,17 @@ class ChildManager:
                     kwargs["worktree"] = True
                 if options is not None and options.background and self._runner_accepts_kwarg("background"):
                     kwargs["background"] = True
-                if options is not None and options.strict_worktree:
-                    # Strict marker + bounded note travel from SpawnOptions to the runner
-                    # without changing ToolPort/ChildStrategy.spawn signatures.
-                    if self._runner_accepts_kwarg("strict_worktree"):
+                if options is not None:
+                    # Saved options travel from SpawnOptions to the runner without changing
+                    # ToolPort/ChildStrategy.spawn signatures.
+                    if options.strict_worktree and self._runner_accepts_kwarg("strict_worktree"):
                         kwargs["strict_worktree"] = True
                     if options.isolation_note is not None and self._runner_accepts_kwarg("isolation_note"):
                         kwargs["isolation_note"] = options.isolation_note
-                if child_id in self._child_tasks:
-                    kwargs["task_id"] = self._child_tasks[child_id]
-                resume_state = self._child_resume.pop(child_id, None)
+                task_id = tasks_by_id.get(child_id)
+                if task_id is not None:
+                    kwargs["task_id"] = task_id
+                resume_state = resume_by_id.get(child_id)
                 if resume_state is not None:
                     kwargs["resume_state"] = resume_state
                 zone = self._zone_children.get(child_id)
@@ -1487,9 +2241,7 @@ class ChildManager:
                     )
                 else:
                     self._child_mcp.pop(child_id, None)
-                effective_rights = self._child_rights.pop(child_id, None) or child_rights(
-                    role, self._rights, registry=self._registry,
-                )
+                effective_rights = rights_by_id[child_id]
                 report = self._runner(
                     child_id, role, goal, self._depth + 1,
                     effective_rights,
@@ -1542,7 +2294,7 @@ class ChildManager:
                     break
                 if self._is_stopped(child_id):
                     continue
-                is_writer = "write" in child_rights(item[1], self._rights, registry=self._registry)
+                is_writer = "write" in rights_by_id[child_id]
                 if is_writer and child_id not in isolated and not worktrees_by_id.get(child_id):
                     # The full read/modify/write sequence owns the shared workspace.
                     join_readers()
