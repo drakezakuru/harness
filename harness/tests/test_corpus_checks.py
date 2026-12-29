@@ -1842,3 +1842,286 @@ def test_stateful_initial_on_actor_motion_is_normalized_with_trace(
     assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
     assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
     assert page.trace_reads >= 12
+
+
+_RESET_ACTOR_BBOX = (140.0, 470.0, 320.0, 534.0)
+_RESET_ACTOR_CENTER = (230.0, 502.0)
+_RESET_STALE_SHIFT = (600.0, 0.0)
+
+
+def _reset_scene_frame(t_ms: float) -> list[int]:
+    """Static green bar at fillRect(140,470,180,64) with a moving warm torch."""
+    width, height = 48, 36
+    background = (11, 17, 32)
+    green = (101, 163, 13)
+    warm = (251, 191, 36)
+    cells = [background] * (width * height)
+    for y in range(23, 27):
+        for x in range(7, 16):
+            cells[y * width + x] = green
+    torch_x = 790.0 / 20.0
+    torch_y = 170.0 / 20.0
+    torch_radius = (55.0 * (1.0 + 0.16 * math.sin(t_ms / 85.0))) / 20.0
+    for y in range(height):
+        for x in range(width):
+            distance = math.hypot(x + 0.5 - torch_x, y + 0.5 - torch_y)
+            if distance <= torch_radius:
+                weight = max(0.0, 1.0 - distance / torch_radius)
+                index = y * width + x
+                red, green_c, blue = cells[index]
+                cells[index] = (
+                    min(255, red + int(180 * weight)),
+                    min(255, green_c + int(140 * weight)),
+                    min(255, blue + int(30 * weight)),
+                )
+    frame: list[int] = []
+    for colour in cells:
+        frame.extend(colour)
+    return frame
+
+
+class _ResetCanvasElement:
+    """Fake canvas element with native width/height/attribute reset semantics."""
+
+    def __init__(self, page: _ResetTracePage) -> None:
+        self.page = page
+        self._width = 960
+        self._height = 720
+        self.reset_count = 0
+        self.reset_records: list[str] = []
+        self.other_attributes: list[tuple[str, str]] = []
+
+    def _apply_native_reset(self, kind: str, *, width: int | None = None, height: int | None = None) -> None:
+        if width is not None:
+            self._width = width
+        if height is not None:
+            self._height = height
+        self.reset_count += 1
+        self.reset_records.append(kind)
+        self.page._native_context_reset()
+
+    @property
+    def width(self) -> int:
+        return self._width
+
+    @width.setter
+    def width(self, value: int) -> None:
+        self._apply_native_reset("width-setter", width=int(value))
+
+    @property
+    def height(self) -> int:
+        return self._height
+
+    @height.setter
+    def height(self, value: int) -> None:
+        self._apply_native_reset("height-setter", height=int(value))
+
+    def set_attribute(self, name: object, value: object) -> None:
+        attribute = str(name).strip().lower()
+        if attribute == "width":
+            self._apply_native_reset("setAttribute:width", width=int(str(value)))
+        elif attribute == "height":
+            self._apply_native_reset("setAttribute:height", height=int(str(value)))
+        else:
+            self.other_attributes.append((attribute, str(value)))
+
+
+class _ResetTracePage:
+    """Deterministic draw/transform/reset sequence with stale tracer geometry.
+
+    Native reset semantics clear the actual context transform while the old
+    tracer shadow matrix keeps the stale translate for the active frames.
+    Pixels never move: the actor bbox stays at (140,470,320,534).
+    """
+
+    _RESET_DRAW_SEQUENCE = (
+        "width-setter",
+        "height-setter",
+        "setAttribute:width",
+        "setAttribute:height",
+    )
+
+    def __init__(self, *, reset_kind: str) -> None:
+        if reset_kind not in self._RESET_DRAW_SEQUENCE:
+            raise ValueError(f"unknown reset kind: {reset_kind}")
+        self.now = 0.0
+        self.active = False
+        self.active_start = 0.0
+        self.reset_kind = reset_kind
+        self.element = _ResetCanvasElement(self)
+        self.native_transform = (0.0, 0.0)
+        self.native_stack: list[tuple[float, float]] = []
+        self.shadow_transform = (0.0, 0.0)
+        self.shadow_stack: list[tuple[float, float]] = []
+        self.draw_records: list[dict] = []
+        self.current_trace: dict = _missing_trace()
+        self.trace_reads = 0
+        self.init_scripts: list[str] = []
+        self.frame_count = 0
+        self.button = _BarButton(self)  # type: ignore[arg-type]
+        self.canvas = _BarCanvas(self)  # type: ignore[arg-type]
+
+    def add_init_script(self, script: str) -> None:
+        self.init_scripts.append(script)
+
+    def _native_context_reset(self) -> None:
+        self.native_transform = (0.0, 0.0)
+        self.native_stack.clear()
+
+    def _save(self) -> None:
+        self.native_stack.append(self.native_transform)
+        self.shadow_stack.append(self.shadow_transform)
+
+    def _translate(self, dx: float, dy: float) -> None:
+        self.native_transform = (self.native_transform[0] + dx, self.native_transform[1] + dy)
+        self.shadow_transform = (self.shadow_transform[0] + dx, self.shadow_transform[1] + dy)
+
+    def _restore(self) -> None:
+        if self.native_stack:
+            self.native_transform = self.native_stack.pop()
+        if self.shadow_stack:
+            self.shadow_transform = self.shadow_stack.pop()
+
+    def _invoke_reset(self) -> None:
+        if self.reset_kind == "width-setter":
+            self.element.width = self.element.width
+        elif self.reset_kind == "height-setter":
+            self.element.height = self.element.height
+        elif self.reset_kind == "setAttribute:width":
+            self.element.set_attribute("width", str(self.element.width))
+        elif self.reset_kind == "setAttribute:height":
+            self.element.set_attribute("height", str(self.element.height))
+
+    def _actor_op(self, center_x: float, center_y: float) -> dict:
+        return {
+            "kind": "fillRect",
+            "rgba": [101, 163, 13, 1],
+            "gradient": False,
+            "local": [180.0, 64.0, 4],
+            "bbox": [center_x - 90.0, center_y - 32.0,
+                     center_x + 90.0, center_y + 32.0],
+            "center": [center_x, center_y],
+        }
+
+    def render_current_frame(self) -> list[int]:
+        self.frame_count += 1
+        if self.active:
+            self._save()
+            self._translate(*_RESET_STALE_SHIFT)
+            self._invoke_reset()
+        native_at_draw = self.native_transform
+        shadow_at_draw = self.shadow_transform
+        trace_center = (
+            _RESET_ACTOR_CENTER[0] + shadow_at_draw[0],
+            _RESET_ACTOR_CENTER[1] + shadow_at_draw[1],
+        )
+        op = self._actor_op(*trace_center)
+        if self.active:
+            self._restore()
+        self.draw_records.append({
+            "active": self.active,
+            "native_bbox": list(_RESET_ACTOR_BBOX),
+            "native_transform_at_draw": [native_at_draw[0], native_at_draw[1]],
+            "shadow_transform_at_draw": [shadow_at_draw[0], shadow_at_draw[1]],
+            "trace_center": [trace_center[0], trace_center[1]],
+            "reset_count": self.element.reset_count,
+        })
+        self.current_trace = {
+            "available": True,
+            "frames_completed": self.frame_count,
+            "frame_id": self.frame_count,
+            "draw_count": 4,
+            "ops": [op],
+            "unsupported": [],
+            "malformed": False,
+            "reset_count": self.element.reset_count,
+        }
+        return _reset_scene_frame(self.now)
+
+    def on(self, event: str, handler: object) -> None:
+        return None
+
+    def route(self, pattern: str, handler: object) -> None:
+        return None
+
+    def goto(self, url: str, **kwargs: object) -> None:
+        return None
+
+    def get_by_role(self, role: str, name: object = None) -> object:
+        if role == "button":
+            return self.button
+        return _EmptyLocator()
+
+    def locator(self, selector: str) -> object:
+        assert selector == "canvas, svg"
+        return self.canvas
+
+    def evaluate_handle(self, script: str) -> _FakeHandle:
+        assert script == corpus._OGRE_PICK_JS
+        return _FakeHandle(None)
+
+    def wait_for_timeout(self, ms: int) -> None:
+        self.now += ms
+
+    def screenshot(self, **kwargs: object) -> bytes:
+        return b""
+
+
+@pytest.mark.parametrize(
+    ("reset_kind", "expected_record"),
+    [
+        ("width-setter", "width-setter"),
+        ("height-setter", "height-setter"),
+        ("setAttribute:width", "setAttribute:width"),
+        ("setAttribute:height", "setAttribute:height"),
+    ],
+    ids=["width-setter", "height-setter", "setAttribute-width", "setAttribute-height"],
+)
+def test_canvas_state_reset_invalidates_stale_trace_motion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reset_kind: str,
+    expected_record: str,
+):
+    page = _ResetTracePage(reset_kind=reset_kind)
+    target = tmp_path / "canvas-reset.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    assert details["trace_shift_limit"] >= 1.0, result
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+    assert page.trace_reads >= 8
+    # Native reset semantics preserved: same bitmap dimensions, actual context
+    # reset to identity, and rendered actor pixels unchanged across all draws.
+    assert page.element.width == 960
+    assert page.element.height == 720
+    assert page.element.reset_count == 4
+    assert page.element.reset_records == [expected_record] * 4
+    assert len(page.draw_records) >= 8
+    for record in page.draw_records:
+        assert record["native_bbox"] == list(_RESET_ACTOR_BBOX)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["active"] for record in patrol_records)
+    assert all(record["reset_count"] >= 1 for record in patrol_records)
+    assert all(
+        record["trace_center"] == [
+            _RESET_ACTOR_CENTER[0] + _RESET_STALE_SHIFT[0],
+            _RESET_ACTOR_CENTER[1] + _RESET_STALE_SHIFT[1],
+        ]
+        for record in patrol_records
+    )
+    assert all(record["trace_center"] == list(_RESET_ACTOR_CENTER) for record in page.draw_records[:4])
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[:4])
+    assert all(record["shadow_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[:4])
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    if len(page.draw_records) > 8:
+        assert all(record["trace_center"] == list(_RESET_ACTOR_CENTER) for record in page.draw_records[8:])
+        assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[8:])
+        assert all(record["shadow_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[8:])
