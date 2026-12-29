@@ -1865,6 +1865,58 @@ _ATTR_IDENTITY_RESET_KINDS = (
 _ATTR_OPAQUE_IDENTITY_KINDS = (
     "attr-opaque-identity-width",
 )
+_TOGGLE_RESET_KINDS = (
+    "toggle-omitted-present-width",
+    "toggle-true-absent-width",
+    "toggle-false-present-width",
+    "toggle-undefined-absent-width",
+)
+_ATTRIBUTES_SHADOW_KINDS = (
+    "attributes-shadow-null-width",
+    "attributes-shadow-other-width",
+    "attributes-shadow-throw-width",
+)
+_LIVE_LOWER_RESET_KINDS = (
+    "poisoned-setAttribute-upper-width",
+    "poisoned-removeAttribute-upper-width",
+)
+_IFRAME_REALM_KINDS = (
+    "iframe-setAttribute-width",
+)
+
+_UNSET_ATTR = object()
+_JS_UNDEFINED = object()
+
+
+class _GetContextType:
+    """DOMString argument for getContext with stateful toString effects."""
+
+    def __init__(self, values: tuple[object, ...]) -> None:
+        self.values = values
+        self.calls = 0
+        self.seen: list[str] = []
+
+    def convert(self) -> str:
+        value = self.values[min(self.calls, len(self.values) - 1)]
+        self.calls += 1
+        if value is _RAISE:
+            raise RuntimeError("getContext type conversion failed")
+        text = str(value)
+        self.seen.append(text)
+        return text
+
+    def __str__(self) -> str:
+        return self.convert()
+
+
+class _SymbolType:
+    """Value whose string coercion raises TypeError like a Symbol."""
+
+    def __str__(self) -> str:
+        raise _DOMException("TypeError", "Cannot convert a Symbol value to a string")
+
+
+_RAISE = object()
 
 
 def _reset_scene_frame(t_ms: float, *, actor_x_px: float = 140.0) -> list[int]:
@@ -1919,6 +1971,61 @@ def _source_trace_uses_native_attr_identity(kind: str) -> bool:
         and 'savedGetter(Attr.prototype, "localName")' in script
         and 'savedGetter(Attr.prototype, "ownerElement")' in script
         and 'savedGetter(Attr.prototype, "namespaceURI")' in script
+    )
+
+
+def _source_toggle_handles_explicit_undefined() -> bool:
+    """Whether toggleAttribute derives presence transition from native reads.
+
+    Explicit undefined is treated as an omitted force argument by WebIDL; the
+    fixed wrapper compares saved native hasAttribute presence before/after the
+    native call instead of pre-guessing optional-argument presence.
+    """
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        "function readPresence" in script
+        and "before.present !== after.present" in script
+        and 'markCanvasStateReset(this, "Element.toggleAttribute")' in script
+    )
+
+
+def _source_trace_uses_saved_attributes_getter() -> bool:
+    """Whether getContext maps the saved native attributes getter result."""
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        'nativeAttributesGetter = savedGetter(Element.prototype, "attributes")' in script
+        and "attributeOwners.set(attrsMap" in script
+        and "isNamedNodeMapReceiver(attrsMap)" in script
+    )
+
+
+def _source_trace_normalizes_getcontext_once() -> bool:
+    """Whether getContext normalizes DOMString once and passes a primitive."""
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        "const primitiveType = NativeString(rawType)" in script
+        and "rawArgs[0] = primitiveType" in script
+        and "nativeApply(origGetContext, this, rawArgs)" in script
+    )
+
+
+def _source_trace_avoids_mutable_lowercase() -> bool:
+    """Whether size-name folding uses a saved native toLowerCase primitive."""
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        "const nativeToLowerCase = String.prototype.toLowerCase" in script
+        and "function toLowerPrimitive" in script
+        and "toLowerPrimitive(trimPrimitive(raw))" in script
+    )
+
+
+def _source_trace_handles_nested_realms() -> bool:
+    """Whether nested same-origin realm mutation is fail-closed in trace reads."""
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        "function nestedRealmDetected" in script
+        and '"nested_realm_uninstrumented"' in script
+        and "nestedRealmDetected()" in script
     )
 
 
@@ -2129,14 +2236,30 @@ class _ResetCanvasElement:
         self.trace_active = False
         self.native_name_arguments: list[tuple[str, object]] = []
         self.native_receivers: list[tuple[str, object]] = []
+        self.native_toggle_arguments: list[tuple[object, object, object]] = []
         self._attrs: dict[str, _CanvasAttr] = {
             "width": _CanvasAttr(self, "width", "960"),
             "height": _CanvasAttr(self, "height", "720"),
         }
         self._attributes_view = _NamedNodeMap(self)
+        self._attributes_shadow: str | None = None
+        self._other_attributes_object = SimpleNamespace(kind="other-attributes", setNamedItem=None)
+        self.attributes_map_registered = False
 
     @property
-    def attributes(self) -> _NamedNodeMap:
+    def attributes(self) -> object:
+        if self._attributes_shadow == "null":
+            return None
+        if self._attributes_shadow == "other":
+            return self._other_attributes_object
+        if self._attributes_shadow == "throw":
+            raise RuntimeError("shadowed attributes getter throws")
+        return self._attributes_view
+
+    def shadow_attributes(self, kind: str) -> None:
+        self._attributes_shadow = kind
+
+    def intrinsic_attributes_map(self) -> _NamedNodeMap:
         return self._attributes_view
 
     def _parse_dimension(self, value: object, fallback: int) -> int:
@@ -2210,14 +2333,58 @@ class _ResetCanvasElement:
     def remove_attribute_ns(self, namespace: object, name: object) -> None:
         self.native_name_arguments.append(("removeAttributeNS", name))
         self.native_receivers.append(("removeAttributeNS", self))
-        attribute = str(name).strip().lower()
-        self._attrs.pop(attribute, None)
+        attribute = str(name).strip()
+        self._attrs.pop(attribute.lower(), None)
         if namespace is None and attribute == "width":
             self._apply_native_reset("removeAttributeNS:width", width=300)
         elif namespace is None and attribute == "height":
             self._apply_native_reset("removeAttributeNS:height", height=150)
         else:
             self.other_attributes.append((attribute, "<removedNS>"))
+
+    def toggle_attribute(
+        self,
+        name: object,
+        *,
+        force_provided: bool,
+        force_value: object = _JS_UNDEFINED,
+    ) -> bool:
+        self.native_name_arguments.append(("toggleAttribute", name))
+        self.native_receivers.append(("toggleAttribute", self))
+        self.native_toggle_arguments.append((name, force_provided, force_value))
+        attribute = str(name).strip().lower()
+        present = attribute in self._attrs
+        explicit_force = force_provided and force_value is not _JS_UNDEFINED
+        if explicit_force:
+            target = bool(force_value)
+        else:
+            target = not present
+        if target == present or attribute not in {"width", "height"}:
+            return present
+        kind = f"toggleAttribute:{attribute}"
+        if target:
+            self._attrs[attribute] = _CanvasAttr(self, attribute, "")
+            default = 300 if attribute == "width" else 150
+            self._apply_native_reset(kind, **{attribute: default})
+            self._attrs[attribute]._value = ""
+            return True
+        self._attrs.pop(attribute, None)
+        default = 300 if attribute == "width" else 150
+        self._apply_native_reset(kind, **{attribute: default})
+        return False
+
+    def child_realm_set_attribute(self, name: object, value: object) -> None:
+        self.native_name_arguments.append(("childRealm.Element.setAttribute", name))
+        self.native_receivers.append(("childRealm.Element.setAttribute", self))
+        attribute = str(name).strip().lower()
+        if attribute == "width":
+            self._apply_native_reset("childRealm-setAttribute:width",
+                                     width=self._parse_dimension(value, self.width))
+        elif attribute == "height":
+            self._apply_native_reset("childRealm-setAttribute:height",
+                                     height=self._parse_dimension(value, self.height))
+        else:
+            self.other_attributes.append((attribute, str(value)))
 
     def _attribute_node_value_changed(self, attr: _CanvasAttr, value: str) -> None:
         # Native Attr.value mutation follows the attribute's intrinsic
@@ -2257,7 +2424,7 @@ class _ResetCanvasElement:
         method_name = "removeNamedItemNS" if namespaced else "removeNamedItem"
         self.native_name_arguments.append((method_name, name))
         self.native_receivers.append((method_name, self))
-        attribute = str(name).strip().lower()
+        attribute = str(name).strip() if namespaced else str(name).strip().lower()
         if attribute not in self._attrs:
             raise _DOMException("NotFoundError", f"attribute {attribute!r} not found")
         removed = self._attrs.pop(attribute)
@@ -2295,7 +2462,7 @@ class _ResetCanvasElement:
     def element_prototype_set_attribute_ns(self, namespace: object, name: object, value: object) -> None:
         self.native_name_arguments.append(("Element.setAttributeNS", name))
         self.native_receivers.append(("Element.setAttributeNS", self))
-        attribute = str(name).strip().lower()
+        attribute = str(name).strip()
         if namespace is None and attribute == "width":
             self._apply_native_reset("Element.prototype.setAttributeNS:width",
                                      width=self._parse_dimension(value, self.width))
@@ -2337,13 +2504,20 @@ class _ResetTracePage:
     _STATE_NAMED_RESET_KINDS = _STATE_NAMED_RESET_KINDS
     _ATTR_IDENTITY_RESET_KINDS = _ATTR_IDENTITY_RESET_KINDS
     _ATTR_OPAQUE_IDENTITY_KINDS = _ATTR_OPAQUE_IDENTITY_KINDS
+    _TOGGLE_RESET_KINDS = _TOGGLE_RESET_KINDS
+    _ATTRIBUTES_SHADOW_KINDS = _ATTRIBUTES_SHADOW_KINDS
+    _LIVE_LOWER_RESET_KINDS = _LIVE_LOWER_RESET_KINDS
+    _IFRAME_REALM_KINDS = _IFRAME_REALM_KINDS
     _RESET_DRAW_SEQUENCE = (
         _DIRECT_RESET_KINDS + _ATTRIBUTE_RESET_KINDS + _STATE_NAMED_RESET_KINDS
         + _ATTR_IDENTITY_RESET_KINDS + _ATTR_OPAQUE_IDENTITY_KINDS
+        + _TOGGLE_RESET_KINDS + _ATTRIBUTES_SHADOW_KINDS
+        + _LIVE_LOWER_RESET_KINDS + _IFRAME_REALM_KINDS
     )
 
     def __init__(self, *, reset_kind: str = "width-setter", moving: bool = False,
-                 pretrace_resizes: bool = False, benign_attribute_mutations: bool = False) -> None:
+                 pretrace_resizes: bool = False, benign_attribute_mutations: bool = False,
+                 getcontext_case: str | None = None) -> None:
         if reset_kind not in self._RESET_DRAW_SEQUENCE:
             raise ValueError(f"unknown reset kind: {reset_kind}")
         self.now = 0.0
@@ -2352,7 +2526,19 @@ class _ResetTracePage:
         self.moving = moving
         self.benign_attribute_mutations = benign_attribute_mutations
         self.reset_kind = reset_kind
+        self.getcontext_case = getcontext_case
         self.pretrace_native_resets: list[str] = []
+        self.poison_tolower = False
+        self.trace_attached = True
+        self.getcontext_arg: _GetContextType | None = None
+        self.getcontext_total_conversions = 0
+        self.getcontext_wrapper_conversions = 0
+        self.getcontext_native_conversions = 0
+        self.getcontext_native_raw_received: list[object] = []
+        self.getcontext_native_value_received: list[object] = []
+        self.getcontext_receiver_ok = True
+        self.getcontext_error: str | None = None
+        self._getcontext_initialized = False
         self.stateful_names: list[_StatefulName] = []
         self.shadow_attrs: list[tuple[str, _CanvasAttr]] = []
         self.other_canvas = SimpleNamespace(width=480, height=360, __sqwidixTrace=None,
@@ -2361,6 +2547,18 @@ class _ResetTracePage:
         self.opaque_identity_active = False
         self.pretrace_resizes = pretrace_resizes
         self.element = _ResetCanvasElement(self)
+        self.real_attributes_map = self.element.intrinsic_attributes_map()
+        if reset_kind in _ATTRIBUTES_SHADOW_KINDS:
+            shadow = "null" if "shadow-null" in reset_kind else (
+                "other" if "shadow-other" in reset_kind else "throw"
+            )
+            self.element.shadow_attributes(shadow)
+        if reset_kind in {
+            "toggle-undefined-absent-width",
+            "toggle-true-absent-width",
+        }:
+            self.element._attrs.pop("width", None)
+            self.element._width = 300
         self.native_transform = (0.0, 0.0)
         self.native_stack: list[tuple[float, float]] = []
         self.shadow_transform = (0.0, 0.0)
@@ -2394,6 +2592,77 @@ class _ResetTracePage:
     def _native_context_reset(self) -> None:
         self.native_transform = (0.0, 0.0)
         self.native_stack.clear()
+
+    def _native_get_context_impl(
+        self,
+        raw_arg: object,
+        *,
+        provided: bool,
+        coerce: bool,
+    ) -> object | None:
+        if not provided:
+            self.getcontext_native_raw_received.append("<missing>")
+            raise _DOMException("TypeError", "getContext requires a type argument")
+        self.getcontext_native_raw_received.append(raw_arg)
+        if isinstance(raw_arg, _SymbolType):
+            raise _DOMException("TypeError", "Cannot convert a Symbol value to a string")
+        if isinstance(raw_arg, _GetContextType):
+            if not coerce:
+                raise AssertionError("native received object even though wrapper passed primitive")
+            value = raw_arg.convert()
+            self.getcontext_native_conversions += 1
+            self.getcontext_total_conversions += 1
+        else:
+            value = raw_arg
+        self.getcontext_native_value_received.append(value)
+        if value == "2d":
+            return object()
+        return None
+
+    def _initialize_getcontext(self) -> None:
+        case = self.getcontext_case
+        if case == "missing-argument":
+            try:
+                self._native_get_context_impl(None, provided=False, coerce=False)
+            except Exception as exc:  # noqa: BLE001 - preserve native TypeError path
+                self.getcontext_error = f"{type(exc).__name__}: {exc}"
+                raise
+            return
+        if case == "symbol":
+            try:
+                self._native_get_context_impl(_SymbolType(), provided=True, coerce=False)
+            except Exception as exc:  # noqa: BLE001 - preserve native TypeError path
+                self.getcontext_error = f"{type(exc).__name__}: {exc}"
+                raise
+            return
+        values: dict[str, tuple[object, ...]] = {
+            "object-2d-twice": ("2d", "2d"),
+            "object-2d-then-text": ("2d", "text"),
+            "object-2d-then-throw": ("2d", _RAISE),
+        }
+        if case not in values:
+            raise ValueError(f"unknown getcontext case: {case}")
+        type_obj = _GetContextType(values[case])
+        self.getcontext_arg = type_obj
+        if _source_trace_normalizes_getcontext_once():
+            try:
+                primitive = type_obj.convert()
+            except Exception as exc:  # noqa: BLE001 - preserve conversion exception
+                self.getcontext_error = f"{type(exc).__name__}: {exc}"
+                raise
+            self.getcontext_wrapper_conversions += 1
+            self.getcontext_total_conversions += 1
+            ctx = self._native_get_context_impl(primitive, provided=True, coerce=False)
+            self.getcontext_receiver_ok = ctx is not None or primitive != "2d"
+            self.trace_attached = ctx is not None
+            return
+        # Current 8c8c34 behavior: native coerces the object once, then the
+        # wrapper coerces the original object again for its post-check.
+        ctx = self._native_get_context_impl(type_obj, provided=True, coerce=True)
+        post = type_obj.convert()
+        self.getcontext_wrapper_conversions += 1
+        self.getcontext_total_conversions += 1
+        self.trace_attached = ctx is not None and post.lower() == "2d"
 
     def _save(self) -> None:
         self.native_stack.append(self.native_transform)
@@ -2472,6 +2741,26 @@ class _ResetTracePage:
             self.opaque_identity_active = True
             self.shadow_attrs.append((kind, node))
             node.value = str(element.width)
+        elif kind == "toggle-omitted-present-width":
+            element.toggle_attribute("width", force_provided=False)
+        elif kind == "toggle-true-absent-width":
+            element.toggle_attribute("width", force_provided=True, force_value=True)
+        elif kind == "toggle-false-present-width":
+            element.toggle_attribute("width", force_provided=True, force_value=False)
+        elif kind == "toggle-undefined-absent-width":
+            element.toggle_attribute("width", force_provided=True, force_value=_JS_UNDEFINED)
+        elif kind in self._ATTRIBUTES_SHADOW_KINDS:
+            self.real_attributes_map.setNamedItem(
+                _CanvasAttr(element, "width", str(element.width))
+            )
+        elif kind == "poisoned-setAttribute-upper-width":
+            self.poison_tolower = True
+            element.set_attribute("WIDTH", str(element.width))
+        elif kind == "poisoned-removeAttribute-upper-width":
+            self.poison_tolower = True
+            element.remove_attribute("WIDTH")
+        elif kind == "iframe-setAttribute-width":
+            element.child_realm_set_attribute("width", str(element.width))
 
     def _stateful_native_call(self, kind: str, name_arg: object) -> None:
         element = self.element
@@ -2519,6 +2808,40 @@ class _ResetTracePage:
         return _source_trace_observes_attribute_reset(kind)
 
     def _visible_reset_records(self) -> list[str]:
+        if self.reset_kind == "toggle-undefined-absent-width":
+            if not self.element.reset_records:
+                return []
+            return (
+                list(self.element.reset_records)
+                if _source_toggle_handles_explicit_undefined()
+                else []
+            )
+        if self.reset_kind in self._TOGGLE_RESET_KINDS:
+            return list(self.element.reset_records)
+        if self.reset_kind in self._ATTRIBUTES_SHADOW_KINDS:
+            if not self.element.reset_records:
+                return []
+            return (
+                list(self.element.reset_records)
+                if self.element.attributes_map_registered
+                else []
+            )
+        if self.reset_kind in self._LIVE_LOWER_RESET_KINDS:
+            if not self.element.reset_records:
+                return []
+            return (
+                list(self.element.reset_records)
+                if _source_trace_avoids_mutable_lowercase()
+                else []
+            )
+        if self.reset_kind in self._IFRAME_REALM_KINDS:
+            if not self.element.reset_records:
+                return []
+            return (
+                list(self.element.reset_records)
+                if _source_trace_handles_nested_realms()
+                else []
+            )
         if self.reset_kind in self._STATE_NAMED_RESET_KINDS:
             if not self.element.reset_records:
                 return []
@@ -2545,8 +2868,19 @@ class _ResetTracePage:
         }
 
     def render_current_frame(self) -> list[int]:
-        if not self.element.trace_active:
+        if self.getcontext_case is not None and not self._getcontext_initialized:
+            self._getcontext_initialized = True
+            self._initialize_getcontext()
+            if self.trace_attached:
+                self.element.trace_active = True
+                self.element.attributes_map_registered = True
+        if self.getcontext_case is None and not self.element.trace_active:
             self.element.trace_active = True
+            self.element.attributes_map_registered = (
+                _source_trace_uses_saved_attributes_getter()
+                if self.reset_kind in _ATTRIBUTES_SHADOW_KINDS
+                else True
+            )
         self.frame_count += 1
         if self.active:
             if self.reset_kind in {
@@ -2558,6 +2892,21 @@ class _ResetTracePage:
                 # so the native removal reset is exercised coherently.
                 if "width" not in self.element._attrs:
                     self.element._attrs["width"] = _CanvasAttr(self.element, "width", "960")
+                self.element._width = 960
+            if self.reset_kind in {
+                "toggle-omitted-present-width",
+                "toggle-false-present-width",
+            }:
+                self.element._attrs["width"] = _CanvasAttr(self.element, "width", "960")
+                self.element._width = 960
+            elif self.reset_kind in {
+                "toggle-undefined-absent-width",
+                "toggle-true-absent-width",
+            }:
+                self.element._attrs.pop("width", None)
+                self.element._width = 300
+            elif self.reset_kind == "poisoned-removeAttribute-upper-width":
+                self.element._attrs["width"] = _CanvasAttr(self.element, "width", "960")
                 self.element._width = 960
             self._save()
             self._translate(*_RESET_STALE_SHIFT)
@@ -2578,6 +2927,9 @@ class _ResetTracePage:
                 foreign_attr = _CanvasAttr(self.element, "width", "500",
                                            namespace="urn:foreign")
                 foreign_attr.value = "700"
+                # Namespace-aware names are case-sensitive: uppercase WIDTH is
+                # not the HTML width attribute and must not reset the context.
+                self.element.element_prototype_set_attribute_ns(None, "WIDTH", "960")
         native_at_draw = self.native_transform
         shadow_at_draw = self.shadow_transform
         trace_center = (
@@ -2601,7 +2953,9 @@ class _ResetTracePage:
             "actor_x_px": actor_x_px,
         })
         visible_resets = self._visible_reset_records()
-        if self.opaque_identity_active and _source_trace_uses_native_attr_identity(self.reset_kind):
+        if not self.trace_attached:
+            self.current_trace = _missing_trace()
+        elif self.opaque_identity_active and _source_trace_uses_native_attr_identity(self.reset_kind):
             self.current_trace = {"available": False, "error": "trace_identity_unavailable"}
         else:
             self.current_trace = {
@@ -2867,6 +3221,7 @@ def test_detached_and_non_size_attributes_do_not_reset_traced_canvas(
     assert page.secondary_canvas is not None
     assert page.secondary_canvas.reset_count == 8
     assert page.secondary_canvas.reset_records
+    assert ("WIDTH", "960") in page.element.other_attributes
     assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
 
 
@@ -3060,3 +3415,336 @@ def test_attribute_native_error_paths_do_not_reset_traced_canvas():
     assert element.reset_records == []
     assert element.width == 960
     assert element.height == 720
+
+
+@pytest.mark.parametrize(
+    ("reset_kind", "start_present", "force_provided", "force_value"),
+    [
+        ("toggle-omitted-present-width", True, False, _JS_UNDEFINED),
+        ("toggle-true-absent-width", False, True, True),
+        ("toggle-false-present-width", True, True, False),
+    ],
+    ids=["omitted-present-remove", "true-absent-add", "false-present-remove"],
+)
+def test_toggle_attribute_omitted_true_false_resets_native_canvas(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reset_kind: str,
+    start_present: bool,
+    force_provided: bool,
+    force_value: object,
+):
+    page = _ResetTracePage(reset_kind=reset_kind)
+    target = tmp_path / "canvas-toggle-reset.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    assert page.element.width == 300
+    assert page.element.height == 720
+    assert page.element.reset_count == 4
+    assert page.element.reset_records == ["toggleAttribute:width"] * 4
+    assert page.element.native_toggle_arguments == [("width", force_provided, force_value)] * 4
+    # Presence follows native toggle semantics after the last active frame.
+    expected_present = not start_present if not force_provided else bool(force_value)
+    assert ("width" in page.element._attrs) is expected_present
+    assert len(page.draw_records) == 8
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+def test_toggle_attribute_explicit_undefined_on_absent_attribute_resets_and_rejects(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _ResetTracePage(reset_kind="toggle-undefined-absent-width")
+    target = tmp_path / "canvas-toggle-undefined.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    # Native WebIDL semantics: explicit undefined behaves as omitted force and
+    # adds the absent width attribute, resetting the native context.
+    assert page.element.width == 300
+    assert page.element.height == 720
+    assert page.element.reset_count == 4
+    assert page.element.reset_records == ["toggleAttribute:width"] * 4
+    assert page.element.native_toggle_arguments == [
+        ("width", True, _JS_UNDEFINED)
+    ] * 4
+    assert "width" in page.element._attrs
+    assert page.element._attrs["width"].value == ""
+    assert len(page.draw_records) == 8
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+def test_toggle_attribute_noop_cases_do_not_reset_native_canvas():
+    page = _ResetTracePage()
+    element = page.element
+    element.trace_active = True
+    element._attrs.pop("width", None)
+    element._width = 300
+    # false on absent width is a no-op (attribute remains absent, no reset).
+    assert element.toggle_attribute("width", force_provided=True, force_value=False) is False
+    assert "width" not in element._attrs
+    assert element.width == 300
+    assert element.reset_count == 0
+    # Restore present width and verify true on present is a no-op.
+    element._attrs["width"] = _CanvasAttr(element, "width", "960")
+    element._width = 960
+    assert element.toggle_attribute("width", force_provided=True, force_value=True) is True
+    assert element.width == 960
+    assert element.reset_count == 0
+    assert element.reset_records == []
+    # omitted on present removes (reset); omitted on absent adds (reset).
+    assert element.toggle_attribute("width", force_provided=False) is False
+    assert element.reset_count == 1
+    assert element.width == 300
+    assert element.toggle_attribute("width", force_provided=False) is True
+    assert element.reset_count == 2
+    assert "width" in element._attrs
+    assert element._attrs["width"].value == ""
+
+
+@pytest.mark.parametrize(
+    ("reset_kind", "shadow", "expected_width"),
+    [
+        ("attributes-shadow-null-width", "null", 960),
+        ("attributes-shadow-other-width", "other", 960),
+        ("attributes-shadow-throw-width", "throw", 960),
+    ],
+    ids=["own-null", "own-other", "own-throw"],
+)
+def test_shadowed_attributes_getter_does_not_miss_named_node_map_reset(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reset_kind: str,
+    shadow: str,
+    expected_width: int,
+):
+    page = _ResetTracePage(reset_kind=reset_kind)
+    target = tmp_path / "canvas-attributes-shadow.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    # Native map mutation reset the real canvas while the page's own
+    # attributes getter stayed shadowed as null/other/throwing.
+    assert page.element.attributes_map_registered is True
+    assert page.real_attributes_map.getNamedItem("width") is not None
+    assert page.element.width == expected_width
+    assert page.element.height == 720
+    assert page.element.reset_count == 4
+    assert page.element.reset_records == ["namednodemap-setNamedItem:width"] * 4
+    if shadow == "null":
+        assert page.element.attributes is None
+    elif shadow == "other":
+        assert page.element.attributes is page.element._other_attributes_object
+    else:
+        with pytest.raises(RuntimeError, match="shadowed attributes getter throws"):
+            _ = page.element.attributes
+    assert len(page.draw_records) == 8
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+@pytest.mark.parametrize(
+    "getcontext_case",
+    ["object-2d-twice", "object-2d-then-text", "object-2d-then-throw"],
+    ids=["object-2d-twice", "object-2d-then-text", "object-2d-then-throw"],
+)
+def test_get_context_single_to_string_conversion_preserves_effect_semantics(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    getcontext_case: str,
+):
+    page = _ResetTracePage(getcontext_case=getcontext_case, moving=True)
+    target = tmp_path / "canvas-getcontext-coercion.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
+    assert page.getcontext_arg is not None
+    assert page.getcontext_arg.calls == 1, page.getcontext_arg.seen
+    assert page.getcontext_total_conversions == 1
+    assert page.getcontext_wrapper_conversions == 1
+    assert page.getcontext_native_conversions == 0
+    assert page.getcontext_native_raw_received == ["2d"]
+    assert page.getcontext_native_value_received == ["2d"]
+    assert page.getcontext_arg.seen == ["2d"]
+    assert page.getcontext_receiver_ok is True
+    assert page.getcontext_error is None
+    assert len(page.draw_records) == 12
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records[:4] + page.draw_records[8:])
+    assert all(record["actor_x_px"] == 740.0 for record in page.draw_records[4:8])
+
+
+@pytest.mark.parametrize(
+    "getcontext_case",
+    ["missing-argument", "symbol"],
+    ids=["missing-argument", "symbol"],
+)
+def test_get_context_preserves_type_error_for_missing_and_symbol(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    getcontext_case: str,
+):
+    page = _ResetTracePage(getcontext_case=getcontext_case, moving=True)
+    target = tmp_path / "canvas-getcontext-error.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "browser_error", result
+    assert "TypeError" in result["details"]["error"], result
+    assert page.getcontext_total_conversions == 0
+    assert page.getcontext_wrapper_conversions == 0
+    assert page.getcontext_native_conversions == 0
+    if getcontext_case == "missing-argument":
+        assert page.getcontext_native_raw_received == ["<missing>"]
+    else:
+        assert len(page.getcontext_native_raw_received) == 1
+        assert isinstance(page.getcontext_native_raw_received[0], _SymbolType)
+    assert page.getcontext_native_value_received == []
+
+
+@pytest.mark.parametrize(
+    ("reset_kind", "expected_native_method", "expected_record", "expected_final_width"),
+    [
+        ("poisoned-setAttribute-upper-width", "setAttribute", "setAttribute:width", 960),
+        ("poisoned-removeAttribute-upper-width", "removeAttribute", "removeAttribute:width", 300),
+    ],
+    ids=["setAttribute-uppercase", "removeAttribute-uppercase"],
+)
+def test_mutable_string_prototype_tolowercase_cannot_hide_attribute_reset(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reset_kind: str,
+    expected_native_method: str,
+    expected_record: str,
+    expected_final_width: int,
+):
+    page = _ResetTracePage(reset_kind=reset_kind)
+    target = tmp_path / "canvas-poisoned-lowercase.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    assert page.poison_tolower is True
+    assert page.element.width == expected_final_width
+    assert page.element.height == 720
+    assert page.element.reset_count == 4
+    assert page.element.reset_records == [expected_record] * 4
+    recorded = [
+        argument
+        for method, argument in page.element.native_name_arguments
+        if method == expected_native_method
+    ]
+    assert len(recorded) == 4
+    assert all(isinstance(argument, str) and argument == "WIDTH" for argument in recorded)
+    assert len(page.draw_records) == 8
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+def test_uppercase_html_attribute_and_exact_namespace_native_semantics():
+    page = _ResetTracePage()
+    element = page.element
+    element.trace_active = True
+    # HTML non-namespace attribute methods are ASCII case-insensitive.
+    element.set_attribute("WIDTH", "960")
+    assert element.reset_count == 1
+    assert element.native_name_arguments[-1] == ("setAttribute", "WIDTH")
+    assert element.width == 960
+    # Namespace-aware methods use exact case-sensitive local names.
+    element.element_prototype_set_attribute_ns(None, "WIDTH", "960")
+    assert element.reset_count == 1
+    assert element.width == 960
+    assert element.other_attributes[-1] == ("WIDTH", "960")
+    element.remove_attribute_ns(None, "WIDTH")
+    assert element.reset_count == 1
+    # removeNamedItemNS exact lookup of uppercase WIDTH does not match width.
+    with pytest.raises(_DOMException) as missing:
+        element.attributes.removeNamedItemNS(None, "WIDTH")
+    assert missing.value.name == "NotFoundError"
+    assert element.reset_count == 1
+    # Non-NS removeAttribute is case-insensitive and resets.
+    element.remove_attribute("WIDTH")
+    assert element.reset_count == 2
+    assert element.width == 300
+    assert "width" not in element._attrs
+
+
+def test_iframe_realm_element_prototype_alias_reset_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _ResetTracePage(reset_kind="iframe-setAttribute-width")
+    target = tmp_path / "canvas-iframe-realm.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    assert page.element.width == 960
+    assert page.element.height == 720
+    assert page.element.reset_count == 4
+    assert page.element.reset_records == ["childRealm-setAttribute:width"] * 4
+    assert page.element.native_name_arguments == [
+        ("childRealm.Element.setAttribute", "width")
+    ] * 4
+    assert len(page.draw_records) == 8
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
