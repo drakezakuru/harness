@@ -19,6 +19,20 @@ from checks.corpus import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+_ACTOR_TRACE_RGBA = [101, 163, 13, 1]
+_TOWER_TRACE_RGBA = [63, 98, 18, 1]
+
+
+def _trace_read_script() -> str | None:
+    return getattr(corpus, "_CANVAS_TRACE_READ_JS", None)
+
+
+def _missing_trace() -> dict:
+    return {"available": False, "error": "missing_trace"}
+
+
+def _record_init_script(page_target: object, scripts: list[str], script: str) -> None:
+    scripts.append(script)
 
 
 def test_canonical_prompts_are_exact_and_hashed():
@@ -370,28 +384,66 @@ class _FakeCanvas:
     def evaluate(self, script: str) -> object:
         if script == "(el) => el.tagName":
             return "CANVAS"
-        if script != corpus._CANVAS_DOWNSAMPLE_JS:
-            raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
-        try:
-            frame = next(self.page._frames)
-        except StopIteration:
-            raise AssertionError("synthetic canvas frames exhausted") from None
-        self.page.frames_consumed += 1
-        self.page._record("frame", self.page.frames_consumed)
-        return frame
+        if script == corpus._CANVAS_DOWNSAMPLE_JS:
+            try:
+                frame = next(self.page._frames)
+            except StopIteration:
+                raise AssertionError("synthetic canvas frames exhausted") from None
+            self.page.frames_consumed += 1
+            self.page.current_trace_frame = frame
+            self.page._record("frame", self.page.frames_consumed)
+            return frame
+        trace_read = _trace_read_script()
+        if trace_read is not None and script == trace_read:
+            self.page.trace_reads += 1
+            return self.page.trace_for_current_frame()
+        raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
 
 
 class _FakePage:
     def __init__(self, frames: list[list[int]], *, initial_state: str = "unknown") -> None:
         self._frames = iter(frames)
         self.frames_consumed = 0
+        self.trace_reads = 0
+        self.current_trace_frame: list[int] | None = None
         self.events: list[tuple[str, object]] = []
+        self.init_scripts: list[str] = []
         aria = "true" if initial_state == "true" else ("false" if initial_state == "false" else None)
         self.button = _FakeControl(aria_pressed=aria, page=self)
         self.canvas = _FakeCanvas(self)
 
+    def add_init_script(self, script: str) -> None:
+        self.init_scripts.append(script)
+
     def _record(self, kind: str, value: object) -> None:
         self.events.append((kind, value))
+
+    def trace_for_current_frame(self) -> dict:
+        frame = self.current_trace_frame
+        if frame is None:
+            return _missing_trace()
+        green_cells: list[tuple[int, int]] = []
+        for y in range(36):
+            for x in range(48):
+                index = (y * 48 + x) * 3
+                if tuple(frame[index:index + 3]) == _CANVAS_ACTOR_COLOR:
+                    green_cells.append((x, y))
+        ops: list[dict] = []
+        if green_cells:
+            xs = [x for x, _ in green_cells]
+            ys = [y for _, y in green_cells]
+            left, right = min(xs) * 20, (max(xs) + 1) * 20
+            top, bottom = min(ys) * 20, (max(ys) + 1) * 20
+            ops.append({
+                "kind": "fillRect", "rgba": list(_ACTOR_TRACE_RGBA), "gradient": False,
+                "local": [right - left, bottom - top, 4],
+                "bbox": [left, top, right, bottom],
+                "center": [(left + right) / 2.0, (top + bottom) / 2.0],
+            })
+        return {"available": True, "frames_completed": max(1, self.frames_consumed),
+                "frame_id": max(1, self.frames_consumed),
+                "draw_count": max(1, len(ops)), "ops": ops,
+                "unsupported": [], "malformed": False}
 
     def on(self, event: str, handler: object) -> None:
         return None
@@ -828,9 +880,13 @@ class _StatefulCanvas:
     def evaluate(self, script: str) -> object:
         if script == "(el) => el.tagName":
             return "CANVAS"
-        if script != corpus._CANVAS_DOWNSAMPLE_JS:
-            raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
-        return self.page.render_current_frame()
+        if script == corpus._CANVAS_DOWNSAMPLE_JS:
+            return self.page.render_current_frame()
+        trace_read = _trace_read_script()
+        if trace_read is not None and script == trace_read:
+            self.page.trace_reads += 1
+            return self.page.current_trace if self.page.current_trace is not None else _missing_trace()
+        raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
 
 
 class _StatefulCanvasPage:
@@ -882,11 +938,48 @@ class _StatefulCanvasPage:
         self.overlay_radius = overlay_radius
         self.overlay_alpha = overlay_alpha
         self.frames_rendered = 0
+        self.trace_reads = 0
+        self.init_scripts: list[str] = []
+        self.current_trace: dict | None = None
         self.rendered_times: list[float] = []
         self.rendered_actor_positions: list[float] = []
         self.click_events: list[dict[str, object]] = []
         self.button = _StatefulControl(self, aria_pressed=initial_aria)
         self.canvas = _StatefulCanvas(self)
+
+    def add_init_script(self, script: str) -> None:
+        self.init_scripts.append(script)
+
+    def _trace_payload(self, actor_x: float) -> dict:
+        ops: list[dict] = []
+        if self.tower_enabled:
+            ops.append({
+                "kind": "fillRect", "rgba": list(_ACTOR_TRACE_RGBA), "gradient": False,
+                "local": [80, 420, 4], "bbox": [680, 160, 760, 580], "center": [720.0, 370.0],
+            })
+        if self.actor_enabled:
+            if self.actor_block:
+                left = math.floor(actor_x) - 3
+                ops.append({
+                    "kind": "fillRect", "rgba": list(_ACTOR_TRACE_RGBA), "gradient": False,
+                    "local": [120, 140, 4],
+                    "bbox": [left * 20.0, 280.0, (left + 6) * 20.0, 420.0],
+                    "center": [(left + 3) * 20.0, 350.0],
+                })
+            else:
+                radius_px = math.sqrt(12.0) * 20.0
+                center_x = actor_x * 20.0
+                center_y = 18.0 * 20.0
+                ops.append({
+                    "kind": "fill", "rgba": list(_ACTOR_TRACE_RGBA), "gradient": False,
+                    "local": [2.0 * radius_px, 2.0 * radius_px, 49],
+                    "bbox": [center_x - radius_px, center_y - radius_px,
+                             center_x + radius_px, center_y + radius_px],
+                    "center": [center_x, center_y],
+                })
+        return {"available": True, "frames_completed": self.frames_rendered,
+                "frame_id": self.frames_rendered, "draw_count": max(1, len(ops)),
+                "ops": ops, "unsupported": [], "malformed": False}
 
     def render_current_frame(self) -> list[int]:
         actor_x = self.actor_cx
@@ -895,6 +988,7 @@ class _StatefulCanvasPage:
                 2 * math.pi * self.now / self.actor_period_ms
             )
         self.frames_rendered += 1
+        self.current_trace = self._trace_payload(actor_x)
         self.rendered_times.append(self.now)
         self.rendered_actor_positions.append(actor_x)
         return _state_scene_frame(
@@ -1097,12 +1191,29 @@ _BAR_COLUMNS = (11, 20)
 _BAR_ROWS = (16, 19)
 
 
-def _bar_scene_frame(t_ms: float, *, cover_right: bool) -> list[int]:
-    """Static green bar blurred only by a warm light covering one half-plane."""
-    alpha = 0.80 + 0.03 * math.sin(t_ms / 130.0)
-    def blend(colour: tuple[int, int, int]) -> tuple[int, int, int]:
+def _bar_scene_frame(
+    t_ms: float,
+    *,
+    cover_right: bool,
+    warm_rgb: tuple[int, int, int] = _BAR_WARM,
+    alpha_base: float = 0.80,
+    alpha_swing: float = 0.03,
+    moving_glow: bool = False,
+    glow_active: bool = False,
+    glow_start: float = 0.0,
+    glow_rgb: tuple[int, int, int] = (250, 204, 21),
+    glow_alpha: float = 0.9,
+) -> list[int]:
+    """Static green bar blurred only by warm lighting or a moving warm glow."""
+    alpha = alpha_base + alpha_swing * math.sin(t_ms / 130.0)
+    def blend(colour: tuple[int, int, int], value: float = alpha) -> tuple[int, int, int]:
         return tuple(
-            min(255, int(colour[channel] * (1.0 - alpha) + _BAR_WARM[channel] * alpha))
+            min(255, int(colour[channel] * (1.0 - value) + warm_rgb[channel] * value))
+            for channel in range(3)
+        )
+    def blend_with(colour: tuple[int, int, int], source: tuple[int, int, int], value: float) -> tuple[int, int, int]:
+        return tuple(
+            min(255, int(colour[channel] * (1.0 - value) + source[channel] * value))
             for channel in range(3)
         )
     cells = [_BAR_BACKGROUND] * (_BAR_SCENE_WIDTH * _BAR_SCENE_HEIGHT)
@@ -1127,6 +1238,15 @@ def _bar_scene_frame(t_ms: float, *, cover_right: bool) -> list[int]:
         for x in columns:
             index = y * _BAR_SCENE_WIDTH + x
             cells[index] = blend(cells[index])
+    if moving_glow and glow_active:
+        glow_x = (320.0 + 180.0 * math.sin((t_ms - glow_start) / 140.0)) / 20.0
+        glow_y = 360.0 / 20.0
+        glow_radius = 42.0 / 20.0
+        for y in range(_BAR_SCENE_HEIGHT):
+            for x in range(_BAR_SCENE_WIDTH):
+                if (x + 0.5 - glow_x) ** 2 + (y + 0.5 - glow_y) ** 2 <= glow_radius ** 2:
+                    index = y * _BAR_SCENE_WIDTH + x
+                    cells[index] = blend_with(cells[index], glow_rgb, glow_alpha)
     frame: list[int] = []
     for colour in cells:
         frame.extend(colour)
@@ -1150,9 +1270,13 @@ class _BarCanvas:
     def evaluate(self, script: str) -> object:
         if script == "(el) => el.tagName":
             return "CANVAS"
-        if script != corpus._CANVAS_DOWNSAMPLE_JS:
-            raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
-        return self.page.render_current_frame()
+        if script == corpus._CANVAS_DOWNSAMPLE_JS:
+            return self.page.render_current_frame()
+        trace_read = _trace_read_script()
+        if trace_read is not None and script == trace_read:
+            self.page.trace_reads += 1
+            return self.page.current_trace
+        raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
 
 
 class _BarButton:
@@ -1189,15 +1313,39 @@ class _BarButton:
 
 
 class _BarPage:
-    def __init__(self, *, mode: str) -> None:
+    def __init__(
+        self,
+        *,
+        mode: str,
+        warm_rgb: tuple[int, int, int] = _BAR_WARM,
+        alpha_base: float = 0.80,
+        alpha_swing: float = 0.03,
+        moving_glow: bool = False,
+        trace_available: bool = True,
+        trace_unsupported: tuple[str, ...] = (),
+        trace_malformed: bool = False,
+    ) -> None:
         self.now = 0.0
         self.mode = mode
         self.active = False
         self.active_start = 0.0
+        self.warm_rgb = warm_rgb
+        self.alpha_base = alpha_base
+        self.alpha_swing = alpha_swing
+        self.moving_glow = moving_glow
+        self.trace_available = trace_available
+        self.trace_unsupported = list(trace_unsupported)
+        self.trace_malformed = trace_malformed
+        self.init_scripts: list[str] = []
+        self.trace_reads = 0
+        self.current_trace: dict = _missing_trace()
         self.cover_history: list[bool] = []
         self.bar_column_history: list[tuple[int, int]] = []
         self.button = _BarButton(self)
         self.canvas = _BarCanvas(self)
+
+    def add_init_script(self, script: str) -> None:
+        self.init_scripts.append(script)
 
     def render_current_frame(self) -> list[int]:
         if self.mode == "global":
@@ -1214,7 +1362,33 @@ class _BarPage:
                 cover_right = True
         self.cover_history.append(cover_right)
         self.bar_column_history.append(_BAR_COLUMNS)
-        return _bar_scene_frame(self.now, cover_right=cover_right)
+        frame = _bar_scene_frame(
+            self.now,
+            cover_right=cover_right,
+            warm_rgb=self.warm_rgb,
+            alpha_base=self.alpha_base,
+            alpha_swing=self.alpha_swing,
+            moving_glow=self.moving_glow,
+            glow_active=self.active,
+            glow_start=self.active_start,
+        )
+        if self.trace_available:
+            self.current_trace = {
+                "available": True,
+                "frames_completed": len(self.cover_history),
+                "frame_id": len(self.cover_history),
+                "draw_count": 2,
+                "ops": [{
+                    "kind": "fillRect", "rgba": list(_ACTOR_TRACE_RGBA), "gradient": False,
+                    "local": [200, 80, 4], "bbox": [220, 320, 420, 400],
+                    "center": [320.0, 360.0],
+                }],
+                "unsupported": list(self.trace_unsupported),
+                "malformed": self.trace_malformed,
+            }
+        else:
+            self.current_trace = _missing_trace()
+        return frame
 
     def on(self, event: str, handler: object) -> None:
         return None
@@ -1282,9 +1456,13 @@ class _MultipartCanvas:
     def evaluate(self, script: str) -> object:
         if script == "(el) => el.tagName":
             return "CANVAS"
-        if script != corpus._CANVAS_DOWNSAMPLE_JS:
-            raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
-        return self.page.render_current_frame()
+        if script == corpus._CANVAS_DOWNSAMPLE_JS:
+            return self.page.render_current_frame()
+        trace_read = _trace_read_script()
+        if trace_read is not None and script == trace_read:
+            self.page.trace_reads += 1
+            return self.page.current_trace
+        raise AssertionError(f"unexpected canvas script: {script[:60]!r}")
 
 
 class _MultipartButton:
@@ -1326,14 +1504,54 @@ class _MultipartButton:
 
 
 class _MultipartActorPage:
-    def __init__(self, *, head_radius_px: int) -> None:
+    def __init__(
+        self,
+        *,
+        head_radius_px: int,
+        transform_mode: str = "translate",
+        trace_available: bool = True,
+        trace_unsupported: tuple[str, ...] = (),
+        trace_malformed: bool = False,
+        trace_frame_missing: bool = False,
+        trace_no_actor: bool = False,
+    ) -> None:
         self.now = 0.0
         self.active = False
         self.head_radius_px = head_radius_px
+        self.transform_mode = transform_mode
+        self.trace_available = trace_available
+        self.trace_unsupported = list(trace_unsupported)
+        self.trace_malformed = trace_malformed
+        self.trace_frame_missing = trace_frame_missing
+        self.trace_no_actor = trace_no_actor
+        self.init_scripts: list[str] = []
+        self.trace_reads = 0
+        self.current_trace: dict = _missing_trace()
+        self.trace_center_history: list[list[list[float]]] = []
         self.rendered_positions_px: list[float] = []
         self.frame_count = 0
         self.button = _MultipartButton(self)
         self.canvas = _MultipartCanvas(self)
+
+    def add_init_script(self, script: str) -> None:
+        self.init_scripts.append(script)
+
+    def _trace_actor_centers(self, actor_x_px: float) -> tuple[tuple[float, float], tuple[float, float]]:
+        head = (actor_x_px - 60.0, 380.0)
+        body = (actor_x_px + 50.0, 380.0)
+        if self.transform_mode != "rotate_scale" or not self.active:
+            return head, body
+        angle = math.radians(30.0 * math.sin(self.now / 300.0))
+        scale = 1.25
+        pivot_x, pivot_y = 480.0, 380.0
+        cos_a, sin_a = math.cos(angle), math.sin(angle)
+        def transform(point: tuple[float, float]) -> tuple[float, float]:
+            rel_x, rel_y = point[0] - pivot_x, point[1] - pivot_y
+            return (
+                pivot_x + scale * (cos_a * rel_x - sin_a * rel_y),
+                pivot_y + scale * (sin_a * rel_x + cos_a * rel_y),
+            )
+        return transform(head), transform(body)
 
     def render_current_frame(self) -> list[int]:
         actor_x_px = 480.0 + (100.0 * math.sin(self.now / 300.0) if self.active else 0.0)
@@ -1375,6 +1593,40 @@ class _MultipartActorPage:
                         int(green_c * (1.0 - alpha) + warm[1] * alpha),
                         int(blue * (1.0 - alpha) + warm[2] * alpha),
                     )
+        if self.trace_available:
+            head_center, body_center = self._trace_actor_centers(actor_x_px)
+            if self.trace_no_actor:
+                ops = []
+            else:
+                head_r = float(self.head_radius_px)
+                ops = [
+                    {"kind": "fillRect", "rgba": list(_TOWER_TRACE_RGBA), "gradient": False,
+                     "local": [40, 140, 4], "bbox": [760, 300, 800, 440],
+                     "center": [780.0, 370.0]},
+                    {"kind": "fill", "rgba": list(_ACTOR_TRACE_RGBA), "gradient": False,
+                     "local": [2.0 * head_r, 2.0 * head_r, 49],
+                     "bbox": [head_center[0] - head_r, head_center[1] - head_r,
+                              head_center[0] + head_r, head_center[1] + head_r],
+                     "center": [head_center[0], head_center[1]]},
+                    {"kind": "fillRect", "rgba": list(_ACTOR_TRACE_RGBA), "gradient": False,
+                     "local": [80, 100, 4],
+                     "bbox": [body_center[0] - 40, body_center[1] - 50,
+                              body_center[0] + 40, body_center[1] + 50],
+                     "center": [body_center[0], body_center[1]]},
+                ]
+            frame_id = None if self.trace_frame_missing else self.frame_count
+            draw_count = 0 if self.trace_frame_missing else 3
+            self.current_trace = {
+                "available": True, "frames_completed": self.frame_count,
+                "frame_id": frame_id, "draw_count": draw_count, "ops": ops,
+                "unsupported": list(self.trace_unsupported),
+                "malformed": self.trace_malformed,
+            }
+            self.trace_center_history.append(
+                [list(op["center"]) for op in ops]
+            )
+        else:
+            self.current_trace = _missing_trace()
         frame: list[int] = []
         for colour in cells:
             frame.extend(colour)
@@ -1434,3 +1686,159 @@ def test_multipart_actor_travels_and_returns_with_normalized_matching(
     assert all(position == 480.0 for position in idle_positions)
     assert max(patrol_positions) - min(patrol_positions) > 20.0
     assert all(position == 480.0 for position in stopped_positions)
+
+
+@pytest.mark.parametrize(
+    ("name", "mode", "warm_rgb", "alpha_base"),
+    [
+        ("f59e0b-alpha080-global", "global", (245, 158, 11), 0.80),
+        ("f59e0b-alpha080-click", "click", (245, 158, 11), 0.80),
+        ("fbbf24-alpha095-global", "global", (251, 191, 36), 0.95),
+        ("fde68a-alpha080-global", "global", (253, 230, 138), 0.80),
+        ("fde68a-alpha080-click", "click", (253, 230, 138), 0.80),
+        ("020617-alpha094-global", "global", (2, 6, 23), 0.94),
+    ],
+)
+def test_stationary_bar_lighting_variants_fail_by_trace_geometry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    name: str,
+    mode: str,
+    warm_rgb: tuple[int, int, int],
+    alpha_base: float,
+):
+    page = _BarPage(mode=mode, warm_rgb=warm_rgb, alpha_base=alpha_base)
+    target = tmp_path / "bar-light-variant.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_ogre(target)
+    assert result["passed"] is False, (name, result)
+    assert result["reason"] == "patrol_static", (name, result)
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", (name, result)
+    assert details["patrol_trace_status"] == "ok", (name, result)
+    assert details["patrol_trace_actor_ops"] >= 1, (name, result)
+    assert details["patrol_trace_range"] == 0.0, (name, result)
+    assert details["trace_shift_limit"] >= 1.0, (name, result)
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+    assert page.trace_reads >= 8
+    assert all(columns == _BAR_COLUMNS for columns in page.bar_column_history)
+    if mode == "global":
+        assert len(set(page.cover_history)) > 1, (name, result)
+
+
+def test_stationary_bar_with_moving_facc15_glow_is_not_actor_motion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _BarPage(mode="click", moving_glow=True)
+    target = tmp_path / "bar-moving-glow.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_ogre(target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_static", result
+    assert result["details"]["patrol_trace_status"] == "ok", result
+    assert result["details"]["patrol_trace_range"] == 0.0, result
+    assert result["details"]["patrol_trace_actor_ops"] >= 1, result
+    assert page.trace_reads >= 8
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+    assert all(columns == _BAR_COLUMNS for columns in page.bar_column_history)
+    assert page.button.clicks >= 1
+
+
+@pytest.mark.parametrize(
+    ("page_kwargs", "expected_status"),
+    [
+        ({"trace_unsupported": ("unsupported_api:drawImage",)}, "unsupported"),
+        ({"trace_unsupported": ("unsupported_style_object",)}, "unsupported"),
+        ({"trace_unsupported": ("too_many_draw_ops",)}, "unsupported"),
+        ({"trace_malformed": True}, "malformed"),
+        ({"trace_frame_missing": True}, "no_frame"),
+        ({"trace_no_actor": True}, "no_actor"),
+        ({"trace_available": False}, "missing"),
+    ],
+    ids=[
+        "unsupported-drawimage",
+        "unsupported-style-object",
+        "unsupported-draw-cap",
+        "malformed-trace",
+        "missing-frame",
+        "no-actor-ops",
+        "missing-trace",
+    ],
+)
+def test_multipart_motion_with_invalid_trace_fails_closed_unverified(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    page_kwargs: dict,
+    expected_status: str,
+):
+    page = _MultipartActorPage(head_radius_px=28, **page_kwargs)
+    target = tmp_path / "unsupported-trace.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_ogre(target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    assert result["details"]["idle_trace_status"] == expected_status, result
+    assert result["details"]["idle_trace_actor_ops"] == 0, result
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+def test_multipart_actor_rotated_scaled_and_returned_home_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _MultipartActorPage(head_radius_px=28, transform_mode="rotate_scale")
+    target = tmp_path / "multipart-transform.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_ogre(target)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["idle_trace_actor_ops"] >= 2, result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
+    assert page.frame_count == 12
+    assert page.button.clicks == 2
+    assert len(page.trace_center_history) == 12
+    idle_centers = page.trace_center_history[:4]
+    patrol_centers = page.trace_center_history[4:8]
+    stopped_centers = page.trace_center_history[8:12]
+    assert idle_centers == stopped_centers
+    assert max(
+        max(center[0] for center in frame_centers) for frame_centers in patrol_centers
+    ) - min(
+        min(center[0] for center in frame_centers) for frame_centers in patrol_centers
+    ) > 20.0
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+def test_stateful_initial_on_actor_motion_is_normalized_with_trace(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _StatefulCanvasPage(
+        actor_cx=24.0,
+        torch_cx=36.0,
+        torch_phase_degrees=255.0,
+        actor_motion_cells=10.0,
+        initial_aria="true",
+    )
+    result = _run_stateful_canvas_check(monkeypatch, tmp_path, page)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    assert page.button.clicks == 3
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+    assert page.trace_reads >= 12
